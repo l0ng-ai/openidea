@@ -2,7 +2,7 @@
  * Symbol links in agent replies: the names a reply shows are looked up in the symbol index
  * in one batch, and each name only once per task folder.
  */
-import { call, commands, type SymbolMatch } from "@/platform/ipc";
+import { call, commands, isTauri, onIdeEvent, type SymbolMatch } from "@/platform/ipc";
 import type { RootFolder } from "@/platform/languageSettings";
 import { ipcPath } from "@/platform/paths";
 import type { SymbolRef } from "./conversation";
@@ -11,6 +11,11 @@ import type { SymbolRef } from "./conversation";
 const answers = new Map<string, Map<string, Promise<SymbolMatch[]>>>();
 const NAMES_PER_FOLDER = 2000;
 const MAX_FOLDERS = 16;
+
+/** Linked Git worktree paths per source repository root, cached for fallback remap filtering. */
+const worktreesCache = new Map<string, Promise<string[]>>();
+const MAX_WORKTREE_CACHES = 8;
+let worktreesSubscribed = false;
 
 /** Conventional folders excluded from indexing for agent worktrees (`AGENT_WORKTREE_DIRS` in `ide-host`). */
 const AGENT_WORKTREE_DIRS = [".worktrees", ".claude/worktrees"] as const;
@@ -141,10 +146,8 @@ export interface SymbolLookupScope {
   workspaceProjects?: readonly string[] | null;
   /** Effective project roots for `rootsBase`, used to recognize excluded folders and linked worktrees. */
   roots?: readonly RootFolder[] | null;
-  /** Raw auto-detected roots for `rootsBase` (retains linked worktrees even when attached or unmarked). */
+  /** Raw auto-detected roots for `rootsBase` (retains linked worktrees even when unmarked). */
   detectedRoots?: readonly RootFolder[] | null;
-  /** Extra content roots configured for `rootsBase`, used to skip attached sibling worktrees during remap. */
-  contentRoots?: readonly string[] | null;
   /** Root folder that `roots` paths are relative to (defaults to `windowRoot` or `sourceRoot`). */
   rootsBase?: string | null;
 }
@@ -156,7 +159,7 @@ export interface SymbolLookupPlan {
   sourceRoot: string;
   /** Target worktree root to remap `sourceRoot`-relative symbol paths into, or `null` when no remap applies. */
   remapTo: string | null;
-  /** Other worktree / nested attached roots under `sourceRoot` to skip before fallback remapping. */
+  /** Other detected worktree roots under `sourceRoot` to skip before fallback remapping. */
   excludeFromRemap?: readonly string[];
 }
 
@@ -181,10 +184,6 @@ function siblingRemapExcludes(
   };
   for (const root of scope.detectedRoots ?? scope.roots ?? []) {
     if (isDetectedWorktree(root)) add(joinFolder(base, root.path));
-  }
-  for (const member of scope.workspaceProjects ?? []) add(member);
-  for (const content of scope.contentRoots ?? []) {
-    add(content.startsWith("/") || isWindowsPath(ipcPath(content)) ? content : joinFolder(base, content));
   }
   return out;
 }
@@ -335,17 +334,79 @@ export function inTaskFolder(
   return { ...symbol, path: joinFolder(to, rel), relPath: rel };
 }
 
+function ensureWorktreesSubscription() {
+  if (worktreesSubscribed || typeof onIdeEvent !== "function") return;
+  try {
+    onIdeEvent("projectRootsChanged", () => worktreesCache.clear());
+    onIdeEvent("vcsChanged", (event) => {
+      const changed = normalizeFolder(event.root);
+      for (const key of worktreesCache.keys()) {
+        if (sameFolder(key, changed)) worktreesCache.delete(key);
+      }
+    });
+    worktreesSubscribed = true;
+  } catch {
+    // Ignore when running under mockIPC without Tauri window metadata.
+  }
+}
+
+/**
+ * Linked Git worktree paths for `sourceRoot`, cached per repository root.
+ * Lets fallback remapping skip attached sibling worktrees without excluding ordinary nested members.
+ */
+export function lookupLinkedWorktrees(sourceRoot: string): Promise<string[]> {
+  const key = normalizeFolder(sourceRoot);
+  if (!key || !isTauri() || typeof commands.vcsWorktrees !== "function") return Promise.resolve([]);
+  ensureWorktreesSubscription();
+  const cached = worktreesCache.get(key);
+  if (cached) {
+    worktreesCache.delete(key);
+    worktreesCache.set(key, cached);
+    return cached;
+  }
+  if (worktreesCache.size >= MAX_WORKTREE_CACHES) worktreesCache.delete(worktreesCache.keys().next().value!);
+  const req = call(commands.vcsWorktrees(key)).then(
+    (trees) => {
+      if (!Array.isArray(trees)) {
+        worktreesCache.delete(key);
+        return [];
+      }
+      return trees
+        .filter((tree) => tree && !tree.main && !tree.prunable && typeof tree.path === "string")
+        .map((tree) => normalizeFolder(tree.path))
+        .filter(Boolean);
+    },
+    () => {
+      worktreesCache.delete(key);
+      return [];
+    },
+  );
+  worktreesCache.set(key, req);
+  return req;
+}
+
 /**
  * Maps indexed `symbols` into the task's folder according to `plan`.
  * When `plan.remapTo` itself contains indexed hits (for example an attached nested worktree),
  * those direct hits win over remapped hits from `plan.sourceRoot`. Hits from other known
- * worktrees or attached sibling roots under `plan.sourceRoot` are excluded before fallback remapping.
+ * linked worktrees under `plan.sourceRoot` are excluded before fallback remapping while ordinary
+ * tracked subfolders/members stay eligible.
  */
-export function symbolsForTask(symbols: readonly SymbolMatch[], plan: SymbolLookupPlan): SymbolMatch[] {
+export function symbolsForTask(
+  symbols: readonly SymbolMatch[],
+  plan: SymbolLookupPlan,
+  linkedWorktrees: readonly string[] = [],
+): SymbolMatch[] {
   if (!plan.remapTo) return [...symbols];
   const direct = symbols.filter((symbol) => under(plan.remapTo!, symbol.path));
   if (direct.length) return direct;
-  const excluded = plan.excludeFromRemap ?? [];
+  const excluded: string[] = [...(plan.excludeFromRemap ?? [])];
+  for (const wt of linkedWorktrees) {
+    const norm = normalizeFolder(wt);
+    if (!norm || !under(plan.sourceRoot, norm)) continue;
+    if (sameFolder(norm, plan.remapTo) || under(norm, plan.remapTo)) continue;
+    excluded.push(norm);
+  }
   const filtered = symbols.filter((symbol) => {
     if (excluded.some((root) => under(root, symbol.path))) return false;
     const rel = relativeUnder(plan.sourceRoot, symbol.path);

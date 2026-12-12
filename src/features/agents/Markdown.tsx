@@ -19,7 +19,7 @@ import { executeAction } from "@/platform/actions";
 import { takeDetachedHtml } from "@/platform/detachedDocument";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { effectiveRoots, validateProjectStructure } from "@/platform/languageSettings";
+import { effectiveRoots } from "@/platform/languageSettings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { basename, useProject } from "@/platform/project";
 import { attachedProjectOf, currentDetectedRoots, currentRoots, useProjectRoots } from "@/platform/projectRoots";
@@ -47,7 +47,7 @@ import {
   type PullRequestAssetState,
   type RemoteItemMeta,
 } from "./sessionAssetsModel";
-import { lookupSymbols, symbolLookupPlan, symbolsForTask, symbolTargets } from "./symbolLinks";
+import { lookupLinkedWorktrees, lookupSymbols, symbolLookupPlan, symbolsForTask, symbolTargets } from "./symbolLinks";
 import { originRemoteUrl } from "./originRemote";
 import styles from "./Session.module.css";
 
@@ -373,11 +373,8 @@ function isCommitSha(text: string): boolean {
 }
 
 function buildLookupPlan(cwd: string, taskProjectRoot?: string | null, isolation?: AgentTask["isolation"]) {
-  const { project, settings } = useProject.getState();
+  const { project } = useProject.getState();
   const attached = attachedProjectOf(cwd);
-  const contentRoots = attached
-    ? attached.structure.contentRoots
-    : validateProjectStructure(settings?.projectStructure).contentRoots;
   return symbolLookupPlan({
     cwd,
     taskProjectRoot,
@@ -386,7 +383,6 @@ function buildLookupPlan(cwd: string, taskProjectRoot?: string | null, isolation
     workspaceProjects: project?.workspace?.projects,
     roots: attached ? effectiveRoots(attached.detected, attached.structure) : currentRoots(),
     detectedRoots: attached ? attached.detected : currentDetectedRoots(),
-    contentRoots,
     rootsBase: attached ? attached.root : project?.root,
   });
 }
@@ -411,12 +407,13 @@ async function linkSymbols(
     plan.within,
     refs.map((ref) => ref.name),
   );
+  const linkedWorktrees = plan.remapTo ? await lookupLinkedWorktrees(plan.sourceRoot) : [];
   const mentioned = mentionedPaths(root);
   await Promise.all(
     spans.map(async (code, at) => {
       if (await fileChecks.get(code)) return;
       const ref = refs[at]!;
-      const found = symbolsForTask(await answers.get(ref.name)!, plan);
+      const found = symbolsForTask(await answers.get(ref.name)!, plan, linkedWorktrees);
       const targets = symbolTargets(ref, found, mentioned, cwd);
       if (
         !code.isConnected ||
@@ -702,6 +699,8 @@ export function Markdown({
   useEffect(() => (ref.current ? referenceHover(ref.current) : undefined), []);
   /** Symbol spans already looked up (or being looked up). */
   const looked = useRef(new WeakSet<Element>());
+  const project = useProject((s) => s.project);
+  const projectStructure = useProject((s) => s.settings?.projectStructure);
   const detectedRoots = useProjectRoots((s) => s.detected);
   const attachedRoots = useProjectRoots((s) => s.attached);
   const rootsProject = useProjectRoots((s) => s.root);
@@ -755,7 +754,7 @@ export function Markdown({
       clearTimeout(timer);
       unobserve?.();
     };
-  }, [text, cwd, projectRoot, isolation, rootsProject, detectedRoots, attachedRoots]);
+  }, [text, cwd, projectRoot, isolation, project, projectStructure, rootsProject, detectedRoots, attachedRoots]);
   // Mermaid diagrams: before paint, so cached ones don't flash their source. Only a
   // draw that lands after the render needs the follow — cached ones are in place by
   // the time the conversation's own render pass scrolls.

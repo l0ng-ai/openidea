@@ -85,21 +85,33 @@ describe("symbolTargets", () => {
     expect(symbolsForTask([mainHit, wtHit], plan)).toEqual([wtHit]);
   });
 
-  it("excludes sibling worktree and attached content-root hits before fallback remapping", () => {
+  it("excludes sibling linked worktrees before fallback remapping while keeping ordinary nested members", () => {
     const mainHit = symbol("FooView", "/repo/src/a.ts");
-    const attachedSibling = symbol("FooView", "/repo/topics/other/src/a.ts");
+    const nestedMemberHit = symbol("FooView", "/repo/lib/a.ts");
+    const attachedSiblingWt = symbol("FooView", "/repo/topics/other/src/a.ts");
     const hiddenSibling = symbol("FooView", "/repo/.worktrees/other/src/a.ts");
     const plan = symbolLookupPlan({
       cwd: "/repo/.worktrees/fix",
       taskProjectRoot: "/repo",
       isolation: "local",
       windowRoot: "/repo",
-      detectedRoots: [{ path: "topics/other", kind: "excluded", detectedFrom: "topics/other/.git" }],
-      contentRoots: ["topics/other"],
+      workspaceProjects: ["/repo", "/repo/lib"],
     });
-    expect(symbolsForTask([mainHit, attachedSibling, hiddenSibling], plan).map((s) => s.path)).toEqual([
-      "/repo/.worktrees/fix/src/a.ts",
-    ]);
+    expect(
+      symbolsForTask([mainHit, nestedMemberHit, attachedSiblingWt, hiddenSibling], plan, [
+        "/repo/topics/other",
+        "/repo/.worktrees/fix",
+      ]).map((s) => s.path),
+    ).toEqual(["/repo/.worktrees/fix/src/a.ts", "/repo/.worktrees/fix/lib/a.ts"]);
+
+    const extPlan = symbolLookupPlan({
+      cwd: "/repo.worktrees/fix",
+      taskProjectRoot: "/repo",
+      isolation: "worktree",
+      windowRoot: "/repo",
+      workspaceProjects: ["/repo", "/repo/lib"],
+    });
+    expect(symbolsForTask([nestedMemberHit], extPlan).map((s) => s.path)).toEqual(["/repo.worktrees/fix/lib/a.ts"]);
   });
 
   it("remaps multi-project workspace member paths relative to sourceRoot rather than relPath", () => {
