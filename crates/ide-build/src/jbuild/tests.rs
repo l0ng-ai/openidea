@@ -2176,7 +2176,8 @@ fn concurrent_launches_of_mutually_dependent_reactors_do_not_deadlock() {
         }));
     }
     for _ in 0..launches.len() {
-        let result = receive.recv_timeout(Duration::from_secs(25)).expect("linked reactor launches deadlocked");
+        // The launches run one after the other, and one alone can take a minute on a busy Windows runner.
+        let result = receive.recv_timeout(Duration::from_secs(120)).expect("linked reactor launches deadlocked");
         let Built::Done(outputs) = result.unwrap() else { panic!("expected the IDE build to handle the reactor") };
         assert!(outputs.failure.is_none(), "{:?}", outputs.messages);
     }
