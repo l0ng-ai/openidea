@@ -38,6 +38,12 @@ pub async fn unity_add_package(host: &Host, window: &str) -> IdeResult<UnityPack
         let mut change = WorkspaceEdit { files: vec![file], ..Default::default() };
         // Unity can rewrite the file while we compute the insertion point.
         project.documents.prepare_workspace_edit(&mut change)?;
+        // Workspace edits leave dirty buffers unsaved, but Unity reads the manifest on disk.
+        if let Some(doc) = project.documents.by_path(&path)
+            && project.documents.is_dirty(doc)?
+        {
+            return Err(IdeError::invalid("Save Packages/manifest.json first, then try again."));
+        }
         let Some((status, edit)) = package::edit(&project.text_of(&path)?)? else {
             return Ok(UnityPackage::Installed);
         };

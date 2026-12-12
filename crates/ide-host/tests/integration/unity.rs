@@ -252,3 +252,43 @@ async fn adds_the_package_to_the_manifest_and_undoes_it() {
     assert_eq!(read(), older);
     host.close_project("main");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adds_the_package_only_after_saving_the_manifest() {
+    use ide_workspace::unity::package::UnityPackage;
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets", "ProjectSettings", "Packages"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    let manifest = root.join("Packages/manifest.json");
+    let saved = r#"{"dependencies":{"com.unity.ugui":"1.0.0"}}"#;
+    let draft = saved.replace("1.0.0", "2.0.0");
+    std::fs::write(&manifest, saved).unwrap();
+    let host = Host::new(common::host_config(&base));
+    let project = host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let docs = &project.documents;
+    let doc = docs.open(&manifest).unwrap().id;
+    docs.replace_all(doc, &draft).unwrap();
+
+    let result = ops::unity::unity_add_package(&host, "main").await;
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), saved);
+    assert_eq!(docs.text_of(&manifest).as_deref(), Some(draft.as_str()));
+    assert!(docs.is_dirty(doc).unwrap());
+    assert_eq!(result.unwrap_err().message, "Save Packages/manifest.json first, then try again.");
+
+    docs.save(doc).unwrap();
+    assert_eq!(ops::unity::unity_add_package(&host, "main").await.unwrap(), UnityPackage::Missing);
+    let after = std::fs::read_to_string(&manifest).unwrap();
+    assert_eq!(docs.text_of(&manifest).as_deref(), Some(after.as_str()));
+    assert!(!docs.is_dirty(doc).unwrap());
+    let json: serde_json::Value = serde_json::from_str(&after).unwrap();
+    assert_eq!(json["dependencies"]["com.unity.ugui"], "2.0.0");
+    assert_eq!(json["dependencies"]["com.openidea.ide"], "https://github.com/l0ng-ai/openidea-unity.git#v1.1.0");
+    docs.close(doc);
+    host.close_project("main");
+}

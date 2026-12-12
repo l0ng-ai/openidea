@@ -13561,5 +13561,6 @@
   "Packages/manifest.json was not changed": "未更改 Packages/manifest.json",
   "The project has no Packages/manifest.json": "此项目没有 Packages/manifest.json",
   "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json 不是有效的包清单",
-  "This is not a Unity project": "这不是 Unity 项目"
+  "This is not a Unity project": "这不是 Unity 项目",
+  "Save Packages/manifest.json first, then try again.": "请先保存 Packages/manifest.json，然后重试。"
 }

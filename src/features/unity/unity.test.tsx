@@ -34,6 +34,9 @@ vi.mock("@/workbench/contributions", async (original) => ({
 }));
 
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
+import { deferred } from "@/test/deferred";
+import { registerPendingEdits } from "@/editor/api";
+import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { useContributions, useStatusInfo } from "@/workbench/contributions";
 import { activate } from "./index";
@@ -207,6 +210,39 @@ describe("Unity controls", () => {
     emit({ type: "projectTrustChanged", root: "/Game", trusted: true } as IdeEvent);
     await waitFor(() => expect(off(play())).toBe(false));
   });
+
+  it.each(["missing", "outdated"] as const)(
+    "warns about a dirty manifest and keeps the %s package action available",
+    async (state) => {
+      open("/Game");
+      const project = useProject.getState().project!;
+      useProject.setState({ project: { ...project, unity: { ...project.unity!, package: state } } });
+      mocks.addPackage.mockResolvedValueOnce({
+        status: "error",
+        error: { message: "Save Packages/manifest.json first, then try again." },
+      });
+      await setLocale("zh");
+      const pending = deferred<void>();
+      const unregister = registerPendingEdits(() => pending.promise);
+      try {
+        const request = executeAction("unity.addPackage");
+        expect(mocks.addPackage).not.toHaveBeenCalled();
+        pending.resolve();
+        await request;
+        expect(isActionEnabled(getAction("unity.addPackage")!)).toBe(true);
+        expect(mocks.notify).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            level: "warning",
+            userInitiated: true,
+            body: "请先保存 Packages/manifest.json，然后重试。",
+          }),
+        );
+      } finally {
+        unregister();
+        await setLocale("en");
+      }
+    },
+  );
 
   it("offer the package until the project has it, and say what is left to do", async () => {
     const offer = (state: string | null, trusted = true) => {

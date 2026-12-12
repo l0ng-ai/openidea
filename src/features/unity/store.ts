@@ -1,5 +1,6 @@
 /** The running Unity Editor of this window's project, as the backend last saw it. */
 import { create } from "zustand";
+import { whenAllSynced } from "@/editor/api";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent, type UnityCommand, type UnityEditorState } from "@/platform/ipc";
@@ -101,6 +102,8 @@ export async function sendToUnity(command: UnityCommand) {
 export async function addPackage() {
   const session = projectSession();
   try {
+    await whenAllSynced();
+    if (session !== projectSession()) return;
     const previous = await call(commands.unityAddPackage());
     if (session !== projectSession() || previous === "installed") return;
     const outdated = previous === "outdated";
