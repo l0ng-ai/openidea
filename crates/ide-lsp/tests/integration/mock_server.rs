@@ -12452,13 +12452,20 @@ async fn spring_event_markers_come_from_the_server_that_declares_them() {
 #[tokio::test(flavor = "multi_thread")]
 async fn spring_event_markers_ask_no_server_without_the_capability() {
     let h = harness(&[("plain", incremental_caps())]);
-    let (doc, _) = h.open("a.mk", "class App {}\n");
+    let (doc, path) = h.open("a.mk", "class App {}\n");
     // Not ready yet: no wait for it to start.
     assert_eq!(h.mgr.spring_event_markers(doc, Default::default()).await.unwrap(), None);
     h.wait_status("plain", ServerStatus::Ready).await;
     let plain = h.launcher.state("plain");
     eventually(|| !plain.notified("textDocument/didOpen").is_empty()).await;
+    // A diff click with no target keeps the revision for subsequent hovers.
+    plain.respond("textDocument/definition", Value::Null);
+    h.mgr.revision_definition(doc, "class Old {}\n", Pos::new(0, 6)).await.unwrap();
+    assert!(h.mgr.is_swapped(&path));
+    let changes = plain.notified("textDocument/didChange").len();
     assert_eq!(h.mgr.spring_event_markers(doc, Default::default()).await.unwrap(), None);
+    assert!(h.mgr.is_swapped(&path));
+    assert_eq!(plain.notified("textDocument/didChange").len(), changes);
     assert!(plain.requested("java-analyzer/springEventMarkers").is_empty());
 }
 
