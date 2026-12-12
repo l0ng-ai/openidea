@@ -1017,11 +1017,20 @@ export const commands = {
 	 */
 	fsCreateFile: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_create_file", { path })),
 	fsCreateFileBytes: (path: string, data: IpcBytes) => typedError<null, IdeError>(__TAURI_INVOKE("fs_create_file_bytes", { path, data })),
-	/**  Moving to the trash can take a while (large trees): kept off the main thread. */
-	fsDelete: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_delete", { path })),
-	/**  Moves an item to the Trash and returns the snapshot for Project View Undo. */
-	fsDeleteWithUndo: (path: string) => typedError<DeletionUndo, IdeError>(__TAURI_INVOKE("fs_delete_with_undo", { path })),
+	/**
+	 *  Moves an item to the Trash; `permanently` skips it. Without a Trash the item stays and the error
+	 *  carries `ErrorData::TrashUnavailable`. Moving to the trash can take a while (large trees): kept
+	 *  off the main thread.
+	 */
+	fsDelete: (path: string, permanently: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("fs_delete", { path, permanently })),
+	/**
+	 *  Moves an item to the Trash (`permanently`: deletes it) and returns the snapshot for Project
+	 *  View Undo.
+	 */
+	fsDeleteWithUndo: (path: string, permanently: boolean | null) => typedError<DeletionUndo, IdeError>(__TAURI_INVOKE("fs_delete_with_undo", { path, permanently })),
 	fsEntryKind: (path: string) => typedError<EntryKind, IdeError>(__TAURI_INVOKE("fs_entry_kind", { path })),
+	/**  Whether this host, where the window's file commands run, has a Trash for [`fs_delete`]. */
+	fsHasTrash: () => __TAURI_INVOKE<boolean>("fs_has_trash"),
 	/**
 	 *  Opens a project file with its default application (Office, PDF readers). The checks run here,
 	 *  in the backend, instead of widening the webview's opener permissions: the window must be a
@@ -1242,12 +1251,12 @@ export const commands = {
 	 *  Edits the loose file `path` in this window without a project (LightEdit);
 	 *  a window already in LightEdit keeps its files. Returns the effective (global) settings.
 	 */
-	lightEditOpen: (path: string) => typedError<Settings_Serialize, IdeError>(__TAURI_INVOKE("light_edit_open", { path })),
+	lightEditOpen: (path: string) => typedError<LightEditInfo_Serialize, IdeError>(__TAURI_INVOKE("light_edit_open", { path })),
 	/**
 	 *  LightEdit without a file (File › New File from a welcome window); returns
 	 *  the effective (global) settings.
 	 */
-	lightEditOpenUntitled: () => typedError<Settings_Serialize, IdeError>(__TAURI_INVOKE("light_edit_open_untitled")),
+	lightEditOpenUntitled: () => typedError<LightEditInfo_Serialize, IdeError>(__TAURI_INVOKE("light_edit_open_untitled")),
 	/**  Routes frontend logs into the backend `tracing` pipeline. */
 	logFrontend: (level: LogLevel, message: string) => __TAURI_INVOKE<void>("log_frontend", { level, message }),
 	/**  Resolves (if needed), applies the edit, then runs the command of a code action. */
@@ -2040,6 +2049,8 @@ export const commands = {
 	workspace?: Workspace_Serialize | null,
 	unity?: UnityProjectInfo | null,
 	unreal?: UnrealProjectInfo | null,
+	/**  Previous and new keys of the drafts carried by this open request. */
+	carriedUntitled?: { [key in string]: string } | null,
 } | null>("project_current"),
 	/**
 	 *  File › Rename Project…: the project's display name (title bar, recent
@@ -10351,7 +10362,12 @@ report?: PushReport | null } |
  */
 { type: "javaBuildProblems"; problems: string[] } | 
 /**  A remote backend of another OpenIDEA build still serves the project and refused to retire. */
-{ type: "remoteBackendBusy" };
+{ type: "remoteBackendBusy" } | 
+/**
+ *  An item could not be moved to the Trash (or the system has none) and is still in place;
+ *  the message gives the reason. Deleting it permanently is the user's decision.
+ */
+{ type: "trashUnavailable" };
 
 export type ErrorKind = "notFound" | "alreadyExists" | "permissionDenied" | "invalidInput" | 
 /**  The requested state is stale; the UI must use the current snapshot. */
@@ -13643,6 +13659,18 @@ export type LibrarySourceOrigin = {
 	decompiled: boolean,
 };
 
+export type LightEditInfo = LightEditInfo_Serialize | LightEditInfo_Deserialize;
+
+export type LightEditInfo_Deserialize = {
+	settings: Settings_Deserialize,
+	carriedUntitled: { [key in string]: string } | null,
+};
+
+export type LightEditInfo_Serialize = {
+	settings: Settings_Serialize,
+	carriedUntitled?: { [key in string]: string } | null,
+};
+
 /**  Coverage of one source line. */
 export type LineCoverage = {
 	/**  0-based. */
@@ -16313,6 +16341,8 @@ export type ProjectInfo_Deserialize = {
 	workspace?: Workspace_Deserialize | null,
 	unity?: UnityProjectInfo | null,
 	unreal?: UnrealProjectInfo | null,
+	/**  Previous and new keys of the drafts carried by this open request. */
+	carriedUntitled?: { [key in string]: string } | null,
 };
 
 export type ProjectInfo_Serialize = {
@@ -16325,6 +16355,8 @@ export type ProjectInfo_Serialize = {
 	workspace?: Workspace_Serialize | null,
 	unity?: UnityProjectInfo | null,
 	unreal?: UnrealProjectInfo | null,
+	/**  Previous and new keys of the drafts carried by this open request. */
+	carriedUntitled?: { [key in string]: string } | null,
 };
 
 /**  An interpreter another project uses: the project root and the SDK itself. */

@@ -968,6 +968,7 @@ export function ProjectView() {
     if (e.button === 0) dragged.current = false;
     if (
       e.button !== 0 ||
+      (e.pointerType === "touch" && e.currentTarget.closest("[data-mobile-shell]")) ||
       node.member ||
       node.placeholder ||
       node.readOnly ||
@@ -1131,6 +1132,7 @@ export function ProjectView() {
         overflowLocked = false;
         setOverflowX("");
       }
+      window.removeEventListener("pointerdown", cleanup, true);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cleanup);
@@ -1140,6 +1142,8 @@ export function ProjectView() {
       setDropTarget(null);
       setDrag(null);
     };
+    // WebKit can leave a compatibility mouse press after a tap. Never carry it into the next gesture.
+    window.addEventListener("pointerdown", cleanup, true);
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cleanup);

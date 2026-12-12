@@ -383,6 +383,7 @@
   flex-direction: column;
 }
 .dbToolbar {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   min-height: 32px;
   flex: none;
   display: flex;
@@ -390,6 +391,10 @@
   align-items: center;
   gap: var(--space-0-5);
   padding: var(--space-0-5) var(--space-2);
+}
+:global(:root[data-form-factor="phone"]) .dbToolbar .textTool {
+  min-width: var(--size-icon-button-small);
+  height: var(--size-icon-button-small);
 }
 .dbToolbarSep {
   flex: none;

@@ -1610,3 +1610,90 @@ fn an_exit_says_what_claude_code_printed_last() {
     assert!(message.ends_with("line 24\nInvalid API key · Please run /login"), "{message}");
     assert_eq!(message.lines().count(), OUTPUT_TAIL + 1);
 }
+
+/// Claude Code as root: it refuses `--allow-dangerously-skip-permissions` and exits, and answers
+/// the IDE's control requests once started without it.
+struct AsRoot {
+    launched: Mutex<Vec<Vec<String>>>,
+}
+
+impl Cli for AsRoot {
+    fn launch(&self, launch: &Launch, on_stderr: OnStderr) -> std::io::Result<cli::CliIo> {
+        self.launched.lock().push(launch.args.clone());
+        let (shim_in, cli_in) = tokio::io::duplex(1 << 16);
+        let (mut cli_out, shim_out) = tokio::io::duplex(1 << 16);
+        let kill = CancellationToken::new();
+        if launch.args.iter().any(|a| a == cli::ALLOW_BYPASS) {
+            on_stderr(
+                "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons".into(),
+            );
+            drop(cli_out);
+        } else {
+            let token = kill.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(cli_in).lines();
+                loop {
+                    let line = tokio::select! {
+                        l = lines.next_line() => l,
+                        _ = token.cancelled() => break,
+                    };
+                    let Ok(Some(line)) = line else { break };
+                    let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                    if msg["type"] != "control_request" {
+                        continue;
+                    }
+                    let response = match msg["request"]["subtype"].as_str() {
+                        Some("initialize") => json!({ "commands": [], "models": [] }),
+                        _ => json!({}),
+                    };
+                    let reply = json!({ "type": "control_response",
+                        "response": { "subtype": "success", "request_id": msg["request_id"], "response": response } });
+                    if cli_out.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn as_root_starts_without_bypass_mode() {
+    let cli = Arc::new(AsRoot { launched: Mutex::new(Vec::new()) });
+    let config = tempfile::tempdir().unwrap();
+    let pending = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli.clone(),
+        config.path().to_path_buf(),
+        pending.path().to_path_buf(),
+        std::env::temp_dir(),
+        Vec::new(),
+    )
+    .await;
+    let modes = |reply: &Value| -> Vec<String> {
+        let options = reply["configOptions"].as_array().unwrap();
+        let mode = options.iter().find(|o| o["id"] == "mode").unwrap();
+        mode["options"].as_array().unwrap().iter().map(|o| o["value"].as_str().unwrap().to_owned()).collect()
+    };
+    let first = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await.unwrap();
+    assert_eq!(modes(&first), ["default", "acceptEdits", "plan"]);
+    {
+        let launched = cli.launched.lock();
+        assert_eq!(launched.len(), 2, "refused, then started without the flag");
+        assert!(launched[0].iter().any(|a| a == cli::ALLOW_BYPASS));
+        assert!(!launched[1].iter().any(|a| a == cli::ALLOW_BYPASS));
+    }
+    // Later sessions start without it right away.
+    let second = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await.unwrap();
+    assert_eq!(modes(&second), ["default", "acceptEdits", "plan"]);
+    assert_eq!(cli.launched.lock().len(), 3);
+    let session = second["sessionId"].as_str().unwrap();
+    let refused = h
+        .request(
+            "session/set_config_option",
+            json!({ "sessionId": session, "configId": "mode", "value": "bypassPermissions" }),
+        )
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
+}

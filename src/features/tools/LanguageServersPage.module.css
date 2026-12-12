@@ -330,3 +330,41 @@
   -webkit-user-select: text;
   user-select: text;
 }
+
+:global(:root[data-form-factor="phone"]) {
+  .page {
+    min-height: 300px;
+  }
+  .toolbar,
+  .search {
+    margin-inline: 0;
+  }
+  .toolbar,
+  .languageHeader {
+    --size-icon-button-small: var(--h-list-row);
+  }
+  .language {
+    padding: var(--space-1) 0 var(--space-4);
+  }
+  .languageHeader,
+  .detailsHeader,
+  .detailsText {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+  .detailsText {
+    flex-basis: 156px;
+  }
+  .groupTitle {
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+  .rowMain,
+  .tableMain {
+    min-height: 44px;
+  }
+  .languageHeader button,
+  .detailsHeader button {
+    min-height: var(--h-list-row);
+  }
+}
