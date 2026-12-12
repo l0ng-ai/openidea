@@ -5,8 +5,8 @@
 //! jdtls is started on demand for the module, so a run configuration works
 //! without a Java editor open.
 
-use crate::LspManager;
 use crate::server::{Running, Server};
+use crate::{LspManager, Target};
 use ide_core::error::{ErrorData, ErrorKind};
 use ide_core::event::LspRefreshKind;
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
@@ -1049,6 +1049,22 @@ impl LspManager {
         arguments: Vec<Value>,
         cancel: &CancellationToken,
     ) -> IdeResult<Value> {
+        let target = self.jdt_class_target(uri, cancel).await?;
+        let params = json!({ "command": command, "arguments": arguments });
+        Self::jdtls_instance_request(
+            &target.server,
+            &target.run,
+            "workspace/executeCommand",
+            params,
+            COMMAND_TIMEOUT,
+            cancel,
+            0,
+        )
+        .await
+    }
+
+    /// Picks a single instance and generation for a class operation with several requests.
+    pub(crate) async fn jdt_class_target(&self, uri: &str, cancel: &CancellationToken) -> IdeResult<Target> {
         let ready_by = ready_by();
         let root = || self.jdtls_server(&self.project_root);
         let tried = parking_lot::Mutex::new(None);
@@ -1082,9 +1098,7 @@ impl LspManager {
                 .await?
                 .ok_or_else(|| IdeError::unavailable("no Java language server (jdtls) is configured"))?,
         };
-        let params = json!({ "command": command, "arguments": arguments });
-        Self::jdtls_instance_request(&server, &run, "workspace/executeCommand", params, COMMAND_TIMEOUT, cancel, 0)
-            .await
+        Ok(Target::new(server, run))
     }
 
     fn jdtls_server(&self, path: &Path) -> Option<Arc<Server>> {

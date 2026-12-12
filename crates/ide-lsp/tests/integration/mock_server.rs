@@ -6737,6 +6737,52 @@ async fn jdt_class_served_by_a_module() -> (Harness, Arc<MockState>, ServerId) {
     (h, s, module)
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn jdt_reload_keeps_the_new_text_provider_when_the_old_module_restarts() {
+    let (h, state, module) = jdt_class_served_by_a_module().await;
+    let root_sources = h.root.join("root-sources.jar");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&root_sources).unwrap());
+    zip.start_file("p/Outer.java", zip::write::SimpleFileOptions::default()).unwrap();
+    let root_source = "package p;\nclass Outer { /* ROOT */ }";
+    std::io::Write::write_all(&mut zip, root_source.as_bytes()).unwrap();
+    zip.finish().unwrap();
+    let module_sources = h.root.join("lib-sources.jar");
+    let encodings = Mutex::new(HashMap::<usize, String>::new());
+    *state.responder.lock() = Some(Arc::new(move |s: &MockState, method: &str, params: &Value| {
+        if method != "workspace/executeCommand" {
+            return None;
+        }
+        let launch = s.commands_by_launch.lock().last().unwrap().0;
+        match params["command"].as_str()? {
+            "java.project.resolveSourceAttachment" => Some(json!({"attributes": {
+                "sourceAttachmentPath": if launch == 2 { &root_sources } else { &module_sources },
+                "sourceAttachmentEncoding": encodings.lock().get(&launch).cloned(),
+                "canEditEncoding": true,
+            }})),
+            "java.project.updateSourceAttachment" => {
+                let encoding = params["arguments"][0]["attributes"]["sourceAttachmentEncoding"].as_str()?;
+                encodings.lock().insert(launch, encoding.to_owned());
+                Some(json!({"errorMessage": null}))
+            }
+            _ => None,
+        }
+    }));
+
+    h.mgr.stop(module).await.unwrap();
+    let shown = h.mgr.reload_virtual(SERVED_JDT, "utf-8").await.unwrap();
+    assert_eq!(shown.text, root_source);
+    h.open("app/src/Other.java", "class Other {}\n");
+    eventually(|| {
+        state.launches.load(Ordering::SeqCst) == 3 && h.statuses("jdtls").last() == Some(&ServerStatus::Ready)
+    })
+    .await;
+    let before = state.commands_by_launch.lock().len();
+    let reloaded = h.mgr.reload_virtual(SERVED_JDT, "gbk").await.unwrap();
+    let commands = state.commands_by_launch.lock()[before..].to_vec();
+    assert_eq!(reloaded.text, root_source, "{commands:?}");
+    assert!(commands.iter().all(|(launch, _)| *launch == 2), "{commands:?}");
+}
+
 /// When the jdtls that served a `jdt:` class cannot start again, its commands take the root's route,
 /// and the class opens on the instance that last returned it.
 #[tokio::test(flavor = "multi_thread")]
