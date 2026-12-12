@@ -3,12 +3,25 @@
  * dev container. The backend (`openidea-server`) runs there and this window routes its commands
  * to it (platform/remote.ts).
  */
-import { registerActions } from "@/platform/actions";
-import { disconnectRemote, provideBackendBusyPrompt, stopRemoteBackend, useRemote } from "@/platform/remote";
+import { executeAction, registerActions } from "@/platform/actions";
+import { call, commands } from "@/platform/ipc";
+import {
+  disconnectRemote,
+  provideBackendBusyPrompt,
+  stopRemoteBackend,
+  switchRemoteTransport,
+  useRemote,
+} from "@/platform/remote";
 import { lazyComponent } from "@/ui";
-import { maybeEditorService, registerOverlay, registerStatusItem, registerToolWindow } from "@/workbench/contributions";
+import {
+  maybeEditorService,
+  notifications,
+  registerOverlay,
+  registerStatusItem,
+  registerToolWindow,
+} from "@/workbench/contributions";
 import { isStatusItemVisible, setStatusWidgetAvailable, setStatusWidgetVisible } from "@/workbench/statusBarWidgets";
-import { confirm } from "@/workbench/messages";
+import { ask, confirm } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
 import { confirmLeaveProject, useProject } from "@/platform/project";
 import { ConnectHost } from "./ConnectDialog";
@@ -30,7 +43,10 @@ function trackPortsWindow(): () => void {
   const sync = () => {
     const next = useRemote.getState().session;
     const connected =
-      next?.target.kind === "ssh" || next?.target.kind === "wsl" || next?.target.kind === "devContainer";
+      next?.target.kind === "ssh" ||
+      next?.target.kind === "wsl" ||
+      next?.target.kind === "devContainer" ||
+      next?.target.kind === "iroh";
     if (connected && (next !== session || !off)) {
       usePorts.setState({ ports: [] });
       void restorePorts();
@@ -126,12 +142,164 @@ export function activate(): () => void {
         },
       },
       {
+        id: "remote.settings",
+        title: "Remote Development Settings…",
+        description: "Configure boot service, idle timeout, and P2P pairing.",
+        category: "File",
+        keywords: ["remote", "settings", "p2p", "iroh", "boot", "service", "pairing", "ssh"],
+        when: "projectRemote",
+        run: () => void executeAction("file.settings", "tools.remoteDevelopment"),
+      },
+      {
+        id: "remote.pairP2p",
+        title: "Pair Remote Host for P2P",
+        description: "Pairs the active SSH remote host for encrypted P2P (iroh) access in one click.",
+        category: "File",
+        keywords: ["remote", "p2p", "iroh", "pair", "ssh"],
+        when: "projectRemote && !remoteConnectionLost",
+        run: async () => {
+          const paired = await call(commands.irohPairCurrentSsh());
+          notifications().notify({
+            level: "info",
+            title: tx("P2P Host Paired"),
+            body: tx`Paired ${paired.name}. You can now switch to P2P from the status bar.`,
+          });
+        },
+      },
+      {
+        id: "remote.unpairP2p",
+        title: "Unpair Remote Host from P2P",
+        description: "Forgets the paired P2P (iroh) entry for the current remote host.",
+        category: "File",
+        keywords: ["remote", "p2p", "iroh", "unpair", "forget"],
+        when: "projectRemote",
+        run: async ({ arg }) => {
+          let hostId = typeof arg === "string" && arg ? arg : null;
+          if (!hostId) {
+            const session = useRemote.getState().session;
+            if (session?.target.kind === "ssh") {
+              const sshConfig = session.target.config;
+              const hosts = await commands.irohHosts();
+              hostId = hosts.find((h) => h.sshConfig === sshConfig)?.id ?? null;
+            } else if (session?.target.kind === "iroh") {
+              hostId = session.target.host;
+            }
+          }
+          if (hostId) await call(commands.irohForgetHost(hostId));
+        },
+      },
+      {
+        id: "remote.switchToP2p",
+        title: "Switch Remote Connection to P2P",
+        description: "Switches this remote window from SSH to iroh P2P on the same running host daemon.",
+        category: "File",
+        keywords: ["remote", "p2p", "iroh", "switch", "transport"],
+        when: "projectRemote && !remoteConnectionLost",
+        run: async ({ arg }) => {
+          const session = useRemote.getState().session;
+          let hostId = typeof arg === "string" && arg ? arg : null;
+          if (!hostId && session?.target.kind === "ssh") {
+            const sshConfig = session.target.config;
+            const hosts = await commands.irohHosts();
+            hostId = hosts.find((h) => h.sshConfig === sshConfig)?.id ?? null;
+          }
+          if (!hostId) {
+            notifications().notify({
+              level: "warning",
+              title: tx("Switch to P2P"),
+              body: tx("Pair this SSH host for P2P first before switching transports."),
+            });
+            return;
+          }
+          if (session?.target.kind === "ssh") {
+            useRemote.setState({ reconnecting: true });
+            let probe;
+            try {
+              probe = await call(commands.irohProbeHost(hostId));
+            } finally {
+              useRemote.setState({ reconnecting: false });
+            }
+            if (!probe.direct) {
+              const choice = await ask({
+                title: tx("Switch to Relayed P2P?"),
+                body: probe.customRelay
+                  ? tx(
+                      "Direct UDP P2P could not be established. Traffic will route through your configured custom iroh relay. Keep SSH or continue over the relay?",
+                    )
+                  : tx(
+                      "Direct UDP P2P could not be established (NAT or firewall blocked hole-punching). Switching will route traffic through the public iroh relay, which may throttle bulk transfers and increase latency. Keep SSH or continue over the relay?",
+                    ),
+                icon: "warning",
+                cancel: false,
+                buttons: [
+                  { id: "ssh", label: tx("Keep SSH"), primary: true },
+                  { id: "relay", label: tx("Continue over Relay") },
+                ],
+              });
+              if (choice.button !== "relay") return;
+            }
+          }
+          await switchRemoteTransport({ kind: "iroh", host: hostId });
+        },
+      },
+      {
+        id: "remote.switchToSsh",
+        title: "Switch Remote Connection to SSH",
+        description: "Switches this remote window from iroh P2P back to SSH on the same running host daemon.",
+        category: "File",
+        keywords: ["remote", "ssh", "p2p", "iroh", "switch", "transport"],
+        when: "projectRemote && !remoteConnectionLost",
+        run: async ({ arg }) => {
+          const session = useRemote.getState().session;
+          let sshId = typeof arg === "string" && arg ? arg : null;
+          if (!sshId && session?.target.kind === "iroh") {
+            const hostId = session.target.host;
+            const hosts = await commands.irohHosts();
+            sshId = hosts.find((h) => h.id === hostId)?.sshConfig ?? null;
+          }
+          if (!sshId) {
+            notifications().notify({
+              level: "warning",
+              title: tx("Switch to SSH"),
+              body: tx("Link an SSH configuration in Remote Development Settings before switching to SSH."),
+            });
+            return;
+          }
+          if (session?.target.kind === "iroh") {
+            await call(commands.irohLinkSsh(session.target.host, sshId)).catch(() => {});
+          }
+          await switchRemoteTransport({ kind: "ssh", config: sshId });
+        },
+      },
+      {
+        id: "remote.installBootService",
+        title: "Install Remote Boot Service",
+        description: "Registers openidea-server --serve to start in idle standby when the remote host boots.",
+        category: "File",
+        keywords: ["remote", "boot", "service", "systemd", "launchd", "p2p", "iroh"],
+        when: "projectRemote && !remoteConnectionLost",
+        run: async () => {
+          await call(commands.remoteServiceInstall());
+        },
+      },
+      {
+        id: "remote.uninstallBootService",
+        title: "Uninstall Remote Boot Service",
+        description: "Stops and removes the openidea-server --serve boot service on the remote host.",
+        category: "File",
+        keywords: ["remote", "boot", "service", "systemd", "launchd", "uninstall"],
+        when: "projectRemote && !remoteConnectionLost",
+        run: async () => {
+          await call(commands.remoteServiceUninstall());
+        },
+      },
+      {
         id: "remote.connect",
         title: "Remote Development…",
         description: "Opens a project on an SSH host, in WSL, or in a dev container.",
         category: "File",
         icon: "remote",
-        keywords: ["ssh", "remote", "server", "gateway", "connect", "host"],
+        keywords: ["ssh", "remote", "server", "gateway", "connect", "host", "p2p", "iroh"],
         run: () => showConnect(),
       },
       {

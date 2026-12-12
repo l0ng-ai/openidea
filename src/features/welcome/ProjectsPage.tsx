@@ -22,6 +22,7 @@ import {
   T,
 } from "@/ui";
 import { askRemoveRecent, groupMenu, ProjectBadge, recentMenu, unavailableTitle } from "./RecentList";
+import { RemoteKindTag } from "@/workbench/ProjectBadge";
 import { openRecent, recentRows, setGroupExpanded, useRecent, type RecentMatch, type RecentRow } from "./recent";
 import { projectWindowOverride } from "@/workbench/projectWindow";
 import type { RecentProjectGroup } from "@/platform/ipc";
@@ -283,7 +284,7 @@ function ProjectRow({
       id={id}
       role="option"
       aria-selected={selected}
-      title={unavailableTitle(m.project) ?? m.project.path}
+      title={unavailableTitle(m.project) ?? (m.remote ? `${m.remote.kindLabel}: ${m.displayPath}` : m.project.path)}
       className={clsx(styles.project, nested && styles.projectNested, selected && styles.projectSelected)}
       onMouseDown={(e) => e.preventDefault()}
       onClick={(e) => {
@@ -303,12 +304,15 @@ function ProjectRow({
         missing={!!m.project.missing}
       />
       <span className={styles.projectText}>
-        <HighlightedText
-          className={clsx(styles.projectName, m.project.missing && styles.unavailable)}
-          text={m.project.name}
-          indices={m.nameMatch}
-          tone="strong"
-        />
+        <span className={styles.projectTop}>
+          <HighlightedText
+            className={clsx(styles.projectName, m.project.missing && styles.unavailable)}
+            text={m.project.name}
+            indices={m.nameMatch}
+            tone="strong"
+          />
+          {m.remote && <RemoteKindTag kind={m.remote.kind} label={m.remote.kindLabel} />}
+        </span>
         {stage ? (
           <span className={styles.projectPath} role="status">
             {stage}

@@ -34,6 +34,7 @@ mod python_signature;
 pub mod relay;
 mod requests;
 pub mod rpc;
+pub mod server_boot;
 pub mod settings_webdav;
 pub mod shell_env;
 pub(crate) mod singleflight;

@@ -447,6 +447,14 @@ ios_simulator_log                            trusted            desktop      bin
 ios_simulator_open_app                       trusted            project_host bindings async
 ios_simulator_shutdown                       trusted            project_host bindings async
 ios_simulators                               trusted            project_host bindings async
+iroh_bootstrap_list                          always             desktop      bindings async
+iroh_forget_host                             always             desktop      bindings async
+iroh_hosts                                   always             desktop      bindings sync
+iroh_link_ssh                                always             desktop      bindings sync
+iroh_link_status                             always             desktop      bindings sync
+iroh_pair_current_ssh                        trusted            desktop      bindings async
+iroh_pair_host                               always             desktop      bindings async
+iroh_probe_host                              always             desktop      bindings async
 java_build_workspace                         trusted            project_host bindings async
 java_debug_adapter                           trusted            project_host bindings async
 java_debug_server                            trusted            project_host bindings async
@@ -739,6 +747,9 @@ remote_of                                    always             project_host bin
 remote_open                                  always             project_host bindings async
 remote_rename                                trusted            project_host bindings async
 remote_resolve_root                          always             project_host bindings async
+remote_service_install                       trusted            desktop      bindings async
+remote_service_status                        always             desktop      bindings async
+remote_service_uninstall                     trusted            desktop      bindings async
 remote_stop_backend                          always             desktop      bindings async
 remote_stop_forwarding                       trusted            desktop      bindings async
 remote_trust_remove_location                 always             desktop      bindings sync

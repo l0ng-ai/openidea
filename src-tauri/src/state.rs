@@ -24,6 +24,8 @@ pub struct AppState {
     pub askpass: Option<ide_ssh::askpass::AskpassServer>,
     /// Remote development connections, by window label.
     pub remote_dev: crate::remote_dev::Connections,
+    /// Paired remote hosts reachable over iroh P2P.
+    pub iroh: Arc<crate::remote_iroh::RemoteIroh>,
     /// Phones paired with this desktop, and their connections.
     pub mobile: Arc<crate::mobile::Mobile>,
     /// Built-in loopback HTTP `/api/file/<path>:<line>` server.
@@ -143,6 +145,7 @@ impl AppState {
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
+            iroh: Arc::new(crate::remote_iroh::RemoteIroh::new(&config_dir, &data_dir)),
             mobile,
             built_in_server: crate::built_in_server::BuiltInServer::default(),
             host,

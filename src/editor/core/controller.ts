@@ -55,7 +55,7 @@ import { windowBackgroundHex } from "@/workbench/theme";
 import { chooseSavePath } from "@/platform/choosePath";
 import type { DialogFilter as SaveDialogFilter } from "@/platform/dialog";
 import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
-import { isRemoteWindow, projectLocation } from "@/platform/remote";
+import { isRemoteWindow, projectLocation, takeTransportSwitchSource } from "@/platform/remote";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { fileIconName, type MenuItem } from "@/ui";
 import {
@@ -456,9 +456,15 @@ export class EditorController implements SlotHost {
         const scope = projectLocation(s.project?.root);
         // Entering or leaving LightEdit replaces the backend's documents too.
         if (scope !== prevScope || s.lightEdit !== prevLight || (s.opening && s.project !== previous.project)) {
+          const oldScope = prevScope;
           prevScope = scope;
           prevLight = s.lightEdit;
           this.saveSession();
+          const carriedFrom = takeTransportSwitchSource();
+          if (carriedFrom && scope && carriedFrom === oldScope) {
+            const carried = loadSession(carriedFrom);
+            if (carried) storeSession(scope, carried);
+          }
           this.sessionRoot = null;
           const generation = ++this.projectGeneration;
           const documents = customDocuments(useTabs.getState(), useContributions.getState().editorKinds);

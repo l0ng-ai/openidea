@@ -136,6 +136,74 @@ fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Computes the 16-byte ASCII hex build identifier of the current `openidea-server` binary.
+pub fn current_build_id() -> Result<(BuildId, String), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot locate openidea-server: {e}"))?;
+    let mut hasher = blake3::Hasher::new();
+    hasher
+        .update_reader(File::open(&exe).map_err(|e| format!("cannot open openidea-server: {e}"))?)
+        .map_err(|e| format!("cannot identify openidea-server build: {e}"))?;
+    let hex = hasher.finalize().to_hex();
+    let build_str = hex.as_str()[..16].to_owned();
+    let build: BuildId = build_str.as_bytes().try_into().map_err(|_| "invalid build id length".to_owned())?;
+    Ok((build, build_str))
+}
+
+/// Retires an idle host daemon (no active clients or live work) so an OS boot service (`--serve`)
+/// can take over the socket cleanly. Returns `Ok(true)` when no daemon is left serving the socket,
+/// `Ok(false)` when a daemon is actively serving clients/projects and was left untouched.
+pub fn handoff_idle_host(base: &Path) -> Result<bool, String> {
+    let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    if !paths.socket.exists() {
+        return Ok(true);
+    }
+    let _lock = lock(&paths)?;
+    // 16-byte non-hex sentinel guaranteed never to equal any blake3 hex build id: triggers the
+    // daemon's built-in idle-retirement path while leaving busy daemons untouched.
+    match existing_daemon(&paths, "service-handoff!") {
+        Ok(None) => Ok(true),
+        Ok(Some(_)) => Ok(false),
+        Err(e) if e.contains(rpc::OTHER_BUILD_BUSY) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Connects to the host's running daemon if one is alive for this build; returns `Ok(None)` if not running.
+pub fn connect_existing_host(base: &Path) -> Result<Option<UnixStream>, String> {
+    let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    let (_, build_str) = current_build_id()?;
+    let _lock = lock(&paths)?;
+    existing_daemon(&paths, &build_str)
+}
+
+/// Connects to the host's running daemon, spawning one detached if none is listening.
+pub fn connect_or_spawn_host(base: &Path, replace: bool) -> Result<UnixStream, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot locate openidea-server: {e}"))?;
+    let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    let (_, build_str) = current_build_id()?;
+    connect_or_spawn(&exe, &paths, &build_str, replace)
+}
+
+/// Prepares the host socket for foreground `--serve` mode, removing any stale socket and refusing
+/// to clobber an already-active same-build daemon.
+pub fn prepare_foreground_socket(base: &Path, replace: bool) -> Result<(PathBuf, BuildId), String> {
+    let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    let (build, build_str) = current_build_id()?;
+    let _lock = lock(&paths)?;
+    match existing_daemon(&paths, &build_str) {
+        Ok(Some(_)) => return Err(format!("openidea-server is already serving at {}", paths.socket.display())),
+        Ok(None) => {}
+        Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => stop_daemon(&paths.socket)?,
+        Err(e) => return Err(e),
+    }
+    match std::fs::remove_file(&paths.socket) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot remove stale socket {}: {e}", paths.socket.display())),
+    }
+    Ok((paths.socket, build))
+}
+
 /// Connects to the daemon (spawning it if needed) and bridges `input` / `output` to its Unix
 /// socket. With `replace`, a daemon of another build that refuses to retire is stopped first,
 /// and so is an earlier version's daemon still serving `project_path`.
@@ -150,14 +218,9 @@ pub fn attach(
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate openidea-server: {e}"))?;
     let legacy = paths_for(base, home, project_path).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
     let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
-    let mut hasher = blake3::Hasher::new();
-    hasher
-        .update_reader(File::open(&exe).map_err(|e| format!("cannot open openidea-server: {e}"))?)
-        .map_err(|e| format!("cannot identify openidea-server build: {e}"))?;
-    let hex = hasher.finalize().to_hex();
-    let build = &hex.as_str()[..16];
-    retire_project_daemon(&legacy, build, replace)?;
-    let stream = connect_or_spawn(&exe, &paths, build, replace)?;
+    let (_, build) = current_build_id()?;
+    retire_project_daemon(&legacy, &build, replace)?;
+    let stream = connect_or_spawn(&exe, &paths, &build, replace)?;
     bridge(stream, input, output).map_err(|e| format!("daemon relay failed: {e}"))
 }
 

@@ -333,11 +333,11 @@ describe("Welcome › Projects", () => {
     await renderWelcome();
     const options = () => screen.getAllByRole("option");
     expect(options().map((o) => o.textContent)).toEqual([
-      expect.stringContaining("openidea_alldev@devbox:22:/home/coder/git/openidea_all"),
+      expect.stringContaining("openidea_allSSHdev@devbox:22:/home/coder/git/openidea_all"),
       expect.stringContaining("gocommon~/git/gocommonmain"),
-      expect.stringContaining("gocommondev@devbox:22:/home/coder/git/gocommon"),
+      expect.stringContaining("gocommonSSHdev@devbox:22:/home/coder/git/gocommon"),
       expect.stringContaining("openidea_all~/git/openidea_all"),
-      expect.stringContaining("openidea_allUbuntu:/home/me/git/openidea_all"),
+      expect.stringContaining("openidea_allWSLUbuntu:/home/me/git/openidea_all"),
     ]);
     expect(options().map((o) => !!o.querySelector("[data-remote-badge]"))).toEqual([true, false, true, false, true]);
     expect(options().every((o) => !o.hasAttribute("aria-expanded"))).toBe(true);
@@ -390,13 +390,48 @@ describe("Welcome › Projects", () => {
         .getAllByRole("option")
         .map((o) => o.textContent);
       expect(texts).toEqual([
-        expect.stringContaining("gocommonmbp.local:/Users/me/git/gocommon"),
+        expect.stringContaining("gocommonSSHmbp.local:/Users/me/git/gocommon"),
         expect.stringContaining("openidea_all~/git/openidea_all"),
       ]);
     } finally {
       useRecentPopup.setState({ open: false });
       useRemote.setState({ session: null });
     }
+  });
+
+  it("differentiates SSH and P2P entries for the same project with transport tags and avatar kinds", async () => {
+    recent = [];
+    localStorage.setItem(
+      "openidea.remote.recent",
+      JSON.stringify([
+        {
+          target: { kind: "ssh", config: "workstation" },
+          path: "/home/dev/git/openidea_all",
+          name: "openidea_all",
+          host: "dev@dev-workstation.local",
+          openedAtMs: 200,
+        },
+        {
+          target: { kind: "iroh", host: "abcd1234" },
+          path: "/home/dev/git/openidea_all",
+          name: "openidea_all",
+          host: "dev-workstation",
+          openedAtMs: 100,
+        },
+      ]),
+    );
+    await renderWelcome();
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options[0]!.querySelector('[data-remote-badge][data-remote-kind="ssh"]')).not.toBeNull();
+    expect(within(options[0]!).getByText("SSH")).toBeTruthy();
+    expect(options[1]!.querySelector('[data-remote-badge][data-remote-kind="iroh"]')).not.toBeNull();
+    expect(within(options[1]!).getByText("P2P")).toBeTruthy();
+
+    const search = screen.getByLabelText("Search projects");
+    fireEvent.change(search, { target: { value: "p2p" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(within(screen.getAllByRole("option")[0]!).getByText("P2P")).toBeTruthy();
   });
 });
 

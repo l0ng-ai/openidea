@@ -50,6 +50,7 @@ describe("remote folder browser", () => {
 
 const ssh = (config: string) => ({ kind: "ssh", config }) as const;
 const wsl = (distro: string) => ({ kind: "wsl", distro }) as const;
+const iroh = (host: string) => ({ kind: "iroh", host }) as const;
 const container = (folder: string) => ({ kind: "devContainer", folder, config: "" }) as const;
 
 describe("remote project locations", () => {
@@ -79,6 +80,13 @@ describe("remote project locations", () => {
       target,
       path: "/workspaces/app",
     });
+  });
+
+  it("round-trip a P2P (iroh) host endpoint id and the path", () => {
+    const loc = remoteLocation(iroh("abc123endpoint"), "/home/me/app");
+    expect(loc).toBe("iroh://abc123endpoint/home/me/app");
+    expect(parseRemoteLocation(loc)).toEqual({ target: iroh("abc123endpoint"), path: "/home/me/app" });
+    expect(parseRemoteLocation("iroh://abc123endpoint")).toBeNull();
   });
 
   it("remembers recent remote projects most recent first, once each", () => {
@@ -151,5 +159,10 @@ it("migrates a snapshot taken before WSL support, and never trusts a WSL distrib
 it("labels the status bar with the transport and where the project runs", () => {
   expect(remoteBadge({ target: wsl("Ubuntu"), host: "Ubuntu" })).toBe("WSL: Ubuntu");
   expect(remoteBadge({ target: ssh("a"), host: "me@a:22" })).toBe("SSH: me@a:22");
+  expect(remoteBadge({ target: iroh("abc123endpoint"), host: "home-box" })).toBe("P2P: home-box");
+  expect(remoteBadge({ target: iroh("abc123endpoint"), host: "home-box" }, { direct: true })).toBe("P2P: home-box");
+  expect(remoteBadge({ target: iroh("abc123endpoint"), host: "home-box" }, { direct: false })).toBe(
+    "P2P (Relay): home-box",
+  );
   expect(remoteBadge({ target: container("/w/app"), host: "app" })).toBe("Dev Container: app");
 });
