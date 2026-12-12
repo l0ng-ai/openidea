@@ -13594,5 +13594,19 @@
   "The project has no Packages/manifest.json": "此项目没有 Packages/manifest.json",
   "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json 不是有效的包清单",
   "This is not a Unity project": "这不是 Unity 项目",
-  "Save Packages/manifest.json first, then try again.": "请先保存 Packages/manifest.json，然后重试。"
+  "Save Packages/manifest.json first, then try again.": "请先保存 Packages/manifest.json，然后重试。",
+  "Live Preview": "实时预览",
+  "Toggle task": "切换任务",
+  "Edit source": "编辑源码",
+  "Rendering diagram…": "正在渲染图表…",
+  "Align left": "左对齐",
+  "Align center": "居中对齐",
+  "Align right": "右对齐",
+  "Insert Row": "插入行",
+  "Insert Column": "插入列",
+  "Delete Column": "删除列",
+  "Delete Table": "删除表格",
+  "Edit table source": "编辑表格源码",
+  "Done editing source": "返回表格视图",
+  "Table cell": "表格单元格"
 }

@@ -1,0 +1,8 @@
+<!-- OpenIDEA: Markdown Live Preview (rich in-place editor) -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M12.5 7.5V4C12.5 3.17157 11.8284 2.5 11 2.5H4C3.17157 2.5 2.5 3.17157 2.5 4V12C2.5 12.8284 3.17157 13.5 4 13.5H7" stroke="#6C707E" stroke-linecap="round"/>
+<rect x="4.5" y="4.75" width="6" height="1.25" rx="0.5" fill="#6C707E"/>
+<rect x="4.5" y="7.5" width="4.5" height="1" rx="0.5" fill="#6C707E"/>
+<rect x="4.5" y="10" width="3" height="1" rx="0.5" fill="#6C707E"/>
+<path d="M13.5 9.25L14.5 10.25L10.5 14.25L9 14.5L9.25 13L13.5 9.25Z" stroke="#6C707E" stroke-linejoin="round"/>
+</svg>

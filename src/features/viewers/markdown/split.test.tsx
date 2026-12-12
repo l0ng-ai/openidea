@@ -43,6 +43,11 @@ describe("Markdown split resizer", () => {
     expect(screen.getByTestId("editor-probe")).toBeInTheDocument();
     expect(mounts).toBe(1);
 
+    act(() => setMarkdownMode("t", "live"));
+    expect(screen.queryByRole("separator", { name: "Resize Markdown preview" })).toBeNull();
+    expect(screen.getByTestId("editor-probe")).toBeInTheDocument();
+    expect(mounts).toBe(1);
+
     act(() => setMarkdownMode("t", "editor"));
     expect(screen.queryByRole("separator", { name: "Resize Markdown preview" })).toBeNull();
     expect(screen.getByTestId("editor-probe")).toBeInTheDocument();
