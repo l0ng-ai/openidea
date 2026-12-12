@@ -51,7 +51,7 @@ export async function readManyFileLines(
         );
       });
     } catch {
-      queue.push(...onDisk);
+      for (const p of onDisk) queue.push(p);
     }
   } else queue.push(...onDisk);
   const worker = async () => {

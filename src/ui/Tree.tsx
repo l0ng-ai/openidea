@@ -525,7 +525,8 @@ export function Tree<T>(props: TreeProps<T>) {
       const stack = [...(getChildren(row.node) ?? [])];
       while (next.size && stack.length) {
         const n = stack.pop()!;
-        if (next.delete(getKey(n)) || isExpandable(n)) stack.push(...(getChildren(n) ?? []));
+        // One push per child: spreading a huge folder's children as call arguments overflows the stack.
+        if (next.delete(getKey(n)) || isExpandable(n)) for (const c of getChildren(n) ?? []) stack.push(c);
       }
     }
     if (!expandedControlled) setExpandedInner(next);
