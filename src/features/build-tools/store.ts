@@ -691,6 +691,8 @@ export async function unlinkGradleProjects(buildDir: string | null) {
 
 /** Links independent sbt builds without changing their files or build definitions. */
 export async function linkSbtProjects() {
+  // Like linkGradleProjects: a pick must not survive a model reload or unlink (which
+  // bumps the generation), but linking itself must not invalidate a concurrent link.
   const gen = generation;
   const root = useProject.getState().project?.root;
   if (
@@ -716,6 +718,9 @@ export async function linkSbtProjects() {
 export async function unlinkSbtProjects(buildDir: string | null) {
   const expectedGeneration = generation;
   const { root, model } = useBuild.getState();
+  // Mirrors unlinkGradleProjects (minus its sync teardown): no trusted check, the
+  // backend's require_trust is the gate; ++generation invalidates in-flight links.
+
   const build = model?.sbt?.find((b) => b.dir === buildDir);
   if (
     !root ||

@@ -579,6 +579,7 @@ fn linked_gradle_paths(
     let mut linked = Vec::new();
     for path in existing {
         let normalized = ide_build::gradle::normalize_linked_projects(root, std::slice::from_ref(&path))
+            // A folder deleted since it was linked still keeps its saved entry.
             .unwrap_or_else(|_| vec![path]);
         for path in normalized {
             if !linked.contains(&path) {
@@ -658,6 +659,7 @@ fn linked_sbt_paths(
         .unwrap_or_else(|| ide_build::sbt::load_linked(root, settings).into_iter().map(|b| b.dir).collect());
     let mut linked = Vec::new();
     for path in existing {
+        // A folder deleted since it was linked still keeps its saved entry.
         let normalized =
             ide_build::sbt::normalize_linked_projects(root, std::slice::from_ref(&path)).unwrap_or_else(|_| vec![path]);
         for path in normalized {
