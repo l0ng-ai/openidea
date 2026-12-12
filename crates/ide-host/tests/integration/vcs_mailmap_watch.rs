@@ -78,7 +78,7 @@ async fn assert_follows_the_edit(host: &Host, root: &Path, seen: &Mutex<Vec<Path
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let root = dunce::canonicalize(root).unwrap();
-    assert_eq!(*seen.lock().unwrap(), [root.clone()], "the Log was not told about the edit");
+    assert_eq!(*seen.lock().unwrap(), [root], "the Log was not told about the edit");
     // What the Log reloads on that event.
     assert_eq!(log(&filter).await.unwrap().len(), 2);
     assert_eq!(authors(log(&page).await.unwrap()), ["Canonical Name", "Canonical Name"]);
