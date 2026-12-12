@@ -833,6 +833,39 @@ it("checks the child file even when a directory is itself named pom.xml", async 
   expect(item).toMatchObject({ arg: { path: "/p/pom.xml/pom.xml" } });
 });
 
+const mavenItems = (ctx: { paths: string[]; dirs: boolean[] }) =>
+  menuGroupItems("projectView", ctx).filter((i) => i.kind === "action" && i.action.startsWith("maven."));
+
+it.each(["/p/b", "/p/c"])("keeps the later probe for %s when an earlier menu builds first", async (path) => {
+  let finishFirst!: (kind: string) => void;
+  let finishLater!: (kind: string) => void;
+  mocks.kind
+    .mockImplementationOnce(() => new Promise((resolve) => (finishFirst = resolve)))
+    .mockImplementationOnce(() => new Promise((resolve) => (finishLater = resolve)));
+  const first = { paths: ["/p/b"], dirs: [true] };
+  const later = { paths: [path], dirs: [true] };
+  const firstProbe = prepareMenuGroups("projectView", first);
+  const laterProbe = prepareMenuGroups("projectView", later);
+  expect(mavenItems(first)).toEqual([]);
+  finishLater("file");
+  await laterProbe;
+  expect(mavenItems(later)).toMatchObject([{ action: "maven.addFileAsProject", arg: { path: `${path}/pom.xml` } }]);
+  finishFirst("file");
+  await firstProbe;
+});
+
+it("does not offer a folder to a menu built without preparing it", async () => {
+  mocks.kind.mockResolvedValue("file");
+  expect(await folderActions("/p/b")).toHaveLength(1);
+  expect(mavenItems({ paths: ["/p/b"], dirs: [true] })).toEqual([]);
+});
+
+it("does not offer a folder whose POM was removed since an earlier menu", async () => {
+  mocks.kind.mockResolvedValueOnce("file").mockRejectedValueOnce(new Error("gone"));
+  expect(await folderActions("/p/b")).toHaveLength(1);
+  expect(await folderActions("/p/b")).toEqual([]);
+});
+
 it("does not offer a folder the probe of an earlier right-click found", async () => {
   let finish!: (kind: string) => void;
   mocks.kind.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve))).mockResolvedValue("dir");
