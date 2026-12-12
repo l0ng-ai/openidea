@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
+import { _provideDocumentAttacher } from "@/editor/api";
+import { createMemoryBackend } from "@/editor/core/backend";
+import { attachDocument } from "@/editor/core/model/attachment";
+import { DocumentManager, useDocMeta } from "@/editor/core/model/document";
 import type { Settings } from "@/bindings";
-import { registerAction } from "@/platform/actions";
+import { registerVcsActions } from "../actions";
+import { getContext, setContext } from "@/platform/context";
+import { onActionExecuted, registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { ContextMenuHost } from "@/ui";
 import { allInOneDiff, setAllInOneDiff } from "../allInOneDiff";
@@ -62,8 +69,10 @@ const stagingData: DiffData = {
 
 const cleanups: Array<() => void> = [];
 
-function register(id: string, title: string, run: () => void = () => {}) {
-  cleanups.push(registerAction({ id, title, run }));
+function registerWindowAction() {
+  const available = getContext().vcsAvailable;
+  setContext("vcsAvailable", true);
+  cleanups.push(() => setContext("vcsAvailable", available), registerVcsActions());
 }
 
 function setSettings(vcs?: Partial<{ diffAsEditorTab: boolean; commit: { nonModal?: boolean } }>) {
@@ -90,24 +99,10 @@ afterEach(() => {
 });
 
 describe("Diff placement settings menu", () => {
-  it("shows both options in the DiffEditor gear menu with the active default checked", async () => {
-    register("vcs.showDiffInNewWindow", "Show Diff in New Window");
-    render(
-      <>
-        <DiffEditor input={diffInput(diffData)} />
-        <ContextMenuHost />
-      </>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    const inTab = await screen.findByRole("menuitemcheckbox", { name: "Show Diff in Editor Tab" });
-    const inWindow = screen.getByRole("menuitemcheckbox", { name: "Show Diff in Separate Window" });
-    expect(inTab).toHaveAttribute("aria-checked", "true");
-    expect(inWindow).toHaveAttribute("aria-checked", "false");
-  });
-
-  it("persists Separate Window globally, turns off all-in-one diff, opens the window and closes the tab", async () => {
-    register("vcs.showDiffInNewWindow", "Show Diff in New Window");
+  it("persists Separate Window globally, preserves all-in-one diff, opens the window and closes the tab", async () => {
+    registerWindowAction();
+    const executed = vi.fn();
+    cleanups.push(onActionExecuted(executed));
     setAllInOneDiff(true);
     const onClose = vi.fn();
     render(
@@ -118,51 +113,98 @@ describe("Diff placement settings menu", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Show Diff in Separate Window" }));
+    const move = await screen.findByRole("menuitem", { name: "Show Diff in Separate Window" });
+    expect(screen.queryByText("Show Diff in Editor Tab")).toBeNull();
+    fireEvent.click(move);
 
     await waitFor(() => expect(mocks.showDiffWindow).toHaveBeenCalledOnce());
     expect(mocks.settingsSet).toHaveBeenCalledExactlyOnceWith("global", "vcs.diffAsEditorTab", "false");
-    expect(allInOneDiff()).toBe(false);
-    expect(mocks.showDiffWindow.mock.calls[0]![0]).toMatchObject({ path: "/p/a.ts" });
+    expect(allInOneDiff()).toBe(true);
+    expect(executed.mock.calls.map(([id]) => id)).toContain("vcs.showDiffInNewWindow");
+    expect(mocks.showDiffWindow.mock.calls[0]![0]).toBe(diffData);
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("hides the move when the existing window action is disabled", () => {
+    registerWindowAction();
+    setContext("vcsAvailable", false);
+    expect(diffPlacementMenuItems({ data: diffData, onClose: vi.fn() })).toEqual([]);
+  });
+
   it("keeps the editor tab open when opening the separate window fails", async () => {
-    register("vcs.showDiffInNewWindow", "Show Diff in New Window");
+    registerWindowAction();
     mocks.showDiffWindow.mockResolvedValueOnce(false);
     const onClose = vi.fn();
     const items = diffPlacementMenuItems({ data: diffData, onClose });
-    const separate = items.find((i) => "id" in i && i.id === "diffInSeparateWindow") as { run: () => void };
+    const separate = items.find((i) => "id" in i && i.id === "vcs.showDiffInNewWindow") as { run: () => void };
 
     separate.run();
     await waitFor(() => expect(mocks.showDiffWindow).toHaveBeenCalledOnce());
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("clears a project-layer override when writing the global setting does not take effect", async () => {
-    register("vcs.showDiffInNewWindow", "Show Diff in New Window");
+  it("updates a conflicting project-layer override when writing the global setting does not take effect", async () => {
+    registerWindowAction();
     mocks.settingsSet
       .mockResolvedValueOnce({ status: "ok", data: { vcs: { diffAsEditorTab: true } } })
       .mockResolvedValueOnce({ status: "ok", data: { vcs: { diffAsEditorTab: false } } });
 
-    const items = diffPlacementMenuItems({ data: diffData });
-    const separate = items.find((i) => "id" in i && i.id === "diffInSeparateWindow") as { run: () => void };
+    const items = diffPlacementMenuItems({ data: diffData, onClose: vi.fn() });
+    const separate = items.find((i) => "id" in i && i.id === "vcs.showDiffInNewWindow") as { run: () => void };
     separate.run();
 
     await waitFor(() => expect(mocks.settingsSet).toHaveBeenCalledTimes(2));
     expect(mocks.settingsSet).toHaveBeenNthCalledWith(1, "global", "vcs.diffAsEditorTab", "false");
-    expect(mocks.settingsSet).toHaveBeenNthCalledWith(2, "project", "vcs.diffAsEditorTab", "null");
+    expect(mocks.settingsSet).toHaveBeenNthCalledWith(2, "project", "vcs.diffAsEditorTab", "false");
+  });
+
+  it("keeps the working copy open when the backend cannot confirm its edits", async () => {
+    registerWindowAction();
+    const onClose = vi.fn();
+    const backend = createMemoryBackend({ [diffData.path]: "original" });
+    const save = vi.spyOn(backend, "save");
+    vi.spyOn(backend, "edit").mockRejectedValue(new Error("unreachable"));
+    const snapshot = vi.spyOn(backend, "snapshot").mockRejectedValue(new Error("unreachable"));
+    const manager = new DocumentManager(
+      backend,
+      { settings: () => ({ files: { autoSave: false } }), notify: vi.fn() },
+      () => {},
+    );
+    manager.start();
+    _provideDocumentAttacher((path, options) => attachDocument(manager, path, options));
+    cleanups.push(() => {
+      manager.stop();
+      _provideDocumentAttacher(null);
+      useDocMeta.setState({}, true);
+    });
+    const input = diffInput({ ...diffData, right: { type: "worktree" } });
+    render(
+      <>
+        <DiffEditor input={input} onClose={onClose} />
+        <ContextMenuHost />
+      </>,
+    );
+    const view = EditorView.findFromDOM(await screen.findByText("original"))!;
+    act(() => view.dispatch({ changes: { from: 0, to: 8, insert: "draft" } }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Show Diff in Separate Window" }));
+    await waitFor(() => expect(snapshot).toHaveBeenCalled());
+    expect(view.state.doc.toString()).toBe("draft");
+    expect(mocks.showDiffWindow).not.toHaveBeenCalled();
+    expect(mocks.settingsSet).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("aborts moving to a separate window when flushing staged edits fails", async () => {
-    register("vcs.showDiffInNewWindow", "Show Diff in New Window");
+    registerWindowAction();
     const onClose = vi.fn();
     const items = diffPlacementMenuItems({
       data: diffData,
       beforeOpenWindow: () => Promise.reject(new Error("staged conflict")),
       onClose,
     });
-    const separate = items.find((i) => "id" in i && i.id === "diffInSeparateWindow") as { run: () => void };
+    const separate = items.find((i) => "id" in i && i.id === "vcs.showDiffInNewWindow") as { run: () => void };
     separate.run();
 
     await Promise.resolve();
@@ -175,38 +217,34 @@ describe("Diff placement settings menu", () => {
     mocks.aux = { kind: "diff", parent: "main" };
     setSettings({ diffAsEditorTab: false });
     const toEditor = vi.fn();
-    register("vcs.showDiffInEditorTab", "Show Diff in Editor Tab", toEditor);
+    cleanups.push(registerAction({ id: "vcs.showDiffInEditorTab", title: "Show Diff in Editor Tab", run: toEditor }));
 
-    const items = diffPlacementMenuItems({ data: diffData });
-    const inTab = items.find((i) => "id" in i && i.id === "diffInEditorTab") as { checked: boolean; run: () => void };
-    const inWindow = items.find((i) => "id" in i && i.id === "diffInSeparateWindow") as { checked: boolean };
-    expect(inTab.checked).toBe(false);
-    expect(inWindow.checked).toBe(true);
-
+    const items = diffPlacementMenuItems({ data: diffData, onClose: vi.fn() });
+    expect(items).toHaveLength(1);
+    const inTab = items[0] as { label: string; run: () => void };
+    expect(inTab.label).toBe("Show Diff in Editor Tab");
     inTab.run();
     await waitFor(() => expect(toEditor).toHaveBeenCalledOnce());
     expect(mocks.settingsSet).toHaveBeenCalledExactlyOnceWith("global", "vcs.diffAsEditorTab", "true");
   });
 
-  it("keeps the current separate window in place when making Separate Window the default from inside it", async () => {
-    mocks.aux = { kind: "diff", parent: "main" };
-    setSettings({ diffAsEditorTab: true });
-    register("vcs.showDiffInEditorTab", "Show Diff in Editor Tab");
-
-    const items = diffPlacementMenuItems({ data: diffData });
-    const inWindow = items.find((i) => "id" in i && i.id === "diffInSeparateWindow") as { run: () => void };
-    inWindow.run();
-
-    await waitFor(() => expect(mocks.settingsSet).toHaveBeenCalledOnce());
-    expect(mocks.settingsSet).toHaveBeenCalledWith("global", "vcs.diffAsEditorTab", "false");
-    expect(mocks.showDiffWindow).not.toHaveBeenCalled();
+  it("does not move a diff that the native window cannot reproduce", () => {
+    registerWindowAction();
+    setAllInOneDiff(true);
+    const items = (data: DiffData) => diffPlacementMenuItems({ data, onClose: vi.fn() });
+    expect(items({ ...diffData, chain: [diffData, diffData] })).toEqual([]);
+    expect(items({ ...diffData, right: { type: "text", editable: true, label: "Blank", text: "" } })).toEqual([]);
+    expect(items({ ...diffData, context: { kind: "github.pullRequest" } })).toEqual([]);
+    mocks.tauri = false;
+    expect(items(diffData)).toEqual([]);
   });
 
   it("omits placement options for embedded diffs, line-range diffs and the modal commit interface", () => {
-    register("vcs.showDiffInNewWindow", "Show Diff in New Window");
-    expect(diffPlacementMenuItems({ data: { ...diffData, embedded: true } })).toEqual([]);
+    registerWindowAction();
+    expect(diffPlacementMenuItems({ onClose: vi.fn(), data: { ...diffData, embedded: true } })).toEqual([]);
     expect(
       diffPlacementMenuItems({
+        onClose: vi.fn(),
         data: {
           ...diffData,
           stagingRange: {
@@ -221,11 +259,11 @@ describe("Diff placement settings menu", () => {
       }),
     ).toEqual([]);
     setSettings({ commit: { nonModal: false } });
-    expect(diffPlacementMenuItems({ data: diffData })).toEqual([]);
+    expect(diffPlacementMenuItems({ data: diffData, onClose: vi.fn() })).toEqual([]);
   });
 
   it("exposes the same placement menu from the StagingDiff gear button", async () => {
-    register("vcs.showDiffInNewWindow", "Show Diff in New Window");
+    registerWindowAction();
     const onClose = vi.fn();
     render(
       <>
@@ -235,7 +273,9 @@ describe("Diff placement settings menu", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Show Diff in Separate Window" }));
+    const move = await screen.findByRole("menuitem", { name: "Show Diff in Separate Window" });
+    expect(screen.queryByText("Show Diff in Editor Tab")).toBeNull();
+    fireEvent.click(move);
 
     await waitFor(() => expect(mocks.showDiffWindow).toHaveBeenCalledOnce());
     expect(mocks.settingsSet).toHaveBeenCalledExactlyOnceWith("global", "vcs.diffAsEditorTab", "false");

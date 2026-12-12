@@ -1841,7 +1841,8 @@ function TwoPaneDiff({
       data: deletedOneSided ? input_ : data,
       beforeOpenWindow: async () => {
         await indexDoc?.save();
-        await Promise.all([attached?.a?.synced?.(), attached?.b?.synced?.()]);
+        const synced = await Promise.all([attached?.a?.flushDraft() ?? true, attached?.b?.flushDraft() ?? true]);
+        return synced.every(Boolean);
       },
       onClose,
     });

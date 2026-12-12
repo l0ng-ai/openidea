@@ -64,6 +64,7 @@ import { canRevertResolved, gotoConflict, resolveAtCaret, revertResolved, showCo
 import { focusedDiffNavigator } from "./diffNavigator";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { showDiffWindow } from "./DiffWindow";
+import type { DiffWindowMove } from "./diffPlacement";
 import { closeOpenDiffDialog } from "./diffDialog";
 import {
   taggedDiff,
@@ -352,9 +353,9 @@ async function showSourceDiffInNewWindow(source: DiffSource) {
   else notifySelectChangedFile();
 }
 
-/** Opens `data`'s diff window and dismisses the front diff dialog it replaces. */
-async function movedToDiffWindow(data: DiffData) {
-  if (await showDiffWindow(data, () => void openDiff(data, { preview: true }))) closeOpenDiffDialog();
+/** Dismiss the original dialog or tab only once its replacement window opens. */
+async function movedToDiffWindow(data: DiffData, onWindowOpened = closeOpenDiffDialog) {
+  if (await showDiffWindow(data, () => void openDiff(data, { preview: true }))) onWindowOpened();
 }
 /**
  * Like {@link selectedPaths}, but the Project view's selection counts only while the tree has
@@ -982,6 +983,10 @@ export function registerVcsActions(): () => void {
       when: VCS,
       keyWhen: "!editorTextFocus",
       run: ({ arg, ctx }) => {
+        if (arg && typeof arg === "object" && "moveDiff" in arg) {
+          const { moveDiff, onWindowOpened } = arg as DiffWindowMove;
+          return movedToDiffWindow(moveDiff, onWindowOpened);
+        }
         const requested = arg && typeof arg === "object" && "left" in arg && "right" in arg ? (arg as DiffData) : null;
         // A view with changes of its own (two revisions, a shelf, a stash) shows its selection.
         const source = arg === undefined ? focusedDiffSource() : null;

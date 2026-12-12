@@ -412,13 +412,13 @@ export function StagingDiff({
       })
       .catch(() => {}); // Keep the diff open with the index draft on a failed save.
   };
-  const canShowSettings = canSwitchDiffPlacement(data, nonModal);
+  const canShowSettings = canSwitchDiffPlacement({ data, onClose }, nonModal);
   const showSettings = (from?: HTMLElement) => {
     const items = diffPlacementMenuItems({
       data,
       beforeOpenWindow: async () => {
         await indexDoc?.save();
-        await localRef.current?.synced?.();
+        return localRef.current?.flushDraft() ?? true;
       },
       onClose,
     });
