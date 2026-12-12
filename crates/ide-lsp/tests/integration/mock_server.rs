@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 // ------------------------------------------------------------------ mock server
@@ -6744,6 +6744,135 @@ async fn jdt_class_served_by_a_module() -> (Harness, Arc<MockState>, ServerId) {
     (h, s, module)
 }
 
+struct DocumentSync(Arc<LspManager>);
+impl ide_workspace::documents::DocumentObserver for DocumentSync {
+    fn closed(&self, doc: DocId, _: &Path) {
+        self.0.did_close(doc);
+    }
+    fn virtual_opened(&self, info: &ide_workspace::DocumentInfo, provider: ServerId) {
+        self.0.did_open_virtual_from(
+            info.id,
+            info.uri.as_deref().unwrap(),
+            &info.language,
+            info.version,
+            &info.text,
+            Some(provider),
+        );
+    }
+    fn changed(
+        &self,
+        doc: DocId,
+        _: &Path,
+        version: u32,
+        changes: &[ide_text::AppliedChange],
+        full_text: &dyn Fn() -> String,
+    ) {
+        self.0.did_change(doc, version, changes, full_text);
+    }
+    fn virtual_reloaded(
+        &self,
+        doc: DocId,
+        _: &Path,
+        version: u32,
+        changes: &[ide_text::AppliedChange],
+        full_text: &dyn Fn() -> String,
+        provider: ServerId,
+    ) {
+        self.0.did_reload_virtual(doc, version, changes, full_text, provider);
+    }
+}
+
+fn jdt_documents(manager: &Arc<LspManager>) -> Arc<ide_workspace::Documents> {
+    let documents =
+        Arc::new(ide_workspace::Documents::new(Arc::new(ide_core::NullSink), Box::new(|_, _| LanguageId::new("java"))));
+    documents.add_observer(Arc::new(DocumentSync(manager.clone())));
+    let recovered = Arc::downgrade(&documents);
+    manager.set_jdt_recovery_hook(Box::new(move |doc, content, replace| {
+        let Some(documents) = recovered.upgrade() else { return };
+        let vd = content.document;
+        let _ = documents.replace_virtual_from_if(doc, &vd.text, &vd.encoding, vd.has_bom, content.provider, replace);
+    }));
+    documents
+}
+
+fn open_fetched_jdt(documents: &ide_workspace::Documents, content: ide_lsp::VirtualDocumentContent) -> DocId {
+    let vd = content.document;
+    documents
+        .open_virtual_from(
+            &vd.uri,
+            vd.language_id,
+            &vd.text,
+            &vd.encoding,
+            vd.has_bom,
+            vd.can_reload_encoding,
+            content.provider,
+        )
+        .unwrap()
+        .id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn jdt_reload_keeps_navigation_after_reenabling() {
+    assert_jdt_orphan_recovers(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn jdt_reload_recovers_when_a_provider_retires_between_fetch_and_attach() {
+    assert_jdt_orphan_recovers(true).await;
+}
+
+async fn assert_jdt_orphan_recovers(open_after_retirement: bool) {
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    let (source, _) = h.open("App.java", "class App {}");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let documents = jdt_documents(&h.mgr);
+    let state = h.launcher.state("jdtls");
+    let initial_text = "package p;\nclass Outer { /* ORIGINAL */ }";
+    let replacement_text = "package p;\nclass Outer { /* REPLACEMENT */ }";
+    state.responses.lock().insert("java/classFileContents".into(), json!(initial_text));
+    let initial = h.mgr.virtual_document_with_provider(SERVED_JDT).await.unwrap();
+    let retired = initial.provider.unwrap();
+    let mut fetched = Some(initial);
+    let original_doc = if open_after_retirement {
+        // The virtual open itself must recover when no source file brings up JDT LS.
+        h.mgr.did_close(source);
+        None
+    } else {
+        let doc = open_fetched_jdt(&documents, fetched.take().unwrap());
+        h.mgr.hover(doc, Pos::new(1, 7), CancellationToken::new()).await.unwrap();
+        assert_eq!(*state.hovers_by_launch.lock(), vec![1]);
+        Some(doc)
+    };
+
+    let enabled = Arc::new(AtomicBool::new(false));
+    h.mgr.set_servers_hook(Box::new({
+        let enabled = enabled.clone();
+        move |_, configured| if enabled.load(Ordering::SeqCst) { configured.to_vec() } else { Vec::new() }
+    }));
+    h.mgr.reconfigure().await;
+    assert!(h.mgr.servers().is_empty());
+    if let Some(doc) = original_doc {
+        assert!(h.mgr.document_servers(doc).is_empty());
+        assert_eq!(documents.snapshot(doc).unwrap().text, initial_text);
+    }
+
+    state.responses.lock().insert("java/classFileContents".into(), json!(replacement_text));
+    enabled.store(true, Ordering::SeqCst);
+    h.mgr.reconfigure().await;
+    if open_after_retirement {
+        assert!(h.mgr.servers().is_empty());
+    }
+    let doc = original_doc.unwrap_or_else(|| open_fetched_jdt(&documents, fetched.take().unwrap()));
+    eventually(|| h.mgr.servers().iter().any(|s| s.id != retired && s.status == ServerStatus::Ready)).await;
+    let replacement = h.mgr.servers().into_iter().find(|s| s.name == "jdtls").unwrap().id;
+
+    eventually(|| h.mgr.document_servers(doc) == vec![replacement]).await;
+    assert_eq!(documents.snapshot(doc).unwrap().text, replacement_text);
+    h.mgr.hover(doc, Pos::new(1, 7), CancellationToken::new()).await.unwrap();
+    assert_eq!(state.hovers_by_launch.lock().last(), Some(&2));
+    assert_eq!(state.docs.lock().get(SERVED_JDT).map(String::as_str), Some(replacement_text));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn jdt_reload_keeps_the_new_text_provider_when_the_old_module_restarts() {
     assert_jdt_reload_switches_open_document_provider(false, false).await;
@@ -6761,43 +6890,7 @@ async fn jdt_reload_keeps_the_new_text_provider_after_archive_invalidation() {
 
 async fn assert_jdt_reload_switches_open_document_provider(unchanged_text: bool, invalidate_archive: bool) {
     let (h, state, module) = jdt_class_served_by_a_module().await;
-    struct DocumentSync(Arc<LspManager>);
-    impl ide_workspace::documents::DocumentObserver for DocumentSync {
-        fn virtual_opened(&self, info: &ide_workspace::DocumentInfo, provider: ServerId) {
-            self.0.did_open_virtual_from(
-                info.id,
-                info.uri.as_deref().unwrap(),
-                &info.language,
-                info.version,
-                &info.text,
-                Some(provider),
-            );
-        }
-        fn changed(
-            &self,
-            doc: DocId,
-            _: &Path,
-            version: u32,
-            changes: &[ide_text::AppliedChange],
-            full_text: &dyn Fn() -> String,
-        ) {
-            self.0.did_change(doc, version, changes, full_text);
-        }
-        fn virtual_reloaded(
-            &self,
-            doc: DocId,
-            _: &Path,
-            version: u32,
-            changes: &[ide_text::AppliedChange],
-            full_text: &dyn Fn() -> String,
-            provider: ServerId,
-        ) {
-            self.0.did_reload_virtual(doc, version, changes, full_text, provider);
-        }
-    }
-    let documents =
-        ide_workspace::Documents::new(Arc::new(ide_core::NullSink), Box::new(|_, _| LanguageId::new("java")));
-    documents.add_observer(Arc::new(DocumentSync(h.mgr.clone())));
+    let documents = jdt_documents(&h.mgr);
     let initial = h.mgr.virtual_document_with_provider(SERVED_JDT).await.unwrap();
     let original = initial.document;
     let doc = documents

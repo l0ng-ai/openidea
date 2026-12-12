@@ -1742,9 +1742,25 @@ impl Documents {
         has_bom: bool,
         provider: Option<ServerId>,
     ) -> IdeResult<DocumentEncoding> {
+        self.replace_virtual_from_if(doc, text, encoding, has_bom, provider, || true)
+    }
+
+    /// Checks the replacement condition while holding the document lock.
+    pub fn replace_virtual_from_if(
+        &self,
+        doc: DocId,
+        text: &str,
+        encoding: &str,
+        has_bom: bool,
+        provider: Option<ServerId>,
+        replace: impl FnOnce() -> bool,
+    ) -> IdeResult<DocumentEncoding> {
         self.with_doc(doc, |st| {
             if st.uri.is_none() {
                 return Err(IdeError::invalid("not a virtual document"));
+            }
+            if !replace() {
+                return Err(IdeError::cancelled());
             }
             ide_vfs::encode("", encoding, false)?;
             st.doc.set_line_ending(LineEnding::detect(text));

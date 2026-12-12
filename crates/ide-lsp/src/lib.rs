@@ -143,6 +143,7 @@ pub type PrepareFn = dyn Fn(&LanguageServerConfig, &Path, &CancellationToken) + 
 /// The servers a language uses, from its definition's list (user settings
 /// disable some and add others).
 pub type ServersFn = dyn Fn(&LanguageId, &[LanguageServerConfig]) -> Vec<LanguageServerConfig> + Send + Sync;
+type JdtRecoveryFn = dyn Fn(DocId, VirtualDocumentContent, &dyn Fn() -> bool) + Send + Sync;
 
 struct Attached {
     server: Arc<Server>,
@@ -265,6 +266,13 @@ struct FlutterOutline {
 }
 
 impl DocState {
+    fn orphaned_jdt(&self, registered: &[Arc<Server>]) -> bool {
+        // An ordinary restart retains the provider's identity. An unlisted
+        // instance or one that gave up needs a fresh source before reattachment.
+        virtual_doc::scheme(self.uri.as_str()) == "jdt"
+            && !self.servers.iter().any(|a| registered.iter().any(|s| s.id == a.server.id) && !a.server.cannot_start())
+    }
+
     fn jdt_provider(&self) -> Option<Arc<Server>> {
         self.servers.first().filter(|_| virtual_doc::scheme(self.uri.as_str()) == "jdt").map(|a| a.server.clone())
     }
@@ -473,6 +481,8 @@ pub struct LspManager {
     /// Modification time of the archive behind a cached library class, so a jar
     /// replaced in place (a SNAPSHOT installed again) is read again.
     virtual_stamps: Mutex<HashMap<String, virtual_doc::ArchiveStamp>>,
+    jdt_recovery_hook: RwLock<Option<Arc<JdtRecoveryFn>>>,
+    jdt_recovery: tokio::sync::Mutex<()>,
     injections: injections::State,
     /// Open notebooks by path. Locked before `docs` when both are.
     notebooks: Mutex<HashMap<PathBuf, notebook::NotebookState>>,
@@ -816,6 +826,8 @@ impl LspManager {
             jdt_text_servers: Mutex::new(HashMap::new()),
             virtual_docs: Mutex::new(HashMap::new()),
             virtual_stamps: Mutex::new(HashMap::new()),
+            jdt_recovery_hook: RwLock::new(None),
+            jdt_recovery: tokio::sync::Mutex::new(()),
             injections: injections::State::default(),
             notebooks: Mutex::new(HashMap::new()),
             razor: razor::State::default(),
@@ -1310,6 +1322,85 @@ impl LspManager {
         for server in &start {
             self.ensure_started(server);
         }
+        self.schedule_jdt_recovery();
+    }
+
+    fn schedule_jdt_recovery(&self) {
+        let Some(replace) = self.jdt_recovery_hook.read().clone() else { return };
+        let registered = self.servers.lock().clone();
+        if self.docs.lock().values().any(|d| d.orphaned_jdt(&registered))
+            && let Some(me) = self.me.upgrade()
+        {
+            self.runtime.spawn(async move { me.recover_jdt_documents(replace).await });
+        }
+    }
+
+    async fn recover_jdt_documents(self: Arc<Self>, replace: Arc<JdtRecoveryFn>) {
+        let _recovery = self.jdt_recovery.lock().await;
+        let (registered, orphans) = {
+            // Wait for workspace recreation to finish before choosing a successor.
+            let _reconfigure = self.reconfigure_lock.lock().await;
+            if self.shutting_down.load(Ordering::Acquire) || !self.execution_allowed.load(Ordering::Acquire) {
+                return;
+            }
+            let _gate = self.injections.gate.lock();
+            let registered = self.servers.lock().clone();
+            let orphans: Vec<_> = self
+                .docs
+                .lock()
+                .iter_mut()
+                .filter(|(_, d)| d.orphaned_jdt(&registered))
+                .map(|(id, d)| {
+                    // A later restart of a failed instance must re-fetch the
+                    // class as well, even if it keeps its registered identity.
+                    d.servers.clear();
+                    (*id, d.uri.as_str().to_owned())
+                })
+                .collect();
+            (registered, orphans)
+        };
+        if orphans.is_empty() {
+            return;
+        }
+        if !registered.iter().any(|s| {
+            (s.running().is_some() || s.is_starting()) && s.languages().iter().any(|lang| lang.as_str() == "java")
+        }) {
+            self.start_jdt_recovery_server();
+        }
+        for (doc, uri) in orphans {
+            let Ok(content) = self.refresh_virtual(doc, &uri).await else {
+                // The running modules may no longer know this class. A ready
+                // workspace server schedules another recovery pass.
+                self.start_jdt_recovery_server();
+                continue;
+            };
+            let Some(provider) = content.provider else { continue };
+            let manager = self.clone();
+            let replace = replace.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                replace(doc, content, &|| {
+                    let registered = manager.servers.lock().clone();
+                    registered.iter().any(|s| s.id == provider && s.running().is_some())
+                        && manager.docs.lock().get(&doc).is_some_and(|d| d.orphaned_jdt(&registered))
+                });
+            })
+            .await;
+        }
+    }
+
+    fn start_jdt_recovery_server(&self) {
+        if !self.project_root.is_dir() {
+            return;
+        }
+        let java = LanguageId::new("java");
+        if let Some(config) = self
+            .language_servers(&java)
+            .into_iter()
+            .find(|c| c.name == jdtls::SERVER && self.in_scope(c, &self.project_root))
+        {
+            let server = self.server_for(&config, &java, &self.project_root);
+            self.ensure_started(&server);
+        }
     }
 
     /// Reconciles open documents when a server registers or withdraws a selector.
@@ -1616,6 +1707,9 @@ impl LspManager {
         for doc in reopened {
             self.schedule_pull(doc, Some(&server), Duration::ZERO);
         }
+        if server.languages().iter().any(|language| language.as_str() == "java") {
+            self.schedule_jdt_recovery();
+        }
         self.reopen_notebooks(&server, &run);
         self.check_clang_tidy(&server).await;
         self.check_vue_navigation(&server).await;
@@ -1839,6 +1933,9 @@ impl LspManager {
             },
         };
         self.attach(doc, PathBuf::from(uri), lsp_uri, language, version, text, servers);
+        if virtual_doc::scheme(uri) == "jdt" {
+            self.schedule_jdt_recovery();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1999,6 +2096,8 @@ impl LspManager {
             if let Some(server) = &server {
                 self.ensure_started(server);
                 self.schedule_pull(doc, None, Duration::ZERO);
+            } else {
+                self.schedule_jdt_recovery();
             }
             return;
         }
@@ -5823,6 +5922,7 @@ impl LspManager {
             tracing::info!("{}: no longer enabled, stopping", s.name);
             self.stop_instance(s, true).await;
         }
+        let _gate = self.injections.gate.lock();
         let gone = |s: &Arc<Server>| unlisted.iter().any(|u| u.id == s.id);
         for d in self.docs.lock().values_mut() {
             d.servers.retain(|a| !gone(&a.server));
@@ -5836,10 +5936,16 @@ impl LspManager {
         for s in gone {
             self.sink.emit(ide_core::IdeEvent::LanguageServerRemoved { server: s.id });
         }
+        self.schedule_jdt_recovery();
     }
 
     pub fn set_apply_edit_hook(&self, hook: Box<dyn Fn(WorkspaceEdit) -> bool + Send + Sync>) {
         *self.apply_edit_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Commits recovered class text through the workspace's document lock.
+    pub fn set_jdt_recovery_hook(&self, hook: Box<JdtRecoveryFn>) {
+        *self.jdt_recovery_hook.write() = Some(Arc::from(hook));
     }
 
     /// Called on a blocking worker after remembered `java-analyzer/attachSources` bindings are
