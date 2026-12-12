@@ -12,12 +12,11 @@ import { validateIconThemeOptionsMap } from "@/platform/iconThemeOptions";
 import { version as appVersion } from "../../../../package.json";
 
 export type Antialiasing = "subpixel" | "greyscale" | "none";
-
 /** IDEA's antialiasing default: Subpixel (ClearType) on Windows, Greyscale elsewhere. */
 function defaultAntialiasing(): Antialiasing {
   return usePlatform.getState().os === "windows" ? "subpixel" : "greyscale";
 }
-export type OpenProjectIn = "ask" | "new" | "same" | "tab";
+export type OpenProjectIn = "ask" | "new" | "same" | "attach" | "tab";
 export type CloseRemoteWindow = "ask" | "keep" | "stop";
 export type NotificationDisplay = "balloon" | "sticky" | "none";
 export type NavigationBarPosition = "top" | "statusBar" | "hidden";
@@ -346,7 +345,7 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
   const d = DEFAULT_GENERAL_EXTRAS;
   const df = obj(g.dateFormat);
   return {
-    openProjectIn: oneOf(g.openProjectIn, ["ask", "new", "same", "tab"] as const, d.openProjectIn),
+    openProjectIn: oneOf(g.openProjectIn, ["ask", "new", "same", "attach", "tab"] as const, d.openProjectIn),
     closeRemoteWindow: oneOf(g.closeRemoteWindow, ["ask", "keep", "stop"] as const, d.closeRemoteWindow),
     updateSource: oneOf(g.updateSource, ["auto", "github", "cnb"] as const, d.updateSource),
     updateChannel: oneOf(g.updateChannel, ["stable", "nightly"] as const, d.updateChannel),

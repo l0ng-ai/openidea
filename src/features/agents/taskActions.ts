@@ -5,6 +5,8 @@ import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { confirm, showError } from "@/workbench/messages";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
+import { showTaskSwitcher, allAgentTasks } from "./taskSwitcher/switcherStore";
+import { openTaskInWorktreeWindow } from "./taskSwitcher/worktreeWindow";
 import {
   canForkTask,
   CHANGES_KIND,
@@ -57,6 +59,17 @@ import {
   refreshAutomations,
   useAutomations,
 } from "./automationsModel";
+
+/** A task by id from this window's store, or from the cross-project list. */
+async function resolveTaskAnywhere(id: string): Promise<AgentTask | null> {
+  const local = useAgents.getState().tasks.get(id);
+  if (local) return local;
+  try {
+    return (await allAgentTasks()).find((t) => t.id === id) ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /** The Agents tool window's options menu: where conversations open, a new list group, importing sessions. */
 export function useAgentsHeaderMenu(): MenuItem[] {
@@ -344,6 +357,27 @@ export const taskActions: Action[] = [
     when: "projectOpen",
     keywords: ["import", "other apps", "claude", "codex", "history", "transcript"],
     run: showImportSessions,
+  },
+  {
+    id: "agents.taskSwitcher",
+    title: "Task Switcher",
+    category: "Agents",
+    keywords: ["task", "switch", "jump", "recent tasks", "tasks across projects"],
+    run: () => {
+      showTaskSwitcher();
+    },
+  },
+  {
+    // A remote task with no window of its own: its worktree opens as one bound to the task.
+    id: "agents.openTaskInWorktreeWindow",
+    title: "Open Worktree in New Window",
+    category: "Agents",
+    hidden: true,
+    run: async ({ arg }) => {
+      if (typeof arg !== "string") return;
+      const task = await resolveTaskAnywhere(arg);
+      if (task) await openTaskInWorktreeWindow(task);
+    },
   },
   {
     id: "agents.retryConversation",

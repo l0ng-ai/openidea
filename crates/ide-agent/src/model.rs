@@ -288,6 +288,10 @@ pub struct AgentSessionStats {
     /// How many times the agent compressed the conversation (Hermes `compressionDepth`).
     #[serde(default)]
     pub compressions: u32,
+    /// The running turn's stats (tokens per second, cache hit ratio), when its agent
+    /// publishes `usage_update` samples with token counters.
+    #[serde(default)]
+    pub turn: Option<AgentTurnStats>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -296,6 +300,45 @@ pub struct AgentTokens {
     pub input: u32,
     pub cached: u32,
     pub output: u32,
+}
+
+/// One `usage_update` the agent published: its standard fields plus the token counters
+/// an agent that sends them attaches in `_meta` (jcode's `com.jcode/tokenUsage`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSample {
+    /// Tokens in the context window (standard `used`).
+    pub used: u32,
+    /// Size of the context window (standard `size`).
+    pub size: u32,
+    #[serde(default)]
+    pub input: Option<u32>,
+    #[serde(default)]
+    pub output: Option<u32>,
+    #[serde(default)]
+    pub cache_read: Option<u32>,
+    #[serde(default)]
+    pub cache_creation: Option<u32>,
+}
+
+/// A running turn's speed and cache efficiency, derived from its `usage_update` samples.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTurnStats {
+    /// Context window use of the latest sample (standard `used`/`size`, no `_meta` needed).
+    pub context_used: u32,
+    pub context_size: u32,
+    /// `cache_read / (input + cache_read + cache_creation)` of the latest sample; `None`
+    /// when no sample carried a cache counter.
+    pub cache_hit: Option<f64>,
+    /// Output tokens per second between the two latest samples.
+    #[serde(default)]
+    pub tokens_per_s: Option<f64>,
+    /// Output tokens per second over the whole turn so far.
+    #[serde(default)]
+    pub average_tps: Option<f64>,
+    /// The latest raw sample.
+    pub sample: AgentSample,
 }
 
 /// A task the agent runs in the background while the conversation goes on.
@@ -738,6 +781,10 @@ pub enum AgentEntry {
         /// One-based automatic retry number for this continuation.
         #[serde(default)]
         retry_attempt: Option<u32>,
+        /// What the turn this message started changed; recorded when it ended, `None` when
+        /// it touched no files (and in tasks saved before this was kept).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_summary: Option<AgentTurnSummary>,
     },
     Agent {
         text: String,
@@ -829,6 +876,17 @@ pub enum AgentEntry {
         form: Option<AgentForm>,
         /// Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled".
         chosen: Option<String>,
+    },
+    /// An informational notice from the agent (ACP `notice` update), shown as a muted row.
+    Notice {
+        title: String,
+        description: String,
+        /// `info` today; `warning`/`error` if an agent sends them.
+        severity: String,
+        /// Extension payloads the agent attached (e.g. jcode's cache and memory notices).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional, type = Option<specta_typescript::Unknown>)]
+        meta: Option<serde_json::Value>,
     },
     Error {
         message: String,
@@ -1073,6 +1131,16 @@ pub struct AgentCommit {
     pub files: Vec<AgentChange>,
 }
 
+/// What one turn changed, recorded when it ends: how many files, and the lines it added
+/// and removed among them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTurnSummary {
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
+}
+
 /// Which comparison a rollback of the task's changes uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1161,6 +1229,17 @@ pub enum AgentEvent {
     ModelCatalog {
         catalog: AgentModelCatalog,
     },
+    /// A project's tasks started (or resumed) being part of a cross-project subscription
+    /// (the Agents panel of every open project): its full snapshot follows as `Task` events
+    /// right after it.
+    Subscribed {
+        root: String,
+    },
+    /// A project stopped being part of a cross-project subscription (it closed); no further
+    /// events arrive for its tasks.
+    Unsubscribed {
+        root: String,
+    },
     /// The installed or configured agent providers changed.
     Providers,
     /// A swarm was created or its roster, plan or state changed.
@@ -1181,6 +1260,14 @@ pub enum AgentEvent {
         task: String,
         event_id: String,
         reason: AgentAttentionReason,
+    },
+    /// A subagent session's running turn stats (tokens per second, cache hit, context
+    /// usage), each time its `usage_update` samples move. The task's own session reports
+    /// them inside its `Task` event instead.
+    TurnStats {
+        task: String,
+        session: Option<String>,
+        stats: Box<AgentTurnStats>,
     },
 }
 

@@ -536,7 +536,11 @@ for (const mode of ["Preview Only", "Editor and Preview"]) {
     await expect(page.getByRole("button", { name: mode, exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(preview.getByRole("heading", { name: heading })).toBeInViewport({ ratio: 1 });
     if (mode === "Editor and Preview") {
-      await expect(editor.locator(".cm-line", { hasText: heading })).toBeInViewport({ ratio: 1 });
+      // The destination opens in its own tab, so its CodeMirror lives in the panel the
+      // destination tab controls, not in the panel openFromTree returned.
+      const destinationPanelId = await destinationTab.getAttribute("aria-controls");
+      const destinationEditor = page.locator(`#${destinationPanelId}`).locator(".cm-editor").first();
+      await expect(destinationEditor.locator(".cm-line", { hasText: heading })).toBeInViewport({ ratio: 1 });
     }
   });
 }

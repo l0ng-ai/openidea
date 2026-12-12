@@ -4327,6 +4327,7 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "specta",
+ "specta-typescript",
  "sqlx",
  "tempfile",
  "tokio",

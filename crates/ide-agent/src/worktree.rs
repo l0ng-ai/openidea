@@ -38,6 +38,11 @@ struct WorktreeOwnership {
     task_id: String,
     worktree_root: PathBuf,
     repo_root: PathBuf,
+    /// The project the task was created in: the manager's task store is keyed by it, which
+    /// differs from `repo_root` when the project is a subfolder of the repository. Markers
+    /// written before the field existed have none and fall back to the repo root.
+    #[serde(default)]
+    project_root: Option<PathBuf>,
 }
 
 /// Returns the canonical root of the Git repository containing `project_root`, if any.
@@ -305,6 +310,7 @@ pub(crate) fn create_for_task_with_options(
         task_id: opts.task_id.to_owned(),
         worktree_root: canon_wt.clone(),
         repo_root: canon_repo,
+        project_root: Some(canon_proj),
     };
     if let Err(e) = serde_json::to_vec_pretty(&marker)
         .map_err(|e| IdeError::internal(e.to_string()))
@@ -335,6 +341,84 @@ pub(crate) fn create_for_task_with_options(
         }
     };
     Ok(Created { path, cwd: canon_cwd, branch, base, base_commit })
+}
+
+/// An agent-owned linked worktree: the task that created it and the roots involved.
+#[derive(Clone, Debug)]
+pub struct OwnedWorktree {
+    pub task_id: String,
+    pub worktree_root: PathBuf,
+    pub repo_root: PathBuf,
+    /// The project the task was created in (`repo_root` for markers predating the field):
+    /// the manager's task store is keyed by the project, not the repository.
+    pub project_root: PathBuf,
+    pub branch: Option<String>,
+}
+
+/// Reads the ownership marker in `path`'s repository, if any: `Some` only when the repository
+/// at `path` is a linked worktree created by an agent task. A missing or invalid marker is not
+/// an error. Free to execute like every other worktree helper: the host reaches it only for
+/// trusted roots.
+///
+/// The marker lives in the worktree's own git metadata, which a repository can write itself, so
+/// its fields are never trusted: the roots it names must match the worktree's real git metadata
+/// (the common dir names the owner repository, the repo root names the worktree).
+pub fn ownership_of(path: &Path) -> IdeResult<Option<OwnedWorktree>> {
+    let Some(repo) = discover(path)? else { return Ok(None) };
+    let [git_dir, common_dir] = repo.metadata_dirs()?;
+    // A linked worktree's own git dir differs from the shared common dir. Both must canonicalize:
+    // two failed canonicalizations would compare equal and let a broken repository pass as a
+    // plain one (or worse, mask a later marker check), so a failure is an error, not `None`.
+    let (git_canon, common_canon) = match (dunce::canonicalize(&git_dir), dunce::canonicalize(&common_dir)) {
+        (Ok(g), Ok(c)) => (g, c),
+        _ => return Err(IdeError::internal(format!("cannot canonicalize the git metadata of {}", path.display()))),
+    };
+    if git_canon == common_canon {
+        return Ok(None);
+    }
+    let Ok(bytes) = std::fs::read(git_dir.join(OWNERSHIP_MARKER)) else { return Ok(None) };
+    let Ok(marker) = serde_json::from_slice::<WorktreeOwnership>(&bytes) else { return Ok(None) };
+    if marker.owner != OWNERSHIP_TAG {
+        return Ok(None);
+    }
+    // Membership is validated through Git metadata, not the common directory's parent: a
+    // repository created from a linked worktree (its git dir lives in `.git/worktrees/…`)
+    // or with `--separate-git-dir` does not have the main checkout as that parent.
+    let Ok(Some(owner_repo)) = Repo::discover(&marker.repo_root) else { return Ok(None) };
+    let Ok([owner_git, owner_common]) = owner_repo.metadata_dirs() else { return Ok(None) };
+    let member_of = |dir: &Path| {
+        let canon = dunce::canonicalize(dir).ok()?;
+        (canon == common_canon).then_some(())
+    };
+    if member_of(&owner_git).is_none() && member_of(&owner_common).is_none() {
+        return Ok(None);
+    }
+    let worktree_root = dunce::canonicalize(repo.root()).ok();
+    if worktree_root.as_deref() != Some(marker.worktree_root.as_path()) {
+        return Ok(None);
+    }
+    let project_root = match marker.project_root {
+        // A stored project root must lie inside the recorded repository; a forged one
+        // naming an unrelated directory must not redirect the task store.
+        Some(p) if repo_member(&p, &marker.repo_root) => p,
+        _ => marker.repo_root.clone(),
+    };
+    let branch = repo.head().ok().and_then(|(b, _)| b);
+    Ok(Some(OwnedWorktree {
+        task_id: marker.task_id,
+        worktree_root: marker.worktree_root,
+        repo_root: marker.repo_root,
+        project_root,
+        branch,
+    }))
+}
+
+/// Whether `path` is the repository root `repo_root` or inside it (both canonicalized).
+fn repo_member(path: &Path, repo_root: &Path) -> bool {
+    match (dunce::canonicalize(path), dunce::canonicalize(repo_root)) {
+        (Ok(p), Ok(r)) => p == r || p.starts_with(&r),
+        _ => false,
+    }
 }
 
 /// Validates and opens an existing managed worktree under `worktrees_dir` so a new task can
@@ -1779,9 +1863,14 @@ fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> Id
     }
 }
 
-/// Added and removed lines from `old` to `new`; none for binary content.
+/// Added and removed lines from `old` to `new`; none for binary content. Files above
+/// [`MAX_SUMMARY_BYTES`] skip the count: an unbounded diff of a huge generated file would
+/// delay the turn's completion for numbers nobody asked for.
 fn line_stats(old: Option<&[u8]>, new: Option<&[u8]>) -> (u32, u32) {
     if [old, new].iter().flatten().any(|b| b.contains(&0)) {
+        return (0, 0);
+    }
+    if [old, new].iter().flatten().map(|b| b.len()).sum::<usize>() > MAX_SUMMARY_BYTES {
         return (0, 0);
     }
     let text = |b: Option<&[u8]>| b.map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
@@ -1789,6 +1878,9 @@ fn line_stats(old: Option<&[u8]>, new: Option<&[u8]>) -> (u32, u32) {
         .iter()
         .fold((0, 0), |(added, removed), h| (added + h.lines, removed + h.old_lines))
 }
+
+/// A changed file larger than this is listed without line counts in the turn summary.
+const MAX_SUMMARY_BYTES: usize = 1024 * 1024;
 
 /// The files among `changed` that differ from how they were as the turn `start` began.
 pub(crate) fn turn_changes(
@@ -1803,19 +1895,35 @@ pub(crate) fn turn_changes(
         let path = at.base.join(rel);
         // A folder (a submodule, say) or a file that can't be read has nothing to compare.
         let Some(now) = existing(&path) else { continue };
-        let (kind, (added, removed)) = match at_turn_start(&at, rel, start, dir) {
-            Ok(then) if then == now => continue,
-            Ok(then) => {
-                let kind = match (&then, &now) {
-                    (None, _) => ChangeKind::Added,
-                    (_, None) => ChangeKind::Deleted,
-                    _ => ChangeKind::Modified,
-                };
-                (kind, line_stats(then.as_deref(), now.as_deref()))
+        // The start snapshot is only read for files a summary can afford to diff.
+        let then = if now.as_ref().is_some_and(|b| b.len() > MAX_SUMMARY_BYTES) {
+            None
+        } else {
+            match at_turn_start(&at, rel, start, dir) {
+                Ok(t) => t,
+                Err(_) => {
+                    out.push(AgentChange {
+                        rel_path: rel.clone(),
+                        kind: ChangeKind::Modified,
+                        added: 0,
+                        removed: 0,
+                        old_path: None,
+                        repo: at.nested.then(|| at.owner(&path).map(|r| IpcPath(r.root().to_path_buf()))).flatten(),
+                        path: IpcPath(path),
+                    });
+                    continue;
+                }
             }
-            // Its start wasn't saved: listed, without counts.
-            Err(_) => (ChangeKind::Modified, (0, 0)),
         };
+        if then == now {
+            continue;
+        }
+        let kind = match (&then, &now) {
+            (None, _) => ChangeKind::Added,
+            (_, None) => ChangeKind::Deleted,
+            _ => ChangeKind::Modified,
+        };
+        let (added, removed) = line_stats(then.as_deref(), now.as_deref());
         out.push(AgentChange {
             rel_path: rel.clone(),
             kind,
@@ -1952,6 +2060,87 @@ mod tests {
         });
         assert!(gone.is_ok(), "deleted meanwhile: done");
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn ownership_of_reads_the_marker_and_ignores_foreign_or_broken_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        assert!(ownership_of(&repo).unwrap().is_none(), "plain repository: no marker");
+        let bare = tmp.path().join("plain");
+        std::fs::create_dir(&bare).unwrap();
+        assert!(ownership_of(&bare).unwrap().is_none(), "outside a repository");
+
+        let worktrees = tmp.path().join("wt");
+        let created = create_for_task(&repo, &worktrees, "task-1", "Fix Lexer", None).unwrap();
+        let owned = ownership_of(&created.cwd).unwrap().expect("marker written by create_for_task");
+        assert_eq!(owned.task_id, "task-1");
+        assert_eq!(owned.repo_root, dunce::canonicalize(&repo).unwrap());
+        assert_eq!(owned.worktree_root, dunce::canonicalize(&created.path).unwrap());
+        assert!(owned.branch.as_deref().is_some_and(|b| b.starts_with("agent/")));
+
+        let [git_dir, common_dir] = Repo::discover(&created.cwd).unwrap().unwrap().metadata_dirs().unwrap();
+        std::fs::write(git_dir.join("openidea-worktree.json"), "{broken").unwrap();
+        assert!(ownership_of(&created.cwd).unwrap().is_none(), "invalid marker is not an error");
+
+        std::fs::write(
+            git_dir.join("openidea-worktree.json"),
+            serde_json::json!({"owner": "someone-else", "taskId": "x", "worktreeRoot": created.path, "repoRoot": repo})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(ownership_of(&created.cwd).unwrap().is_none(), "foreign owner is ignored");
+
+        // A repository can write the marker itself: a forged one naming another repository as
+        // its owner must not be taken for OpenIDEA provenance.
+        std::fs::write(
+            git_dir.join("openidea-worktree.json"),
+            serde_json::json!({
+                "owner": "openidea-agent",
+                "taskId": "task-1",
+                "worktreeRoot": dunce::canonicalize(&created.cwd).unwrap(),
+                "repoRoot": dunce::canonicalize(&repo).unwrap(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(ownership_of(&created.cwd).unwrap().is_some(), "matching roots are accepted");
+        let other = tmp.path().join("other-repo");
+        std::fs::create_dir(&other).unwrap();
+        git(&other, &["init", "-q", "-b", "main"]);
+        std::fs::write(
+            git_dir.join("openidea-worktree.json"),
+            serde_json::json!({
+                "owner": "openidea-agent",
+                "taskId": "task-1",
+                "worktreeRoot": dunce::canonicalize(&created.cwd).unwrap(),
+                "repoRoot": dunce::canonicalize(&other).unwrap(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(ownership_of(&created.cwd).unwrap().is_none(), "forged marker naming another owner repo is ignored");
+        std::fs::write(
+            git_dir.join("openidea-worktree.json"),
+            serde_json::json!({
+                "owner": "openidea-agent",
+                "taskId": "task-1",
+                "worktreeRoot": dunce::canonicalize(&other).unwrap(),
+                "repoRoot": dunce::canonicalize(&repo).unwrap(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(ownership_of(&created.cwd).unwrap().is_none(), "forged marker naming another worktree root is ignored");
+        std::fs::write(git_dir.join("openidea-worktree.json"), "{}").unwrap();
+        assert!(ownership_of(&repo).unwrap().is_none(), "main repo dir shares common dir");
+        let _ = common_dir;
     }
 
     #[cfg(windows)]

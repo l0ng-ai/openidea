@@ -15,6 +15,35 @@ const SUBAGENT: &str = include_str!("../../tests/fixtures/acp-v2/subagent.jsonl"
 const CANCEL: &str = include_str!("../../tests/fixtures/acp-v2/cancel.jsonl");
 const RESUME: &str = include_str!("../../tests/fixtures/acp-v2/resume.jsonl");
 const INITIALIZE_V1: &str = include_str!("../../tests/fixtures/acp-v2/initialize-v1.jsonl");
+const NOTICE: &str = include_str!("../../tests/fixtures/acp-v2/notice.jsonl");
+
+#[test]
+fn turn_stats_computes_tokens_per_second_from_sample_deltas() {
+    use crate::turn_stats::TurnStats;
+    let mut stats = TurnStats::default();
+    let mut sample = |at_ms, output| {
+        stats.sample(
+            &json!({"sessionUpdate": "usage_update", "used": 100 + output, "size": 1000,
+                "_meta": {"com.jcode/tokenUsage": {"input": 50, "output": output}}}),
+            at_ms,
+        )
+    };
+    // First sample: no interval to measure yet.
+    assert_eq!(sample(1000.0, 0).unwrap().tokens_per_s, None);
+    // 30 tokens in 1.5 seconds.
+    assert_eq!(sample(2500.0, 30).unwrap().tokens_per_s, Some(20.0));
+    assert_eq!(sample(3500.0, 80).unwrap().tokens_per_s, Some(50.0));
+    // The average spans the whole turn.
+    assert_eq!(stats.stats().unwrap().average_tps, Some(80.0 / 2.5));
+    // A zero-width interval says nothing.
+    let zero = json!({"sessionUpdate": "usage_update", "used": 190, "size": 1000,
+        "_meta": {"com.jcode/tokenUsage": {"input": 50, "output": 90}}});
+    stats.sample(&zero, 3500.0);
+    assert_eq!(stats.stats().unwrap().tokens_per_s, None);
+    // A new turn measures afresh.
+    stats.reset();
+    assert_eq!(stats.stats(), None);
+}
 
 #[test]
 fn auth_required_matches_authentication_words_and_sign_in_phrases() {
@@ -135,11 +164,15 @@ fn the_negotiating_request_carries_both_versions() {
     assert_eq!(p["clientCapabilities"]["elicitation"], json!({ "form": {} }));
     // Boolean `type: "boolean"` config options are only sent to a client that says it renders
     // them. The spec nests the flag under `configOptions`; agents whose binding names it flat
-    // read `booleanConfig`, so both go out.
+    // read `booleanConfig`, so both go out. jcode publishes its memory activity as `notice`
+    // updates when told we take them. The compaction updates the timeline shows are only
+    // spec-conformant once offered.
     let session = json!({
         "promptSuggestions": {},
         "booleanConfig": true,
         "configOptions": { "boolean": {} },
+        "notices": {},
+        "compaction": {},
     });
     assert_eq!(p["clientCapabilities"]["session"], session);
     assert_eq!(p["capabilities"]["session"], session);
@@ -345,6 +378,38 @@ fn a_captured_v2_turn_folds_into_the_timeline() {
     assert_eq!(e[3], AgentEntry::Agent { text: "done".into() });
 }
 
+/// jcode's memory notices arrive as `notice` updates and fold one muted entry each.
+#[test]
+fn notice_updates_fold_into_their_own_entries() {
+    let mut n = Normalizer::default();
+    let mut t = Timeline::default();
+    for (session, update) in updates(NOTICE) {
+        for u in n.normalize(&session, &update) {
+            t.apply(&u);
+        }
+    }
+    let e = &t.entries;
+    assert_eq!(
+        e[0],
+        AgentEntry::Notice {
+            title: "Memory injected".into(),
+            description: "3 relevant memories injected into context (2100 chars, 50ms old)".into(),
+            severity: "info".into(),
+            meta: None,
+        }
+    );
+    assert_eq!(
+        e[1],
+        AgentEntry::Notice {
+            title: "Memory activity".into(),
+            description: "Stored 1 memory from this turn".into(),
+            severity: "info".into(),
+            meta: None,
+        }
+    );
+    assert_eq!(e[2], AgentEntry::Agent { text: "It is in lexer.rs".into() });
+}
+
 #[test]
 fn a_captured_subagent_gets_its_card_and_timeline() {
     let mut n = Normalizer::default();
@@ -381,8 +446,11 @@ fn a_replayed_history_clears_each_message_before_its_chunks() {
     }
     // The resume without a replay sent only its state snapshot; the replay, the history.
     assert_eq!(replay[0].1, json!({ "sessionUpdate": "state_update", "state": "idle" }));
-    assert_eq!(t.entries.len(), 4);
-    assert_eq!(t.entries[3], AgentEntry::Agent { text: "done".into() });
+    assert_eq!(t.entries.len(), 5);
+    assert!(
+        matches!(&t.entries[0], AgentEntry::User { text, steered: true, .. } if text.starts_with("Use the TodoWrite tool"))
+    );
+    assert_eq!(t.entries[4], AgentEntry::Agent { text: "done".into() });
 }
 
 #[test]
@@ -817,4 +885,92 @@ async fn v1_agents_that_do_not_advertise_resume_keep_session_load() {
     let _: Value = conn.request("session/load", json!({ "sessionId": "s1" }), None).await.unwrap();
     let methods: Vec<String> = agent.requests.lock().iter().map(|(m, _)| m.clone()).collect();
     assert_eq!(methods, ["initialize", "session/load"]);
+}
+
+#[test]
+fn turn_stats_cache_hit_ratio_needs_cache_counters() {
+    use crate::turn_stats::TurnStats;
+    let mut stats = TurnStats::default();
+    let cached = json!({"sessionUpdate": "usage_update", "used": 400, "size": 1000,
+        "_meta": {"com.jcode/tokenUsage": {"input": 100, "output": 50,
+            "cache_read_input": 250, "cache_creation_input": 150}}});
+    assert_eq!(stats.sample(&cached, 1000.0).unwrap().cache_hit, Some(0.5));
+    // A sample with no cache counters at all: nothing to say.
+    let plain = json!({"sessionUpdate": "usage_update", "used": 400, "size": 1000,
+        "_meta": {"com.jcode/tokenUsage": {"input": 400, "output": 50}}});
+    assert_eq!(stats.sample(&plain, 2000.0).unwrap().cache_hit, None);
+    // The latest sample with cache counters decides.
+    assert_eq!(stats.sample(&cached, 3000.0).unwrap().cache_hit, Some(0.5));
+}
+
+#[test]
+fn turn_stats_context_usage_comes_from_the_standard_fields() {
+    use crate::turn_stats::TurnStats;
+    let mut stats = TurnStats::default();
+    let s = stats
+        .sample(&json!({"sessionUpdate": "usage_update", "used": 250, "size": 1000, "cost": null}), 1000.0)
+        .unwrap();
+    assert_eq!(s.context_used, 250);
+    assert_eq!(s.context_size, 1000);
+    assert_eq!(s.sample, crate::model::AgentSample { used: 250, size: 1000, ..Default::default() });
+    // Without `size`, or a zero one, the update is not a usage sample at all.
+    assert_eq!(stats.sample(&json!({"sessionUpdate": "usage_update", "used": 250}), 2000.0), None);
+    assert_eq!(stats.sample(&json!({"sessionUpdate": "usage_update", "used": 250, "size": 0}), 3000.0), None);
+    // The latest sample still stands.
+    assert_eq!(stats.stats().unwrap().context_used, 250);
+}
+
+#[test]
+fn turn_stats_of_sessions_are_independent() {
+    use crate::turn_stats::TurnStats;
+    use std::collections::HashMap;
+    let mut sessions: HashMap<&str, TurnStats> = HashMap::new();
+    let root = json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000,
+        "_meta": {"com.jcode/tokenUsage": {"output": 40}}});
+    let child = json!({"sessionUpdate": "usage_update", "used": 900, "size": 2000,
+        "_meta": {"com.jcode/tokenUsage": {"output": 10, "cache_read_input": 90, "cache_creation_input": 10}}});
+    sessions.entry("root").or_default().sample(&root, 1000.0);
+    sessions.entry("child").or_default().sample(&child, 1000.0);
+    sessions.entry("root").or_default().sample(&root, 3000.0);
+    let root = sessions["root"].stats().unwrap();
+    let child = sessions["child"].stats().unwrap();
+    assert_eq!(root.context_size, 1000);
+    assert_eq!(root.cache_hit, None);
+    assert_eq!(child.context_size, 2000);
+    assert_eq!(child.cache_hit, Some(0.9));
+}
+
+#[test]
+fn updates_without_meta_yield_no_counters_and_no_error() {
+    use crate::turn_stats::TurnStats;
+    let mut stats = TurnStats::default();
+    // An older agent sends the standard fields only: context usage works, nothing else does.
+    let s = stats
+        .sample(&json!({"sessionUpdate": "usage_update", "used": 500, "size": 1000, "_meta": null}), 1000.0)
+        .unwrap();
+    assert_eq!((s.context_used, s.context_size), (500, 1000));
+    assert_eq!(s.cache_hit, None);
+    assert_eq!(s.tokens_per_s, None);
+    assert_eq!(s.average_tps, None);
+    // A `_meta` that is not the tokenUsage object changes nothing.
+    let s = stats
+        .sample(
+            &json!({"sessionUpdate": "usage_update", "used": 500, "size": 1000,
+            "_meta": {"com.jcode/other": {"x": 1}}}),
+            2000.0,
+        )
+        .unwrap();
+    assert_eq!(s.sample.output, None);
+    assert_eq!(s.tokens_per_s, None);
+    // Nulls inside the counters read as absent, not as zero.
+    let s = stats
+        .sample(
+            &json!({"sessionUpdate": "usage_update", "used": 500, "size": 1000,
+            "_meta": {"com.jcode/tokenUsage": {"input": null, "output": 7, "cache_read_input": null}}}),
+            3000.0,
+        )
+        .unwrap();
+    assert_eq!(s.sample.input, None);
+    assert_eq!(s.sample.output, Some(7));
+    assert_eq!(s.cache_hit, None);
 }

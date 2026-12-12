@@ -21,6 +21,7 @@ import type {
   AgentTask,
   Isolation,
   NewAgentBatchTarget,
+  NewAgentTask,
   RequestId,
 } from "@/bindings";
 import { useChangesOptions } from "./changesOptions";
@@ -126,6 +127,20 @@ export {
   reorderTasks,
   taskGroups,
 } from "./storeOrganize";
+
+/**
+ * Which provider a new task starts with: the one Settings pins (only if installed) > the
+ * last used one (only if installed) > the first installed > the first known > claude.
+ */
+export function resolveDefaultProvider(
+  providers: readonly AgentProvider[],
+  savedProvider: string | undefined,
+  setting: string | undefined,
+): string {
+  const installed = (id: string) => providers.some((p) => p.id === id && p.installed);
+  const candidates = [setting, savedProvider].filter((id): id is string => !!id && installed(id));
+  return candidates[0] ?? providers.find((p) => p.installed)?.id ?? providers[0]?.id ?? "claude";
+}
 
 export function togglePinnedModel(modelValue: string) {
   const current = useAgents.getState().pinnedModels;
@@ -485,7 +500,7 @@ const modelFlights = new Map<string, { launch: string; generation: number; draft
 
 const selectedProvider = () => {
   const { providers, draft } = useAgents.getState();
-  return providers.find((p) => p.id === draft.provider) ?? providers[0];
+  return providers.find((p) => p.id === draft.provider) ?? providers.find((p) => p.installed) ?? providers[0];
 };
 
 const launchKey = (provider: AgentProvider) =>
@@ -1129,7 +1144,7 @@ export async function loadEntries(task: string, subagent: string | null = null):
       }),
     ]);
     if (useAgents.getState().entryLoads.get(key) !== load) return;
-    let loaded = entries;
+    let loaded: AgentEntry[] = entries;
     for (const event of arrivedWhileLoading.get(key) ?? []) loaded = applyEntryEvent(loaded, event) ?? loaded;
     arrivedWhileLoading.delete(key);
     useAgents.setState((s) => {
@@ -1334,6 +1349,13 @@ export async function refreshProviders() {
     }
     return { providers, modelCatalogs, modelRequestTargets };
   });
+  // Heal the draft's provider once the real list is in: settings pin > last used > installed.
+  const { draft } = useAgents.getState();
+  if (!providers.some((p) => p.id === draft.provider && p.installed)) {
+    updateDraft({
+      provider: resolveDefaultProvider(providers, draft.provider, useProject.getState().settings?.agents?.defaultAgent),
+    });
+  }
 }
 
 export const NO_COMMANDS: readonly AgentCommand[] = [];
@@ -1509,7 +1531,21 @@ export function closeActiveTask(): Promise<boolean> | null {
 /** Close Agent Task, then the New Task page, unless closing was cancelled. */
 export async function closeAndNewTask() {
   if ((await closeActiveTask()) === false) return;
-  openHome();
+  startNewTask();
+}
+
+/**
+ * Opens the New Task page for a brand-new task: the settings pin (`agents.defaultAgent`)
+ * overrides the last-used agent when it is installed and differs. Explicit picks (the
+ * chevron menu, mid-composition relocation via `openHome`) never pass through here.
+ */
+export function startNewTask(prompt?: string) {
+  const pin = useProject.getState().settings?.agents?.defaultAgent;
+  const { providers, draft } = useAgents.getState();
+  if (pin && pin !== draft.provider && providers.some((p) => p.id === pin && p.installed)) {
+    updateDraft({ provider: pin, config: {} });
+  }
+  openHome(prompt);
 }
 
 /** Opens the New Task page; `prompt` pre-fills it. */
@@ -1519,11 +1555,15 @@ export function openHome(prompt?: string) {
   useAgents.setState({ lastComposer: HOME });
   if (project?.workspace) {
     const previous = useAgents.getState().draft.projectRoot;
-    const projectRoot = defaultTaskProject(project, editorService().activePath(), previous);
-    updateDraft({
-      projectRoot,
-      ...(projectRoot !== previous ? { base: null } : {}),
-    });
+    const external = useAgents.getState().draft.chosenRoot;
+    // An externally chosen root survives: the picker owns it until the user picks elsewhere.
+    if (!external) {
+      const projectRoot = defaultTaskProject(project, editorService().activePath(), previous);
+      updateDraft({
+        projectRoot,
+        ...(projectRoot !== previous ? { base: null } : {}),
+      });
+    }
   }
   if (prompt !== undefined) updateComposer(HOME, { text: prompt });
   if (sessionLocation() === "toolWindow") {
@@ -1581,41 +1621,134 @@ export async function startTask(
   const typedSwarm = canStartSwarm ? stripSwarmCommand(composer.text) : null;
   const swarm = canStartSwarm && ((draft.swarm ?? false) || typedSwarm !== null);
   const sent = typedSwarm !== null ? { ...composer, text: typedSwarm } : composer;
+  await createNewTask(
+    {
+      projectRoot,
+      prompt: promptOf(HOME, sent),
+      provider: providerId,
+      config,
+      isolation,
+      base: isolation === "worktree" && !reusedWorktree ? draft.base : null,
+      worktreePath: reusedWorktree,
+      mcpOverrides: draft.mcpOverrides ?? {},
+      skillOverrides: draft.skillOverrides ?? {},
+      memoryOverrides: draft.memoryOverrides ?? null,
+      // A `!` command runs in the new task before the agent hears anything.
+      idle: command !== null,
+      swarm,
+    },
+    started,
+    sent,
+  ).then((task) => {
+    if (command !== null && task && generation === started)
+      void execShell(task.id, command).catch((e: unknown) =>
+        notifications().notify({ level: "error", title: "Couldn't send the message", body: String(e) }),
+      );
+  });
+}
+
+/** What `agentCreate` sends; the launch flow reuses the draft's shape to start a task in the opened project. */
+export interface NewTaskSpec {
+  prompt: AgentPrompt;
+  provider: string;
+  config: { id: string; value: string }[];
+  isolation: Isolation;
+  base: string | null;
+  worktreePath: string | null;
+  mcpOverrides: Record<string, boolean>;
+  skillOverrides: Record<string, AgentSkillMode>;
+  memoryOverrides: AgentMemoryOverrides | null;
+  idle: boolean;
+  /** Swarm mode, with the prompt already normalized (`/swarm` stripped). */
+  swarm?: boolean;
+  /** Two or more targets (and an optional judge) start a comparison batch instead. */
+  compareTargets?: { provider: string; config: Record<string, string> }[];
+  compareJudge?: { provider: string; config: Record<string, string> } | null;
+}
+
+/** Starts the task a launch carried into this window. The carried prompt goes straight to
+ * `agentCreate` through a launch-owned draft: the HOME composer is only a display for it, so
+ * a draft the destination user is typing there is neither replaced nor cleared afterwards. */
+export async function startCarriedTask(spec: NewTaskSpec): Promise<void> {
+  // Two or more carried targets are a comparison: dispatch it like Compare Models does.
+  if ((spec.compareTargets?.length ?? 0) >= 2) {
+    const started = generation;
+    try {
+      const created = await call(
+        commands.agentCreateBatch({
+          projectRoot: null,
+          prompt: spec.prompt,
+          isolation: spec.isolation,
+          base: spec.isolation === "worktree" ? spec.base : null,
+          targets: (spec.compareTargets ?? []).map((slot) => ({
+            provider: slot.provider,
+            config: Object.entries(slot.config).map(([id, value]) => ({ id, value })),
+          })),
+          judge: spec.compareJudge
+            ? {
+                provider: spec.compareJudge.provider,
+                config: Object.entries(spec.compareJudge.config).map(([id, value]) => ({ id, value })),
+              }
+            : null,
+          idle: spec.idle,
+        }),
+      );
+      if (generation !== started) return;
+      useAgents.setState((s) => {
+        const next = new Map(s.tasks);
+        for (const task of created.tasks) {
+          if (!next.has(task.id)) next.set(task.id, task);
+        }
+        return { tasks: next };
+      });
+      if (created.tasks.length > 1 || spec.compareJudge) {
+        openComparison(created.batchId, { title: created.tasks[0]?.title });
+      } else if (created.tasks[0]) {
+        openTask(created.tasks[0].id);
+      }
+    } catch (e) {
+      if (generation === started) throw e;
+    }
+    return;
+  }
+  // A key no real composer uses: `clearSubmittedComposer` finds no match and keeps the
+  // destination's own HOME draft, and the HOME editor is not force-closed around it.
+  const carriedKey = "carried-launch";
+  const carried: ComposerDraft = { ...emptyDraft(), text: spec.prompt.text };
+  await createNewTask(
+    { ephemeral: false, projectRoot: null, ...spec, swarm: spec.swarm ?? false },
+    generation,
+    carried,
+    carriedKey,
+  );
+}
+
+/** `agentCreate` with the post-start bookkeeping of the New Task page. Returns the started task.
+ * `composerKey` is the composer `composer` came from; a launch-owned draft passes a key that
+ * matches no real composer, so its bookkeeping never touches a window's own draft. */
+async function createNewTask(
+  request: NewAgentTask,
+  started: number,
+  composer: ComposerDraft,
+  composerKey: string = HOME,
+): Promise<AgentTask | null> {
   try {
-    const task = await call(
-      commands.agentCreate({
-        projectRoot,
-        prompt: promptOf(HOME, sent),
-        provider: providerId,
-        config,
-        isolation,
-        base: isolation === "worktree" && !reusedWorktree ? draft.base : null,
-        worktreePath: reusedWorktree,
-        mcpOverrides: draft.mcpOverrides ?? {},
-        skillOverrides: draft.skillOverrides ?? {},
-        memoryOverrides: draft.memoryOverrides ?? null,
-        // A `!` command runs in the new task before the agent hears anything.
-        idle: command !== null,
-        swarm,
-      }),
-    );
-    if (generation !== started) return;
+    const task = await call(commands.agentCreate(request));
+    if (generation !== started) return null;
     // Its first entry event can precede this reply. Let the session load its history on open.
     useAgents.setState((s) => ({
       tasks: s.tasks.has(task.id) ? s.tasks : new Map(s.tasks).set(task.id, task),
     }));
     // Each swarm is chosen on purpose: it costs several agents' usage.
-    updateDraft({ projectRoot, worktreePath: null, swarm: false });
+    updateDraft({ projectRoot: request.projectRoot, worktreePath: null, swarm: false });
     remember(composer.text.trim());
-    clearSubmittedComposer(HOME, composer, started);
-    const closed = await editorService().closeInput?.(HOME_KEY);
+    clearSubmittedComposer(composerKey, composer, started);
+    const closed = composerKey === HOME ? await editorService().closeInput?.(HOME_KEY) : true;
     if (generation === started && closed !== false) openTask(task.id);
-    if (command !== null && generation === started)
-      void execShell(task.id, command).catch((e: unknown) =>
-        notifications().notify({ level: "error", title: "Couldn't send the message", body: String(e) }),
-      );
+    return task;
   } catch (e) {
     if (generation === started) throw e;
+    return null;
   }
 }
 
@@ -2503,6 +2636,8 @@ function activeComposerKey(): string {
 
 /** The project a New Task started now would run in (the New Task page's project picker). */
 export function homeProjectRoot(): string | null {
+  const external = useAgents.getState().draft.chosenRoot;
+  if (external) return external;
   const project = useProject.getState().project;
   const members = project?.workspace?.projects ?? [];
   const last = useAgents.getState().draft.projectRoot;

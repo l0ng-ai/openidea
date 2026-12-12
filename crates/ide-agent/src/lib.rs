@@ -38,6 +38,7 @@ pub mod skills;
 pub mod swarm;
 mod swarm_mcp;
 mod timeline;
+mod turn_stats;
 mod worktree;
 
 pub use automation::*;
@@ -54,7 +55,7 @@ pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
     SkillScanWarning, SkillScanWarningKind,
 };
-pub use worktree::canonical_repo_root;
+pub use worktree::{OwnedWorktree, canonical_repo_root, ownership_of};
 
 use conversation::{Conversation, SavedSubagent, Session};
 use ide_core::{IdeError, IdeResult, IpcPath, error::ErrorKind};
@@ -203,6 +204,11 @@ const SESSION_STATE: [&str; 6] = [
     "usage_update",
     "prompt_suggestions_update",
 ];
+
+/// Whether a `session/update` kind is one of [`SESSION_STATE`].
+fn is_session_state(kind: &str) -> bool {
+    SESSION_STATE.contains(&kind)
+}
 /// A native agent's own update: it is about to retry a failed API request (see [`AgentRetry`]).
 pub(crate) const RETRY_UPDATE: &str = "openidea_retry";
 /// A native agent's own update: the usage limits of its account (see [`AgentLimit`]).
@@ -1016,6 +1022,9 @@ struct TaskState {
     /// Shell commands the user ran with `!` since the last prompt, as the text block that
     /// goes ahead of the next one.
     shell_context: Vec<String>,
+    /// Turn stats (tokens per second, cache hit ratio, context usage) per session, from
+    /// the `usage_update`s of the running turn.
+    turn_stats: HashMap<String, turn_stats::TurnStats>,
 }
 
 impl TaskState {
@@ -1389,6 +1398,13 @@ impl AgentManager {
     /// Who [`Self::subscribe_as`] subscribed.
     pub fn subscribers(&self) -> Vec<String> {
         self.shared.sinks.read().keys().cloned().collect()
+    }
+
+    /// Every task, without registering a sink: a read-only snapshot for cross-project views.
+    pub fn list_tasks(&self) -> Vec<AgentTask> {
+        let mut tasks: Vec<AgentTask> = self.tasks.read().values().map(|t| t.state.lock().snapshot()).collect();
+        tasks.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+        tasks
     }
 
     pub fn has_live_work(&self) -> bool {
@@ -5125,6 +5141,12 @@ impl AgentManager {
         self.shared.sinks.write().clear();
     }
 
+    /// Removes one view's sink (a shared manager serves several windows; only `subscriber`
+    /// goes, the other windows keep their events).
+    pub fn detach_sink(&self, subscriber: &str) {
+        self.shared.sinks.write().remove(subscriber);
+    }
+
     /// Stops sending events to UI sinks while keeping internal host subscribers (`__`-prefixed,
     /// such as automation run watchers and peer bridges) attached when retaining an `AgentManager`
     /// headlessly across window close.
@@ -5360,6 +5382,7 @@ impl Task {
                 active_scheduled_turn: None,
                 background_tasks: Vec::new(),
                 shell_context: Vec::new(),
+                turn_stats: HashMap::new(),
             }),
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),
@@ -5451,11 +5474,34 @@ impl Task {
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
     /// the project's own checkout also the task's.
     async fn record_turn_changes(self: &Arc<Self>, epoch: u64) {
-        let (cwd, turn, _) = self.last_turn();
+        let (cwd, turn, dir) = self.last_turn();
         let Some(turn) = turn else { return };
         let start = turn.clone();
         let Ok((in_worktree, all)) = vcs(&self.shared, move || worktree::changed_in_turn(&cwd, &start)).await else {
             return;
+        };
+        let summary = if all.is_empty() {
+            None
+        } else {
+            vcs(&self.shared, {
+                let cwd = self.state.lock().task.cwd.0.clone();
+                let start = turn.clone();
+                let changed = all.clone();
+                move || worktree::turn_changes(&cwd, &start, &dir, &changed)
+            })
+            .await
+            .map_err(|e| {
+                tracing::warn!("summarizing what turn of agent task {} changed: {e}", self.id);
+                e
+            })
+            .ok()
+            .and_then(|changes| {
+                (!changes.is_empty()).then(|| AgentTurnSummary {
+                    files: changes.len() as u32,
+                    added: changes.iter().map(|c| c.added).sum(),
+                    removed: changes.iter().map(|c| c.removed).sum(),
+                })
+            })
         };
         {
             let mut s = self.state.lock();
@@ -5471,6 +5517,25 @@ impl Task {
             }
             if let Some(last) = s.history.turns.last_mut() {
                 *last = Some(Arc::new(worktree::TurnStart { changed: Some(all), ..(*turn).clone() }));
+            }
+            // The turn's message owns its summary: it started the turn, so it ends it.
+            let changed = s
+                .history
+                .conversation
+                .main
+                .entries
+                .iter()
+                .rposition(|e| matches!(e, AgentEntry::User { steered: false, turn_summary: None, .. }))
+                .map(|i| {
+                    if let AgentEntry::User { turn_summary, .. } = &mut s.history.conversation.main.entries[i] {
+                        *turn_summary = summary;
+                    }
+                    (None, i)
+                });
+            if let Some((session, index)) = changed {
+                drop(s);
+                self.mark_dirty([(session, index)]);
+                return;
             }
         }
         self.persist_soon_for_epoch(epoch);
@@ -5849,6 +5914,7 @@ impl Task {
                         steered: false,
                         recovery: None,
                         retry_attempt: None,
+                        turn_summary: None,
                     });
                 }
                 if in_flight {
@@ -6978,6 +7044,7 @@ impl Task {
             steered: true,
             recovery: None,
             retry_attempt: None,
+            turn_summary: None,
         });
         Ok(())
     }
@@ -7014,6 +7081,7 @@ impl Task {
                 steered: false,
                 recovery,
                 retry_attempt,
+                turn_summary: None,
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -7030,6 +7098,8 @@ impl Task {
     async fn turn(self: &Arc<Self>, prompt: &AgentPrompt, epoch: u64) -> Result<String, Failure> {
         self.turns.fetch_add(1, Ordering::AcqRel);
         self.turn_started.store(false, Ordering::Release);
+        // A new turn measures afresh: the previous turn's samples are not its speed.
+        self.state.lock().turn_stats.values_mut().for_each(turn_stats::TurnStats::reset);
         self.state.lock().task.resets_ms = None;
         let mut live = self.ensure_session(epoch).await.map_err(Failure::from)?;
         if self.shared.shut_down_since(epoch) {
@@ -8040,7 +8110,10 @@ impl Task {
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
         // A subagent's title, settings and usage are its own, not the task's.
         if self.state.lock().history.conversation.owner(session).is_some() {
-            if !SESSION_STATE.contains(&kind) && (!self.replaying.load(Ordering::Acquire) || self.adopts_replay()) {
+            if kind == "usage_update" {
+                self.turn_stats_of(session, update);
+            }
+            if !is_session_state(kind) && (!self.replaying.load(Ordering::Acquire) || self.adopts_replay()) {
                 self.apply(session, kind, update, epoch);
             }
             return;
@@ -8151,6 +8224,7 @@ impl Task {
                             u
                         })
                         .or(s.task.usage.take());
+                    s.task.stats.turn = s.turn_stats.entry(String::new()).or_default().sample(update, now_ms());
                     true
                 }
                 "prompt_suggestions_update" => {
@@ -8212,6 +8286,24 @@ impl Task {
         self.apply(session, kind, update, epoch);
     }
 
+    /// A subagent's own `usage_update`: its turn stats live on its card, keyed by session.
+    fn turn_stats_of(self: &Arc<Self>, session: Option<&str>, update: &Value) {
+        if self.replaying.load(Ordering::Acquire) {
+            return;
+        }
+        let stats = {
+            let mut s = self.state.lock();
+            s.turn_stats.entry(session.unwrap_or_default().to_owned()).or_default().sample(update, now_ms())
+        };
+        if let Some(stats) = stats {
+            self.shared.emit(AgentEvent::TurnStats {
+                task: self.id.clone(),
+                session: session.map(str::to_owned),
+                stats: Box::new(stats),
+            });
+        }
+    }
+
     fn adopts_replay(&self) -> bool {
         self.adopting_replay.load(Ordering::Acquire)
     }
@@ -8242,6 +8334,7 @@ impl Task {
                     steered: false,
                     recovery: None,
                     retry_attempt: None,
+                    turn_summary: None,
                 })
             }
         };

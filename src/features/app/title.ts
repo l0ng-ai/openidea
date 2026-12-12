@@ -1,7 +1,8 @@
 /**
  * Window title, IDEA style: `<project> – <file>`; with Settings › Appearance ›
  * "Always show full path in window header" the file's full path. A remote
- * project names its host: `<project> [<user@host>] – <file>`.
+ * project names its host: `<project> [<user@host>] – <file>`. A worktree window
+ * (its project root is an agent worktree) names its branch: `<repo> (<branch>)`.
  */
 import { useEditorRegistry } from "@/editor/api";
 import { t, useI18n } from "@/platform/i18n";
@@ -14,10 +15,11 @@ export function windowTitle(
   file: string | null | undefined,
   fullPath = false,
   host: string | null = null,
+  branch: string | null = null,
 ): string {
   const name = file ? (fullPath ? file : basename(file)) : null;
   if (!project) return name ?? t("app.title.default");
-  const where = host ? `${project} [${host}]` : project;
+  const where = host ? `${project} [${host}]` : branch ? `${project} (${branch})` : project;
   return name ? `${where} – ${name}` : where;
 }
 
@@ -40,6 +42,7 @@ export function installWindowTitle(): () => void {
       useEditorRegistry.getState().active?.ctx.path,
       fullPath,
       host,
+      worktreeBranch(project?.root, project?.name),
     );
     if (title === last) return;
     last = title;
@@ -54,4 +57,18 @@ export function installWindowTitle(): () => void {
     useRemote.subscribe(update),
   ];
   return () => unsubs.forEach((u) => u());
+}
+
+/**
+ * The branch a worktree window's title shows (D5): when this window's project root is an
+ * agent worktree (a sibling `<repo>.worktrees/<slug>` folder of another root), the branch
+ * name is the worktree folder's slug. A plain project folder returns null.
+ */
+export function worktreeBranch(root: string | null | undefined, name?: string | null): string | null {
+  if (!root) return null;
+  const parts = root.split("/");
+  const slug = parts[parts.length - 1] || null;
+  const parent = parts[parts.length - 2] || null;
+  if (!slug || !parent || !parent.endsWith(".worktrees")) return null;
+  return slug !== name ? slug : null;
 }

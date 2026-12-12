@@ -6,6 +6,7 @@
 import { createElement } from "react";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { resolveAgentSettings } from "@/platform/agentSettings";
 import { tx } from "@/platform/i18n";
 import { clearContext, setContext } from "@/platform/context";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
@@ -31,7 +32,6 @@ import {
 import { AgentsStatus } from "./AgentsStatus";
 import { NewTaskTitleItem } from "./NewTaskTitleItem";
 import { activateSettingsPages } from "./settingsPages";
-import { loadHomeDir } from "./home";
 import {
   AUTOMATIONS_KIND,
   CHANGES_KIND,
@@ -41,10 +41,10 @@ import {
   REGISTRY_PAGE,
   SESSION_KIND,
   SWARM_KIND,
-  swarmKey,
   TASK_DRAG,
   TOOL_WINDOW,
   isInterrupted,
+  swarmKey,
 } from "./model";
 import { collectBatchTasks } from "./compareModel";
 import {
@@ -67,20 +67,19 @@ import {
   closeAndNewTask,
   connect,
   disconnect,
-  openHome,
   openTaskWithPrompt,
   refreshModels,
   refreshProviders,
   refreshTaskModels,
   releaseClosedTaskCache,
   setAutoResumeOnce,
+  startNewTask,
   trackNetworkOnline,
   trackPromptHistory,
   useAgents,
-  sessionLocation,
 } from "./store";
-import { useSwarms } from "./swarm";
 import { TaskStatusMark } from "./TaskStatusMark";
+import { useSwarms } from "./swarm";
 import {
   commitComparisonTitle,
   commitSessionTitle,
@@ -89,9 +88,11 @@ import {
   useAgentsHeaderMenu,
 } from "./taskActions";
 import { installReadAloud } from "./readAloud";
+import { useTaskSwitcher } from "./taskSwitcher/switcherStore";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
+import { activateWorkspaceFollow } from "./workspaceFollow";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 
 export { activateSettingsPages } from "./settingsPages";
@@ -112,8 +113,6 @@ function trackAgentButtonSetting(): () => void {
 const agentsHere = () => !auxiliaryWindow() || useAgents.getState().loaded;
 
 export function activate(): () => void {
-  // Messages expand `~/` paths with it: known before the first conversation renders.
-  void loadHomeDir();
   const sync = (root: string | null | undefined) => {
     disconnect();
     if (root) void connect().catch((e: unknown) => console.warn("agents unavailable", e));
@@ -122,6 +121,7 @@ export function activate(): () => void {
   sync(useProject.getState().project?.root);
   const disposers = [
     activateTaskWindows(),
+    activateWorkspaceFollow(),
     trackPromptHistory(),
     trackNetworkOnline(),
     installReadAloud(),
@@ -153,7 +153,10 @@ export function activate(): () => void {
             category: "Agents",
             hidden: true,
             run: async ({ arg }) => {
-              const { tasks = 2, turns = 150 } = (arg ?? {}) as { tasks?: number; turns?: number };
+              const { tasks = 2, turns = 150 } = (arg ?? {}) as {
+                tasks?: number;
+                turns?: number;
+              };
               const { openSampleConversations } = await import("./sampleConversation");
               openSampleConversations(tasks, turns);
             },
@@ -163,33 +166,80 @@ export function activate(): () => void {
     useProject.subscribe((s, prev) => {
       if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) sync(s.project?.root);
       // What new tasks start with comes from the agents' list.
-      else if (s.settings?.agents?.newTaskApprovals !== prev.settings?.agents?.newTaskApprovals && s.project?.root)
+      else if (
+        (s.settings?.agents?.newTaskApprovals !== prev.settings?.agents?.newTaskApprovals ||
+          s.settings?.agents?.defaultAgent !== prev.settings?.agents?.defaultAgent) &&
+        s.project?.root
+      )
         void refreshProviders();
     }),
-    registerToolWindow({
-      id: TOOL_WINDOW,
-      title: "Agents",
-      icon: "toolwindow-agents",
-      anchor: "right",
-      order: 0.5,
-      component: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsView), { prefetch: true }),
-      headerMenu: useAgentsHeaderMenu,
-      plainTitle: true,
-      headerActions: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsHeaderActions)),
-      useBadge: () => {
-        const n = useAgents(
-          (s) =>
-            [...s.tasks.values()].filter((t) => t.status === "needsInput" || isInterrupted(t) || s.unread.has(t.id))
-              .length,
-        );
-        return n || null;
-      },
-    }),
+    // Placement settings only change the registered defaults: a saved toolbar layout or a
+    // persisted panel placement always wins, so re-registering moves nothing the user set.
+    (() => {
+      const settings = () => resolveAgentSettings(useProject.getState().settings?.agents);
+      const retitle = () =>
+        registerTitleItem({
+          id: "agents.newTask",
+          title: "New Agent Task",
+          align: settings().placement.topMenu === "left-before-project" ? "left" : "right",
+          priority: 10,
+          component: NewTaskTitleItem,
+        });
+      const retool = () =>
+        registerToolWindow({
+          id: TOOL_WINDOW,
+          title: "Agents",
+          icon: "toolwindow-agents",
+          anchor: settings().placement.panel === "left" ? "left" : "right",
+          order: 0.5,
+          component: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsView), { prefetch: true }),
+          headerMenu: useAgentsHeaderMenu,
+          plainTitle: true,
+          headerActions: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsHeaderActions)),
+          useBadge: () => {
+            const n = useAgents(
+              (s) =>
+                [...s.tasks.values()].filter((t) => t.status === "needsInput" || isInterrupted(t) || s.unread.has(t.id))
+                  .length,
+            );
+            return n || null;
+          },
+        });
+      let stopTitle = retitle();
+      let stopTool = retool();
+      // Resolved placement on both sides: a partial settings object reads the same here
+      // as at registration.
+      const stopTrack = useProject.subscribe((_s, prev) => {
+        const next = settings().placement;
+        const before = resolveAgentSettings(prev.settings?.agents).placement;
+        if (next.topMenu !== before.topMenu) {
+          stopTitle();
+          stopTitle = retitle();
+        }
+        if (next.panel !== before.panel) {
+          stopTool();
+          stopTool = retool();
+        }
+      });
+      // Re-registration replaces the stops; cleanup must stop the live contributions, not the first.
+      return () => {
+        stopTrack();
+        stopTool();
+        stopTitle();
+      };
+    })(),
     registerOverlay({
       id: "agents.importSessions",
       component: lazyWhen(
         () => useAgents((s) => s.importOpen),
         () => import("./ImportSessionsDialog").then((m) => m.ImportSessionsOverlay),
+      ),
+    }),
+    registerOverlay({
+      id: "agents.taskSwitcher",
+      component: lazyWhen(
+        () => useTaskSwitcher((s) => s.open),
+        () => import("./taskSwitcher/TaskSwitcher").then((m) => m.TaskSwitcherOverlay),
       ),
     }),
     registerOverlay({
@@ -214,18 +264,21 @@ export function activate(): () => void {
         const data = input.data as { task: string; title?: string };
         return useAgents.getState().tasks.get(data.task)?.title ?? data.title ?? "Agent Task";
       },
-      rename: (input, title) => {
-        const task = (input.data as { task?: string } | undefined)?.task;
-        if (task) return commitSessionTitle(task, title);
-      },
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
         return task ? agentIcon(task.provider) : "toolwindow-agents";
       },
       // Busy / done marker in the tab's trailing slot (#2233).
-      trailing: (input) => createElement(TaskStatusMark, { task: (input.data as { task: string }).task }),
+      trailing: (input) =>
+        createElement(TaskStatusMark, {
+          task: (input.data as { task: string }).task,
+        }),
       // Tabs of tasks deleted meanwhile are closed when the tasks load (`connect`).
       restorable: true,
+      rename: (input, title) => {
+        const task = (input.data as { task?: string } | undefined)?.task;
+        if (task) return commitSessionTitle(task, title);
+      },
       canNavigate: (input, open) => {
         if (open) return true;
         const task = (input.data as { task?: string } | undefined)?.task;
@@ -243,7 +296,9 @@ export function activate(): () => void {
       },
       ...(auxiliaryWindow()
         ? {}
-        : { openInWindow: (input) => moveTaskToWindow((input.data as { task: string }).task) }),
+        : {
+            openInWindow: (input) => moveTaskToWindow((input.data as { task: string }).task),
+          }),
       // Rebuilding a long conversation on every switch back is slow.
       keepAlive: true,
     }),
@@ -346,15 +401,13 @@ export function activate(): () => void {
       icon: "toolwindow-agents",
       when: "projectOpen && vcsAvailable && commitAgentButton",
     }),
-    registerTitleItem({
-      id: "agents.newTask",
-      title: "New Agent Task",
-      icon: "toolwindow-agents",
+    registerStatusItem({
+      id: "agents.status",
       align: "right",
-      priority: 10,
-      component: NewTaskTitleItem,
+      priority: 3,
+      title: "Agents",
+      component: AgentsStatus,
     }),
-    registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
     registerMenuGroup({
       id: "agents.send",
       menus: ["editor", "editorTab", "projectView"],
@@ -453,7 +506,7 @@ export function activate(): () => void {
         icon: "plus",
         when: "projectOpen",
         keywords: ["agent", "claude", "codex", "gemini", "ai"],
-        run: ({ arg }) => openHome(typeof arg === "string" ? arg : undefined),
+        run: ({ arg }) => startNewTask(typeof arg === "string" ? arg : undefined),
       },
       {
         id: "agents.refreshModels",
@@ -463,12 +516,8 @@ export function activate(): () => void {
         run: ({ arg }) => {
           if (typeof arg === "string") return refreshTaskModels(arg);
           if (arg === null) return refreshModels(); // Explicitly invoked by the New Task picker.
-          const { docked, homeOpen } = useAgents.getState();
-          if (
-            sessionLocation() === "toolWindow" &&
-            (homeOpen || docked) &&
-            toolWindowService().isVisible(TOOL_WINDOW)
-          ) {
+          const { sessionLocation, docked, homeOpen } = useAgents.getState();
+          if (sessionLocation === "toolWindow" && (homeOpen || docked) && toolWindowService().isVisible(TOOL_WINDOW)) {
             return !homeOpen && docked ? refreshTaskModels(docked) : refreshModels();
           }
           const active = maybeEditorService()?.activeInput?.();

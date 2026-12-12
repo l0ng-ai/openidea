@@ -158,6 +158,7 @@ describe("remote client settings", () => {
     "tools.node",
     "languages.python.interpreter",
     "agents.newTaskApprovals",
+    "agents.defaultAgent",
     "agents.networkRetryWindow",
     "agents.resumeInterrupted",
     "agents.defaults",

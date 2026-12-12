@@ -1,7 +1,7 @@
 /** New Task page: one prompt box with the agent and its settings; where it works in a quiet line under it. */
 import clsx from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AgentProbe, AgentTask, Branch, Worktree } from "@/bindings";
+import type { AgentProbe, AgentTask, Branch, RecentProject, Worktree } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { formatMessage, useTx, useTxTemplate } from "@/platform/i18n";
@@ -15,7 +15,7 @@ import { CompareModelsPopup } from "./CompareModelsPopup";
 import { Composer } from "./Composer";
 import { useForwardComposerFocus } from "./sessionFocus";
 import { SubmitButton } from "./SubmitButton";
-import { canSend, emptyDraft } from "./composerModel";
+import { canSend, emptyDraft, toPrompt } from "./composerModel";
 import { ComposerConfigPickers } from "./ConfigPickers";
 import { HermesProfilePicker } from "./HermesProfilePicker";
 import { McpPicker } from "./McpPicker";
@@ -56,6 +56,69 @@ import styles from "./Home.module.css";
 import { useSwarmMentions } from "./swarmMentions";
 
 const NO_WORKTREES: Worktree[] = [];
+
+/** A Where picker entry: a folder the task can run in, or a fixed action. */
+export interface PickedWhere {
+  path: string | null;
+  /** Not the window project or a workspace member: opening it may switch windows. */
+  external: boolean;
+}
+
+/** Parses a Where picker value: a path (member, recent or worktree) or a fixed entry. */
+export function parseWhereValue(value: string, members: readonly string[]): PickedWhere {
+  if (value === WHERE_NEW_WORKTREE || value === WHERE_OPEN_FOLDER) return { path: null, external: false };
+  return { path: value, external: !members.includes(value) };
+}
+
+export const WHERE_NEW_WORKTREE = "where:new-worktree";
+export const WHERE_OPEN_FOLDER = "where:open-folder";
+
+/** The Where picker's entries: the project and its members, then recent projects and repo worktrees. */
+export function wherePickerOptions(
+  members: readonly string[],
+  recent: readonly RecentProject[],
+  worktrees: readonly Worktree[],
+  tx: (text: string) => string,
+  isGit: boolean,
+): SelectOption[] {
+  const options: SelectOption[] = members.map((path) => ({
+    value: path,
+    label: basename(path),
+    verbatim: true,
+    detail: path,
+    icon: "folder",
+  }));
+  // Remotes (ssh://, wsl://, devcontainer://) open through their own flow, which cannot carry a task yet.
+  const elsewhere = recent.filter((r) => !r.path.includes("://") && r.path !== members[0] && !members.includes(r.path));
+  if (elsewhere.length) {
+    options.push({ value: "__recent__", label: tx("Recent projects"), section: true });
+    for (const r of elsewhere)
+      options.push({
+        value: r.path,
+        label: r.name || basename(r.path),
+        verbatim: true,
+        detail: [r.path, r.branch].filter(Boolean).join(" · "),
+        verbatimDetail: true,
+        icon: "folder",
+      });
+  }
+  const linked = worktrees.filter((w) => !w.main && !w.prunable);
+  if (linked.length) {
+    options.push({ value: "__worktrees__", label: tx("Worktrees"), section: true });
+    for (const w of linked)
+      options.push({
+        value: w.path,
+        label: w.branch || basename(w.path),
+        verbatim: true,
+        detail: w.path,
+        verbatimDetail: true,
+        icon: "branch",
+      });
+  }
+  if (isGit) options.push({ value: WHERE_NEW_WORKTREE, label: tx("New Worktree…"), icon: "branch" });
+  options.push({ value: WHERE_OPEN_FOLDER, label: tx("Open Folder…"), icon: "folder-open" });
+  return options;
+}
 
 /** Normalizes separators, trailing slashes, and Windows drive-letter casing for worktree matching. */
 export function normalizeWorktreePath(path: string): string {
@@ -132,15 +195,22 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const composer = useAgents((s) => s.composers.get(HOME)) ?? emptyDraft();
   const remote = useRemote((s) => s.session !== null);
   const project = useProject((s) => s.project);
-  const [selected, setSelected] = useState(() =>
-    defaultTaskProject(project, maybeEditorService()?.activePath() ?? null, draft.projectRoot),
+  const [selected, setSelected] = useState(
+    () =>
+      defaultTaskProject(project, maybeEditorService()?.activePath() ?? null, draft.projectRoot) ??
+      draft.chosenRoot ??
+      null,
   );
   const members = project?.workspace?.projects ?? [];
-  const root = members.includes(selected ?? "") ? selected! : (members[0] ?? project?.root ?? "");
+  // The picked root: a member, or a folder from the Where picker that lives elsewhere.
+  const root = members.includes(selected ?? "") ? selected! : (draft.chosenRoot ?? members[0] ?? project?.root ?? "");
+  const rootIsMember = members.includes(root);
+  // A folder outside this window's workspace: opening it may switch windows.
+  const elsewhere = !!root && !rootIsMember && root !== project?.root;
   // Send to Agent resolves references against the project picked here.
   useEffect(() => {
-    if (members.length && draft.projectRoot !== root) updateDraft({ projectRoot: root });
-  }, [members.length, root, draft.projectRoot]);
+    if (rootIsMember && members.length && draft.projectRoot !== root) updateDraft({ projectRoot: root });
+  }, [members.length, root, rootIsMember, draft.projectRoot]);
   // A window without a project yet has no fact to show: the where row stays empty until it does.
   const projectLabel = members.length ? basename(root) : project?.name;
   const [repoState, setRepoState] = useState<{
@@ -155,7 +225,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const repoLoaded = repoState?.root === root;
   const branches = repoLoaded ? repoState.branches : [];
   const worktrees = repoLoaded ? repoState.worktrees : NO_WORKTREES;
-  const worktreesLoaded = repoLoaded && repoState.worktreesLoaded;
+  const worktreesLoaded = repoLoaded && (repoState?.worktreesLoaded ?? false);
   const current = repoLoaded ? repoState.current : null;
   const tasks = useAgents((s) => s.tasks);
   const [error, setError] = useState<string | null>(null);
@@ -180,7 +250,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   useEffect(() => {
     if (!shown) return;
     let live = true;
-    const repo = project?.workspace ? root : null;
+    const repo = elsewhere ? root : project?.workspace ? root : null;
     const loadWorktrees =
       typeof commands.vcsWorktrees === "function"
         ? call(commands.vcsWorktrees(repo)).then(
@@ -214,7 +284,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     return () => {
       live = false;
     };
-  }, [root, project?.workspace, shown, repoRefreshTick]);
+  }, [root, elsewhere, shown, repoRefreshTick]);
 
   const provider = providers.find((p) => p.id === draft.provider) ?? providers[0];
   const probe = useProbe(provider?.installed ? provider.id : null, provider?.command, shown);
@@ -305,7 +375,13 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   }, [shown]);
   // Without git under the project there are no worktrees: force the local checkout.
   const gitOn = useGitEnabled();
-  const isGit = gitOn && (project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false));
+  const isGit =
+    gitOn &&
+    (elsewhere
+      ? repoLoaded && repoState.isGit
+      : project?.workspace
+        ? repoState?.root === root && repoState.isGit
+        : (project?.isGit ?? false));
   const compareTargets = draft.compareTargets ?? [];
   const compareActive = compareTargets.length >= 2;
   const isolation = isGit ? draft.isolation : "local";
@@ -347,7 +423,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         !!provider?.installed &&
         !unavailableModel) &&
     !starting &&
-    (!project?.workspace || repoState?.root === root);
+    (!rootIsMember || !project?.workspace || repoState?.root === root);
 
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
@@ -368,17 +444,128 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   // The agent shows as its icon; its name and version are in the tooltip.
   const agentTitle = [provider?.name ?? tx("Agent"), probe?.version].filter(Boolean).join(" ");
 
+  // The Where picker's external entries: recent projects and the repo's live worktrees.
+  const [recent, setRecent] = useState<RecentProject[]>([]);
+  useEffect(() => {
+    if (!shown) return;
+    let live = true;
+    void commands
+      .recentProjects()
+      .then((list: RecentProject[]) => live && setRecent(list))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [shown]);
+  const pickWhere = async (value: string) => {
+    if (value === WHERE_NEW_WORKTREE) {
+      const { showNewWorktree } = await import("@/features/vcs/NewWorktreeDialog");
+      showNewWorktree({
+        repo: root || project?.root || null,
+        onCreated: (path) => {
+          setSelected(path);
+          updateDraft({ chosenRoot: path, base: null, worktreePath: null });
+        },
+      });
+      return;
+    }
+    if (value === WHERE_OPEN_FOLDER) {
+      const { open } = await import("@/platform/dialog");
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: tx("Choose a folder for the task"),
+        defaultPath: useProject.getState().settings?.general?.defaultProjectDirectory?.trim() || undefined,
+      });
+      const path = Array.isArray(picked) ? picked[0] : picked;
+      if (!path) return;
+      setSelected(path);
+      updateDraft({ chosenRoot: path, base: null, worktreePath: null });
+      return;
+    }
+    const where = parseWhereValue(value, members);
+    if (!where.path) return;
+    setSelected(where.path);
+    updateDraft({ chosenRoot: where.external ? where.path : null, base: null, worktreePath: null });
+  };
+
   const start = () => {
     if (!canStart) return;
     setStarting(true);
     setError(null);
+    const elsewhere = !!root && !rootIsMember && root !== project?.root;
+    const done = (p: Promise<unknown>) =>
+      p.catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setStarting(false));
+    if (elsewhere) {
+      // A folder outside the workspace: opening it decides the window, the task starts there.
+      // Compare drafts and Swarm carry into the destination like a local Start would.
+      const compareSlots = compareActive ? compareTargets : [];
+      const swarmText = !compareActive ? stripSwarmCommand(composer.text) : null;
+      const swarmOn = !compareActive && (!!draft.swarm || swarmText !== null);
+      done(
+        (async () => {
+          const { openProjectWithPolicy } = await import("@/features/app/windows");
+          const opened = await openProjectWithPolicy(root, [], null, {
+            prompt: toPrompt(swarmText !== null ? { ...composer, text: swarmText } : composer),
+            provider: provider?.id ?? draft.provider,
+            config: config
+              .filter((o) => o.values.some((v) => v.value === o.current))
+              .map((o) => ({ id: o.id, value: o.current! })),
+            isolation,
+            base: isolation === "worktree" && !selectedWorktree ? draft.base : null,
+            worktreePath: selectedWorktree?.cwd ?? null,
+            mcpOverrides: draft.mcpOverrides ?? {},
+            skillOverrides: draft.skillOverrides ?? {},
+            memoryOverrides: draft.memoryOverrides ?? null,
+            idle: false,
+            swarm: swarmOn,
+            ...(compareSlots.length >= 2
+              ? {
+                  compareTargets: compareSlots.map((slot) => ({ provider: slot.provider, config: slot.config })),
+                  compareJudge: draft.compareJudge
+                    ? { provider: draft.compareJudge.provider, config: draft.compareJudge.config }
+                    : null,
+                }
+              : {}),
+          });
+          if (!opened) return; // Cancelled: keep the draft for the next Start.
+          if (
+            useProject.getState().project?.root === root ||
+            useProject.getState().project?.workspace?.projects.includes(root)
+          )
+            await (compareActive
+              ? startCompareTasks(isolation, root)
+              : startTask(isolation, root, selectedWorktree?.cwd ?? null));
+          else updateDraft({ chosenRoot: null });
+        })(),
+      );
+      return;
+    }
     const projectArg = project?.workspace ? root : null;
     const run = compareActive
       ? startCompareTasks(isolation, projectArg)
       : startTask(isolation, projectArg, selectedWorktree?.cwd ?? null);
-    run.catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setStarting(false));
+    done(run);
   };
 
+  // The picked folder may not be listed (Open Folder…, a fresh worktree): keep the trigger filled.
+  const whereOptions = wherePickerOptions(
+    members.length ? members : project?.root ? [project.root] : [],
+    recent,
+    worktrees,
+    tx,
+    isGit,
+  );
+  if (root && !whereOptions.some((o) => o.value === root)) {
+    const at = whereOptions.findIndex((o) => o.value === "__recent__");
+    whereOptions.splice(at === -1 ? whereOptions.length - 2 : at, 0, {
+      value: root,
+      label: basename(root),
+      verbatim: true,
+      detail: root,
+      icon: "folder",
+    });
+  }
   return (
     <div
       ref={homeRoot}
@@ -622,30 +809,16 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         />
         {/* Under the box: where the agent works. Project and checkout on the left, the branch on the right. */}
         <div className={styles.where}>
-          {members.length > 1 ? (
+          {(projectLabel || members.length > 1) && (
             <Select
               variant="ghost"
               aria-label={tx("Project")}
               className={styles.projectPicker}
-              value={root}
-              options={members.map((path) => ({
-                value: path,
-                label: basename(path),
-                verbatim: true,
-                detail: path,
-                icon: "folder",
-              }))}
-              onChange={(path) => {
-                setSelected(path);
-                updateDraft({ base: null, worktreePath: null });
-              }}
+              value={root || null}
+              options={whereOptions}
+              onChange={(value) => void pickWhere(value)}
             />
-          ) : projectLabel ? (
-            <span className={styles.project} title={root}>
-              <Icon name="folder" size={14} />
-              <span className={styles.label}>{projectLabel}</span>
-            </span>
-          ) : null}
+          )}
           {isGit && (
             <Select
               variant="ghost"
@@ -703,7 +876,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           {isolation === "local" && isGit && current && (
             <AgentBranchPicker
               mode="checkout"
-              repo={project?.workspace ? root : null}
+              repo={elsewhere ? root : project?.workspace ? root : null}
               branches={branches}
               value={current}
               onCheckedOut={() => setRepoRefreshTick((n) => n + 1)}

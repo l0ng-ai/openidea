@@ -1,9 +1,11 @@
-/** Settings › Agents, with defaults filled in (mirrors `ide-core::settings` defaults). */
+/** Settings › Agents, with the defaults filled in. */
 import { useMemo } from "react";
 import type { AgentSettings } from "@/bindings";
-import { useProject } from "./project";
+import { useProject } from "@/platform/project";
 
-type ResolvedAgentSettings = Required<AgentSettings>;
+export type ResolvedAgentSettings = Required<AgentSettings> & {
+  navigation: Required<Required<AgentSettings>["navigation"]> & { followWorktree: boolean };
+};
 
 export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   showContextUsage: true,
@@ -36,6 +38,7 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   defaults: {},
   mcpServers: {},
   mcpRegistryUrl: "",
+  defaultAgent: "",
   skills: {},
   memory: {
     providers: {},
@@ -54,9 +57,25 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
     maxDirtyWorktrees: 5,
   },
   swarm: { machines: {}, memberModels: {}, memberEfforts: {} },
+  statusBar: {
+    show: true,
+    onlyWhenActive: false,
+    scope: "current",
+  },
+  placement: {
+    topMenu: "current",
+    panel: "current",
+  },
+  navigation: {
+    click: "window",
+    followWorktree: true,
+  },
+  panel: {
+    scope: "all",
+  },
 };
 
-function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
+export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
   const set = Object.fromEntries(Object.entries(s ?? {}).filter(([, v]) => v !== undefined && v !== null));
   return {
     ...DEFAULT_AGENT_SETTINGS,
@@ -64,6 +83,24 @@ function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgen
     automations: {
       ...DEFAULT_AGENT_SETTINGS.automations,
       ...Object.fromEntries(Object.entries(s?.automations ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    statusBar: {
+      ...DEFAULT_AGENT_SETTINGS.statusBar,
+      ...Object.fromEntries(Object.entries(s?.statusBar ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    placement: {
+      ...DEFAULT_AGENT_SETTINGS.placement,
+      ...Object.fromEntries(Object.entries(s?.placement ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    navigation: {
+      ...DEFAULT_AGENT_SETTINGS.navigation,
+      ...Object.fromEntries(Object.entries(s?.navigation ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+      followWorktree:
+        s?.navigation?.followWorktree === false ? false : DEFAULT_AGENT_SETTINGS.navigation.followWorktree,
+    },
+    panel: {
+      ...DEFAULT_AGENT_SETTINGS.panel,
+      ...Object.fromEntries(Object.entries(s?.panel ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
   };
 }
