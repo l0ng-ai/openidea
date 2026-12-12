@@ -609,7 +609,7 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
         }}
         onKeyDown={onKeyDown}
         onCopy={(e) => {
-          if (window.getSelection()?.toString()) return;
+          if (e.currentTarget.ownerDocument.getSelection()?.toString()) return;
           const selected = commits.filter((c) => selectedSet.has(commitKey(c)));
           if (!selected.length) return;
           e.preventDefault();
