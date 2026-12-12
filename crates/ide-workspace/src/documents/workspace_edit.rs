@@ -875,12 +875,14 @@ impl Documents {
                 let disk_failed =
                     text_path(&state.path).is_ok_and(|path| failed_paths.iter().any(|failed| path.starts_with(failed)));
                 // A restore that a rollback follows leaves the buffers of files it left alone to it.
-                // The path as stored is matched too: another file at it may be a symlink.
+                // The path with only its parent resolved is matched too: another file at it may be a
+                // symlink, and the stored path may reach the folder through a link (/var on macOS).
                 let replaced = last
                     && left.iter().any(|Left { path: left, replaced, .. }| {
                         *replaced
-                            && (state.path.starts_with(left)
-                                || text_path(&state.path).is_ok_and(|path| path.starts_with(left)))
+                            && [normalized(&state.path), text_path(&state.path)]
+                                .into_iter()
+                                .any(|path| path.is_ok_and(|path| path.starts_with(left)))
                     });
                 let dirty = disk_failed || ((before.dirty || replaced) && differs_from_disk(state)?);
                 let disk_conflict = state.disk_conflict;
