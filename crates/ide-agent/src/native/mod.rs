@@ -75,7 +75,7 @@ pub(crate) fn newest_install(command: &str) -> String {
     newest_install_in(command, &ide_core::tool_path::search_path())
 }
 
-fn newest_install_in(command: &str, search: &std::ffi::OsStr) -> String {
+pub(crate) fn newest_install_in(command: &str, search: &std::ffi::OsStr) -> String {
     if Path::new(command).components().count() > 1 || Path::new(command).is_absolute() {
         return command.to_owned();
     }
