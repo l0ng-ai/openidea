@@ -147,9 +147,9 @@ fn utf16_indices(hay: &str, positions: &[u32], base: u32) -> Vec<u32> {
         return positions.iter().map(|p| p + base).collect();
     }
     let mut buf = Vec::new();
-    // (positions, UTF-16 units) of each char or grapheme, in order.
+    // (positions, UTF-16 units) of each grapheme, in order: a match on its first char marks it whole.
     let spans: Vec<(u32, u32)> = if matches!(Utf32Str::new(hay, &mut buf), Utf32Str::Ascii(_)) {
-        hay.chars().map(|c| (c.len_utf8() as u32, c.len_utf16() as u32)).collect()
+        hay.graphemes(true).map(|g| (g.len() as u32, g.encode_utf16().count() as u32)).collect()
     } else {
         hay.graphemes(true).map(|g| (1, g.encode_utf16().count() as u32)).collect()
     };
@@ -924,6 +924,8 @@ mod tests {
         assert_eq!(found("notes/❤️readme.md", "readme"), units(8..14));
         // ...and bytes when every grapheme starts with an ASCII char (a decomposed é).
         assert_eq!(found("x/cafe\u{301}-readme.md", "readme"), units(8..14));
+        // A matched base letter takes its combining mark along.
+        assert_eq!(found("x/cafe\u{301}.md", "cafe"), units(2..7));
         let data = index(&["🚀docs/readme.md"]);
         assert_eq!(find_dirs(&data, "docs", None, 1)[0].indices, units(2..6));
     }
