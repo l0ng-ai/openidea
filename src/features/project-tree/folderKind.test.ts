@@ -197,10 +197,10 @@ describe("icon theme names for folders with a role", () => {
   });
 
   it("names a Maven root with the same module role as its nested folders", () => {
-    useTheme(["maven-module"]);
+    useTheme(["module"]);
     expect(directoryIconName({ path: "/p", root: "/p", roots, build })).toBe(themed("folder-project"));
     useTheme(["gradle-module"]);
-    expect(directoryIconName({ path: "/p", root: "/p", roots, build })).toBe("maven-module");
+    expect(directoryIconName({ path: "/p", root: "/p", roots, build })).toBe("module");
   });
 
   it("names plain folders whether or not roles are listed", () => {

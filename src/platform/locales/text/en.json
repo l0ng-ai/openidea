@@ -3063,6 +3063,7 @@
   "Enable Any exception": "Enable Any exception",
   "Stops at every exception thrown in a Java debug session.": "Stops at every exception thrown in a Java debug session.",
   "No class chosen": "No class chosen",
+  "Exception": "Exception",
   "Exception types": "Exception types",
   "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.": "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.",
   "Exception class": "Exception class",
@@ -4297,6 +4298,7 @@
   "Convert": "Convert",
   "Convert to Python File": "Convert to Python File",
   "Convert to Jupyter Notebook": "Convert to Jupyter Notebook",
+  "A notebook cell changed on disk. Copy your pending edits, then reload the notebook from disk.": "A notebook cell changed on disk. Copy your pending edits, then reload the notebook from disk.",
   "Could not convert to a Python file": "Could not convert to a Python file",
   "Could not convert to a Jupyter notebook": "Could not convert to a Jupyter notebook",
   "Only nbformat 4 notebooks can be converted": "Only nbformat 4 notebooks can be converted",
@@ -6662,5 +6664,7 @@
   "Unity Settings…": "Unity Settings…",
   "Refresh Unity assets after saving a file": "Refresh Unity assets after saving a file",
   "The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences.": "The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences.",
-  "Unity controls are disabled in Restricted Mode.": "Unity controls are disabled in Restricted Mode."
+  "Unity controls are disabled in Restricted Mode.": "Unity controls are disabled in Restricted Mode.",
+  "Discover Maven projects automatically": "Discover Maven projects automatically",
+  "When off, Maven loads only projects you add and their modules.": "When off, Maven loads only projects you add and their modules."
 }

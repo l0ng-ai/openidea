@@ -65,6 +65,9 @@ test("Maven groups environment and runner settings while keeping paths and threa
     await expect(userBrowse).toBeInViewport({ ratio: 1 });
   }
 
+  const discover = importing.getByRole("checkbox", { name: "Discover Maven projects automatically", exact: true });
+  await expect(discover).toBeChecked();
+  await discover.click();
   await userBrowse.click();
   await expect(user).toHaveValue(settingsPath);
   await java.click();
@@ -80,6 +83,7 @@ test("Maven groups environment and runner settings while keeping paths and threa
   await expect
     .poll(async () => (await ipcCalls(page, "settings_set")).sort((a, b) => String(a.key).localeCompare(String(b.key))))
     .toEqual([
+      { scope: "project", key: "languages.java.maven.autoDiscover", value: "false" },
       { scope: "project", key: "languages.java.maven.runnerJre", value: JSON.stringify(jdk) },
       { scope: "project", key: "languages.java.maven.threads", value: JSON.stringify("2.5C") },
       { scope: "project", key: "languages.java.maven.userSettings", value: JSON.stringify(settingsPath) },

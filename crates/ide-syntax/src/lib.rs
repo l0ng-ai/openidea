@@ -31,7 +31,7 @@ mod xml_comments;
 #[cfg(test)]
 mod tests;
 
-pub use jvm::{JvmPresentation, JvmTypeKind, jvm_type_header};
+pub use jvm::{JvmPresentation, JvmTypeKind, JvmTypeNames, jvm_type_header};
 pub use tree::SyntaxTree;
 pub use types::*;
 

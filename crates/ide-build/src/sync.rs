@@ -519,7 +519,7 @@ pub fn sync_maven_skipping(
     let activation =
         maven::ProfileActivation::new(root, &options.maven_settings, &options.profiles, options.jdk_version);
     let linked = &options.maven_settings.linked_projects;
-    let poms = maven::project_poms(root, linked, skip_dir);
+    let poms = maven::project_poms(root, linked, options.maven_settings.auto_discover, skip_dir);
     let mut model = maven::load_from_poms(root, maven::default_local_repo(), &activation, linked, poms);
     maven::UnlinkedProjects::from_model(&model, &options.maven_settings).filter(&mut model);
     std::fs::create_dir_all(cache_dir)?;
@@ -1457,6 +1457,15 @@ mod tests {
         })
         .unwrap();
         assert!(root.join("app/synced").exists());
+        assert!(root.join("scratch/linked/synced").exists());
+        assert!(!root.join("scratch/tool/synced").exists());
+
+        for path in ["app/synced", "scratch/linked/synced"] {
+            std::fs::remove_file(root.join(path)).unwrap();
+        }
+        options.maven_settings.auto_discover = false;
+        sync_maven(root, &root.join("cache"), &options, &CancellationToken::new(), &|_| {}).unwrap();
+        assert!(!root.join("app/synced").exists());
         assert!(root.join("scratch/linked/synced").exists());
         assert!(!root.join("scratch/tool/synced").exists());
     }
