@@ -392,10 +392,15 @@ export function BranchesPanel() {
   const filterKey = filterKeys.join("\n");
   const [shownKey, setShownKey] = useState(filterKey);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(filterKeys));
+  // The highlight follows the filter rather than rows the user picked since.
+  const [selectedByFilter, setSelectedByFilter] = useState(true);
+  // Only this pane names each branch's repository in the filter (filterTo): those are rows the user picked.
+  const filteredHere = !!branchTargets?.some((target) => target.repo);
   if (shownKey !== filterKey) {
     // The filter changed elsewhere (Show Log, the filter bar): highlight it.
     setShownKey(filterKey);
     setSelected(new Set(filterKeys));
+    setSelectedByFilter(true);
   }
   const targets = useMemo(
     (): BranchTarget[] =>
@@ -570,6 +575,7 @@ export function BranchesPanel() {
           selected={selected}
           onSelectionChange={(sel, _lead, reason) => {
             setSelected(sel);
+            setSelectedByFilter(false);
             if (!branchClickFilters || reason === "contextMenu") return;
             filterTo(refs.filter((r) => sel.has(r.key)));
           }}
@@ -601,10 +607,13 @@ export function BranchesPanel() {
               showTagContextMenu(e, n.ref, repo ?? currentRepository);
               return;
             }
-            // The menu acts on the whole selection when the right-clicked branch is part of it.
+            // The menu acts on the whole selection when the right-clicked branch is part of it. A filter
+            // set elsewhere highlights its branch in each repository's group: only this row's repository acts.
             const picked: BranchTarget[] =
               n && selected.has(n.key)
-                ? targets.map((target) => ({ ...target, repo: target.repo ?? repo }))
+                ? targets
+                    .filter((target) => !selectedByFilter || filteredHere || merged || target.repo === repo)
+                    .map((target) => ({ ...target, repo: target.repo ?? repo }))
                 : n?.ref
                   ? expand(n, scopedRepo).map((target) => ({ ...target, repo: target.repo ?? repo }))
                   : [];

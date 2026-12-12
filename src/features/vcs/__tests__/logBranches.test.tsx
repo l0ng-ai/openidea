@@ -1072,6 +1072,296 @@ describe("Git Log branches pane with several repositories", () => {
     expect(screen.getByRole("menuitem", { name: "Delete" })).toBeInTheDocument();
   });
 
+  it("updates only the clicked repository when a branch filter highlights two rows", async () => {
+    repoData.branches = {
+      "/p/a": [b("dev", { upstream: "origin/dev" })],
+      "/p/b": [b("dev", { upstream: "origin/dev" })],
+    };
+    render(
+      <>
+        <BranchesPanel />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+    act(() => useGitLog.setState({ filters: { ...emptyFilters(), branches: ["dev"] } }));
+    const rows = await screen.findAllByText("dev");
+    for (const row of rows) expect(row.closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+    execute.mockClear();
+    fireEvent.contextMenu(rows[0]!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Update" }));
+    expect(execute).toHaveBeenCalledWith("vcs.log.branches.update", [
+      expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+    ]);
+
+    fireEvent.mouseDown(rows[0]!);
+    fireEvent.mouseUp(rows[0]!);
+    fireEvent.mouseDown(rows[1]!, cmd());
+    fireEvent.contextMenu(rows[0]!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Update Selected" }));
+    expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
+      expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+      expect.objectContaining({ repo: "/p/b", ref: "dev" }),
+    ]);
+  });
+
+  it("keeps a multi-repository selection made by clicks that filter the log", async () => {
+    setLogOptions({ branchClickFilters: true });
+    try {
+      repoData.branches = {
+        "/p/a": [b("dev", { upstream: "origin/dev" })],
+        "/p/b": [b("dev", { upstream: "origin/dev" })],
+      };
+      render(
+        <>
+          <BranchesPanel />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+      const rows = await screen.findAllByText("dev");
+      fireEvent.mouseDown(rows[0]!);
+      fireEvent.mouseUp(rows[0]!);
+      fireEvent.mouseDown(rows[1]!, cmd());
+      execute.mockClear();
+      fireEvent.contextMenu(rows[0]!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Update Selected" }));
+      expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
+        expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+        expect.objectContaining({ repo: "/p/b", ref: "dev" }),
+      ]);
+    } finally {
+      setLogOptions({ branchClickFilters: false });
+    }
+  });
+
+  it("acts on every branch a filter highlights in the same repository", async () => {
+    repoData.branches = {
+      "/p/a": [b("dev", { upstream: "origin/dev" }), b("solo", { upstream: "origin/solo" })],
+      "/p/b": [b("main")],
+    };
+    render(
+      <>
+        <BranchesPanel />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+    act(() => useGitLog.setState({ filters: { ...emptyFilters(), branches: ["dev", "solo"] } }));
+    execute.mockClear();
+    fireEvent.contextMenu(await screen.findByText("dev"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Update Selected" }));
+    expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
+      expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+      expect.objectContaining({ repo: "/p/a", ref: "solo" }),
+    ]);
+  });
+
+  it("updates both branches of one repository when a filter also highlights HEAD", async () => {
+    repoData.branches = {
+      "/p/a": [
+        b("main", { current: true }),
+        b("dev", { upstream: "origin/dev" }),
+        b("solo", { upstream: "origin/solo" }),
+      ],
+      "/p/b": [b("main", { current: true })],
+    };
+    render(
+      <>
+        <BranchesPanel />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+    act(() => useGitLog.setState({ filters: { ...emptyFilters(), branches: ["HEAD", "dev", "solo"] } }));
+    execute.mockClear();
+    fireEvent.contextMenu(await screen.findByText("dev"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Update Selected" }));
+    expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
+      expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+      expect.objectContaining({ repo: "/p/a", ref: "solo" }),
+    ]);
+  });
+
+  it("acts in every repository of the merged rows a filter highlights", async () => {
+    repoData.branches = {
+      "/p/a": [
+        b("main", { current: true }),
+        b("dev", { upstream: "origin/dev" }),
+        b("solo", { upstream: "origin/solo" }),
+      ],
+      "/p/b": [
+        b("main", { current: true }),
+        b("dev", { upstream: "origin/dev" }),
+        b("solo", { upstream: "origin/solo" }),
+      ],
+    };
+    render(
+      <>
+        <BranchesPanel />
+        <ContextMenuHost />
+      </>,
+    );
+    act(() => useGitLog.setState({ filters: { ...emptyFilters(), branches: ["dev", "solo"] } }));
+    execute.mockClear();
+    fireEvent.contextMenu(await screen.findByText("dev"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Update Selected" }));
+    expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
+      expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+      expect.objectContaining({ repo: "/p/b", ref: "dev" }),
+      expect.objectContaining({ repo: "/p/a", ref: "solo" }),
+      expect.objectContaining({ repo: "/p/b", ref: "solo" }),
+    ]);
+  });
+
+  it("a row added to a filter's highlight makes the whole selection the user's", async () => {
+    repoData.branches = {
+      "/p/a": [b("dev", { upstream: "origin/dev" }), b("solo", { upstream: "origin/solo" })],
+      "/p/b": [b("dev", { upstream: "origin/dev" })],
+    };
+    render(
+      <>
+        <BranchesPanel />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+    act(() => useGitLog.setState({ filters: { ...emptyFilters(), branches: ["dev"] } }));
+    const rows = await screen.findAllByText("dev");
+    fireEvent.mouseDown(screen.getByText("solo"), cmd());
+    execute.mockClear();
+    fireEvent.contextMenu(rows[0]!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Update Selected" }));
+    expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
+      expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+      expect.objectContaining({ repo: "/p/a", ref: "solo" }),
+      expect.objectContaining({ repo: "/p/b", ref: "dev" }),
+    ]);
+  });
+
+  it("keeps a Shift selection across repositories when clicks filter the log", async () => {
+    setLogOptions({ branchClickFilters: true });
+    try {
+      repoData.branches = {
+        "/p/a": [b("dev", { upstream: "origin/dev" })],
+        "/p/b": [b("dev", { upstream: "origin/dev" })],
+      };
+      render(
+        <>
+          <BranchesPanel />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+      const rows = await screen.findAllByText("dev");
+      fireEvent.mouseDown(rows[0]!);
+      fireEvent.mouseUp(rows[0]!);
+      fireEvent.mouseDown(rows[1]!, { shiftKey: true });
+      execute.mockClear();
+      fireEvent.contextMenu(rows[0]!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Update Selected" }));
+      expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
+        expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+        expect.objectContaining({ repo: "/p/b", ref: "dev" }),
+      ]);
+    } finally {
+      setLogOptions({ branchClickFilters: false });
+    }
+  });
+
+  it("acts in one repository again once the filter is set elsewhere after a click filtered it", async () => {
+    setLogOptions({ branchClickFilters: true });
+    try {
+      repoData.branches = {
+        "/p/a": [b("dev", { upstream: "origin/dev" }), b("solo")],
+        "/p/b": [b("dev", { upstream: "origin/dev" })],
+      };
+      render(
+        <>
+          <BranchesPanel />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+      fireEvent.mouseDown(await screen.findByText("solo"));
+      act(() => setLogFilters({ branches: ["dev"] }));
+      const rows = await screen.findAllByText("dev");
+      for (const row of rows) expect(row.closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+      execute.mockClear();
+      fireEvent.contextMenu(rows[0]!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Update" }));
+      expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
+        expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+      ]);
+    } finally {
+      setLogOptions({ branchClickFilters: false });
+    }
+  });
+
+  it("acts in one repository when the filter bar picks the branch a click filtered", async () => {
+    setLogOptions({ branchClickFilters: true });
+    try {
+      repoData.branches = {
+        "/p/a": [b("dev", { upstream: "origin/dev" })],
+        "/p/b": [b("dev", { upstream: "origin/dev" })],
+      };
+      render(
+        <>
+          <BranchesPanel />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+      const rows = await screen.findAllByText("dev");
+      fireEvent.mouseDown(rows[0]!);
+      fireEvent.mouseUp(rows[0]!);
+      fireEvent.mouseDown(rows[1]!, cmd());
+      act(() => setLogBranches(["dev"]));
+      execute.mockClear();
+      fireEvent.contextMenu(rows[0]!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Update" }));
+      expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
+        expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+      ]);
+    } finally {
+      setLogOptions({ branchClickFilters: false });
+    }
+  });
+
+  it("keeps a selection that filtered the log after the pane is shown again", async () => {
+    setLogOptions({ branchClickFilters: true });
+    try {
+      repoData.branches = {
+        "/p/a": [b("dev", { upstream: "origin/dev" })],
+        "/p/b": [b("dev", { upstream: "origin/dev" })],
+      };
+      const view = render(<BranchesPanel />);
+      fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+      let rows = await screen.findAllByText("dev");
+      fireEvent.mouseDown(rows[0]!);
+      fireEvent.mouseUp(rows[0]!);
+      fireEvent.mouseDown(rows[1]!, cmd());
+      view.unmount();
+      render(
+        <>
+          <BranchesPanel />
+          <ContextMenuHost />
+        </>,
+      );
+      rows = await screen.findAllByText("dev");
+      for (const row of rows) expect(row.closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+      execute.mockClear();
+      fireEvent.contextMenu(rows[0]!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Update Selected" }));
+      expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
+        expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+        expect.objectContaining({ repo: "/p/b", ref: "dev" }),
+      ]);
+    } finally {
+      setLogOptions({ branchClickFilters: false });
+    }
+  });
+
   it("a multi-selection keeps the menu acting on every selected branch", async () => {
     render(
       <>
