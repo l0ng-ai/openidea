@@ -111,7 +111,9 @@ impl MetadataWatch {
             }
         }
         let mut watcher = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
-        let mut dirs = self.dirs.lock().unwrap_or_else(|e| e.into_inner());
+        // Not held while notify (un)watches: on macOS that waits for the event thread, whose
+        // callback locks `dirs`. The `watcher` lock keeps `set_repos` calls from interleaving.
+        let dirs = self.dirs.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for dir in dirs.keys().filter(|d| !wanted.contains_key(*d)) {
             let _ = watcher.unwatch(dir);
         }
@@ -127,7 +129,7 @@ impl MetadataWatch {
             let mode = if *scope == Scope::Refs { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
             watcher.watch(dir, mode).map_err(|e| tracing::debug!("Git metadata watcher {}: {e}", dir.display())).is_ok()
         });
-        *dirs = wanted;
+        *self.dirs.lock().unwrap_or_else(|e| e.into_inner()) = wanted;
     }
 
     pub fn watched_dirs(&self) -> Vec<PathBuf> {

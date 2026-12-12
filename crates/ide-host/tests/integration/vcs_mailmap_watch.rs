@@ -180,3 +180,21 @@ async fn a_mailmap_file_of_a_project_trusted_after_opening_reaches_the_log() {
     host.set_project_trust(&root, true, false).await.unwrap();
     assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&mailmap, MAPPING).unwrap()).await;
 }
+
+/// Trusting the project applies its `mailmap.file` to commits the Log already shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn trusting_a_project_applies_its_mailmap_file_to_the_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let mailmap = base.join("authors.map");
+    std::fs::write(&mailmap, MAPPING).unwrap();
+    let (host, root, seen) =
+        project_in(&base, |root| git(root, &["config", "mailmap.file", mailmap.to_str().unwrap()]), None, false).await;
+    let page = LogQuery { summary_only: true, ..Default::default() };
+    let log = || vcs::vcs_log(&host, "main", Some(root.clone()), page.clone());
+    let authors = |commits: Vec<ide_vcs::Commit>| commits.into_iter().map(|c| c.author).collect::<Vec<_>>();
+    assert_eq!(authors(log().await.unwrap()), ["Variant Name", "Canonical Name"]);
+    host.set_project_trust(&root, true, false).await.unwrap();
+    assert_eq!(*seen.lock().unwrap(), std::slice::from_ref(&root), "the Log was not told");
+    assert_eq!(authors(log().await.unwrap()), ["Canonical Name", "Canonical Name"]);
+}

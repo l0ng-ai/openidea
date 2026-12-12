@@ -405,10 +405,16 @@ impl crate::Host {
             }
             // Before anything runs `git` (a `/usr/bin` shim that follows `DEVELOPER_DIR`): set or cleared.
             crate::xcode_env::apply(&project);
-            // Restricted Mode decides which mailmaps the Git metadata watch follows.
+            // Restricted Mode decides which mailmaps the Log and the Git metadata watch follow.
+            let mailmaps: Vec<_> = project.repos.read().all().iter().map(|repo| repo.mailmap_files()).collect();
             let repos = project.repos();
             if let Some(watch) = &project.git_metadata {
                 watch.set_repos(repos.all(), &project.root);
+            }
+            for (repo, before) in repos.all().iter().zip(mailmaps) {
+                if repo.mailmap_files() != before {
+                    project.sink.emit(ide_core::IdeEvent::MailmapChanged { root: repo.root().to_path_buf().into() });
+                }
             }
             if trusted {
                 if let Some(cmd) = self.environment.project_opened(&project.root, &project.sink) {
