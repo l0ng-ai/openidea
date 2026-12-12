@@ -34,8 +34,6 @@ const NEVER_ENV_DIRS: &[&str] = &[
     ".nuxt",
     "node_modules",
     "target",
-    "build",
-    "dist",
     "out",
     "__pycache__",
     "vendor",
@@ -395,7 +393,7 @@ fn module_roots(root: &Path, rel: &str, files: &[String], out: &mut Vec<SourceFo
         }
         add("tests", RootKind::Test, file);
         add("test", RootKind::Test, file);
-        for ex in [".venv", "venv", "__pycache__", "build", "dist"] {
+        for ex in [".venv", "venv", "__pycache__"] {
             add(ex, RootKind::Excluded, file);
         }
     }
@@ -433,9 +431,7 @@ fn module_roots(root: &Path, rel: &str, files: &[String], out: &mut Vec<SourceFo
                 add(t, RootKind::Test, "package.json");
             }
         }
-        for ex in ["node_modules", "dist", "build"] {
-            add(ex, RootKind::Excluded, "package.json");
-        }
+        add("node_modules", RootKind::Excluded, "package.json");
     }
 }
 
@@ -696,10 +692,44 @@ mod tests {
                 "target=Excluded@Cargo.toml",
                 "tests=Test@Cargo.toml",
                 "web/__tests__=Test@web/package.json",
-                "web/dist=Excluded@web/package.json",
                 "web/node_modules=Excluded@web/package.json",
                 "web/public=Resources@web/package.json",
                 "web/src=Source@web/package.json",
+            ]
+        );
+    }
+
+    #[test]
+    fn build_and_dist_are_not_excluded_by_name_for_node_and_python() {
+        // `build` here holds the repository's own tools: only a build tool's reported output is excluded.
+        let dir = tree(&[
+            "package.json",
+            "pnpm-workspace.yaml",
+            "pyproject.toml",
+            "build/tool.py",
+            "dist/",
+            "node_modules/",
+            ".venv/",
+            "__pycache__/",
+            "web/package.json",
+            "web/build/",
+            "web/dist/",
+            "py/setup.py",
+            "py/build/",
+            "py/dist/",
+            "env/pyproject.toml",
+            "env/build/pyvenv.cfg",
+        ]);
+        let found = summary(&detect(dir.path()));
+        let excluded: Vec<&str> = found.iter().map(String::as_str).filter(|s| s.contains("=Excluded@")).collect();
+        assert_eq!(
+            excluded,
+            vec![
+                ".venv=Excluded@pyproject.toml",
+                "__pycache__=Excluded@pyproject.toml",
+                // A virtual environment stays excluded whatever its name.
+                "env/build=Excluded@env/build/pyvenv.cfg",
+                "node_modules=Excluded@package.json",
             ]
         );
     }

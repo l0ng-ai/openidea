@@ -12,6 +12,7 @@ import { isRemoteWindow } from "@/platform/remote";
 import { Checkbox, Dialog, IconButton, Input, Radio, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
+import { deleteToTrash } from "@/workbench/trashDelete";
 import { exportTestResults, isAbsolutePath, type TestExportFormat } from "./testing/export";
 import type { TestResults } from "./testing";
 import styles from "./Run.module.css";
@@ -97,7 +98,12 @@ export async function writeTestReport(path: string, text: string, confirmed: boo
         }))
       )
         return false;
-      await call(commands.fsDelete(path));
+      // The replaced file goes to the Trash; without one, the user decides.
+      const { deleted, failed } = await deleteToTrash([path], (p, permanently) =>
+        call(commands.fsDelete(p, permanently)),
+      );
+      if (failed[0]) throw failed[0].error;
+      if (!deleted.length) return false;
     }
     await call(commands.fsCreateFileBytes(path, toBase64(new TextEncoder().encode(text))));
     return true;

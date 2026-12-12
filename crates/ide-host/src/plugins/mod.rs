@@ -35,6 +35,7 @@ mod external_watch;
 mod files_changed;
 mod git_actions;
 mod hover;
+mod http_secrets;
 mod http_stream;
 mod icon_extensions;
 mod icon_patterns;
@@ -139,7 +140,7 @@ struct ThemeRef {
     frame: Option<String>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Deserialize)]
 struct Links {
     #[serde(default)]
     paths: Vec<PathBuf>,
@@ -238,6 +239,8 @@ const MAX_DEBOUNCE_WAIT: Duration = Duration::from_secs(5);
 
 struct LoadedPlugin {
     pkg: Package,
+    /// Cache-busting revision segment for `<plugin_id>/<revision>/<entry>` web URLs.
+    web_revision: String,
     /// Read at load so disabled and failed plugins show it too.
     icon: Option<ide_extension::package::PluginIcon>,
     /// Resolved Overview / What's New docs and their locale variants.
@@ -633,11 +636,15 @@ impl PluginHost {
             meta.error = Some(
                 pending.error.unwrap_or_else(|| "Uninstall incomplete; retry Uninstall to finish cleanup.".into()),
             );
+            let docs = PluginDocs::from_manifest(&manifest);
+            let pkg = Package::new(manifest, dir);
+            let web_revision = web::make_web_revision(&pkg, false);
             self.plugins.write().insert(
                 pending.id,
                 Arc::new(LoadedPlugin {
-                    docs: PluginDocs::from_manifest(&manifest),
-                    pkg: Package::new(manifest, dir),
+                    docs,
+                    pkg,
+                    web_revision,
                     icon: None,
                     invalid: false,
                     source: PluginSource::Installed,
@@ -899,32 +906,6 @@ impl PluginHost {
         }
     }
 
-    /// Links a development plugin folder (loaded until unlinked; granted by path).
-    pub fn link(&self, dir: &Path) -> IdeResult<PluginInfo> {
-        let dir = dunce::canonicalize(dir)?;
-        Manifest::load(&dir).map_err(IdeError::invalid)?;
-        let mut links = self.links();
-        if !links.paths.contains(&dir) {
-            links.paths.push(dir.clone());
-            self.save_links(&links)?;
-        }
-        self.sync_links();
-        let id = self.plugins.read().values().find(|p| p.dir() == dir).map(|p| p.id().to_owned());
-        self.info_of(&id.ok_or_else(|| IdeError::invalid("the linked plugin's id is already in use"))?)
-    }
-
-    pub fn unlink(&self, id: &str) -> IdeResult<()> {
-        let plugin = self.get(id)?;
-        if plugin.source != PluginSource::Linked {
-            return Err(IdeError::invalid(format!("plugin {id:?} is not linked")));
-        }
-        let mut links = self.links();
-        links.paths.retain(|p| p != plugin.dir());
-        self.save_links(&links)?;
-        self.sync_links();
-        Ok(())
-    }
-
     /// Installed and linked plugins plus the project plugins of `project`.
     pub fn list(&self, project: Option<&Path>) -> PluginsSnapshot {
         let visible: Vec<Arc<LoadedPlugin>> = self
@@ -1010,7 +991,7 @@ impl PluginHost {
         self.check_not_uninstalling(&plugin)?;
         let (dir, source, root) = (plugin.dir().to_path_buf(), plugin.source, plugin.dev_root.clone());
         self.unload(id);
-        let new_id = self.load_dir(&dir, source, root);
+        let new_id = self.load_dir_with_reload(&dir, source, root, true);
         self.settle_dependents(&new_id);
         self.changed();
         self.info_of(&new_id)
@@ -3113,7 +3094,17 @@ impl PluginHost {
 
     /// Loads one package and starts it unless disabled. Returns the plugin id.
     fn load_dir(&self, dir: &Path, source: PluginSource, dev_root: Option<PathBuf>) -> String {
-        let (id, to_start) = self.register_dir(dir, source, dev_root);
+        self.load_dir_with_reload(dir, source, dev_root, false)
+    }
+
+    fn load_dir_with_reload(
+        &self,
+        dir: &Path,
+        source: PluginSource,
+        dev_root: Option<PathBuf>,
+        reloaded: bool,
+    ) -> String {
+        let (id, to_start) = self.register_dir_with_reload(dir, source, dev_root, reloaded);
         if let Some(plugin) = to_start {
             let _ = self.start(&plugin);
         }
@@ -3127,6 +3118,16 @@ impl PluginHost {
         dir: &Path,
         source: PluginSource,
         dev_root: Option<PathBuf>,
+    ) -> (String, Option<Arc<LoadedPlugin>>) {
+        self.register_dir_with_reload(dir, source, dev_root, false)
+    }
+
+    fn register_dir_with_reload(
+        &self,
+        dir: &Path,
+        source: PluginSource,
+        dev_root: Option<PathBuf>,
+        reloaded: bool,
     ) -> (String, Option<Arc<LoadedPlugin>>) {
         let (manifest, error) = match Manifest::load(dir) {
             Ok(m) => (m, None),
@@ -3152,11 +3153,13 @@ impl PluginHost {
             // Installed copies don't change: their validated UI declarations are indexed.
             pkg = pkg.with_digest(digest.trim());
         }
+        let web_revision = web::make_web_revision(&pkg, reloaded);
         let docs = plugin_docs(&pkg).unwrap_or_else(|_| PluginDocs::from_manifest(&pkg.manifest));
         let plugin = Arc::new(LoadedPlugin {
             icon: plugin_icon(&pkg).ok().flatten(),
             docs,
             pkg,
+            web_revision,
             invalid,
             source,
             dev_root,
@@ -3690,12 +3693,6 @@ impl PluginHost {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
-    }
-
-    fn save_links(&self, links: &Links) -> IdeResult<()> {
-        let json = serde_json::to_string_pretty(links).map_err(|e| IdeError::internal(e.to_string()))?;
-        std::fs::write(self.plugins_dir.join(LINKS_FILE), json)?;
-        Ok(())
     }
 
     /// The installed package's recorded hash; development plugins are granted by path.

@@ -785,6 +785,8 @@ pub struct HttpRequest {
     pub url: String,
     /// `{{secret:<name>}}` in a value is filled in by the IDE.
     pub headers: Vec<(String, String)>,
+    /// API 1.23 fills `{{secret:<name>}}` in UTF-8 bodies before sending.
+    /// For form-urlencoded requests, each substituted value is percent-encoded.
     pub body: Option<Vec<u8>>,
     pub timeout_ms: Option<u32>,
 }

@@ -12,7 +12,7 @@ export function screenInsets(win: Window = window): { top: number; right: number
     probe.setAttribute("aria-hidden", "true");
     probe.style.cssText =
       "position:fixed;visibility:hidden;pointer-events:none;inset:0 auto auto 0;" +
-      "padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)";
+      "padding:env(safe-area-inset-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left)";
     doc.body.appendChild(probe);
   }
   const s = win.getComputedStyle(probe);

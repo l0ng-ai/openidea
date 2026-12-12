@@ -204,3 +204,23 @@
   color: var(--fg-subtle);
   padding-bottom: 2px;
 }
+
+@container settings-content (max-width: 520px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+  .serverList {
+    min-height: calc(2 * var(--h-list-row));
+    max-height: calc(4 * var(--h-list-row));
+  }
+  .panel > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .option {
+    padding-left: 0;
+  }
+  .testRow {
+    flex-wrap: wrap;
+  }
+}

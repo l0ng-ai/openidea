@@ -119,10 +119,17 @@ test("Go to Line keeps its label beside the selected coordinates and returns foc
   await page.setViewportSize({ width: 360, height: 500 });
   const label = dialog.getByText("Line and column", { exact: true });
   await expect(label).toBeVisible();
-  const text = (await label.boundingBox())!;
-  const field = (await coordinates.boundingBox())!;
-  expect(text.x + text.width).toBeLessThan(field.x);
-  expect(Math.abs(text.y + text.height / 2 - field.y - field.height / 2)).toBeLessThan(2);
+  // Sample both boxes in the same frame while the dialog is opening.
+  const { horizontalGap, centerOffset } = await label.or(coordinates).evaluateAll(([label, coordinates]) => {
+    const text = label!.getBoundingClientRect();
+    const field = coordinates!.getBoundingClientRect();
+    return {
+      horizontalGap: field.left - text.right,
+      centerOffset: Math.abs(text.y + text.height / 2 - field.y - field.height / 2),
+    };
+  });
+  expect(horizontalGap).toBeGreaterThan(0);
+  expect(centerOffset).toBeLessThan(2);
   await expect(coordinates).toHaveCSS("font-size", await label.evaluate((el) => getComputedStyle(el).fontSize));
 
   await coordinates.fill("0:2");

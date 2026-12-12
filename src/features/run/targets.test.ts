@@ -40,6 +40,13 @@ describe("detectRunTargets", () => {
     ]);
     expect(pick(detectRunTargets("#[test]\nfn x() {}", "crates/a/src/foo/bar.rs"))).toEqual([[1, "test", "foo/bar/x"]]);
     expect(detectRunTargets("fn main() {}", "src/lib.rs")).toEqual([]);
+    // Cargo's multi-file binaries and examples at a package root (`""`); their other files are modules.
+    const at = (path: string, roots = [""]) => pick(detectRunTargets("fn main() {}", path, false, false, false, roots));
+    expect(at("src/bin/tool/main.rs")).toEqual([[0, "main", ""]]);
+    expect(at("examples/demo/main.rs")).toEqual([[0, "main", ""]]);
+    expect(at("examples/demo/main.rs", [])).toEqual([]);
+    expect(at("examples/demo/util.rs")).toEqual([]);
+    expect(at("src/examples/demo/main.rs")).toEqual([]);
   });
 
   it("js/ts: describe chains and test names", () => {

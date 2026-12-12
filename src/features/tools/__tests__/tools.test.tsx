@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useFormFactor } from "@/platform/formFactor";
+import { SheetNavContext, type SheetNav } from "@/ui";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import {
   provideNotificationService,
@@ -600,6 +602,35 @@ describe("LanguageServersPage", () => {
     await user.click(language(name)!);
     return screen.getByLabelText(`${name} tools`);
   };
+
+  it("opens one language on a phone and returns to the filtered list", async () => {
+    const user = userEvent.setup();
+    const previous = useFormFactor.getState();
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    const setNav = vi.fn<(nav: SheetNav | null) => void>();
+    try {
+      render(
+        <SheetNavContext.Provider value={setNav}>
+          <TestSettingsForm>
+            <LanguageServersPage />
+          </TestSettingsForm>
+        </SheetNavContext.Provider>,
+      );
+      await user.type(screen.getByRole("textbox", { name: "Filter languages" }), "gopls");
+      await waitFor(() => expect(language("Go")).not.toBeNull());
+      expect(screen.queryByLabelText("Go tools")).toBeNull();
+      await open(user, "Go");
+      expect(screen.queryByRole("list", { name: "Languages" })).toBeNull();
+      const nav = setNav.mock.calls.at(-1)?.[0];
+      expect(nav?.title).toBe("Go");
+      act(() => nav!.back());
+      expect(screen.queryByLabelText("Go tools")).toBeNull();
+      expect(screen.getByRole("textbox", { name: "Filter languages" })).toHaveValue("gopls");
+      await waitFor(() => expect(language("Go")).toHaveFocus());
+    } finally {
+      useFormFactor.setState(previous);
+    }
+  });
 
   it("shows a language's tools and installs from the details", async () => {
     const user = userEvent.setup();
