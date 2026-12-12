@@ -902,3 +902,32 @@ pub enum SpringAopAdviceKind {
     AfterThrowing,
     Around,
 }
+
+/// A Spring event marker on a Java file: a place that publishes an event (`ToListener`) or a
+/// listener (`ToPublisher`), whichever server found it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringEventMarker {
+    /// The name of the publishing call, the listener method or the listener class.
+    pub range: Range,
+    pub name: String,
+    pub direction: SpringEventDirection,
+    /// Never empty.
+    pub targets: Vec<SpringEventTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SpringEventDirection {
+    /// On a publisher: its targets are the listeners that receive the event.
+    ToListener,
+    /// On a listener: its targets are the places that publish an event it receives.
+    ToPublisher,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringEventTarget {
+    pub location: Location,
+    pub label: String,
+}

@@ -1,7 +1,7 @@
 /**
- * Per-document gutter markers answered by one language-server request: Spring bean and Spring
- * AOP navigation (`lspSpringBeanMarkers`, `lspSpringAopMarkers`). One cancellable request per
- * document and 500 ms debounce; late answers are dropped. The markers follow their lines through
+ * Per-document gutter markers answered by one language-server request: Spring bean, AOP and
+ * event navigation (`lspSpringBeanMarkers`, `lspSpringAopMarkers`, `lspSpringEventMarkers`). One
+ * cancellable request per document and 500 ms debounce; late answers are dropped. The markers follow their lines through
  * edits, and are asked again when the server says they changed, when it settles, and when a
  * source server stops or is removed. Library sources and documents without Gutter Icons ask
  * nothing; a navigation the user waits for is served first. Markers of one kind on one line share
@@ -22,6 +22,7 @@ import {
   onIdeEvent,
   type IdeError,
   type LspRefreshKind,
+  type Range,
   type RequestId,
 } from "@/platform/ipc";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -50,6 +51,20 @@ export interface PlacedMarker<M> {
   marker: M;
   /** UTF-16 document offset of the marked name in the current state. */
   pos: number;
+}
+
+/** Markers that have targets, at their names in `doc`, left to right within a line. */
+export function placeByName<M extends { range: Range; targets: readonly unknown[] }>(
+  doc: Text,
+  markers: readonly M[],
+): PlacedMarker<M>[] {
+  return markers
+    .filter((m) => m.range.start.line < doc.lines && m.targets.length)
+    .sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.col - b.range.start.col)
+    .map((marker) => {
+      const line = doc.line(marker.range.start.line + 1);
+      return { marker, pos: line.from + Math.min(marker.range.start.col, line.length) };
+    });
 }
 
 export interface MarkerGutterOptions<M> {

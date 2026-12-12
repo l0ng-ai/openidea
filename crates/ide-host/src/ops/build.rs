@@ -708,9 +708,7 @@ pub async fn build_sync(
     let p = project.clone();
     let config = host.config_dir.clone();
     let result = blocking(move || {
-        let scopes = workspace::scopes(&p, &config)?;
-        let selected: Vec<_> =
-            scopes.iter().filter(|scope| workspace::selected(scope, &p.root, tool, build_dir.as_deref())).collect();
+        let selected = workspace::selected_scopes(&p, &config, tool, build_dir.as_deref())?;
         if selected.is_empty() {
             return Err(IdeError::not_found("Build project is no longer linked"));
         }
@@ -1532,8 +1530,9 @@ pub async fn build_run(
             }
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
+            let mut reader = ide_workspace::ProjectSettingsReader::new(&config_dir);
             for member in workspace.projects.iter().filter(|p| file.as_ref().is_none_or(|f| f.starts_with(p))) {
-                let settings = ide_workspace::SettingsStore::load(&config_dir, Some(member)).effective();
+                let settings = reader.effective(member);
                 let member_cache = workspace::cache_at(&root, &cache, member);
                 let model = with_profiles(load(member, &member_cache, &settings), &member_cache);
                 launch_caches.push(member_cache);

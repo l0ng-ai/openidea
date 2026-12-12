@@ -1169,6 +1169,26 @@ pub async fn lsp_spring_aop_advised(
     result
 }
 
+/// The document's Spring event markers (publishing calls with their listeners, listeners with the
+/// places that publish their event); `None` when no server attached to it provides them. Cancel
+/// with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn lsp_spring_event_markers(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+) -> IdeResult<Option<Vec<SpringEventMarker>>> {
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = tokio::select! {
+        result = lsp.spring_event_markers(doc, cancel.clone()) => result,
+        _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+    };
+    host.end_request(request);
+    result
+}
+
 /// Go to Source Definition (vtsls): the JavaScript implementation of the symbol at `pos`
 /// instead of its `.d.ts`. Cancel with `cancel_request(request)`.
 #[command(trust = trusted)]
@@ -4342,6 +4362,7 @@ ide_command::domain!(
     lsp_spring_bean_markers,
     lsp_spring_aop_markers,
     lsp_spring_aop_advised,
+    lsp_spring_event_markers,
     lsp_switch_source_header,
     lsp_source_definition,
     lsp_open_typescript_file,
