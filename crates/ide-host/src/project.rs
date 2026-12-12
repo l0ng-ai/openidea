@@ -1358,6 +1358,7 @@ impl Host {
             let settings = settings.clone();
             agents.set_git_enabled_hook(Arc::new(move || settings.effective().vcs.git.enabled));
         }
+        self.set_working_copy_hook(&agents, &settings, sink);
         let approvals = self.mcp_approvals.clone();
         let secrets = self.agent_secrets.clone();
         let root = root.to_path_buf();
@@ -1408,6 +1409,40 @@ impl Host {
             agents.set_mcp_executable_hook(Box::new(move || mcp_executable.read().clone()));
         }
         agents
+    }
+
+    /// Lets `agents` list the changes of a task in a working copy of another version control
+    /// system, found as the project's own are: in a trusted folder, with its settings.
+    fn set_working_copy_hook(
+        &self,
+        agents: &ide_agent::AgentManager,
+        settings: &Arc<SettingsStore>,
+        sink: &SharedSink,
+    ) {
+        let mut providers = self.vcs_providers.clone();
+        // Reading status and BASE is local: svn never asks for a login here.
+        let svn = self.subversion.map(|_| crate::svn::context(sink, false));
+        if let Some(ctx) = &svn {
+            providers.push(Arc::new(ide_svn::Provider::new(ctx.clone())));
+        }
+        if providers.is_empty() {
+            return;
+        }
+        let (settings, trust) = (settings.clone(), self.trust.clone());
+        agents.set_working_copy_hook(Arc::new(move |folder| {
+            if !trust.window_trusted(folder).unwrap_or(false) {
+                return Ok(None);
+            }
+            if let Some(ctx) = &svn {
+                ctx.set_settings(crate::svn::settings(&settings.read_effective(|s| s.vcs.svn.clone())));
+            }
+            for provider in &providers {
+                if let Some(found) = provider.discover(folder)? {
+                    return Ok(Some(found));
+                }
+            }
+            Ok(None)
+        }));
     }
 
     /// Builds the skill-policy hook sessions resolve against: both settings layers, current

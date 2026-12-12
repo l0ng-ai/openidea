@@ -1408,6 +1408,23 @@ impl Backend for WorkingCopy {
             .or_else(|| repository.root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned))
     }
 
+    fn versioned_files(&self, folder: &Path) -> IdeResult<Vec<PathBuf>> {
+        // Verbose status names the unchanged files too; ignored ones stay out of it.
+        let entries = self.entries_at(&[folder.to_path_buf()], &["--verbose"])?;
+        Ok(entries.iter().filter(|e| e.item != "unversioned").map(|e| PathBuf::from(&e.path)).collect())
+    }
+
+    fn deleted_files(&self, paths: &[PathBuf]) -> IdeResult<Vec<(PathBuf, bool)>> {
+        // `status` names what `svn rm` took in a deleted folder only when verbose.
+        let entries = self.entries_at(paths, &["--verbose"])?;
+        let parents = parents(&entries);
+        Ok(entries
+            .iter()
+            .filter(|e| matches!(e.item.as_str(), "missing" | "deleted") && !parents.contains(Path::new(&e.path)))
+            .map(|e| (PathBuf::from(&e.path), e.item == "missing"))
+            .collect())
+    }
+
     fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>> {
         WorkingCopy::file_bytes_at(self, path, rev)
     }

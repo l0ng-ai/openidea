@@ -36,4 +36,6 @@ sha1 = "0.10"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+# The Subversion tests only: the crate itself knows working copies through `ide-vcs`.
+ide-svn.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

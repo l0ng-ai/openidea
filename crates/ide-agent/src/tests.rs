@@ -3,6 +3,8 @@
 use super::*;
 use tokio::io::duplex;
 
+mod svn;
+
 #[test]
 fn permission_uses_its_own_command_payload() {
     let command = "python3 -c 'import pathlib\npathlib.Path(\"a.txt\").touch()'";
@@ -763,7 +765,7 @@ async fn change_reads_share_a_budget_until_the_blocking_work_finishes() {
         let (release, gate) = tokio::sync::oneshot::channel::<()>();
         releases.push(release);
         let (started, finished) = (started.clone(), finished.clone());
-        let mut read = Box::pin(read_changes(&mgr.shared, move || {
+        let mut read = Box::pin(read_changes(&mgr.shared, tmp.path().to_path_buf(), move |_| {
             started.send(()).unwrap();
             gate.blocking_recv().unwrap();
             finished.send(()).unwrap();
