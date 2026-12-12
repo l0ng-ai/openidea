@@ -4,3 +4,10 @@ extensions = ["jsp", "jspx", "jspf", "jsph", "tag", "tagf", "tagx"]
 block-comment = ["<%--", "--%>"]
 indent = { tab-size = 2, insert-spaces = true }
 ui-mode = "JSP"
+
+[[language-servers]]
+name = "openidea-jsp-lsp"
+command = "openidea-jsp-lsp"
+args = ["--stdio"]
+root-markers = ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]
+install-hint = "Install Node.js 20+ and unpack openidea-jsp-lsp (https://github.com/Johnny5826/openidea-jsp-lsp/releases). In Language Servers, set Path to the Node.js executable and Arguments to /path/to/server.js --stdio."

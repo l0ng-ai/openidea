@@ -8099,7 +8099,7 @@
   "Environment variables:": "環境變數：",
   "HTTP headers:": "HTTP 請求頭：",
   "Agents:": "代理：",
-  "Show branch and incoming/outgoing commits in the Project view": "在專案檢視中顯示分支及傳入/傳出提交",
+  "Show the current branch beside repository roots in the Project view": "在專案檢視中於儲存庫根目錄旁顯示目前分支",
   "Execute branch operations on all repositories": "在所有存放庫執行分支操作",
   "Only applies to projects with several Git repositories.": "僅對包含多個 Git 存放庫的專案生效。",
   "Up to date with {upstream}": "已與 {upstream} 同步",

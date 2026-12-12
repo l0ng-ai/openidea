@@ -937,12 +937,14 @@ export function ProjectView() {
     if (target.every((n) => n.group && !n.virtualFolder) || target.some((n) => n.member)) return;
     // Contributed groups and collapsed library folders may read the filesystem first (bounded wait).
     const at = { x: e.clientX, y: e.clientY };
+    // The same context reaches the contributions' preparation and their items.
+    const contributionContext = projectViewMenuGroupContext(target);
     void Promise.all([
-      prepareMenuGroups("projectView", projectViewMenuGroupContext(target)),
+      prepareMenuGroups("projectView", contributionContext),
       prepareLibraryTargets(target.filter((n) => !n.virtualFolder)),
     ]).then(() => {
       if (useProjectTree.getState().mode !== state.mode) return;
-      const items = contextMenuItems(target, at);
+      const items = contextMenuItems(target, at, { contributionContext });
       if (items.length) showContextMenu(at, items);
     });
   }, []);

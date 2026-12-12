@@ -70,7 +70,10 @@ export const openideaHighlightStyle = HighlightStyle.define([
     "function",
   ),
   token([t.comment, t.lineComment, t.blockComment], "comment", { italic: "var(--syn-comment-style)" }),
-  token(t.docComment, "doc-comment", { italic: "italic" }),
+  token(t.docComment, "doc-comment", {
+    italic: "var(--syn-comment-italic, italic)",
+    bold: "var(--syn-comment-bold, inherit)",
+  }),
   token(docCommentTag, "doc-comment-tag", { italic: "normal", bold: "var(--fw-code, 400)" }),
   token(docCommentTagValue, "doc-comment-tag-value", { italic: "normal", bold: "var(--fw-code, 400)" }),
   token(docCommentMarkup, "doc-markup", { italic: "normal", bold: "var(--fw-code, 400)" }),

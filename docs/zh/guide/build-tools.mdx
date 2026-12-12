@@ -83,7 +83,9 @@ Maven 和 Gradle 使用设置里配置的 wrapper 或本地安装（见下文）
 
 构建脚本变化后，工具窗口会提示 **自上次重新加载以来构建文件已更改**，并提供 **加载 Gradle 更改** 按钮。
 
-在构建脚本里，对版本目录别名（如 `libs.spring.boot.starter`）使用 **导航 › 声明或用法**，会跳到 `gradle/libs.versions.toml` 中的对应条目，悬停时也会显示其声明。在版本目录文件中，`version.ref` 和 bundle 成员都能跳到对应条目。
+在构建脚本里，对版本目录别名（如 `libs.spring.boot.starter`）使用 **导航 › 声明或用法**，会跳到 `gradle/libs.versions.toml` 中的对应条目，悬停时会显示坐标、解析后的版本和声明。`libs.versions.*`、`libs.bundles.*`、`libs.plugins.*` 以及在 settings 文件中声明的其他版本目录同样适用。在版本目录文件中，`version.ref` 和 bundle 成员都能跳到对应条目。
+
+OpenIDEA 会直接读取尚未保存的版本目录更改，无需运行 Gradle。Gradle 只会自动导入 `gradle/libs.versions.toml`。请在 `settings.gradle` 或 `settings.gradle.kts` 中声明其他版本目录。如果设置脚本动态计算名为 `tools` 的版本目录的导入路径，OpenIDEA 会尝试读取 `gradle/tools.versions.toml`。版本目录中的引用区分大小写，`-`、`_` 和 `.` 是等效的分隔符。
 
 ### Gradle 设置
 
