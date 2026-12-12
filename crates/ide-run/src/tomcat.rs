@@ -864,7 +864,13 @@ pub fn explode(war: &Path, destination: &Path, resources_only: bool) -> IdeResul
 /// `Ok(false)`: not possible this way (not deployed from the artifact yet, the module's output
 /// isn't on the classpath, or a module it depends on was compiled since the last update, whose
 /// archive in `WEB-INF/lib` would be stale) — rebuild the WAR instead.
-pub fn sync_outputs(base: &Path, module: &Path, class_paths: &[PathBuf], resources_only: bool) -> IdeResult<bool> {
+pub fn sync_outputs(
+    base: &Path,
+    module: &Path,
+    class_paths: &[PathBuf],
+    cached_output: Option<&Path>,
+    resources_only: bool,
+) -> IdeResult<bool> {
     let dest = base.join("deployment");
     let manifest = base.join("synced-files.json");
     let since = [base.join("artifact-path.txt"), manifest.clone()]
@@ -875,9 +881,17 @@ pub fn sync_outputs(base: &Path, module: &Path, class_paths: &[PathBuf], resourc
     if !dest.join("WEB-INF").is_dir() {
         return Ok(false);
     }
-    let (own, others): (Vec<&PathBuf>, Vec<&PathBuf>) =
-        class_paths.iter().filter(|p| p.is_dir()).partition(|p| p.starts_with(module));
-    if own.is_empty() || others.iter().any(|d| modified_since(d, since)) {
+    // The IDE builds outside the source tree. Only the WAR module's own output belongs in WEB-INF/classes.
+    let (own, others): (Vec<_>, Vec<_>) = class_paths
+        .iter()
+        .filter(|p| p.is_dir())
+        .partition(|p| cached_output.map_or_else(|| p.starts_with(module), |out| p.as_path() == out));
+    if own.is_empty() {
+        tracing::debug!("Tomcat update needs a WAR rebuild: no module output on the classpath");
+        return Ok(false);
+    }
+    if others.iter().any(|d| modified_since(d, since)) {
+        tracing::debug!("Tomcat update needs a WAR rebuild: a dependency changed");
         return Ok(false);
     }
     let previous: Vec<String> =
@@ -1801,29 +1815,29 @@ mod tests {
         }
         let paths = [out.clone(), dep.clone(), root.join("lib.jar")];
         // Not deployed from the artifact yet.
-        assert!(!sync_outputs(&base, &module, &paths, false).unwrap());
+        assert!(!sync_outputs(&base, &module, &paths, None, false).unwrap());
         fs::write(base.join("artifact-path.txt"), "web.war").unwrap();
         let same = || fs::metadata(dest.join("WEB-INF/classes/a/Same.class")).unwrap().modified().unwrap();
         let before = same();
 
-        assert!(sync_outputs(&base, &module, &paths, true).unwrap());
+        assert!(sync_outputs(&base, &module, &paths, None, true).unwrap());
         assert_eq!(fs::read_to_string(dest.join("WEB-INF/classes/a/App.class")).unwrap(), "old");
         assert_eq!(fs::read_to_string(dest.join("WEB-INF/classes/app.properties")).unwrap(), "new");
         assert_eq!(fs::read_to_string(dest.join("index.jsp")).unwrap(), "new");
 
-        assert!(sync_outputs(&base, &module, &paths, false).unwrap());
+        assert!(sync_outputs(&base, &module, &paths, None, false).unwrap());
         assert_eq!(fs::read_to_string(dest.join("WEB-INF/classes/a/App.class")).unwrap(), "new");
         assert_eq!(same(), before);
 
         fs::remove_file(out.join("app.properties")).unwrap();
-        assert!(sync_outputs(&base, &module, &paths, false).unwrap());
+        assert!(sync_outputs(&base, &module, &paths, None, false).unwrap());
         assert!(!dest.join("WEB-INF/classes/app.properties").exists());
         assert!(dest.join("WEB-INF/classes/a/Same.class").exists());
 
         // A dependency module compiled since: its archive in WEB-INF/lib is stale.
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
         fs::File::create(dep.join("Core.class")).unwrap().set_modified(later).unwrap();
-        assert!(!sync_outputs(&base, &module, &paths, false).unwrap());
+        assert!(!sync_outputs(&base, &module, &paths, None, false).unwrap());
     }
     #[test]
     fn web_sources_follow_the_war_plugin_and_gradle_settings() {
@@ -1896,7 +1910,7 @@ mod tests {
         fs::write(module.join("WebContent/jsp/list.jsp"), "new").unwrap();
         fs::write(base.join("artifact-path.txt"), "web.war").unwrap();
 
-        assert!(sync_outputs(&base, &module, std::slice::from_ref(&out), true).unwrap());
+        assert!(sync_outputs(&base, &module, std::slice::from_ref(&out), None, true).unwrap());
         assert_eq!(fs::read_to_string(dest.join("jsp/list.jsp")).unwrap(), "new");
         // Files the WAR brought that no source here maps to stay.
         assert_eq!(fs::read_to_string(dest.join("index.jsp")).unwrap(), "old");
