@@ -45,6 +45,7 @@ describe("Android settings page", () => {
       path: "/opt/android-sdk",
       source: "localProperties",
       variable: null,
+      gradlePath: null,
       missing: ["platform-tools", "platforms;android-36"],
       installCommand: 'sdkmanager --sdk_root=/opt/android-sdk platform-tools "platforms;android-36"',
     });
@@ -59,7 +60,7 @@ describe("Android settings page", () => {
   });
 
   it("says so when no SDK is found", async () => {
-    renderPage({ path: null, source: null, variable: null, missing: [], installCommand: null });
+    renderPage({ path: null, source: null, variable: null, gradlePath: null, missing: [], installCommand: null });
     expect(await screen.findByRole("alert")).toHaveTextContent("No Android SDK was found.");
     expect(screen.getByRole("textbox", { name: "Android SDK location" })).toHaveAttribute(
       "placeholder",
@@ -72,6 +73,7 @@ describe("Android settings page", () => {
       path: "/opt/android-sdk",
       source: "localProperties",
       variable: null,
+      gradlePath: null,
       missing: ["platforms;android-36"],
       installCommand: 'sdkmanager "platforms;android-36"',
     });
@@ -80,6 +82,7 @@ describe("Android settings page", () => {
       path: "/opt/android-sdk",
       source: "localProperties",
       variable: null,
+      gradlePath: null,
       missing: [],
       installCommand: null,
     };
@@ -92,11 +95,26 @@ describe("Android settings page", () => {
       path: "/opt/android-sdk",
       source: "environment",
       variable: "ANDROID_SDK_ROOT",
+      gradlePath: null,
       missing: [],
       installCommand: null,
     });
     expect(await screen.findByText("ANDROID_SDK_ROOT")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says when Gradle uses the sdk.dir of local.properties instead of the setting", async () => {
+    renderPage({
+      path: "/chosen",
+      source: "setting",
+      variable: null,
+      gradlePath: "/opt/other-sdk",
+      missing: [],
+      installCommand: null,
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Gradle uses the sdk.dir of local.properties instead: /opt/other-sdk",
+    );
   });
 
   it("tells a failed lookup from a missing SDK, and retries it", async () => {
@@ -105,7 +123,7 @@ describe("Android settings page", () => {
       status: "error",
       error: { kind: "unavailable", message: "x", data: null },
     } as never);
-    renderPage({ path: null, source: null, variable: null, missing: [], installCommand: null });
+    renderPage({ path: null, source: null, variable: null, gradlePath: null, missing: [], installCommand: null });
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t look up the Android SDK.");
     expect(screen.getByRole("alert")).not.toHaveTextContent("No Android SDK was found.");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));

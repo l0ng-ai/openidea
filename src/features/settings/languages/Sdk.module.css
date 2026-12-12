@@ -237,6 +237,7 @@
 .error {
   color: var(--danger);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 /* A command to copy (the Android page's `sdkmanager` line): wraps instead of being cut off. */
 .command {

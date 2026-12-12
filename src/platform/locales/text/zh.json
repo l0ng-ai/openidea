@@ -13463,6 +13463,7 @@
   "Move Splitter to Far Right": "将分屏移至最右侧",
   "Move Splitter to Top": "将分屏移至最顶部",
   "Move Splitter to Bottom": "将分屏移至最底部",
+  "Gradle uses the sdk.dir of local.properties instead: {path}": "Gradle 改用 local.properties 中的 sdk.dir：{path}",
   "Couldn’t look up the Android SDK.": "无法查找 Android SDK。",
   "Run Plugin Maven Goal": "运行插件 Maven 目标",
   "Cannot perform refactoring. {reason}": "无法执行重构。{reason}",
