@@ -72,14 +72,14 @@ fn version_cache() -> &'static Mutex<HashMap<VersionCacheKey, VersionSlot>> {
 /// A path, or a name not found on `PATH`, is used as it is; a single match returns its
 /// resolved path so Windows `PATHEXT` shims (`claude.cmd`, `codex.cmd`) start.
 pub(crate) fn newest_install(command: &str) -> String {
-    newest_install_in(command, &ide_core::tool_path::search_path())
+    newest_install_in(command, std::env::split_paths(&ide_core::tool_path::search_path()))
 }
 
-pub(crate) fn newest_install_in(command: &str, search: &std::ffi::OsStr) -> String {
+pub(crate) fn newest_install_in(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> String {
     if Path::new(command).components().count() > 1 || Path::new(command).is_absolute() {
         return command.to_owned();
     }
-    let candidates = path_installs(command, search);
+    let candidates = path_installs(command, dirs);
     if candidates.len() < 2 {
         return candidates
             .into_iter()
@@ -95,10 +95,10 @@ pub(crate) fn newest_install_in(command: &str, search: &std::ffi::OsStr) -> Stri
         .map_or_else(|| command.to_owned(), |(_, p)| p.to_string_lossy().into_owned())
 }
 
-/// Every install of `command` on `search` with its `--version`, in `PATH` order; links to
-/// the same file count once.
-pub(crate) fn installs_in(command: &str, search: &std::ffi::OsStr) -> Vec<(PathBuf, Option<Vec<u64>>)> {
-    let candidates = path_installs(command, search);
+/// Every install of `command` in directory order with its `--version`. Links to the same
+/// file count once.
+pub(crate) fn installs_in(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Vec<(PathBuf, Option<Vec<u64>>)> {
+    let candidates = path_installs(command, dirs);
     let versions = probe_versions(&candidates);
     candidates.into_iter().map(|(p, _)| p).zip(versions).collect()
 }
@@ -109,17 +109,10 @@ pub(crate) fn install_version(program: &Path) -> Option<Vec<u64>> {
     cached_version_of(program, &real)
 }
 
-/// The distinct files named `command` (with `PATHEXT` on Windows) on `search`, each with
-/// its resolved path.
-fn path_installs(command: &str, search: &std::ffi::OsStr) -> Vec<(PathBuf, PathBuf)> {
-    let pathext = ide_core::process::host_var_os("PATHEXT");
-    let names =
-        ide_core::process::executable_names(command, cfg!(windows), pathext.as_deref().and_then(|p| p.to_str()));
+/// The distinct installations of `command`, each with its resolved path.
+fn path_installs(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Vec<(PathBuf, PathBuf)> {
     let mut seen = Vec::new();
-    std::env::split_paths(search)
-        .filter(|d| !d.as_os_str().is_empty())
-        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
-        .filter(|p| p.is_file())
+    install_candidates(command, dirs)
         .filter_map(|p| {
             let real = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
             if seen.contains(&real) {
@@ -129,6 +122,20 @@ fn path_installs(command: &str, search: &std::ffi::OsStr) -> Vec<(PathBuf, PathB
             Some((p, real))
         })
         .collect()
+}
+
+pub(crate) fn first_install_in(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    install_candidates(command, dirs).next()
+}
+
+fn install_candidates(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> impl Iterator<Item = PathBuf> {
+    let pathext = ide_core::process::host_var_os("PATHEXT");
+    let names =
+        ide_core::process::executable_names(command, cfg!(windows), pathext.as_deref().and_then(|p| p.to_str()));
+    dirs.into_iter()
+        .filter(|d| !d.as_os_str().is_empty())
+        .flat_map(move |dir| names.clone().into_iter().map(move |name| dir.join(name)))
+        .filter(|p| p.is_file())
 }
 
 /// Probes distinct installs in parallel; per-binary cache + single-flight avoids re-spawning
@@ -245,14 +252,14 @@ mod tests {
         std::fs::create_dir_all(&b).unwrap();
         std::fs::write(a.join("claude"), "#!/bin/sh\n").unwrap();
         std::fs::write(b.join("claude.cmd"), "@echo off\n").unwrap();
-        let search = std::env::join_paths([&a, &b]).unwrap();
+        let dirs = [a.clone(), b.clone()];
         if cfg!(windows) {
-            assert_eq!(newest_install_in("claude", &search), b.join("claude.cmd").to_string_lossy());
+            assert_eq!(newest_install_in("claude", dirs.iter().cloned()), b.join("claude.cmd").to_string_lossy());
         } else {
-            assert_eq!(newest_install_in("claude", &search), a.join("claude").to_string_lossy());
+            assert_eq!(newest_install_in("claude", dirs.iter().cloned()), a.join("claude").to_string_lossy());
         }
-        assert_eq!(newest_install_in("nope", &search), "nope");
-        assert_eq!(newest_install_in("bin/claude", &search), "bin/claude");
+        assert_eq!(newest_install_in("nope", dirs.iter().cloned()), "nope");
+        assert_eq!(newest_install_in("bin/claude", dirs.iter().cloned()), "bin/claude");
     }
 
     #[cfg(unix)]
@@ -269,9 +276,8 @@ mod tests {
             std::fs::write(&executable, format!("#!/bin/sh\necho {version}\n")).unwrap();
             std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        for paths in [[&old, &new], [&new, &old]] {
-            let search = std::env::join_paths(paths).unwrap();
-            assert_eq!(newest_install_in("agent", &search), new.join("agent").to_string_lossy());
+        for dirs in [[&old, &new], [&new, &old]] {
+            assert_eq!(newest_install_in("agent", dirs.into_iter().cloned()), new.join("agent").to_string_lossy());
         }
     }
 
@@ -290,13 +296,13 @@ mod tests {
         }
         std::fs::create_dir_all(&link).unwrap();
         std::os::unix::fs::symlink(a.join("agent"), link.join("agent")).unwrap();
-        let search = std::env::join_paths([&b, &link, &a]).unwrap();
+        let dirs = [b.clone(), link.clone(), a.clone()];
         assert_eq!(
-            installs_in("agent", &search),
+            installs_in("agent", dirs.iter().cloned()),
             [(b.join("agent"), None), (link.join("agent"), Some(vec![2, 10, 0]))],
             "the link and its target are one install"
         );
-        assert_eq!(installs_in("nope", &search), []);
+        assert_eq!(installs_in("nope", dirs.iter().cloned()), []);
     }
 
     #[cfg(unix)]
@@ -316,9 +322,9 @@ mod tests {
                 .unwrap();
             std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let search = std::env::join_paths([&old, &new]).unwrap();
-        assert_eq!(newest_install_in("agent", &search), new.join("agent").to_string_lossy());
-        assert_eq!(newest_install_in("agent", &search), new.join("agent").to_string_lossy());
+        let dirs = [old.clone(), new.clone()];
+        assert_eq!(newest_install_in("agent", dirs.iter().cloned()), new.join("agent").to_string_lossy());
+        assert_eq!(newest_install_in("agent", dirs.iter().cloned()), new.join("agent").to_string_lossy());
         assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 1);
         assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
 
@@ -327,7 +333,7 @@ mod tests {
         std::fs::write(&upgraded, format!("#!/bin/sh\nprintf 'x\\n' >> '{}'\necho 2.11.0\n", old_log.display()))
             .unwrap();
         std::fs::set_permissions(&upgraded, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(newest_install_in("agent", &search), upgraded.to_string_lossy());
+        assert_eq!(newest_install_in("agent", dirs.iter().cloned()), upgraded.to_string_lossy());
         assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 2);
         assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
     }
@@ -352,7 +358,7 @@ mod tests {
             .unwrap();
             std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let search = std::env::join_paths([&old, &new]).unwrap();
+        let dirs = [old.clone(), new.clone()];
         let expected = new.join("agent").to_string_lossy().into_owned();
         let barrier = std::sync::Barrier::new(4);
         std::thread::scope(|s| {
@@ -360,7 +366,7 @@ mod tests {
                 .map(|_| {
                     s.spawn(|| {
                         barrier.wait();
-                        newest_install_in("agent", &search)
+                        newest_install_in("agent", dirs.iter().cloned())
                     })
                 })
                 .collect();
@@ -390,9 +396,9 @@ mod tests {
         std::fs::write(&fast_agent, "#!/bin/sh\necho 2.10.0\n").unwrap();
         std::fs::set_permissions(&fast_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let search = std::env::join_paths([&slow, &fast]).unwrap();
+        let dirs = [slow, fast];
         let start = Instant::now();
-        assert_eq!(newest_install_in("agent", &search), fast_agent.to_string_lossy());
+        assert_eq!(newest_install_in("agent", dirs.iter().cloned()), fast_agent.to_string_lossy());
         assert!(start.elapsed() < VERSION_PROBE_TIMEOUT + Duration::from_secs(5));
     }
 }

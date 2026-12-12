@@ -208,10 +208,10 @@ impl ProviderSpec {
         if let Some(program) = self.managed_cli.take() {
             self.command = program;
         } else if self.driver == Driver::Codex && self.command == "codex" {
-            let search = codex_install_search_path(&self.env, cwd);
+            let dirs = codex_install_dirs(&self.env, cwd);
             if pick_newest {
-                self.command = crate::native::newest_install_in(&self.command, &search);
-            } else if let Some(program) = ide_core::process::find_executable(&self.command, &search) {
+                self.command = crate::native::newest_install_in(&self.command, dirs);
+            } else if let Some(program) = crate::native::first_install_in(&self.command, dirs) {
                 self.command = program.to_string_lossy().into_owned();
             }
         } else if pick_newest && self.driver != Driver::Acp {
@@ -330,10 +330,10 @@ impl ProviderSpec {
         let auto = auto.resolve_launch(cwd, false, true).command;
         let real = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let auto = real(Path::new(&auto));
-        let search = if builtin.driver == Driver::Codex {
-            codex_install_search_path(&self.env, cwd)
+        let dirs = if builtin.driver == Driver::Codex {
+            codex_install_dirs(&self.env, cwd)
         } else {
-            provider_search_path(&self.env)
+            provider_search_dirs(&self.env)
         };
         let found = managed
             .into_iter()
@@ -341,7 +341,7 @@ impl ProviderSpec {
                 let version = crate::native::install_version(&p);
                 (p, version, true)
             })
-            .chain(crate::native::installs_in(&builtin.command, &search).into_iter().map(|(p, v)| (p, v, false)));
+            .chain(crate::native::installs_in(&builtin.command, dirs).into_iter().map(|(p, v)| (p, v, false)));
         let mut seen = Vec::new();
         let installs = found
             .filter(|(p, ..)| {
@@ -655,14 +655,14 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
 
 /// The directories a bare agent command is looked up in: the agent's own `PATH` (from its
 /// environment), then the IDE's search path.
-fn provider_search_path(env: &[(String, String)]) -> std::ffi::OsString {
-    let own = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| std::ffi::OsString::from(v));
+fn provider_search_dirs(env: &[(String, String)]) -> Vec<PathBuf> {
+    let own =
+        env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| std::ffi::OsString::from(expand_home(v)));
     let search = ide_core::tool_path::search_path();
-    let dirs: Vec<PathBuf> = own.iter().chain(std::iter::once(&search)).flat_map(std::env::split_paths).collect();
-    std::env::join_paths(dirs).unwrap_or(search)
+    own.iter().chain(std::iter::once(&search)).flat_map(std::env::split_paths).collect()
 }
 
-fn codex_install_search_path(env: &[(String, String)], cwd: &Path) -> std::ffi::OsString {
+fn codex_install_dirs(env: &[(String, String)], cwd: &Path) -> Vec<PathBuf> {
     let home = env
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("CODEX_HOME"))
@@ -671,22 +671,19 @@ fn codex_install_search_path(env: &[(String, String)], cwd: &Path) -> std::ffi::
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| crate::home_dir().map(|home| home.join(".codex")));
-    let search = provider_search_path(env);
-    let search = std::env::join_paths(
-        std::env::split_paths(&search).filter(|dir| !dir.as_os_str().is_empty()).map(|dir| cwd.join(dir)),
-    )
-    .unwrap_or(search);
+    let mut dirs: Vec<_> = provider_search_dirs(env)
+        .into_iter()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| cwd.join(dir))
+        .collect();
     // Codex updates this selection independently of the CLI on PATH.
-    let Some(bin) =
-        home.filter(|home| home.is_absolute()).map(|home| home.join("packages/app-server-daemon/current/bin"))
-    else {
-        return search;
-    };
     let executable = if cfg!(windows) { "codex.exe" } else { "codex" };
-    if !is_executable(&bin.join(executable)) {
-        return search;
+    if let Some(bin) = home.map(|home| cwd.join(home).join("packages/app-server-daemon/current/bin"))
+        && is_executable(&bin.join(executable))
+    {
+        dirs.push(bin);
     }
-    std::env::join_paths(std::env::split_paths(&search).chain(std::iter::once(bin))).unwrap_or(search)
+    dirs
 }
 
 pub(crate) fn render_shell_command<'a>(
@@ -796,7 +793,7 @@ pub(crate) fn describe_with_login(
         command_editable: reason.is_none(),
         command_read_only_reason: reason,
         installed: if spec.driver == Driver::Codex && spec.executable() == "codex" {
-            ide_core::process::find_executable("codex", &codex_install_search_path(&spec.env, cwd)).is_some()
+            crate::native::first_install_in("codex", codex_install_dirs(&spec.env, cwd)).is_some()
         } else {
             installed_with_env(spec.executable(), &spec.env)
         },
@@ -1657,15 +1654,15 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let cli = dir.path().join("cli/codex");
-        let daemon = dir.path().join("packages/app-server-daemon/current/bin/codex");
+        let home = "codex:home";
+        let daemon = dir.path().join(home).join("packages/app-server-daemon/current/bin/codex");
         for (program, version) in [(&cli, "1000.0.0"), (&daemon, "1000.1.0")] {
             std::fs::create_dir_all(program.parent().unwrap()).unwrap();
             std::fs::write(program, format!("#!/bin/sh\necho codex-cli {version}\n")).unwrap();
             std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let mut spec = builtin_spec("codex").unwrap();
-        spec.env =
-            vec![("CODEX_HOME".into(), dir.path().to_string_lossy().into_owned()), ("PATH".into(), "cli".into())];
+        spec.env = vec![("CODEX_HOME".into(), home.into()), ("PATH".into(), "cli".into())];
         let launch = spec.clone().resolve_for_launch(dir.path());
         assert_eq!(Path::new(&launch.command), daemon);
         assert_eq!(launch.args, ["app-server"]);
