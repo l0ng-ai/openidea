@@ -327,6 +327,19 @@ describe("occurrences", () => {
     expect(show(v)).toBe("[ab] abc [ab]");
   });
 
+  it("selects complete words containing supplementary letters from a caret", () => {
+    const v = make("𠮷|田 田 𠮷田");
+    selectAllOccurrences(v);
+    expect(show(v)).toBe("[𠮷田] 田 [𠮷田]");
+  });
+
+  it("skips matches next to supplementary letters or digits but not emoji", () => {
+    const v = make("f|oo 𠮷foo foo𝟙 😀foo");
+    nextOccurrence(v);
+    nextOccurrence(v);
+    expect(show(v)).toBe("[foo] 𠮷foo foo𝟙 😀[foo]");
+  });
+
   it("⌃⇧G keeps the whole-word run going", () => {
     const v = make("|ab abc ab ab");
     nextOccurrence(v);
