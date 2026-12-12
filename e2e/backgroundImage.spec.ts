@@ -37,6 +37,14 @@ test("the background image stays behind editor text and tool window labels", asy
   await page.keyboard.insertText("MMMMMMMMMMMMMMMM");
   const line = editor.locator(".cm-line").first();
   const project = page.getByRole("tree", { name: "Project" }).getByText(PROJECT, { exact: true });
+  await editor.locator(".cm-content").blur();
+  // Use glyphs with solid interior pixels even when the runner's font rasterizer differs.
+  for (const target of [line, project]) {
+    await target.evaluate((el) => {
+      el.style.fontSize = "24px";
+      el.style.fontWeight = "900";
+    });
+  }
   await page.mouse.move(0, 0);
   await stubDesktop(page);
   if (browserName === "webkit") {
