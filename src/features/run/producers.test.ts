@@ -1435,6 +1435,9 @@ describe("Android local unit tests", () => {
     sync();
     expect(at("app/src/androidTest/kotlin/demo/TierTest.kt", 6)).toBeUndefined();
     expect(at("app/src/androidTestFree/kotlin/demo/TierTest.kt", 4)).toBeUndefined();
+    const markers = (path: string) => fileTargets({ path: `${ROOT}/${path}`, root: ROOT, configs: configs() }, CONTENT);
+    expect(markers("app/src/androidTest/kotlin/demo/TierTest.kt")).toEqual([]);
+    expect(markers(TIER)).toHaveLength(4);
     // Not an Android module: an ordinary source set of that name.
     expect(file("jvm/src/androidTest/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
   });

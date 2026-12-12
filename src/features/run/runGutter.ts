@@ -8,6 +8,7 @@ import { RangeSet, StateEffect, StateField, type EditorState, type Extension } f
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart, type EditorDocContext } from "@/editor/api";
 import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
+import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { shortcutLabel } from "@/platform/keymap";
@@ -237,6 +238,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
       timer: ReturnType<typeof setTimeout> | undefined;
       readonly unsubscribe: () => void;
       readonly offServers: () => void;
+      readonly offModel: () => void;
       resolving = false;
       destroyed = false;
       constructor(readonly view: EditorView) {
@@ -245,6 +247,12 @@ export function runGutter(ctx: EditorDocContext): Extension {
           retryNegativeInheritedMain();
           this.schedule(0);
         });
+        // Only the build model tells an Android module, whose device tests have no Run entry.
+        this.offModel = /\.(java|kt)$/.test(path)
+          ? useBuildModel.subscribe((s, prev) => {
+              if (s.model !== prev.model) this.schedule(0);
+            })
+          : () => {};
         // Redraw the markers with the new results (the gutter recomputes them on any update).
         this.unsubscribe = onTestStatesChanged(() => {
           if (view.state.field(targetsField).length) view.dispatch({ effects: testStatesChanged.of(null) });
@@ -283,6 +291,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
         clearTimeout(this.timer);
         this.destroyed = true;
         this.offServers();
+        this.offModel();
         this.unsubscribe();
       }
     },

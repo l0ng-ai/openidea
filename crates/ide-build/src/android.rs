@@ -31,6 +31,9 @@ pub struct ReportedAndroid {
     pub application_id_suffix: Option<String>,
     #[serde(default)]
     pub test_build_type: Option<String>,
+    /// The `test<Variant>UnitTest` tasks Gradle has; `None` in reports from before they were read.
+    #[serde(default)]
+    pub unit_test_tasks: Option<Vec<String>>,
     #[serde(default)]
     pub build_types: Vec<BuildType>,
     #[serde(default)]
@@ -110,7 +113,7 @@ pub struct AndroidModule {
     pub application_id: Option<String>,
     /// `:app:assembleFreeDebug`.
     pub assemble_task: Option<String>,
-    /// `:app:testFreeDebugUnitTest`.
+    /// `:app:testFreeDebugUnitTest`; null when the variant has no unit tests.
     pub unit_test_task: Option<String>,
     /// `:app:connectedFreeDebugAndroidTest`, for the test build type only.
     pub android_test_task: Option<String>,
@@ -192,6 +195,12 @@ impl ReportedAndroid {
             .or_else(|| variants.iter().find(|v| v.build_type == "debug"))
             .or(variants.first())
             .cloned()
+    }
+
+    /// `testFreeDebugUnitTest`: the `Test` task running `variant`'s local unit tests, when Gradle has it.
+    fn unit_test_task(&self, variant: &AndroidVariant) -> Option<String> {
+        let name = format!("test{}UnitTest", cap(&variant.name));
+        self.unit_test_tasks.as_ref().is_none_or(|tasks| tasks.contains(&name)).then_some(name)
     }
 
     fn test_build_type(&self) -> &str {
@@ -472,15 +481,11 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-/// `testFreeDebugUnitTest`: the `Test` task running `variant`'s local unit tests.
-fn unit_test_task(variant: &AndroidVariant) -> String {
-    format!("test{}UnitTest", cap(&variant.name))
-}
-
 /// Adds each Android module's unit test tasks to its project in `model`, with the test source
-/// folders they run: the variant `chosen` maps its Gradle path to first, then the others, those of
-/// its build type first. A folder several variants share is then the chosen one's, and another
-/// flavor's folder still finds a task that runs it.
+/// folders they run: the variant `chosen` maps its Gradle path to first, then the others, those
+/// with its flavors first, then those of its build type. A folder several variants share is then
+/// the chosen one's. When the chosen variant has no unit tests (release, by default since AGP 9),
+/// the closest variant with some runs them, and another flavor's folder finds a task too.
 pub fn add_unit_test_tasks(
     root: &Path,
     model: &mut GradleModel,
@@ -492,17 +497,19 @@ pub fn add_unit_test_tasks(
         let Some(selected) = a.select(chosen.get(&p.path).map(String::as_str)) else { continue };
         let Some(project) = model.projects.iter_mut().find(|project| project.path == p.path) else { continue };
         let mut variants = a.variants();
-        variants.sort_by_key(|v| (v.name != selected.name, v.build_type != selected.build_type));
-        project.test_tasks.get_or_insert_default().extend(variants.iter().map(|v| {
-            GradleTestTask {
-                name: unit_test_task(v),
+        variants.sort_by_key(|v| {
+            (v.name != selected.name, v.flavors != selected.flavors, v.build_type != selected.build_type)
+        });
+        project.test_tasks.get_or_insert_default().extend(variants.iter().filter_map(|v| {
+            Some(GradleTestTask {
+                name: a.unit_test_task(v)?,
                 source_folders: a
                     .sets(&ReportedAndroid::set_names(v, "test"))
                     .iter()
                     .flat_map(|set| &set.src)
                     .map(|dir| rel(root, Path::new(dir)))
                     .collect(),
-            }
+            })
         }));
     }
 }
@@ -530,7 +537,7 @@ pub fn modules(reported: &[ReportedProject], chosen: &BTreeMap<String, String>) 
                 selected: v.map(|v| v.name.clone()).unwrap_or_default(),
                 application_id: v.and_then(|v| a.application_id(v)),
                 assemble_task: v.map(|v| task(format!("assemble{}", cap(&v.name)))),
-                unit_test_task: v.filter(|_| a.kind != "test").map(|v| task(unit_test_task(v))),
+                unit_test_task: v.filter(|_| a.kind != "test").and_then(|v| a.unit_test_task(v)).map(task),
                 android_test_task: v
                     .filter(|v| v.build_type == a.test_build_type() && a.kind != "test")
                     .map(|v| task(format!("connected{}AndroidTest", cap(&v.name)))),
@@ -861,7 +868,7 @@ mod tests {
         let default = tasks(&[]);
         assert_eq!(
             names(&default[":app"]),
-            ["testFreeDebugUnitTest", "testPaidDebugUnitTest", "testFreeReleaseUnitTest", "testPaidReleaseUnitTest"]
+            ["testFreeDebugUnitTest", "testFreeReleaseUnitTest", "testPaidDebugUnitTest", "testPaidReleaseUnitTest"]
         );
         assert_eq!(names(&default[":core"]), ["testDebugUnitTest", "testReleaseUnitTest"]);
         assert!(default[":bench"].is_empty(), "a com.android.test module has no unit tests");
@@ -871,7 +878,7 @@ mod tests {
         let app = &chosen[":app"];
         assert_eq!(
             names(app),
-            ["testPaidReleaseUnitTest", "testFreeReleaseUnitTest", "testFreeDebugUnitTest", "testPaidDebugUnitTest"]
+            ["testPaidReleaseUnitTest", "testPaidDebugUnitTest", "testFreeReleaseUnitTest", "testFreeDebugUnitTest"]
         );
         assert_eq!(names(&chosen[":core"])[0], "testDebugUnitTest", "an unknown variant is the default one");
         let has = |task: &str, dir: &str| {
@@ -884,6 +891,33 @@ mod tests {
         assert!(
             app.iter().all(|t| t.source_folders.iter().all(|f| !f.contains("androidTest") && !f.contains("/main/")))
         );
+    }
+
+    /// AGP 9 creates unit test tasks for the test build type only: a release variant's tests run
+    /// with the debug variant of the same flavor, never with a task Gradle does not have.
+    #[test]
+    fn unit_test_tasks_are_the_ones_gradle_has() {
+        let chosen =
+            BTreeMap::from([(":app".to_owned(), "paidRelease".to_owned()), (":core".to_owned(), "release".to_owned())]);
+        let tasks = |file: &str| {
+            let reported = recorded(file);
+            let mut model = GradleModel::default();
+            crate::gradle::merge_reported_projects(Path::new("/p"), &mut model, &reported);
+            add_unit_test_tasks(Path::new("/p"), &mut model, &reported, &chosen);
+            let names = |path: &str| -> Vec<String> {
+                let project = model.projects.iter().find(|p| p.path == path).unwrap();
+                project.test_tasks.iter().flatten().map(|t| t.name.clone()).collect()
+            };
+            (names(":app"), names(":core"), modules(&reported, &chosen)[0].unit_test_task.clone())
+        };
+        let (app, core, task) = tasks("agp-9.5.txt");
+        assert_eq!(app, ["testPaidDebugUnitTest", "testFreeDebugUnitTest"]);
+        assert_eq!(core, ["testDebugUnitTest"]);
+        assert_eq!(task, None);
+        let (app, core, task) = tasks("agp-8.13.txt");
+        assert_eq!(app[0], "testPaidReleaseUnitTest");
+        assert_eq!(core, ["testReleaseUnitTest", "testDebugUnitTest"]);
+        assert_eq!(task.as_deref(), Some(":app:testPaidReleaseUnitTest"));
     }
 
     #[test]

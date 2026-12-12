@@ -5910,7 +5910,7 @@ export type AndroidModule = {
 	applicationId: string | null,
 	/**  `:app:assembleFreeDebug`. */
 	assembleTask: string | null,
-	/**  `:app:testFreeDebugUnitTest`. */
+	/**  `:app:testFreeDebugUnitTest`; null when the variant has no unit tests. */
 	unitTestTask: string | null,
 	/**  `:app:connectedFreeDebugAndroidTest`, for the test build type only. */
 	androidTestTask: string | null,

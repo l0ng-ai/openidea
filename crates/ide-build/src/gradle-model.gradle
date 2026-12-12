@@ -40,6 +40,9 @@ def androidModel = { Project p ->
     if (type == null) return null
     def m = [type: type]
     def get = { Closure c -> try { c() } catch (ignored) { null } }
+    // AGP creates a variant's unit test task only when the variant has unit tests enabled (AGP 9: by
+    // default only the test build type's).
+    m.unitTestTasks = get { p.tasks.names.findAll { it ==~ /test.+UnitTest/ } as List } ?: []
     def files = { set -> get { set.srcDirs.collect(canon) } ?: [] }
     def a = p.extensions.findByName('android')
     if (a == null && type == 'kmp-library') {

@@ -14,7 +14,7 @@ import { ipcPath, isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { isTestPath } from "@/platform/languageSettings";
 import { currentRoots } from "@/platform/projectRoots";
 import { applicationConfig, jvmModuleDir } from "./application";
-import { gradleTestFolder, inGradleModule } from "./gradleModuleTests";
+import { gradleTestFolder, inGradleModule, isAndroidDeviceTest } from "./gradleModuleTests";
 import { formatArgs } from "./configs";
 import { goGenerateConfig } from "./goGenerate";
 import { goTestParts } from "./goArguments";
@@ -1244,6 +1244,7 @@ export function fileTargets(
     testsInTestDirectory(input.configs),
     specsInSpecDirectory(input.configs),
   );
+  if (isAndroidDeviceTest(jvmModuleDir(s.rel, input.configs), s.rel)) return targets.filter((t) => t.kind === "main");
   return /\.java$/.test(input.path) ? [...targets, ...inheritedRunTargets(input.path, content)] : targets;
 }
 
