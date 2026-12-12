@@ -78,6 +78,7 @@ import {
 import { customEditorToolbarSlot, layoutActions, layoutWrapper } from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
+import { defineProgressBarUiPoint } from "./views/progressBar";
 import { projectDialog, type DialogDecl } from "./views/dialog";
 import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigForm";
 import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
@@ -877,6 +878,7 @@ export function defineViewUiPoints(): () => void {
       title: "Overlays",
       project: ({ pluginId, decl }) => projectOverlay(pluginId, decl),
     }),
+    defineProgressBarUiPoint(),
     defineUiPoint<DialogDecl>("dialogs", {
       title: "Dialogs",
       project: ({ pluginId, decl }) => projectDialog(pluginId, decl),

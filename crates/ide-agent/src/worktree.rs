@@ -1862,13 +1862,6 @@ fn rel_in(root: &Path, path: &Path) -> IdeResult<String> {
     Ok(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
 }
 
-/// Puts `change` back as it was when the turn `start` began.
-pub(crate) fn restore_turn(cwd: &Path, start: &TurnStart, dir: &Path, change: &AgentChange) -> IdeResult<()> {
-    let at = TurnRepos::of(cwd)?
-        .ok_or_else(|| IdeError::unavailable(format!("{} is not in a git repository", cwd.display())))?;
-    put(&change.path.0, at_turn_start(&at, &change.rel_path, start, dir)?)
-}
-
 pub(crate) fn file_at(cwd: &Path, path: &Path, rev: &str) -> IdeResult<Option<String>> {
     // With nested repositories, the file's own one.
     let at = if spans_repos(cwd) { path.parent().unwrap_or(cwd) } else { cwd };

@@ -35,6 +35,7 @@ agent_delete                                 trusted            project_host bin
 agent_dismiss_interrupted                    always             project_host bindings async
 agent_entries                                always             project_host bindings async
 agent_entries_mobile                         always             project_host bindings async
+agent_executables                            trusted            project_host bindings async
 agent_external_sessions                      trusted            project_host bindings async
 agent_fork                                   trusted            project_host bindings async
 agent_fork_session                           trusted            project_host bindings async
@@ -233,6 +234,7 @@ db_statements                                trusted            project_host bin
 db_table_details                             trusted            project_host bindings async
 db_table_grants                              trusted            project_host bindings async
 db_table_page                                trusted            project_host bindings async
+db_table_sizes                               trusted            project_host bindings async
 db_tables                                    trusted            project_host bindings async
 db_test                                      trusted            project_host bindings async
 db_test_external_tunnel                      trusted            desktop      bindings async
@@ -452,7 +454,7 @@ ios_simulator_open_app                       trusted            project_host bin
 ios_simulator_shutdown                       trusted            project_host bindings async
 ios_simulators                               trusted            project_host bindings async
 java_build_workspace                         trusted            project_host bindings async
-java_debug_adapter                           trusted            project_host bindings sync
+java_debug_adapter                           trusted            project_host bindings async
 java_debug_server                            trusted            project_host bindings async
 java_junit_runner                            trusted            project_host bindings async
 java_library_constants                       trusted            project_host bindings async

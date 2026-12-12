@@ -119,8 +119,12 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg-island);
+  background-color: var(--bg-island);
   border-radius: var(--island-radius);
+}
+.anchor {
+  composes: surface from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-island);
 }
 
 /*
@@ -589,7 +593,8 @@
 
 /* Settings › Appearance › "Different tool window background". */
 :global(:root[data-tool-window-bg="different"]) .anchor {
-  background: var(--bg-elev);
+  --background-image-surface: var(--bg-elev);
+  background-color: var(--background-image-surface);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -102,6 +102,11 @@ export const commands = {
 	agentEntries: (task: string, subagent: string | null) => typedError<AgentEntry[], IdeError>(__TAURI_INVOKE("agent_entries", { task, subagent })),
 	/**  Sends recent conversation text ahead of a losslessly compressed snapshot over a phone link. */
 	agentEntriesMobile: (task: string, subagent: string | null, recent: boolean) => typedError<MobileConversation, IdeError>(__TAURI_INVOKE("agent_entries_mobile", { task, subagent, recent })),
+	/**
+	 *  The installs agent `id`'s Executable setting can choose, with their versions, and the
+	 *  executable used for sign-in. Probes each install's `--version`.
+	 */
+	agentExecutables: (id: string) => typedError<AgentExecutables, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
 	/**  Sessions of the project on this machine that no task holds yet, newest first. */
 	agentExternalSessions: () => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions")),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
@@ -631,6 +636,7 @@ export const commands = {
 	dbTableDetails: (id: string, schema: string, table: string) => typedError<DbTableDetails, IdeError>(__TAURI_INVOKE("db_table_details", { id, schema, table })),
 	dbTableGrants: (id: string, schema: string, table: string) => typedError<DbTableGrant[], IdeError>(__TAURI_INVOKE("db_table_grants", { id, schema, table })),
 	dbTablePage: (request: RequestId, id: string, schema: string, table: string, filter: string | null, sort: DbSortKey[], offset: number, limit: number) => typedError<DbTablePage, IdeError>(__TAURI_INVOKE("db_table_page", { request, id, schema, table, filter, sort, offset, limit })),
+	dbTableSizes: (id: string, schema: string) => typedError<DbTableSize[], IdeError>(__TAURI_INVOKE("db_table_sizes", { id, schema })),
 	dbTables: (id: string, schema: string) => typedError<DbTableInfo[], IdeError>(__TAURI_INVOKE("db_tables", { id, schema })),
 	dbTest: (source: DataSource_Deserialize, password: string | null, sshSecret: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("db_test", { source, password, sshSecret })),
 	/**  Tests the reviewed helper once, without persisting approval for subsequent connections. */
@@ -4135,6 +4141,27 @@ export type AgentEvent_Serialize =
 /**  The task needs attention once (finished turn, explicit input, or failure). */
 ({ type: "attention"; task: string; eventId: string; reason: AgentAttentionReason }) & { catalog?: never; entry?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; subagent?: never; swarm?: never; text?: never };
 
+export type AgentExecutable = {
+	path: string,
+	/**  `x.y.z` from `--version`; `None` when it did not answer. */
+	version: string | null,
+	/**  The copy OpenIDEA installed and updates. */
+	managed: boolean,
+	/**  The one an empty setting (auto-detection) launches. */
+	auto: boolean,
+};
+
+/**
+ *  The installs of a built-in agent's CLI that its Executable setting offers, and how to
+ *  sign in to the one it launches from a terminal.
+ */
+export type AgentExecutables = {
+	/**  The managed install first, then the ones on `PATH` in `PATH` order. */
+	installs: AgentExecutable[],
+	/**  The executable used for sign-in. Environment values stay with the backend launch. */
+	loginProgram: string | null,
+};
+
 /**  A form the agent asks the user to fill in (ACP `elicitation/create`, form mode). */
 export type AgentForm = {
 	fields: AgentFormField[],
@@ -5664,6 +5691,8 @@ export type AgentTask_Deserialize = {
 	error: string | null,
 	createdMs: number | null,
 	updatedMs: number | null,
+	/**  Which file rollback points were removed by checkpoint retention. */
+	expiredCheckpoints?: ExpiredCheckpoints | null,
 	/**
 	 *  The session's settings (model, mode, thinking effort…) as last reported, with the
 	 *  user's choices applied.
@@ -5744,6 +5773,8 @@ export type AgentTask_Serialize = {
 	error: string | null,
 	createdMs: number | null,
 	updatedMs: number | null,
+	/**  Which file rollback points were removed by checkpoint retention. */
+	expiredCheckpoints?: ExpiredCheckpoints | null,
 	/**
 	 *  The session's settings (model, mode, thinking effort…) as last reported, with the
 	 *  user's choices applied.
@@ -8207,6 +8238,9 @@ export type DatabaseSettings = {
 	 *  resolves against (completion, inspections, navigation), most specific path first.
 	 */
 	resolutionScopes?: SqlResolutionScope[],
+	globalSqlDialect?: SqlFileDialect | null,
+	projectSqlDialect?: SqlFileDialect | null,
+	sqlDialectRules?: SqlDialectRule[],
 };
 
 /**  System Settings › Date Formats (Git log, Local History, blame). */
@@ -8781,6 +8815,13 @@ export type DbTablePage = {
 	result: DbQueryResult,
 	details: DbTableDetails,
 	offset: number | null,
+};
+
+export type DbTableSize = {
+	name: string,
+	dataBytes: number,
+	indexBytes: number,
+	totalBytes: number,
 };
 
 export type DbTool = "pgDump" | "pgRestore" | "psql" | "mysqldump" | "mysql";
@@ -10399,6 +10440,13 @@ export type ExceptionFilter = {
 };
 
 export type ExecutionEvent = { type: "started"; index: number } | { type: "completed"; index: number; outcome: DbStatementOutcome } | { type: "done"; error: IdeError | null };
+
+/**  File copies removed by checkpoint retention. Turn indices are zero-based. */
+export type ExpiredCheckpoints = {
+	baseline: boolean,
+	/**  The number of expired turns at the start of the conversation. */
+	turns: number,
+};
 
 /**  Result of `expression_at` (Extract Variable / Introduce … fallback). */
 export type ExpressionAt = {
@@ -18722,6 +18770,16 @@ export type SpringBeanTarget = {
 	label: string,
 	resolution: SpringBeanResolution,
 };
+
+export type SqlDialectRule = {
+	kind: SqlDialectRuleKind,
+	match: string,
+	dialect: SqlFileDialect | null,
+};
+
+export type SqlDialectRuleKind = "file" | "directory" | "pattern";
+
+export type SqlFileDialect = "generic" | "oracle" | "postgres";
 
 /**  One row of SQL Resolution Scopes. */
 export type SqlResolutionScope = {

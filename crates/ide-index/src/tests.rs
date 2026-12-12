@@ -804,6 +804,22 @@ fn symbols_named_any_answers_every_name_inside_the_root_in_one_walk() {
 }
 
 #[test]
+fn symbols_named_any_resolves_directory_case_aliases() {
+    let fixture = Fixture::new(&[("app/a.rs", "struct Config;\n")]);
+    let alias = fixture.root.join("APP");
+    let expected = if alias.is_dir() {
+        "app/a.rs"
+    } else {
+        std::fs::create_dir(&alias).unwrap();
+        std::fs::write(alias.join("b.rs"), "struct Config;\n").unwrap();
+        "APP/b.rs"
+    };
+    let idx = fixture.open();
+    let found = idx.symbols_named_any(&["Config".to_string()], &alias, 2);
+    assert_eq!(found.into_iter().map(|m| m.rel_path).collect::<Vec<_>>(), vec![expected]);
+}
+
+#[test]
 fn inheritance_reports_python_classes_and_their_bases() {
     let f = Fixture::new(&[(
         "app.py",
