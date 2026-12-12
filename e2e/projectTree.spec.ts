@@ -18,7 +18,11 @@ test.describe("compacted folders", () => {
   });
 
   async function folderMenu(page: Page, name: string) {
-    await page.getByRole("treeitem", { name, exact: true }).click({ button: "right" });
+    const row = page.getByRole("treeitem", { name, exact: true });
+    await expect(row).toBeVisible();
+    const bounds = (await row.boundingBox())!;
+    // Hit the row beyond its label so no compacted segment is selected.
+    await row.click({ button: "right", position: { x: bounds.width - 12, y: bounds.height / 2 } });
   }
 
   async function revealFolders(page: Page) {
@@ -87,6 +91,28 @@ test.describe("compacted folders", () => {
   test("creates a folder in the deepest folder of a compacted row", async ({ workbench: page }) => {
     await createItem(page, "TEST/123/456", "Directory", "new-dir");
     await expect.poll(() => namesIn(page, "/TEST/123/456")).toContain("new-dir");
+  });
+
+  test("creates a folder under the clicked segment of a compacted row", async ({ workbench: page }) => {
+    const label = page.getByText("TEST/123/456", { exact: true });
+    await label.click({ button: "right", position: { x: 8, y: 7 } });
+    await page.getByRole("menuitem", { name: "New", exact: true }).hover();
+    await page.getByRole("menuitem", { name: "Directory", exact: true }).click();
+    const input = page.getByRole("textbox", { name: "New folder name" });
+    await input.fill("new-dir");
+    await input.press("Enter");
+    await expect.poll(() => namesIn(page, "/TEST")).toContain("new-dir");
+  });
+
+  test("keyboard New uses the directory selected within a compacted row", async ({ workbench: page }) => {
+    await page.getByText("TEST/123/456", { exact: true }).click({ position: { x: 8, y: 7 } });
+    await page.keyboard.press("Meta+n");
+    const popup = page.getByRole("dialog", { name: "New", exact: true });
+    await popup.getByText("Directory", { exact: true }).click();
+    const input = page.getByRole("textbox", { name: "New folder name" });
+    await input.fill("keyboard-dir");
+    await input.press("Enter");
+    await expect.poll(() => namesIn(page, "/TEST")).toContain("keyboard-dir");
   });
 
   test("pastes a file into the deepest folder of a compacted row", async ({ workbench: page }) => {

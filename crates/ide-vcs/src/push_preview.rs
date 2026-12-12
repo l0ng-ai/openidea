@@ -30,12 +30,6 @@ pub struct DefaultPushTarget {
     pub set_upstream: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CommitPushTarget {
-    pub branch: Option<String>,
-    pub destination: Option<DefaultPushTarget>,
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct PushTargetChoices {
     pub branch: Option<String>,
@@ -107,13 +101,6 @@ fn commit_id(repo: &Repo, rev: &str, cancel: &CancellationToken) -> IdeResult<St
 }
 
 impl Repo {
-    /// Prefer the checked-out branch if it contains the selected commit, then another
-    /// containing local branch. A tag or remote branch alone is a detached source.
-    pub fn commit_push_target(&self, revision: &str, cancel: &CancellationToken) -> IdeResult<CommitPushTarget> {
-        let choices = self.resolve_push_targets(None, Some(revision), cancel, false)?;
-        Ok(CommitPushTarget { branch: choices.branch, destination: choices.destination })
-    }
-
     /// The destination shown by Push and used by Commit and Push for a local source.
     pub fn default_push_target(&self, branch: Option<&str>) -> IdeResult<Option<DefaultPushTarget>> {
         self.resolve_push_targets(branch, None, &CancellationToken::new(), false).map(|choices| choices.destination)
@@ -129,6 +116,8 @@ impl Repo {
         self.resolve_push_targets(branch, commit, cancel, true)
     }
 
+    /// Prefer the checked-out branch if it contains the selected commit, then another
+    /// containing local branch. A tag or remote branch alone is a detached source.
     fn commit_push_source(&self, revision: &str, cancel: &CancellationToken) -> IdeResult<(Option<String>, String)> {
         let revision = commit_id(self, revision, cancel)?;
         let refs = cli::run_cancellable(

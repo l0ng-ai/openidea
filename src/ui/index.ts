@@ -9,6 +9,7 @@ export * from "./Checkbox";
 export * from "./ChoiceGroup";
 export * from "./Slider";
 export * from "./Select";
+export * from "./EditableCombo";
 export * from "./Tabs";
 export * from "./Toolbar";
 export {

@@ -10,6 +10,11 @@
 //! used up, a file system without change notifications), the same directories
 //! are polled instead.
 
+#[cfg(any(windows, test))]
+mod recursive_set;
+#[cfg(windows)]
+pub use recursive_set::RecursiveWatchSet;
+
 use crate::FsBatch;
 use crate::rules::{ExcludeMatcher, GitignoreStack};
 use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink};

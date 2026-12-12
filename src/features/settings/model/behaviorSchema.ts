@@ -108,6 +108,7 @@ export interface AppearanceExtras {
   widescreenToolWindows: boolean;
   rememberToolWindowSizes: boolean;
   toggleToolWindowsOnShortcut: boolean;
+  toolWindowOpenIn: boolean;
   /** View › Appearance › Toolbar; hidden leaves IDEA's compact window header. */
   showMainToolbar: boolean;
   showStatusBar: boolean;
@@ -211,6 +212,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   widescreenToolWindows: false,
   rememberToolWindowSizes: false,
   toggleToolWindowsOnShortcut: false,
+  toolWindowOpenIn: false,
   showMainToolbar: true,
   showStatusBar: true,
   showProjectTabs: true,
@@ -305,6 +307,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     widescreenToolWindows: b("widescreenToolWindows"),
     rememberToolWindowSizes: b("rememberToolWindowSizes"),
     toggleToolWindowsOnShortcut: b("toggleToolWindowsOnShortcut"),
+    toolWindowOpenIn: b("toolWindowOpenIn"),
     showMainToolbar: b("showMainToolbar"),
     showStatusBar: b("showStatusBar"),
     showProjectTabs: b("showProjectTabs"),

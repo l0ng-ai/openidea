@@ -26,7 +26,13 @@ import { csharpTargets } from "./csharpTargets";
 export type FileRole = "test" | "main" | "script" | null;
 
 /** `django`: a Django project, whose default test module is `tests.py` (elsewhere a script). */
-export function fileRole(relPath: string, content?: string, windows = isWindows(), django = false): FileRole {
+export function fileRole(
+  relPath: string,
+  content?: string,
+  windows = isWindows(),
+  django = false,
+  cargoRoots: readonly string[] = [],
+): FileRole {
   if (/\.cs$/i.test(relPath) && content && csharpTargets(content).some((target) => target.kind === "test"))
     return "test";
   const name = relPath.split("/").pop() ?? relPath;
@@ -50,7 +56,37 @@ export function fileRole(relPath: string, content?: string, windows = isWindows(
   if (/\.go$/.test(name) && content !== undefined && /^\s*package\s+main\b/m.test(content)) return "main";
   if (/\.(py|rb|sh|bash|zsh|[cm]?js|ts)$/.test(name)) return "script";
   if (windows && /\.(bat|cmd)$/i.test(name)) return "script";
-  return null;
+  const target = cargoDirTarget(relPath, cargoRoots);
+  return target?.kind === "test" ? "test" : target?.kind === "bin" ? "main" : null;
+}
+
+const SINGLE_FILE_TARGET = /(^|\/)(src\/main|src\/bin\/[^/]+|examples\/[^/]+|tests\/[^/]+)\.rs$/;
+
+/**
+ * Cargo's `src/bin/<name>/main.rs`, `examples/<name>/main.rs` or `tests/<name>/main.rs` target, at the root of
+ * the innermost package of `roots` holding the file; none where that package is unknown.
+ */
+export function cargoDirTarget(
+  relPath: string,
+  roots: readonly string[],
+): { kind: "bin" | "example" | "test"; name: string } | undefined {
+  const root = roots
+    .filter((r) => r === "" || relPath.startsWith(`${r}/`))
+    .reduce<string | undefined>((a, r) => (a === undefined || r.length > a.length ? r : a), undefined);
+  // Paths main's single-file forms already classify keep that.
+  if (root === undefined || SINGLE_FILE_TARGET.test(relPath)) return undefined;
+  const m = /^(src\/bin|examples|tests)\/([^/]+)\/main\.rs$/.exec(root ? relPath.slice(root.length + 1) : relPath);
+  if (!m) return undefined;
+  return { kind: m[1] === "src/bin" ? "bin" : m[1] === "examples" ? "example" : "test", name: m[2]! };
+}
+
+/**
+ * Directories of the detected Cargo packages, relative to the project root. A workspace root counts only when
+ * it is a package too (it has a `cargo test -p` configuration of its own).
+ */
+export function cargoRoots(configs: readonly RunConfig[]): string[] {
+  const cargo = configs.filter((c) => c.kind === "cargo" && c.detected && !c.args.includes("--workspace"));
+  return [...new Set(cargo.map(configScope))];
 }
 
 const dirOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
@@ -377,13 +413,28 @@ export function testConfigFor(
   return base;
 }
 
-function mainConfigFor(relPath: string, configs: RunConfig[]): RunConfig | null {
+export function mainConfigFor(relPath: string, configs: RunConfig[]): RunConfig | null {
   if (relPath.endsWith(".rs")) {
     const bin = /src\/bin\/([^/]+)\.rs$/.exec(relPath)?.[1];
     const runs = allClosest(
       configs.filter((c) => c.kind === "cargo" && c.args[0] === "run"),
       relPath,
     );
+    const dir = cargoDirTarget(relPath, cargoRoots(configs));
+    if (dir?.kind === "bin") {
+      // Only the binary's own configuration in its own package: another one would run a different program.
+      const own = (c: RunConfig) => {
+        const cargoArgs = c.args.includes("--") ? c.args.slice(0, c.args.indexOf("--")) : c.args;
+        // The id counts only while the arguments name no target: an edited configuration keeps its id.
+        const targeted = cargoArgs.some((a) => /^--(?:bin|example)(?:=|$)/.test(a));
+        return (
+          cargoDirTarget(relPath, [configScope(c)])?.name === dir.name &&
+          ((!targeted && [`cargo:run:${dir.name}`, `cargo:run:${dir.name}:${configScope(c)}`].includes(c.id)) ||
+            cargoArgs.some((a, i) => a === `--bin=${dir.name}` || (a === dir.name && cargoArgs[i - 1] === "--bin")))
+        );
+      };
+      return runs.find(own) ?? null;
+    }
     const byBin = bin ? runs.find((c) => c.id === `cargo:run:${bin}` || c.args.includes(bin)) : undefined;
     return byBin ?? runs[0] ?? null;
   }
@@ -523,7 +574,7 @@ export function contextConfig(
   content?: string,
   windows = isWindows(),
 ): RunConfig | null {
-  const role = fileRole(relPath, content, windows, hasDjangoTests(configs));
+  const role = fileRole(relPath, content, windows, hasDjangoTests(configs), cargoRoots(configs));
   if (role === "test") return testConfigFor(relPath, configs, undefined, content);
   if (role === "main") return mainConfigFor(relPath, configs) ?? scriptConfigFor(relPath, configs, windows, content);
   if (role === "script") return scriptConfigFor(relPath, configs, windows, content);

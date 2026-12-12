@@ -275,13 +275,9 @@ async fn open_remote(
     root: &str,
 ) -> IdeResult<Value> {
     let state = app.state::<AppState>();
-    let connected = state.remote_dev.window_of(target, root).and_then(|w| Some((state.remote_dev.get(&w)?, w)));
-    let Some((connection, desktop)) = connected else {
-        return Err(IdeError::unavailable(format!(
-            "Open {} on {} first: the phone reaches remote projects through it.",
-            crate::remote_dev::remote_location(target, root),
-            desktop_name()
-        )));
+    let (connection, desktop) = match connected(&state, target, root) {
+        Some(connected) => connected,
+        None => connect_on_desktop(app, target, root).await?,
     };
     leave_remote(&state, window);
     state.host.close_project_detached(window);
@@ -296,6 +292,51 @@ async fn open_remote(
     state.mobile.remote.lock().insert(window.to_owned(), Remote { desktop, connection });
     tracing::info!(window, root, "phone opened a remote project through the desktop");
     Ok(info)
+}
+
+/// How long a phone waits for the desktop window it opened to connect to a remote project.
+const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// The desktop window connected to folder `root` of `target`, and its connection.
+fn connected(
+    state: &AppState,
+    target: &crate::remote_dev::RemoteTarget,
+    root: &str,
+) -> Option<(Arc<Connection>, String)> {
+    let window = state.remote_dev.window_of(target, root)?;
+    Some((state.remote_dev.get(&window)?, window))
+}
+
+/// Opens folder `root` of `target` in a desktop window and waits for it to connect, so the phone
+/// can go through that connection.
+async fn connect_on_desktop(
+    app: &AppHandle,
+    target: &crate::remote_dev::RemoteTarget,
+    root: &str,
+) -> IdeResult<(Arc<Connection>, String)> {
+    let location = crate::remote_dev::remote_location(target, root);
+    let label = match crate::windows::open_remote_window(app, target, root, true, None)? {
+        crate::windows::OpenOutcome::Opened { label } | crate::windows::OpenOutcome::Focused { label } => label,
+        crate::windows::OpenOutcome::Current => return Err(IdeError::internal("no desktop window for the project")),
+    };
+    tracing::info!(%label, %location, "phone asked the desktop to connect to a remote project");
+    let state = app.state::<AppState>();
+    let deadline = tokio::time::Instant::now() + REMOTE_CONNECT_TIMEOUT;
+    loop {
+        if let Some(connected) = connected(&state, target, root) {
+            return Ok(connected);
+        }
+        if app.get_webview_window(&label).is_none() {
+            return Err(IdeError::unavailable(format!("{location}: the window on {} was closed", desktop_name())));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(IdeError::unavailable(format!(
+                "{location} did not connect on {}: check the window there",
+                desktop_name()
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 /// Phone window `window` leaves its remote project, if it has one.

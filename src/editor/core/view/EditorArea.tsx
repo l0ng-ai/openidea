@@ -58,6 +58,7 @@ import {
 import { useDistractionFree } from "@/workbench/distractionFree";
 import { useFileColors } from "@/workbench/fileColors";
 import { EmptyEditor } from "@/workbench/EditorArea";
+import { EDITOR_AREA_SELECTOR, onFocusElement } from "@/workbench/focus";
 import {
   acquirePopup,
   EmptyState,
@@ -108,6 +109,25 @@ function droppedFiles(payload: string): string[] {
 export function EditorAreaView() {
   const layout = useTabs((s) => s.layout);
   const empty = useTabs((s) => Object.values(s.panes).every((p) => p.tabs.length === 0));
+
+  // Sandboxed plugin iframes do not bubble `focusin` to their parent `<section data-pane-id>`,
+  // so subscribe to explicit focus reports to keep `activePane` and `editorFocus` in sync.
+  useEffect(
+    () =>
+      onFocusElement((el) => {
+        const paneId = el?.closest?.("[data-pane-id]")?.getAttribute("data-pane-id");
+        const ctrl = editorController();
+        if (!paneId || !useTabs.getState().panes[paneId]) {
+          if (el && !el.closest?.(EDITOR_AREA_SELECTOR)) setContext("editorFocus", false);
+          return;
+        }
+        setContext("editorFocus", true);
+        if (useTabs.getState().activePane !== paneId) ctrl.focusPane(paneId);
+        ctrl.publishContext();
+      }),
+    [],
+  );
+
   if (empty && layout.kind === "pane") return <EmptyEditorArea />;
   return (
     <div className={styles.area}>
