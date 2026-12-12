@@ -102,6 +102,8 @@ struct Record {
     paths: Vec<SavedPath>,
     /// Each document's state, and the file its path named then when that could be resolved.
     documents: Vec<(DocId, DocState, Option<PathBuf>)>,
+    /// What the operation that followed this snapshot wrote into each file (see [`Written`]).
+    written: Written,
     after: Vec<WorkspaceEditPrecondition>,
     /// External writes seen by each open document as of `after` (see [`Documents::external_writes`]).
     writes: Vec<(DocId, u64)>,
@@ -521,7 +523,7 @@ impl Documents {
         // commit turns this into an expendable undo snapshot.
         fs::write(record.directory.path().join("recovery"), b"commit in progress")?;
         let _active = ActiveEdit::new(&self.workspace_edit_active);
-        if let Err(error) = self.apply_sequence(&edit, before_operation) {
+        if let Err(error) = self.apply_sequence(&edit, before_operation, &mut record.written) {
             return Err(self.recover(record, error, Vec::new()));
         }
         record.after = match self.fingerprints(&roots) {
@@ -640,6 +642,7 @@ impl Documents {
             undone: false,
             paths,
             documents,
+            written: Written::new(),
             after: Vec::new(),
             writes: Vec::new(),
         })
@@ -705,22 +708,23 @@ impl Documents {
                 }
             })
             .collect();
-        staged.apply_sequence(&WorkspaceEdit { files, preconditions: Vec::new() }, &mut |_| Ok(())).map_err(
-            |mut error| {
+        staged
+            .apply_sequence(&WorkspaceEdit { files, preconditions: Vec::new() }, &mut |_| Ok(()), &mut Written::new())
+            .map_err(|mut error| {
                 for root in &record.paths {
                     error.message = error
                         .message
                         .replace(&map(&root.path).to_string_lossy().to_string(), &root.path.to_string_lossy());
                 }
                 error
-            },
-        )
+            })
     }
 
     fn apply_sequence(
         &self,
         edit: &WorkspaceEdit,
         before_operation: &mut dyn FnMut(usize) -> IdeResult<()>,
+        written: &mut Written,
     ) -> IdeResult<()> {
         for (index, file) in edit.files.iter().enumerate() {
             before_operation(index)?;
@@ -747,7 +751,10 @@ impl Documents {
                         self.apply_edits(info.id, edits)?;
                         // Do not save unrelated unsaved work as a side effect of a refactoring.
                         if !unsaved {
-                            self.save(info.id)?;
+                            let bytes = self.with_doc(info.id, |state| self.write(info.id, state))?;
+                            if let (Some(bytes), Some(file)) = (bytes, file_identity(path)) {
+                                written.insert(file, blake3::hash(&bytes));
+                            }
                         } else {
                             self.with_doc(info.id, |state| {
                                 ide_vfs::encode(&state.doc.text_for_save(), &state.encoding, state.has_bom).map(|_| ())
@@ -774,6 +781,9 @@ impl Documents {
                             return Err(IdeError::invalid("cannot overwrite a directory"));
                         }
                         ide_vfs::save_text(path, "", "utf-8", false)?;
+                        if let Some(file) = file_identity(path) {
+                            written.insert(file, blake3::hash(b""));
+                        }
                     } else {
                         ide_vfs::create_file(path)?;
                     }
@@ -814,8 +824,16 @@ impl Documents {
     /// are skipped, and a failure that left a file as it was adds its path (with whether another
     /// file replaced it), so a rollback after it leaves that file alone too. Only the `last` pass
     /// marks the buffers of replaced files as conflicting.
-    fn restore(&self, record: &Record, scratch: &Path, left: &mut Vec<Left>, last: bool) -> IdeResult<()> {
+    fn restore(
+        &self,
+        record: &Record,
+        scratch: &Path,
+        left: &mut Vec<Left>,
+        last: bool,
+        written: &mut Written,
+    ) -> IdeResult<()> {
         let mut errors = Vec::new();
+        let mut out_of_sync = false;
         let mut failed_paths = Vec::new();
         // Two roots may name one entry (`spelled_elsewhere`): clear the spelling without a
         // snapshot first, so recreating the other one is not deleted again.
@@ -827,10 +845,11 @@ impl Documents {
                 continue;
             }
             // Edits write files in place, so a file's other hard links share the change: put it
-            // back the same way. A file with one link, or another file now at the path, is replaced.
+            // back the same way when it still holds what was written. A file with one link,
+            // another file now at the path, or other bytes in the file is replaced.
             let in_place = match (&saved.backup, saved.file) {
                 (Some(backup), Some(file)) if linked_file(&saved.path) == Some(file) => {
-                    restore_in_place(&saved.path, file, backup, scratch, index)
+                    restore_in_place(&saved.path, file, backup, scratch, index, written)
                 }
                 _ => Ok(false),
             };
@@ -857,6 +876,7 @@ impl Documents {
                 })(),
             };
             if let Err(error) = result {
+                out_of_sync |= error.kind == ErrorKind::OutOfSync;
                 failed_paths.push(saved.path.clone());
                 errors.push(format!("{}: {error}", saved.path.display()));
             }
@@ -918,7 +938,11 @@ impl Documents {
         if let Err(error) = self.reload_resource_buffers(&paths) {
             errors.push(error.to_string());
         }
-        if errors.is_empty() { Ok(()) } else { Err(IdeError::internal(errors.join("; "))) }
+        match errors.is_empty() {
+            true => Ok(()),
+            false if out_of_sync => Err(IdeError::new(ErrorKind::OutOfSync, errors.join("; "))),
+            false => Err(IdeError::internal(errors.join("; "))),
+        }
     }
 
     fn reload_resource_buffers(&self, paths: &[PathBuf]) -> IdeResult<()> {
@@ -949,8 +973,9 @@ impl Documents {
         Ok(())
     }
 
-    fn recover(&self, record: Record, error: IdeError, mut left: Vec<Left>) -> IdeError {
-        let rollback = self.restore(&record, record.directory.path(), &mut left, true);
+    fn recover(&self, mut record: Record, error: IdeError, mut left: Vec<Left>) -> IdeError {
+        let mut written = std::mem::take(&mut record.written);
+        let rollback = self.restore(&record, record.directory.path(), &mut left, true, &mut written);
         if rollback.is_ok() && !left.iter().any(|left| left.damaged) {
             return error;
         }
@@ -995,7 +1020,10 @@ impl Documents {
         fs::write(current.directory.path().join("recovery"), b"history restore in progress")?;
         let _active = ActiveEdit::new(&self.workspace_edit_active);
         let mut left = Vec::new();
-        if let Err(error) = self.restore(record, current.directory.path(), &mut left, false) {
+        // What this restore writes in place is what the snapshot taken before it may put back.
+        current.written = record.written.clone();
+        let restored = self.restore(record, current.directory.path(), &mut left, false, &mut current.written);
+        if let Err(error) = restored {
             return Err(self.recover(current, error, left));
         }
         current.after = match self.fingerprints(&roots) {
@@ -1032,6 +1060,10 @@ fn check_link_parents(path: &Path) -> IdeResult<()> {
 }
 
 type FileIdentity = (u64, u64);
+
+/// The hash of the bytes an operation last wrote into each file it saved, so restoring it later
+/// writes in place only a file nobody else wrote since.
+type Written = HashMap<FileIdentity, blake3::Hash>;
 
 /// The device and inode of the regular file at `path`. `None` on platforms without a stable
 /// file id (Windows), where restoring replaces the file as before.
@@ -1135,8 +1167,11 @@ fn restore_in_place(
     backup: &Path,
     scratch: &Path,
     index: usize,
+    written: &mut Written,
 ) -> Result<bool, InPlaceError> {
     use std::io::{Seek, Write};
+
+    let expected = written.remove(&file);
 
     let replaced = || InPlaceError {
         error: IdeError::new(
@@ -1149,8 +1184,11 @@ fn restore_in_place(
     let before = fs::read(backup)?;
     // Nothing to write: a file that can't be opened for writing is not a failure here.
     if file_identity(path) == Some(file) && fs::read(path).is_ok_and(|now| now == before) {
+        written.insert(file, blake3::hash(&before));
         return Ok(true);
     }
+    // Only a file that still holds what the operation wrote is written in place.
+    let Some(expected) = expected else { return Ok(false) };
     in_place_hook("open", scratch)?;
     let mut handle = fs::OpenOptions::new().read(true).write(true).open(path)?;
     in_place_hook("opened", scratch)?;
@@ -1167,7 +1205,13 @@ fn restore_in_place(
     let mut now = Vec::new();
     handle.read_to_end(&mut now)?;
     if now == before {
+        written.insert(file, blake3::hash(&before));
         return Ok(true);
+    }
+    // Another program wrote the file, through any of its links: main's delete-and-copy leaves
+    // those bytes to the other links, so this does too.
+    if blake3::hash(&now) != expected {
+        return Ok(false);
     }
     let mut copy = tempfile::Builder::new().prefix(&format!("in-place-{index}-")).tempfile_in(scratch)?;
     copy.write_all(&now)?;
@@ -1184,26 +1228,18 @@ fn restore_in_place(
         })
         .map_err(InPlaceError::from)
         .and_then(|()| Ok(in_place_hook("copied", scratch)?))
-        .and_then(|()| if file_identity(path) == Some(file) { Ok(()) } else { Err(replaced()) })
-        // Another program may have written the file, through any of its links, since it was read.
-        .and_then(|()| {
-            let mut again = Vec::new();
-            handle.seek(std::io::SeekFrom::Start(0))?;
-            handle.read_to_end(&mut again)?;
-            if again == now {
-                return Ok(());
-            }
-            Err(InPlaceError {
-                error: IdeError::new(
-                    ErrorKind::OutOfSync,
-                    format!("{} changed while it was being restored; it was left as it is", path.display()),
-                ),
-                ..replaced()
-            })
-        });
+        .and_then(|()| if file_identity(path) == Some(file) { Ok(()) } else { Err(replaced()) });
     if let Err(error) = kept {
         let _ = fs::remove_file(&copy);
         return Err(error);
+    }
+    // Read again after the copy was synced: a write in that time is left to the other links too.
+    // shortcut: a write between this read and the truncate is lost, as in ide_vfs::save_file.
+    let mut again = Vec::new();
+    let unchanged = handle.seek(std::io::SeekFrom::Start(0)).and_then(|_| handle.read_to_end(&mut again));
+    if unchanged.is_err() || again != now {
+        let _ = fs::remove_file(&copy);
+        return unchanged.map(|_| false).map_err(InPlaceError::from);
     }
     let mut put = |bytes: &[u8]| -> std::io::Result<()> {
         handle.set_len(0)?;
@@ -1214,11 +1250,11 @@ fn restore_in_place(
     };
     // Another file moved onto the path during the write is reported like one found before it, and
     // the opened file gets its bytes back: Undo must not record that other file as restored.
-    let written = put(&before).map_err(InPlaceError::from).and_then(|()| {
+    let result = put(&before).map_err(InPlaceError::from).and_then(|()| {
         in_place_hook("written", scratch)?;
         if file_identity(path) == Some(file) { Ok(()) } else { Err(replaced()) }
     });
-    if let Err(error) = written {
+    if let Err(error) = result {
         // When putting the bytes back fails too, the copy stays; a failed rollback keeps the
         // folder and names it.
         if put(&now).is_err() {
@@ -1228,6 +1264,7 @@ fn restore_in_place(
         return Err(error);
     }
     let _ = fs::remove_file(&copy);
+    written.insert(file, blake3::hash(&before));
     Ok(true)
 }
 
@@ -1652,6 +1689,7 @@ mod tests {
             let error = docs.undo_workspace_edit(id).unwrap_err();
             set_in_place_hook(|_, _| Ok(()));
             assert!(error.message.contains("was replaced while it was being restored"), "{stage}: {}", error.message);
+            assert_eq!(error.kind, ErrorKind::OutOfSync, "{stage}");
             assert!(!error.message.contains("rollback failed"), "{stage}: {}", error.message);
             assert_eq!(fs::read_to_string(&file).unwrap(), "other\n", "{stage}");
             assert_eq!(fs::read_to_string(&link).unwrap(), "new\n", "{stage}");
@@ -1777,37 +1815,123 @@ mod tests {
         }
     }
 
-    /// Another program writing the file through another link while undo keeps its copy is not
-    /// overwritten: undo stops before the truncate and rollback leaves the file alone.
+    fn replace_old(paths: &[&Path]) -> WorkspaceEdit {
+        WorkspaceEdit {
+            files: paths
+                .iter()
+                .map(|path| FileEdit::Edit {
+                    path: path.to_path_buf().into(),
+                    version: None,
+                    edits: vec![TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 3)), new_text: "new".into() }],
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Another program writing the file through another link after undo checked it, before or
+    /// after the copy, keeps its bytes there: undo replaces the path as main does.
     #[cfg(unix)]
     #[test]
-    fn undo_leaves_a_file_written_through_another_link_during_it() {
+    fn undo_leaves_a_file_written_through_another_link_during_it_to_that_link() {
+        for stage in ["checked", "copied"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join("a.txt");
+            let link = tmp.path().join("b.txt");
+            fs::write(&file, "old\n").unwrap();
+            fs::hard_link(&file, &link).unwrap();
+            let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
+            docs.apply_workspace_edit(&replace_old(&[&file])).unwrap();
+            let id = docs.workspace_edits.lock().next;
+            let other = link.clone();
+            set_in_place_hook(move |at, _| if at == stage { fs::write(&other, "external\n") } else { Ok(()) });
+            let undone = docs.undo_workspace_edit(id);
+            set_in_place_hook(|_, _| Ok(()));
+            undone.unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), "old\n", "{stage}");
+            assert_eq!(fs::read_to_string(&link).unwrap(), "external\n", "{stage}");
+        }
+    }
+
+    /// One refactoring edits two names of a file with a third link. Undo puts the first back in
+    /// place; another program then writes through the third, and the second is replaced instead
+    /// of being written over those bytes. Without that write all three follow.
+    #[cfg(unix)]
+    #[test]
+    fn undo_of_two_names_of_one_file_keeps_a_write_through_a_third() {
+        for external in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let [a, b, c] = ["a.txt", "b.txt", "c.txt"].map(|name| tmp.path().join(name));
+            fs::write(&a, "old\n").unwrap();
+            fs::hard_link(&a, &b).unwrap();
+            fs::hard_link(&a, &c).unwrap();
+            let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
+            docs.apply_workspace_edit(&replace_old(&[&a, &b])).unwrap();
+            assert_eq!(fs::read_to_string(&c).unwrap(), "new\n");
+            let id = docs.workspace_edits.lock().next;
+            let (third, done) = (c.clone(), std::cell::Cell::new(false));
+            set_in_place_hook(move |at, _| {
+                if external && at == "written" && !done.replace(true) {
+                    fs::write(&third, "external\n")?;
+                }
+                Ok(())
+            });
+            let undone = docs.undo_workspace_edit(id);
+            set_in_place_hook(|_, _| Ok(()));
+            undone.unwrap();
+            let read = |path: &Path| fs::read_to_string(path).unwrap();
+            if external {
+                assert_eq!(read(&c), "external\n", "the write through the third link survives");
+                assert_eq!(read(&b), "old\n");
+            } else {
+                assert_eq!([read(&a), read(&b), read(&c)], ["old\n", "old\n", "old\n"]);
+            }
+        }
+    }
+
+    /// A refactoring that fails before it writes a file does not write that file in place on
+    /// rollback: a write another program made through its other link after the snapshot stays.
+    #[cfg(unix)]
+    #[test]
+    fn rollback_does_not_write_a_file_the_refactoring_never_wrote_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [first, second, link] = ["a.txt", "b.txt", "c.txt"].map(|name| tmp.path().join(name));
+        fs::write(&first, "old\n").unwrap();
+        fs::write(&second, "old\n").unwrap();
+        fs::hard_link(&second, &link).unwrap();
+        let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
+        let error = docs
+            .apply_workspace_edit_inner(&replace_old(&[&first, &second]), true, &mut |index| {
+                if index == 1 {
+                    fs::write(&link, "external\n")?;
+                    return Err(IdeError::new(ErrorKind::Io, "injected commit failure"));
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.message.contains("injected commit failure"), "{}", error.message);
+        assert_eq!(fs::read_to_string(&first).unwrap(), "old\n");
+        assert_eq!(fs::read_to_string(&link).unwrap(), "external\n");
+    }
+
+    /// Undo and then redo both write a hard-linked file in place, so its other link follows both.
+    #[cfg(unix)]
+    #[test]
+    fn redo_writes_a_hard_linked_file_in_place_after_undo() {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("a.txt");
         let link = tmp.path().join("b.txt");
         fs::write(&file, "old\n").unwrap();
         fs::hard_link(&file, &link).unwrap();
         let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
-        docs.apply_workspace_edit(&WorkspaceEdit {
-            files: vec![FileEdit::Edit {
-                path: file.clone().into(),
-                version: None,
-                edits: vec![TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 3)), new_text: "new".into() }],
-            }],
-            ..Default::default()
-        })
-        .unwrap();
+        docs.apply_workspace_edit(&replace_old(&[&file])).unwrap();
         let id = docs.workspace_edits.lock().next;
-        let other = link.clone();
-        set_in_place_hook(move |at, _| if at == "copied" { fs::write(&other, "external\n") } else { Ok(()) });
-        let error = docs.undo_workspace_edit(id).unwrap_err();
-        set_in_place_hook(|_, _| Ok(()));
-        assert!(error.message.contains("changed while it was being restored"), "{}", error.message);
-        assert_eq!(fs::read_to_string(&file).unwrap(), "external\n");
-        assert_eq!(fs::read_to_string(&link).unwrap(), "external\n");
-        if let Some(recovery) = error.message.split("Recovery files: ").nth(1) {
-            fs::remove_dir_all(recovery).unwrap();
-        }
+        docs.undo_workspace_edit(id).unwrap();
+        assert_eq!(fs::read_to_string(&link).unwrap(), "old\n");
+        docs.redo_workspace_edit(id).unwrap();
+        assert_eq!(fs::read_to_string(&link).unwrap(), "new\n");
+        docs.undo_workspace_edit(id).unwrap();
+        assert_eq!(fs::read_to_string(&link).unwrap(), "old\n");
     }
 
     /// A snapshot taken while another file was briefly moved onto the path holds that file's bytes:
