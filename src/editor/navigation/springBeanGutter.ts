@@ -71,12 +71,8 @@ export async function openBeanTargets(
   const candidates = [...new Set(rows.filter((r) => r.target.resolution === "candidate").map((r) => r.target.label))];
   // Pinned to Find, candidates must not read as certain usages.
   const note = candidates.length ? tx`Candidates, not certain: ${candidates.join(", ")}` : undefined;
-  await openTargets(
-    targets,
-    anchor,
-    title,
-    names(markers),
-    async (locs) => {
+  await openTargets(targets, anchor, title, names(markers), {
+    items: async (locs) => {
       const items = await locationItems(locs);
       return items.map((item, i) => {
         const { name, target } = rows[i]!;
@@ -86,7 +82,7 @@ export async function openBeanTargets(
       });
     },
     note,
-  );
+  });
 }
 
 class BeanMarker extends GutterMarker {

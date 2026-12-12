@@ -6,6 +6,7 @@ const ipc = vi.hoisted(() => ({
   lspSpringAopAdvised: vi.fn(),
   cancelRequest: vi.fn(async () => ({ status: "ok" })),
 }));
+const sync = vi.hoisted(() => ({ whenAllSynced: vi.fn(() => Promise.resolve()) }));
 const nav = vi.hoisted(() => ({
   navigateTo: vi.fn(),
   openPopup: vi.fn(),
@@ -29,7 +30,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 }));
 vi.mock("@/editor/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/api")>()),
-  whenAllSynced: () => Promise.resolve(),
+  whenAllSynced: sync.whenAllSynced,
   isLibrarySource: () => library.excluded,
 }));
 vi.mock("@/editor/lsp/availability", async (importOriginal) => ({
@@ -41,8 +42,9 @@ vi.mock("@/editor/lsp/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/lsp/navigation")>()),
   navigateTo: nav.navigateTo,
   pinToFind: nav.pinToFind,
-  locationItems: async (locs: { name?: string; path: string }[]) =>
+  locationItems: vi.fn(async (locs: { name?: string; path: string }[]) =>
     locs.map((l, i) => ({ id: `${i}`, label: l.name ?? l.path })),
+  ),
 }));
 vi.mock("@/editor/lsp/popupStore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/lsp/popupStore")>()),
@@ -53,6 +55,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
 import type { SpringAopMarker, SpringAopTarget } from "@/platform/ipc";
+import { locationItems } from "@/editor/lsp/navigation";
 import { foregroundStarted } from "@/editor/lsp/foreground";
 import { useI18n } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
@@ -337,6 +340,76 @@ describe("spring AOP gutter", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(ipc.lspSpringAopAdvised).toHaveBeenCalledOnce();
     expect(nav.navigateTo).toHaveBeenCalledOnce();
+  });
+
+  it("does not query a stale advice after a Java currency-prefix rename", async () => {
+    ipc.lspSpringAopMarkers.mockResolvedValueOnce(answer(MARKERS));
+    ipc.lspSpringAopMarkers.mockReturnValue(new Promise(() => {}));
+    ipc.lspSpringAopAdvised.mockResolvedValue(advisedAnswer([PLACE]));
+    const editor = open();
+    await vi.waitFor(() => expect(buttons()).toHaveLength(3), { timeout: 2000 });
+    const line = editor.state.doc.line(4);
+    editor.dispatch({ changes: { from: line.from + 7, insert: "€" } });
+    expect(editor.state.doc.line(4).text).toBe("  void €before() {}");
+    fireEvent.click(advisedButton());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ipc.lspSpringAopAdvised).not.toHaveBeenCalled();
+    expect(nav.navigateTo).not.toHaveBeenCalled();
+  });
+
+  it("drops a chooser when the document changes during target row loading", async () => {
+    ipc.lspSpringAopMarkers.mockResolvedValue(answer(MARKERS));
+    ipc.lspSpringAopAdvised.mockResolvedValue(advisedAnswer([PLACE, CANCEL]));
+    let finish!: (items: Awaited<ReturnType<typeof locationItems>>) => void;
+    const itemLoading = vi.mocked(locationItems).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const editor = open();
+    await vi.waitFor(() => expect(buttons()).toHaveLength(3), { timeout: 2000 });
+    fireEvent.click(advisedButton());
+    await vi.waitFor(() => expect(itemLoading).toHaveBeenCalledOnce());
+    editor.dispatch({ changes: { from: 0, insert: "\n" } });
+    finish([
+      { id: "0", label: PLACE.label, run: vi.fn() },
+      { id: "1", label: CANCEL.label, run: vi.fn() },
+    ]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(nav.openPopup).not.toHaveBeenCalled();
+  });
+
+  it("does not send an advice query if an edit supersedes it while sync is pending", async () => {
+    ipc.lspSpringAopMarkers.mockResolvedValue(answer(MARKERS));
+    const editor = open();
+    await vi.waitFor(() => expect(buttons()).toHaveLength(3), { timeout: 2000 });
+    let resume!: () => void;
+    sync.whenAllSynced.mockImplementationOnce(() => new Promise<void>((resolve) => (resume = resolve)));
+    fireEvent.click(advisedButton());
+    editor.dispatch({ changes: { from: 0, insert: "\n" } });
+    resume();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ipc.lspSpringAopAdvised).not.toHaveBeenCalled();
+  });
+
+  it("jumps directly when grouped advices point to the same method", async () => {
+    const lines = SOURCE.split("\n");
+    lines[3] = "  void before() {} void after() {}";
+    ipc.lspSpringAopMarkers.mockResolvedValue(
+      answer([
+        marker(3, 7, "before", "toAdvised", [], 1),
+        marker(3, lines[3].indexOf("after"), "after", "toAdvised", [], 1),
+      ]),
+    );
+    ipc.lspSpringAopAdvised.mockResolvedValue(advisedAnswer([PLACE]));
+    open("java", 1, lines.join("\n"));
+    await vi.waitFor(() => expect(buttons()).toHaveLength(1), { timeout: 2000 });
+    fireEvent.click(advisedButton());
+    await vi.waitFor(() => expect(ipc.lspSpringAopAdvised).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(nav.openPopup).not.toHaveBeenCalled();
+    expect(nav.navigateTo).toHaveBeenCalledExactlyOnceWith({ ...PLACE.location, name: PLACE.label });
   });
 
   it("navigates nowhere when the lazy answer is empty, null or fails", async () => {
