@@ -9,6 +9,7 @@ import type {
   NotebookOutputEvent,
   Sdk,
   RequestId,
+  TextChange,
 } from "@/bindings";
 import { minimalChanges } from "@/editor/core/sync/diff";
 import { tx } from "@/platform/i18n";
@@ -141,6 +142,10 @@ function rebaseSource(base: string, typed: string, disk: string): string | null 
   if (typed === base || typed === disk) return disk;
   const local = minimalChanges(base, typed);
   const remote = minimalChanges(base, disk);
+  // Repeated lines can place the same insertion or deletion on opposite sides of a newline.
+  const changesLines = ({ from, to, insert }: TextChange) =>
+    insert.includes("\n") || base.slice(from, to).includes("\n");
+  if (local.some(changesLines) || remote.some(changesLines)) return null;
   const [first, second] = local[0]!.from < remote[0]!.from ? [local, remote] : [remote, local];
   if (!base.slice(first.at(-1)!.to, second[0]!.from).includes("\n")) return null;
   const mapped = ChangeSet.of(local, base.length, "\n").map(ChangeSet.of(remote, base.length, "\n"), true);

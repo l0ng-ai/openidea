@@ -214,6 +214,21 @@ describe("shared notebook mutation session", () => {
     await session.close();
   });
 
+  it.each([
+    ["insert", "x = 1\nwork()\n", "x = 1\nwork()\nwork()\n", "x = 10\nwork()\nwork()\n"],
+    ["delete", "x = 1\nwork()\nwork()\n", "x = 1\nwork()\n", "x = 10\nwork()\n"],
+  ])("keeps the draft when both sides %s a repeated line during reload", async (_, base, typed, disk) => {
+    const { m, session, type, answer } = await duringReload(base, disk);
+    type(typed);
+    answer.resolve();
+    await session.settled();
+    expect(m.read().cells[0]!.source).toBe(disk);
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: typed }]);
+    expect(session.isDirty()).toBe(true);
+    await session.close();
+  });
+
   it("keeps the pending source available to copy when the cell disappeared on disk", async () => {
     const { m, session, type, answer } = await duringReload("original", null);
     type("unsaved");
