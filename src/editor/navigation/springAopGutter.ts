@@ -41,7 +41,10 @@ export function placeAopMarkers(doc: Text, markers: readonly SpringAopMarker[]):
       (m) => m.range.start.line < doc.lines && (m.direction === "toAdvice" ? m.targets.length > 0 : m.targetCount > 0),
     )
     .sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.col - b.range.start.col)
-    .map((marker) => ({ marker, pos: doc.line(marker.range.start.line + 1).from }));
+    .map((marker) => {
+      const line = doc.line(marker.range.start.line + 1);
+      return { marker, pos: line.from + Math.min(marker.range.start.col, line.length) };
+    });
 }
 
 /** An advice row's detail: its kind and, when known, the Spring order. */
@@ -127,39 +130,35 @@ async function openAdvisedTargets(
   await openTargets(locs, anchor, tx("Navigate to Advised Methods"), advices.map((a) => a.marker.name).join(", "));
 }
 
-/** Where `name` stands as a whole identifier in `text` (`after`, not inside `afterThrowing`), or -1. */
-export function identifierIndex(text: string, name: string): number {
-  if (!name) return -1;
-  const part = /[\p{ID_Continue}$]/u;
-  for (let col = text.indexOf(name); col >= 0; col = text.indexOf(name, col + 1)) {
-    if (!part.test(text[col - 1] ?? "") && !part.test(text[col + name.length] ?? "")) return col;
-  }
-  return -1;
+/** Use the mapped server offset, and drop a stale marker when its identifier changed. */
+function advicePosition(doc: Text, { marker, pos }: PlacedMarker<SpringAopMarker>): Pos | null {
+  const line = doc.lineAt(pos);
+  const col = pos - line.from;
+  const end = col + marker.name.length;
+  if (
+    line.text.slice(col, end) !== marker.name ||
+    /[\p{ID_Continue}$]$/u.test(line.text.slice(0, col)) ||
+    /^[\p{ID_Continue}$]/u.test(line.text.slice(end))
+  )
+    return null;
+  return { line: line.number - 1, col };
 }
 
 class AopMarker extends GutterMarker {
   readonly tooltip: string;
   readonly icon: string;
+  private readonly markers: AopMarkers;
 
   constructor(
-    readonly markers: AopMarkers,
+    private readonly placements: readonly [PlacedMarker<SpringAopMarker>, ...PlacedMarker<SpringAopMarker>[]],
     private readonly ctx: EditorDocContext,
-    private readonly lineStart: number,
     private readonly view: EditorView,
   ) {
     super();
-    this.tooltip = aopTooltip(markers);
-    this.icon = markers[0].direction === "toAdvice" ? "gutter-spring-aop-to-advice" : "gutter-spring-aop-to-advised";
-  }
-
-  /**
-   * An advice name's position now: the icon follows its line through edits, but the marker keeps
-   * the range the server answered for, so the line's current text is what names the advice.
-   */
-  private advicePosition(marker: SpringAopMarker): Pos | null {
-    const line = this.view.state.doc.lineAt(this.lineStart);
-    const col = identifierIndex(line.text, marker.name);
-    return col < 0 ? null : { line: line.number - 1, col };
+    const [first, ...rest] = placements;
+    this.markers = [first.marker, ...rest.map((p) => p.marker)];
+    this.tooltip = aopTooltip(this.markers);
+    this.icon = first.marker.direction === "toAdvice" ? "gutter-spring-aop-to-advice" : "gutter-spring-aop-to-advised";
   }
 
   // The DOM holds the markers it navigates with, and the line its icon is on: both need a new
@@ -167,9 +166,8 @@ class AopMarker extends GutterMarker {
   override eq(other: GutterMarker): boolean {
     return (
       other instanceof AopMarker &&
-      other.lineStart === this.lineStart &&
-      other.markers.length === this.markers.length &&
-      other.markers.every((m, i) => m === this.markers[i])
+      other.placements.length === this.placements.length &&
+      other.placements.every((p, i) => p.pos === this.placements[i]!.pos && p.marker === this.placements[i]!.marker)
     );
   }
 
@@ -196,12 +194,19 @@ class AopMarker extends GutterMarker {
       else {
         // A line that no longer names an advice (renamed, or the icon outlived its line) drops
         // it: the marker refresh repaints.
-        const advices = this.markers.flatMap((marker) => {
-          const pos = this.advicePosition(marker);
-          return pos ? [{ marker, pos }] : [];
-        });
         const text = this.view.state.doc;
-        if (advices.length) void openAdvisedTargets(advices, this.ctx.doc, anchor, () => this.view.state.doc !== text);
+        const advices = this.placements.flatMap((placement) => {
+          const pos = advicePosition(text, placement);
+          return pos ? [{ marker: placement.marker, pos }] : [];
+        });
+        if (advices.length) {
+          void openAdvisedTargets(
+            advices,
+            this.ctx.doc,
+            anchor,
+            () => this.view.state.doc !== text || !this.view.dom.isConnected,
+          );
+        }
       }
     });
     return button;
@@ -216,7 +221,7 @@ export function springAopGutter(ctx: EditorDocContext): Extension {
     refreshKind: "springAopMarkers",
     place: placeAopMarkers,
     kind: (marker) => marker.direction,
-    marker: (markers, lineStart, view) => new AopMarker(markers, ctx, lineStart, view),
+    marker: (placements, view) => new AopMarker(placements, ctx, view),
     order: 52,
   });
 }

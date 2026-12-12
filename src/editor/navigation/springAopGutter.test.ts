@@ -56,7 +56,7 @@ import type { SpringAopMarker, SpringAopTarget } from "@/platform/ipc";
 import { foregroundStarted } from "@/editor/lsp/foreground";
 import { useI18n } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { aopTooltip, identifierIndex, springAopGutter } from "./springAopGutter";
+import { aopTooltip, springAopGutter } from "./springAopGutter";
 
 // An aspect with one advice, a service whose `place` has two advices (the toAdvice chooser) and
 // whose `cancel` has one (a direct jump).
@@ -232,6 +232,33 @@ describe("spring AOP gutter", () => {
     expect(nav.openPopup.mock.calls[0]![0].items).toEqual([
       { id: "0", label: "place · Service.place()" },
       { id: "1", label: "cancel · Service.cancel()" },
+    ]);
+  });
+
+  it("queries each overloaded advice at its own UTF-16 offset after an edit", async () => {
+    const lines = SOURCE.split("\n");
+    lines[3] = "  /* audit before 😀 */ void before() {} void before(String value) {}";
+    const first = lines[3].indexOf("before()");
+    const second = lines[3].indexOf("before(String");
+    ipc.lspSpringAopMarkers.mockResolvedValueOnce(
+      answer([marker(3, first, "before", "toAdvised", [], 1), marker(3, second, "before", "toAdvised", [], 1)]),
+    );
+    ipc.lspSpringAopMarkers.mockReturnValue(new Promise(() => {}));
+    ipc.lspSpringAopAdvised.mockImplementation(async (_request: number, _doc: number, pos: { col: number }) =>
+      advisedAnswer(pos.col === second + 2 ? [CANCEL] : [PLACE]),
+    );
+    const view = open("java", 1, lines.join("\n"));
+    await vi.waitFor(() => expect(buttons()).toHaveLength(1), { timeout: 2000 });
+    view.dispatch({ changes: { from: view.state.doc.line(4).from, insert: "  " } });
+    fireEvent.click(advisedButton());
+    await vi.waitFor(() => expect(nav.openPopup).toHaveBeenCalledOnce());
+    expect(ipc.lspSpringAopAdvised.mock.calls.map((c) => c[2])).toEqual([
+      { line: 3, col: first + 2 },
+      { line: 3, col: second + 2 },
+    ]);
+    expect(nav.openPopup.mock.calls[0]![0].items.map((item: { label: string }) => item.label)).toEqual([
+      PLACE.label,
+      CANCEL.label,
     ]);
   });
 
@@ -504,16 +531,6 @@ describe("spring AOP gutter", () => {
     await new Promise((r) => setTimeout(r, 700));
     expect(ipc.lspSpringAopMarkers).not.toHaveBeenCalled();
     expect(buttons()).toHaveLength(0);
-  });
-});
-
-describe("identifierIndex", () => {
-  it("finds a name as a whole identifier, not inside a longer one", () => {
-    const line = "  void afterThrowing() {} void after() {}";
-    expect(identifierIndex(line, "after")).toBe(line.indexOf(" after(") + 1);
-    expect(identifierIndex(line, "afterThrowing")).toBe(7);
-    expect(identifierIndex("  void afterAll() {}", "after")).toBe(-1);
-    expect(identifierIndex("  void $after() {}", "after")).toBe(-1);
   });
 });
 

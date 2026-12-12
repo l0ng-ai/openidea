@@ -22,7 +22,10 @@ export function placeBeans(doc: Text, markers: readonly SpringBeanMarker[]): Pla
   return markers
     .filter((m) => m.range.start.line < doc.lines && m.targets.length)
     .sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.col - b.range.start.col)
-    .map((marker) => ({ marker, pos: doc.line(marker.range.start.line + 1).from }));
+    .map((marker) => {
+      const line = doc.line(marker.range.start.line + 1);
+      return { marker, pos: line.from + Math.min(marker.range.start.col, line.length) };
+    });
 }
 
 /** The markers' names, as the tooltip and the chooser title name them. */
@@ -137,7 +140,7 @@ export function springBeanGutter(ctx: EditorDocContext): Extension {
     place: placeBeans,
     // A constructor's parameters share one icon, as a field's beans do.
     kind: (marker) => marker.direction,
-    marker: (markers) => new BeanMarker(markers),
+    marker: ([first, ...rest]) => new BeanMarker([first.marker, ...rest.map((p) => p.marker)]),
     order: 51,
   });
 }
