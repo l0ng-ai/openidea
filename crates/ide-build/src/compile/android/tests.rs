@@ -98,28 +98,34 @@ fn aapt_link_errors_go_to_the_source_layout() {
 fn the_merge_log_names_the_overlay_a_layout_came_from() {
     let log = r#"[{"merged": "com.example.notes.app-mergeFreeDebugResources-3:/layout/activity_main.xml",
         "source": "com.example.notes.app-free-7:/layout/activity_main.xml"}]"#;
+    // After an incremental merge.
+    let incremental = r#"[
+        {"merged": "/home/.gradle/daemon/8.14.3/com.example.notes.app-mergeFreeDebugResources-3:/layout/activity_main.xml",
+         "source": "/home/.gradle/daemon/8.14.3/com.example.notes.app-free-7:/layout/activity_main.xml"}]"#;
     let blame =
         "app/build/intermediates/merged_res_blame_folder/freeDebug/mergeFreeDebugResources/out/single/layout.json";
-    let (_tmp, root) = project(&[
-        ("app/src/main/res/layout/activity_main.xml", LAYOUT),
-        ("app/src/free/res/layout/activity_main.xml", LAYOUT),
-        (blame, log),
-    ]);
-    assert_eq!(read(&root, "link-layout")[1].1, "app/src/free/res/layout/activity_main.xml:7:5");
+    for log in [log, incremental] {
+        let (_tmp, root) = project(&[
+            ("app/src/main/res/layout/activity_main.xml", LAYOUT),
+            ("app/src/free/res/layout/activity_main.xml", LAYOUT),
+            (blame, log),
+        ]);
+        assert_eq!(read(&root, "link-layout")[1].1, "app/src/free/res/layout/activity_main.xml:7:5");
+    }
 }
 
 /// The log and the merged file of the same build as `link-values.txt`, in which the merge was
 /// incremental: the unchanged `strings.xml` has no lines (-1).
 const VALUES_LOG: &str = r#"{"logs": [
+  {"outputFile": "/home/.gradle/daemon/8.14.3/com.example.notes.app-mergeFreeDebugResources-2:/values/values.xml", "map": [
+    {"source": "@ROOT@/app/src/main/res/values/strings.xml", "from": {"startLines": "7"}}]},
   {"outputFile": "com.example.notes.app-mergeFreeDebugResources-2:/values/values.xml", "map": [
     {"source": "@ROOT@/app/src/main/res/values/strings.xml",
      "from": {"startLines": "-1,-1", "startColumns": "-1,-1"},
      "to": {"startLines": "3,4", "startColumns": "4,4", "endColumns": "42,53"}},
     {"source": "@ROOT@/app/src/main/res/values/styles.xml",
      "from": {"startLines": "3", "startColumns": "4", "endLines": "6", "endColumns": "12"},
-     "to": {"startLines": "5", "startColumns": "4", "endLines": "8", "endColumns": "12"}}]},
-  {"outputFile": "/home/.gradle/daemon/8.14.3/com.example.notes.app-mergeFreeDebugResources-2:/values/values.xml", "map": [
-    {"source": "@ROOT@/app/src/main/res/values/strings.xml", "from": {"startLines": "7"}}]}]}"#;
+     "to": {"startLines": "5", "startColumns": "4", "endLines": "8", "endColumns": "12"}}]}]}"#;
 const VALUES: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <color name=\"accent\">#336699</color>\n    <string name=\"app_name\">Notes</string>\n    <string name=\"greeting\">Hello</string>\n    <style name=\"Bad\">\n        <item name=\"android:windowBackground\">@color/accent</item>\n        <item name=\"noSuchAttr\">1</item>\n    </style>\n</resources>\n";
 const BLAME: &str =
     "app/build/intermediates/merged_res_blame_folder/freeDebug/mergeFreeDebugResources/out/multi-v2/values.json";
@@ -429,6 +435,11 @@ fn windows_paths() {
     assert_eq!(read(&format!("{layout}:7:19: Resource and asset merger: x")), (layout.into(), Some(7), Some(19), None));
     assert_eq!(read(&format!("{layout}: AAPT: error: x")), (layout.into(), None, None, None));
     assert_eq!(read(r"C:\p\rules.pro:2:1-7: R8: x"), (r"C:\p\rules.pro".into(), Some(2), Some(1), Some(7)));
+    assert_eq!(
+        source_set_path(r"C:\g\daemon\8.14.3\a.app-main-8:/layout/a.xml"),
+        Some(("a.app-main-8", "layout/a.xml"))
+    );
+    assert_eq!(source_set_path("C:/my-app/layout/a.xml"), None);
     assert_eq!(read(r"C:\p\I.aidl:6.1-8: x"), (r"C:\p\I.aidl".into(), Some(6), Some(1), Some(8)));
     let at = |line: &str| {
         let m = compiler_line(line).unwrap();

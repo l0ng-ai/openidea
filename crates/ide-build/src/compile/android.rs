@@ -72,10 +72,13 @@ fn is_absolute(path: &str) -> bool {
 }
 
 /// A resource named relative to its source set, `com.example.app-main-9:/layout/a.xml`, as
-/// (`com.example.app-main-9`, `layout/a.xml`).
+/// (`com.example.app-main-9`, `layout/a.xml`). An incremental merge takes the name for a relative
+/// path, and logs it in the folder the Gradle daemon runs in:
+/// `/home/me/.gradle/daemon/8.14.3/com.example.app-main-9:/layout/a.xml`.
 fn source_set_path(path: &str) -> Option<(&str, &str)> {
-    let (id, rel) = path.split_once(":/")?;
-    (id.len() > 1 && !id.contains(['/', '\\', ' ']) && id.contains('-')).then_some((id, rel))
+    let (id, rel) = path.rsplit_once(":/")?;
+    let id = id.rsplit(['/', '\\']).next()?;
+    (id.len() > 1 && !id.contains(' ') && id.contains('-')).then_some((id, rel))
 }
 
 /// A message at `location`: a path, with or without `:7`, `:7:19`, `:5:9-35`, `:4:5-16:19` or
@@ -245,6 +248,24 @@ fn only_line_with(path: &Path, needle: &str) -> Option<u32> {
     lines.next().is_none().then(|| u32::try_from(line + 1).ok())?
 }
 
+/// The entry of a merge log whose `key` is the merged file `rel`. Of two, the one in the daemon's
+/// folder ([`source_set_path`]) is left over from an earlier merge.
+fn logged<'a>(entries: &'a [Value], key: &str, rel: &str) -> Option<&'a Value> {
+    let mut found = entries.iter().filter_map(|entry| {
+        let file = entry[key].as_str()?;
+        let same = match source_set_path(file) {
+            Some((_, r)) => r == rel,
+            None => file.replace('\\', "/").ends_with(&format!("/{rel}")),
+        };
+        same.then_some((is_absolute(file) && source_set_path(file).is_some(), entry))
+    });
+    let first = found.next()?;
+    if !first.0 {
+        return Some(first.1);
+    }
+    Some(found.find(|(stale, _)| !stale).unwrap_or(first).1)
+}
+
 impl Module {
     /// The file `rel` of a source set (`main`), or of the first one that has it.
     fn source(&self, set: Option<&str>, rel: &str) -> Option<PathBuf> {
@@ -272,13 +293,8 @@ impl Module {
     /// log has, and its line there.
     fn merged_value(&self, task: &str, rel: &str, line: u32) -> Option<(String, Option<u32>)> {
         let blame = self.blame(task, "multi-v2", rel.split_once('/')?.0)?;
-        let is_output = |log: &&Value| {
-            log["outputFile"].as_str().is_some_and(|f| match source_set_path(f) {
-                Some((_, r)) => r == rel,
-                None => !f.contains(":/") && f.replace('\\', "/").ends_with(&format!("/{rel}")),
-            })
-        };
-        let log = blame["logs"].as_array()?.iter().find(is_output)?;
+        let logs = blame["logs"].as_array()?;
+        let log = logged(logs, "outputFile", rel)?;
         let lines = |range: &Value, key: &str| -> Vec<i64> {
             range[key].as_str().unwrap_or_default().split(',').filter_map(|n| n.parse().ok()).collect()
         };
@@ -453,18 +469,17 @@ impl AndroidSources {
                 return;
             }
             let folder = rel.split_once('/').map_or("", |(folder, _)| folder);
-            let source = module.blame(task, "single", folder).and_then(|log| {
-                let same = |m: &str| source_set_path(m).map_or(m.ends_with(&format!("/{rel}")), |(_, r)| r == rel);
-                let entry = log.as_array()?.iter().find(|e| e["merged"].as_str().is_some_and(same))?;
-                entry["source"].as_str().map(str::to_owned)
-            });
+            let source = module
+                .blame(task, "single", folder)
+                .and_then(|log| logged(log.as_array()?, "merged", &rel)?["source"].as_str().map(str::to_owned));
             if let Some(source) = source.filter(|_| depth < 3) {
-                if is_absolute(&source) {
+                let on_disk = source_set_path(&source).is_none();
+                if on_disk {
                     raw.path = Some(source.clone());
                 }
                 let before = raw.path.clone();
                 self.place_file(raw, &source, depth + 1);
-                if raw.path != before || is_absolute(&source) {
+                if on_disk || raw.path != before {
                     return;
                 }
             }
