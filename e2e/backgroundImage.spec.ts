@@ -1,5 +1,8 @@
+import type { EditorView } from "@codemirror/view";
 import type { Locator } from "@playwright/test";
 import { expect, openFromTree, PROJECT, stubDesktop, test } from "./fixtures";
+
+type CmContent = HTMLElement & { cmTile: { view: EditorView } };
 
 async function paintedColors(element: Locator, imageColor: number[]) {
   const screenshot = await element.screenshot({ animations: "disabled", scale: "css" });
@@ -36,12 +39,17 @@ test("the background image stays behind editor text and tool window labels", asy
   browserName,
 }) => {
   const editor = await openFromTree(page, "build.gradle.kts");
-  await editor.locator(".cm-content").click();
-  await page.keyboard.press("Meta+A");
-  await page.keyboard.insertText("MMMMMMMMMMMMMMMM");
+  const content = editor.locator(".cm-content");
+  await content.evaluate((el) => {
+    const { view } = (el as CmContent).cmTile;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: "MMMMMMMMMMMMMMMM" },
+      selection: { anchor: 0 },
+    });
+  });
   const line = editor.locator(".cm-line").first();
   const project = page.getByRole("tree", { name: "Project" }).getByText(PROJECT, { exact: true });
-  await editor.locator(".cm-content").blur();
+  await content.blur();
   // Keep the larger glyphs when CodeMirror redraws its lines after the image changes.
   await page.addStyleTag({ content: ".cm-content .cm-line { font-size: 24px; font-weight: 900; }" });
   await project.evaluate((el) => {
