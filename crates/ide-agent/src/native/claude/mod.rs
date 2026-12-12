@@ -640,14 +640,14 @@ impl Shim {
                     "session/set_mode" => (settings::MODE.to_owned(), params.get("modeId")),
                     _ => (
                         params.get("configId").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                        Some(params.get("value").unwrap_or(&Value::Null)),
+                        params.get("value"),
                     ),
                 };
                 // A boolean option arrives as a JSON bool (ACP v2), or as its two value strings.
-                let value = match value.filter(|v| !v.is_null()) {
-                    Some(Value::Bool(b)) => b.to_string(),
-                    Some(v) => v.as_str().ok_or_else(|| invalid("no value"))?.to_owned(),
-                    None => return Err(invalid("no value")),
+                let value = match value {
+                    Some(Value::Bool(b)) if option == settings::ULTRACODE => b.to_string(),
+                    Some(Value::String(s)) => s.clone(),
+                    _ => return Err(invalid("no value")),
                 };
                 rt.block_on(session.set(&option, &value)).map_err(internal)?;
                 Ok(match method {
