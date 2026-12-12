@@ -120,6 +120,20 @@ afterEach(() => {
   setContext("projectOpen", false);
 });
 
+it.each(["files.exclude", "files.ignoredNames", "files"])("refreshes Maven discovery when %s changes", async (key) => {
+  vi.useFakeTimers();
+  try {
+    mocks.model.mockResolvedValue({ ...model, maven: null });
+    await act(async () => {
+      emitLocalIdeEvent({ type: "settingsChanged", key });
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(useBuild.getState().model?.maven).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("re-reads the build model when an applied Groovy or Kotlin script changes", async () => {
   vi.useFakeTimers();
   try {
