@@ -577,15 +577,7 @@ impl Host {
                     };
                     let excludes = dir_matcher(&excludes);
                     let classpath = crate::ops::java::groovy_classpath(root, &cache, &effective, &excludes);
-                    if !classpath.is_empty() {
-                        let mut settings =
-                            cfg.settings.take().filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
-                        ide_sdk::apply::merge(
-                            &mut settings,
-                            serde_json::json!({ "groovy": { "classpath": classpath } }),
-                        );
-                        cfg.settings = Some(settings);
-                    }
+                    set_groovy_classpath(cfg, classpath);
                 }
                 ide_sdk::apply::server_protocol_overrides(cfg, &effective);
                 // After the overrides: the PHP version they may set decides the storage.
@@ -2859,6 +2851,14 @@ fn member_excludes(settings: &SettingsStore, root: &Path) -> BTreeMap<PathBuf, V
         .collect()
 }
 
+/// Sets groovy-language-server's classpath, an empty one too: a reconfigure sends these settings
+/// without restarting, so leaving them out would keep the libraries of the previous classpath.
+fn set_groovy_classpath(cfg: &mut ide_language::LanguageServerConfig, classpath: Vec<String>) {
+    let mut settings = cfg.settings.take().filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
+    ide_sdk::apply::merge(&mut settings, serde_json::json!({ "groovy": { "classpath": classpath } }));
+    cfg.settings = Some(settings);
+}
+
 /// The exclude globs below the workspace project `dir`: the ignored names and "Exclude files"
 /// patterns apply everywhere, excluded folders only in the project that marked them.
 fn root_globs(
@@ -3822,6 +3822,17 @@ mod vue_release_tests {
 
 #[cfg(test)]
 mod maven_linkage_tests {
+    #[test]
+    fn an_empty_groovy_classpath_still_reaches_the_server() {
+        // A reconfigure sends the settings without a restart: libraries excluded since must leave.
+        let mut cfg: ide_language::LanguageServerConfig =
+            serde_json::from_value(serde_json::json!({ "name": "groovy-language-server", "command": "groovy" }))
+                .unwrap();
+        super::set_groovy_classpath(&mut cfg, vec!["/lib/a.jar".into()]);
+        super::set_groovy_classpath(&mut cfg, Vec::new());
+        assert_eq!(cfg.settings, Some(serde_json::json!({ "groovy": { "classpath": [] } })));
+    }
+
     #[test]
     fn nested_java_workspaces_have_distinct_metadata_paths() {
         let mut cfg: ide_language::LanguageServerConfig = serde_json::from_value(serde_json::json!({
