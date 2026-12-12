@@ -134,6 +134,8 @@ export interface InheritanceIndex {
   byName: ReadonlyMap<string, ClassInheritance[]>;
   /** The graph's classes declared in one file. */
   byPath: ReadonlyMap<string, ClassInheritance[]>;
+  /** Direct subclasses across the project, resolved and cached on first use. */
+  subclasses(): Promise<Map<string, ClassInheritance[]>>;
   /** Gutter lookups only consider bases named by declarations in this file. */
   subclassesIn(path: string): Promise<ReadonlyMap<string, ClassInheritance[]>>;
   /** Drop resolutions based on the previous text of an open file. */
@@ -167,6 +169,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
     addClass(byPath, cls.path, cls);
     for (const base of new Set(cls.bases)) addClass(byBase, base, cls);
   }
+  let projectSubclasses: Promise<Map<string, ClassInheritance[]>> | undefined;
   const subclasses = new Map<string, Promise<ReadonlyMap<string, ClassInheritance[]>>>();
   const imports = new Map<string, Promise<Map<string, ImportBinding> | null>>();
   const answers = new Map<string, Map<string, Promise<ClassInheritance[]>>>();
@@ -191,6 +194,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   const index: InheritanceIndex = {
     byName,
     byPath,
+    subclasses: () => (projectSubclasses ??= subclassMap(index)),
     subclassesIn: (path) => {
       let pending = subclasses.get(path);
       if (!pending) {
@@ -211,6 +215,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       if (!imports.delete(path)) return;
       answers.delete(path);
       subclasses.clear();
+      projectSubclasses = undefined;
     },
     exact,
     readImports: async (paths) => {
@@ -286,8 +291,7 @@ export function projectPythonIndex(): Promise<PythonIndex> {
   if (!indexCache || indexCache.source !== source) {
     const pending = source.then(async (graph) => {
       const index = inheritanceIndex(graph, PROJECT_DEPS);
-      let subclasses: Promise<Map<string, ClassInheritance[]>> | null = null;
-      return { classes: graph, index, subclasses: () => (subclasses ??= subclassMap(index)) };
+      return { classes: graph, index, subclasses: index.subclasses };
     });
     indexCache = { source, pending };
     pending.catch(() => {
