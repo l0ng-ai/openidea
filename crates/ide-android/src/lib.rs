@@ -197,7 +197,9 @@ fn quote(arg: &str) -> String {
 }
 
 /// The command that installs `packages` into `sdk`: the SDK's own `sdkmanager` when it has one.
-pub fn sdkmanager_command(sdk: &Path, packages: &[String]) -> String {
+/// `None` for a folder whose name is no valid text: the command would name another one.
+pub fn sdkmanager_command(sdk: &Path, packages: &[String]) -> Option<String> {
+    let folder = sdk.to_str()?;
     let bin = sdk.join("cmdline-tools/latest/bin").join(if cfg!(windows) { "sdkmanager.bat" } else { "sdkmanager" });
     let program = if bin.is_file() { bin.to_string_lossy().into_owned() } else { "sdkmanager".to_owned() };
     let mut cmd = quote(&program);
@@ -206,13 +208,13 @@ pub fn sdkmanager_command(sdk: &Path, packages: &[String]) -> String {
         cmd.insert_str(0, "& ");
     }
     if !bin.is_file() {
-        cmd.push_str(&format!(" --sdk_root={}", quote(&sdk.to_string_lossy())));
+        cmd.push_str(&format!(" --sdk_root={}", quote(folder)));
     }
     for p in packages {
         cmd.push(' ');
         cmd.push_str(&quote(p));
     }
-    cmd
+    Some(cmd)
 }
 
 /// Locates the adb executable once per process; `OPENIDEA_ADB` overrides.
@@ -490,14 +492,14 @@ mod tests {
         std::fs::create_dir_all(sdk.join("platforms/android-36")).unwrap();
         std::fs::write(sdk.join("platforms/android-36/android.jar"), "").unwrap();
         assert_eq!(missing_packages(&sdk, &platforms), ["platforms;android-35"]);
-        let cmd = sdkmanager_command(&sdk, &["platforms;android-35".to_owned()]);
+        let cmd = sdkmanager_command(&sdk, &["platforms;android-35".to_owned()]).unwrap();
         let q = if cfg!(windows) { '\'' } else { '"' };
         assert_eq!(cmd, format!("sdkmanager --sdk_root={q}{}{q} {q}platforms;android-35{q}", sdk.display()));
         let bin = sdk.join("cmdline-tools/latest/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let name = if cfg!(windows) { "sdkmanager.bat" } else { "sdkmanager" };
         std::fs::write(bin.join(name), "").unwrap();
-        let cmd = sdkmanager_command(&sdk, &["platform-tools".to_owned()]);
+        let cmd = sdkmanager_command(&sdk, &["platform-tools".to_owned()]).unwrap();
         let call = if cfg!(windows) { "& " } else { "" };
         assert_eq!(
             cmd,
@@ -519,7 +521,13 @@ mod tests {
         } else {
             assert_eq!(quote("/sdk/$HOME`x`\\\""), "\"/sdk/\\$HOME\\`x\\`\\\\\\\"\"");
         }
-        let cmd = sdkmanager_command(Path::new("/tmp/android-sdk(backup)"), &["platform-tools".to_owned()]);
+        let cmd = sdkmanager_command(Path::new("/tmp/android-sdk(backup)"), &["platform-tools".to_owned()]).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let unnamed = Path::new(std::ffi::OsStr::from_bytes(b"/opt/sdk\xff"));
+            assert_eq!(sdkmanager_command(unnamed, &["platform-tools".to_owned()]), None);
+        }
         assert_eq!(cmd, format!("sdkmanager --sdk_root={q}/tmp/android-sdk(backup){q} platform-tools"));
     }
 

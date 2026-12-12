@@ -186,4 +186,38 @@ fn server_environment_from_login_shell_and_devcontainer() {
         IdeEvent::Notify { level: NotifyLevel::Warning, title, .. } if title == "devcontainer.json was not applied")));
 
     runtime.block_on(host.shutdown());
+
+    // Another window's Android project: its SDK and `PATH` follow a reload from this one, which has
+    // no project of its own to reload.
+    let (sdk_a, sdk_b) = (tmp.join("sdk-a"), tmp.join("sdk-b"));
+    std::fs::create_dir_all(&sdk_a).unwrap();
+    std::fs::create_dir_all(&sdk_b).unwrap();
+    let export = |sdk: &Path, bin: &str| {
+        write(&rc, &format!("export ANDROID_HOME={}\nexport PATH={bin}:/usr/bin:/bin\n", sdk.display()));
+        runtime.block_on(ide_host::ops::env::env_reload(&host, "none")).unwrap();
+    };
+    export(&sdk_a, "/bin-a");
+    let android = tmp.join("android");
+    write(&android.join("build.gradle"), "plugins { id 'com.android.application' }");
+    host.trust.decide(&android, true, false).unwrap();
+    runtime.block_on(ide_host::ops::project::open(&host, "android", &android)).unwrap();
+    let child = || {
+        let out = ide_core::process::prepare(Command::new("/bin/sh").current_dir(&android))
+            .args(["-c", "printf '%s|%s|%s' \"$ANDROID_HOME\" \"$ANDROID_SDK_ROOT\" \"$PATH\""])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // The IDE's own tools come between `platform-tools` and the shell's `PATH`.
+    let follows = |sdk: &Path, bin: &str| {
+        let child = child();
+        child.starts_with(&format!("{0}|{0}|{0}/platform-tools:", sdk.display()))
+            && child.ends_with(&format!(":{bin}:/usr/bin:/bin"))
+    };
+    assert!(follows(&sdk_a, "/bin-a"), "{}", child());
+    export(&sdk_b, "/bin-b");
+    assert!(follows(&sdk_b, "/bin-b"), "{}", child());
+    export(&sdk_b, "/bin-c");
+    assert!(follows(&sdk_b, "/bin-c"), "the same SDK, another PATH: {}", child());
+    host.close_project("android");
 }

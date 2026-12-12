@@ -360,7 +360,7 @@ pub fn status(project: &Project) -> AndroidSdkStatus {
     let gradle = properties_sdk(&project.root, &settings).filter(|dir| !same_dir(dir, &sdk));
     let used = gradle.as_ref().unwrap_or(&sdk);
     let missing = ide_android::missing_packages(used, &platforms);
-    let install_command = (!missing.is_empty()).then(|| ide_android::sdkmanager_command(used, &missing));
+    let install_command = (!missing.is_empty()).then(|| ide_android::sdkmanager_command(used, &missing)).flatten();
     let (source, variable) = match source {
         SdkSource::Setting => ("setting", None),
         SdkSource::LocalProperties => ("localProperties", None),
@@ -393,12 +393,10 @@ fn problem(sdk: Option<&Path>, platforms: &[String]) -> Option<(&'static str, St
     if missing.is_empty() {
         return None;
     }
-    let command = ide_android::sdkmanager_command(sdk, &missing);
+    let install = ide_android::sdkmanager_command(sdk, &missing);
+    let install = install.map(|command| format!(" Install with: {command}")).unwrap_or_default();
     let (path, packages) = (sdk.display(), missing.join(", "));
-    Some((
-        "Android SDK components missing",
-        format!("The Android SDK at {path} lacks {packages}. Install with: {command}"),
-    ))
+    Some(("Android SDK components missing", format!("The Android SDK at {path} lacks {packages}.{install}")))
 }
 
 /// [`problem`] of an Android project after a sync, which reported its modules or not: without an SDK
@@ -408,12 +406,9 @@ fn report_after_sync(sdk: Option<&Path>, modules: bool, platforms: &[String]) ->
     if sdk.is_some_and(Path::is_dir) && !modules { None } else { problem(sdk, platforms) }
 }
 
-/// After a Gradle sync: applies the SDK (an Android module may have appeared) and reports what it
-/// lacks. `changed`: the sync applied another SDK before it ran, so the language servers restart.
-pub async fn after_gradle_sync(project: &Project, changed: bool) {
-    if apply(project) || changed {
-        restart_servers(project).await;
-    }
+/// After a Gradle sync: applies the SDK (an Android module may have appeared) and reports what it lacks.
+pub async fn after_gradle_sync(project: &Project) {
+    apply_and_restart(project).await;
     let settings = project.settings.effective();
     let cache = project.build_cache_dir();
     let modules = ide_build::android_modules(&project.root, &cache, &settings);
@@ -702,14 +697,14 @@ mod tests {
         ]});
         std::fs::create_dir_all(project.build_cache_dir()).unwrap();
         std::fs::write(project.build_cache_dir().join("gradle.json"), cache.to_string()).unwrap();
-        after_gradle_sync(&project, false).await;
-        after_gradle_sync(&project, false).await;
+        after_gradle_sync(&project).await;
+        after_gradle_sync(&project).await;
         assert_eq!(count(), 1, "the second sync stays quiet");
         host.close_project("main");
-        after_gradle_sync(&project, false).await;
+        after_gradle_sync(&project).await;
         assert_eq!(count(), 1, "closed");
         let project = host.open_project("main", &project.root).unwrap();
-        after_gradle_sync(&project, false).await;
+        after_gradle_sync(&project).await;
         assert_eq!(count(), 2, "opened again");
         host.close_project("main");
     }

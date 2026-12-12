@@ -644,7 +644,9 @@ pub fn sync_gradle_model(
     let last_android = if out.success {
         Vec::new()
     } else {
-        reported_gradle_projects(&cache_dir).iter().filter(|p| p.android.is_some()).cloned().collect()
+        // A module whose folder is gone (moved, deleted) is not one to keep.
+        let kept = |p: &&ReportedProject| p.android.is_some() && Path::new(&p.dir).is_dir();
+        reported_gradle_projects(&cache_dir).iter().filter(kept).cloned().collect()
     };
     if !out.success {
         // Hash what `apply_gradle_cache` will see: the scripts as read, plus the modules kept.
@@ -887,6 +889,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         std::fs::write(root.join("settings.gradle"), "include 'app', 'lib'").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
         let cache = root.join("cache");
         let launcher = root.join("gradlew");
         let sync = |script: String| {
@@ -919,9 +922,9 @@ mod tests {
         std::fs::write(root.join("settings.gradle"), "include 'lib'").unwrap();
         let model = crate::load_linked(root, &cache, None, &Default::default(), &Default::default());
         let projects = &model.gradle[0].projects;
-        let app = projects.iter().find(|p| p.path == ":app").unwrap();
-        assert!(app.android);
-        assert_eq!(app.test_tasks.as_ref().unwrap()[0].name, "testDebugUnitTest");
+        let kept = projects.iter().find(|p| p.path == ":app").unwrap();
+        assert!(kept.android);
+        assert_eq!(kept.test_tasks.as_ref().unwrap()[0].name, "testDebugUnitTest");
         assert!(projects.iter().any(|p| p.path == ":lib" && !p.android));
         // Its build script counts as read: another failure shows the error, not "files changed".
         std::fs::create_dir_all(root.join("app")).unwrap();
@@ -945,8 +948,11 @@ mod tests {
             .unwrap();
         let moved = load().projects.into_iter().find(|p| p.path == ":app").unwrap();
         assert_eq!((moved.dir.as_str(), moved.android, moved.test_tasks), ("moved", false, None));
-        assert!(sync(lib).is_empty(), "a successful sync confirms the removal");
-        assert!(sync(fail).is_empty());
+        assert!(sync(lib.clone()).is_empty(), "a successful sync confirms the removal");
+        assert!(sync(fail.clone()).is_empty());
+        assert_eq!(sync(format!("{lib}\n{app}")), [":app"]);
+        std::fs::rename(root.join("app"), root.join("moved")).unwrap();
+        assert!(sync(fail).is_empty(), "its folder is gone");
     }
 
     #[cfg(unix)]
