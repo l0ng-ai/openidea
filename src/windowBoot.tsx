@@ -79,7 +79,7 @@ export async function installCommonWindowBoot(): Promise<void> {
   installLongPressContextMenu();
   installPointerFocus();
   installLinkClicks();
-  installImeKeyGuard();
+  installImeKeyGuard(window, { windowsEditorCommits: os === "windows" });
   installErrorLogging();
   installPageSwipeTracking(window);
 }

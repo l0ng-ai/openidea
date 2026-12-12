@@ -1,5 +1,8 @@
+import type { EditorView } from "@codemirror/view";
 import type { Locator } from "@playwright/test";
 import { expect, openFromTree, PROJECT, stubDesktop, test } from "./fixtures";
+
+type CmContent = HTMLElement & { cmTile: { view: EditorView } };
 
 async function paintedColors(element: Locator, imageColor: number[]) {
   const screenshot = await element.screenshot({ animations: "disabled", scale: "css" });
@@ -14,11 +17,15 @@ async function paintedColors(element: Locator, imageColor: number[]) {
       canvas.height = image.height;
       ctx.drawImage(image, 0, 0);
       const { data } = ctx.getImageData(0, 0, image.width, image.height);
-      const foreground = getComputedStyle(el).color.match(/\d+/g)!.slice(0, 3).map(Number);
+      const glyph = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).firstChild()?.parentElement ?? el;
+      const foreground = getComputedStyle(glyph).color.match(/\d+/g)!.slice(0, 3).map(Number);
+      // Glyph edges are blended with the background. Require pixels near the ink color
+      // while allowing for differences in font rasterization.
+      const inkTolerance = Math.max(...foreground.map((channel, index) => Math.abs(channel - imageColor[index]!))) / 8;
       let textPixels = 0;
       let imagePixels = 0;
       for (let i = 0; i < data.length; i += 4) {
-        if (foreground.every((channel, index) => data[i + index] === channel)) textPixels++;
+        if (foreground.every((channel, index) => Math.abs(data[i + index]! - channel) <= inkTolerance)) textPixels++;
         if (imageColor.every((channel, index) => Math.abs(data[i + index]! - channel) <= 1)) imagePixels++;
       }
       return { textPixels, imagePixels };
@@ -32,19 +39,23 @@ test("the background image stays behind editor text and tool window labels", asy
   browserName,
 }) => {
   const editor = await openFromTree(page, "build.gradle.kts");
-  await editor.locator(".cm-content").click();
-  await page.keyboard.press("Meta+A");
-  await page.keyboard.insertText("MMMMMMMMMMMMMMMM");
+  const content = editor.locator(".cm-content");
+  await content.evaluate((el) => {
+    const { view } = (el as CmContent).cmTile;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: "MMMMMMMMMMMMMMMM" },
+      selection: { anchor: 0 },
+    });
+  });
   const line = editor.locator(".cm-line").first();
   const project = page.getByRole("tree", { name: "Project" }).getByText(PROJECT, { exact: true });
-  await editor.locator(".cm-content").blur();
-  // Use glyphs with solid interior pixels even when the runner's font rasterizer differs.
-  for (const target of [line, project]) {
-    await target.evaluate((el) => {
-      el.style.fontSize = "24px";
-      el.style.fontWeight = "900";
-    });
-  }
+  await content.blur();
+  // Keep the larger glyphs when CodeMirror redraws its lines after the image changes.
+  await page.addStyleTag({ content: ".cm-content .cm-line { font-size: 24px; font-weight: 900; }" });
+  await project.evaluate((el) => {
+    el.style.fontSize = "24px";
+    el.style.fontWeight = "900";
+  });
   await page.mouse.move(0, 0);
   await stubDesktop(page);
   if (browserName === "webkit") {
@@ -69,17 +80,22 @@ test("the background image stays behind editor text and tool window labels", asy
   await expect
     .poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--background-image")))
     .toContain("blob:");
+  const surfaces = [
+    ["editor", line],
+    ["Project tool window", project],
+  ] as const;
   for (const opacity of [100, 30]) {
     await page.evaluate(async (opacity) => {
       const appearance = "/src/features/settings/appearanceRuntime.ts";
       const { applyBackgroundImage } = await import(/* @vite-ignore */ appearance);
       applyBackgroundImage({ path: "/image.png", opacity, fill: "scale", anchor: "center" });
     }, opacity);
+    await expect(line).toHaveCSS("font-size", "24px");
     const imageColor = [30, 180, 90].map((channel) => Math.round(255 + ((channel - 255) * opacity) / 100));
-    for (const target of [line, project]) {
+    for (const [surface, target] of surfaces) {
       const { textPixels, imagePixels } = await paintedColors(target, imageColor);
-      expect(textPixels, "foreground glyphs painted in their theme color").toBeGreaterThan(0);
-      expect(imagePixels, `the image is visible at ${opacity}% opacity behind the glyphs`).toBeGreaterThan(0);
+      expect(textPixels, `${surface} glyphs retain their theme color at ${opacity}% image opacity`).toBeGreaterThan(0);
+      expect(imagePixels, `${surface} image is visible at ${opacity}% opacity behind the glyphs`).toBeGreaterThan(0);
     }
   }
 });

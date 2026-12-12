@@ -4,6 +4,7 @@ import { installLongPressContextMenu, LONG_PRESS_MS, LONG_PRESS_SLOP } from "./l
 function pointer(type: string, x: number, y: number, extra: { pointerType?: string; pointerId?: number } = {}) {
   const e = new MouseEvent(type, {
     bubbles: true,
+    composed: true,
     cancelable: true,
     clientX: x,
     clientY: y,
@@ -53,6 +54,20 @@ describe("installLongPressContextMenu", () => {
     expect(menus[0]).toMatchObject({ clientX: 20, clientY: 30, button: 2 });
     release();
     expect(clicks).toBe(0);
+  });
+
+  it("leaves native selection in a shadow DOM text field alone", () => {
+    const field = el.attachShadow({ mode: "open" }).appendChild(document.createElement("textarea"));
+    field.dispatchEvent(pointer("pointerdown", 20, 30));
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    expect(menus).toHaveLength(0);
+  });
+
+  it("cancels a pending press when the window loses focus", () => {
+    el.dispatchEvent(pointer("pointerdown", 20, 30));
+    window.dispatchEvent(new Event("blur"));
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    expect(menus).toHaveLength(0);
   });
 
   it("leaves a tap alone", () => {

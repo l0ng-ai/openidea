@@ -711,3 +711,46 @@ it("keeps the kind of the root selected while a refresh was running", async () =
   expect(getContext().vcsKind).toBe("subversion");
   await selecting;
 });
+
+it("waits the whole delay for the first refresh queued after the store is installed again", async () => {
+  vi.useFakeTimers();
+  try {
+    useProject.setState({ project: git });
+    await vi.advanceTimersByTimeAsync(0);
+    scheduleRefresh(200, false);
+    await vi.advanceTimersByTimeAsync(100);
+    // Hot reload or a test disposes the store with a refresh queued, then installs it again.
+    dispose();
+    dispose = installVcsStore();
+    await vi.advanceTimersByTimeAsync(2000);
+    const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+    scheduleRefresh(200, false);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(vi.mocked(commands.vcsStatus).mock.calls.length).toBeGreaterThan(reads);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("waits the whole delay for the first refresh queued after switching projects", async () => {
+  vi.useFakeTimers();
+  try {
+    useProject.setState({ project: git });
+    await vi.advanceTimersByTimeAsync(0);
+    scheduleRefresh(200, false);
+    await vi.advanceTimersByTimeAsync(100);
+    // The switch drops the queued refresh; the next one starts its own wait.
+    useProject.setState({ project: { ...git, root: "/c", name: "c" } });
+    await vi.advanceTimersByTimeAsync(2000);
+    const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+    scheduleRefresh(200, false);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(vi.mocked(commands.vcsStatus).mock.calls.length).toBeGreaterThan(reads);
+  } finally {
+    vi.useRealTimers();
+  }
+});

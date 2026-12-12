@@ -3,7 +3,7 @@ import { expect, test } from "./fixtures";
 for (const [id, selector] of [
   ["build.deployment", "[class*='layout'] > [class*='note']"],
   ["editor.inspections", "[class*='split'] section[class*='details']"],
-  ["languages.servers", "[class*='body'] > [class*='language'][aria-label]"],
+  ["languages.servers", "[aria-label='Go tools']"],
   ["plugins", "[class*='body'] [class*='details'][aria-label]"],
   ["agents.list", "section[aria-label='Codex']"],
 ] as const) {
@@ -35,11 +35,15 @@ for (const [id, selector] of [
       const path = "/src/features/settings/model/staging.ts";
       (await import(/* @vite-ignore */ path)).selectPage(id);
     }, id);
+    if (id === "languages.servers") {
+      const languages = dialog.getByRole("list", { name: "Languages", exact: true });
+      await languages.getByRole("button", { name: /^Go\b/ }).click();
+    }
     const details = dialog.locator(selector).first();
     await expect(details).toBeAttached();
     for (const width of [1000, 640, 520]) {
       await page.setViewportSize({ width, height: 760 });
-      expect((await details.boundingBox())!.width).toBeGreaterThan(180);
+      await expect.poll(async () => (await details.boundingBox())?.width ?? 0).toBeGreaterThan(180);
     }
   });
 }
@@ -79,7 +83,7 @@ test("Live Templates gives the editor the full settings pane width and keeps var
     const path = "/src/features/settings/model/staging.ts";
     (await import(/* @vite-ignore */ path)).selectPage("editor.liveTemplates");
   });
-  const list = dialog.getByRole("listbox", { name: "Live templates" });
+  const list = dialog.getByRole("group", { name: "Live templates", exact: true });
   const body = dialog.getByRole("textbox", { name: "Template text" });
   await dialog.getByRole("button", { name: "Add Template" }).click();
   await expect(body).toBeVisible();
@@ -95,8 +99,10 @@ test("Live Templates gives the editor the full settings pane width and keeps var
 
   await dialog.getByRole("textbox", { name: "Abbreviation" }).fill("settlement");
   await dialog.getByRole("textbox", { name: "Filter templates" }).fill("settlement");
-  await expect(list.getByRole("option")).toHaveCount(1);
-  await expect(list.getByRole("option")).toHaveAttribute("aria-selected", "true");
+  const template = list.locator("button[aria-pressed]");
+  await expect(template).toHaveCount(1);
+  await expect(template).toHaveAccessibleName("settlement");
+  await expect(template).toHaveAttribute("aria-pressed", "true");
   await body.fill("record($SETTLEMENT_REFERENCE_IDENTIFIER$, $AMOUNT$)$END$");
 
   await page.setViewportSize({ width: 520, height: 600 });

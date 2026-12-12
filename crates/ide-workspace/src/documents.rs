@@ -1,7 +1,7 @@
 use crate::editorconfig::{EditorConfig, EditorConfigProps};
 use crate::file_defaults::{EncodingSource, FileDefaults};
 use ide_core::error::ErrorKind;
-use ide_core::{ChangeSet, DocId, IdeError, IdeEvent, IdeResult, LanguageId, SharedSink, TextEdit};
+use ide_core::{ChangeSet, DocId, IdeError, IdeEvent, IdeResult, LanguageId, ServerId, SharedSink, TextEdit};
 use ide_text::{AppliedChange, ByteEdit, Document, LineEnding};
 use parking_lot::{Mutex, ReentrantMutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -122,6 +122,9 @@ pub struct Documents {
 /// not reported to observers.
 pub trait DocumentObserver: Send + Sync {
     fn opened(&self, _info: &DocumentInfo) {}
+    fn virtual_opened(&self, info: &DocumentInfo, _provider: ServerId) {
+        self.opened(info);
+    }
     fn changed(
         &self,
         _doc: DocId,
@@ -130,6 +133,20 @@ pub trait DocumentObserver: Send + Sync {
         _changes: &[AppliedChange],
         _full_text: &dyn Fn() -> String,
     ) {
+    }
+    /// A virtual replacement from a language server. Its provider can change even with identical text.
+    fn virtual_reloaded(
+        &self,
+        doc: DocId,
+        path: &Path,
+        version: u32,
+        changes: &[AppliedChange],
+        full_text: &dyn Fn() -> String,
+        _provider: ServerId,
+    ) {
+        if !changes.is_empty() {
+            self.changed(doc, path, version, changes, full_text);
+        }
     }
     /// The same changes as the preceding [`DocumentObserver::changed`] call, in
     /// byte coordinates of the `\n`-normalized text (incremental re-parsing).
@@ -751,6 +768,21 @@ impl Documents {
         has_bom: bool,
         can_reload_encoding: bool,
     ) -> IdeResult<DocumentInfo> {
+        self.open_virtual_from(uri, language, text, encoding, has_bom, can_reload_encoding, None)
+    }
+
+    /// Opens a virtual document with the provider of the fetched copy.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_virtual_from(
+        &self,
+        uri: &str,
+        language: LanguageId,
+        text: &str,
+        encoding: &str,
+        has_bom: bool,
+        can_reload_encoding: bool,
+        provider: Option<ServerId>,
+    ) -> IdeResult<DocumentInfo> {
         let _operation = self.operations.lock();
         let key = PathBuf::from(uri);
         if let Some(info) = self.reopen(&key) {
@@ -799,7 +831,11 @@ impl Documents {
         };
         let info = Self::info(id, &st);
         for o in self.observers() {
-            o.opened(&info);
+            if let Some(provider) = provider {
+                o.virtual_opened(&info, provider);
+            } else {
+                o.opened(&info);
+            }
         }
         Ok(info)
     }
@@ -817,8 +853,12 @@ impl Documents {
         if let Some(info) = self.reopen(&key) {
             return Ok(info);
         }
+        self.create_untitled_locked(key, "", false, 1)
+    }
+
+    fn create_untitled_locked(&self, key: PathBuf, text: &str, dirty: bool, refs: u32) -> IdeResult<DocumentInfo> {
         let defaults = self.file_defaults();
-        let mut doc = Document::new("");
+        let mut doc = Document::new(text);
         doc.set_line_ending(defaults.line_ending);
         let state = DocState {
             path: key.clone(),
@@ -834,7 +874,7 @@ impl Documents {
             editorconfig: None,
             observed: true,
             binary: false,
-            dirty: false,
+            dirty,
             can_reload_encoding: false,
             encoding_chosen: false,
             encoding_unsaved: false,
@@ -851,14 +891,11 @@ impl Documents {
         let id = {
             let mut reg = self.registry.lock();
             if reg.by_key.contains_key(&key) {
-                // Lost a race with a concurrent open of the same untitled buffer.
-                drop(reg);
-                drop(st);
-                return self.reopen(&key).ok_or_else(|| IdeError::internal("document vanished while opening"));
+                return Err(IdeError::internal("untitled document key already in use"));
             }
             let id = DocId::next();
             reg.by_key.insert(key.clone(), id);
-            reg.docs.insert(id, RegEntry { slot: slot.clone(), refs: 1, keys: vec![key], syncable_path: None });
+            reg.docs.insert(id, RegEntry { slot: slot.clone(), refs, keys: vec![key], syncable_path: None });
             id
         };
         let info = Self::info(id, &st);
@@ -963,7 +1000,14 @@ impl Documents {
         }
     }
 
-    fn notify_changed(&self, doc: DocId, st: &DocState, applied: &[AppliedChange], edits: &[ByteEdit]) {
+    fn notify_changed(
+        &self,
+        doc: DocId,
+        st: &DocState,
+        applied: &[AppliedChange],
+        edits: &[ByteEdit],
+        provider: Option<ServerId>,
+    ) {
         if !st.observed {
             return;
         }
@@ -972,8 +1016,14 @@ impl Documents {
         let text = OnceCell::new();
         let full_text = || text.get_or_init(|| st.doc.text()).clone();
         for o in self.observers() {
-            o.changed(doc, &st.path, st.doc.version(), applied, &full_text);
-            o.edited(doc, st.doc.version(), edits);
+            if let Some(provider) = provider {
+                o.virtual_reloaded(doc, &st.path, st.doc.version(), applied, &full_text, provider);
+            } else {
+                o.changed(doc, &st.path, st.doc.version(), applied, &full_text);
+            }
+            if provider.is_none() || !applied.is_empty() {
+                o.edited(doc, st.doc.version(), edits);
+            }
         }
     }
 
@@ -992,7 +1042,7 @@ impl Documents {
             })?;
             let dirty = !st.clean_text.as_ref().is_some_and(|clean| clean.same_text(&st.doc));
             self.set_dirty(doc, st, dirty);
-            self.notify_changed(doc, st, &applied, &edits);
+            self.notify_changed(doc, st, &applied, &edits, None);
             Ok(st.doc.version())
         })
     }
@@ -1012,6 +1062,7 @@ impl Documents {
                 doc,
                 st,
                 DocumentPatch { base_version, changes: set, applied: &applied, edits: &bytes, workspace_edit: false },
+                None,
             );
             self.set_dirty(doc, st, true);
             Ok(st.doc.version())
@@ -1060,14 +1111,15 @@ impl Documents {
                     edits: &bytes,
                     workspace_edit: background,
                 },
+                None,
             );
             self.set_dirty(doc, st, true);
             Ok(Some(st.doc.version()))
         })
     }
 
-    fn patched(&self, doc: DocId, st: &DocState, patch: DocumentPatch<'_>) {
-        self.notify_changed(doc, st, patch.applied, patch.edits);
+    fn patched(&self, doc: DocId, st: &DocState, patch: DocumentPatch<'_>, provider: Option<ServerId>) {
+        self.notify_changed(doc, st, patch.applied, patch.edits, provider);
         self.sink.emit(IdeEvent::DocPatched {
             doc,
             base_version: patch.base_version,
@@ -1080,8 +1132,21 @@ impl Documents {
 
     /// Minimal-diff replacement; no event when the text is unchanged.
     fn replace_locked(&self, doc: DocId, st: &mut DocState, text: &str) -> IdeResult<bool> {
+        self.replace_locked_from(doc, st, text, None)
+    }
+
+    fn replace_locked_from(
+        &self,
+        doc: DocId,
+        st: &mut DocState,
+        text: &str,
+        provider: Option<ServerId>,
+    ) -> IdeResult<bool> {
         let set = st.doc.diff(text);
         if set.changes.is_empty() {
+            if provider.is_some() {
+                self.notify_changed(doc, st, &[], &[], provider);
+            }
             return Ok(false);
         }
         let base_version = st.doc.version();
@@ -1090,6 +1155,7 @@ impl Documents {
             doc,
             st,
             DocumentPatch { base_version, changes: set, applied: &applied, edits: &edits, workspace_edit: false },
+            provider,
         );
         Ok(true)
     }
@@ -1110,7 +1176,7 @@ impl Documents {
     /// Writes the document with its original encoding, BOM and line ending.
     /// A clean document is not rewritten.
     pub fn save(&self, doc: DocId) -> IdeResult<()> {
-        self.with_doc(doc, |st| self.write(doc, st))
+        self.with_doc(doc, |st| self.write(doc, st)).map(|_| ())
     }
 
     /// An automatic save (switching tabs, the window losing focus): `false` when the file changed
@@ -1121,7 +1187,7 @@ impl Documents {
             if st.dirty && st.disk_conflict {
                 return Ok(false);
             }
-            self.write(doc, st).map(|()| true)
+            self.write(doc, st).map(|_| true)
         })
     }
 
@@ -1155,10 +1221,11 @@ impl Documents {
         });
     }
 
-    fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<()> {
+    /// The bytes written, `None` when the document needed no save.
+    fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<Option<Vec<u8>>> {
         {
             if !st.dirty || st.uri.is_some() {
-                return Ok(());
+                return Ok(None);
             }
             let (mtime, bytes) = Self::save_buffer(st, &st.path)?;
             st.synced(mtime, disk_len(&st.path));
@@ -1169,7 +1236,7 @@ impl Documents {
                     o.saved(doc, &st.path, &text, &bytes);
                 }
             }
-            Ok(())
+            Ok(Some(bytes))
         }
     }
 
@@ -1624,9 +1691,8 @@ impl Documents {
         self.with_doc(doc, |st| Ok(is_untitled(&st.path)))
     }
 
-    /// The open untitled buffers: `(key, text, dirty)` — they belong to the
-    /// window rather than a project, and [`Documents::restore_untitled_buffer`]
-    /// carries them into a project's fresh document registry.
+    /// The open untitled buffers as `(key, text, dirty)`, for the last window
+    /// to carry when it leaves the project's document registry.
     pub fn untitled_buffers(&self) -> Vec<(String, String, bool)> {
         let slots: Vec<Slot> = self.registry.lock().docs.values().map(|e| e.slot.clone()).collect();
         let mut out = Vec::new();
@@ -1640,18 +1706,16 @@ impl Documents {
     }
 
     /// Recreates an untitled buffer carried over from the window's previous
-    /// project: same key, same text, same dirty flag.
-    pub fn restore_untitled_buffer(&self, key: &str, text: &str, dirty: bool) -> IdeResult<()> {
-        let info = self.open_untitled(Some(key))?;
-        if info.text != text {
-            self.replace_all(info.id, text)?;
-        }
-        // `replace_all` marks the buffer dirty; the carried flag is authoritative.
-        self.with_doc(info.id, |st| {
-            self.set_dirty(info.id, st, dirty);
-            Ok(())
-        })?;
-        Ok(())
+    /// project. Returns the key to reopen, allocating a fresh name on collision.
+    pub fn restore_untitled_buffer(&self, key: &str, text: &str, dirty: bool) -> IdeResult<String> {
+        let _operation = self.operations.lock();
+        let preferred = PathBuf::from(key);
+        let actual =
+            if self.registry.lock().by_key.contains_key(&preferred) { self.next_untitled_key() } else { preferred };
+        // The tab acquires the first reference when it reopens this key.
+        let key = actual.to_string_lossy().into_owned();
+        self.create_untitled_locked(actual, text, dirty, 0)?;
+        Ok(key)
     }
 
     /// Re-decoded content of a virtual document ("Reload with Encoding"):
@@ -1665,13 +1729,41 @@ impl Documents {
         encoding: &str,
         has_bom: bool,
     ) -> IdeResult<DocumentEncoding> {
+        self.replace_virtual_from(doc, text, encoding, has_bom, None)
+    }
+
+    /// Replaces a virtual document and reports its text provider within the same document lock.
+    pub fn replace_virtual_from(
+        &self,
+        doc: DocId,
+        text: &str,
+        encoding: &str,
+        has_bom: bool,
+        provider: Option<ServerId>,
+    ) -> IdeResult<DocumentEncoding> {
+        self.replace_virtual_from_if(doc, text, encoding, has_bom, provider, || true)
+    }
+
+    /// Checks the replacement condition while holding the document lock.
+    pub fn replace_virtual_from_if(
+        &self,
+        doc: DocId,
+        text: &str,
+        encoding: &str,
+        has_bom: bool,
+        provider: Option<ServerId>,
+        replace: impl FnOnce() -> bool,
+    ) -> IdeResult<DocumentEncoding> {
         self.with_doc(doc, |st| {
             if st.uri.is_none() {
                 return Err(IdeError::invalid("not a virtual document"));
             }
+            if !replace() {
+                return Err(IdeError::cancelled());
+            }
             ide_vfs::encode("", encoding, false)?;
             st.doc.set_line_ending(LineEnding::detect(text));
-            self.replace_locked(doc, st, text)?;
+            self.replace_locked_from(doc, st, text, provider)?;
             st.encoding = encoding.to_owned();
             st.has_bom = has_bom;
             // Reloading is not an edit: the buffer matches its source again.
@@ -1728,6 +1820,21 @@ impl Documents {
         self.sync_open_documents(false, |path| !is_watched(path));
     }
 
+    /// A file watcher dropped events: re-checks the open files it covers (under the path they
+    /// were opened with or its canonical form) the way their own events would have, so a
+    /// matching `(mtime, length)` stamp is not trusted.
+    pub fn on_events_dropped(&self, covers: impl Fn(&Path) -> bool) {
+        let paths: Vec<PathBuf> = self
+            .registry
+            .lock()
+            .docs
+            .values()
+            .filter(|entry| entry.keys.iter().any(|key| covers(key)))
+            .filter_map(|entry| entry.syncable_path.clone())
+            .collect();
+        self.reload_from_disk(&paths, false, false);
+    }
+
     fn sync_open_documents(&self, force_clean: bool, include: impl Fn(&Path) -> bool) {
         let slots: Vec<Slot> = self.registry.lock().docs.values().map(|e| e.slot.clone()).collect();
         let paths: Vec<PathBuf> = slots
@@ -1769,8 +1876,11 @@ impl Documents {
                 // Native-to-ascii properties documents and dirty documents keep the stamp
                 // dedup: the former's disk bytes legitimately differ from the buffer text,
                 // the latter, and a reported conflict, warn once per disk state.
+                // An unchanged empty file has nothing to compare; re-decoding it would drop the
+                // encoding and BOM that opening chose from the file defaults.
                 if unchanged
-                    && (st.disk_conflict
+                    && (meta.len() == 0
+                        || st.disk_conflict
                         || ((!force_clean || st.dirty)
                             && (dedup
                                 || st.dirty

@@ -7,7 +7,9 @@ import { useProjectRoots } from "@/platform/projectRoots";
 import { useRemote } from "@/platform/remote";
 import { resolveMenuItems, type MenuItem } from "@/ui";
 import { registerMenuGroup } from "@/workbench/contributions";
+import { effectiveRoots, markFolder, rootRole, validateProjectStructure } from "@/platform/languageSettings";
 import { contextMenuItems, keyLabel, revealLabel } from "./contextMenu";
+import { directoryRole } from "./markDirectory";
 import type { ProjectNode } from "./model";
 import { useProjectTree } from "./store";
 import { closePopup, useLspPopup } from "@/editor/lsp/popupStore";
@@ -520,6 +522,32 @@ describe("project view context menu", () => {
       "Unmark as Sources Root",
     ]);
     expect(marks("src", "build", "assets")).toEqual(["Test Sources Root", "Resources Root", "Test Resources Root"]);
+  });
+
+  it("names the build file that excluded a folder above Cancel Exclusion", () => {
+    useProjectRoots.setState({
+      root: ROOT,
+      detected: [
+        { path: "node_modules", kind: "excluded", detectedFrom: "package.json" },
+        { path: ".venv", kind: "excluded", detectedFrom: "pyproject.toml" },
+      ],
+    });
+    useProject.setState({ settings: { projectStructure: { excluded: ["tmp"] } } as never });
+    const marks = (...names: string[]) =>
+      sub(contextMenuItems(names.map((name) => node(`${ROOT}/${name}`, true))), "Mark Directory as");
+    expect(marks("node_modules")?.slice(-3)).toEqual(["-", "Excluded by package.json", "Cancel Exclusion"]);
+    // Marked by the user, or excluded by different files: no single file to name.
+    expect(marks("tmp")?.slice(-2)).toEqual(["Test Resources Root", "Cancel Exclusion"]);
+    expect(marks("node_modules", ".venv")?.slice(-2)).toEqual(["Test Resources Root", "Cancel Exclusion"]);
+  });
+
+  it("keeps a cancelled exclusion that detection no longer reports markable", () => {
+    // Settings written before `build` stopped being detected: its cancellation is left over.
+    useProjectRoots.setState({ root: ROOT, detected: [] });
+    useProject.setState({ settings: { projectStructure: { unmarked: ["build"] } } as never });
+    expect(directoryRole(`${ROOT}/build`)).toBeNull();
+    const ps = markFolder(validateProjectStructure({ unmarked: ["build"] }), "build", "excluded", []);
+    expect(rootRole(effectiveRoots([], ps), "build")).toBe("excluded");
   });
 
   it("marks files as excluded, cancels it, and offers nothing inside an excluded folder", () => {

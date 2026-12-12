@@ -6,6 +6,7 @@ use ide_vcs::{ChangeKind, LogQuery, Repo};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, UNIX_EPOCH};
@@ -1387,34 +1388,51 @@ pub(crate) fn stamp(path: &Path) -> Stamp {
 
 /// The files already changed in `cwd` against `HEAD`, stamped so later edits to them show.
 pub(crate) fn snapshot(cwd: &Path) -> IdeResult<BTreeMap<String, Stamp>> {
-    // Paths and stamps only: no diff and no line counts, which read every untracked file
-    // and held up starting a task in a checkout with many of them.
+    Ok(snapshot_with_untracked(cwd)?.before)
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct CheckoutSnapshot {
+    pub before: BTreeMap<String, Stamp>,
+    pub untracked: BTreeSet<String>,
+}
+
+pub(crate) fn snapshot_with_untracked(cwd: &Path) -> IdeResult<CheckoutSnapshot> {
+    let Some(at) = snapshot_repos(cwd)? else { return Ok(CheckoutSnapshot::default()) };
+    snapshot_files(&at)
+}
+
+fn snapshot_repos(cwd: &Path) -> IdeResult<Option<TurnRepos>> {
     if let Some((base, repos)) = nested_repos(cwd)? {
-        let roots: Vec<PathBuf> = repos.iter().map(|r| r.root().to_path_buf()).collect();
-        let mut out = BTreeMap::new();
-        for repo in &repos {
-            for s in repo.status()? {
-                if let Some(rel) = nested_rel(&base, repo, &roots, &s.path) {
-                    out.insert(rel, stamp(&s.path));
+        return Ok(Some(TurnRepos { base, repos, nested: true }));
+    }
+    Ok(Repo::discover(cwd)?.map(|repo| TurnRepos { base: repo.root().to_path_buf(), repos: vec![repo], nested: false }))
+}
+
+fn snapshot_files(at: &TurnRepos) -> IdeResult<CheckoutSnapshot> {
+    // Status and stamps only: no diffs or line counts, which would read every untracked file.
+    let roots: Vec<PathBuf> = at.repos.iter().map(|r| r.root().to_path_buf()).collect();
+    let mut before = BTreeMap::new();
+    let mut untracked = BTreeSet::new();
+    for repo in &at.repos {
+        for status in repo.status()? {
+            let rel = if at.nested { nested_rel(&at.base, repo, &roots, &status.path) } else { Some(status.rel_path) };
+            if let Some(rel) = rel {
+                if status.staged.is_none() && status.unstaged == Some(ChangeKind::Untracked) {
+                    untracked.insert(rel.clone());
                 }
-                if let Some(old) = &s.renamed_from
-                    && let Some(rel) = nested_rel(&base, repo, &roots, &repo.root().join(old))
-                {
-                    out.entry(rel).or_insert(None);
+                before.insert(rel, stamp(&status.path));
+            }
+            if let Some(old) = status.renamed_from {
+                let rel =
+                    if at.nested { nested_rel(&at.base, repo, &roots, &repo.root().join(old)) } else { Some(old) };
+                if let Some(rel) = rel {
+                    before.entry(rel).or_insert(None);
                 }
             }
         }
-        return Ok(out);
     }
-    let Some(repo) = Repo::discover(cwd)? else { return Ok(BTreeMap::new()) };
-    let mut out = BTreeMap::new();
-    for s in repo.status()? {
-        out.insert(s.rel_path, stamp(&s.path));
-        if let Some(old) = s.renamed_from {
-            out.entry(old).or_insert(None);
-        }
-    }
-    Ok(out)
+    Ok(CheckoutSnapshot { before, untracked })
 }
 
 /// The files whose state changed between two snapshots of a checkout: edited, new, deleted,
@@ -1443,6 +1461,7 @@ pub(crate) fn without_untouched(changes: Vec<AgentChange>, before: &BTreeMap<Str
 
 /// Files larger than this that were changed before the task keep no copy: they can't be rolled back.
 const SAVED_MAX: u64 = 8 * 1024 * 1024;
+const COPY_PASS_MAX: u64 = 256 * 1024 * 1024;
 
 fn saved_name(rel: &str) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -1454,25 +1473,71 @@ fn saved_name(rel: &str) -> String {
 /// Copies the files in `before` (already changed in the checkout at `cwd` when the task started)
 /// into `dir`, so rolling back the task's changes to them restores the user's own edits.
 /// Whether anything was saved.
-pub(crate) fn save_before(cwd: &Path, before: &BTreeMap<String, Stamp>, dir: &Path) -> IdeResult<bool> {
-    let root = match nested_repos(cwd)? {
-        Some((base, _)) => base,
-        None => match Repo::discover(cwd)? {
-            Some(repo) => repo.root().to_path_buf(),
-            None => return Ok(false),
-        },
-    };
-    let mut saved = false;
+pub(crate) fn save_before(cwd: &Path, snapshot: &CheckoutSnapshot, dir: &Path) -> IdeResult<bool> {
+    let Some(at) = snapshot_repos(cwd)? else { return Ok(false) };
+    Ok(!save_checkpoint_copies(&at.base, &snapshot.before, &snapshot.untracked, dir, |rel, _| saved_name(rel))?
+        .is_empty())
+}
+
+fn save_checkpoint_copies(
+    root: &Path,
+    before: &BTreeMap<String, Stamp>,
+    untracked: &BTreeSet<String>,
+    dir: &Path,
+    copy_name: impl Fn(&str, &Stamp) -> String,
+) -> IdeResult<BTreeSet<String>> {
+    let mut saved = BTreeSet::new();
+    let mut candidates = Vec::new();
     for (rel, stamp) in before {
+        if stamp.is_none() {
+            continue;
+        }
+        let copy = dir.join(copy_name(rel, stamp));
+        if copy.is_file() {
+            saved.insert(rel.clone());
+            continue;
+        }
         let path = root.join(rel);
-        if stamp.is_none() || !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SAVED_MAX) {
+        if let Ok(meta) = std::fs::metadata(&path)
+            && meta.is_file()
+            && meta.len() <= SAVED_MAX
+        {
+            candidates.push((untracked.contains(rel), meta.len(), rel, path, copy));
+        }
+    }
+    candidates.sort_unstable_by_key(|(untracked, len, rel, ..)| (*untracked, *len, *rel));
+
+    let mut remaining = COPY_PASS_MAX;
+    let mut skipped = 0;
+    let mut skipped_bytes = 0u64;
+    for (_, len, rel, path, copy) in candidates {
+        if len > remaining {
+            skipped += 1;
+            skipped_bytes = skipped_bytes.saturating_add(len);
             continue;
         }
         std::fs::create_dir_all(dir)?;
-        std::fs::copy(&path, dir.join(saved_name(rel)))?;
-        saved = true;
+        if copy_checkpoint(&path, &copy, dir, len).is_ok() {
+            remaining -= len;
+            saved.insert(rel.clone());
+        }
+    }
+    if skipped > 0 {
+        tracing::info!(directory = %dir.display(), skipped, skipped_bytes, "agent checkpoint copy budget reached");
     }
     Ok(saved)
+}
+
+fn copy_checkpoint(path: &Path, copy: &Path, dir: &Path, len: u64) -> io::Result<()> {
+    // Bound the read even if a build grows the source after the size check. Publish only
+    // complete copies so a later turn cannot reuse a partial file.
+    let mut source = std::fs::File::open(path)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    if io::copy(&mut source.by_ref().take(len), &mut temp)? != len || source.read(&mut [0])? != 0 {
+        return Err(io::Error::other("checkpoint source changed size while copying"));
+    }
+    temp.persist(copy)?;
+    Ok(())
 }
 
 fn restore_content(
@@ -1484,16 +1549,7 @@ fn restore_content(
 ) -> IdeResult<Option<Vec<u8>>> {
     match before.get(&change.rel_path) {
         Some(None) => Ok(None),
-        Some(Some(_)) => {
-            let copy =
-                saved.map(|d| d.join(saved_name(&change.rel_path))).filter(|p| p.is_file()).ok_or_else(|| {
-                    IdeError::invalid(format!(
-                        "{} had changes of yours when the task started that weren't saved; roll it back in Git instead",
-                        change.rel_path
-                    ))
-                })?;
-            Ok(Some(std::fs::read(copy)?))
-        }
+        Some(Some(_)) => Ok(Some(std::fs::read(required_saved_copy(saved, &change.rel_path)?)?)),
         None => match rev {
             Some(rev) => {
                 let at = change.repo.as_ref().map_or(cwd, |r| r.0.as_path());
@@ -1503,6 +1559,22 @@ fn restore_content(
             None => Ok(None),
         },
     }
+}
+
+fn required_saved_copy(saved: Option<&Path>, rel: &str) -> IdeResult<PathBuf> {
+    saved.map(|dir| dir.join(saved_name(rel))).filter(|path| path.is_file()).ok_or_else(|| {
+        IdeError::invalid(format!(
+            "{rel} had changes of yours when the task started that weren't saved; roll it back in Git instead"
+        ))
+    })
+}
+
+/// Checks that this file has the copy it needs before a rollback writes any files.
+pub(crate) fn check_restore_copy(rel: &str, before: &BTreeMap<String, Stamp>, saved: Option<&Path>) -> IdeResult<()> {
+    if matches!(before.get(rel), Some(Some(_))) {
+        std::fs::File::open(required_saved_copy(saved, rel)?)?;
+    }
+    Ok(())
 }
 
 /// Rolls `change` back: to the copy saved when the task started when the file had changes
@@ -1637,25 +1709,9 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
     } else {
         at.repos[0].head()?.1
     };
-    // As the turn's end is read, so the two compare.
-    let before = snapshot(cwd)?;
-    let mut saved = BTreeSet::new();
-    for (rel, stamp) in &before {
-        let path = at.base.join(rel);
-        if stamp.is_none() || !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SAVED_MAX) {
-            continue;
-        }
-        let copy = dir.join(turn_copy_name(rel, stamp));
-        if copy.is_file() {
-            saved.insert(rel.clone());
-            continue;
-        }
-        std::fs::create_dir_all(dir)?;
-        // One that can't be copied is listed but can't be rolled back, as a large one.
-        if std::fs::copy(&path, &copy).is_ok() {
-            saved.insert(rel.clone());
-        }
-    }
+    // Read status with the same repository settings as at the turn's end.
+    let CheckoutSnapshot { before, untracked } = snapshot_with_untracked(cwd)?;
+    let saved = save_checkpoint_copies(&at.base, &before, &untracked, dir, turn_copy_name)?;
     Ok(TurnStart { head, heads, before, saved, changed: None, stamped: true })
 }
 
@@ -1930,6 +1986,52 @@ fn unique_slug(base: &str, taken: impl Fn(&str) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baseline_keeps_completed_copies_when_a_source_grows_after_measurement() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(repo.path()).unwrap();
+        let copies = tempfile::tempdir().unwrap();
+        let dir = copies.path();
+        git(&root, &["init", "-q", "-b", "main"]);
+        for rel in ["a.txt", "b.txt", "z.txt"] {
+            std::fs::write(root.join(rel), "base").unwrap();
+        }
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        std::fs::write(root.join("a.txt"), "mine").unwrap();
+        std::fs::write(root.join("b.txt"), "longer edit").unwrap();
+        std::fs::write(root.join("z.txt"), "later removed").unwrap();
+        let snapshot = snapshot_with_untracked(&root).unwrap();
+        assert!(snapshot.untracked.is_empty());
+        std::fs::remove_file(root.join("z.txt")).unwrap();
+
+        let saved = save_checkpoint_copies(&root, &snapshot.before, &snapshot.untracked, dir, |rel, _| {
+            // The last path reaches name resolution after b.txt is measured, before copying starts.
+            if rel == "z.txt" {
+                std::fs::write(root.join("b.txt"), "edit grew after measurement").unwrap();
+            }
+            saved_name(rel)
+        })
+        .unwrap();
+        assert_eq!(saved, BTreeSet::from(["a.txt".into()]));
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1, "no partial copy left behind");
+
+        let at = TaskBase::Local { cwd: root.clone(), start: None };
+        let before = &snapshot.before;
+        std::fs::write(root.join("a.txt"), "agent edit").unwrap();
+        let error = plan_restore(&at, before, Some(dir), None).err().expect("missing copy must fail preflight");
+        assert!(error.message.contains("b.txt"));
+        assert!(error.message.contains("weren't saved"));
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "agent edit");
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "edit grew after measurement");
+
+        let changes = at.changes(before, None).unwrap();
+        let change = changes.iter().find(|change| change.rel_path == "a.txt").unwrap();
+        check_restore_copy(&change.rel_path, before, Some(dir)).unwrap();
+        restore(&root, None, change, before, Some(dir)).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "mine");
+    }
 
     #[test]
     fn removing_is_retried_while_a_file_is_still_in_use() {

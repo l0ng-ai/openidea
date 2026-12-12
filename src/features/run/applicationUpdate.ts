@@ -131,24 +131,29 @@ export async function updateApplication(
       await updateSpringBoot(session.config, mode, debugging);
     } else {
       // Synced: the deployment has the new outputs, but the WAR it was exploded from is older.
-      let built = false;
-      if (mode === "redeploy" || !(await syncTomcatOutputs(session.config, mode === "resources"))) {
+      const synced = mode !== "redeploy" && (await syncTomcatOutputs(session.config, mode === "resources"));
+      if (!synced) {
         await buildTomcatArtifact(session.config, { fullWar: true });
-        built = true;
         await call(commands.runTomcatUpdate(session.config, mode));
       }
       if (mode === "classes" && debugging) {
-        const swapped =
+        const reload = async () => {
+          await call(commands.runTomcatUpdate(session.config, synced ? "reloadSynced" : "redeploy"));
+          notifications().notify({ group: "run", level: "info", title: tx("Tomcat application reload requested") });
+        };
+        // The debugger reports the outcome. Dispatch alone says nothing about whether the JVM
+        // accepted the change, so never follow it with an unconditional success notification.
+        const dispatched =
           getAction("debug.reloadChangedClasses") &&
-          (await executeAction("debug.reloadChangedClasses", { configId: session.config.id }));
-        // A redeploy explodes the WAR into the deployment again: after a sync that WAR predates
-        // the change (a class added since would be removed), so it is rebuilt first.
-        if (!swapped && !automatic) {
-          if (!built) await buildTomcatArtifact(session.config, { fullWar: true });
-          await call(commands.runTomcatUpdate(session.config, "redeploy"));
-        }
+          (await executeAction("debug.reloadChangedClasses", {
+            configId: session.config.id,
+            ...(synced && { built: true, ...synced }),
+            ...(!automatic && { onStructuralChange: reload }),
+          }));
+        if (!dispatched && !automatic) await reload();
+      } else {
+        notifications().notify({ group: "run", level: "info", title: "Application updated" });
       }
-      notifications().notify({ group: "run", level: "info", title: "Application updated" });
     }
     if (!session.debug) useRun.setState({ activeSession: session.id });
   } catch (e) {

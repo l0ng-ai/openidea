@@ -104,42 +104,70 @@ pub fn prepare(cmd: &mut Command) -> &mut Command {
     }
     host_env(cmd);
     #[cfg(windows)]
-    compact_batch_path(cmd);
+    prepare_windows_path(cmd, true);
     cmd
 }
 
-/// cmd.exe drops an inherited variable longer than this outright, and batch files (`.cmd`,
-/// `.bat`) always run through it.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// cmd.exe drops an inherited variable longer than this outright.
 const CMD_ENV_LIMIT: usize = 8191;
 
-#[cfg(windows)]
-fn compact_batch_path(cmd: &mut Command) {
-    use std::path::{Component, Prefix};
+pub fn exceeds_windows_cmd_limit(path: &OsStr) -> bool {
+    path_width(path) > CMD_ENV_LIMIT
+}
 
-    // Rust runs these files through cmd.exe.
-    let extension = Path::new(cmd.get_program()).extension();
-    if !extension.is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")) {
-        return;
-    }
+fn path_width(path: &OsStr) -> usize {
+    path.to_string_lossy().encode_utf16().count()
+}
+
+/// Reuses the child PATH policy after custom environment setup (e.g. an isolated run config).
+/// `inherit_path` is false when the caller used `env_clear` (std cannot expose that state).
+#[cfg(windows)]
+pub fn prepare_windows_path(cmd: &mut Command, inherit_path: bool) {
     let path = match cmd.get_envs().find(|(key, _)| key.eq_ignore_ascii_case("PATH")) {
         Some((_, path)) => path.map(OsStr::to_owned),
-        None => std::env::var_os("PATH"),
+        None if inherit_path => std::env::var_os("PATH"),
+        None => None,
     };
-    let Some(path) = path else { return };
-    // The IDE includes possible locations of as-yet uninstalled tools: drop the ones missing
-    // now, leaving UNC and relative paths alone.
-    let present = |dir: &Path| {
-        let local = dir.is_absolute()
-            && matches!(dir.components().next(), Some(Component::Prefix(p))
-                if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
-        !local
-            || !std::fs::symlink_metadata(dir)
-                .is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory))
-    };
-    if let Some(compact) = compact_path_list(&path, CMD_ENV_LIMIT, present, short_path) {
-        cmd.env("PATH", compact);
+    if let Some(path) = path
+        && let Some(path) = windows_child_path(cmd.get_program(), &path)
+    {
+        cmd.env("PATH", path);
     }
+}
+
+/// Normalizes the effective PATH before spawning a Windows child, including PTY children.
+#[cfg(windows)]
+pub fn windows_child_path(program: &OsStr, path: &OsStr) -> Option<OsString> {
+    windows_child_path_with(Path::new(program), path, short_path)
+}
+
+#[cfg(any(windows, test))]
+fn windows_child_path_with(
+    program: &Path,
+    path: &OsStr,
+    shorten: impl Fn(&Path) -> Option<std::path::PathBuf>,
+) -> Option<OsString> {
+    let is_cmd = program
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd"));
+    let is_batch =
+        program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+    let deduped = deduplicate_path(path);
+    let compact = if is_cmd || is_batch {
+        let compact = compact_path_list(&deduped, CMD_ENV_LIMIT, shorten).unwrap_or(deduped);
+        if exceeds_windows_cmd_limit(&compact) {
+            tracing::warn!(
+                executable = %program.display(),
+                path_length = path_width(&compact),
+                limit = CMD_ENV_LIMIT,
+                "PATH is too long for cmd.exe; cmd.exe will ignore it"
+            );
+        }
+        compact
+    } else {
+        deduped
+    };
+    (compact != path).then_some(compact)
 }
 
 /// The 8.3 form of `dir`, when the volume has one.
@@ -148,6 +176,14 @@ fn short_path(dir: &Path) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
+    use std::path::{Component, Prefix};
+
+    if !dir.is_absolute()
+        || !matches!(dir.components().next(), Some(Component::Prefix(p))
+            if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    {
+        return None;
+    }
     let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut buf = vec![0u16; wide.len()];
     let len = u32::try_from(buf.len()).ok()?;
@@ -161,43 +197,34 @@ fn short_path(dir: &Path) -> Option<std::path::PathBuf> {
     Some(OsString::from_wide(&buf).into())
 }
 
-/// `path` (a `PATH` list) made to fit `limit` UTF-16 units where it is longer: later
-/// duplicates (without case on Windows) and directories `present` rejects are dropped, keeping
-/// the search order; when that is still too long, directories take `shorten`'s form, longest
-/// first, until it fits. `None` when `path` fits already or nothing got shorter.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Takes shorter 8.3 aliases, longest entries first, while keeping the search order.
+#[cfg(any(windows, test))]
 fn compact_path_list(
     path: &OsStr,
     limit: usize,
-    present: impl Fn(&Path) -> bool,
     shorten: impl Fn(&Path) -> Option<std::path::PathBuf>,
 ) -> Option<OsString> {
-    let width = |s: &OsStr| s.to_string_lossy().encode_utf16().count();
-    let original = width(path);
+    let original = path_width(path);
     if original <= limit {
         return None;
     }
-    let mut seen = std::collections::HashSet::new();
-    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(path)
-        .filter(|d| !d.as_os_str().is_empty() && seen.insert(path_entry_key(d)) && present(d))
-        .collect();
-    let mut joined = std::env::join_paths(&dirs).ok()?;
-    if width(&joined) > limit {
-        let mut longest: Vec<usize> = (0..dirs.len()).collect();
-        longest.sort_by_key(|&i| std::cmp::Reverse(width(dirs[i].as_os_str())));
-        let mut total = width(&joined);
-        for i in longest {
-            if total <= limit {
-                break;
-            }
-            if let Some(short) = shorten(&dirs[i]).filter(|s| width(s.as_os_str()) < width(dirs[i].as_os_str())) {
-                total -= width(dirs[i].as_os_str()) - width(short.as_os_str());
-                dirs[i] = short;
+    let mut dirs: Vec<_> = std::env::split_paths(path).collect();
+    let mut longest: Vec<_> = (0..dirs.len()).collect();
+    longest.sort_by_key(|&i| std::cmp::Reverse(path_width(dirs[i].as_os_str())));
+    for i in longest {
+        let dir = &dirs[i];
+        if let Some(short) =
+            shorten(dir).filter(|s| s.is_absolute() && path_width(s.as_os_str()) < path_width(dir.as_os_str()))
+        {
+            dirs[i] = short;
+            let joined = std::env::join_paths(&dirs).ok()?;
+            if path_width(&joined) <= limit {
+                return Some(joined);
             }
         }
-        joined = std::env::join_paths(&dirs).ok()?;
     }
-    (width(&joined) < original).then_some(joined)
+    let joined = std::env::join_paths(&dirs).ok()?;
+    (path_width(&joined) < original).then_some(joined)
 }
 
 /// Starts the child as the leader of its own process group on Unix, so [`kill_tree`] and
@@ -918,13 +945,14 @@ pub fn host_env(cmd: &mut Command) -> &mut Command {
         return cmd;
     }
     let explicit: Vec<OsString> = cmd.get_envs().map(|(k, _)| k.to_owned()).collect();
-    for (key, value) in fixes.into_iter().filter(|(k, _)| !explicit.contains(k)) {
+    let inherited = |key: &OsStr| !explicit.iter().any(|k| same_key(k, key));
+    for (key, value) in fixes.into_iter().filter(|(k, _)| inherited(k)) {
         match value {
             Some(v) => cmd.env(key, v),
             None => cmd.env_remove(key),
         };
     }
-    for (key, value) in shell.into_iter().filter(|(k, _)| !explicit.contains(k)) {
+    for (key, value) in shell.into_iter().filter(|(k, _)| inherited(k)) {
         cmd.env(key, value);
     }
     cmd
@@ -1065,10 +1093,43 @@ pub fn record_startup_registry_env() {
 /// The entry of a `PATH`-like list as compared: without a trailing separator, and on
 /// Windows without case.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn path_entry_key(dir: &Path) -> String {
-    let text = dir.to_string_lossy();
-    let text = text.trim_end_matches(['\\', '/']);
-    if cfg!(windows) { text.to_ascii_lowercase() } else { text.to_owned() }
+fn path_entry_key(dir: &Path) -> OsString {
+    normalized_path_entry(dir, cfg!(windows))
+}
+
+fn normalized_path_entry(dir: &Path, fold_case: bool) -> OsString {
+    let text = dir.as_os_str().as_encoded_bytes();
+    let end = text.iter().rposition(|&byte| !matches!(byte, b'\\' | b'/')).map_or(0, |index| index + 1);
+    // Keep drive-relative C: distinct from the root C:\, and empty PATH entries distinct from /.
+    let end = if end == 0 || (end == 2 && text[1] == b':') { text.len().min(end + 1) } else { end };
+    let mut key = text[..end].to_vec();
+    if fold_case {
+        key.make_ascii_lowercase();
+    }
+    if cfg!(windows) && !key.starts_with(br"\\?\") {
+        for byte in &mut key {
+            if *byte == b'/' {
+                *byte = b'\\';
+            }
+        }
+    }
+    // SAFETY: trimmed or replaced only ASCII separators and folded only ASCII bytes.
+    unsafe { OsString::from_encoded_bytes_unchecked(key) }
+}
+
+/// Retains the first spelling of each directory in search order. Case variants are kept
+/// because even on Windows a directory can contain distinct names that differ only in case.
+pub fn deduplicate_path(path: &OsStr) -> OsString {
+    let mut seen = std::collections::HashSet::new();
+    let mut duplicate = false;
+    let dirs: Vec<_> = std::env::split_paths(path)
+        .filter(|dir| {
+            let first = seen.insert(normalized_path_entry(dir, false));
+            duplicate |= !first;
+            first
+        })
+        .collect();
+    if duplicate { std::env::join_paths(dirs).unwrap_or_else(|_| path.to_owned()) } else { path.to_owned() }
 }
 
 /// `old` → `fresh` applied to this process's `PATH`-like list `process`: entries that
@@ -1079,9 +1140,9 @@ fn rebase_path_list(process: &OsStr, old: &OsStr, fresh: &OsStr) -> OsString {
     let entries = |list: &OsStr| -> Vec<std::path::PathBuf> {
         std::env::split_paths(list).filter(|d| !d.as_os_str().is_empty()).collect()
     };
-    let old: Vec<String> = entries(old).iter().map(|d| path_entry_key(d)).collect();
+    let old: Vec<_> = entries(old).iter().map(|d| path_entry_key(d)).collect();
     let fresh = entries(fresh);
-    let fresh_keys: Vec<String> = fresh.iter().map(|d| path_entry_key(d)).collect();
+    let fresh_keys: Vec<_> = fresh.iter().map(|d| path_entry_key(d)).collect();
     let mut out: Vec<std::path::PathBuf> = entries(process)
         .into_iter()
         .filter(|d| {
@@ -1574,23 +1635,55 @@ mod tests {
     }
 
     #[test]
+    fn deduplicating_path_preserves_differently_cased_directories() {
+        let path = std::env::join_paths(["Tools/Bin", "Tools/Bin", "Tools/bin"]).unwrap();
+        let expected = std::env::join_paths(["Tools/Bin", "Tools/bin"]).unwrap();
+        assert_eq!(deduplicate_path(&path), expected);
+    }
+
+    #[test]
     fn compacts_a_path_too_long_for_cmd() {
-        let sep = if cfg!(windows) { ";" } else { ":" };
-        let join = |dirs: &[&str]| OsString::from(dirs.join(sep));
-        let long = |name: &str| format!("/tools/{}/{name}", "x".repeat(40));
-        let (a, b, c, gone) = (long("a"), long("b"), long("c"), long("gone"));
-        let present = |d: &Path| !d.ends_with("gone");
+        use std::path::PathBuf;
+
+        let root = if cfg!(windows) { "C:/tools" } else { "/tools" };
+        let root = Path::new(root);
+        let long = |name| root.join("x".repeat(40)).join(name);
+        let (a, b, c) = (long("a"), long("b-longer"), long("c"));
+        let join = |dirs: &[&PathBuf]| std::env::join_paths(dirs).unwrap();
         let never = |_: &Path| None;
-        // Fits already: left alone.
-        assert_eq!(compact_path_list(&join(&[&a, &b]), 200, present, never), None);
-        // Later duplicates and missing directories go, the order stays.
-        let path = join(&[&a, &gone, &b, &a, &format!("{b}/"), "", &c]);
-        assert_eq!(compact_path_list(&path, 160, present, never), Some(join(&[&a, &b, &c])));
-        // Still too long: the longest directories take their short form until it fits.
-        let shorten = |d: &Path| Some(std::path::PathBuf::from(format!("/S/{}", d.file_name()?.to_string_lossy())));
-        let path = join(&[&a, &format!("{b}-longer"), &c]);
-        assert_eq!(compact_path_list(&path, 120, present, shorten), Some(join(&[&a, "/S/b-longer", &c])));
-        assert_eq!(compact_path_list(&path, 60, present, shorten), Some(join(&["/S/a", "/S/b-longer", "/S/c"])));
+        let path = join(&[&a, &b, &c]);
+        assert_eq!(compact_path_list(&path, 200, never), None);
+        assert_eq!(compact_path_list(&path, 130, never), None, "keep distinct entries");
+        let shorten = |d: &Path| Some(root.join(d.file_name()?));
+        assert_eq!(compact_path_list(&path, 130, shorten), Some(join(&[&a, &root.join("b-longer"), &c])));
+        assert_eq!(
+            compact_path_list(&path, 60, shorten),
+            Some(join(&[&root.join("a"), &root.join("b-longer"), &root.join("c")]))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_batch_receives_deduplicated_path_and_keeps_each_distinct_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("show-path.cmd");
+        std::fs::write(&script, "@echo off\r\nset PATH\r\n").unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(r"C:\My Tools").chain(std::iter::repeat_n(r"C:/My Tools/", 800)).chain([r"C:\Later"]),
+        )
+        .unwrap();
+        assert!(exceeds_windows_cmd_limit(&path));
+        let mut cmd = Command::new(script);
+        cmd.env("Path", &path);
+        let output = prepare(&mut cmd).output().unwrap();
+        assert!(output.status.success());
+        let output = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+        assert!(output.lines().any(|line| line == r"path=c:\my tools;c:\later"), "{output}");
+
+        // Even when irreducibly long, retain an entry that can appear after launch.
+        let unique = std::env::join_paths((0..100).map(|i| format!(r"C:\{}\{i}", "x".repeat(90)))).unwrap();
+        assert!(exceeds_windows_cmd_limit(&unique));
+        assert_eq!(windows_child_path(OsStr::new("cmd.exe"), &unique), None);
     }
 
     #[test]
@@ -1611,28 +1704,48 @@ mod tests {
         assert!(!process_alive(pid));
     }
 
+    fn oversized_runtime_paths(root: &Path) -> (OsString, OsString) {
+        let selected = root.join("Selected Runtime");
+        let fallback = root.join("Fallback Runtime");
+        std::fs::create_dir(&selected).unwrap();
+        std::fs::create_dir(&fallback).unwrap();
+        let relative = Path::new("relative");
+        let unc = Path::new(r"\\openidea-test\share\bin");
+        let missing = root.join("uninstalled-".repeat(12));
+        assert!(!missing.exists());
+        let tail = [unc, relative, fallback.as_path()];
+        let path = std::env::join_paths(
+            std::iter::once(selected.as_path()).chain(std::iter::repeat_n(missing.as_path(), 60)).chain(tail),
+        )
+        .unwrap();
+        let deduplicated =
+            std::env::join_paths([selected.as_path(), missing.as_path()].into_iter().chain(tail)).unwrap();
+        assert!(exceeds_windows_cmd_limit(&path));
+        assert!(!exceeds_windows_cmd_limit(&deduplicated));
+        (path, deduplicated)
+    }
+
+    #[test]
+    fn windows_child_policy_deduplicates_an_oversized_path_without_dropping_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let (path, deduplicated) = oversized_runtime_paths(root.path());
+        let shorten = |_: &Path| panic!("deduplication alone fits the cmd.exe limit");
+        for program in ["server.CMD", "cmd.exe", "server.exe"] {
+            assert_eq!(
+                windows_child_path_with(Path::new(program), &path, shorten).as_ref(),
+                Some(&deduplicated),
+                "{program}"
+            );
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn batch_launch_keeps_runtime_paths_when_cmd_would_drop_path() {
         let root = tempfile::tempdir().unwrap();
         let script = root.path().join("server.CMD");
         std::fs::write(&script, "@echo off\r\nif not defined PATH exit /b 42\r\n").unwrap();
-        let selected = root.path().join("Selected Runtime");
-        let fallback = root.path().join("Fallback Runtime");
-        std::fs::create_dir(&selected).unwrap();
-        std::fs::create_dir(&fallback).unwrap();
-        let relative = Path::new("relative");
-        let unc = Path::new(r"\\openidea-test\share\bin");
-        let missing = root.path().join("uninstalled-".repeat(12));
-        let path = std::env::join_paths(
-            std::iter::once(selected.as_path()).chain(std::iter::repeat_n(missing.as_path(), 60)).chain([
-                unc,
-                relative,
-                fallback.as_path(),
-            ]),
-        )
-        .unwrap();
-        let compact = std::env::join_paths([selected.as_path(), unc, relative, fallback.as_path()]).unwrap();
+        let (path, deduplicated) = oversized_runtime_paths(root.path());
 
         let path_in = |cmd: &Command| {
             cmd.get_envs()
@@ -1642,11 +1755,11 @@ mod tests {
         let mut cmd = Command::new(&script);
         cmd.current_dir(root.path()).env("PATH", &path);
         prepare(&mut cmd);
-        assert_eq!(path_in(&cmd), Some(compact));
+        assert_eq!(path_in(&cmd), Some(deduplicated.clone()));
         assert!(cmd.status().unwrap().success());
 
         let mut native = Command::new(root.path().join("server.exe"));
-        assert_eq!(path_in(prepare(native.env("PATH", &path))), Some(path));
+        assert_eq!(path_in(prepare(native.env("PATH", &path))), Some(deduplicated));
     }
 
     #[cfg(unix)]

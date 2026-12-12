@@ -171,8 +171,8 @@ pub(super) struct PrepareRecord {
 const MODEL_VERSION: u32 = 1;
 
 /// Files the model depends on: the POM chains, settings, toolchains, the Maven launcher,
-/// `linked` (what other reactors' projects resolve to) and generator inputs (any `src/<set>/<dir>` that isn't Java sources or resources:
-/// `proto`, `antlr4`, `avro`…), but not the Java sources and resources themselves.
+/// linked projects' effective POMs and generator inputs (`proto`, `antlr4`, `avro`…),
+/// excluding Java sources and resources.
 pub(super) fn prepare_fingerprint(
     root: &Path,
     reactor: &[&maven::MavenProject],
@@ -189,6 +189,10 @@ pub(super) fn prepare_fingerprint(
         for set in fs::read_dir(&src).into_iter().flatten().flatten() {
             for dir in fs::read_dir(set.path()).into_iter().flatten().flatten() {
                 let name = dir.file_name();
+                // Tomcat publishes the WAR's web root separately. Its edits need no Maven prepare run.
+                if project.packaging == "war" && set.file_name() == "main" && name == "webapp" {
+                    continue;
+                }
                 if dir.path().is_dir() && !matches!(name.to_str(), Some("java" | "resources")) {
                     inputs.push(dir.path());
                 }

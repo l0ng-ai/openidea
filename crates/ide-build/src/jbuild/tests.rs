@@ -38,6 +38,32 @@ fn build_output_tail_keeps_the_last_150_lines_across_streams() {
 }
 
 #[test]
+fn war_web_files_do_not_invalidate_the_java_build_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "pom.xml",
+        "<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version><packaging>war</packaging></project>",
+    );
+    let maven = maven::load(root);
+    let step = maven_build_step("mvn", &[], root);
+    let fingerprint = || {
+        model::prepare_fingerprint(root, &[&maven.projects[0]], &step, None, "test", &CancellationToken::new())
+            .unwrap()
+            .unwrap()
+    };
+    write(root, "src/main/webapp/index.jsp", "first");
+    write(root, "src/main/proto/service.proto", "original");
+    let before = fingerprint();
+    write(root, "src/main/webapp/index.jsp", "second");
+    write(root, "src/main/webapp/css/app.css", "body {}");
+    assert!(before == fingerprint());
+    write(root, "src/main/proto/service.proto", "changed");
+    assert!(before != fingerprint());
+}
+
+#[test]
 fn maven_resources_select_projects_by_coordinates_not_by_basedir() {
     // Maven reports absolute basedirs whose spelling can differ from the opened folder on Windows
     // (`D:/worktree/jxc/organ` against `d:\\worktree\\jxc`); coordinates always name a reactor project.
