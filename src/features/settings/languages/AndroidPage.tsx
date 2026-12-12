@@ -35,7 +35,6 @@ export function AndroidPage() {
   const [status, setStatus] = useState<{
     root: string;
     sdk: string;
-    attempt: number;
     value: AndroidSdkStatus | typeof FAILED;
   } | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -46,14 +45,23 @@ export function AndroidPage() {
     call(commands.androidSdkStatus())
       .catch(() => FAILED)
       .then((value) => {
-        if (request === latest.current) setStatus({ root, sdk, attempt, value });
+        if (request === latest.current) setStatus({ root, sdk, value });
       });
   }, [root, sdk, attempt]);
-  // A Gradle sync may change the compile SDKs the project needs.
-  useEffect(() => onIdeEvent("projectRootsChanged", () => setAttempt((n) => n + 1)), []);
+  // A Gradle sync may change the compile SDKs the project needs, its trust whether it gets the SDK;
+  // Reload Environment, an edited local.properties or an sdkmanager run happen outside this window.
+  useEffect(() => {
+    const again = () => setAttempt((n) => n + 1);
+    const disposers = [onIdeEvent("projectRootsChanged", again), onIdeEvent("projectTrustChanged", again)];
+    window.addEventListener("focus", again);
+    return () => {
+      for (const dispose of disposers) dispose();
+      window.removeEventListener("focus", again);
+    };
+  }, []);
 
-  // An answer for another project, an older value or an earlier attempt is not this one's.
-  const answer = status?.root === root && status.sdk === sdk && status.attempt === attempt ? status.value : undefined;
+  // An answer for another project or an older value is not this one's; the last one shows until the next arrives.
+  const answer = status?.root === root && status.sdk === sdk ? status.value : undefined;
   const failed = answer === FAILED;
   const current = failed ? null : answer;
   const detected = current && current.source !== "setting" ? current.path : null;
@@ -111,7 +119,7 @@ export function AndroidPage() {
                   {!current.applied && (
                     <>
                       {" · "}
-                      <T>Not applied: the project is not trusted or not an Android project</T>
+                      <T>Not applied yet: needs a trusted Android project and, after a change, a Gradle sync</T>
                     </>
                   )}
                 </>

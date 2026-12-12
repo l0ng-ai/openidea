@@ -113,45 +113,22 @@ fn default_sdk_dirs(env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<Pa
     if cfg!(target_os = "macos") { vec![home.join("Library/Android/sdk")] } else { vec![home.join("Android/Sdk")] }
 }
 
-/// `sdk.dir` of a `local.properties` text, unescaped (`C\:\\Android\\sdk` → `C:\Android\sdk`).
-/// The last assignment counts, as Java properties do, an empty one too.
+/// `sdk.dir` of a `local.properties` text, read as `java.util.Properties` does (so as Gradle does):
+/// unescaped (`C\:\\Android\\sdk` → `C:\Android\sdk`), the last assignment, an empty one too.
 pub fn sdk_dir(properties: &str) -> Option<String> {
-    let assigned = logical_lines(properties).iter().rev().find_map(|line| {
-        let rest = line.strip_prefix("sdk.dir")?;
-        // The key alone assigns an empty value.
-        if !rest.is_empty() && !rest.starts_with([' ', '\t', '=', ':']) {
-            return None;
-        }
-        let rest = rest.trim_start();
-        let value = rest.strip_prefix(['=', ':']).unwrap_or(rest).trim();
-        // UTF-16 units, as `\uXXXX` escapes name them (`Jos\u00e9`, a surrogate pair).
-        let mut out: Vec<u16> = Vec::new();
-        let mut chars = value.chars();
-        while let Some(c) = chars.next() {
-            if c != '\\' {
-                out.extend(c.encode_utf16(&mut [0; 2]).iter());
-                continue;
-            }
-            let escaped = chars.next()?;
-            let hex = chars.as_str().get(..4).filter(|h| escaped == 'u' && h.bytes().all(|b| b.is_ascii_hexdigit()));
-            if let Some(unit) = hex.and_then(|h| u16::from_str_radix(h, 16).ok()) {
-                out.push(unit);
-                chars = chars.as_str()[4..].chars();
-            } else {
-                out.extend(escaped.encode_utf16(&mut [0; 2]).iter());
-            }
-        }
-        Some(String::from_utf16_lossy(&out))
-    });
-    assigned.filter(|dir| !dir.is_empty())
+    let lines = logical_lines(properties);
+    let mut assigned = lines.iter().rev().map(|line| property(line));
+    assigned.find(|(key, _)| key == "sdk.dir").map(|(_, value)| value).filter(|dir| !dir.is_empty())
 }
 
-/// The lines of a Java properties text without their indentation, each joined with the ones it
+const PROPERTY_SPACE: [char; 3] = [' ', '\t', '\u{c}'];
+
+/// The lines of a properties text without their indentation, each joined with the ones it
 /// continues on (it ends in an unescaped `\`); a comment continues nowhere.
 fn logical_lines(properties: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut continued = false;
-    for line in properties.lines().map(str::trim_start) {
+    for line in properties.replace("\r\n", "\n").split(['\n', '\r']).map(|l| l.trim_start_matches(PROPERTY_SPACE)) {
         let comment = !continued && line.starts_with(['#', '!']);
         let continues = !comment && line.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
         let text = if continues { &line[..line.len() - 1] } else { line };
@@ -162,6 +139,50 @@ fn logical_lines(properties: &str) -> Vec<String> {
         continued = continues;
     }
     out
+}
+
+/// The key and the value of a logical line: the key ends at the first unescaped `=`, `:` or space.
+fn property(line: &str) -> (String, String) {
+    let mut escaped = false;
+    let end = line.find(|c: char| {
+        let ends = !escaped && (matches!(c, '=' | ':') || PROPERTY_SPACE.contains(&c));
+        escaped = c == '\\' && !escaped;
+        ends
+    });
+    let (key, rest) = line.split_at(end.unwrap_or(line.len()));
+    let rest = rest.trim_start_matches(PROPERTY_SPACE);
+    let value = rest.strip_prefix(['=', ':']).unwrap_or(rest).trim_start_matches(PROPERTY_SPACE);
+    (unescape(key), unescape(value))
+}
+
+fn unescape(text: &str) -> String {
+    // UTF-16 units, as `\uXXXX` escapes name them (`Jos\u00e9`, a surrogate pair).
+    let mut out: Vec<u16> = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '\\' => match chars.next() {
+                Some('u') => {
+                    let hex = chars.as_str().get(..4).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+                    if let Some(unit) = hex.and_then(|h| u16::from_str_radix(h, 16).ok()) {
+                        out.push(unit);
+                        chars = chars.as_str()[4..].chars();
+                        continue;
+                    }
+                    'u'
+                }
+                Some('t') => '\t',
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('f') => '\u{c}',
+                Some(c) => c,
+                None => break,
+            },
+            c => c,
+        };
+        out.extend(c.encode_utf16(&mut [0; 2]).iter());
+    }
+    String::from_utf16_lossy(&out)
 }
 
 /// What the Android SDK lacks for `platforms` (`android-36`): the `sdkmanager` packages, with
@@ -426,7 +447,12 @@ mod tests {
             "an escaped backslash, then u"
         );
         assert_eq!(sdk_dir(r"sdk.dir=/opt/\users/sdk").as_deref(), Some("/opt/users/sdk"), "no hex digits");
-        assert_eq!(sdk_dir("  sdk.dir : /opt/sdk ").as_deref(), Some("/opt/sdk"));
+        assert_eq!(sdk_dir("  sdk.dir : /opt/sdk").as_deref(), Some("/opt/sdk"));
+        assert_eq!(sdk_dir("sdk.dir=/opt/sdk ").as_deref(), Some("/opt/sdk "), "Gradle keeps the trailing space");
+        assert_eq!(sdk_dir(r"sdk\.dir=/opt/sdk").as_deref(), Some("/opt/sdk"), "an escaped key");
+        assert_eq!(sdk_dir("sdk.dir=/old\rsdk.dir=/new").as_deref(), Some("/new"), "old Mac line ends");
+        assert_eq!(sdk_dir("sdk.dir=/a\\\r\n  /b\r\nx=1").as_deref(), Some("/a/b"));
+        assert_eq!(sdk_dir(r"sdk\=dir=/x"), None);
         assert_eq!(sdk_dir("ndk.dir=/x\nsdk.dir="), None);
         assert_eq!(sdk_dir("sdk.dir=/old\n#sdk.dir=/off\nsdk.dir=/new\n").as_deref(), Some("/new"));
         assert_eq!(sdk_dir("sdk.dir=/old\nsdk.dir=\n"), None);

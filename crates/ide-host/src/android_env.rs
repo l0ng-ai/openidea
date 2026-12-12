@@ -24,108 +24,30 @@ fn properties_sdk(root: &Path, settings: &Settings) -> Option<PathBuf> {
     })
 }
 
-/// Whether `root` is an Android project: the SDK setting, or, of its linked Gradle builds, a
-/// `local.properties` (Android Studio writes one into every project), an Android module in the
-/// last sync, or a root or module build script naming an Android plugin. The scripts count before
-/// any sync: AGP needs the SDK to configure the build at all. A project without a Gradle build is
-/// none, and no file is read to tell: every project is checked while it opens.
+/// Whether the project's own settings name an SDK: it wants one even where no Android plugin is
+/// found (one applied by a convention plugin). The global setting says nothing about a project.
+fn names_own_sdk(project: &Project) -> bool {
+    let own = project.settings.layer(ide_workspace::settings::SettingsScope::Project);
+    !own.languages.android.sdk.trim().is_empty()
+}
+
+/// Whether `root` is an Android project: of its linked Gradle builds, an Android module in the last
+/// sync, or a root or module build script naming an Android plugin. The scripts count before any
+/// sync: AGP needs the SDK to configure the build at all. A `local.properties` doesn't: Gradle reads
+/// its `sdk.dir` itself. A project without a Gradle build is none, and no file is read to tell:
+/// every project is checked while it opens.
 fn is_android(root: &Path, cache: &Path, settings: &Settings) -> bool {
-    if !settings.languages.android.sdk.trim().is_empty() {
-        return true;
-    }
     let builds = ide_build::gradle::linked_dirs_cached(root, &settings.languages.java.gradle);
     !builds.is_empty()
-        && (properties_sdk(root, settings).is_some()
-            || !ide_build::android_modules(root, cache, settings).is_empty()
+        && (!ide_build::android_modules(root, cache, settings).is_empty()
             || builds.iter().any(|dir| scripts_name_android_plugin(&root.join(dir))))
 }
 
-/// A build's root build and settings scripts, then the build scripts of its direct subfolders
-/// (`app/build.gradle.kts`) and of the modules its settings script includes at any depth
-/// (`include(":feature:app")`). Version catalog aliases of an Android plugin count whatever
-/// their name (`alias(libs.plugins.mobileApp)`).
-fn scripts_name_android_plugin(root: &Path) -> bool {
-    let names = plugin_names(root);
-    let names_plugin = |dir: &Path, files: &[&str]| {
-        files
-            .iter()
-            .any(|f| std::fs::read_to_string(dir.join(f)).is_ok_and(|text| names_any(&without_comments(&text), &names)))
-    };
-    if names_plugin(root, ide_build::gradle::BUILD_FILES) {
-        return true;
-    }
-    let settings: String = ide_build::gradle::SETTINGS_FILES
-        .iter()
-        .filter_map(|f| std::fs::read_to_string(root.join(f)).ok())
-        .map(|text| without_comments(&text))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if names_any(&settings, &names) {
-        return true;
-    }
-    let skipped = |name: &str| name.starts_with('.') || ["build", "node_modules"].contains(&name);
-    let children = std::fs::read_dir(root).into_iter().flatten().flatten().filter_map(|e| {
-        let name = e.file_name().to_string_lossy().into_owned();
-        (!skipped(&name) && e.file_type().is_ok_and(|t| t.is_dir())).then(|| PathBuf::from(name))
-    });
-    let included =
-        included_dirs(&settings).filter(|d| !d.components().any(|c| skipped(&c.as_os_str().to_string_lossy())));
-    children.chain(included).any(|dir| names_plugin(&root.join(dir), ide_build::gradle::BUILD_FILES))
-}
-
-/// Folders of the Gradle paths a settings script names (`":feature:app"` → `feature/app`).
-fn included_dirs(settings: &str) -> impl Iterator<Item = PathBuf> + '_ {
-    string_literals(settings).into_iter().filter_map(|literal| {
-        let parts: Vec<&str> = literal.strip_prefix(':').unwrap_or(literal).split(':').collect();
-        let valid = |p: &&str| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
-        (literal.contains(':') && parts.iter().all(valid) && !parts.iter().any(|p| *p == ".." || *p == "."))
-            .then(|| parts.iter().collect())
-    })
-}
-
-/// The `"…"` / `'…'` literals of a Gradle script [without its comments](without_comments), each
-/// closed by its own quote.
-fn string_literals(script: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut rest = script;
-    while let Some(i) = rest.find(['"', '\'']) {
-        let Some(len) = literal_len(&rest[i..]) else { break };
-        out.push(&rest[i + 1..i + len - 1]);
-        rest = &rest[i + len..];
-    }
-    out
-}
-
-/// The length of the literal `text` starts with, quotes included: it closes at the first
-/// unescaped one (`"\""` is one literal).
-fn literal_len(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut i = 1;
-    while i < bytes.len() && bytes[i] != bytes[0] {
-        i += if bytes[i] == b'\\' { 2 } else { 1 };
-    }
-    (i < bytes.len()).then_some(i + 1)
-}
-
-/// A Gradle script without its `//` and `/* */` comments; those inside a literal (`"https://…"`) stay.
-fn without_comments(script: &str) -> String {
-    let mut out = String::with_capacity(script.len());
-    let mut rest = script;
-    while let Some(i) = rest.find(['"', '\'', '/']) {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        if rest.starts_with("//") {
-            rest = rest.find('\n').map_or("", |end| &rest[end..]);
-        } else if let Some(comment) = rest.strip_prefix("/*") {
-            out.push(' ');
-            rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
-        } else {
-            let len = if rest.starts_with('/') { 1 } else { literal_len(rest).unwrap_or(rest.len()) };
-            out.push_str(&rest[..len]);
-            rest = &rest[len..];
-        }
-    }
-    out + rest
+/// The scripts of the build in `dir` and of the modules it includes. Version catalog aliases of an
+/// Android plugin count whatever their name (`alias(libs.plugins.mobileApp)`).
+fn scripts_name_android_plugin(dir: &Path) -> bool {
+    let names = plugin_names(dir);
+    ide_build::gradle::scripts(dir).iter().any(|script| names_any(script, &names))
 }
 
 /// [`ANDROID_PLUGIN_NAMES`] and the accessors (`plugins.mobile.app`) of the project's version
@@ -192,8 +114,19 @@ fn names_any(script: &str, names: &[String]) -> bool {
 /// `Some` for a trusted Android project, with the SDK its children get when one is found. Only a
 /// trusted project's: the setting and `local.properties` live in the repository, and
 /// `platform-tools` goes first on `PATH`.
-fn detect(trusted: bool, root: &Path, cache: &Path, settings: &Settings) -> Option<Option<(PathBuf, SdkSource)>> {
-    (trusted && is_android(root, cache, settings)).then(|| resolve(root, settings))
+fn detect(project: &Project, settings: &Settings) -> Option<Option<(PathBuf, SdkSource)>> {
+    let trusted = project.is_trusted() && !project.light;
+    detect_in(trusted, names_own_sdk(project), &project.root, &project.build_cache_dir(), settings)
+}
+
+fn detect_in(
+    trusted: bool,
+    own_sdk: bool,
+    root: &Path,
+    cache: &Path,
+    settings: &Settings,
+) -> Option<Option<(PathBuf, SdkSource)>> {
+    (trusted && (own_sdk || is_android(root, cache, settings))).then(|| resolve(root, settings))
 }
 
 fn resolve(root: &Path, settings: &Settings) -> Option<(PathBuf, SdkSource)> {
@@ -256,7 +189,7 @@ pub fn apply(project: &Project) -> bool {
         dir: dir.into_os_string(),
         explicit: source == SdkSource::Setting,
     };
-    let detected = detect(project.is_trusted(), &project.root, &project.build_cache_dir(), &settings);
+    let detected = detect(project, &settings);
     let android = detected.is_some();
     let resolved = detected.flatten();
     let _commit = COMMIT.lock().unwrap_or_else(|e| e.into_inner());
@@ -327,7 +260,8 @@ pub struct AndroidSdkStatus {
     pub source: Option<String>,
     /// The variable of an `environment` source: `ANDROID_HOME` or `ANDROID_SDK_ROOT`.
     pub variable: Option<String>,
-    /// Whether the project's children get it: a trusted Android project's do.
+    /// Whether the project's children get it: a trusted Android project's do, from the next sync
+    /// when `local.properties` changed.
     pub applied: bool,
     /// The SDK Gradle uses instead of `path`, when `sdk.dir` of `local.properties` names another one.
     pub gradle_path: Option<String>,
@@ -371,7 +305,9 @@ pub fn status(project: &Project) -> AndroidSdkStatus {
         path: Some(sdk.to_string_lossy().into_owned()),
         source: Some(source.to_owned()),
         variable,
-        applied: detect(project.is_trusted() && !project.light, &project.root, &cache, &settings).is_some(),
+        applied: ide_core::project_env::android_vars(&project.root)
+            .first()
+            .is_some_and(|(_, applied)| same_dir(&project.root.join(applied), &sdk)),
         gradle_path: gradle.map(|dir| dir.to_string_lossy().into_owned()),
         missing,
         install_command,
@@ -393,17 +329,12 @@ fn problem(sdk: Option<&Path>, platforms: &[String]) -> Option<(&'static str, St
     if missing.is_empty() {
         return None;
     }
-    let install = ide_android::sdkmanager_command(sdk, &missing);
-    let install = install.map(|command| format!(" Install with: {command}")).unwrap_or_default();
     let (path, packages) = (sdk.display(), missing.join(", "));
-    Some(("Android SDK components missing", format!("The Android SDK at {path} lacks {packages}.{install}")))
-}
-
-/// [`problem`] of an Android project after a sync, which reported its modules or not: without an SDK
-/// (none found, or a configured folder that isn't there) the first sync fails before it can, while
-/// what an SDK lacks depends on the modules.
-fn report_after_sync(sdk: Option<&Path>, modules: bool, platforms: &[String]) -> Option<(&'static str, String)> {
-    if sdk.is_some_and(Path::is_dir) && !modules { None } else { problem(sdk, platforms) }
+    let body = match ide_android::sdkmanager_command(sdk, &missing) {
+        Some(command) => format!("The Android SDK at {path} lacks {packages}. Install with: {command}"),
+        None => format!("The Android SDK at {path} lacks {packages}."),
+    };
+    Some(("Android SDK components missing", body))
 }
 
 /// After a Gradle sync: applies the SDK (an Android module may have appeared) and reports what it lacks.
@@ -414,12 +345,12 @@ pub async fn after_gradle_sync(project: &Project) {
     let modules = ide_build::android_modules(&project.root, &cache, &settings);
     let platforms: Vec<String> =
         modules.iter().filter_map(|m| m.compile_sdk.as_deref()).map(ide_build::android::platform_dir).collect();
-    let report =
-        detect(project.is_trusted() && !project.light, &project.root, &cache, &settings).and_then(|resolved| {
-            // The `.envrc` may set an SDK the host resolves none for.
-            let sdk = gradle_sdk(&project.root, &settings, effective_sdk(resolved, &project.root).map(|(dir, _)| dir));
-            report_after_sync(sdk.as_deref(), !modules.is_empty(), &platforms)
-        });
+    let report = detect(project, &settings).and_then(|resolved| {
+        // The `.envrc` may set an SDK the host resolves none for.
+        let sdk = gradle_sdk(&project.root, &settings, effective_sdk(resolved, &project.root).map(|(dir, _)| dir));
+        // A failed first sync reports no module: what every project needs is checked all the same.
+        problem(sdk.as_deref(), &platforms)
+    });
     let mut reported = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
     // Closed, or restricted meanwhile.
     if project.closed.is_cancelled() || (report.is_some() && !project.is_trusted()) {
@@ -449,15 +380,19 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("settings.gradle"), "").unwrap();
         let mut settings = Settings::default();
-        assert_eq!(detect(true, &root, &cache, &settings).flatten(), None, "a plain project gets nothing");
+        assert_eq!(detect_in(true, false, &root, &cache, &settings).flatten(), None, "a plain project gets nothing");
+        std::fs::write(root.join("build.gradle"), "id 'com.android.application'").unwrap();
         // Escaped as Android Studio writes it (`C\:\\Users\\…` on Windows).
         let escaped = sdk.display().to_string().replace('\\', "\\\\").replace(':', "\\:");
         std::fs::write(root.join("local.properties"), format!("sdk.dir={escaped}\n")).unwrap();
-        assert_eq!(detect(true, &root, &cache, &settings).flatten(), Some((sdk.clone(), SdkSource::LocalProperties)));
-        assert_eq!(detect(false, &root, &cache, &settings), None, "untrusted: its `PATH` must not change");
+        assert_eq!(
+            detect_in(true, false, &root, &cache, &settings).flatten(),
+            Some((sdk.clone(), SdkSource::LocalProperties))
+        );
+        assert_eq!(detect_in(false, true, &root, &cache, &settings), None, "untrusted: its `PATH` must not change");
         let chosen = dir.path().join("chosen-sdk");
         settings.languages.android.sdk = chosen.to_string_lossy().into_owned();
-        assert_eq!(detect(true, &root, &cache, &settings).flatten(), Some((chosen, SdkSource::Setting)));
+        assert_eq!(detect_in(true, false, &root, &cache, &settings).flatten(), Some((chosen, SdkSource::Setting)));
     }
 
     #[test]
@@ -509,7 +444,8 @@ mod tests {
         std::fs::write(root.join("android/local.properties"), "sdk.dir=sdk\n").unwrap();
         assert_eq!(gradle_sdk(root, &settings, chosen()), Some(root.join("android/sdk")));
         assert_eq!(resolve(root, &settings).unwrap().1, SdkSource::Setting);
-        let detected = detect(true, root, &root.join("cache"), &Settings::default()).unwrap();
+        std::fs::write(root.join("android/build.gradle"), "id 'com.android.application'").unwrap();
+        let detected = detect_in(true, false, root, &root.join("cache"), &Settings::default()).unwrap();
         assert_eq!(detected, Some((root.join("android/sdk"), SdkSource::LocalProperties)));
     }
 
@@ -628,6 +564,18 @@ mod tests {
             };
             assert_eq!((home(&root), home(&worktrees)), (next.clone(), next), "no .envrc: {name}");
         }
+        // An edited `local.properties` reaches the children with the next sync.
+        project.settings.set(Scope, "languages.android.sdk", serde_json::json!("")).unwrap();
+        for (text, applied) in [("sdk.dir=sdk\n", true), ("sdk.dir=sdk-b\n", false)] {
+            std::fs::write(root.join("local.properties"), text).unwrap();
+            if applied {
+                apply(&project);
+            }
+            assert_eq!(status(&project).applied, applied, "{text}");
+        }
+        apply(&project);
+        assert!(status(&project).applied);
+        project.settings.set(Scope, "languages.android.sdk", serde_json::json!(setting)).unwrap();
         host.close_project("main");
         assert_eq!((home(&root), home(&worktrees)), (None, None), "closed");
         let project = host.open_project("main", &root).unwrap();
@@ -638,6 +586,32 @@ mod tests {
         assert_eq!((home(&root), home(&worktrees)), (None, None), "restricted");
         assert!(!status(&project).applied);
         host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_global_sdk_reaches_android_projects_only() {
+        use ide_workspace::settings::SettingsScope;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let host = crate::Host::new(crate::HostConfig::for_test(&base));
+        for (name, script, expected) in
+            [("jvm", "id 'java'", None), ("app", "id 'com.android.library'", Some("/global"))]
+        {
+            let root = base.join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("build.gradle"), script).unwrap();
+            host.trust.decide(&root, true, false).unwrap();
+            let project = host.open_project("main", &root).unwrap();
+            let home = || ide_core::project_env::android_vars(&root).first().map(|(_, v)| v.clone());
+            project.settings.set(SettingsScope::Global, "languages.android.sdk", serde_json::json!("/global")).unwrap();
+            apply(&project);
+            assert_eq!(home(), expected.map(Into::into), "{name}");
+            assert_eq!(status(&project).applied, expected.is_some(), "{name}");
+            project.settings.set(SettingsScope::Project, "languages.android.sdk", serde_json::json!("/own")).unwrap();
+            apply(&project);
+            assert_eq!(home(), Some("/own".into()), "{name}: its own setting");
+            host.close_project("main");
+        }
     }
 
     #[test]
@@ -711,11 +685,12 @@ mod tests {
 
     #[test]
     fn a_missing_sdk_is_reported_even_when_the_sync_found_no_module() {
-        assert_eq!(report_after_sync(None, false, &[]).unwrap().0, "Android SDK not found");
-        let empty = tempfile::tempdir().unwrap();
-        assert_eq!(report_after_sync(Some(empty.path()), false, &[]), None);
-        assert!(report_after_sync(Some(&empty.path().join("typo")), false, &[]).is_some(), "a folder that isn't there");
-        assert_eq!(report_after_sync(Some(empty.path()), true, &[]).unwrap().0, "Android SDK components missing");
+        assert_eq!(problem(None, &[]).unwrap().0, "Android SDK not found");
+        let dir = tempfile::tempdir().unwrap();
+        let (title, body) = problem(Some(dir.path()), &[]).unwrap();
+        assert_eq!(title, "Android SDK components missing");
+        assert!(body.contains("lacks platform-tools."), "no platform without a module: {body}");
+        assert!(problem(Some(&dir.path().join("typo")), &[]).is_some(), "a folder that isn't there");
     }
 
     #[test]
@@ -725,18 +700,19 @@ mod tests {
         std::fs::create_dir_all(root.join("android")).unwrap();
         std::fs::write(root.join("local.properties"), "sdk.dir=/opt/android\n").unwrap();
         let mut settings = Settings::default();
-        assert_eq!(detect(true, &root, &cache, &settings), None, "its files are not even read");
+        assert_eq!(detect_in(true, false, &root, &cache, &settings), None, "its files are not even read");
         // Flutter and React Native keep the Gradle build in a subfolder.
         std::fs::remove_file(root.join("local.properties")).unwrap();
         std::fs::write(root.join("android/build.gradle"), "classpath 'com.android.tools.build:gradle:8.13.2'").unwrap();
         ide_build::gradle::forget_build_dirs(&root);
-        assert!(detect(true, &root, &cache, &settings).is_some());
-        // The setting names an SDK for any project.
+        assert!(detect_in(true, false, &root, &cache, &settings).is_some());
+        // The project's own setting asks for an SDK whatever its builds are.
         std::fs::remove_file(root.join("android/build.gradle")).unwrap();
         ide_build::gradle::forget_build_dirs(&root);
-        assert_eq!(detect(true, &root, &cache, &settings), None);
+        assert_eq!(detect_in(true, false, &root, &cache, &settings), None);
         settings.languages.android.sdk = "/opt/android".into();
-        assert!(detect(true, &root, &cache, &settings).is_some());
+        assert!(detect_in(true, true, &root, &cache, &settings).is_some());
+        assert_eq!(detect_in(true, false, &root, &cache, &settings), None, "a global setting is no sign of Android");
     }
 
     #[test]
@@ -779,16 +755,23 @@ mod tests {
         assert!(is_android(&root, &cache, &Settings::default()));
         std::fs::write(&module, "plugins { alias(libs.plugins.jvm) }").unwrap();
         assert!(!is_android(&root, &cache, &Settings::default()), "a catalog alias of another plugin");
-        assert_eq!(included_dirs(r#"include(":a:b", "c", ":../x")"#).collect::<Vec<_>>(), [PathBuf::from("a/b")]);
-        // An apostrophe in a comment opens no literal; each literal closes on its own quote.
-        let commented = "// don't edit\n/* it's */ include(\":feature:app\", ':lib:x')\ninclude \"it's:odd\"";
-        assert_eq!(
-            included_dirs(&without_comments(commented)).collect::<Vec<_>>(),
-            [PathBuf::from("feature/app"), PathBuf::from("lib/x")]
-        );
-        // An escaped quote doesn't close its literal.
-        let escaped = "val quote = \"\\\"\"\ninclude(\":feature:app\")";
-        assert_eq!(included_dirs(escaped).collect::<Vec<_>>(), [PathBuf::from("feature/app")]);
+        // Beside the build, and in a folder of another name.
+        std::fs::create_dir_all(dir.path().join("flat")).unwrap();
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+        let android = "id 'com.android.application'";
+        for (settings, folder) in [
+            ("includeFlat 'flat'", dir.path().join("flat")),
+            ("include ':named'\nproject(':named').projectDir = file('elsewhere')", root.join("elsewhere")),
+        ] {
+            std::fs::remove_file(root.join("settings.gradle.kts")).ok();
+            std::fs::write(root.join("settings.gradle"), settings).unwrap();
+            assert!(!is_android(&root, &cache, &Settings::default()), "{settings}");
+            std::fs::write(folder.join("build.gradle"), android).unwrap();
+            assert!(is_android(&root, &cache, &Settings::default()), "{settings}");
+        }
+        // A sample the build does not include.
+        std::fs::write(root.join("settings.gradle"), "// include ':elsewhere'\n").unwrap();
+        assert!(!is_android(&root, &cache, &Settings::default()));
     }
 
     #[test]
@@ -851,7 +834,7 @@ mod tests {
         std::fs::write(dir.path().join("local.properties"), "apiKey=secret\n").unwrap();
         assert!(!is_android(dir.path(), dir.path(), &settings), "local.properties without sdk.dir");
         std::fs::write(dir.path().join("local.properties"), "sdk.dir=/opt/android\n").unwrap();
-        assert!(is_android(dir.path(), dir.path(), &settings), "Android Studio's local.properties");
+        assert!(!is_android(dir.path(), dir.path(), &settings), "Gradle reads its sdk.dir itself");
         std::fs::remove_file(dir.path().join("local.properties")).unwrap();
         std::fs::write(dir.path().join("build.gradle.kts"), r#"plugins { id("com.android.library") }"#).unwrap();
         assert!(is_android(dir.path(), dir.path(), &settings));

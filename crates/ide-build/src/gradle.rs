@@ -632,6 +632,14 @@ pub fn load_build(root: &Path, dir: &Path) -> Option<GradleModel> {
     Some(GradleModel { dir: rel(root, &dir), projects, java_version, command: wrapper(&dir), ..GradleModel::default() })
 }
 
+/// The settings script and the build scripts of the build in `dir` and of the modules it includes,
+/// without their comments.
+pub fn scripts(dir: &Path) -> Vec<String> {
+    let modules = load_build(dir, Path::new("")).map(|b| b.projects).unwrap_or_default();
+    let files = modules.into_iter().filter_map(|p| std::fs::read_to_string(dir.join(p.build_file?)).ok());
+    read_first(dir, SETTINGS_FILES).map(|(_, text)| text).into_iter().chain(files).map(|t| strip_comments(&t)).collect()
+}
+
 /// Validates user-selected build folders and stores a stable, deduplicated identity.
 pub fn normalize_linked_projects(root: &Path, dirs: &[String]) -> ide_core::IdeResult<Vec<String>> {
     let root = dunce::canonicalize(root)?;

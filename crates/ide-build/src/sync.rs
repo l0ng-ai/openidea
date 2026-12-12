@@ -633,6 +633,9 @@ pub fn sync_gradle_model(
     let projects = if out.success { parse_reported_projects(&out.text) } else { Vec::new() };
     // Hash the build files of the reported projects, or the model is stale right after the sync.
     gradle::merge_reported_projects(root, &mut model, &projects);
+    // Read and replaced in one go: a sync of another window that succeeded meanwhile is the last one.
+    static COMMIT: Mutex<()> = Mutex::new(());
+    let _commit = COMMIT.lock().unwrap_or_else(|e| e.into_inner());
     let last_android = if out.success {
         Vec::new()
     } else {

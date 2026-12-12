@@ -166,6 +166,24 @@ describe("Android settings page", () => {
     expect(await screen.findByText("The project's own setting")).toBeInTheDocument();
   });
 
+  it("looks again when its window gets the focus, keeping the last answer meanwhile", async () => {
+    const answer: AndroidSdkStatus = {
+      path: "/sdk-a",
+      source: "default",
+      variable: null,
+      applied: true,
+      gradlePath: null,
+      missing: [],
+      installCommand: null,
+    };
+    renderPage(answer);
+    expect(await screen.findByText("/sdk-a")).toBeInTheDocument();
+    status.current = { ...answer, path: "/sdk-b" };
+    fireEvent.focus(window);
+    expect(screen.getByText("/sdk-a")).toBeInTheDocument();
+    expect(await screen.findByText("/sdk-b")).toBeInTheDocument();
+  });
+
   it("tells a failed lookup from a missing SDK, and retries it", async () => {
     const lookup = vi.mocked((await import("@/platform/ipc")).commands.androidSdkStatus);
     lookup.mockResolvedValueOnce({
