@@ -310,6 +310,18 @@ fn on_network(r: &Repo) -> bool {
     ide_core::network_path::is_network_path(r.root())
 }
 
+// The path alone cannot distinguish a mounted share from a local volume on macOS.
+#[cfg(target_os = "macos")]
+fn local_volume(root: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(root.as_os_str().as_bytes()) else { return false };
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: path is NUL-terminated and statfs initializes info on success.
+    unsafe {
+        libc::statfs(path.as_ptr(), info.as_mut_ptr()) == 0 && info.assume_init().f_flags & libc::MNT_LOCAL as u32 != 0
+    }
+}
+
 fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
     gix_entries(r, ignored, &[])
 }
@@ -344,6 +356,17 @@ fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResu
         .index_worktree_rewrites(None)
         .index_worktree_submodules(gix::status::Submodule::AsConfigured { check_dirty: true })
         .tree_index_track_renames(staged_renames());
+    // On local macOS volumes, parallel stat calls beyond six workers cost both
+    // CPU and wall time. Leave remote mounts and pathspec reads alone.
+    #[cfg(target_os = "macos")]
+    let platform = platform.index_worktree_options_mut(|opts| {
+        if patterns.is_empty()
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() > 6)
+            && local_volume(r.root())
+        {
+            opts.thread_limit = Some(6);
+        }
+    });
     // Literal pathspecs, as the Git command line runs these with `--literal-pathspecs`: a `*`
     // or `[` in a file name names that file, not a pattern. A path naming a folder still
     // covers what is below it (gitoxide matches the prefix at a `/`).
