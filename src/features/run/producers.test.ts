@@ -1357,7 +1357,7 @@ describe("Android local unit tests", () => {
       sourceFolders: sets[name]!.flatMap((s) => [`${module}/src/${s}/java`, `${module}/src/${s}/kotlin`]),
     }));
   /** The model after a sync: `:app` with flavors, `:core` without, and a plain JVM module. */
-  const sync = (app = "testFreeDebugUnitTest") => {
+  const sync = (app = "testFreeDebugUnitTest", folders = FOLDERS) => {
     const project = (dir: string, testTasks: { name: string; sourceFolders: string[] }[]) => ({
       path: `:${dir}`,
       name: dir,
@@ -1366,10 +1366,11 @@ describe("Android local unit tests", () => {
       tasks: [],
       build: null,
       testTasks,
+      android: dir !== "jvm",
     });
     const core = { testDebugUnitTest: ["test", "testDebug"], testReleaseUnitTest: ["test", "testRelease"] };
     const projects = [
-      project("app", tasks("app", FOLDERS, app)),
+      project("app", folders[app] ? tasks("app", folders, app) : []),
       project("core", tasks("core", core, "testDebugUnitTest")),
       project("jvm", [{ name: "test", sourceFolders: ["jvm/src/test/kotlin"] }]),
     ];
@@ -1440,6 +1441,22 @@ describe("Android local unit tests", () => {
     expect(markers(TIER)).toHaveLength(4);
     // Not an Android module: an ordinary source set of that name.
     expect(file("jvm/src/androidTest/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
+  });
+
+  it("offer no run for a folder only variants without unit tests hold, as release with AGP 9", () => {
+    const { testFreeDebugUnitTest, testPaidDebugUnitTest } = FOLDERS;
+    sync("testPaidDebugUnitTest", { testFreeDebugUnitTest, testPaidDebugUnitTest } as Record<string, string[]>);
+    expect(file(TIER)!.args[0]).toBe(":app:testPaidDebugUnitTest");
+    expect(at("app/src/testPaidRelease/kotlin/demo/TierTest.kt", 6)).toBeUndefined();
+    expect(at("app/src/testRelease/kotlin/demo/TierTest.kt", 4)).toBeUndefined();
+  });
+
+  it("offer no run in an Android module without unit tests", () => {
+    sync("none");
+    expect(at(TIER, 6)).toBeUndefined();
+    expect(folder("app/src/test/kotlin/demo")).toBeUndefined();
+    expect(at("app/src/androidTest/kotlin/demo/TierTest.kt", 6)).toBeUndefined();
+    expect(file("jvm/src/test/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
   });
 
   it("give JUnit configurations the module's task without a file to look up", () => {

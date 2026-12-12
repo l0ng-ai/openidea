@@ -904,6 +904,14 @@ mod tests {
         apply_gradle_cache(root, &cache, &mut model);
         assert!(model.sync_error.is_some());
         assert!(model.projects.iter().any(|p| p.path == ":lib"), "the scripts still list the other modules");
+        // A module only Gradle saw (a computed include) keeps its unit test tasks too.
+        std::fs::write(root.join("settings.gradle"), "include 'lib'").unwrap();
+        let model = crate::load_linked(root, &cache, None, &Default::default(), &Default::default());
+        let projects = &model.gradle[0].projects;
+        let app = projects.iter().find(|p| p.path == ":app").unwrap();
+        assert!(app.android);
+        assert_eq!(app.test_tasks.as_ref().unwrap()[0].name, "testDebugUnitTest");
+        assert!(projects.iter().any(|p| p.path == ":lib" && !p.android));
         assert!(sync(lib).is_empty(), "a successful sync confirms the removal");
         assert!(sync(fail).is_empty());
     }

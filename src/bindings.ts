@@ -11558,6 +11558,8 @@ export type GradleProject = {
 	build?: string | null,
 	/**  The project's `Test` tasks, or null before Gradle reports the project. */
 	testTasks?: GradleTestTask[] | null,
+	/**  Whether the last sync reported an Android plugin in the project. */
+	android?: boolean,
 };
 
 /**  IDEA's "Build and run using" for Gradle builds; IDEA defaults to Gradle. */

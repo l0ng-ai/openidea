@@ -236,9 +236,14 @@ export function runGutter(ctx: EditorDocContext): Extension {
   const detector = ViewPlugin.fromClass(
     class {
       timer: ReturnType<typeof setTimeout> | undefined;
+      // Only the build model tells an Android module, whose device tests have no Run icon.
+      readonly offModel = /\.(java|kt)$/.test(path)
+        ? useBuildModel.subscribe((s, prev) => {
+            if (s.model !== prev.model) this.schedule(0);
+          })
+        : () => {};
       readonly unsubscribe: () => void;
       readonly offServers: () => void;
-      readonly offModel: () => void;
       resolving = false;
       destroyed = false;
       constructor(readonly view: EditorView) {
@@ -247,12 +252,6 @@ export function runGutter(ctx: EditorDocContext): Extension {
           retryNegativeInheritedMain();
           this.schedule(0);
         });
-        // Only the build model tells an Android module, whose device tests have no Run entry.
-        this.offModel = /\.(java|kt)$/.test(path)
-          ? useBuildModel.subscribe((s, prev) => {
-              if (s.model !== prev.model) this.schedule(0);
-            })
-          : () => {};
         // Redraw the markers with the new results (the gutter recomputes them on any update).
         this.unsubscribe = onTestStatesChanged(() => {
           if (view.state.field(targetsField).length) view.dispatch({ effects: testStatesChanged.of(null) });
@@ -288,10 +287,10 @@ export function runGutter(ctx: EditorDocContext): Extension {
           .finally(() => (this.resolving = false));
       }
       destroy() {
+        this.offModel();
         clearTimeout(this.timer);
         this.destroyed = true;
         this.offServers();
-        this.offModel();
         this.unsubscribe();
       }
     },

@@ -114,6 +114,10 @@ pub struct GradleProject {
     #[serde(default)]
     #[specta(optional)]
     pub test_tasks: Option<Vec<GradleTestTask>>,
+    /// Whether the last sync reported an Android plugin in the project.
+    #[serde(default)]
+    #[specta(optional)]
+    pub android: bool,
 }
 
 /// A `Test` task and the source folders of the source sets whose test classes it runs.
@@ -415,6 +419,7 @@ fn project_at(root: &Path, path: String, name: String, pdir: &Path) -> GradlePro
         resolvable_configurations: None,
         build: None,
         test_tasks: None,
+        android: false,
     }
 }
 
@@ -537,6 +542,18 @@ pub enum ReportedRoot {
     Hidden,
 }
 
+pub(crate) fn reported_project(root: &Path, p: &ReportedProject, name: String) -> GradleProject {
+    let mut project = project_at(root, p.path.clone(), name, Path::new(&p.dir));
+    // buildSrc is built before the build, never addressable as `:buildSrc:<task>`.
+    if p.build.as_deref().is_some_and(|b| b.ends_with(":buildSrc")) {
+        project.tasks.clear();
+    }
+    project.resolvable_configurations = p.resolvable_configurations.clone();
+    project.build = p.build.clone();
+    project.test_tasks = Some(test_tasks(root, p));
+    project
+}
+
 /// Replaces the statically read projects with the ones Gradle reported (root first):
 /// settings scripts may compute their projects, which no static reading sees.
 pub fn merge_reported_projects(root: &Path, model: &mut GradleModel, reported: &[ReportedProject]) {
@@ -551,15 +568,7 @@ pub fn merge_reported_projects(root: &Path, model: &mut GradleModel, reported: &
                 ":" => root_name.clone().unwrap_or_default(),
                 path => path.rsplit(':').next().unwrap_or_default().to_owned(),
             };
-            let mut project = project_at(root, p.path.clone(), name, Path::new(&p.dir));
-            // buildSrc is built before the build, never addressable as `:buildSrc:<task>`.
-            if p.build.as_deref().is_some_and(|b| b.ends_with(":buildSrc")) {
-                project.tasks.clear();
-            }
-            project.resolvable_configurations = p.resolvable_configurations.clone();
-            project.build = p.build.clone();
-            project.test_tasks = Some(test_tasks(root, p));
-            project
+            reported_project(root, p, name)
         })
         .collect();
     // Each build reports its projects when it is evaluated (nested builds first).

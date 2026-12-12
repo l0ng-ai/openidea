@@ -5,15 +5,22 @@ const slashes = (path: string) => path.replace(/\\/g, "/");
 
 const gradleProjects = (): GradleProject[] => (useBuildModel.getState().model?.gradle ?? []).flatMap((g) => g.projects);
 
-const testTasksOf = (module: string) =>
-  gradleProjects().find((p) => slashes(p.dir) === slashes(module))?.testTasks ?? [];
+const projectOf = (module: string) => gradleProjects().find((p) => slashes(p.dir) === slashes(module));
+
+/** The `Test` tasks running the source folder that holds `path` (project-relative). */
+function tasksHolding(module: string, path: string) {
+  const target = slashes(path);
+  const holds = (folder: string) => target === slashes(folder) || target.startsWith(`${slashes(folder)}/`);
+  return (projectOf(module)?.testTasks ?? []).filter((t) => t.sourceFolders.some(holds));
+}
 
 /**
  * The unit test task of an Android module's selected build variant (`testFreeDebugUnitTest`, which
  * the model lists first); undefined for other modules. Its `test` only starts every variant's
  * task, and takes no `--tests`.
  */
-const androidUnitTestTask = (module: string) => testTasksOf(module).find((t) => /^test.+UnitTest$/.test(t.name))?.name;
+const androidUnitTestTask = (module: string) =>
+  projectOf(module)?.testTasks?.find((t) => /^test.+UnitTest$/.test(t.name))?.name;
 
 /**
  * The `Test` task running the tests under `path` (project-relative) in the Gradle project in
@@ -22,19 +29,23 @@ const androidUnitTestTask = (module: string) => testTasksOf(module).find((t) => 
  * it runs the same folder as another task.
  */
 function testTaskFor(module: string, path: string | undefined): string {
-  const tasks = testTasksOf(module);
-  const fallback = tasks.some((t) => t.name === "test") ? "test" : (androidUnitTestTask(module) ?? "test");
+  const named = projectOf(module)?.testTasks?.some((t) => t.name === "test");
+  const fallback = named ? "test" : (androidUnitTestTask(module) ?? "test");
   if (path === undefined) return fallback;
-  const target = slashes(path);
-  const holds = (folder: string) => target === slashes(folder) || target.startsWith(`${slashes(folder)}/`);
-  const holding = tasks.filter((t) => t.sourceFolders.some(holds));
+  const holding = tasksHolding(module, path);
   return holding.find((t) => t.name === "test")?.name ?? holding[0]?.name ?? fallback;
 }
 
-/** A test of an Android module that runs on a device (`src/androidTest`), which no `Test` task runs. */
-export function isAndroidDeviceTest(module: string, path: string): boolean {
+/**
+ * Whether no Gradle task can run the test at `path` of an Android module: it needs a device
+ * (`src/androidTest`), only variants without unit tests hold it (`src/testRelease` with AGP 9), or
+ * the module has no unit tests at all.
+ */
+export function androidTestUnavailable(module: string, path: string): boolean {
+  if (!projectOf(module)?.android || tasksHolding(module, path).length) return false;
   return (
-    /(^|\/)src\/android(Instrumented)?Test[^/]*\//.test(slashes(path)) && androidUnitTestTask(module) !== undefined
+    androidUnitTestTask(module) === undefined ||
+    /(^|\/)src\/(android(Instrumented)?Test|test[A-Z])[^/]*(\/|$)/.test(slashes(path))
   );
 }
 
