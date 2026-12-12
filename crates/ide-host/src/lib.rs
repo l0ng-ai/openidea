@@ -439,12 +439,21 @@ impl Host {
         unique(self.projects.read().values().cloned())
     }
 
-    /// The project of `window` (or of the window owning it).
     /// The windows that have a project open.
     pub fn windows(&self) -> Vec<String> {
         self.projects.read().keys().cloned().collect()
     }
 
+    /// Keep the existing project alive without forwarding events to an inactive view.
+    /// Like a window, the holder is released with `close_project_detached`.
+    pub fn retain_project(&self, project: &Arc<Project>, holder: &str) {
+        let mut projects = self.projects.write();
+        if !projects.contains_key(holder) && project.views.attach(holder, Arc::new(ide_core::NullSink)) {
+            projects.insert(holder.to_owned(), project.clone());
+        }
+    }
+
+    /// The project of `window` (or of the window owning it).
     pub fn project(&self, window: &str) -> IdeResult<Arc<Project>> {
         self.projects
             .read()
@@ -1075,6 +1084,33 @@ mod tests {
         host.close_project("mobile-a-main");
         assert!(!ops::project::project_shared(&host, "main"));
         host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retained_project_survives_switch_and_disconnect_until_explicit_close() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let (a, b) = (base.join("a"), base.join("b"));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let phone = "mobile-a-main";
+        let first = host.open_project(phone, &a).unwrap();
+        host.retain_project(&first, "held-a");
+        assert!(ops::project::project_shared(&host, phone));
+        let second = host.open_project(phone, &b).unwrap();
+        host.retain_project(&second, "held-b");
+        assert!(Arc::ptr_eq(&host.open_project(phone, &a).unwrap(), &first));
+        host.retain_project(&first, "held-a");
+        host.close_project(phone);
+        assert_eq!(first.views.windows(), ["held-a"]);
+        assert_eq!(host.projects().len(), 2);
+        host.close_project("held-a");
+        assert!(first.closed.is_cancelled());
+        assert!(!second.closed.is_cancelled());
+        host.retain_project(&first, "held-a");
+        assert!(host.project("held-a").is_err());
+        host.close_project("held-b");
     }
 
     async fn minimal_debug_adapter<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(

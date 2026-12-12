@@ -1,11 +1,14 @@
 /** The phone app: pairing and the project list first, then the workbench of the chosen project. */
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { mountWindowRoot } from "../windowBoot";
-import { registerAction } from "@/platform/actions";
+import { registerActions } from "@/platform/actions";
 import { closeProject, confirmLeaveProject, useProject } from "@/platform/project";
 import { onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { maybeEditorService } from "@/workbench/contributions";
-import { closingPhoneProject, forgetPhoneProject } from "./project";
+import { tx } from "@/platform/i18n";
+import { ask, showError } from "@/workbench/messages";
+import { forgetPhoneProject, lastPhoneProject } from "./project";
+import { closeOnDesktop, phoneServes, phoneError, reloadPhoneSession } from "./route";
 import { PhoneGate } from "./PhoneGate";
 import { installPhoneViewport } from "./viewport";
 import { installAndroidSystemBars } from "./systemBars";
@@ -31,29 +34,72 @@ function PhoneApp() {
   }, []);
 
   useEffect(() => {
-    return registerAction({
-      id: "phone.projectsAndConnections",
-      title: "Switch Project…",
-      category: "File",
-      icon: "remote",
-      run: async () => {
-        if (!(await confirmLeaveProject(false))) return;
-        // The list is already there; the desktop closes the project meanwhile.
+    async function leave(saveConfirmed = false) {
+      if (!(await confirmLeaveProject(false, saveConfirmed))) return false;
+      try {
+        await closeProject();
         forgetPhoneProject();
         setPicking(true);
-        const close = closeProject().catch((error: unknown) => {
-          maybeEditorService()?.cancelClose?.();
-          console.warn("cannot close the project", error);
-        });
-        closingPhoneProject(close);
-        await close;
+        return true;
+      } catch (error) {
+        maybeEditorService()?.cancelClose?.();
+        throw error;
+      }
+    }
+
+    return registerActions([
+      {
+        id: "phone.projectsAndConnections",
+        title: "Switch Project…",
+        category: "File",
+        icon: "remote",
+        run: async () => {
+          try {
+            await leave();
+          } catch (e) {
+            await showError(tx("Switch Project…"), phoneError(e));
+          }
+        },
       },
-    });
+      {
+        id: "phone.closeProject",
+        hidden: true,
+        title: "Close Project",
+        category: "File",
+        icon: "close",
+        run: async ({ arg }) => {
+          const current = lastPhoneProject();
+          const project = useProject.getState().project;
+          const target = arg ?? { path: current, name: project?.displayName || project?.name };
+          if (typeof target !== "object" || !("path" in target) || !("name" in target)) return;
+          const { path, name } = target;
+          if (typeof path !== "string" || typeof name !== "string") return;
+          try {
+            // Direct hosts and older desktops only support detaching the current view.
+            if (!phoneServes("mobile_close_project")) {
+              if (path === current) await leave();
+              return;
+            }
+            const result = await ask({
+              title: tx`Close Project '${name}'?`,
+              body: tx`This also closes the project on the computer and saves changes. Processes stop and agent tasks pause when the last view closes.`,
+              buttons: [{ id: "close", label: tx`Close Project`, primary: true }],
+              icon: "warning",
+            });
+            if (result.button !== "close" || current !== lastPhoneProject()) return;
+            if (path === current && !(await leave(true))) return;
+            await closeOnDesktop(path);
+          } catch (e) {
+            await showError(tx("Close Project"), phoneError(e));
+          }
+        },
+      },
+    ]);
   }, []);
 
   useEffect(() => {
     if (picking) return;
-    return onIdeEvent("remoteConnectionLost", () => location.reload());
+    return onIdeEvent("remoteConnectionLost", reloadPhoneSession);
   }, [picking]);
 
   const opened = async (project: ProjectInfo) => {

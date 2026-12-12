@@ -189,15 +189,6 @@
   margin: var(--space-2) var(--space-1) 0;
   line-height: 1.4;
 }
-.hosts {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.hosts > button {
-  width: 100%;
-}
 /* Scanning: the camera runs behind the webview, so everything but the viewfinder, its hint
    and Cancel goes transparent. */
 :global(html[data-phone-scanning]),
@@ -250,7 +241,4 @@
 }
 .closed .project > svg:first-child {
   color: var(--fg-subtle);
-}
-.sectionGap {
-  margin-top: 28px;
 }

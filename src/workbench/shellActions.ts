@@ -1,6 +1,7 @@
 import { showBackgroundTasks } from "./StatusBar";
 import { executeAction, getAction, registerActions } from "@/platform/actions";
 import { call, commands, isCancelled, isTauri } from "@/platform/ipc";
+import { projectLocation } from "@/platform/remote";
 import { confirmProjectTrust } from "@/platform/projectTrust";
 import { closeProject, confirmLeaveProject, openProject, useProject } from "@/platform/project";
 import { runSearchFieldCommand, showContextMenu } from "@/ui";
@@ -71,11 +72,20 @@ export function registerShellActions(): () => void {
       title: "Close Project",
       category: "File",
       when: "projectOpen",
-      // `confirmed`: a paired phone closes the project here and has asked already; save instead of asking.
       run: async ({ arg }) => {
-        if (!useProject.getState().project) return;
-        if (arg === "confirmed") await maybeEditorService()?.saveAll({ skipUntitled: true });
-        else if (!(await confirmLeaveProject(false))) return;
+        if (import.meta.env.VITE_OPENIDEA_PHONE) {
+          await executeAction("phone.closeProject");
+          return;
+        }
+        // A paired phone confirms one location. The window may have switched since then.
+        const current = () => projectLocation(useProject.getState().project?.root);
+        const target = current();
+        if (!target || (typeof arg === "string" && arg !== target)) return;
+        if (!(await confirmLeaveProject(false, arg === target))) return;
+        if (current() !== target) {
+          maybeEditorService()?.cancelClose?.();
+          return;
+        }
         try {
           await closeProject();
         } catch (e) {

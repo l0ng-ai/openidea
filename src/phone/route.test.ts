@@ -63,3 +63,19 @@ it("discards a queued search when its project closes", async () => {
   await expect(discovery).rejects.toMatchObject({ kind: "cancelled" });
   expect(backend.invoke).toHaveBeenCalledTimes(1);
 });
+
+it.each([true, false])("only requests retention on desktops supporting explicit close (%s)", async (supported) => {
+  routeToDesktop({
+    id: "test",
+    desktop: "test",
+    host: false,
+    os: "linux",
+    home: "/",
+    commands: supported ? ["open_project", "mobile_close_project"] : ["open_project"],
+  });
+  const route = backend.install.mock.lastCall![0];
+  await route("open_project", { path: "/project" });
+  expect(JSON.parse(backend.invoke.mock.lastCall![1].args)).toEqual(
+    supported ? { path: "/project", keepOpen: true } : { path: "/project" },
+  );
+});
