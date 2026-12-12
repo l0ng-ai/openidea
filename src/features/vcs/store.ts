@@ -302,14 +302,34 @@ export function onConflictsCleared(fn: (files: FileStatus[]) => void) {
   conflictsClearedListener = fn;
 }
 
+/**
+ * A file rewritten every few hundred ms makes the watcher send a batch that often; restarting the
+ * delay on each one would hold every queued refresh until the writes stop. Like the backend
+ * watcher's MAX_DELAY, a queued refresh waits at most this long after the first request.
+ */
+const MAX_REFRESH_WAIT = 1000;
+let refreshDue = 0;
+
+function armTimer(delay: number) {
+  const now = Date.now();
+  if (timer === undefined) refreshDue = now + MAX_REFRESH_WAIT;
+  clearTimeout(timer);
+  timer = setTimeout(
+    () => {
+      timer = undefined;
+      void runScheduled();
+    },
+    Math.max(0, Math.min(delay, refreshDue - now)),
+  );
+}
+
 export function scheduleRefresh(delay = 200, checkRefs = true) {
   if (!useVcs.getState().available) return;
   pendingFull = true;
   pendingRefs ||= checkRefs;
   pendingPaths.clear();
   pendingRepoRoots.clear();
-  clearTimeout(timer);
-  timer = setTimeout(() => void runScheduled(), delay);
+  armTimer(delay);
 }
 
 /**
@@ -334,8 +354,7 @@ export function scheduleRepoRefresh(root: string, delay = 200) {
       scheduleRefresh(delay, true);
       return;
     }
-    clearTimeout(timer);
-    timer = setTimeout(() => void runScheduled(), delay);
+    armTimer(delay);
     return;
   }
   scheduleRefresh(delay, true);
@@ -349,8 +368,7 @@ export function scheduleRepoRefresh(root: string, delay = 200) {
 export function schedulePathsRefresh(paths: readonly string[], delay = 250) {
   if (!useVcs.getState().available || pendingFull) return;
   for (const path of paths) pendingPaths.add(path);
-  clearTimeout(timer);
-  timer = setTimeout(() => void runScheduled(), delay);
+  armTimer(delay);
 }
 
 let frozen = 0;
@@ -376,6 +394,10 @@ export function freezeLocalChanges(): () => void {
 }
 
 async function runScheduled(): Promise<void> {
+  // A follow-up run takes what the armed timer was waiting for; left armed, the timer would find
+  // an empty queue, which reads as a full refresh.
+  clearTimeout(timer);
+  timer = undefined;
   if (frozen > 0) {
     heldWhileFrozen = true;
     pendingPaths.clear();
@@ -400,7 +422,10 @@ async function runScheduled(): Promise<void> {
       pendingPaths.clear();
     }
     const s = useVcs.getState();
-    if (!s.statusLoaded || s.unavailableRoots.length > 0 || repos.length >= s.roots.length) {
+    // The backend reads a nested repository's root as an entry of the repository around it, so a
+    // scoped read of that root would drop the nested repository's changes.
+    const nested = repos.some((r) => s.roots.some((o) => o !== r && repoOf(r, [o])));
+    if (!s.statusLoaded || s.unavailableRoots.length > 0 || repos.length >= s.roots.length || nested) {
       return refreshStatus(pendingRefs);
     }
     return refreshStatus(pendingRefs, repos);
@@ -876,6 +901,7 @@ export function installVcsStore(): () => void {
     pendingRefs = false;
     pendingFull = false;
     clearTimeout(timer);
+    timer = undefined;
     pendingPaths.clear();
     pendingRepoRoots.clear();
     useVcs.setState({ ...initial, available, root, version: useVcs.getState().version + 1 });
@@ -925,6 +951,7 @@ export function installVcsStore(): () => void {
     offSettings();
     if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
     clearTimeout(timer);
+    timer = undefined;
     unsubProject();
     offVcs();
     offFs();
