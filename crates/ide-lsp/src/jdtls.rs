@@ -47,7 +47,7 @@ pub(crate) fn ready_by() -> tokio::time::Instant {
 /// A workspace build of a large multi-module project can take far longer than
 /// an editor request; the user can always cancel the launch waiting on it.
 const BUILD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long to retry while the project is still being imported. The first import of a large
 /// multi-module Maven project takes minutes, and m2e only registers the aggregator project at
 /// the very end, so this must cover it rather than a few seconds.

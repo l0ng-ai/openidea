@@ -619,6 +619,11 @@ struct Decoding {
     can_reload: bool,
 }
 
+enum VirtualTextOrigin {
+    ServerRead(ide_core::ServerId),
+    LocalRead(Option<ide_core::ServerId>),
+}
+
 impl Decoding {
     /// Text the server decoded itself: no raw bytes here to re-read.
     fn server_text() -> Self {
@@ -5090,13 +5095,10 @@ impl LspManager {
                     continue;
                 }
             };
-            if scheme == "jdt" {
-                self.note_jdt_text(uri, t.server.id);
-            }
             // jdtls decodes attached sources itself: its attachment encoding is
             // the document's real charset, and editable ones can be re-decoded.
             let decoding = if scheme == "jdt" && t.server.name == jdtls::SERVER && !virtual_doc::is_decompiled(&text) {
-                match self.jdt_source_attachment(uri).await {
+                match self.jdt_source_attachment(uri, Some(t)).await {
                     Some(att) if att.path.is_some() => Decoding {
                         encoding: att.encoding.unwrap_or_else(|| "utf-8".into()),
                         has_bom: false,
@@ -5107,11 +5109,15 @@ impl LspManager {
             } else {
                 Decoding::server_text()
             };
-            if scheme == "jdt" {
-                // Again: a concurrent read that another server answered may have finished meanwhile.
-                self.note_jdt_text(uri, t.server.id);
-            }
-            return Ok(self.store_virtual(uri, text, None, description, &languages, Some(t.server.id), decoding));
+            return Ok(self.store_virtual(
+                uri,
+                text,
+                None,
+                description,
+                &languages,
+                VirtualTextOrigin::ServerRead(t.server.id),
+                decoding,
+            ));
         }
         if jar_class && error.is_none() {
             return Err(IdeError::not_found(format!(
@@ -5131,7 +5137,7 @@ impl LspManager {
         title: Option<String>,
         description: Option<String>,
         languages: &[LanguageId],
-        server: Option<ide_core::ServerId>,
+        origin: VirtualTextOrigin,
         decoding: Decoding,
     ) -> VirtualDocument {
         let decompiled = if virtual_doc::scheme(uri) == "csharp" {
@@ -5160,11 +5166,25 @@ impl LspManager {
             has_bom: decoding.has_bom,
             can_reload_encoding: decoding.can_reload,
         };
+        let stamp = virtual_doc::archive_modified(uri);
+        let mut cache = self.virtual_docs.lock();
+        let server = match origin {
+            VirtualTextOrigin::ServerRead(server) => {
+                if virtual_doc::scheme(uri) == "jdt" {
+                    // Two first reads may be served by different instances. Both callers
+                    // must show the same text and use the same attachment and server.
+                    if let Some(shown) = cache.get(uri) {
+                        return shown.clone();
+                    }
+                    self.note_jdt_text(uri, server);
+                }
+                Some(server)
+            }
+            VirtualTextOrigin::LocalRead(server) => server,
+        };
         if let Some(server) = server {
             self.virtual_origins.lock().entry(uri.to_owned()).or_insert(server);
         }
-        let stamp = virtual_doc::archive_modified(uri);
-        let mut cache = self.virtual_docs.lock();
         let mut stamps = self.virtual_stamps.lock();
         if cache.len() >= VIRTUAL_CACHE_LIMIT {
             cache.clear();
@@ -5188,7 +5208,7 @@ impl LspManager {
             Some(title),
             None,
             &[],
-            self.origin_server(uri).map(|s| s.id),
+            VirtualTextOrigin::LocalRead(self.origin_server(uri).map(|s| s.id)),
             Decoding { encoding: loaded.encoding, has_bom: loaded.has_bom, can_reload: true },
         )
     }
@@ -5216,16 +5236,23 @@ impl LspManager {
 
     /// The source attachment the jdtls serving `jdt:` class `uri` resolves; `None` when the
     /// command is unavailable or the class's container cannot be queried.
-    async fn jdt_source_attachment(&self, uri: &str) -> Option<SourceAttachment> {
-        let result = self
-            .jdt_class_command(
-                uri,
-                "java.project.resolveSourceAttachment",
-                vec![json!({ "classFileUri": uri })],
-                &CancellationToken::new(),
-            )
-            .await
-            .ok()?;
+    async fn jdt_source_attachment(&self, uri: &str, text_server: Option<&Target>) -> Option<SourceAttachment> {
+        const COMMAND: &str = "java.project.resolveSourceAttachment";
+        let arguments = vec![json!({ "classFileUri": uri })];
+        let result: Value = match text_server {
+            Some(target) => {
+                self.call(
+                    target,
+                    "workspace/executeCommand",
+                    json!({ "command": COMMAND, "arguments": arguments }),
+                    None,
+                    jdtls::COMMAND_TIMEOUT,
+                )
+                .await
+            }
+            None => self.jdt_class_command(uri, COMMAND, arguments, &CancellationToken::new()).await,
+        }
+        .ok()?;
         if result.get("errorMessage").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
             return None;
         }
@@ -5264,7 +5291,7 @@ impl LspManager {
     /// so the new encoding is not visible immediately after the update.
     async fn wait_for_jdt_source_encoding(&self, uri: &str, encoding: &str, until: tokio::time::Instant) -> bool {
         loop {
-            match self.jdt_source_attachment(uri).await {
+            match self.jdt_source_attachment(uri, None).await {
                 Some(att) if att.encoding.as_deref() == Some(encoding) => return true,
                 _ if tokio::time::Instant::now() < until => {
                     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -5296,7 +5323,7 @@ impl LspManager {
                 Ok(self.store_jar_entry(uri, entry, loaded))
             }
             "jdt" if self.jdt_text_server(uri).is_none_or(|s| s.name == jdtls::SERVER) => {
-                let Some(att) = self.jdt_source_attachment(uri).await else {
+                let Some(att) = self.jdt_source_attachment(uri, None).await else {
                     return Err(IdeError::unavailable("jdtls cannot resolve the source attachment of this class"));
                 };
                 let Some(path) = att.path else {
@@ -5343,7 +5370,7 @@ impl LspManager {
                         None,
                         None,
                         &[],
-                        self.origin_server(uri).map(|s| s.id),
+                        VirtualTextOrigin::LocalRead(self.origin_server(uri).map(|s| s.id)),
                         Decoding { encoding: loaded.encoding, has_bom: loaded.has_bom, can_reload: true },
                     ));
                 }
@@ -6089,6 +6116,40 @@ mod external_go_routing_tests {
 #[cfg(test)]
 mod jdt_origin_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn concurrent_jdt_class_reads_keep_the_first_text_and_owner() {
+        let workspace = tempfile::tempdir().unwrap();
+        let languages = Arc::new(LanguageRegistry::load(None).unwrap());
+        let manager = LspManager::new(workspace.path().to_owned(), languages, Arc::new(|_: ide_core::IdeEvent| {}));
+        let language = LanguageId::new("java");
+        let config = manager.languages.get(&language).unwrap();
+        let root = workspace.path();
+        let module = root.join("app");
+        std::fs::create_dir(&module).unwrap();
+        std::fs::write(module.join("pom.xml"), "").unwrap();
+        let jdtls = config.language_servers.iter().find(|s| s.name == "jdtls").unwrap();
+        let first = manager.server_for(jdtls, &language, &module.join("A.java"));
+        let second = manager.server_for(jdtls, &language, &root.join("B.java"));
+        assert_ne!(first.id, second.id);
+        let uri = "jdt://contents/lib.jar/p/A.java?=demo/%5C/m2%5C/lib.jar%3Cp%28A.class";
+        let save = |text: &str, server, encoding: &str| {
+            manager.store_virtual(
+                uri,
+                text.to_owned(),
+                None,
+                None,
+                std::slice::from_ref(&language),
+                VirtualTextOrigin::ServerRead(server),
+                Decoding { encoding: encoding.to_owned(), has_bom: false, can_reload: true },
+            )
+        };
+
+        let shown = save("class A { /* first */ }", first.id, "gbk");
+        let late = save("class A { /* second */ }", second.id, "utf-8");
+        assert_eq!((late.text, late.encoding), (shown.text, shown.encoding));
+        assert_eq!(manager.jdt_text_server(uri).map(|s| s.id), Some(first.id));
+    }
 
     // A late answer from a removed instance must not replace the origin its successor recorded.
     #[tokio::test]
