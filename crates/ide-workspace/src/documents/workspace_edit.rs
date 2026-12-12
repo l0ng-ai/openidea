@@ -1185,7 +1185,9 @@ fn in_place_hook(stage: &str, scratch: &Path) -> std::io::Result<()> {
 /// it held are read through the same handle and kept on disk in `scratch`, named after the path's
 /// `index` in `paths.json`, before the truncate:
 /// a failed write is put back from them, and after a crash they stay there. Another file found
-/// at the path is refused and left as it is.
+/// at the path is refused and left as it is. Not `ide_vfs::save_file`: the write must use the
+/// handle whose identity was checked, the copy belongs in the crash-safe snapshot folder, and
+/// `save_file` refuses read-only files that delete-and-copy restores.
 fn restore_in_place(
     path: &Path,
     file: FileIdentity,
