@@ -36,7 +36,7 @@ import {
   type MenuItem,
   T,
 } from "@/ui";
-import { CapabilityReason, RISK_LABEL, sortByRisk, capabilityDescription } from "./consent";
+import { CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
 import { formatDownloads, groupMarket, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
@@ -76,7 +76,7 @@ import { createPortal } from "react-dom";
 import styles from "./PluginsPage.module.css";
 import { pluginsBackend } from "./backend";
 import { confirm } from "@/workbench/messages";
-import { tx, useI18n } from "@/platform/i18n";
+import { tx, useI18n, useTx } from "@/platform/i18n";
 import { PluginMarkdown, localizePluginText } from "./pluginMarkdown";
 
 const STATUS: Record<
@@ -115,7 +115,10 @@ const POINT_TITLES: Record<string, string> = {
   locales: "Translations",
 };
 
-const pointTitle = (point: string) => uiPoint(point)?.title ?? POINT_TITLES[point] ?? point;
+function pointTitle(point: string) {
+  const title = uiPoint(point)?.title ?? POINT_TITLES[point];
+  return title ? tx(title) : point;
+}
 
 export const NO_REPOSITORY = "There is no online plugin repository";
 
@@ -298,6 +301,10 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
   );
 }
 
+function installActionLabel(name: string, update: boolean) {
+  return update ? tx`Update ${name}` : tx`Install ${name}`;
+}
+
 function CatalogButton({ entry, compact }: { entry: CatalogPlugin; compact?: boolean }) {
   const plugins = usePlugins((s) => s.plugins);
   const installing = usePlugins((s) => s.installing);
@@ -312,7 +319,7 @@ function CatalogButton({ entry, compact }: { entry: CatalogPlugin; compact?: boo
       variant={compact ? "secondary" : "primary"}
       disabled={installing || !!entry.problem}
       title={entry.problem ?? undefined}
-      aria-label={`${label} ${entry.name}`}
+      aria-label={installActionLabel(entry.name, state === "update")}
       onClick={(e) => {
         e.stopPropagation();
         void installFromDisk(entry.path);
@@ -360,7 +367,7 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
   return (
     <>
       {plugin.depends.length > 0 && (
-        <Section title="Requires">
+        <Section title={tx("Requires")}>
           <ul className={styles.items} aria-label={tx("Required plugins")}>
             {plugin.depends.map((dep) => (
               <li key={dep.id} className={styles.item}>
@@ -369,14 +376,14 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
                   {dep.version ? ` ${dep.version}` : ""}
                   {dep.optional ? ` ${tx("(optional)")}` : ""}
                 </span>
-                <Badge tone={DEPENDENCY_STATE[dep.state].tone}>{DEPENDENCY_STATE[dep.state].label}</Badge>
+                <Badge tone={DEPENDENCY_STATE[dep.state].tone}>{tx(DEPENDENCY_STATE[dep.state].label)}</Badge>
               </li>
             ))}
           </ul>
         </Section>
       )}
       {plugin.dependents.length > 0 && (
-        <Section title="Required by">
+        <Section title={tx("Required by")}>
           <ul className={styles.items} aria-label={tx("Plugins that require this one")}>
             {plugin.dependents.map((dependent) => (
               <li key={dependent.id} className={styles.item}>
@@ -388,7 +395,7 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
         </Section>
       )}
       {plugin.extensionPoints.length > 0 && (
-        <Section title="Extension points">
+        <Section title={tx("Extension points")}>
           <ul className={styles.items} aria-label={tx("Extension points this plugin offers")}>
             {plugin.extensionPoints.map((point) => (
               <li key={point.id} className={styles.item}>
@@ -493,7 +500,7 @@ function CapabilityRow({ cap, children, program }: { cap: CapabilityInfo; childr
       <div className={styles.capabilityHeader}>
         {children}
         <span className={styles.mono}>{cap.id}</span>
-        <Badge tone={RISK_LABEL[cap.risk].tone}>{RISK_LABEL[cap.risk].label}</Badge>
+        <RiskBadge risk={cap.risk} />
       </div>
       <p className={styles.capabilityDescription}>{capabilityDescription(cap)}</p>
       <CapabilityReason cap={cap} />
@@ -637,7 +644,7 @@ function NetSettingRow({
     <li className={styles.capabilityItem}>
       <div className={styles.capabilityHeader}>
         <span className={styles.mono}>{label}</span>
-        <Badge tone={RISK_LABEL.medium.tone}>{RISK_LABEL.medium.label}</Badge>
+        <RiskBadge risk="medium" />
       </div>
       {pending ? (
         <>
@@ -718,7 +725,7 @@ function NetHostRow({ plugin, host, disabled }: { plugin: PluginInfo; host: stri
     <li className={styles.capabilityItem}>
       <div className={styles.capabilityHeader}>
         <span className={styles.mono}>{`net:${host}`}</span>
-        <Badge tone={RISK_LABEL.medium.tone}>{RISK_LABEL.medium.label}</Badge>
+        <RiskBadge risk="medium" />
       </div>
       <p className={styles.capabilityDescription}>
         {tx("Allowed when the plugin asked at first use. Remove it to be asked again.")}
@@ -876,7 +883,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
 
       <Relations plugin={plugin} />
 
-      <Section title="Permissions" anchor="permissions">
+      <Section title={tx("Permissions")} anchor="permissions">
         <CapabilityList plugin={plugin} busy={busy} />
       </Section>
 
@@ -885,7 +892,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
       ))}
 
       {plugin.hasCode && plugin.stats.activations > 0 && (
-        <Section title="Statistics">
+        <Section title={tx("Statistics")}>
           <div className={styles.muted}>
             {tx`Activated ${plugin.stats.activations}× (last in ${(plugin.stats.activationMs ?? 0).toFixed(1)} ms), ${plugin.stats.calls} calls, ${plugin.stats.errors} errors, slowest ${(plugin.stats.maxCallMs ?? 0).toFixed(1)} ms`}
           </div>
@@ -898,7 +905,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   );
 
   return (
-    <div className={styles.details} aria-label={`${plugin.name} details`}>
+    <div className={styles.details} aria-label={tx`${plugin.name} details`}>
       <header className={styles.header}>
         <div className={clsx(styles.detailHeader, styles.installedHeader)}>
           <div className={styles.detailIdentity}>
@@ -918,7 +925,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
                 )}
               </div>
               <div className={styles.titleLine}>
-                <Badge tone={status.tone}>{status.label}</Badge>
+                <Badge tone={status.tone}>{tx(status.label)}</Badge>
                 {plugin.source !== "installed" && (
                   <Badge tone="warning">
                     {plugin.source === "linked" ? tx("Linked plugin") : tx("Project plugin")}
@@ -969,7 +976,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
                 {tx`Roll Back to ${plugin.previousVersion}`}
               </Button>
             )}
-            {busy && <Spinner size={14} label="Working" />}
+            {busy && <Spinner size={14} label={tx("Working")} />}
           </div>
         )}
       </header>
@@ -1024,7 +1031,7 @@ function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
         )}
       </dl>
       {entry.capabilities.length > 0 && (
-        <Section title="Permissions">
+        <Section title={tx("Permissions")}>
           <ul className={styles.items}>
             {sortByRisk(entry.capabilities).map((c) => (
               <CapabilityRow key={c.id} cap={c} />
@@ -1035,7 +1042,7 @@ function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
     </>
   );
   return (
-    <div className={styles.details} aria-label={`${entry.name} details`}>
+    <div className={styles.details} aria-label={tx`${entry.name} details`}>
       <header className={styles.header}>
         <h2 className={styles.title}>{entry.name}</h2>
         {entry.authors.length > 0 && <div className={styles.authors}>{vendorOf(entry.authors)}</div>}
@@ -1247,7 +1254,7 @@ function MarketAction({
       variant={update || !compact || selected ? "primary" : "secondary"}
       className={selected && !update ? styles.selectedInstall : undefined}
       disabled={downloading}
-      aria-label={compact ? `${update ? tx("Update") : tx("Install")} ${entry.name}` : undefined}
+      aria-label={compact ? installActionLabel(entry.name, update) : undefined}
       onClick={(e) => {
         e.stopPropagation();
         void installFromMarket(entry.id).then((id) => id && onInstalled?.(id));
@@ -1374,7 +1381,7 @@ function MarketDetails({
         )}
       </dl>
       {(entry.capabilities?.length ?? 0) > 0 && (
-        <Section title="Permissions">
+        <Section title={tx("Permissions")}>
           <ul className={styles.items}>
             {(entry.capabilities ?? []).map((c) => (
               <li key={c} className={clsx(styles.item, styles.mono)}>
@@ -1387,7 +1394,7 @@ function MarketDetails({
     </>
   );
   return (
-    <div className={styles.details} aria-label={`${entry.name} details`}>
+    <div className={styles.details} aria-label={tx`${entry.name} details`}>
       <header className={styles.detailHeader}>
         <div className={styles.detailIdentity}>
           <PluginIcon id={entry.id} icon={entry.icon} name={entry.name} detail />
@@ -1461,6 +1468,7 @@ function useSuggestions(market: readonly MarketPlugin[] | null): Map<string, str
  * `initialTab` picks the one shown first (the marketplace by default).
  */
 export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab } = {}) {
+  const tx = useTx();
   const {
     plugins,
     loaded,
@@ -1628,7 +1636,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
         ]}
       />
       {(loading || installing || downloading) && (
-        <Spinner size={14} label={installing || downloading ? "Installing plugin" : "Loading plugins"} />
+        <Spinner size={14} label={installing || downloading ? tx("Installing plugin") : tx("Loading plugins")} />
       )}
       <IconButton icon="settings" title="Manage Plugins" aria-haspopup="menu" onClick={openGear} />
     </div>
@@ -1665,9 +1673,9 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
           </div>
           {tab === "installed" ? (
             <ul className={styles.list} aria-label={tx("Installed plugins")}>
-              {installedGroup("installed", "Installed", downloaded)}
-              {installedGroup("linked", "Linked for development", linked)}
-              {installedGroup("dev", "Project (.openidea/plugins)", dev)}
+              {installedGroup("installed", tx("Installed"), downloaded)}
+              {installedGroup("linked", tx("Linked for development"), linked)}
+              {installedGroup("dev", tx("Project (.openidea/plugins)"), dev)}
               {loaded && shown.length === 0 && (
                 <li className={styles.listEmpty}>
                   {plugins.length === 0 ? tx("No plugins installed.") : tx("No plugins match.")}
@@ -1706,7 +1714,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
               />
               {catalogShown.length > 0 && (
                 <ListHeader
-                  title="Local"
+                  title={tx("Local")}
                   count={catalogShown.length}
                   collapsed={collapsed.has("local")}
                   onToggle={() => toggleGroup("local")}

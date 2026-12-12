@@ -2,13 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getContext } from "./context";
 import { executeAction, isActionKeyEnabled, registerAction } from "./actions";
 import { commands } from "./ipc";
-import { dirname, openProject, relativeDir, useProject } from "./project";
+import {
+  dirname,
+  openLightEdit,
+  openLightEditUntitled,
+  openProject,
+  provideProjectDraftFlush,
+  relativeDir,
+  useProject,
+} from "./project";
 import { confirmProjectTrust } from "./projectTrust";
 
 vi.mock("./projectTrust", () => ({ confirmProjectTrust: vi.fn(async () => {}) }));
 vi.mock("./ipc", async (original) => ({
   ...(await original<typeof import("./ipc")>()),
-  commands: { openProject: vi.fn(), projectCurrent: vi.fn() },
+  commands: { openProject: vi.fn(), projectCurrent: vi.fn(), lightEditOpen: vi.fn(), lightEditOpenUntitled: vi.fn() },
 }));
 
 type BackendProject = NonNullable<Awaited<ReturnType<typeof commands.projectCurrent>>>;
@@ -21,6 +29,15 @@ const old: BackendProject = {
   settings: {} as BackendProject["settings"],
 };
 const next: BackendProject = { ...old, root: "/new", name: "new", displayName: "new" };
+
+function openReply() {
+  type Reply = Awaited<ReturnType<typeof commands.openProject>>;
+  let resolve!: (reply: Reply) => void;
+  const promise = new Promise<Reply>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -60,11 +77,114 @@ it.each([old, null, next])("reconciles a failed open with the backend's remainin
   if (current === old) expect(useProject.getState().project).toBe(old);
 });
 
+it("keeps the current project when an open fails and the backend state is unavailable", async () => {
+  vi.mocked(commands.openProject).mockRejectedValue(new Error("cannot open project"));
+  vi.mocked(commands.projectCurrent).mockRejectedValue(new Error("query failed"));
+  await expect(openProject(next.root)).rejects.toThrow("cannot open project");
+  expect(commands.projectCurrent).toHaveBeenCalledOnce();
+  expect(useProject.getState().project).toBe(old);
+});
+
 it("leaves the current project alone when trust is cancelled", async () => {
   vi.mocked(confirmProjectTrust).mockRejectedValueOnce(new Error("cancelled"));
   await expect(openProject(next.root)).rejects.toThrow("cancelled");
   expect(commands.openProject).not.toHaveBeenCalled();
   expect(useProject.getState()).toMatchObject({ project: old, opening: false, openingPath: null });
+});
+
+it("keeps editor input frozen throughout the final draft flush and project open", async () => {
+  let finish!: (value: Awaited<ReturnType<typeof commands.openProject>>) => void;
+  vi.mocked(commands.openProject).mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  const dispose = provideProjectDraftFlush(async () => {
+    expect(document.body.hasAttribute("inert")).toBe(true);
+    expect(commands.openProject).not.toHaveBeenCalled();
+  });
+  try {
+    const opening = openProject(next.root);
+    await vi.waitFor(() => expect(commands.openProject).toHaveBeenCalled());
+    expect(document.body.hasAttribute("inert")).toBe(true);
+    finish({ status: "ok", data: next });
+    await opening;
+    expect(document.body.hasAttribute("inert")).toBe(false);
+  } finally {
+    dispose();
+  }
+});
+
+it("keeps the active project when the final flush fails before the open command", async () => {
+  vi.mocked(commands.projectCurrent).mockRejectedValue(new Error("query failed"));
+  const dispose = provideProjectDraftFlush(async () => {
+    throw new Error("draft still pending");
+  });
+  try {
+    await expect(openProject(next.root)).rejects.toThrow("draft still pending");
+    expect(commands.openProject).not.toHaveBeenCalled();
+    expect(commands.projectCurrent).not.toHaveBeenCalled();
+    expect(useProject.getState()).toMatchObject({ project: old, opening: false, openingPath: null });
+    expect(document.body.hasAttribute("inert")).toBe(false);
+  } finally {
+    dispose();
+  }
+});
+
+it.each(["file", "untitled"] as const)(
+  "keeps carried draft keys after flushing before a LightEdit %s open",
+  async (kind) => {
+    const command = kind === "file" ? commands.lightEditOpen : commands.lightEditOpenUntitled;
+    const carriedUntitled = { "untitled:Untitled-1": "untitled:Untitled-2" };
+    vi.mocked(command).mockResolvedValue({ status: "ok", data: { settings: next.settings, carriedUntitled } });
+    const flush = vi.fn(async () => {
+      expect(document.body.hasAttribute("inert")).toBe(true);
+      expect(command).not.toHaveBeenCalled();
+    });
+    const dispose = provideProjectDraftFlush(flush);
+    try {
+      await (kind === "file" ? openLightEdit("/loose.txt") : openLightEditUntitled());
+      expect(flush).toHaveBeenCalledOnce();
+      expect(command).toHaveBeenCalledOnce();
+      expect(useProject.getState()).toMatchObject({
+        project: null,
+        lightEdit: true,
+        lightEditCarriedUntitled: carriedUntitled,
+      });
+      expect(document.body.hasAttribute("inert")).toBe(false);
+    } finally {
+      dispose();
+      useProject.setState({ lightEdit: false, lightEditCarriedUntitled: undefined });
+    }
+  },
+);
+
+it("serializes overlapping opens and restores input when both have settled", async () => {
+  const last = { ...next, root: "/last" };
+  const firstReply = openReply();
+  const lastReply = openReply();
+  vi.mocked(commands.openProject).mockReturnValueOnce(firstReply.promise).mockReturnValueOnce(lastReply.promise);
+  const flush = vi.fn(async () => {});
+  const dispose = provideProjectDraftFlush(flush);
+  const first = openProject(next.root);
+  const second = openProject(last.root);
+  try {
+    await vi.waitFor(() => expect(commands.openProject).toHaveBeenCalledWith(next.root));
+    expect(commands.openProject).toHaveBeenCalledTimes(1);
+    expect(document.body.hasAttribute("inert")).toBe(true);
+    firstReply.resolve({ status: "ok", data: next });
+    await first;
+    expect(useProject.getState().project).toBe(next);
+    await vi.waitFor(() => expect(commands.openProject).toHaveBeenLastCalledWith(last.root));
+    expect(document.body.hasAttribute("inert")).toBe(true);
+    lastReply.resolve({ status: "ok", data: last });
+    await second;
+    expect(flush).toHaveBeenCalledTimes(2);
+    expect(useProject.getState()).toMatchObject({ project: last, opening: false, openingPath: null });
+    expect(document.body.hasAttribute("inert")).toBe(false);
+  } finally {
+    firstReply.resolve({ status: "ok", data: next });
+    lastReply.resolve({ status: "ok", data: last });
+    await Promise.allSettled([first, second]);
+    document.body.removeAttribute("inert");
+    dispose();
+  }
 });
 
 describe("relativeDir", () => {

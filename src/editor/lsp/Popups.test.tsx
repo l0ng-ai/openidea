@@ -6,6 +6,7 @@ import { useI18n } from "@/platform/i18n";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import * as openUrl from "@/platform/openUrl";
 import { usePlatform } from "@/platform/platformInfo";
+import "./semantic/kotlin";
 
 const openFile = vi.fn(async () => undefined);
 const show = vi.fn();
@@ -240,6 +241,30 @@ describe("documentation", () => {
 
   it("asks about the declared name when a link points at the start of a declaration", () => {
     expect(hoverCandidates("export class Foo extends Bar {", 0)).toEqual([0, 13, 25]);
+  });
+
+  it("lays out a long Kotlin data class one property per line, leaving KDoc examples alone", async () => {
+    const fields = [
+      "val region: String",
+      "val tags: Map<String, List<Pair<Int, String>>> = ...",
+      'val service: String? = "door, to door"',
+      "val onChange: (Int, String) -> Unit = ...",
+    ];
+    const signature = `data class DeliveryOptions(${fields.join(", ")})`;
+    const fence = ["```kotlin", signature, "```"].join("\n");
+    const markup = { kind: "markdown" as const, value: [fence, "Example", fence].join("\n\n") };
+    openPopup({
+      kind: "doc",
+      anchor: { x: 0, y: 0 },
+      entries: [{ markup, language: "kotlin" }],
+      index: 0,
+      themeClasses: "",
+    });
+    render(<LspPopups />);
+    await vi.waitFor(() => expect(document.querySelectorAll("[data-lsp-doc] pre code")).toHaveLength(2));
+    const [declaration, example] = document.querySelectorAll("[data-lsp-doc] pre code");
+    expect(declaration!.textContent).toBe(`data class DeliveryOptions(\n    ${fields.join(",\n    ")}\n)`);
+    expect(example!.textContent).toBe(signature);
   });
 
   it("walks the popup history with ← / → and opens the source with F4", async () => {

@@ -284,10 +284,10 @@ html[data-os="windows"] {
   --git-annotations-last-commit: var(--fg-emphasis);
   --git-branch-changed: var(--accent);
   --git-head-tags: var(--accent);
-  --git-local-branch: var(--accent);
-  --git-master-with-remote: var(--accent);
-  --git-master-without-remote: var(--accent);
-  --git-tracking-branch: var(--accent);
+  --git-local-branch: var(--fg-muted);
+  --git-master-with-remote: var(--fg-muted);
+  --git-master-without-remote: var(--fg-muted);
+  --git-tracking-branch: var(--fg-muted);
 
   /* terminal / console ANSI palette */
   --ansi-black: #000000;

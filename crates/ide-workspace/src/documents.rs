@@ -853,8 +853,12 @@ impl Documents {
         if let Some(info) = self.reopen(&key) {
             return Ok(info);
         }
+        self.create_untitled_locked(key, "", false, 1)
+    }
+
+    fn create_untitled_locked(&self, key: PathBuf, text: &str, dirty: bool, refs: u32) -> IdeResult<DocumentInfo> {
         let defaults = self.file_defaults();
-        let mut doc = Document::new("");
+        let mut doc = Document::new(text);
         doc.set_line_ending(defaults.line_ending);
         let state = DocState {
             path: key.clone(),
@@ -870,7 +874,7 @@ impl Documents {
             editorconfig: None,
             observed: true,
             binary: false,
-            dirty: false,
+            dirty,
             can_reload_encoding: false,
             encoding_chosen: false,
             encoding_unsaved: false,
@@ -887,14 +891,11 @@ impl Documents {
         let id = {
             let mut reg = self.registry.lock();
             if reg.by_key.contains_key(&key) {
-                // Lost a race with a concurrent open of the same untitled buffer.
-                drop(reg);
-                drop(st);
-                return self.reopen(&key).ok_or_else(|| IdeError::internal("document vanished while opening"));
+                return Err(IdeError::internal("untitled document key already in use"));
             }
             let id = DocId::next();
             reg.by_key.insert(key.clone(), id);
-            reg.docs.insert(id, RegEntry { slot: slot.clone(), refs: 1, keys: vec![key], syncable_path: None });
+            reg.docs.insert(id, RegEntry { slot: slot.clone(), refs, keys: vec![key], syncable_path: None });
             id
         };
         let info = Self::info(id, &st);
@@ -1175,7 +1176,7 @@ impl Documents {
     /// Writes the document with its original encoding, BOM and line ending.
     /// A clean document is not rewritten.
     pub fn save(&self, doc: DocId) -> IdeResult<()> {
-        self.with_doc(doc, |st| self.write(doc, st))
+        self.with_doc(doc, |st| self.write(doc, st)).map(|_| ())
     }
 
     /// An automatic save (switching tabs, the window losing focus): `false` when the file changed
@@ -1186,7 +1187,7 @@ impl Documents {
             if st.dirty && st.disk_conflict {
                 return Ok(false);
             }
-            self.write(doc, st).map(|()| true)
+            self.write(doc, st).map(|_| true)
         })
     }
 
@@ -1220,10 +1221,11 @@ impl Documents {
         });
     }
 
-    fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<()> {
+    /// The bytes written, `None` when the document needed no save.
+    fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<Option<Vec<u8>>> {
         {
             if !st.dirty || st.uri.is_some() {
-                return Ok(());
+                return Ok(None);
             }
             let (mtime, bytes) = Self::save_buffer(st, &st.path)?;
             st.synced(mtime, disk_len(&st.path));
@@ -1234,7 +1236,7 @@ impl Documents {
                     o.saved(doc, &st.path, &text, &bytes);
                 }
             }
-            Ok(())
+            Ok(Some(bytes))
         }
     }
 
@@ -1689,9 +1691,8 @@ impl Documents {
         self.with_doc(doc, |st| Ok(is_untitled(&st.path)))
     }
 
-    /// The open untitled buffers: `(key, text, dirty)` — they belong to the
-    /// window rather than a project, and [`Documents::restore_untitled_buffer`]
-    /// carries them into a project's fresh document registry.
+    /// The open untitled buffers as `(key, text, dirty)`, for the last window
+    /// to carry when it leaves the project's document registry.
     pub fn untitled_buffers(&self) -> Vec<(String, String, bool)> {
         let slots: Vec<Slot> = self.registry.lock().docs.values().map(|e| e.slot.clone()).collect();
         let mut out = Vec::new();
@@ -1705,18 +1706,16 @@ impl Documents {
     }
 
     /// Recreates an untitled buffer carried over from the window's previous
-    /// project: same key, same text, same dirty flag.
-    pub fn restore_untitled_buffer(&self, key: &str, text: &str, dirty: bool) -> IdeResult<()> {
-        let info = self.open_untitled(Some(key))?;
-        if info.text != text {
-            self.replace_all(info.id, text)?;
-        }
-        // `replace_all` marks the buffer dirty; the carried flag is authoritative.
-        self.with_doc(info.id, |st| {
-            self.set_dirty(info.id, st, dirty);
-            Ok(())
-        })?;
-        Ok(())
+    /// project. Returns the key to reopen, allocating a fresh name on collision.
+    pub fn restore_untitled_buffer(&self, key: &str, text: &str, dirty: bool) -> IdeResult<String> {
+        let _operation = self.operations.lock();
+        let preferred = PathBuf::from(key);
+        let actual =
+            if self.registry.lock().by_key.contains_key(&preferred) { self.next_untitled_key() } else { preferred };
+        // The tab acquires the first reference when it reopens this key.
+        let key = actual.to_string_lossy().into_owned();
+        self.create_untitled_locked(actual, text, dirty, 0)?;
+        Ok(key)
     }
 
     /// Re-decoded content of a virtual document ("Reload with Encoding"):
@@ -1821,6 +1820,21 @@ impl Documents {
         self.sync_open_documents(false, |path| !is_watched(path));
     }
 
+    /// A file watcher dropped events: re-checks the open files it covers (under the path they
+    /// were opened with or its canonical form) the way their own events would have, so a
+    /// matching `(mtime, length)` stamp is not trusted.
+    pub fn on_events_dropped(&self, covers: impl Fn(&Path) -> bool) {
+        let paths: Vec<PathBuf> = self
+            .registry
+            .lock()
+            .docs
+            .values()
+            .filter(|entry| entry.keys.iter().any(|key| covers(key)))
+            .filter_map(|entry| entry.syncable_path.clone())
+            .collect();
+        self.reload_from_disk(&paths, false, false);
+    }
+
     fn sync_open_documents(&self, force_clean: bool, include: impl Fn(&Path) -> bool) {
         let slots: Vec<Slot> = self.registry.lock().docs.values().map(|e| e.slot.clone()).collect();
         let paths: Vec<PathBuf> = slots
@@ -1862,8 +1876,11 @@ impl Documents {
                 // Native-to-ascii properties documents and dirty documents keep the stamp
                 // dedup: the former's disk bytes legitimately differ from the buffer text,
                 // the latter, and a reported conflict, warn once per disk state.
+                // An unchanged empty file has nothing to compare; re-decoding it would drop the
+                // encoding and BOM that opening chose from the file defaults.
                 if unchanged
-                    && (st.disk_conflict
+                    && (meta.len() == 0
+                        || st.disk_conflict
                         || ((!force_clean || st.dirty)
                             && (dedup
                                 || st.dirty

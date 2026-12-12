@@ -4770,29 +4770,10 @@ impl AgentManager {
                 AgentChangesView::SinceStart | AgentChangesView::LastTurn => (at.changes(&before, None)?, at.rev()?),
             };
             let changes = worktree::made_by_task(changes, touched.as_deref());
-            let sources = match rev.as_deref() {
-                Some(rev) => worktree::rename_sources(at.cwd(), rev)?,
-                None => Default::default(),
-            };
-            // A rename goes back to its old path too. Keep the new path first so a
-            // case-only rename on a case-insensitive disk ends at the old name.
-            let selected = changes
-                .iter()
-                .filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)))
-                .flat_map(|change| std::iter::once(change).chain(sources.get(&change.rel_path)));
-            for change in selected.clone() {
-                worktree::check_restore_copy(&change.rel_path, &before, saved.as_deref())?;
-            }
-            let mut restamped = Vec::new();
-            let mut restored = Vec::new();
-            for change in selected {
-                worktree::restore(at.cwd(), rev.as_deref(), change, &before, saved.as_deref())?;
-                // Back to the user's own edits: not a change of the task any more.
-                if before.contains_key(&change.rel_path) {
-                    restamped.push((change.rel_path.clone(), worktree::stamp(&change.path.0)));
-                }
-                restored.push(change.rel_path.clone());
-            }
+            let selected = changes.iter().filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)));
+            let plan = worktree::plan_selected(at.cwd(), rev.as_deref(), selected, &before, saved.as_deref())?;
+            let restored: Vec<_> = plan.iter().map(|file| file.rel.clone()).collect();
+            let restamped = worktree::put_back(plan, &before, saved.as_deref())?;
             Ok((restamped, restored))
         })
         .await?;
@@ -10012,10 +9993,8 @@ fn listed_session(provider: &str, root: &Path, session: &Value) -> Option<Extern
         .and_then(Value::as_str)
         .and_then(|t| automation::parse_iso_timestamp_ms(t).ok())
         .unwrap_or(0.0);
-    let created_ms = session
-        .get("timeCreated")
-        .and_then(Value::as_str)
-        .and_then(|t| automation::parse_iso_timestamp_ms(t).ok());
+    let created_ms =
+        session.get("timeCreated").and_then(Value::as_str).and_then(|t| automation::parse_iso_timestamp_ms(t).ok());
     Some(ExternalSession {
         provider: provider.to_owned(),
         session_id: session_id.to_owned(),

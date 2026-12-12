@@ -629,3 +629,81 @@ async fn vcs_roots_reports_unavailable_root_until_it_returns() {
     assert!(!healthy_restored.unavailable);
     host.close_project("main");
 }
+
+/// The Changes view refreshes the repositories a `vcsChanged` event names by asking for their roots,
+/// as `vcs_roots` reports them: a nested repository's root must bring its own changes, alone and
+/// together with the enclosing repository's root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repository_scoped_status_keeps_nested_repositories_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let (root, library) = (base.join("project"), base.join("library"));
+    for dir in [&root, &library] {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["config", "user.name", "Test"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        std::fs::write(dir.join("lib.rs"), "v1\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-qm", "initial"]);
+    }
+    let url = library.to_str().unwrap();
+    git(&root, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", url, "modules/library"]);
+    git(&root, &["commit", "-qm", "submodule"]);
+    // Move the gitlink as well as editing a file inside the submodule.
+    let sub = root.join("modules/library");
+    git(
+        &sub,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "next",
+        ],
+    );
+    let checkout = root.join("scratch/checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    git(&checkout, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("lib.rs"), "v2\n").unwrap();
+    std::fs::write(sub.join("lib.rs"), "v2\n").unwrap();
+    std::fs::write(checkout.join("notes.txt"), "x\n").unwrap();
+
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    for _ in 0..500 {
+        if project.repos().all().len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let roots: Vec<_> = vcs::vcs_roots(&host, "main").await.unwrap().into_iter().map(|r| r.root.0).collect();
+    assert_eq!(roots.len(), 3, "{roots:?}");
+    let full: Vec<_> = vcs::vcs_status(&host, "main").await.unwrap().into_iter().map(|f| f.path.0).collect();
+    assert!(full.contains(&sub), "{full:?}");
+    let below = |paths: &[std::path::PathBuf], dir: &Path| {
+        let mut out: Vec<_> = paths.iter().filter(|p| *p != dir && p.starts_with(dir)).cloned().collect();
+        out.sort();
+        out
+    };
+    for nested in roots.iter().filter(|r| **r != root) {
+        assert!(!below(&full, nested).is_empty(), "{full:?}");
+        for asked in [vec![nested.clone()], vec![root.clone(), nested.clone()]] {
+            let scoped: Vec<_> = vcs::vcs_status_paths(&host, "main", asked.clone())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|f| f.path.0)
+                .collect();
+            assert_eq!(below(&scoped, nested), below(&full, nested), "{asked:?}");
+            assert_eq!(scoped.contains(nested), full.contains(nested), "{asked:?}");
+        }
+    }
+    host.close_project("main");
+}

@@ -297,6 +297,25 @@ describe("VCS status ownership", () => {
     expect(useVcs.getState().refsVersion).toBe(refsVersion + 1);
   });
 
+  it("merges a path batch in place, and reads the whole status when the batch may have split a rename", async () => {
+    useProject.setState({ project: git });
+    await refreshNow();
+    const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+    const added: FileStatus = { ...modified, staged: "added", unstaged: null };
+    vi.spyOn(commands, "vcsStatusPaths").mockResolvedValueOnce(ok([added]));
+    await refreshPathsNow([modified.path]);
+    expect(useVcs.getState().status).toEqual([conflicted, added]);
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+
+    // The scoped read itself reports a rename: only the full status has both ends of it.
+    const renamed: FileStatus = { ...added, staged: "renamed", renamedFrom: "src/old.ts" };
+    vi.mocked(commands.vcsStatus).mockResolvedValue(ok([conflicted, renamed]));
+    vi.spyOn(commands, "vcsStatusPaths").mockResolvedValueOnce(ok([renamed]));
+    await refreshPathsNow([modified.path]);
+    expect(useVcs.getState().status).toEqual([conflicted, renamed]);
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads + 1);
+  });
+
   it("drains a queued refresh for the new project without retrying the old incremental refresh", async () => {
     useProject.setState({ project: git });
     await refreshNow();
@@ -710,4 +729,47 @@ it("keeps the kind of the root selected while a refresh was running", async () =
   await running;
   expect(getContext().vcsKind).toBe("subversion");
   await selecting;
+});
+
+it("waits the whole delay for the first refresh queued after the store is installed again", async () => {
+  vi.useFakeTimers();
+  try {
+    useProject.setState({ project: git });
+    await vi.advanceTimersByTimeAsync(0);
+    scheduleRefresh(200, false);
+    await vi.advanceTimersByTimeAsync(100);
+    // Hot reload or a test disposes the store with a refresh queued, then installs it again.
+    dispose();
+    dispose = installVcsStore();
+    await vi.advanceTimersByTimeAsync(2000);
+    const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+    scheduleRefresh(200, false);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(vi.mocked(commands.vcsStatus).mock.calls.length).toBeGreaterThan(reads);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("waits the whole delay for the first refresh queued after switching projects", async () => {
+  vi.useFakeTimers();
+  try {
+    useProject.setState({ project: git });
+    await vi.advanceTimersByTimeAsync(0);
+    scheduleRefresh(200, false);
+    await vi.advanceTimersByTimeAsync(100);
+    // The switch drops the queued refresh; the next one starts its own wait.
+    useProject.setState({ project: { ...git, root: "/c", name: "c" } });
+    await vi.advanceTimersByTimeAsync(2000);
+    const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+    scheduleRefresh(200, false);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(vi.mocked(commands.vcsStatus).mock.calls.length).toBeGreaterThan(reads);
+  } finally {
+    vi.useRealTimers();
+  }
 });

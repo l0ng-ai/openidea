@@ -44,6 +44,7 @@ mod server;
 mod source_actions;
 mod spring_aop;
 mod spring_beans;
+mod spring_events;
 mod switch_source_header;
 mod tcp;
 mod text;
@@ -406,6 +407,13 @@ struct JdtlsWorkspace {
 
 fn is_local_jdtls(config: &LanguageServerConfig) -> bool {
     config.name == "jdtls"
+}
+
+/// How long `shutdown` + `exit` may take before the server is killed. jdtls saves its Eclipse
+/// workspace on shutdown, which takes seconds for a large multi-module project; killed first, it
+/// refreshes and rebuilds the whole workspace on the next start.
+fn graceful_stop_budget(config: &LanguageServerConfig) -> Duration {
+    Duration::from_secs(if is_local_jdtls(config) { 8 } else { 3 })
 }
 
 pub struct LspManager {
@@ -6081,7 +6089,9 @@ impl LspManager {
             peer.notify("exit", ()).ok();
             peer.closed().await;
         };
-        if tokio::time::timeout(Duration::from_secs(3), graceful).await.is_err() {
+        let budget = graceful_stop_budget(&server.config);
+        if tokio::time::timeout(budget, graceful).await.is_err() {
+            tracing::warn!(server = ?server.id, name = %server.name, "language server did not stop within {budget:?}; killing it");
             peer.kill();
             let _ = tokio::time::timeout(Duration::from_secs(2), peer.closed()).await;
         }

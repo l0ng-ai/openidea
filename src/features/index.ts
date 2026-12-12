@@ -17,6 +17,7 @@ import { activate as vcs } from "./vcs";
 import { activate as terminal } from "./terminal";
 import { activate as run } from "./run";
 import { activate as dotnet } from "./dotnet";
+import { activate as unity } from "./unity";
 import { activate as runAnything } from "./run-anything";
 import { activate as macros } from "./macros";
 import { activate as debuggerFeature } from "./debugger";
@@ -29,6 +30,7 @@ import { activate as build } from "./build";
 import { activate as templates } from "./templates";
 import { activate as todo } from "./todo";
 import { activate as settings } from "./settings";
+import { deferredSettingsPages } from "./deferredSettingsPages";
 import { activate as app } from "./app";
 import { activate as perf } from "./perf";
 import { activate as plugins } from "./plugins";
@@ -82,6 +84,7 @@ const features: Array<[string, Activate]> = [
   ["terminal", terminal],
   ["run", run],
   ["dotnet", dotnet],
+  ["unity", unity],
   ["run-anything", runAnything],
   ["macros", macros],
   ["debugger", debuggerFeature],
@@ -94,6 +97,7 @@ const features: Array<[string, Activate]> = [
   ["templates", templates],
   ["todo", todo],
   ["settings", settings],
+  ...deferredSettingsPages,
   ["perf", perf],
   ["plugins", plugins],
   ["tools", tools],
@@ -158,6 +162,7 @@ const PHONE_STARTUP = new Set([
   "search",
   "vcs",
   "settings",
+  ...deferredSettingsPages.map(([name]) => name),
   "database",
   "agents",
 ]);

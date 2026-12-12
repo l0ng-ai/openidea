@@ -118,6 +118,37 @@ Unity 按名字调用 `Awake`、`Start`、`Update`、`OnCollisionEnter`、`OnVal
 
 如果 Unity 事件函数仍然变灰，请在生成的 `.csproj` 中搜索 `Microsoft.Unity.Analyzers`。没有的话，在 VS Code 中安装 Unity 扩展，然后重新生成项目文件（见[上文](#生成-c-项目文件)）。
 
+## 控制 Unity 编辑器
+
+安装 OpenIDEA 的 Unity 包后，IDE 可以让打开了当前项目的 Unity 编辑器刷新、播放、暂停和单步。
+
+1. 添加这个包。项目里没有它时，Unity 窗格顶部会提供 **添加包**；在 **查找操作…** 或工具栏 Unity 图标的菜单中执行 **添加或更新 OpenIDEA 包** 效果相同。IDE 会在 `Packages/manifest.json` 中加入一行，可以撤销，应随项目一起提交；切换到 Unity 窗口后，Unity 会下载这个包。为此 Unity 需要 `PATH` 上有 [Git](https://git-scm.com)。
+
+   需要 1.1.0 或更高版本；1.0.0 不支持控制。如果项目通过 git URL 使用了较旧的版本，窗格会提供 **更新包**。放在项目 `Packages` 文件夹里的包，以及来自 `file:` 路径、复刻仓库或未打标签版本的包，IDE 不会改动。在受限模式下，IDE 不会提供这些操作。
+
+   也可以在 Unity 中添加：打开 **Window › Package Manager**，点击 **+**，选择 **Install package from git URL…**，输入：
+
+   ```text
+   https://github.com/l0ng-ai/openidea-unity.git#v1.1.0
+   ```
+
+2. 在 Unity 的 **External Tools** 偏好设置中，把 **External Script Editor** 选为 OpenIDEA。只有选中 OpenIDEA 时，这个包才接受命令。
+
+Unity 项目的主工具栏会在运行组件旁显示这些控件：
+
+| 控件                      | 作用                                                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| **在 Unity 中播放或停止** | 进入或退出播放模式。脚本有编译错误时不可用。                                                                                   |
+| **在 Unity 中暂停或恢复** | 暂停或恢复播放模式。                                                                                                           |
+| **在 Unity 中前进一帧**   | 让播放模式前进一帧并暂停。                                                                                                     |
+| Unity 图标                | 绿点表示 IDE 已连接。菜单中的 **刷新 Unity 资源** 会保存所有文件，并让 Unity 导入更改、编译脚本；菜单中也可以打开 Unity 设置。 |
+
+按钮会跟随 Unity 的实际状态，在 Unity 里点 Play 也一样。Unity 重新加载脚本时按钮会短暂不可用，之后自动恢复。如果一直不可用，把指针放到按钮上可以看到原因。这些控件都是操作：可以在 **查找操作…** 中执行，也可以在 **设置 › 按键映射** 中分配快捷键。
+
+保存 `Assets` 或 `Packages` 下的文件后，IDE 会让 Unity 刷新。Unity 自己的 **Auto Refresh** 偏好设置仍然有效：关闭它之后，只有 **刷新 Unity 资源** 会触发刷新。不需要保存后刷新时，在 **设置 › 语言和框架 › Unity** 中取消勾选 **保存文件后刷新 Unity 资源**。
+
+这个包只监听本机回环接口，其他电脑无法控制 Unity。使用[远程开发](/zh/guide/remote/ssh)时，IDE 控制的是远程主机上运行的 Unity 编辑器。
+
 ## 调试
 
 OpenIDEA 通过 [Unity 调试器](https://github.com/Unity-Technologies/vscode-unity-debug)（`unity-debug`）附加到正在运行的 Unity 编辑器。

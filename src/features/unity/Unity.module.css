@@ -1,0 +1,20 @@
+.controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+/* A narrow window shortens the run configuration's name, not the buttons. */
+:global([data-title-item="unity.controls"]) {
+  flex: none;
+}
+.button {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+}
+.controls .button.button[aria-disabled="true"] {
+  background: none;
+  color: var(--fg-muted);
+  opacity: 0.4;
+  cursor: default;
+}
