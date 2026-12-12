@@ -31,9 +31,11 @@ function selectionCovers(sel: Selection | null, target: Node): boolean {
  * it also offers Copy Link Address, as browsers do; Copy keeps copying the selected text.
  */
 export function copyMenuFor(target: EventTarget | null): MenuItem[] | null {
-  const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  // Not `instanceof`: a detached tool window's nodes come from its own window's globals.
+  const node = target as Node | null;
+  const el = node?.nodeType === Node.ELEMENT_NODE ? (node as Element) : (node?.parentElement ?? null);
   if (!el || el.closest(EDITABLE)) return null;
-  const sel = window.getSelection();
+  const sel = el.ownerDocument.getSelection();
   const text = selectionCovers(sel, el) ? sel!.toString() : "";
   const href = el.closest("a[href]")?.getAttribute("href") ?? "";
   const link = href.startsWith("#") ? "" : href;
@@ -45,10 +47,11 @@ export function copyMenuFor(target: EventTarget | null): MenuItem[] | null {
       icon: "copy",
       shortcut: formatBinding("Meta+C"),
       disabled: !text,
-      run: () => void copyText(text),
+      run: () => void copyText(text, el.ownerDocument),
     },
   ];
-  if (link) items.push({ id: "copy-link", label: "Copy Link Address", run: () => void copyText(link) });
+  if (link)
+    items.push({ id: "copy-link", label: "Copy Link Address", run: () => void copyText(link, el.ownerDocument) });
   return items;
 }
 
@@ -130,7 +133,7 @@ export function textFieldMenuFor(target: EventTarget | null): MenuItem[] | null 
 }
 
 /** Writes `text` to the clipboard; falls back to copying the live selection. */
-export async function copyText(text: string): Promise<void> {
+export async function copyText(text: string, doc: Document = document): Promise<void> {
   try {
     if (isTauri() || typeof navigator.clipboard?.writeText === "function") {
       await writeClipboardText(text);
@@ -139,7 +142,7 @@ export async function copyText(text: string): Promise<void> {
   } catch {
     // Clipboard API refused (permissions): the selection is still there.
   }
-  document.execCommand("copy");
+  doc.execCommand("copy");
 }
 
 /** Copy a DOM output selection locally, leaving editable children and other views alone. */
@@ -165,8 +168,11 @@ export function copySelectionOnKeyDown(
   const copy =
     (e.key.toLowerCase() === "c" && (e.ctrlKey || hasPrimaryModifier(e))) ||
     (e.key === "Insert" && e.ctrlKey && !e.metaKey);
-  if (!copy || (e.target instanceof Element && e.target.closest(EDITABLE))) return false;
-  const selection = window.getSelection();
+  const target = e.target as Node | null;
+  // Not `instanceof Element`: a detached tool window's nodes come from its own window's globals.
+  if (!copy || (target?.nodeType === Node.ELEMENT_NODE && (target as Element).closest(EDITABLE))) return false;
+  // The pane's own document: a detached tool window has a selection of its own.
+  const selection = e.currentTarget.ownerDocument.getSelection();
   if (
     !selection ||
     selection.isCollapsed ||
@@ -177,6 +183,6 @@ export function copySelectionOnKeyDown(
     return false;
   e.preventDefault();
   e.stopPropagation();
-  void copyText(textOf(selection));
+  void copyText(textOf(selection), e.currentTarget.ownerDocument);
   return true;
 }

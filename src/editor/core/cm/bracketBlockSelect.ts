@@ -6,6 +6,7 @@
 import { matchBrackets } from "@codemirror/language";
 import { EditorSelection, Prec, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { charAround } from "@/platform/codePoints";
 
 /** The range from the brace at `at` to its match, both included, or null when it has none. */
 export function braceBlock(state: EditorState, at: number): { from: number; to: number } | null {
@@ -33,8 +34,11 @@ export function braceNextTo(state: EditorState, pos: number, onWord: boolean): n
 function clickOnWord(view: EditorView, pos: number, x: number): boolean {
   for (const at of [pos - 1, pos]) {
     if (at < 0 || at >= view.state.doc.length) continue;
-    const box = view.coordsForChar(at);
-    if (box && x >= box.left && x <= box.right) return /[\p{L}\p{N}_$]/u.test(view.state.sliceDoc(at, at + 1));
+    const line = view.state.doc.lineAt(at);
+    const char = charAround(line.text, at - line.from);
+    // Measure a surrogate pair from its first half.
+    const box = view.coordsForChar(line.text.startsWith(char, at - line.from) ? at : at - 1);
+    if (box && x >= box.left && x <= box.right) return /[\p{L}\p{N}_$]/u.test(char);
   }
   return false;
 }

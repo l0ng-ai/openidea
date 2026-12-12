@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent as ReactClipboardEvent,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -21,6 +22,7 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
 import { revealRange, useEditorRegistry } from "@/editor/api";
+import { useDocMeta } from "@/editor/core/model/document";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
@@ -34,6 +36,7 @@ import { isMacHost, macStroke, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
   getFileDecoration,
+  maybeEditorService,
   opensExternally,
   menuGroupItems,
   prepareMenuGroups,
@@ -129,6 +132,7 @@ import {
   loadVisibleDirs,
   loadOutline,
   previewTabEnabled,
+  reloadLoadedDirs,
   revealPath,
   segmentTarget,
   selectModel,
@@ -686,6 +690,9 @@ async function allFolders(paths: readonly string[]): Promise<boolean> {
 
 // ---------------------------------------------------------------------------
 
+const activeTabPath = () => maybeEditorService()?.activeInput?.()?.path ?? null;
+const subscribeActiveTab = (fn: () => void) => maybeEditorService()?.onActiveInputChange?.(fn) ?? (() => {});
+
 export function ProjectView() {
   const txTemplate = useTxTemplate();
   // Rows compute their file icons while rendering: redraw when the icon theme changes.
@@ -815,10 +822,34 @@ export function ProjectView() {
       handle.current?.scrollIntoView(editing.kind === "new" ? editing.parent + PLACEHOLDER_SUFFIX : editing.key);
   }, [editing]);
 
-  // Autoscroll from source: follow the active editor.
-  const activePath = useEditorRegistry((s) => s.active?.ctx.path ?? null);
+  // Autoscroll from source: follow the active editor, under its tab's own spelling of the path
+  // (a file opened through a symlink).
+  const editorPath = useEditorRegistry((s) => s.active?.ctx.path);
+  const editorDoc = useEditorRegistry((s) => s.active?.ctx.doc);
+  const tabPath = useSyncExternalStore(subscribeActiveTab, activeTabPath);
+  const tabDoc = useDocMeta((s) => (tabPath ? s[tabPath]?.doc : undefined));
+  const activePath = tabDoc != null && tabDoc === editorDoc ? tabPath : editorPath;
   useEffect(() => {
-    if (options.autoscrollFromSource && activePath) revealPath(activePath, false);
+    if (!options.autoscrollFromSource || !activePath) return;
+    const tree = useProjectTree.getState();
+    const parent = parentOf(activePath);
+    const entries = tree.listings.get(parent);
+    // Save As can switch the tab before the watcher reports the new file. Refresh a stale
+    // listing once, before reveal falls back to the closest visible ancestor.
+    if (
+      entries &&
+      !selectModel(tree).keyOfPath.has(activePath) &&
+      !entries.some((entry) => entry.path === activePath)
+    ) {
+      let cancelled = false;
+      void reloadLoadedDirs([parent]).then(() => {
+        if (!cancelled) revealPath(activePath, false);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    revealPath(activePath, false);
   }, [activePath, options.autoscrollFromSource]);
 
   const isExpandable = useCallback(
