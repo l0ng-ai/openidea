@@ -61,6 +61,7 @@ pub(super) fn load_scopes(root: &Path, scopes: &[Scope]) -> BuildModel {
         if scopes.len() == 1 && scope.root == root {
             return model;
         }
+        let current = model.maven.as_ref().is_some_and(|m| m.synced_at.is_some() && !m.stale && m.sync_error.is_none());
         if scope.root != root
             && let Some(maven) = &mut model.maven
         {
@@ -97,6 +98,9 @@ pub(super) fn load_scopes(root: &Path, scopes: &[Scope]) -> BuildModel {
                 }
             }
         }
+        if current && let Some(maven) = &mut combined.maven {
+            maven.current_roots.get_or_insert_default().push(ide_core::ipc_path::to_ipc(&scope.root));
+        }
         for g in model.gradle.iter_mut().filter(|_| scope.root != root) {
             g.dir = absolute(&scope.root, &g.dir);
             for p in &mut g.projects {
@@ -109,6 +113,11 @@ pub(super) fn load_scopes(root: &Path, scopes: &[Scope]) -> BuildModel {
             b.dir = absolute(&scope.root, &b.dir);
         }
         combined.sbt.extend(model.sbt);
+    }
+    if let Some(maven) = &mut combined.maven
+        && maven.synced_at.is_some()
+    {
+        maven.current_roots = None;
     }
     combined
 }
@@ -289,6 +298,39 @@ mod tests {
         std::fs::remove_dir_all(&members[1]).unwrap();
         let scopes = scopes_at(&workspace, &cache, &config, Settings::default()).unwrap();
         assert_eq!(load_scopes(&workspace, &scopes), BuildModel::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_partial_workspace_only_marks_successful_current_members_as_cached() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("workspace");
+        let launcher = base.join("mvn");
+        std::fs::write(&launcher, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options =
+            SyncOptions { maven_command: Some(launcher.to_string_lossy().into_owned()), ..Default::default() };
+        let mut scopes = Vec::new();
+        for name in ["fresh", "stale", "new"] {
+            let member = base.join(name);
+            let cache = base.join("cache").join(name);
+            std::fs::create_dir_all(&member).unwrap();
+            let pom = member.join("pom.xml");
+            std::fs::write(&pom, "<project><artifactId>app</artifactId></project>").unwrap();
+            if name != "new" {
+                ide_build::sync_maven(&member, &cache, &options, &ide_core::CancellationToken::new(), &|_| {}).unwrap();
+            }
+            if name == "stale" {
+                std::fs::write(pom, "<project><artifactId>edited</artifactId></project>").unwrap();
+            }
+            scopes.push(Scope { root: member, cache, settings: Settings::default() });
+        }
+        let model = load_scopes(&root, &scopes).maven.unwrap();
+        assert!(model.synced_at.is_none() && model.stale);
+        assert_eq!(model.current_roots, Some(vec![absolute(&scopes[0].root, "")]));
+        assert_eq!(load_scopes(&root, &scopes[..2]).maven.unwrap().current_roots, None);
     }
 
     #[test]

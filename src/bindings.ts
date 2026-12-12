@@ -14055,6 +14055,8 @@ export type MavenModel = {
 	projects: MavenProject[],
 	/**  Profiles declared by any project, first declaration wins. */
 	profiles: MavenProfile[],
+	/**  Members with a current cache when the workspace also contains a new Maven build. */
+	currentRoots?: string[] | null,
 	/**  When the effective build was last read (Unix ms); `None` = only the static POM parse. */
 	syncedAt: number | null,
 	/**  Build files changed since that sync. */

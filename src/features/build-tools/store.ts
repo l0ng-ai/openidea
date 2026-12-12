@@ -744,7 +744,7 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
     const roots =
       tool === "maven" && useProject.getState().project?.workspace
         ? [...new Set(model?.maven?.projects.map((p) => p.projectRoot ?? null))].filter(
-            (r) => !buildDir || r === buildDir,
+            (r) => !buildDir || (r ?? root) === buildDir,
           )
         : [buildDir];
     let next = model;
@@ -758,7 +758,7 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
             )
           : [];
       // oxlint-disable-next-line no-await-in-loop -- roots sync in order; cancellation is checked between them and the last model wins
-      next = await call(commands.buildSync(tool, request, offline, profiles, dir, channel));
+      next = await call(commands.buildSync(tool, request, offline, profiles, dir ?? buildDir, channel));
     }
     if (!next) return;
     if (useBuild.getState().root !== root || gen !== generation) return;
