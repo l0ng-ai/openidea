@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { useProject } from "@/platform/project";
 import { resolveMenuItems, type MenuItem } from "@/ui";
+import { registerMenuGroup, type MenuGroupContext } from "@/workbench/contributions";
 import { contextMenuItems } from "./contextMenu";
 import { nodeForPath, projectItemMenuItems } from "./itemMenu";
 
@@ -25,4 +26,19 @@ it("builds the Project view's menu for a path the tree hasn't loaded", async () 
   const menu = await projectItemMenuItems("/p/src/app", true, at);
   expect(labels(menu)).toEqual(labels(contextMenuItems([dir], at, { outsideTree: true })));
   expect(labels(menu)).toContain("New");
+});
+
+it("hands contributions the context their navigation bar menu was prepared with", async () => {
+  const prepared = new WeakSet<MenuGroupContext>();
+  const off = registerMenuGroup({
+    id: "test.prepared",
+    menus: ["projectView"],
+    prepare: async (_menu, ctx) => void prepared.add(ctx),
+    items: (_menu, ctx) => (prepared.has(ctx) ? [{ label: "Prepared", run: () => undefined }] : []),
+  });
+  try {
+    expect(labels(await projectItemMenuItems("/p/src/app", true, { x: 0, y: 0 }))).toContain("Prepared");
+  } finally {
+    off();
+  }
 });
