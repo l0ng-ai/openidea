@@ -1459,6 +1459,26 @@ describe("Android local unit tests", () => {
     expect(file("jvm/src/test/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
   });
 
+  it("keep the icon of an inherited Java main in an Android module without unit tests", async () => {
+    sync("none");
+    const path = `${ROOT}/app/src/main/java/demo/Tool.java`;
+    const content = "package demo;\n\npublic class Tool extends Starter {}\n";
+    await resolveCandidates(path, unresolvedCandidates(path, content), {
+      supertypes: async () => [{ ...superItem, name: "Starter", path: "jdt://lib/Starter.class" }],
+      text: async () => "package x; public class Starter { public static void main(String[] a) {} }",
+    });
+    expect(fileTargets({ path, root: ROOT, configs: configs() }, content)).toMatchObject([
+      { kind: "main", className: "demo.Tool" },
+    ]);
+  });
+
+  it("leave a JVM module's own `test…UnitTest` tasks behind its lifecycle `test`", () => {
+    const testTasks = ["testFastUnitTest", "testSlowUnitTest"].map((name) => ({ name, sourceFolders: [] }));
+    const project = { path: ":jvm", name: "jvm", dir: "jvm", testTasks };
+    useBuildModel.setState({ model: { maven: null, sbt: [], gradle: [{ dir: "", projects: [project] }] } } as never);
+    expect(junitCommandLine({ module: "jvm", testKind: "all" }, configs()).args).toEqual([":jvm:test"]);
+  });
+
   it("give JUnit configurations the module's task without a file to look up", () => {
     sync("testPaidDebugUnitTest");
     const line = (testKind: string, module = "app") =>

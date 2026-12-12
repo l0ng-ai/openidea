@@ -374,6 +374,7 @@ pub fn reported_gradle_projects(cache_dir: &Path) -> Arc<Vec<ReportedProject>> {
 pub fn apply_gradle_cache(root: &Path, cache_dir: &Path, model: &mut GradleModel) {
     let Some(cache) = read_cache::<GradleCache>(cache_dir, GRADLE_CACHE) else { return };
     gradle::merge_reported_projects(root, model, &cache.projects);
+    gradle::restore_projects(root, model, &cache.last_android);
     if !cache.tasks.is_empty() {
         for p in &mut model.projects {
             let tasks: Vec<GradleTask> =
@@ -645,6 +646,12 @@ pub fn sync_gradle_model(
     } else {
         reported_gradle_projects(&cache_dir).iter().filter(|p| p.android.is_some()).cloned().collect()
     };
+    if !out.success {
+        // Hash what `apply_gradle_cache` will see: the scripts as read, plus the modules kept.
+        let dir = PathBuf::from(&model.dir);
+        model = gradle::load_build(root, &dir).unwrap_or(model);
+        gradle::restore_projects(root, &mut model, &last_android);
+    }
     let cache = GradleCache {
         hash: hash_gradle_files(&gradle::build_files(root, &model)),
         at_ms: now_ms(),
@@ -896,6 +903,10 @@ mod tests {
             "path": ":app", "dir": root.join("app"),
             "android": {"type": "application", "buildTypes": [{"name": "debug"}]},
         }));
+        let app_tasks = report(serde_json::json!({
+            "path": ":app", "dir": root.join("app"),
+            "android": {"type": "application", "buildTypes": [{"name": "debug"}], "unitTestTasks": ["testDebugUnitTest"]},
+        }));
         let fail = "echo FAILURE; exit 1".to_owned();
         assert_eq!(sync(format!("{lib}\n{app}")), [":app"]);
         assert_eq!(sync(fail.clone()), [":app"]);
@@ -912,6 +923,23 @@ mod tests {
         assert!(app.android);
         assert_eq!(app.test_tasks.as_ref().unwrap()[0].name, "testDebugUnitTest");
         assert!(projects.iter().any(|p| p.path == ":lib" && !p.android));
+        // Its build script counts as read: another failure shows the error, not "files changed".
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle"), "// android").unwrap();
+        let load = || crate::load_linked(root, &cache, None, &Default::default(), &Default::default()).gradle.remove(0);
+        assert!(load().stale, "the script is new");
+        let resync = |script: &str| {
+            std::fs::write(&launcher, format!("#!/bin/sh\n{script}\n")).unwrap();
+            let options = SyncOptions::default();
+            sync_gradle_model(root, &cache, &load(), &options, &CancellationToken::new(), &|_| {}).unwrap();
+            let model = load();
+            assert!(!model.stale, "stale after: {script}");
+            model.sync_error.is_some()
+        };
+        assert!(resync(&fail));
+        assert!(!resync(&format!("{lib}\n{app_tasks}")));
+        assert!(resync(&fail), "the first failure after a success");
+        assert!(resync(&fail));
         assert!(sync(lib).is_empty(), "a successful sync confirms the removal");
         assert!(sync(fail).is_empty());
     }

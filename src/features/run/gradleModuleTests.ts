@@ -19,8 +19,10 @@ function tasksHolding(module: string, path: string) {
  * the model lists first); undefined for other modules. Its `test` only starts every variant's
  * task, and takes no `--tests`.
  */
-const androidUnitTestTask = (module: string) =>
-  projectOf(module)?.testTasks?.find((t) => /^test.+UnitTest$/.test(t.name))?.name;
+function androidUnitTestTask(module: string): string | undefined {
+  const project = projectOf(module);
+  return project?.android ? project.testTasks?.find((t) => /^test.+UnitTest$/.test(t.name))?.name : undefined;
+}
 
 /**
  * The `Test` task running the tests under `path` (project-relative) in the Gradle project in

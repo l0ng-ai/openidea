@@ -542,7 +542,7 @@ pub enum ReportedRoot {
     Hidden,
 }
 
-pub(crate) fn reported_project(root: &Path, p: &ReportedProject, name: String) -> GradleProject {
+fn reported_project(root: &Path, p: &ReportedProject, name: String) -> GradleProject {
     let mut project = project_at(root, p.path.clone(), name, Path::new(&p.dir));
     // buildSrc is built before the build, never addressable as `:buildSrc:<task>`.
     if p.build.as_deref().is_some_and(|b| b.ends_with(":buildSrc")) {
@@ -552,6 +552,17 @@ pub(crate) fn reported_project(root: &Path, p: &ReportedProject, name: String) -
     project.build = p.build.clone();
     project.test_tasks = Some(test_tasks(root, p));
     project
+}
+
+/// Adds the projects of `kept`, from before a failed sync, that the build scripts do not show
+/// (a computed `include`).
+pub(crate) fn restore_projects(root: &Path, model: &mut GradleModel, kept: &[ReportedProject]) {
+    for p in kept {
+        if !model.projects.iter().any(|project| project.path == p.path) {
+            let name = p.path.rsplit(':').next().unwrap_or_default().to_owned();
+            model.projects.push(reported_project(root, p, name));
+        }
+    }
 }
 
 /// Replaces the statically read projects with the ones Gradle reported (root first):

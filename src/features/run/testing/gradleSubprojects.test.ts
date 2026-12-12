@@ -45,7 +45,7 @@ describe("Gradle tests by subproject", () => {
 
   it("runs an Android module's tests with its selected variant's task", async () => {
     const task = { name: "testDebugUnitTest", sourceFolders: ["alpha/src/test/java"] };
-    const project = { path: ":alpha", name: "alpha", dir: "alpha", testTasks: [task] };
+    const project = { path: ":alpha", name: "alpha", dir: "alpha", testTasks: [task], android: true };
     useBuildModel.setState({ model: { maven: null, sbt: [], gradle: [{ dir: "", projects: [project] }] } } as never);
     try {
       const derived = cfg(["test", "--tests", "com.a.AlphaTest.one"]);

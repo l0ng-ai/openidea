@@ -1216,7 +1216,10 @@ export function fileTargets(
   input = scopedInput(input);
   const s = { inProject: isProjectPath(input), rel: relTo(input.path, input.root) };
   if (s.inProject && /\.(java|kt)$/.test(s.rel) && androidTestUnavailable(jvmModuleDir(s.rel, input.configs), s.rel))
-    return detectRunTargets(content, s.rel).filter((t) => t.kind === "main");
+    return [
+      ...detectRunTargets(content, s.rel).filter((t) => t.kind === "main"),
+      ...(/\.java$/.test(input.path) ? inheritedRunTargets(input.path, content).filter((t) => t.kind === "main") : []),
+    ];
   const rust = /\.rs$/.test(input.path);
   if (/\.(c|cpp|cc|cxx)$/.test(input.path)) {
     // Tests of a CMake test executable built from this file (GoogleTest, Catch2, doctest).

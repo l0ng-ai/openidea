@@ -3,7 +3,7 @@
 //! its generated source folders, `applicationId`, Gradle tasks and launcher activity.
 //! The variants are derived here from the DSL, as AGP derives them (`variantFilter` aside).
 
-use crate::gradle::{GradleModel, GradleTestTask, ReportedProject, ReportedRoot, rel, reported_project};
+use crate::gradle::{GradleModel, GradleTestTask, ReportedProject, ReportedRoot, rel};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
@@ -486,7 +486,6 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 /// with its flavors first, then those of its build type. A folder several variants share is then
 /// the chosen one's. When the chosen variant has no unit tests (release, by default since AGP 9),
 /// the closest variant with some runs them, and another flavor's folder finds a task too.
-/// A module kept from before a failed sync that the build scripts do not show is added back.
 pub fn add_unit_test_tasks(
     root: &Path,
     model: &mut GradleModel,
@@ -495,12 +494,7 @@ pub fn add_unit_test_tasks(
 ) {
     for p in reported {
         let Some(a) = p.android.as_ref() else { continue };
-        let at = model.projects.iter().position(|project| project.path == p.path).unwrap_or_else(|| {
-            let name = p.path.rsplit(':').next().unwrap_or_default().to_owned();
-            model.projects.push(reported_project(root, p, name));
-            model.projects.len() - 1
-        });
-        let project = &mut model.projects[at];
+        let Some(project) = model.projects.iter_mut().find(|project| project.path == p.path) else { continue };
         project.android = true;
         let Some(selected) = a.select(chosen.get(&p.path).map(String::as_str)).filter(|_| a.kind != "test") else {
             continue;
