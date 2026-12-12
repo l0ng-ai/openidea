@@ -979,6 +979,24 @@ describe("choose where tool windows open", () => {
     expect(useToolWindowLayout.getState().visible.bottom).toBe("terminal");
   });
 
+  it("restores a split side when the setting sends its maximized window back to its button", () => {
+    disposers.push(installToolWindowLayoutSync());
+    setOpenIn(true);
+    moveToolWindow("problems", "right-split");
+    showToolWindow("problems");
+    setToolWindowOpenIn("terminal", "right");
+    showToolWindow("terminal");
+    toggleMaximizeToolWindow("terminal");
+    expect(useToolWindowLayout.getState().maximized).toBe("right");
+
+    setOpenIn(false);
+    const state = useToolWindowLayout.getState();
+    expect(state.visible).toMatchObject({ bottom: "terminal", "right-split": "problems" });
+    expect(state.maximized).toBeNull();
+    expect(state.maximizedWindows.terminal).toBeUndefined();
+    expect(isToolWindowVisible("terminal")).toBe(true);
+  });
+
   it("swaps two windows whose Open In areas are each other's", () => {
     setOpenIn(true);
     localStorage.setItem(

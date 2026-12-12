@@ -474,6 +474,13 @@ function StripeButton({
       onClick={() => {
         if (!dragEnded) toggleToolWindow(tw.id);
       }}
+      onKeyDown={(e) => {
+        if (!openInEnabled() || !(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) return;
+        e.preventDefault();
+        const owner = e.currentTarget;
+        const box = owner.getBoundingClientRect();
+        showContextMenu({ x: box.left, y: box.bottom }, stripeButtonMenu(tw, showName), { owner });
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         showContextMenu(e, stripeButtonMenu(tw, showName));

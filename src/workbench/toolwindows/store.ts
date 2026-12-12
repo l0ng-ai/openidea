@@ -596,7 +596,10 @@ function syncLayout() {
   const s = useToolWindowLayout.getState();
   const reconciled = reconcile(s.visible, s.placements);
   const nextVisible = reconciled ?? s.visible;
-  const clearMaximized = !!s.maximized && !hasRegisteredVisibleOn(s.maximized, nextVisible, s.placements);
+  const maximizedWindows = reconcileMaximizedWindows(s.maximized, s.visible, nextVisible, s.maximizedWindows);
+  const clearMaximized =
+    !!s.maximized &&
+    (maximizedWindows !== s.maximizedWindows || !hasRegisteredVisibleOn(s.maximized, nextVisible, s.placements));
   const staleFocused = !!s.focused && !c.toolWindows.has(s.focused);
   const staleLastActive = !!s.lastActive && !c.toolWindows.has(s.lastActive);
   if (staleFocused) setFocusedToolWindow(null);
@@ -608,7 +611,10 @@ function syncLayout() {
       patch.visible = reconciled;
       patch.mounted = mounted;
     }
-    if (clearMaximized) patch.maximized = null;
+    if (clearMaximized) {
+      patch.maximized = null;
+      patch.maximizedWindows = maximizedWindows;
+    }
     if (staleLastActive) patch.lastActive = null;
     update(patch, !!reconciled && !!s.scope && !s.distractionFreeStash);
   } else publishVisibility();
@@ -640,6 +646,22 @@ function toggleOnShortcut(): boolean {
 /** The windows docked on `anchor`'s areas in `visible`. */
 function windowsOn(anchor: ToolWindowAnchor, visible: SlotRecord): string[] {
   return [visible[anchor], visible[`${anchor}-split` as ToolWindowSlot]].filter((id): id is string => !!id);
+}
+
+/** Forget maximization owned by a window that no longer occupies that side. */
+function reconcileMaximizedWindows(
+  anchor: ToolWindowAnchor | null,
+  before: SlotRecord,
+  after: SlotRecord,
+  preferences: ToolWindowLayoutState["maximizedWindows"],
+) {
+  if (!anchor || before === after) return preferences;
+  const remaining = windowsOn(anchor, after);
+  const moved = windowsOn(anchor, before).filter((id) => preferences[id] && !remaining.includes(id));
+  if (!moved.length) return preferences;
+  const next = { ...preferences };
+  for (const id of moved) delete next[id];
+  return next;
 }
 
 /** A window shown on a side brings back its remembered size. */
@@ -811,20 +833,13 @@ export function hideAllToolWindows() {
     if (hadFocus) focusEditor();
   } else if (s.stashed) {
     const visible = reconcile(s.stashed, s.placements) ?? { ...s.stashed };
-    // A window that left the maximized side meanwhile (Open In) takes the maximized state with it.
     const max = s.stashedMaximized;
-    const movedOff = max ? windowsOn(max, s.stashed).filter((id) => !windowsOn(max, visible).includes(id)) : [];
-    let maximizedWindows = s.maximizedWindows;
-    if (movedOff.some((id) => maximizedWindows[id])) {
-      const next = { ...maximizedWindows };
-      for (const id of movedOff) delete next[id];
-      maximizedWindows = next;
-    }
+    const maximizedWindows = reconcileMaximizedWindows(max, s.stashed, visible, s.maximizedWindows);
     update({
       detached: s.stashedDetached,
       stashedDetached: [],
       visible,
-      maximized: movedOff.length ? null : max,
+      maximized: maximizedWindows === s.maximizedWindows ? max : null,
       maximizedWindows,
       stashed: null,
       stashedMaximized: null,
