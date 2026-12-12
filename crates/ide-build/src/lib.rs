@@ -251,6 +251,17 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Pat
         // reports): BOM-managed coordinates, Gradle's conflict selections and the transitive
         // dependencies of the reported configurations.
         let reports = gradle_deps::gradle_reports(root, &gradle::cache_dir(build_cache, &g.dir), g);
+        let mut reported = std::collections::HashSet::new();
+        for report in &reports {
+            // An explicit request can be replaced, substituted or unresolved. The script
+            // is a fallback only for declarations the analyzer has not seen.
+            for dep in &report.dependencies {
+                if !dep.constraint {
+                    reported.insert((report.project.as_str(), dep.group.as_str(), dep.name.as_str()));
+                }
+            }
+            report_gradle_dependencies(report, &mut out);
+        }
         for p in &g.projects {
             let Some(build_file) = p.build_file.as_deref() else { continue };
             let build_dir = gradle::project_build_dir(root, g, p);
@@ -261,19 +272,14 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Pat
                 properties.extend(gradle::script_properties(text));
             }
             properties.extend(gradle::file_properties(&build_dir));
-            let mut declared = std::collections::HashSet::new();
             for (_, text) in &scripts {
                 for (group_id, artifact_id, version) in gradle::script_dependencies(text, &properties) {
-                    // A bare version stays bare until a report resolves it: Gradle would pick
-                    // from the platform/BOM the build declares, which the scan cannot know.
-                    if !version.is_empty() {
-                        declared.insert(DependencyCoordinate { gradle: true, group_id, artifact_id, version });
+                    if !version.starts_with("latest.")
+                        && !reported.contains(&(p.path.as_str(), group_id.as_str(), artifact_id.as_str()))
+                    {
+                        out.push(DependencyCoordinate { gradle: true, group_id, artifact_id, version });
                     }
                 }
-            }
-            out.extend(declared);
-            for report in &reports {
-                report_gradle_dependencies(report, &mut out);
             }
         }
     }
@@ -290,12 +296,18 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Pat
 fn report_gradle_dependencies(report: &gradle_deps::GradleReport, out: &mut Vec<DependencyCoordinate>) {
     fn walk(d: &gradle_deps::GradleDependency, out: &mut Vec<DependencyCoordinate>) {
         if !d.project && !d.constraint && !d.unresolved && !d.group.is_empty() {
-            let version = d.selected.as_deref().or(d.requested.as_deref()).unwrap_or_default();
-            if !version.is_empty() && !version.contains('+') {
+            // A substitution can change the entire coordinate (`g:old:1 -> g:new:2`).
+            let selected = d.selected.as_deref().or(d.requested.as_deref()).unwrap_or_default();
+            let mut parts = selected.split(':');
+            let (group, name, version) = match (parts.next(), parts.next(), parts.next()) {
+                (Some(group), Some(name), Some(version)) => (group, name, version),
+                _ => (d.group.as_str(), d.name.as_str(), selected),
+            };
+            if !version.is_empty() && !version.contains('+') && !version.starts_with("latest.") {
                 out.push(DependencyCoordinate {
                     gradle: true,
-                    group_id: d.group.clone(),
-                    artifact_id: d.name.clone(),
+                    group_id: group.to_owned(),
+                    artifact_id: name.to_owned(),
                     version: version.to_owned(),
                 });
             }
@@ -618,6 +630,31 @@ mod tests {
             dependencies: gradle_deps::parse_report(tree),
         };
         gradle_deps::save_gradle_report(root, &cache, &model, &report).unwrap();
+    }
+
+    #[test]
+    fn gradle_reports_override_requested_versions_only_in_the_analyzed_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle"), "include ':other'").unwrap();
+        std::fs::create_dir(root.join("other")).unwrap();
+        std::fs::write(root.join("other/build.gradle"), "implementation 'g:lib:3'").unwrap();
+        std::fs::write(
+            root.join("build.gradle"),
+            "implementation 'g:lib:2'\nimplementation 'g:dyn:latest.release'\nimplementation 'g:missing:1'",
+        )
+        .unwrap();
+        save_report(
+            root,
+            "runtimeClasspath",
+            "+--- g:lib:2 -> 1\n+--- g:dyn:latest.release -> 4\n+--- g:missing:1 FAILED\n+--- g:constraint:1 (c)\n+--- g:old:1 -> g:new:2\n",
+        );
+        let model = BuildModel { maven: None, gradle: gradle::load(root).into_iter().collect(), sbt: Vec::new() };
+        let names: Vec<_> = dependency_coordinates(root, &model, &root.join(".cache"))
+            .into_iter()
+            .map(|c| format!("{}:{}", c.artifact_id, c.version))
+            .collect();
+        assert_eq!(names, ["dyn:4", "lib:1", "lib:3", "new:2"]);
     }
 
     #[test]
