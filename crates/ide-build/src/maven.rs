@@ -42,6 +42,9 @@ pub struct MavenModel {
     pub projects: Vec<MavenProject>,
     /// Profiles declared by any project, first declaration wins.
     pub profiles: Vec<MavenProfile>,
+    /// Members with a current cache when the workspace also contains a new Maven build.
+    #[specta(optional)]
+    pub current_roots: Option<Vec<String>>,
     /// When the effective build was last read (Unix ms); `None` = only the static POM parse.
     pub synced_at: Option<f64>,
     /// Build files changed since that sync.

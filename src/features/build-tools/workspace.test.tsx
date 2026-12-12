@@ -256,3 +256,82 @@ it("generates sources in each project, then reloads so generated folders become 
     off();
   }
 });
+
+it("imports only the uncached Maven member on workspace open", async () => {
+  const roots = Array.from({ length: 10 }, (_, i) => `/projects/app${i}`);
+  const partial = {
+    ...model,
+    maven: {
+      ...model.maven!,
+      syncedAt: null,
+      currentRoots: roots.slice(0, 9),
+      projects: roots.map((projectRoot) => ({
+        ...model.maven!.projects[0]!,
+        projectRoot,
+        dir: projectRoot,
+        pom: `${projectRoot}/pom.xml`,
+      })),
+    },
+  };
+  mocks.model.mockResolvedValue(partial);
+  mocks.sync.mockResolvedValue({ ...partial, maven: { ...partial.maven, syncedAt: 2 } });
+  mocks.sync.mockClear();
+  await act(async () => {
+    useProject.setState({
+      project: {
+        root: "/new-workspace",
+        trusted: true,
+        workspace: { version: 1, name: "Generated", projects: roots },
+      } as ProjectInfo,
+    });
+  });
+  expect(mocks.sync.mock.calls.map((args) => args[4])).toEqual([roots[9]]);
+  mocks.sync.mockClear();
+  await syncTool("maven");
+  expect(mocks.sync.mock.calls.map((args) => args[4])).toEqual(roots);
+});
+
+it("targets an uncached attached primary without a second import of its cached sibling", async () => {
+  const primary = members[0]!;
+  const partial = {
+    ...model,
+    maven: {
+      ...model.maven!,
+      syncedAt: null,
+      currentRoots: [members[1]!],
+      projects: [
+        { ...model.maven!.projects[0]!, projectRoot: null, dir: "", pom: "pom.xml" },
+        model.maven!.projects[1]!,
+      ],
+    },
+  };
+  mocks.model.mockResolvedValue(partial);
+  mocks.sync.mockResolvedValue(model);
+  mocks.sync.mockClear();
+  await act(async () => {
+    useProject.setState({
+      project: {
+        root: primary,
+        trusted: true,
+        workspace: { version: 1, name: "Attached", projects: members },
+      } as ProjectInfo,
+    });
+  });
+  expect(mocks.sync.mock.calls.map((args) => args[4])).toEqual([primary]);
+});
+
+it("keeps initial imports for an older server without member cache information", async () => {
+  mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, syncedAt: null } });
+  mocks.sync.mockResolvedValue(model);
+  mocks.sync.mockClear();
+  await act(async () => {
+    useProject.setState({
+      project: {
+        root: "/legacy",
+        trusted: true,
+        workspace: { version: 1, name: "Legacy", projects: members },
+      } as ProjectInfo,
+    });
+  });
+  expect(mocks.sync.mock.calls.map((args) => args[4])).toEqual(members);
+});

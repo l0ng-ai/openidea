@@ -206,12 +206,15 @@ function apply(model: BuildModel | null, registered: Registered) {
   for (const member of new Set(model?.maven?.projects.map((p) => p.projectRoot ?? null))) {
     const key = JSON.stringify(["maven", root, member]);
     if (model?.maven?.syncedAt == null && !synced.has(key)) {
+      const owner = member ?? root;
+      if (owner && model?.maven?.currentRoots?.includes(owner)) continue;
       synced.add(key);
       const atRoot = model?.maven?.projects.some(
         (p) => (p.projectRoot ?? null) === member && (p.dir === "" || p.dir === member),
       );
-      if (atRoot || maven.linkedProjects.length > 0 || linkedByUser.has("maven")) requestSync("maven", member);
-      else offered.maven.push(member);
+      if (atRoot || maven.linkedProjects.length > 0 || linkedByUser.has("maven")) {
+        requestSync("maven", model?.maven?.currentRoots?.length ? owner : member);
+      } else offered.maven.push(member);
     }
   }
   for (const build of model?.gradle ?? []) {
