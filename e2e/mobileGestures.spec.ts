@@ -226,7 +226,7 @@ test("agent conversations and New Task hide the tab bar until returning to the l
   await expect(tabs).toBeHidden();
   const copy = detail.getByRole("button", { name: "Copy Markdown", exact: true });
   await expect(copy).toBeVisible();
-  expect((await copy.boundingBox())!.width).toBeGreaterThanOrEqual(36);
+  expect(await copy.evaluate((button: HTMLElement) => button.offsetWidth)).toBeGreaterThanOrEqual(36);
   await page.setViewportSize({ width: 320, height: 667 });
   await expect(detail).toBeInViewport({ ratio: 0.99 });
   expect(await detail.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
