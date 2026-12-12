@@ -172,6 +172,21 @@ describe("Structure outline", () => {
     expect(screen.getByText("one")).toBeVisible();
   });
 
+  it.each([
+    ["plaintext", "/p/notes.txt"],
+    ["ignore", "/p/.gitignore"],
+  ])("hides View Options for a %s file without an outline and when no editor is active", (language, path) => {
+    useOutline.setState({ path, doc: 1, language, items: [], loading: false });
+    render(<StructureHeaderActions />);
+    expect(screen.queryByRole("button", { name: "View Options" })).not.toBeInTheDocument();
+
+    act(() => useOutline.setState({ path: "/p/empty.py", doc: 2, language: "python", items: [] }));
+    expect(screen.getByRole("button", { name: "View Options" })).toBeEnabled();
+
+    act(() => useOutline.setState({ path: null, doc: null, language: null, items: null }));
+    expect(screen.queryByRole("button", { name: "View Options" })).not.toBeInTheDocument();
+  });
+
   it("starts a code outline at its actual symbols and keeps their icons", () => {
     const field = { ...section("value", 1), kind: "field" as const };
     useOutline.setState({

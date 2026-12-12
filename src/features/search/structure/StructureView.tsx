@@ -233,6 +233,13 @@ export function StructureView() {
 }
 
 export function StructureHeaderActions() {
+  const available = useOutline(
+    (s) => !!s.path && ((s.language !== "plaintext" && s.language !== "ignore") || !!s.items?.length),
+  );
+  return available ? <StructureViewOptions /> : null;
+}
+
+function StructureViewOptions() {
   const markdown = useOutline(isMarkdownOutline);
   const inheritedSupported = useOutline((s) => s.inheritedSupported);
   const flutter = useOutline((s) => s.flutter);
