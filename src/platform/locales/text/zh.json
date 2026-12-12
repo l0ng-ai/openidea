@@ -1,4 +1,6 @@
 {
+  "Alphabetically": "按字母顺序",
+  "Inherited": "继承的成员",
   "The program is no longer paused at the evaluation frame": "程序已不再暂停于求值栈帧",
   "java-analyzer can assign fields and array elements only in the stopped thread's top frame": "java-analyzer 只能在暂停线程的顶层栈帧中对字段和数组元素赋值",
   "Cannot find writable variable `{name}` in this frame": "在此栈帧中找不到可写变量 `{name}`",

@@ -34,6 +34,7 @@ import {
 } from "./outline";
 import {
   getOutlineNodes,
+  inheritedOption,
   isMarkdownOutline,
   releaseInheritedMembers,
   requestInheritedMembers,
@@ -47,12 +48,20 @@ import {
 import styles from "./StructureView.module.css";
 import { tx } from "@/platform/i18n";
 
-function viewOptionItems(items: readonly OutlineItem[], widgets: boolean, inheritedSupported: boolean): MenuItem[] {
+function viewOptionItems(
+  items: readonly OutlineItem[],
+  widgets: boolean,
+  inheritedSupported: boolean,
+  language: string | null,
+): MenuItem[] {
   const o = useStructureOptions.getState();
-  const visibility = hasVisibility(items);
+  const python = language === "python";
+  const inherited = inheritedOption(language);
+  const visibility = !python && hasVisibility(items);
   const sort: MenuItem[] = [
+    { kind: "header", label: "Sort" },
     {
-      label: "Sort Alphabetically",
+      label: python ? "Alphabetically" : "Sort Alphabetically",
       checked: o.alphabetical,
       run: () => useStructureOptions.setState({ alphabetical: !o.alphabetical }),
     },
@@ -64,9 +73,9 @@ function viewOptionItems(items: readonly OutlineItem[], widgets: boolean, inheri
       run: () => useStructureOptions.setState({ sortByVisibility: !o.sortByVisibility }),
     });
   const filters: MenuItem[] = [];
-  if (hasFields(items) || !o.showFields)
+  if (python || hasFields(items) || !o.showFields)
     filters.push({
-      label: "Show Fields",
+      label: python ? "Fields" : "Show Fields",
       checked: o.showFields,
       run: () => useStructureOptions.setState({ showFields: !o.showFields }),
     });
@@ -76,11 +85,11 @@ function viewOptionItems(items: readonly OutlineItem[], widgets: boolean, inheri
       checked: o.showNonPublic,
       run: () => useStructureOptions.setState({ showNonPublic: !o.showNonPublic }),
     });
-  if (inheritedSupported)
+  if (python || inheritedSupported)
     filters.push({
-      label: "Show Inherited",
-      checked: o.showInherited,
-      run: () => useStructureOptions.setState({ showInherited: !o.showInherited }),
+      label: python ? "Inherited" : "Show Inherited",
+      checked: o[inherited],
+      run: () => useStructureOptions.setState({ [inherited]: !o[inherited] }),
     });
   if (widgets)
     filters.push({
@@ -88,7 +97,7 @@ function viewOptionItems(items: readonly OutlineItem[], widgets: boolean, inheri
       checked: o.showOnlyWidgets,
       run: () => useStructureOptions.setState({ showOnlyWidgets: !o.showOnlyWidgets }),
     });
-  return filters.length ? [...sort, { kind: "separator" }, ...filters] : sort;
+  return filters.length ? [...sort, { kind: "separator" }, { kind: "header", label: "Show" }, ...filters] : sort;
 }
 
 /** The Flutter plugin's widget icon: a disc with the class's initial, pink for a private class. */
@@ -240,6 +249,7 @@ export function StructureHeaderActions() {
 }
 
 function StructureViewOptions() {
+  const language = useOutline((s) => s.language);
   const markdown = useOutline(isMarkdownOutline);
   const inheritedSupported = useOutline((s) => s.inheritedSupported);
   const flutter = useOutline((s) => s.flutter);
@@ -253,25 +263,15 @@ function StructureViewOptions() {
     });
   }, [open]);
   const showMenu = open && !markdown;
-  const narrowed = useStructureOptions(
-    (s) =>
-      s.alphabetical ||
-      !s.showFields ||
-      !s.showNonPublic ||
-      s.sortByVisibility ||
-      (inheritedSupported && s.showInherited) ||
-      (!!flutter && s.showOnlyWidgets),
-  );
   return (
     <>
       <IconButton
         ref={anchor}
-        icon="filter"
+        icon="group-by"
         title="View Options"
         size="small"
         iconSize={16}
         disabled={markdown}
-        pressed={!markdown && narrowed}
         aria-haspopup="menu"
         aria-expanded={showMenu}
         onClick={() => setOpen((value) => !value)}
@@ -279,7 +279,7 @@ function StructureViewOptions() {
       <Menu
         open={showMenu}
         anchor={anchor}
-        items={showMenu ? viewOptionItems(items ?? [], !!flutter, inheritedSupported) : []}
+        items={showMenu ? viewOptionItems(items ?? [], !!flutter, inheritedSupported, language) : []}
         onClose={() => setOpen(false)}
         placement="bottom-end"
         aria-label="View Options"
@@ -329,12 +329,15 @@ function FileStructureDialog() {
   const path = useOutline((s) => s.path);
   const items = useOutline((s) => s.items);
   const loading = useOutline((s) => s.loading);
-  const markdown = useOutline(isMarkdownOutline);
+  const language = useOutline((s) => s.language);
+  const markdown = isMarkdownOutline({ language });
+  const python = language === "python";
+  const inherited = inheritedOption(language);
   const alphabetical = useStructureOptions((s) => s.alphabetical);
   const narrowDown = useStructureOptions((s) => s.narrowDown);
   const showFields = useStructureOptions((s) => s.showFields);
   const showNonPublic = useStructureOptions((s) => s.showNonPublic);
-  const showInherited = useStructureOptions((s) => s.showInherited);
+  const showInherited = useStructureOptions((s) => s[inherited]);
   const inheritedSupported = useOutline((s) => s.inheritedSupported);
   const [query, setQuery] = useState("");
   const [autoFilters, setAutoFilters] = useState<AutoFilter[]>([]);
@@ -398,7 +401,7 @@ function FileStructureDialog() {
 
   const availableFilters: Record<TemporaryFilter, boolean> = {
     showFields: hasFields(items ?? []),
-    showNonPublic: hasVisibility(items ?? []),
+    showNonPublic: !python && hasVisibility(items ?? []),
     showInherited: inheritedSupported,
   };
   const changeQuery = (nextQuery: string) => {
@@ -422,7 +425,8 @@ function FileStructureDialog() {
       setAutoFilters(nextAuto);
       return;
     }
-    const persisted = useStructureOptions.getState();
+    const preferences = useStructureOptions.getState();
+    const persisted = { ...preferences, showInherited: preferences[inherited] };
     let options = effectivePopupFilters(persisted, nextAuto);
     const hasMatch = () => filterOutline(getOutlineNodes(false, options), nextQuery, narrowDown).best !== null;
     if (!hasMatch()) {
@@ -440,7 +444,7 @@ function FileStructureDialog() {
     // A manual edit takes ownership of the checkbox; later backspaces must not undo it.
     setAutoFilters((entries) => entries.filter((entry) => entry.key !== key));
     if (key === "showInherited") releaseInheritedMembers();
-    useStructureOptions.setState({ [key]: value });
+    useStructureOptions.setState({ [key === "showInherited" ? inherited : key]: value });
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -521,7 +525,7 @@ function FileStructureDialog() {
               onChange={(v) => changeFilter("showFields", v)}
             />
           )}
-          {hasVisibility(items ?? []) && (
+          {availableFilters.showNonPublic && (
             <Checkbox
               label="Show non-public"
               checked={effectiveOptions.showNonPublic}

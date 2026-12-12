@@ -30,7 +30,7 @@ afterEach(() => {
   cleanup();
   useEditorRegistry.setState({ active: null, editors: new Set() });
   useOutline.setState({ doc: null, path: null, items: null, inherited: null, inheritedSupported: false });
-  useStructureOptions.setState({ showInherited: false });
+  useStructureOptions.setState(useStructureOptions.getInitialState());
   setIndexing(false, 0, 0);
   forgetInheritanceGraph();
   vi.resetAllMocks();
@@ -54,7 +54,7 @@ it.each([false, true])(
     const active = { ctx: { doc: 11, path: childPath, language: "python" } } as TextEditorHandle;
     const parent = { ctx: { doc: 22, path: basePath, language: "python" } } as TextEditorHandle;
     useEditorRegistry.setState({ active, editors: new Set([active, parent]) });
-    useStructureOptions.setState({ showInherited: true });
+    useStructureOptions.setState({ showPythonInherited: true });
     setIndexing(true, 0, 0);
     const outline = renderHook(useLiveOutline);
     await waitFor(() => expect(useOutline.getState().inherited).toEqual(new Map()));
