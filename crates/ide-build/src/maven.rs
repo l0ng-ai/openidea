@@ -80,6 +80,10 @@ pub struct MavenProject {
     /// Local classpath entries from the POM. The synced dependency tree has coordinates only.
     #[serde(skip)]
     pub system_paths: Vec<PathBuf>,
+    /// A system-scope dependency may be missing from `system_paths`: its path needs a property
+    /// only Maven knows (`${java.home}`), or its profile may be on for the JDK of a run.
+    #[serde(skip)]
+    pub maven_system_paths: bool,
     /// Profile ids declared in this POM.
     pub profiles: Vec<String>,
     /// Java feature version the project compiles for (`maven.compiler.release`, `java.version`…).
@@ -568,6 +572,8 @@ struct Inherited {
     /// The POM or an ancestor names a parent that is neither in the project nor in the local
     /// repository, so what it sets is unknown.
     parent_missing: bool,
+    /// A profile that is off declares a system-scope dependency.
+    inactive_system_deps: bool,
 }
 
 fn merge_by<T: Clone>(base: &mut Vec<T>, own: &[T], key: impl Fn(&T) -> String) {
@@ -951,6 +957,11 @@ impl Resolver {
             }
         }
         ctx.per_project |= pom.profiles.iter().any(|p| p.activation.checks_files());
+        ctx.inactive_system_deps |= pom
+            .profiles
+            .iter()
+            .filter(|p| !active.iter().any(|on| std::ptr::eq(*on, *p)))
+            .any(|p| p.deps.iter().any(|d| d.scope.as_deref() == Some("system")));
         // Managed dependencies: own entries win; imported BOMs fill the gaps.
         let props = self.properties_for(&pom, &ctx, &dir);
         let mut local_managed = pom.managed.clone();
@@ -1865,7 +1876,7 @@ pub fn load_with_activation(
                 ..MavenDependency::default()
             })
             .collect();
-        let system_paths = ctx
+        let system_paths: Vec<PathBuf> = ctx
             .deps
             .iter()
             .filter(|d| scope(d) == "system")
@@ -1880,6 +1891,8 @@ pub fn load_with_activation(
                     .then(|| Path::new(&path).components().collect::<PathBuf>())
             })
             .collect();
+        let maven_system_paths =
+            ctx.inactive_system_deps || ctx.deps.iter().filter(|d| scope(d) == "system").count() > system_paths.len();
 
         let mut plugins: Vec<RawPlugin> = ctx.plugins.clone();
         for a in lifecycle_plugins(&packaging) {
@@ -1963,6 +1976,7 @@ pub fn load_with_activation(
             plugins,
             dependencies,
             system_paths,
+            maven_system_paths,
             profiles: ctx.profiles.iter().map(|(id, ..)| id.clone()).collect(),
             java_version: jv,
             source_encoding,
