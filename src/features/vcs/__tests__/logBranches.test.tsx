@@ -49,6 +49,7 @@ vi.mock("@/platform/actions", async (importOriginal) => ({
 }));
 
 import { ContextMenuHost, iconMarkup } from "@/ui";
+import * as branchOps from "../branchOps";
 import syncStyles from "../BranchSync.module.css";
 import { buildLogTree, type LogTreeInput } from "../log/branchTree";
 import { BranchesPanel } from "../log/BranchesPanel";
@@ -1104,6 +1105,37 @@ describe("Git Log branches pane with several repositories", () => {
       expect.objectContaining({ repo: "/p/b", ref: "dev" }),
     ]);
   });
+
+  it.each(["dev", "refs/heads/dev"])(
+    "scopes Delete to the clicked repository after filtering the same rows by %s",
+    async (ref) => {
+      repoData.branches = { "/p/a": [b("dev")], "/p/b": [b("dev")] };
+      useVcs.setState({ heads: { "/p/a": head, "/p/b": head } });
+      render(
+        <>
+          <BranchesPanel />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+      act(() => setLogBranches(["dev"]));
+      const rows = await screen.findAllByText("dev");
+      fireEvent.mouseDown(rows[0]!);
+      fireEvent.mouseUp(rows[0]!);
+      fireEvent.mouseDown(rows[1]!, cmd());
+      act(() => setLogBranches([ref]));
+      for (const row of rows) expect(row.closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+      const remove = vi.spyOn(branchOps, "deleteBranches").mockResolvedValue(undefined);
+      try {
+        fireEvent.contextMenu(rows[1]!);
+        fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+        expect(remove).toHaveBeenCalledWith([expect.objectContaining({ repo: "/p/b", ref: "dev" })]);
+        expect(useVcs.getState().repo).toBe("/p/a");
+      } finally {
+        remove.mockRestore();
+      }
+    },
+  );
 
   it("keeps a multi-repository selection made by clicks that filter the log", async () => {
     setLogOptions({ branchClickFilters: true });
