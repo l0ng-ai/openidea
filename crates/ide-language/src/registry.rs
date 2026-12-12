@@ -797,6 +797,9 @@ mod tests {
         assert_eq!(detect(&reg, "README"), "plaintext");
         assert_eq!(detect(&reg, "unknown.zzz"), "plaintext");
         assert_eq!(reg.get(&LanguageId::new("bat")).unwrap().line_comment.as_deref(), Some("@REM"));
+        let json = reg.get(&LanguageId::new("json")).unwrap();
+        assert_eq!(json.line_comment.as_deref(), Some("//"));
+        assert_eq!(json.block_comment, Some(("/*".to_owned(), "*/".to_owned())));
         let rust = reg.get(&LanguageId::new("rust")).unwrap();
         assert_eq!(rust.language_servers[0].name, "rust-analyzer");
     }

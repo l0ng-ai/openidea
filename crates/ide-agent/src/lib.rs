@@ -671,11 +671,14 @@ impl Shared {
     }
 
     fn persist_known(&self, cache: &HashMap<String, Known>) {
-        if let Ok(bytes) = serde_json::to_vec_pretty(cache)
-            && let Err(e) = write_file(&self.paths.models_file, &bytes)
-        {
+        if let Err(e) = self.write_known(cache) {
             tracing::warn!("saving agent settings: {e}");
         }
+    }
+
+    fn write_known(&self, cache: &HashMap<String, Known>) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(cache).map_err(|e| e.to_string())?;
+        write_file(&self.paths.models_file, &bytes).map_err(|e| e.to_string())
     }
 }
 
@@ -1826,7 +1829,10 @@ impl AgentManager {
             out.extend(external::jcode_sessions(&home.join(".jcode"), &root));
         }
         let known = self.imported_session_ids();
-        out.retain(|s| !known.contains(&s.session_id));
+        out.retain(|s| {
+            !known.contains(&s.session_id)
+                && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
+        });
         out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
         out
     }
@@ -1840,7 +1846,10 @@ impl AgentManager {
             out.extend(self.list_agent_sessions(&spec).await);
         }
         let known = self.imported_session_ids();
-        out.retain(|s| !known.contains(&s.session_id));
+        out.retain(|s| {
+            !known.contains(&s.session_id)
+                && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
+        });
         self.shared.listed_sessions.lock().clone_from(&out);
         out
     }
@@ -1922,6 +1931,9 @@ impl AgentManager {
 
     /// Imports an external session as a task, loading it in the background to show its history (#312).
     pub fn import_session(&self, provider: &str, session_id: &str) -> IdeResult<AgentTask> {
+        if AgentCatalogs::is_reserved_session(&self.shared, provider, session_id) {
+            return Err(IdeError::not_found(format!("unknown {provider} session {session_id}")));
+        }
         let listed = self.shared.listed_sessions.lock().iter().any(|s| s.provider == provider);
         if !RECORDED_SESSION_AGENTS.contains(&provider) && !listed {
             return Err(IdeError::invalid(format!("cannot import {provider} sessions")));
@@ -7324,6 +7336,12 @@ impl Task {
         // An agent on another machine is found on that machine's `PATH`, as configured.
         let remote = self.state.lock().task.remote.as_deref().cloned();
         let catalog_spec = (remote.is_none() && spec.driver == provider::Driver::Copilot).then(|| spec.clone());
+        let discovery_spec = (remote.is_none()
+            && spec.driver == provider::Driver::Acp
+            && saved.is_none()
+            && open_for == OpenFor::Message
+            && !self.state.lock().ephemeral)
+            .then(|| spec.clone());
         let (mut spec, login_spec) = if remote.is_some() {
             (spec.clone(), spec)
         } else {
@@ -7561,6 +7579,38 @@ impl Task {
                 }
             }
         }
+        let mut adopted_discovery = None;
+        // A matching discovery session has never seen a prompt; resume it with the same
+        // project MCP and workspace parameters a new task would have sent.
+        if session.is_none()
+            && init.session("resume")
+            && let Some(discovery_spec) = discovery_spec.as_ref()
+        {
+            let fingerprint = {
+                let spec = discovery_spec.clone();
+                let root = self.shared.paths.project_root.clone();
+                tokio::task::spawn_blocking(move || AgentCatalogs::launch_fingerprint(&spec, &root))
+                    .await
+                    .map_err(|e| SessionOpenError::no_fallback(e.to_string()))?
+            };
+            if let Some(reserved) =
+                self.shared.paths.catalogs.claim_session(&self.shared, discovery_spec, Path::new(&cwd_s), &fingerprint)
+            {
+                let mut params = opening_params.clone();
+                params["sessionId"] = json!(&reserved.id);
+                match self.request_with_auth(&peer, &init, &mut tried_auth, "session/resume", params).await {
+                    Ok(reply) => {
+                        let id = reply.get("sessionId").and_then(Value::as_str).unwrap_or(&reserved.id).to_owned();
+                        adopted_discovery = Some(reserved);
+                        session = Some((id, reply));
+                    }
+                    Err(e) if acp::discover::session_gone(&e) => {
+                        reserved.consume().map_err(SessionOpenError::no_fallback)?;
+                    }
+                    Err(e) => return Err(SessionOpenError::no_fallback(self.describe(e))),
+                }
+            }
+        }
         let resumed = session.is_some();
         let (session_id, result) = match session {
             Some(s) => s,
@@ -7621,6 +7671,13 @@ impl Task {
             let s = self.state.lock();
             let options = if known { reported } else { s.task.config.clone() };
             let mut wanted = s.wanted.clone();
+            // A catalog probe may have switched the reserved session to inspect another
+            // model. Starting a task without a choice still uses the reported default.
+            if let Some(model) = adopted_discovery.as_ref().and_then(|session| session.default_model.as_ref())
+                && !wanted.iter().any(|choice| choice.id == model.id)
+            {
+                wanted.push(model.clone());
+            }
             if let Some(pending) = pending_model {
                 pending.apply(&mut wanted, &s.task.config);
             }
@@ -7831,6 +7888,9 @@ impl Task {
                 }
                 let TaskState { task, wanted, .. } = &mut *s;
                 pending.apply(wanted, &task.config);
+            }
+            if let Some(discovery) = adopted_discovery.take() {
+                discovery.consume().map_err(SessionOpenError::no_fallback)?;
             }
             let remembered = options.clone();
             s.task.model = model_of(&options).or(s.task.model.take());

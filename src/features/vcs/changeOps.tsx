@@ -9,7 +9,7 @@ import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { upsertTaskSoon } from "@/workbench/tasks";
 import { groupOf, remainingOverrides, renamedFromPath } from "./changes";
 import { runCommitChecks, runCommitModifications, syncCommitEdits } from "./commitChecks";
-import { contributedCheckProblems, currentPlan, selectionOf } from "./commitSelection";
+import { commitTargetsGit, contributedCheckProblems, currentPlan, selectionOf } from "./commitSelection";
 import {
   captureCommitDraft,
   keepMessageAfterCommit,
@@ -161,7 +161,7 @@ async function runCommitOperation(
   requireSyncChecks = false,
 ): Promise<CommittedRepository[] | undefined> {
   const { amend, amendPreview, operation: active } = useCommit.getState();
-  if (active || (amend && amendPreview?.status === "loading")) return;
+  if (active || (amend && (amendPreview?.status === "loading" || !commitTargetsGit()))) return;
   useCommit.setState({ operation });
   // The checks, hooks and commit show as one background task in the status bar, as in IDEA.
   const task = operation === "commit" ? { id: `vcs.commit:${++commitTaskSeq}`, title: tx("Committing…") } : null;
@@ -231,6 +231,14 @@ async function prepareAndCommit(
       group: "vcs",
       level: "warning",
       title: "Staged repositories changed. Review the commit selection and try again.",
+    });
+    return undefined;
+  }
+  if (amend && plan.repositories.length && !plan.repositories.some((repo) => vcsKindOf(repo) === "git")) {
+    notifications().notify({
+      group: "vcs",
+      level: "warning",
+      title: "The repository for the amend target has changed.",
     });
     return undefined;
   }

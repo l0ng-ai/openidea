@@ -1,5 +1,10 @@
 {
   "Spring request mappings": "Spring request mappings",
+  "The program is no longer paused at the evaluation frame": "The program is no longer paused at the evaluation frame",
+  "java-analyzer can assign fields and array elements only in the stopped thread's top frame": "java-analyzer can assign fields and array elements only in the stopped thread's top frame",
+  "Cannot find writable variable `{name}` in this frame": "Cannot find writable variable `{name}` in this frame",
+  "`{container}` is not a writable object": "`{container}` is not a writable object",
+  "`{container}` is not a writable array": "`{container}` is not a writable array",
   "Pause Indexing": "Pause Indexing",
   "Resume Indexing": "Resume Indexing",
   "Indexing Paused": "Indexing Paused",
@@ -494,6 +499,7 @@
   "Resize font preview": "Resize font preview",
   "Table actions": "Table actions",
   "Table pages": "Table pages",
+  "Resize language server panes": "Resize language server panes",
   "Resize file type panes": "Resize file type panes",
   "Resize file template panes": "Resize file template panes",
   "Problems actions": "Problems actions",

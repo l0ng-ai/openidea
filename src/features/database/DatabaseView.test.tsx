@@ -97,6 +97,37 @@ afterEach(async () => {
   await setLocale("en");
 });
 
+it("keeps Show Only Matches active when selecting a matching table", () => {
+  useDatabase.setState({
+    schemas: { lite: { status: "ok", value: ["main"] } },
+    sources: [{ id: "lite", name: "SQLite", driver: "sqlite" }],
+    tables: {
+      [tablesKey("lite", "main")]: {
+        status: "ok",
+        value: [
+          { name: "orders", kind: "table" },
+          { name: "customers", kind: "table" },
+        ],
+      },
+    },
+    treeExpanded: new Set(["lite", "lite/main", "lite/main/tables"]),
+  });
+  render(<DatabaseView />);
+  const tree = screen.getByRole("tree", { name: "Data sources" });
+  expect(within(tree).getByText("customers")).toBeInTheDocument();
+  for (const key of "orders") fireEvent.keyDown(tree, { key });
+  fireEvent.click(screen.getByRole("button", { name: "Show Only Matches" }));
+  expect(within(tree).queryByText("customers")).toBeNull();
+  const orders = within(tree).getByRole("treeitem", { name: "orders" });
+  fireEvent.mouseDown(orders, { button: 0 });
+  fireEvent.click(orders);
+  expect(useDatabase.getState().selectedNode).toMatchObject({ table: { name: "orders" } });
+  expect(within(tree).queryByText("customers")).toBeNull();
+  expect(screen.getByRole("button", { name: "Show Only Matches" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.keyDown(tree, { key: "Escape" });
+  expect(within(tree).getByText("customers")).toBeInTheDocument();
+});
+
 describe("routine grouping", () => {
   it("keeps an existing expanded routines folder and both overloads by default", () => {
     render(<DatabaseView />);

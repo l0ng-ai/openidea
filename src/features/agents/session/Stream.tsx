@@ -1003,6 +1003,7 @@ export function Stream({
     (row: EntryRow) => (
       <Entry
         key={row.index}
+        index={row.index}
         task={rowTask}
         entry={row.entry}
         turn={turns?.get(row.index) ?? null}
@@ -1038,6 +1039,12 @@ export function Stream({
         const done = row.entry.items.filter((i) => i.status === "completed").length;
         latestPlan = { done, total: row.entry.items.length };
       } else if (row.kind === "process") {
+        for (const { entry } of row.entries) {
+          if (entry.type === "plan" && entry.items.length > 0) {
+            const done = entry.items.filter((i) => i.status === "completed").length;
+            latestPlan = { done, total: entry.items.length };
+          }
+        }
         pendingRuns.push(row.index);
       }
     }

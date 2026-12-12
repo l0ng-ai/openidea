@@ -37,6 +37,8 @@ export interface MarkerCandidate {
   abstract: boolean;
   /** Can have implementations / overriders (asked with an implementation request). */
   inheritable: boolean;
+  /** Indexed library methods are queried only for the visible gutter. */
+  viewportInheritors?: boolean;
   /** An interface or trait: its subtypes implement it rather than inherit from it. */
   interface?: boolean;
   /** Can implement / override a supertype's method (looked up in the type hierarchy). */

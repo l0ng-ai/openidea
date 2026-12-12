@@ -1,4 +1,9 @@
 {
+  "The program is no longer paused at the evaluation frame": "程序已不再暂停于求值栈帧",
+  "java-analyzer can assign fields and array elements only in the stopped thread's top frame": "java-analyzer 只能在暂停线程的顶层栈帧中对字段和数组元素赋值",
+  "Cannot find writable variable `{name}` in this frame": "在此栈帧中找不到可写变量 `{name}`",
+  "`{container}` is not a writable object": "`{container}` 不是可写对象",
+  "`{container}` is not a writable array": "`{container}` 不是可写数组",
   "Pause Indexing": "暂停编制索引",
   "Resume Indexing": "继续编制索引",
   "Indexing Paused": "索引已暂停",
@@ -395,6 +400,7 @@
   "Resize font preview": "调整字体预览大小",
   "Table actions": "表数据操作",
   "Table pages": "表数据分页",
+  "Resize language server panes": "调整语言服务器列表与详情区域大小",
   "Resize file type panes": "调整文件类型窗格大小",
   "Resize file template panes": "调整文件模板窗格大小",
   "Problems actions": "问题操作",
