@@ -42,9 +42,15 @@ impl DesktopWebServer {
     }
 
     /// Starts the embedded server from `settings`. Idempotent: starting an already running
-    /// server returns its current status without touching it.
-    pub async fn start(&self, settings: &WebServerSettings, base: &Path) -> IdeResult<WebServerStatus> {
-        self.start_at(settings, base, &web_server::default_web_dir()).await
+    /// server returns its current status without touching it. `resources` is the app's
+    /// resource directory, when the frontend is bundled next to the binary.
+    pub async fn start(
+        &self,
+        settings: &WebServerSettings,
+        base: &Path,
+        resources: Option<&Path>,
+    ) -> IdeResult<WebServerStatus> {
+        self.start_at(settings, base, &desktop_web_dir(resources)).await
     }
 
     /// [`Self::start`] with the identifier-scoped config and data directories the desktop
@@ -55,8 +61,9 @@ impl DesktopWebServer {
         base: &Path,
         config_dir: &Path,
         data_dir: &Path,
+        resources: Option<&Path>,
     ) -> IdeResult<WebServerStatus> {
-        self.start_at_with_dirs(settings, base, config_dir, data_dir, &web_server::default_web_dir()).await
+        self.start_at_with_dirs(settings, base, config_dir, data_dir, &desktop_web_dir(resources)).await
     }
 
     /// [`Self::start`] with an explicit web assets directory.
@@ -129,9 +136,7 @@ impl DesktopWebServer {
             return Err(IdeError::invalid(message));
         }
         let config = Self::config(settings, web_dir.to_owned());
-        match web_server::start(config, base.to_owned(), Some(config_dir.to_owned()), Some(data_dir.to_owned()))
-            .await
-        {
+        match web_server::start(config, base.to_owned(), Some(config_dir.to_owned()), Some(data_dir.to_owned())).await {
             Ok(server) => {
                 *self.error.lock() = None;
                 tracing::info!("embedded web server listening on http://{}", server.addr);
@@ -248,6 +253,46 @@ fn display_host(ip: std::net::IpAddr) -> String {
     }
 }
 
+/// Where the embedded web server serves its web UI from: the `OPENIDEA_WEB_DIR` override,
+/// the frontend bundled into the app resources (`web/`), the worktree checkout's `dist/`
+/// (dev builds), then [`web_server::default_web_dir`]'s exe-relative discovery.
+pub(crate) fn desktop_web_dir(resources: Option<&Path>) -> PathBuf {
+    let bundled = resources.map(|dir| dir.join("web"));
+    pick_web_dir(std::env::var_os("OPENIDEA_WEB_DIR").map(PathBuf::from), bundled.as_deref(), dev_dist_dir().as_deref())
+}
+
+/// [`desktop_web_dir`]'s candidate order as a pure function, so every branch is testable.
+fn pick_web_dir(env: Option<PathBuf>, bundled: Option<&Path>, dev: Option<&Path>) -> PathBuf {
+    if let Some(dir) = env {
+        return dir;
+    }
+    if let Some(dir) = bundled
+        && dir.join("index.html").is_file()
+    {
+        return dir.to_owned();
+    }
+    if let Some(dir) = dev
+        && dir.join("index.html").is_file()
+    {
+        return dir.to_owned();
+    }
+    web_server::default_web_dir()
+}
+
+/// The worktree checkout's `dist/`, compiled in at build time (see `build.rs`): dev
+/// identity is tied to the worktree, never the launch cwd. Release builds have no
+/// meaningful value, so they skip this candidate.
+#[cfg(debug_assertions)]
+fn dev_dist_dir() -> Option<PathBuf> {
+    let dist = PathBuf::from(env!("OPENIDEA_WORKTREE_ROOT")).join("dist");
+    dist.is_dir().then_some(dist)
+}
+
+#[cfg(not(debug_assertions))]
+fn dev_dist_dir() -> Option<PathBuf> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,6 +339,44 @@ mod tests {
         assert_eq!(config.auth_token.as_deref(), Some("tok-1"));
         assert_eq!(config.credentials.username, "alice");
         assert_eq!(config.credentials.password, "secret");
+    }
+
+    #[test]
+    fn pick_web_dir_env_overrides_everything() {
+        let bundled = tempfile::tempdir().unwrap();
+        std::fs::write(bundled.path().join("index.html"), "x").unwrap();
+        let dir = pick_web_dir(Some(PathBuf::from("/env/web")), Some(bundled.path()), Some(bundled.path()));
+        assert_eq!(dir, PathBuf::from("/env/web"));
+    }
+
+    #[test]
+    fn pick_web_dir_prefers_built_bundled_dir() {
+        let bundled = tempfile::tempdir().unwrap();
+        std::fs::write(bundled.path().join("index.html"), "x").unwrap();
+        let dev = tempfile::tempdir().unwrap();
+        std::fs::write(dev.path().join("index.html"), "x").unwrap();
+        let dir = pick_web_dir(None, Some(bundled.path()), Some(dev.path()));
+        assert_eq!(dir, bundled.path());
+    }
+
+    #[test]
+    fn pick_web_dir_skips_bundled_dir_without_index_html() {
+        let bundled = tempfile::tempdir().unwrap();
+        let dev = tempfile::tempdir().unwrap();
+        std::fs::write(dev.path().join("index.html"), "x").unwrap();
+        let dir = pick_web_dir(None, Some(bundled.path()), Some(dev.path()));
+        assert_eq!(dir, dev.path());
+    }
+
+    #[test]
+    fn pick_web_dir_falls_back_to_default_when_no_candidate_matches() {
+        let bundled = tempfile::tempdir().unwrap();
+        let dev = tempfile::tempdir().unwrap();
+        // No candidate carries index.html and the env is unset: default_web_dir's
+        // own discovery runs, which in a test binary resolves to bare `dist`.
+        unsafe { std::env::remove_var("OPENIDEA_WEB_DIR") };
+        let dir = pick_web_dir(None, Some(bundled.path()), Some(dev.path()));
+        assert_eq!(dir, PathBuf::from("dist"));
     }
 
     #[test]
