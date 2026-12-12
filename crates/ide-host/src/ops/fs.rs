@@ -128,20 +128,6 @@ fn copy_entry(
     })
 }
 
-#[command(trust = always)]
-pub async fn fs_copy_merge(
-    host: &Host,
-    window: &str,
-    source_root: PathBuf,
-    destination_root: PathBuf,
-    path: PathBuf,
-    overwrite: bool,
-) -> IdeResult<()> {
-    comparison_entry_path(&path)?;
-    let project = host.project(window)?;
-    host.blocking(move || copy_entry(&project, &source_root, &destination_root, &path, overwrite)).await
-}
-
 /// Runs Compare Directories' synchronisation operations in order. A failed operation is
 /// reported and the rest still run; cancellation stops before the next one.
 #[command(trust = always)]
@@ -578,7 +564,6 @@ ide_command::domain!(
     fs_canonicalize,
     fs_compare_directories,
     fs_copy,
-    fs_copy_merge,
     fs_create_dir,
     fs_create_file,
     fs_create_file_bytes,
