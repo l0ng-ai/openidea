@@ -73,6 +73,29 @@ describe("a .mailmap edit (#9598)", () => {
     expect(useGitLog.getState().commits.map((commit) => commit.author)).toEqual(["New Name", "New Name"]);
   });
 
+  it("keeps fetching loaded rows when the refs move during the reload", async () => {
+    api.log.mockResolvedValue(ok([c("b", "Old Name", ["a"]), c("a", "Old Name")]));
+    await reloadLog();
+    emitLocalIdeEvent({ type: "mailmapChanged", root: "/repo" });
+    api.log.mockImplementation((_repo: string, query: LogQuery) =>
+      Promise.resolve(
+        ok(
+          query.stopAt
+            ? [c("n", "New Name", ["b"]), c("b", "New Name", ["a"])]
+            : [c("n", "New Name", ["b"]), c("b", "New Name", ["a"]), c("a", "New Name")],
+        ),
+      ),
+    );
+    // A pull that also moved HEAD: the Log's refs refresh replaces the mailmap reload.
+    await reloadLog({ preserve: true });
+    await vi.waitFor(() => expect(useGitLog.getState().loading).toBe(false));
+    expect(useGitLog.getState().commits.map((commit) => `${commit.id}:${commit.author}`)).toEqual([
+      "n:New Name",
+      "b:New Name",
+      "a:New Name",
+    ]);
+  });
+
   it("runs the User filter again", async () => {
     setLogFilters({ authors: ["New Name <new@example.com>"] });
     await vi.waitFor(() => expect(useGitLog.getState().loading).toBe(false));

@@ -420,6 +420,8 @@ function freshView(filters: LogFilters): LogView {
 
 /** Views of the log tabs not shown now. */
 const parked = new Map<string, LogView>();
+/** Log views whose loaded rows carry authors of an old mailmap: their next reload can't reuse them. */
+const staleAuthors = new Set<string>();
 let switchingLogView = false;
 
 function currentView(): LogView {
@@ -686,12 +688,17 @@ export function installGitLog(): () => void {
     for (const [id, view] of parked) {
       if (!logRepositoryScope(logState(id)).repositories.some(ofRepo)) continue;
       if (!view.commits.length) parked.set(id, { ...freshView(view.filters), options: view.options });
-      else void reloadLog({ preserve: true, join: false }, id);
+      else {
+        staleAuthors.add(id);
+        void reloadLog({ preserve: true }, id);
+      }
     }
     const state = useGitLog.getState();
     const { commits, loading, done, error } = state;
-    if ((commits.length || loading || done || error !== null) && logRepositoryScope(state).repositories.some(ofRepo))
-      void reloadLog({ preserve: true, join: false });
+    if ((commits.length || loading || done || error !== null) && logRepositoryScope(state).repositories.some(ofRepo)) {
+      staleAuthors.add(state.shownLog);
+      void reloadLog({ preserve: true });
+    }
   });
   return () => {
     saveLogSession(useVcs.getState().root);
@@ -1077,12 +1084,9 @@ export async function toggleCherryHighlight() {
   await refreshCherryHighlight(id);
 }
 
-/**
- * Reloads history, optionally keeping the current view until its replacement arrives. Without
- * `join`, rows already loaded are fetched again rather than reused below the new ones.
- */
+/** Reloads history, optionally keeping the current view until its replacement arrives. */
 export function reloadLog(
-  { preserve = false, join = true }: { preserve?: boolean; join?: boolean } = {},
+  { preserve = false }: { preserve?: boolean } = {},
   id = useGitLog.getState().shownLog,
 ): Promise<void> {
   cancelLogRequests(id);
@@ -1099,7 +1103,7 @@ export function reloadLog(
   void currentUser().then((user) => {
     if (logState(id).generation === generation) setViewState(id, { user });
   });
-  return loadPage(true, id, false, join);
+  return loadPage(true, id);
 }
 
 export function loadMore(id = useGitLog.getState().shownLog): Promise<void> {
@@ -1110,7 +1114,7 @@ export function loadNewer(id = useGitLog.getState().shownLog): Promise<void> {
   return loadPage(false, id, true);
 }
 
-function loadPage(replace: boolean, id: string, before = false, join = true): Promise<void> {
+function loadPage(replace: boolean, id: string, before = false): Promise<void> {
   const s = logState(id);
   if (!replace && !before && s.done) return Promise.resolve();
   const existing = loadPromises.get(id);
@@ -1167,7 +1171,7 @@ function loadPage(replace: boolean, id: string, before = false, join = true): Pr
           if (logState(id).generation !== gen) return [];
           const previous = s.commits.filter((c) => commitRepo(c) === repo);
           const boundary =
-            join &&
+            !staleAuthors.has(id) &&
             replace &&
             roots.length === 1 &&
             previous.length &&
@@ -1320,6 +1324,8 @@ function loadPage(replace: boolean, id: string, before = false, join = true): Pr
                 : page.length < limit || loaded + page.length >= cap,
         error: failures.join("\n") || null,
       });
+      // A repository that failed kept its old rows.
+      if (replace && !failures.length) staleAuthors.delete(id);
     } catch (e) {
       if (logState(id).generation === gen)
         setViewState(id, { error: errorMessage(e), done: replace && s.commits.length ? s.done : true });
