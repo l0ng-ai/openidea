@@ -1099,7 +1099,7 @@
   "Choose one or more pom.xml files inside or outside the opened project. The opened folder stays the project root.": "Выберите один или несколько файлов pom.xml внутри или вне открытого проекта. Открытая папка останется корнем проекта.",
   "Import Module from Existing Sources": "Импортировать модуль из существующего исходного кода",
   "Some Maven projects were not added": "Некоторые проекты Maven не были добавлены",
-  "These files are not named pom.xml, so they were not added: {join}{more}": "Эти файлы не называются pom.xml, поэтому они не были добавлены: {join}{more}",
+  "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}": "Выберите файлы pom.xml или pom-*.xml. Эти файлы не были добавлены: {join}{more}",
   "Unlink Maven Projects": "Отвязать проекты Maven",
   "Unlink Maven projects?": "Отвязать проекты Maven?",
   "Remove this project and its modules from Maven? Files will remain in the Project view.": "Удалить этот проект и его модули из Maven? Файлы останутся в представлении «Проект».",

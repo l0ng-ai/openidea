@@ -556,6 +556,14 @@ it("classifies inside, sibling and lexical paths without a filesystem walk", () 
   }
 });
 
+it("links a manually picked alternate POM beside pom.xml", async () => {
+  mocks.open.mockResolvedValue(["/p/pom-xc.xml"]);
+  await act(async () => {
+    await executeAction("maven.addProjects");
+  });
+  expect(mocks.set).toHaveBeenCalledWith("project", "languages.java.maven.linkedProjects", '["pom-xc.xml"]');
+});
+
 it("links picked POMs that no reactor lists as independent top-level projects", async () => {
   mocks.get.mockResolvedValue({
     languages: { java: { maven: { unlinkedProjects: ["b/pom.xml"], linkedProjects: ["tools/pom.xml"] } } },

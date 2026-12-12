@@ -440,6 +440,7 @@ fn run_probe(
     // Each module writes its own result. Concurrent probes for different scopes need distinct files.
     let probe = format!("target/ide-{scope}-cp.txt");
     let mut args = vec!["-B", "-Dstyle.color=never", maven::LOCAL_REPO_TRACKING_ARG];
+    args.extend(top.pom_args().into_iter().flatten());
     args.extend(top.options.iter().map(String::as_str));
     // The reactor root among them builds every module.
     let selection = if targets.iter().any(|t| t.pl.is_empty()) {

@@ -117,6 +117,18 @@ impl MavenProject {
     pub fn key(&self) -> String {
         format!("{}:{}", self.group_id, self.artifact_id)
     }
+
+    pub(crate) fn pom_args(&self) -> Option<[&str; 2]> {
+        let file = self.pom.rsplit('/').next()?;
+        (!file.is_empty() && !file.eq_ignore_ascii_case("pom.xml")).then_some(["-f", file])
+    }
+
+    pub(crate) fn reactor_cache_key(&self) -> String {
+        match self.pom_args() {
+            Some(_) => format!("_alternate-pom-{}", blake3::hash(self.pom.as_bytes())),
+            None => self.dir.clone(),
+        }
+    }
 }
 
 /// All projects belonging to the Maven reactor rooted at `top`, traversed through `<modules>`.
@@ -1642,15 +1654,14 @@ pub(crate) fn load_with(root: &Path, local_repo: Option<PathBuf>, profiles: &[St
     load_with_linked(root, local_repo, profiles, &[])
 }
 
-/// The `pom.xml` files `linked` names. Each entry is used as written (project-relative,
-/// `../sibling/pom.xml`, or absolute) and canonicalized; a path that is not an existing
-/// `pom.xml` is skipped. Nothing here lists a directory or walks parents looking for builds.
+/// The Maven POMs explicitly named in `linked`, including alternate `pom-*.xml` files.
+/// Each path is canonicalized. Missing files are skipped without scanning directories.
 fn linked_poms(root: &Path, linked: &[String]) -> Vec<PathBuf> {
     let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut out: Vec<PathBuf> = Vec::new();
     for pom in linked {
         let Some(path) = dunce::canonicalize(base.join(pom.trim())).ok() else { continue };
-        if is_pom_file(&path) && !out.contains(&path) {
+        if is_linked_pom_file(&path) && !out.contains(&path) {
             out.push(path);
         }
     }
@@ -1665,13 +1676,17 @@ fn is_pom_file(path: &Path) -> bool {
             .is_some_and(|name| if cfg!(windows) { name.eq_ignore_ascii_case("pom.xml") } else { name == "pom.xml" })
 }
 
+fn is_linked_pom_file(path: &Path) -> bool {
+    path.is_file() && path.file_name().and_then(|name| name.to_str()).is_some_and(pom_name_ok)
+}
+
 /// Identity of `path` (both canonical) within `root`: project-relative inside it,
 /// otherwise the absolute path with forward slashes.
 fn project_rel(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
-/// Canonical `pom.xml` paths named by `linked`, keyed by the spelling to store and to
+/// Canonical POM paths named by `linked`, keyed by the spelling to store and to
 /// show so unlink removes the same entry settings hold. The first spelling wins.
 fn linked_identities(root: &Path, linked: &[String]) -> HashMap<PathBuf, String> {
     let mut out = HashMap::new();
@@ -1681,7 +1696,7 @@ fn linked_identities(root: &Path, linked: &[String]) -> HashMap<PathBuf, String>
             continue;
         }
         let Some(path) = dunce::canonicalize(root.join(entry)).ok() else { continue };
-        if is_pom_file(&path) {
+        if is_linked_pom_file(&path) {
             out.entry(path).or_insert_with(|| entry.replace('\\', "/"));
         }
     }
@@ -1689,11 +1704,9 @@ fn linked_identities(root: &Path, linked: &[String]) -> HashMap<PathBuf, String>
 }
 
 /// Stable, deduplicated form of `poms` for `languages.java.maven.linkedProjects`.
-/// An existing `pom.xml` inside `root` is project-relative; one outside it is the
-/// canonical absolute path. Spellings of the same file (`../B/pom.xml`, an absolute
-/// path, a symlink) collapse to one entry. A path that exists and is not a `pom.xml`
-/// is dropped. A `pom.xml` that cannot be resolved yet is kept, so a link is not
-/// discarded while its volume is offline. No directory is scanned.
+/// An existing POM inside `root` is project-relative; one outside it is the canonical
+/// absolute path. Spellings of the same file collapse to one entry. Unresolved POM
+/// paths are kept, so a link survives an offline volume.
 pub fn normalize_linked_poms(root: &Path, poms: &[String]) -> Vec<String> {
     let Some(root) = dunce::canonicalize(root).ok() else {
         let mut out = Vec::new();
@@ -1713,12 +1726,12 @@ pub fn normalize_linked_poms(root: &Path, poms: &[String]) -> Vec<String> {
             continue;
         }
         let key = match dunce::canonicalize(root.join(pom)) {
-            Ok(path) if is_pom_file(&path) => project_rel(&root, &path),
+            Ok(path) if is_linked_pom_file(&path) => project_rel(&root, &path),
             Ok(_) => continue,
             Err(_) => {
                 let fallback = normalized_pom(pom);
                 let joined = root.join(pom);
-                if !pom_name_ok(&fallback) || (joined.exists() && !is_pom_file(&joined)) {
+                if !pom_name_ok(&fallback) || (joined.exists() && !is_linked_pom_file(&joined)) {
                     continue;
                 }
                 fallback
@@ -1732,9 +1745,17 @@ pub fn normalize_linked_poms(root: &Path, poms: &[String]) -> Vec<String> {
     out
 }
 
-fn pom_name_ok(path: &str) -> bool {
+pub(crate) fn pom_name_ok(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    if cfg!(windows) { name.eq_ignore_ascii_case("pom.xml") } else { name == "pom.xml" }
+    let lowercase;
+    let name = if cfg!(windows) {
+        lowercase = name.to_ascii_lowercase();
+        lowercase.as_str()
+    } else {
+        name
+    };
+    name == "pom.xml"
+        || name.strip_prefix("pom-").and_then(|name| name.strip_suffix(".xml")).is_some_and(|stem| !stem.is_empty())
 }
 
 /// Directories of linked `pom.xml` files inside `root` (canonical), each Maven project the
@@ -4102,6 +4123,23 @@ mod tests {
         assert!(!has_projects(deep.path(), &Default::default()));
         assert!(has_projects(deep.path(), &settings));
         assert_eq!(top(&load_linked(deep.path(), &settings)), [("a/b/c/tool".into(), false)]);
+    }
+
+    #[test]
+    fn explicitly_linked_alternate_pom_is_loaded_beside_the_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "pom.xml", "<project><artifactId>default</artifactId></project>");
+        write(root, "pom-xc.xml", "<project><artifactId>alternate</artifactId></project>");
+        write(root, "build.xml", "<project><artifactId>other</artifactId></project>");
+
+        let linked = normalize_linked_poms(root, &["./pom-xc.xml".into(), "pom-xc.xml".into(), "build.xml".into()]);
+        assert_eq!(linked, ["pom-xc.xml"]);
+        let projects = |links: &[String]| {
+            load_with_linked(root, None, &[], links).projects.into_iter().map(|p| p.pom).collect::<Vec<_>>()
+        };
+        assert_eq!(projects(&[]), ["pom.xml"]);
+        assert_eq!(projects(&linked), ["pom.xml", "pom-xc.xml"]);
     }
 
     /// A sibling Maven project is linked beside the opened root. Its reactor, including a
