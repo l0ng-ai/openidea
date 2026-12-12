@@ -399,7 +399,7 @@
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  padding: env(safe-area-inset-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
 }
 .sheetHeader {
   flex: none;

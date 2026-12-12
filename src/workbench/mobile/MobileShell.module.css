@@ -4,7 +4,7 @@
   display: flex;
   flex-direction: column;
   background: var(--bg-frame);
-  padding-top: env(safe-area-inset-top);
+  padding: env(safe-area-inset-top) var(--safe-area-right) 0 var(--safe-area-left);
 }
 
 .appBar {
@@ -107,11 +107,12 @@
   gap: var(--space-2);
 }
 .tile {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--space-1-5);
-  padding: var(--space-3) var(--space-1);
+  padding: var(--space-3) 0;
   border: 0;
   border-radius: var(--radius-popup);
   background: none;
@@ -133,10 +134,13 @@
   color: var(--fg-icon);
 }
 .tileLabel {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  text-wrap: balance;
 }
 
 .tabBar {
@@ -234,6 +238,7 @@
   gap: var(--space-2);
 }
 .editLink {
+  min-height: var(--h-button);
   display: block;
   margin: var(--space-4) auto 0;
   border: 0;

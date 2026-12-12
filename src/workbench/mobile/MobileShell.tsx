@@ -19,6 +19,7 @@ import { backFromPopup, isPopupOpen } from "@/ui/popupState";
 import { installSwipe, isIOSDevice } from "@/ui/swipe";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
+import { Balloons } from "../Notifications";
 import { EditorArea } from "../EditorArea";
 import { ProjectButton, TitleItem, VcsFallback } from "../TitleBar";
 import { useToolbarLabelWidth } from "../toolbarLabelWidth";
@@ -429,6 +430,7 @@ export function MobileShell() {
               <MorePage destinations={destinations} />
             </div>
           )}
+          <Balloons />
         </main>
       </ToolWindowAsPage.Provider>
       <TabBar tabs={tabs} current={tabPage} editing={editing} />
