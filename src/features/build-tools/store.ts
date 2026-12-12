@@ -206,7 +206,9 @@ export function pushHistory(tool: BuildTool, line: string) {
 // Model
 
 let generation = 0;
-let externalChange = false;
+/** External build-file changes seen, and how many a finished model load has acted on. */
+let externalChanges = 0;
+let handledChanges = 0;
 let pendingMavenCheck = false;
 
 /**
@@ -215,7 +217,7 @@ let pendingMavenCheck = false;
  * the editor only show "Load … Changes".
  */
 export function noteExternalBuildChange() {
-  externalChange = true;
+  externalChanges++;
 }
 
 /** How long after the IDE saves a build file its file-system events still count as that save. */
@@ -247,6 +249,8 @@ export function changedOutsideIde(paths: readonly string[], now = Date.now()): b
 export async function loadModel(): Promise<void> {
   const root = useProject.getState().project?.root ?? null;
   const gen = ++generation;
+  // Changes noted after this request was sent stay for the next load.
+  const seen = externalChanges;
   if (root !== useBuild.getState().root) {
     useBuild.setState({
       root,
@@ -267,8 +271,8 @@ export async function loadModel(): Promise<void> {
     ]);
     if (gen !== generation) return;
     useBuild.setState({ model, configs, loading: false, error: null });
-    const external = externalChange;
-    externalChange = false;
+    const external = seen > handledChanges;
+    handledChanges = seen;
     if (external || pendingMavenCheck) {
       const maven = model.maven;
       const stale = maven?.stale && maven.syncedAt !== null;
@@ -732,10 +736,7 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
   if (!root || useProject.getState().project?.trusted === false || !isTauri() || state.syncing[tool]) return;
   const request = nextRequestId();
   const taskId = `build-sync:${tool}`;
-  const cancel = () => {
-    if (tool === "maven") pendingMavenCheck = false;
-    void commands.cancelRequest(request);
-  };
+  const cancel = () => void commands.cancelRequest(request);
   const setSync = (s: SyncState | undefined) => useBuild.setState((st) => ({ syncing: { ...st.syncing, [tool]: s } }));
   setSync({ request, message: TITLES[tool], fraction: null });
   upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: null, done: false, cancel });
@@ -747,6 +748,7 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
   };
   const { settings, model } = state;
   const offline = tool === "maven" ? settings.maven.offline : settings.gradle.offline;
+  let cancelled = false;
   try {
     const roots =
       tool === "maven" && useProject.getState().project?.workspace
@@ -791,7 +793,8 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
     else notifications().expire?.(`build-sync-${tool}`);
     notifyBuildSynced(tool, !error);
   } catch (e) {
-    if (!isCancelled(e)) {
+    cancelled = isCancelled(e);
+    if (!cancelled) {
       notifications().notify({
         group: "run",
         level: "error",
@@ -803,6 +806,8 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
     }
   } finally {
     if (useBuild.getState().syncing[tool]?.request === request) {
+      // Stopping a reload also drops the edits it was busy for, as before.
+      if (tool === "maven" && cancelled) pendingMavenCheck = false;
       setSync(undefined);
       upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: 1, done: true });
       const queued = queuedSyncs.get(tool);
@@ -879,7 +884,7 @@ export async function syncSbt(): Promise<void> {
 
 export function resetBuild() {
   generation++;
-  externalChange = false;
+  handledChanges = externalChanges;
   clearTimeout(profileReload);
   profileReload = undefined;
   profileRoots.clear();

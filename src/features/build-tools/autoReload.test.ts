@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import type { BuildModel, MavenModel, ProjectInfo } from "@/platform/ipc";
+import { IpcError, type BuildModel, type MavenModel, type ProjectInfo } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import {
   cancelSync,
@@ -8,6 +8,7 @@ import {
   loadModel,
   noteExternalBuildChange,
   noteIdeSave,
+  requestSync,
   syncTool,
   useBuild,
 } from "./store";
@@ -116,3 +117,85 @@ it.each(["stale", "covered", "cancel", "reset"])(
     }
   },
 );
+
+const members = ["/ws/one", "/ws/two"];
+const workspaceModel = (stale: boolean) =>
+  ({
+    ...model(stale),
+    maven: { ...maven(stale), projects: members.map((projectRoot) => ({ projectRoot })) },
+  }) as unknown as BuildModel;
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+async function openWorkspace() {
+  useProject.setState({
+    project: { root: "/ws", trusted: true, workspace: { version: 1, name: "WS", projects: members } } as ProjectInfo,
+  });
+  mocks.model.mockResolvedValue(workspaceModel(false));
+  await loadModel();
+}
+
+it("keeps an external change noted while a model load is in flight", async () => {
+  mocks.model.mockResolvedValue(model(false));
+  await loadModel();
+  const response = deferred<BuildModel>();
+  mocks.model.mockReturnValueOnce(response.promise);
+  const inFlight = loadModel();
+  noteExternalBuildChange();
+  response.resolve(model(false));
+  await inFlight;
+  expect(mocks.sync).not.toHaveBeenCalled();
+  mocks.model.mockResolvedValue(model(true));
+  await loadModel();
+  expect(mocks.sync).toHaveBeenCalledTimes(1);
+});
+
+it("does not restart a stopped Maven reload from a model load still in flight", async () => {
+  await openWorkspace();
+  const sync = deferred<BuildModel>();
+  mocks.sync.mockReturnValueOnce(sync.promise);
+  const first = syncTool("maven", members[0]);
+  const response = deferred<BuildModel>();
+  mocks.model.mockReturnValueOnce(response.promise);
+  noteExternalBuildChange();
+  const load = loadModel();
+  cancelSync("maven");
+  response.resolve(workspaceModel(true));
+  await load;
+  mocks.model.mockClear();
+  mocks.model.mockResolvedValue(workspaceModel(true));
+  sync.reject(new IpcError({ kind: "cancelled", message: "cancelled" } as ConstructorParameters<typeof IpcError>[0]));
+  await first;
+  await new Promise((r) => setTimeout(r, 0));
+  expect(mocks.model).not.toHaveBeenCalled();
+  expect(mocks.sync).toHaveBeenCalledTimes(1);
+});
+
+it("checks the model once the queued Maven member sync finishes", async () => {
+  await openWorkspace();
+  const one = deferred<BuildModel>();
+  const two = deferred<BuildModel>();
+  mocks.sync.mockReturnValueOnce(one.promise).mockReturnValueOnce(two.promise);
+  const first = syncTool("maven", members[0]);
+  requestSync("maven", members[1]);
+  mocks.model.mockResolvedValue(workspaceModel(true));
+  noteExternalBuildChange();
+  await loadModel();
+  mocks.model.mockClear();
+  one.resolve(workspaceModel(true));
+  await first;
+  await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(2));
+  expect(mocks.sync.mock.calls[1]?.[4]).toBe(members[1]);
+  expect(mocks.model).not.toHaveBeenCalled();
+  mocks.model.mockResolvedValue(workspaceModel(false));
+  two.resolve(workspaceModel(false));
+  await vi.waitFor(() => expect(mocks.model).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(useBuild.getState().loading).toBe(false));
+  expect(mocks.sync).toHaveBeenCalledTimes(2);
+});
