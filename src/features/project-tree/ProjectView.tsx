@@ -79,6 +79,7 @@ import {
   useProjectPresentation,
   type BuildPresentation,
 } from "@/platform/projectPresentation";
+import { projectLocation, useRemote } from "@/platform/remote";
 import { relativePath, useProject } from "@/platform/project";
 import { folderKind } from "./folderKind";
 import { PROJECT_TYPES, projectTypeFolderBadge } from "@/ui/projectType";
@@ -139,6 +140,7 @@ import {
   type Editing,
 } from "./store";
 import { ancestorsInTree } from "./projectViewProjection";
+import { UnityNotice } from "./UnityNotice";
 import styles from "./ProjectView.module.css";
 import { webResourceRoots } from "@/platform/projectFacets";
 
@@ -738,6 +740,7 @@ export function ProjectView() {
   const info = useMemo(() => visibleInfo(model, expanded), [model, expanded]);
   const mode = useProjectTree((s) => s.mode);
   const unity = useProjectTree((s) => s.unity);
+  const unityLocation = useRemote(() => unity && projectLocation(root));
   const outlines = useProjectTree((s) => s.outlines);
   const showMembers = options.showMembers;
 
@@ -1337,10 +1340,8 @@ export function ProjectView() {
       onCut={(e) => onClipboard(e, "project.cut")}
       onPaste={(e) => onClipboard(e, "project.paste")}
     >
-      {mode === "unity" && unity && !unity.projects.length && (
-        <div className={styles.unityNotice} role="status">
-          {tx`C# project files are missing. In Unity, select an external script editor in Preferences > External Tools, then regenerate project files.`}
-        </div>
+      {mode === "unity" && unity && unityLocation && (
+        <UnityNotice key={unityLocation} location={unityLocation} unity={unity} onDone={focusTree} />
       )}
       {!model.roots.length && (
         <div className={styles.empty}>

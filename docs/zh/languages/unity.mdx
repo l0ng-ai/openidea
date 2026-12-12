@@ -122,7 +122,11 @@ Unity 按名字调用 `Awake`、`Start`、`Update`、`OnCollisionEnter`、`OnVal
 
 安装 OpenIDEA 的 Unity 包后，IDE 可以让打开了当前项目的 Unity 编辑器刷新、播放、暂停和单步。
 
-1. 在 Unity 中打开 **Window › Package Manager**，点击 **+**，选择 **Install package from git URL…**，输入下面的 URL。需要 1.1.0 或更高版本；1.0.0 不支持控制。
+1. 添加这个包。项目里没有它时，Unity 窗格顶部会提供 **添加包**；在 **查找操作…** 或工具栏 Unity 图标的菜单中执行 **添加或更新 OpenIDEA 包** 效果相同。IDE 会在 `Packages/manifest.json` 中加入一行，可以撤销，应随项目一起提交；切换到 Unity 窗口后，Unity 会下载这个包。为此 Unity 需要 `PATH` 上有 [Git](https://git-scm.com)。
+
+   需要 1.1.0 或更高版本；1.0.0 不支持控制。如果项目通过 git URL 使用了较旧的版本，窗格会提供 **更新包**。放在项目 `Packages` 文件夹里的包，以及来自 `file:` 路径、复刻仓库或未打标签版本的包，IDE 不会改动。在受限模式下，IDE 不会提供这些操作。
+
+   也可以在 Unity 中添加：打开 **Window › Package Manager**，点击 **+**，选择 **Install package from git URL…**，输入：
 
    ```text
    https://github.com/l0ng-ai/openidea-unity.git#v1.1.0

@@ -6718,5 +6718,22 @@
   "The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences.": "The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences.",
   "Unity controls are disabled in Restricted Mode.": "Unity controls are disabled in Restricted Mode.",
   "Discover Maven projects automatically": "Discover Maven projects automatically",
-  "When off, Maven loads only projects you add and their modules.": "When off, Maven loads only projects you add and their modules."
+  "When off, Maven loads only projects you add and their modules.": "When off, Maven loads only projects you add and their modules.",
+  "Add or Update OpenIDEA Package": "Add or Update OpenIDEA Package",
+  "Adds the OpenIDEA package to the Unity project's manifest, or raises its version": "Adds the OpenIDEA package to the Unity project's manifest, or raises its version",
+  "This project has an older version of the OpenIDEA package for Unity. The IDE needs a newer one to refresh, play, pause and step the Unity Editor.": "This project has an older version of the OpenIDEA package for Unity. The IDE needs a newer one to refresh, play, pause and step the Unity Editor.",
+  "This project does not have the OpenIDEA package for Unity. The package generates the C# project files and lets the IDE refresh, play, pause and step the Unity Editor.": "This project does not have the OpenIDEA package for Unity. The package generates the C# project files and lets the IDE refresh, play, pause and step the Unity Editor.",
+  "Add Package": "Add Package",
+  "Update Package": "Update Package",
+  "Learn More": "Learn More",
+  "Don't Show Again": "Don't Show Again",
+  "OpenIDEA package added": "OpenIDEA package added",
+  "OpenIDEA package updated": "OpenIDEA package updated",
+  "Switch to Unity to install the new version.": "Switch to Unity to install the new version.",
+  "Switch to Unity to install it. Then select OpenIDEA as the external script editor in Preferences > External Tools and regenerate the project files.": "Switch to Unity to install it. Then select OpenIDEA as the external script editor in Preferences > External Tools and regenerate the project files.",
+  "Packages/manifest.json was not changed": "Packages/manifest.json was not changed",
+  "The project has no Packages/manifest.json": "The project has no Packages/manifest.json",
+  "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json is not a valid package manifest",
+  "This is not a Unity project": "This is not a Unity project",
+  "Save Packages/manifest.json first, then try again.": "Save Packages/manifest.json first, then try again."
 }

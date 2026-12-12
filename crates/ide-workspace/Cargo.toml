@@ -11,7 +11,7 @@ ide-core.workspace = true
 ide-text.workspace = true
 ide-vfs.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 specta.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
