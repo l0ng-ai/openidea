@@ -152,11 +152,22 @@ describe("GFM table model", () => {
     expect(afterInsertMid.startsWith("A |  | B")).toBe(true);
     expect(hasLezerTable(afterInsertMid)).toBe(true);
 
-    // Clearing an existing edge cell in an outerless header row rewrites that row with outer pipes.
+    // Clearing an existing edge cell in an outerless header row rewrites that row with outer pipes,
+    // and sequentially clearing an edge cell in the still-outerless body row preserves column positions.
     const clearEdge = formatCellChange(parsed, 0, 1, "")!;
     const afterClearEdge = outerless.slice(0, clearEdge.from) + clearEdge.insert + outerless.slice(clearEdge.to);
     expect(afterClearEdge.split("\n")[0]).toBe("| A |  |");
     expect(hasLezerTable(afterClearEdge)).toBe(true);
+
+    const parsedAfterHeader = parseMarkdownTable(afterClearEdge, 0)!;
+    const clearBodyFirst = formatCellChange(parsedAfterHeader, 1, 0, "")!;
+    const afterClearBody =
+      afterClearEdge.slice(0, clearBodyFirst.from) + clearBodyFirst.insert + afterClearEdge.slice(clearBodyFirst.to);
+    expect(afterClearBody.split("\n")[2]).toBe("|  | y |");
+    expect(hasLezerTable(afterClearBody)).toBe(true);
+    const reparsed = parseMarkdownTable(afterClearBody, 0)!;
+    expect(reparsed.rows[0]!.map((c) => c.trimmed)).toEqual(["A", ""]);
+    expect(reparsed.rows[1]!.map((c) => c.trimmed)).toEqual(["", "y"]);
 
     // Deleting col 0 when col 1 starts with Markdown block syntax (`# b`) emits outer pipes.
     const withBlockLead = ["a | # b | c", "--- | --- | ---", "x | y | z"].join("\n");

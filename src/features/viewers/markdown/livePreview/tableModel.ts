@@ -45,6 +45,9 @@ export interface ParsedTable {
   rows: TableCellSpan[][];
   /** Extra raw body cells beyond `colCount` (hidden by GFM, preserved across column mutations). */
   rowExtras: string[][];
+  /** Per-row outer pipe flags (tracks mixed-pipe tables where header and body differ). */
+  rowHasLeadingPipe: boolean[];
+  rowHasTrailingPipe: boolean[];
   /** Line ranges for each logical row (row 0 = header line, rows 1..N = body lines). */
   rowLines: Array<{ from: number; to: number }>;
 }
@@ -132,6 +135,17 @@ function parseRowCells(line: string, lineFrom: number, colCount: number): { cell
   return { cells, extras };
 }
 
+function lineHasLeadingPipe(line: string): boolean {
+  return line.trimStart().startsWith("|");
+}
+
+function lineHasTrailingPipe(line: string): boolean {
+  const trimmed = line.trimEnd();
+  return (
+    trimmed.length > 0 && trimmed.endsWith("|") && countPrecedingBackslashes(trimmed, trimmed.length - 1) % 2 === 0
+  );
+}
+
 /** Parses a GFM pipe table substring starting at `baseOffset` in the document. */
 export function parseMarkdownTable(source: string, baseOffset = 0): ParsedTable | null {
   const lines = source.split("\n");
@@ -162,10 +176,12 @@ export function parseMarkdownTable(source: string, baseOffset = 0): ParsedTable 
   if (rowCount * colCount > MAX_TABLE_CELLS) return null;
 
   const lead = headerLine.slice(0, headerLine.length - headerLine.trimStart().length);
-  const hasOuterPipes = headerLine.trimStart().startsWith("|");
+  const hasOuterPipes = lineHasLeadingPipe(headerLine) && lineHasTrailingPipe(headerLine);
 
   const rows: TableCellSpan[][] = [];
   const rowExtras: string[][] = [];
+  const rowHasLeadingPipe: boolean[] = [];
+  const rowHasTrailingPipe: boolean[] = [];
   const rowLines: Array<{ from: number; to: number }> = [];
 
   let offset = baseOffset;
@@ -174,6 +190,8 @@ export function parseMarkdownTable(source: string, baseOffset = 0): ParsedTable 
   const parsedHeader = parseRowCells(headerLine, headerFrom, colCount);
   rows.push(parsedHeader.cells);
   rowExtras.push(parsedHeader.extras);
+  rowHasLeadingPipe.push(lineHasLeadingPipe(headerLine));
+  rowHasTrailingPipe.push(lineHasTrailingPipe(headerLine));
   rowLines.push({ from: headerFrom, to: headerTo });
   offset = headerTo + 1;
 
@@ -190,6 +208,8 @@ export function parseMarkdownTable(source: string, baseOffset = 0): ParsedTable 
     const parsedRow = parseRowCells(line, lineFrom, colCount);
     rows.push(parsedRow.cells);
     rowExtras.push(parsedRow.extras);
+    rowHasLeadingPipe.push(lineHasLeadingPipe(line));
+    rowHasTrailingPipe.push(lineHasTrailingPipe(line));
     rowLines.push({ from: lineFrom, to: lineTo });
   }
 
@@ -203,6 +223,8 @@ export function parseMarkdownTable(source: string, baseOffset = 0): ParsedTable 
     delimiterTo,
     rows,
     rowExtras,
+    rowHasLeadingPipe,
+    rowHasTrailingPipe,
     rowLines,
   };
 }
@@ -311,22 +333,23 @@ export function formatCellChange(
   const escaped = escapeTableCell(nextRaw.trim());
   if (escaped === cell.trimmed) return null;
 
-  const isEdgeCol = col === 0 || col === targetRow.length - 1;
-  const breaksOuterless =
-    !table.hasOuterPipes && ((!escaped && isEdgeCol) || (col === 0 && startsWithBlockSyntax(escaped)));
+  const hasLeadingPipe = table.rowHasLeadingPipe[row] ?? table.hasOuterPipes;
+  const hasTrailingPipe = table.rowHasTrailingPipe[row] ?? table.hasOuterPipes;
+  const extras = table.rowExtras[row] ?? [];
+  const needsLeadingRewrite = !hasLeadingPipe && col === 0 && (!escaped || startsWithBlockSyntax(escaped));
+  const needsTrailingRewrite = !hasTrailingPipe && col === targetRow.length - 1 && !escaped && extras.length === 0;
 
-  // If the source row had fewer pipes than `colCount`, or editing an outerless edge cell would
-  // make the row ambiguous under GFM, rewrite just that row cleanly (with explicit outer pipes when needed).
-  if ((cell.from === cell.to && cell.raw === "") || breaksOuterless) {
+  // If the source row had fewer pipes than `colCount`, or editing an outerless edge cell on this
+  // row would shift columns or introduce block syntax under GFM, rewrite just this row with outer pipes.
+  if ((cell.from === cell.to && cell.raw === "") || needsLeadingRewrite || needsTrailingRewrite) {
     const line = table.rowLines[row]!;
-    const extras = table.rowExtras[row] ?? [];
     const cells = [...targetRow.map((c, idx) => (idx === col ? escaped : c.trimmed)), ...extras];
-    const useOuter = rowNeedsOuterPipes(cells, table.alignments.length, table.hasOuterPipes);
+    const useOuter = rowNeedsOuterPipes(cells, table.alignments.length, hasLeadingPipe && hasTrailingPipe);
     return { from: line.from, to: line.to, insert: serializeRow(cells, table.lead, useOuter) };
   }
 
-  const needsLeadingSpace = table.hasOuterPipes || col > 0;
-  const needsTrailingSpace = table.hasOuterPipes || col < targetRow.length - 1;
+  const needsLeadingSpace = hasLeadingPipe || col > 0;
+  const needsTrailingSpace = hasTrailingPipe || col < targetRow.length - 1;
   const padded = escaped
     ? `${needsLeadingSpace ? " " : ""}${escaped}${needsTrailingSpace ? " " : ""}`
     : needsLeadingSpace && needsTrailingSpace
