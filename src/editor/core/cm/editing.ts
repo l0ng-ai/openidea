@@ -41,6 +41,7 @@ import { SearchCursor } from "@codemirror/search";
 import { humpLeft, humpRight, wordStartLeft } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
+import { charAround } from "@/platform/codePoints";
 
 type Tree = ReturnType<typeof syntaxTree>;
 type Node = ReturnType<Tree["resolveInner"]>;
@@ -1345,7 +1346,11 @@ export const cycleCase = (
   if (state.readOnly) return false;
   /** The `-`-joined name at or right before `pos`. */
   const nameAt = (pos: number): { from: number; to: number } | null => {
-    const char = (at: number) => at >= 0 && at < state.doc.length && NAME_CHAR.test(state.sliceDoc(at, at + 1));
+    const char = (at: number) => {
+      if (at < 0 || at >= state.doc.length) return false;
+      const line = state.doc.lineAt(at);
+      return NAME_CHAR.test(charAround(line.text, at - line.from));
+    };
     if (!char(pos) && !char(pos - 1)) return null;
     let from = pos;
     let to = pos;

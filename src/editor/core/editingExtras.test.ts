@@ -225,5 +225,7 @@ describe("copy reference", () => {
     expect(referenceOffset("  load_scoped(x)", 5, 5)).toBe(5);
     expect(referenceOffset("  load_scoped(x)", 0, 0)).toBeNull();
     expect(referenceOffset("  load_scoped(x)", 2, 16)).toBeNull();
+    expect(referenceOffset("𠮷野(x)", 0, 0)).toBe(0);
+    expect(referenceOffset("😀 x", 0, 0)).toBeNull();
   });
 });

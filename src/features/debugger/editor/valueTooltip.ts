@@ -26,6 +26,7 @@ import { lockDragCursor, type DragCursor } from "@/ui/dragCursor";
 import { iconNode } from "@/ui/iconNode";
 import { mountValueTree } from "../ui/ValueHintTree";
 import styles from "./editor.module.css";
+import { charAround } from "@/platform/codePoints";
 
 const BASE_HOVER = 100;
 const IDENT = /[\p{L}\p{N}_$]/u;
@@ -145,18 +146,18 @@ export function expressionAt(
   const t = line.text;
   let start = pos - line.from;
   let end = start;
-  if (!IDENT.test(t[end] ?? "") && !IDENT.test(t[start - 1] ?? "")) {
+  if (!IDENT.test(charAround(t, end)) && !IDENT.test(charAround(t, start - 1))) {
     return /\s/.test(t[end] ?? " ") ? null : operatorExpressionAt(state, pos, calls);
   }
-  while (end < t.length && IDENT.test(t[end]!)) end++;
+  while (end < t.length && IDENT.test(charAround(t, end))) end++;
   for (;;) {
-    while (start > 0 && IDENT.test(t[start - 1]!)) start--;
-    if (t[start - 1] === "." && IDENT.test(t[start - 2] ?? "")) start--;
+    while (start > 0 && IDENT.test(charAround(t, start - 1))) start--;
+    if (t[start - 1] === "." && IDENT.test(charAround(t, start - 2))) start--;
     else if (calls && t[start - 1] === "." && OPEN[t[start - 2] ?? ""]) {
       let open = openOf(t, start - 1);
       // `a.b()[0].c`: walk back over every group, then the name they follow.
       while (open > 0 && OPEN[t[open - 1]!]) open = openOf(t, open);
-      if (open <= 0 || !IDENT.test(t[open - 1]!)) break;
+      if (open <= 0 || !IDENT.test(charAround(t, open - 1))) break;
       start = open;
     } else break;
   }

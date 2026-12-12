@@ -26,6 +26,12 @@ describe("findInLines", () => {
     ]);
   });
 
+  it("does not take a supplementary-plane letter as a word boundary", () => {
+    expect(findInLines(lines("cat𠮷 𠮷cat cat"), "cat", opts({ wholeWord: true })).matches).toEqual([
+      { line: 0, lineId: 1, start: 12, end: 15 },
+    ]);
+  });
+
   it("treats a literal query literally", () => {
     const matches = findInLines(lines("a.b axb a.b"), "a.b", opts()).matches;
     expect(matches.map((m) => m.start)).toEqual([0, 8]);
@@ -52,6 +58,13 @@ describe("findInLines", () => {
 
   it("skips empty regular expression matches", () => {
     expect(findInLines(lines("abc"), "x*", opts({ regex: true })).matches).toEqual([]);
+  });
+
+  it("steps over a surrogate pair after an empty regular expression match", () => {
+    expect(findInLines(lines("a😀b"), "x*", opts({ regex: true })).matches).toEqual([]);
+    expect(findInLines(lines("cat cat𠮷"), "cat|(?=𠮷)", opts({ regex: true, wholeWord: true })).matches).toEqual([
+      { line: 0, lineId: 1, start: 0, end: 3 },
+    ]);
   });
 
   it("caps the matches and reports the overflow", () => {

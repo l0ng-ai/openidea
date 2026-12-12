@@ -301,6 +301,12 @@ describe("cycle case", () => {
     expect(show(v)).toBe("int [my_var_name] = 1;");
   });
 
+  it("cycles an identifier with supplementary-plane letters as a whole", () => {
+    const v = make("𠮷my|Var = 1;");
+    cycleCase(v);
+    expect(show(v)).toBe("[𠮷my_var] = 1;");
+  });
+
   it("cycles the identifier the caret just left", () => {
     const v = make("let my_var| = 1;");
     cycleCase(v);
