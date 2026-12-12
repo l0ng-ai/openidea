@@ -140,6 +140,26 @@ fn refresh_followers(entries: &mut [Entry], root: &Path) {
     }
 }
 
+/// The IDE's own environment changed: every `PATH` built on its `PATH` is built again.
+pub fn host_changed() {
+    for entry in entries().iter_mut().filter(|e| e.android_sdk.is_some()) {
+        entry.rebuild();
+    }
+}
+
+/// `ANDROID_HOME` and `ANDROID_SDK_ROOT` as children started in `dir` get them from their project:
+/// for one that runs outside the project folder (a linked Gradle build).
+pub fn android_vars(dir: &Path) -> Vec<(&'static str, OsString)> {
+    let changes = for_dir(dir);
+    ANDROID_VARS
+        .into_iter()
+        .filter_map(|var| {
+            let (_, value) = changes.iter().find(|(k, _)| crate::process::same_key(k, var.as_ref()))?;
+            Some((var, value.clone()?))
+        })
+        .collect()
+}
+
 /// Ends a [`begin_loading`] that read nothing new (an error): the last environment stays.
 pub fn settle(root: &Path) {
     let mut entries = entries();
@@ -251,11 +271,11 @@ fn add_android_sdk(env: &mut Vec<(OsString, Option<OsString>)>, sdk: &AndroidSdk
     for var in ANDROID_VARS {
         env.push((var.into(), Some(sdk.dir.clone())));
     }
-    let base = env
-        .iter()
-        .find(|(k, _)| is_path(k))
-        .and_then(|(_, v)| v.clone())
-        .or_else(|| crate::process::host_var_os("PATH"));
+    // A `PATH` the `.envrc` unsets stays without the IDE's folders.
+    let base = match env.iter().find(|(k, _)| is_path(k)) {
+        Some((_, path)) => path.clone(),
+        None => crate::process::host_var_os("PATH"),
+    };
     let tools = Path::new(&sdk.dir).join("platform-tools");
     let rest = base.iter().flat_map(std::env::split_paths).filter(|p| *p != tools);
     match std::env::join_paths(std::iter::once(tools.clone()).chain(rest)) {
@@ -400,12 +420,22 @@ mod tests {
         assert!(set_android_sdk(root, sdk("/sdk", false)));
         assert_eq!(get("ANDROID_HOME"), Some("/sdk".into()));
         assert_eq!(first_path(), Some(Path::new("/sdk").join("platform-tools")));
+        // Nor does an unset one.
+        set(root, vec![change("ANDROID_HOME", None)]);
+        assert_eq!(get("ANDROID_HOME"), Some("/sdk".into()));
         #[cfg(unix)]
         {
             set(root, vec![change("path", Some("/custom"))]);
             assert_eq!(get("path"), Some("/custom".into()), "another variable than PATH");
             assert!(!std::env::split_paths(&get("PATH").unwrap()).any(|p| p == Path::new("/custom")));
         }
+        set(root, vec![change("PATH", None)]);
+        let path: Vec<_> = std::env::split_paths(&get("PATH").unwrap()).collect();
+        assert_eq!(path, [Path::new("/sdk").join("platform-tools")], "the .envrc unsets PATH");
+        assert_eq!(android_vars(root), [("ANDROID_HOME", "/sdk".into()), ("ANDROID_SDK_ROOT", "/sdk".into())]);
+        let before = for_dir(root);
+        host_changed();
+        assert!(!Arc::ptr_eq(&before, &for_dir(root)), "built again");
         assert!(set_android_sdk(root, None));
         remove(root);
         assert!(for_dir(root).is_empty(), "nothing left: the entry is dropped");

@@ -98,7 +98,8 @@ pub fn resolve_sdk(
 }
 
 fn expand_home(path: &str, env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
-    match (path.strip_prefix("~/"), env(if cfg!(windows) { "USERPROFILE" } else { "HOME" })) {
+    let rest = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\").filter(|_| cfg!(windows)));
+    match (rest, env(if cfg!(windows) { "USERPROFILE" } else { "HOME" })) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => PathBuf::from(path),
     }
@@ -115,10 +116,10 @@ fn default_sdk_dirs(env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<Pa
 /// `sdk.dir` of a `local.properties` text, unescaped (`C\:\\Android\\sdk` → `C:\Android\sdk`).
 /// The last assignment counts, as Java properties do, an empty one too.
 pub fn sdk_dir(properties: &str) -> Option<String> {
-    let assigned = properties.lines().rev().find_map(|line| {
-        let line = line.trim_start();
+    let assigned = logical_lines(properties).iter().rev().find_map(|line| {
         let rest = line.strip_prefix("sdk.dir")?;
-        if !rest.starts_with([' ', '\t', '=', ':']) {
+        // The key alone assigns an empty value.
+        if !rest.is_empty() && !rest.starts_with([' ', '\t', '=', ':']) {
             return None;
         }
         let rest = rest.trim_start();
@@ -143,6 +144,24 @@ pub fn sdk_dir(properties: &str) -> Option<String> {
         Some(String::from_utf16_lossy(&out))
     });
     assigned.filter(|dir| !dir.is_empty())
+}
+
+/// The lines of a Java properties text without their indentation, each joined with the ones it
+/// continues on (it ends in an unescaped `\`); a comment continues nowhere.
+fn logical_lines(properties: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut continued = false;
+    for line in properties.lines().map(str::trim_start) {
+        let comment = !continued && line.starts_with(['#', '!']);
+        let continues = !comment && line.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
+        let text = if continues { &line[..line.len() - 1] } else { line };
+        match out.last_mut().filter(|_| continued) {
+            Some(last) => last.push_str(text),
+            None => out.push(text.to_owned()),
+        }
+        continued = continues;
+    }
+    out
 }
 
 /// What the Android SDK lacks for `platforms` (`android-36`): the `sdkmanager` packages, with
@@ -409,6 +428,9 @@ mod tests {
         assert_eq!(sdk_dir("ndk.dir=/x\nsdk.dir="), None);
         assert_eq!(sdk_dir("sdk.dir=/old\n#sdk.dir=/off\nsdk.dir=/new\n").as_deref(), Some("/new"));
         assert_eq!(sdk_dir("sdk.dir=/old\nsdk.dir=\n"), None);
+        assert_eq!(sdk_dir("sdk.dir=/old\nsdk.dir\n"), None, "the key alone");
+        assert_eq!(sdk_dir("sdk.dir=/old\nsdk.dir=/opt/\\\n    sdk\n").as_deref(), Some("/opt/sdk"), "continued");
+        assert_eq!(sdk_dir("# off \\\nsdk.dir=C\\:\\\\sdk\\\\\nx=1").as_deref(), Some("C:\\sdk\\"), "not continued");
         assert_eq!(sdk_dir("sdk.dirs=/x"), None, "only the sdk.dir key");
     }
 
@@ -450,6 +472,8 @@ mod tests {
         // The setting wins, relative to the project, `~` expanded.
         assert_eq!(resolve_sdk(" sdk ", &project, env), Some((project.join("sdk"), SdkSource::Setting)));
         assert_eq!(resolve_sdk("~/x", &project, env), Some((home.join("x"), SdkSource::Setting)));
+        let native = if cfg!(windows) { home.join("x") } else { project.join("~\\x") };
+        assert_eq!(resolve_sdk("~\\x", &project, env), Some((native, SdkSource::Setting)));
     }
 
     #[test]

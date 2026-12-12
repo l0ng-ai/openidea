@@ -5926,6 +5926,8 @@ export type AndroidSdkStatus = {
 	source: string | null,
 	/**  The variable of an `environment` source: `ANDROID_HOME` or `ANDROID_SDK_ROOT`. */
 	variable: string | null,
+	/**  Whether the project's children get it: a trusted Android project's do. */
+	applied: boolean,
 	/**  The SDK Gradle uses instead of `path`, when `sdk.dir` of `local.properties` names another one. */
 	gradlePath: string | null,
 	/**  `sdkmanager` packages Gradle's SDK lacks for the synced modules (`platform-tools`, `platforms;android-36`). */

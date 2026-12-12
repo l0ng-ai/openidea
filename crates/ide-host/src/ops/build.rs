@@ -92,6 +92,12 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
     for g in &mut model.gradle {
         g.command = ide_sdk::apply::gradle_command(root, &root.join(&g.dir), settings).to_string_lossy().into_owned();
         g.env = ide_sdk::apply::gradle_build_env(root, &root.join(&g.dir), &g.command, settings, g.java_version);
+        // A build outside the project folder doesn't get the project's environment by its folder.
+        if !root.join(&g.dir).starts_with(root) {
+            for (name, value) in ide_core::project_env::android_vars(root) {
+                g.env.entry(name.into()).or_insert_with(|| value.to_string_lossy().into_owned());
+            }
+        }
     }
     // A failed sync of a project no installed JDK can build says so first (with a Download JDK action).
     let missing = |release: Option<u32>| match jdk {
@@ -401,7 +407,12 @@ pub async fn android_modules(host: &Host, window: &str) -> IdeResult<Vec<ide_bui
 #[command(trust = always)]
 pub async fn android_sdk_status(host: &Host, window: &str) -> IdeResult<crate::android_env::AndroidSdkStatus> {
     let project = host.project(window)?;
-    blocking(move || Ok(crate::android_env::status(&project))).await
+    blocking(move || {
+        // An `.envrc` still loading may name the SDK.
+        ide_core::project_env::wait(&project.root, &ide_core::CancellationToken::new());
+        Ok(crate::android_env::status(&project))
+    })
+    .await
 }
 
 /// Reading the profiles runs nothing, so an untrusted project lists them too.
@@ -627,7 +638,9 @@ fn linked_gradle_paths(
 async fn set_gradle_projects(host: &Host, window: &str, paths: Vec<String>, link: bool) -> IdeResult<BuildModel> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    blocking(move || {
+    let p = project.clone();
+    let (model, android_changed) = blocking(move || {
+        let project = p;
         if ide_workspace::workspace::Workspace::load(&project.root)?.is_some() {
             return Err(IdeError::invalid("Open a workspace member as a project to link Gradle builds"));
         }
@@ -636,13 +649,18 @@ async fn set_gradle_projects(host: &Host, window: &str, paths: Vec<String>, link
         let key = "languages.java.gradle.linkedProjects";
         let settings =
             project.settings.set(ide_workspace::settings::SettingsScope::Project, key, serde_json::json!(linked))?;
+        let android_changed = crate::android_env::apply(&project);
         project.refresh_index_scope();
         project.lsp.reconfigure_soon();
         project.sink.emit(IdeEvent::SettingsChanged { key: key.into() });
         project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
-        Ok::<BuildModel, IdeError>(load(&project.root, &project.build_cache_dir(), &settings))
+        Ok::<_, IdeError>((load(&project.root, &project.build_cache_dir(), &settings), android_changed))
     })
-    .await
+    .await?;
+    if android_changed {
+        crate::android_env::restart_servers(&project).await;
+    }
+    Ok(model)
 }
 
 #[command(trust = trusted)]
@@ -709,6 +727,9 @@ pub async fn build_sync(
     let p = project.clone();
     let config = host.config_dir.clone();
     let result = blocking(move || {
+        // AGP needs the SDK to configure the build: one that changed since the project opened
+        // (a build just linked, a new `local.properties`) counts for this sync already.
+        let android_changed = tool == BuildTool::Gradle && crate::android_env::apply(&p);
         let scopes = workspace::scopes(&p, &config)?;
         let selected: Vec<_> =
             scopes.iter().filter(|scope| workspace::selected(scope, &p.root, tool, build_dir.as_deref())).collect();
@@ -775,11 +796,12 @@ pub async fn build_sync(
         } else {
             Vec::new()
         };
-        Ok::<_, IdeError>((model, profiles_changed || offline_changed, updates, reimports, snapshots))
+        let reconfigure = profiles_changed || offline_changed;
+        Ok::<_, IdeError>((model, reconfigure, updates, reimports, snapshots, android_changed))
     })
     .await;
     let result = async {
-        let (mut model, reconfigure, updates, reimports, snapshots) = result?;
+        let (mut model, reconfigure, updates, reimports, snapshots, android_changed) = result?;
         if completion_token.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -790,7 +812,7 @@ pub async fn build_sync(
         project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
         if tool == BuildTool::Gradle {
             let p = project.clone();
-            tokio::spawn(async move { crate::android_env::after_gradle_sync(&p).await });
+            tokio::spawn(async move { crate::android_env::after_gradle_sync(&p, android_changed).await });
         }
         if tool == BuildTool::Maven
             && model.maven.is_some()
