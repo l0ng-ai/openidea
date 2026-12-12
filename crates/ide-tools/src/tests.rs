@@ -76,15 +76,15 @@ fn bundled_lombok_replaces_legacy_installs_on_every_platform_without_downloads()
             fs::create_dir_all(legacy.parent().unwrap()).unwrap();
             fs::write(&legacy, b"old official agent").unwrap();
             fs::write(env.root.join("lombok").join(MANIFEST), r#"{"version":"1.18.48"}"#).unwrap();
-            let previous = env.root.join("lombok/bin/lombok-1.18.48-openidea.2.jar");
+            let previous = env.root.join("lombok/bin/lombok-1.18.48-openidea.3.jar");
             fs::write(&previous, b"previous bundled agent").unwrap();
             let tools = Tools::with_paths(env.root.clone(), OsString::new(), Platform { os, arch });
             let info = tools.info("lombok", &[]).unwrap();
             let path = managed_bundle(env.root.parent().unwrap(), "lombok").unwrap();
             assert_eq!(info.status, ToolStatus::Installed);
-            assert_eq!(info.version.as_deref(), Some("1.18.48-openidea.3"));
+            assert_eq!(info.version.as_deref(), Some("1.18.48-openidea.4"));
             assert_eq!(info.path, Some(path.clone().into()));
-            assert_eq!(path.file_name().unwrap(), "lombok-1.18.48-openidea.3.jar");
+            assert_eq!(path.file_name().unwrap(), "lombok-1.18.48-openidea.4.jar");
             assert!(!info.can_install && !info.can_uninstall);
             assert_eq!(tools.unavailable_reason(registry::find("lombok").unwrap()), None);
             assert_eq!(fs::read(&legacy).unwrap(), b"old official agent", "other windows may still use it");
@@ -1407,6 +1407,36 @@ fn a_cancelled_install_leaves_the_previous_one_in_place() {
     put_in_place(&pkg, &dest, &aside, &CancellationToken::new()).unwrap();
     assert!(dest.join("new").exists() && !dest.join("old").exists());
     assert!(aside.join("old").exists(), "the previous install is moved aside");
+}
+
+#[test]
+fn moving_a_locked_tool_folder_is_retried_until_it_is_free() {
+    let cancel = CancellationToken::new();
+    let delays = [std::time::Duration::ZERO; 3];
+    let locked = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let mut tries = 0;
+    let result = retry_while_locked(&cancel, &delays, locked, || {
+        tries += 1;
+        if tries < 3 { Err(denied()) } else { Ok(tries) }
+    });
+    assert_eq!(result.unwrap(), 3);
+
+    let mut tries = 0;
+    let result: std::io::Result<()> = retry_while_locked(&cancel, &delays, locked, || {
+        tries += 1;
+        Err(denied())
+    });
+    assert!(result.is_err());
+    assert_eq!(tries, 4, "the first try and one per delay");
+
+    let mut tries = 0;
+    let result: std::io::Result<()> = retry_while_locked(&cancel, &delays, locked, || {
+        tries += 1;
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    });
+    assert!(result.is_err());
+    assert_eq!(tries, 1, "other errors are not retried");
 }
 
 /// An npm tool the IDE installed is offered the version the user's npm registry has now.

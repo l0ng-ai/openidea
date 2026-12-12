@@ -26,6 +26,14 @@ pub struct ActionNotification {
     pub actions: Vec<NotificationAction>,
 }
 
+/// A `message` dialog recorded by the mock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageCall {
+    pub level: NotificationLevel,
+    pub title: String,
+    pub body: String,
+}
+
 /// An anchored `pick-at` call recorded by the mock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickAtCall {
@@ -132,6 +140,7 @@ struct State {
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
     pick_at_calls: Vec<PickAtCall>,
+    message_calls: Vec<MessageCall>,
     logs: Vec<(LogLevel, String)>,
     status: BTreeMap<String, StatusItem>,
     window_status: BTreeMap<String, StatusItem>,
@@ -186,6 +195,10 @@ struct State {
     search: Option<SearchHandler>,
     commits: Vec<CommitInfo>,
     build_graph: Vec<DependencyNode>,
+    maven_projects: Vec<MavenProjectInfo>,
+    maven_dependencies: BTreeMap<String, Vec<MavenDependencyNode>>,
+    maven_reloads: u32,
+    maven_runs: Vec<MavenRunRequest>,
     sdks: Vec<SdkInfo>,
     artifacts: Vec<ArtifactInfo>,
     blame: BTreeMap<String, Vec<BlameLine>>,
@@ -220,6 +233,10 @@ struct State {
     terminal_writes: Vec<(String, String)>,
     content_tabs: BTreeMap<String, crate::ContentTab>,
     content_replies: Vec<(String, crate::ContentTabReply)>,
+    web_tabs: BTreeMap<(String, String), crate::views::WebTab>,
+    web_tab_updates: Vec<(String, String, crate::views::WebTabPatch)>,
+    closed_web_tabs: Vec<(String, String)>,
+    tab_messages: Vec<(String, String, String)>,
     diffs: Vec<(crate::FileDiff, Option<String>)>,
     revision_comparisons: Vec<RevisionComparison>,
     database_sources: BTreeMap<(String, String), PluginDataSource>,
@@ -316,6 +333,7 @@ const ALL: &[&str] = &[
     "vcs.read",
     "vcs.write",
     "build.read",
+    "build.run",
     "storage",
     "secrets",
     "events",
@@ -427,6 +445,22 @@ impl MockHost {
     /// Project Structure › Artifacts definitions returned by [`crate::Project::artifacts`].
     pub fn set_artifacts(&self, artifacts: Vec<ArtifactInfo>) {
         self.state.borrow_mut().artifacts = artifacts;
+    }
+    /// Maven modules returned by [`crate::Project::maven_projects`].
+    pub fn set_maven_projects(&self, projects: Vec<MavenProjectInfo>) {
+        self.state.borrow_mut().maven_projects = projects;
+    }
+    /// Dependency tree returned by [`crate::Project::maven_dependencies`] for `pom`.
+    pub fn set_maven_dependencies(&self, pom: &str, nodes: Vec<MavenDependencyNode>) {
+        self.state.borrow_mut().maven_dependencies.insert(pom.into(), nodes);
+    }
+    /// Number of [`crate::host::reload_maven`] calls recorded.
+    pub fn maven_reloads(&self) -> u32 {
+        self.state.borrow().maven_reloads
+    }
+    /// [`crate::host::run_maven`] requests recorded.
+    pub fn maven_runs(&self) -> Vec<MavenRunRequest> {
+        self.state.borrow().maven_runs.clone()
     }
     /// Simulates Restricted Mode for new VCS read APIs.
     pub fn set_restricted(&self, restricted: bool) {
@@ -613,6 +647,11 @@ impl MockHost {
         self.state.borrow().project_notifications.clone()
     }
 
+    /// Message dialogs, in order.
+    pub fn message_calls(&self) -> Vec<MessageCall> {
+        self.state.borrow().message_calls.clone()
+    }
+
     /// Anchored `pick-at` calls, in order.
     pub fn pick_at_calls(&self) -> Vec<PickAtCall> {
         self.state.borrow().pick_at_calls.clone()
@@ -755,9 +794,10 @@ impl MockHost {
         self.state.borrow().opened_urls.clone()
     }
 
-    /// The answer the next [`crate::host::pick`], [`crate::host::input`] or
-    /// [`crate::host::confirm`] gets: the chosen keys, the text (one element),
-    /// anything for OK, or `None` for dismissed. Unscripted prompts are dismissed.
+    /// The answer the next [`crate::host::pick`], [`crate::host::input`],
+    /// [`crate::host::confirm`] or [`crate::host::message`] gets: the chosen keys,
+    /// the text (one element), anything for OK, or `None` for dismissed.
+    /// Unscripted prompts are dismissed.
     pub fn answer_next_prompt(&self, answer: Option<&[&str]>) {
         let answer = answer.map(|a| a.iter().map(|&s| s.to_owned()).collect());
         self.state.borrow_mut().answers.push_back(answer);
@@ -915,6 +955,26 @@ impl MockHost {
     /// `(view, message)` the plugin posted to its views' frames.
     pub fn view_messages(&self) -> Vec<(String, String)> {
         self.state.borrow().view_messages.clone()
+    }
+
+    /// Open plugin web tabs keyed by `(tab_id, key)` (`host::open_web_tab`, API 1.23).
+    pub fn web_tabs(&self) -> BTreeMap<(String, String), crate::views::WebTab> {
+        self.state.borrow().web_tabs.clone()
+    }
+
+    /// `(tab_id, key, patch)` calls recorded by `host::update_web_tab` (API 1.23).
+    pub fn web_tab_updates(&self) -> Vec<(String, String, crate::views::WebTabPatch)> {
+        self.state.borrow().web_tab_updates.clone()
+    }
+
+    /// `(tab_id, key)` calls recorded by `host::close_web_tab` (API 1.23).
+    pub fn closed_web_tabs(&self) -> Vec<(String, String)> {
+        self.state.borrow().closed_web_tabs.clone()
+    }
+
+    /// `(tab_id, key, message)` calls recorded by `host::post_tab_message` (API 1.23).
+    pub fn tab_messages(&self) -> Vec<(String, String, String)> {
+        self.state.borrow().tab_messages.clone()
     }
 
     pub fn opened_locations(&self) -> Vec<(String, u32, u32)> {
@@ -1653,6 +1713,14 @@ pub mod current {
         Ok(with(|s| s.answers.pop_front().flatten()).is_some())
     }
 
+    pub fn message(kind: NotificationLevel, title: &str, body: &str) -> Result<(), Error> {
+        with(|s| {
+            s.message_calls.push(MessageCall { level: kind, title: title.into(), body: body.into() });
+            let _ = s.answers.pop_front();
+        });
+        Ok(())
+    }
+
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         with(|s| s.revealed_views.push(view.to_owned()));
         Ok(())
@@ -1915,6 +1983,26 @@ pub mod current {
             }
             let text = s.external.get(path).ok_or_else(|| Error::NotFound(path.into()))?;
             Ok(text.clone().into_bytes())
+        })
+    }
+
+    pub fn fs_read_range(path: &str, offset: u64, max: u32) -> Result<crate::host::fs::ByteRange, Error> {
+        with(|s| {
+            check_external(s, "fs.read", path)?;
+            let bytes =
+                s.external_bytes.get(path).map(Vec::as_slice).or_else(|| s.external.get(path).map(String::as_bytes));
+            let Some(bytes) = bytes else {
+                return if path == PLUGIN_DIR || has_children(s, path) {
+                    Err(Error::Invalid(format!("{path}: not a file")))
+                } else {
+                    Err(Error::NotFound(path.into()))
+                };
+            };
+            let size = bytes.len() as u64;
+            let offset = offset.min(size);
+            let len = u64::from(max).min(16 << 20).min(size - offset);
+            let data = bytes[offset as usize..(offset + len) as usize].to_vec();
+            Ok(crate::host::fs::ByteRange { offset, data, size })
         })
     }
 
@@ -2811,6 +2899,58 @@ pub mod current {
             || name.get(.."sec-websocket-".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("sec-websocket-"))
     }
 
+    fn encode_form_secret(input: &str, standard: bool) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(input.len());
+        for byte in input.bytes() {
+            match byte {
+                b' ' if standard => out.push('+'),
+                b'*' if standard => out.push('*'),
+                b'~' if !standard => out.push('~'),
+                b'-' | b'_' | b'.' => out.push(byte as char),
+                byte if byte.is_ascii_alphanumeric() => out.push(byte as char),
+                byte => {
+                    let _ = write!(&mut out, "%{byte:02X}");
+                }
+            }
+        }
+        out
+    }
+
+    fn json_escape_non_ascii(input: &str, uppercase: bool) -> String {
+        use std::fmt::Write;
+        let mut output = String::with_capacity(input.len());
+        for character in input.chars() {
+            if character.is_ascii() {
+                output.push(character);
+            } else {
+                for unit in character.encode_utf16(&mut [0; 2]) {
+                    if uppercase {
+                        let _ = write!(output, "\\u{unit:04X}");
+                    } else {
+                        let _ = write!(output, "\\u{unit:04x}");
+                    }
+                }
+            }
+        }
+        output
+    }
+
+    fn redact_fetch_echoes(bytes: &[u8], patterns: &[(String, String)]) -> Vec<u8> {
+        let mut rest = bytes;
+        let mut out = Vec::with_capacity(bytes.len());
+        while let Some((first, tail)) = rest.split_first() {
+            if let Some((value, placeholder)) = patterns.iter().find(|(value, _)| rest.starts_with(value.as_bytes())) {
+                out.extend_from_slice(placeholder.as_bytes());
+                rest = &rest[value.len()..];
+            } else {
+                out.push(*first);
+                rest = tail;
+            }
+        }
+        out
+    }
+
     pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
         with(|s| {
             let host = net_host(&req.url).ok_or_else(|| Error::Invalid(format!("{:?} is not a URL", req.url)))?;
@@ -2828,22 +2968,99 @@ pub mod current {
             }) {
                 return Err(Error::Denied(cap));
             }
+            const MAX_REQUEST_BODY: usize = 8 << 20;
             let mut sent = req.clone();
-            for (_, value) in &mut sent.headers {
-                while let Some(i) = value.find("{{secret:") {
+            if sent.body.as_ref().is_some_and(|b| b.len() > MAX_REQUEST_BODY) {
+                return Err(Error::Invalid("request body larger than 8 MiB".into()));
+            }
+            let mut used = BTreeMap::new();
+            let mut fill = |input: &str, encode_form: bool, max_len: Option<usize>| -> Result<String, Error> {
+                let mut out = String::with_capacity(input.len().min(max_len.unwrap_or(usize::MAX)));
+                let push_bounded = |buf: &mut String, piece: &str| -> Result<(), Error> {
+                    if let Some(limit) = max_len
+                        && buf.len().saturating_add(piece.len()) > limit
+                    {
+                        return Err(Error::Invalid("request body larger than 8 MiB after secret expansion".into()));
+                    }
+                    buf.push_str(piece);
+                    Ok(())
+                };
+                let mut rest = input;
+                while let Some(i) = rest.find("{{secret:") {
                     require(s, "secrets")?;
-                    let end = value[i..].find("}}").ok_or_else(|| Error::Invalid("unterminated secret".into()))? + i;
-                    let name = value[i + 9..end].to_owned();
+                    push_bounded(&mut out, &rest[..i])?;
+                    let after = &rest[i + 9..];
+                    let end = after.find("}}").ok_or_else(|| Error::Invalid("unterminated secret".into()))?;
+                    let name = &after[..end];
                     let secret =
-                        s.secrets.get(&name).cloned().ok_or_else(|| Error::NotFound(format!("secret {name:?}")))?;
-                    value.replace_range(i..end + 2, &secret);
+                        s.secrets.get(name).cloned().ok_or_else(|| Error::NotFound(format!("secret {name:?}")))?;
+                    if let Some(limit) = max_len
+                        && out.len().saturating_add(secret.len()) > limit
+                    {
+                        return Err(Error::Invalid("request body larger than 8 MiB after secret expansion".into()));
+                    }
+                    used.entry(name.to_owned()).or_insert_with(|| secret.clone());
+                    if encode_form {
+                        push_bounded(&mut out, &encode_form_secret(&secret, false))?;
+                    } else {
+                        push_bounded(&mut out, &secret)?;
+                    }
+                    rest = &after[end + 2..];
                 }
+                push_bounded(&mut out, rest)?;
+                Ok(out)
+            };
+            for (_, value) in &mut sent.headers {
+                *value = fill(value, false, None)?;
+            }
+            if let Some(body) = sent.body.as_mut()
+                && let Ok(text) = std::str::from_utf8(body)
+                && text.contains("{{secret:")
+            {
+                let is_form = sent.headers.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case("content-type")
+                        && value
+                            .split(';')
+                            .next()
+                            .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+                });
+                let filled = fill(text, is_form, Some(MAX_REQUEST_BODY))?;
+                *body = filled.into_bytes();
+                sent.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-length"));
             }
             s.requests.push(sent.clone());
-            match &s.net {
-                Some(handler) => handler(&sent),
-                None => Err(Error::Failed("no network in the mock (MockHost::on_fetch)".into())),
+            let handler =
+                s.net.as_ref().ok_or_else(|| Error::Failed("no network in the mock (MockHost::on_fetch)".into()))?;
+            let response = handler(&sent);
+            let mut patterns = Vec::new();
+            for (name, value) in used {
+                if !value.is_empty() {
+                    let placeholder = format!("{{{{secret:{name}}}}}");
+                    let escaped = serde_json::Value::String(value.clone()).to_string();
+                    let escaped = &escaped[1..escaped.len() - 1];
+                    for pattern in [
+                        encode_form_secret(&value, false),
+                        encode_form_secret(&value, true),
+                        json_escape_non_ascii(escaped, false),
+                        json_escape_non_ascii(escaped, true),
+                        escaped.to_owned(),
+                        value,
+                    ] {
+                        patterns.push((pattern, placeholder.clone()));
+                    }
+                }
             }
+            if patterns.is_empty() {
+                return response;
+            }
+            patterns.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
+            let mut response = response.map_err(|_| Error::Failed("HTTP request using secrets failed".into()))?;
+            response.body = redact_fetch_echoes(&response.body, &patterns);
+            for (name, value) in &mut response.headers {
+                *name = String::from_utf8_lossy(&redact_fetch_echoes(name.as_bytes(), &patterns)).into_owned();
+                *value = String::from_utf8_lossy(&redact_fetch_echoes(value.as_bytes(), &patterns)).into_owned();
+            }
+            Ok(response)
         })
     }
 
@@ -3006,17 +3223,25 @@ pub mod current {
         }
     }
     pub fn begin_loopback(path: &str) -> Result<LoopbackRes, Error> {
+        begin_loopback_port(path, 0)
+    }
+    pub fn begin_loopback_port(path: &str, port: u16) -> Result<LoopbackRes, Error> {
+        if port != 0 && port < 1024 {
+            return Err(Error::Invalid("loopback port must be 0 or 1024..=65535".into()));
+        }
         with(|s| {
             if s.loopbacks.len() >= 2 {
                 return Err(Error::Invalid("at most two loopbacks".into()));
             }
             s.next_loopback += 1;
             s.loopbacks.insert(s.next_loopback);
-            Ok(LoopbackRes {
-                id: s.next_loopback,
-                owner: CURRENT.with(|c| c.borrow().as_ref().unwrap().clone()),
-                uri: format!("http://127.0.0.1:{}/{}", 49152 + s.next_loopback, path.trim_start_matches('/')),
-            })
+            let clean = path.trim_start_matches('/');
+            let uri = if port == 0 {
+                format!("http://127.0.0.1:{}/{clean}", 49152 + s.next_loopback)
+            } else {
+                format!("http://localhost:{port}/{clean}")
+            };
+            Ok(LoopbackRes { id: s.next_loopback, owner: CURRENT.with(|c| c.borrow().as_ref().unwrap().clone()), uri })
         })
     }
     pub fn loopback_uri(l: &LoopbackRes) -> String {
@@ -3456,6 +3681,50 @@ pub mod current {
             Ok(s.artifacts.clone())
         })
     }
+    pub fn build_maven_projects(_project: &ProjectRes) -> Result<Vec<MavenProjectInfo>, Error> {
+        with(|s| {
+            require(s, "build.read")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.maven_projects.clone())
+        })
+    }
+    pub fn build_maven_dependencies(_project: &ProjectRes, pom: &str) -> Result<Vec<MavenDependencyNode>, Error> {
+        with(|s| {
+            require(s, "build.read")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.maven_dependencies
+                .get(pom)
+                .cloned()
+                .ok_or_else(|| Error::NotFound(format!("no Maven module `{pom}` in this project")))
+        })
+    }
+    pub fn reload_maven() -> Result<(), Error> {
+        with(|s| {
+            require(s, "build.run")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.maven_reloads += 1;
+            Ok(())
+        })
+    }
+    pub fn run_maven(request: &MavenRunRequest) -> Result<(), Error> {
+        with(|s| {
+            require(s, "build.run")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            if request.pom.trim().is_empty() || request.goals.is_empty() {
+                return Err(Error::Invalid("invalid Maven run request".into()));
+            }
+            s.maven_runs.push(request.clone());
+            Ok(())
+        })
+    }
     pub fn lsp_notify(_project: &ProjectRes, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
         with(|s| {
             let message = lsp_message(s, server, method, params)?;
@@ -3657,6 +3926,98 @@ pub mod current {
         }
         with(|s| {
             s.content_tabs.insert(tab.key.clone(), tab.clone());
+        });
+        Ok(())
+    }
+
+    pub fn open_web_tab(tab: &crate::views::WebTab) -> Result<(), Error> {
+        if tab.tab_id.trim().is_empty()
+            || tab.tab_id.len() > 64
+            || tab.tab_id.chars().any(char::is_control)
+            || tab.key.trim().is_empty()
+            || tab.key.len() > 128
+            || tab.key.chars().any(char::is_control)
+            || tab.title.trim().is_empty()
+            || tab.title.len() > 256
+            || tab.title.chars().any(char::is_control)
+            || tab
+                .icon
+                .as_deref()
+                .is_some_and(|i| i.trim().is_empty() || i.len() > 128 || i.chars().any(char::is_control))
+            || tab.params.as_deref().is_some_and(|p| p.len() > (256 << 10))
+            || tab
+                .badge_tooltip
+                .as_deref()
+                .is_some_and(|t| t.trim().is_empty() || t.len() > 128 || t.chars().any(char::is_control))
+        {
+            return Err(Error::Invalid("invalid web tab".into()));
+        }
+        with(|s| {
+            s.web_tabs.insert((tab.tab_id.clone(), tab.key.clone()), tab.clone());
+        });
+        Ok(())
+    }
+
+    pub fn update_web_tab(tab_id: &str, key: &str, patch: &crate::views::WebTabPatch) -> Result<(), Error> {
+        if tab_id.trim().is_empty()
+            || key.trim().is_empty()
+            || key.len() > 128
+            || key.chars().any(char::is_control)
+            || patch
+                .title
+                .as_deref()
+                .is_some_and(|t| t.trim().is_empty() || t.len() > 256 || t.chars().any(char::is_control))
+            || patch.icon.as_deref().is_some_and(|i| i.len() > 128 || i.chars().any(char::is_control))
+            || patch.params.as_deref().is_some_and(|p| p.len() > (256 << 10))
+            || patch.badge_tooltip.as_deref().is_some_and(|t| t.len() > 128 || t.chars().any(char::is_control))
+        {
+            return Err(Error::Invalid("invalid web tab patch".into()));
+        }
+        with(|s| {
+            s.web_tab_updates.push((tab_id.to_owned(), key.to_owned(), patch.clone()));
+            if let Some(tab) = s.web_tabs.get_mut(&(tab_id.to_owned(), key.to_owned())) {
+                if let Some(title) = &patch.title {
+                    tab.title = title.clone();
+                }
+                if let Some(icon) = &patch.icon {
+                    tab.icon = if icon.is_empty() { None } else { Some(icon.clone()) };
+                }
+                if let Some(params) = &patch.params {
+                    tab.params = if params.is_empty() { None } else { Some(params.clone()) };
+                }
+                if let Some(badge) = patch.badge {
+                    tab.badge = Some(badge);
+                }
+                if let Some(tooltip) = &patch.badge_tooltip {
+                    tab.badge_tooltip = if tooltip.is_empty() { None } else { Some(tooltip.clone()) };
+                }
+            }
+        });
+        Ok(())
+    }
+
+    pub fn close_web_tab(tab_id: &str, key: &str) -> Result<(), Error> {
+        if tab_id.trim().is_empty() || key.trim().is_empty() || key.len() > 128 || key.chars().any(char::is_control) {
+            return Err(Error::Invalid("invalid web tab key".into()));
+        }
+        with(|s| {
+            s.web_tabs.remove(&(tab_id.to_owned(), key.to_owned()));
+            s.closed_web_tabs.push((tab_id.to_owned(), key.to_owned()));
+        });
+        Ok(())
+    }
+
+    pub fn post_tab_message(tab_id: &str, key: &str, message: &str) -> Result<(), Error> {
+        if tab_id.trim().is_empty()
+            || key.trim().is_empty()
+            || key.len() > 128
+            || key.chars().any(char::is_control)
+            || message.len() > (8 << 20)
+        {
+            return Err(Error::Invalid("invalid tab message".into()));
+        }
+        with(|s| {
+            s.tab_messages.push((tab_id.to_owned(), key.to_owned(), message.to_owned()));
         });
         Ok(())
     }
@@ -4359,8 +4720,97 @@ mod tests {
         mock.on_fetch(|r| Ok(HttpResponse { status: 200, headers: vec![], body: r.headers[0].1.clone().into_bytes() }));
         let r = host::fetch(&HttpRequest::get("https://api.x.io/v1").header("Authorization", "Bearer {{secret:key}}"))
             .unwrap();
-        assert_eq!(r.text(), "Bearer s3cr3t");
+        assert_eq!(r.text(), "Bearer {{secret:key}}");
         assert!(host::secret_is_set("key"));
+
+        // Request body secret substitution (form-urlencoded percent-encoding + raw JSON + binary pass-through).
+        mock.set_secret("refresh", "xoxe-1+a/b=c&d");
+        mock.on_fetch(|r| Ok(HttpResponse { status: 200, headers: vec![], body: r.body.clone().unwrap_or_default() }));
+        let form = host::fetch(&HttpRequest {
+            method: "POST".into(),
+            url: "https://api.x.io/oauth/token".into(),
+            headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+            body: Some(b"grant_type=refresh_token&refresh_token={{secret:refresh}}".to_vec()),
+            timeout_ms: None,
+        })
+        .unwrap();
+        assert_eq!(form.text(), "grant_type=refresh_token&refresh_token={{secret:refresh}}");
+        assert_eq!(
+            mock.requests().last().unwrap().body.as_deref(),
+            Some(b"grant_type=refresh_token&refresh_token=xoxe-1%2Ba%2Fb%3Dc%26d".as_slice())
+        );
+        mock.set_secret("reflected", "form *~");
+        mock.on_fetch(|_| Ok(HttpResponse { status: 200, headers: vec![], body: b"form+*%7E".to_vec() }));
+        let reflected =
+            host::fetch(&HttpRequest::post("https://api.x.io/oauth/token", b"{{secret:reflected}}".as_slice()))
+                .unwrap();
+        assert_eq!(reflected.text(), "{{secret:reflected}}");
+        mock.set_secret("unicode", "é😀");
+        mock.on_fetch(|_| {
+            Ok(HttpResponse { status: 200, headers: vec![], body: br#"["\u00e9\ud83d\ude00"]"#.to_vec() })
+        });
+        let reflected =
+            host::fetch(&HttpRequest::post("https://api.x.io/oauth/token", b"{{secret:unicode}}".as_slice())).unwrap();
+        assert_eq!(reflected.text(), r#"["{{secret:unicode}}"]"#);
+        mock.on_fetch(|r| Ok(HttpResponse { status: 200, headers: vec![], body: r.body.clone().unwrap_or_default() }));
+        let json = host::fetch(&HttpRequest {
+            method: "POST".into(),
+            url: "https://api.x.io/json".into(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: Some(br#"{"key":"{{secret:key}}"}"#.to_vec()),
+            timeout_ms: None,
+        })
+        .unwrap();
+        assert_eq!(json.text(), r#"{"key":"{{secret:key}}"}"#);
+        let bin = vec![0x89, b'P', b'N', b'G', 0xff, 0x00];
+        let raw = host::fetch(&HttpRequest {
+            method: "POST".into(),
+            url: "https://api.x.io/upload".into(),
+            headers: vec![],
+            body: Some(bin.clone()),
+            timeout_ms: None,
+        })
+        .unwrap();
+        assert_eq!(raw.body, bin);
+
+        let no_secrets = MockHost::install().with_capabilities(&["net:api.x.io"]);
+        no_secrets.set_secret("refresh", "tok");
+        assert_eq!(
+            host::fetch(&HttpRequest {
+                method: "POST".into(),
+                url: "https://api.x.io/oauth/token".into(),
+                headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+                body: Some(b"refresh_token={{secret:refresh}}".to_vec()),
+                timeout_ms: None,
+            }),
+            Err(Error::Denied("secrets".into()))
+        );
+        // Binary bodies are never treated as secret templates, even if a marker is present.
+        no_secrets
+            .on_fetch(|request| Ok(HttpResponse { status: 200, headers: vec![], body: request.body.clone().unwrap() }));
+        let binary_template = b"\xFF{{secret:refresh}}".to_vec();
+        let response = host::fetch(&HttpRequest {
+            method: "POST".into(),
+            url: "https://api.x.io/oauth/token".into(),
+            headers: vec![],
+            body: Some(binary_template.clone()),
+            timeout_ms: None,
+        })
+        .unwrap();
+        assert_eq!(response.body, binary_template);
+        // Expanded body exceeding 8 MiB is rejected in MockHost just like production.
+        let mock = MockHost::install().with_capabilities(&["net:api.x.io", "secrets", "project.read", "process:java"]);
+        mock.set_secret("big", &"a".repeat(4096));
+        assert!(matches!(
+            host::fetch(&HttpRequest {
+                method: "POST".into(),
+                url: "https://api.x.io/big".into(),
+                headers: vec![],
+                body: Some("{{secret:big}}".repeat((8 << 20) / 4096 + 2).into_bytes()),
+                timeout_ms: None,
+            }),
+            Err(Error::Invalid(_))
+        ));
         mock.on_process("java", |args, _| {
             Ok(ProcessOutput { status: Some(0), stdout: args.join(" "), stderr: String::new() })
         });
@@ -4488,6 +4938,20 @@ mod tests {
     }
 
     #[test]
+    fn fs_read_range_slices_disk_bytes_with_the_read_grant() {
+        use host::fs::{ByteRange, read_range};
+
+        let mock = MockHost::install().with_capabilities(&["fs.read:/logs"]);
+        let path = "/logs/build.log";
+        mock.add_external_file(path, "abcd");
+        assert_eq!(read_range(path, 1, 2).unwrap(), ByteRange { offset: 1, data: b"bc".to_vec(), size: 4 });
+        assert_eq!(read_range(path, u64::MAX, 2).unwrap(), ByteRange { offset: 4, data: Vec::new(), size: 4 });
+        assert!(matches!(read_range("/logs", 0, 0), Err(Error::Invalid(_))));
+        assert!(matches!(read_range("/logs/missing", 0, 1), Err(Error::NotFound(_))));
+        assert_eq!(read_range("/other/log", 0, 1), Err(Error::Denied("fs.read:/other/log".into())));
+    }
+
+    #[test]
     fn fs_write_needs_a_grant_of_its_own() {
         // `fs.read` does not let a plugin write.
         let mock = MockHost::install().with_capabilities(&["fs.read:/opt/seeyon"]);
@@ -4530,7 +4994,7 @@ mod tests {
 #[cfg(test)]
 mod project_ui_tests {
     use super::MockHost;
-    use crate::host;
+    use crate::{Error, host};
     #[test]
     fn folder_choices_and_project_requests_need_no_capability() {
         let mock = MockHost::install().with_capabilities(&[]);
@@ -4543,5 +5007,34 @@ mod project_ui_tests {
         for path in ["relative", "C:relative", "/bad\npath", ""] {
             assert!(host::open_project(path, false).is_err());
         }
+    }
+
+    #[test]
+    fn maven_read_and_run_capabilities_are_enforced() {
+        let mock = MockHost::install().with_capabilities(&["build.read"]);
+        mock.set_maven_projects(vec![]);
+        mock.set_maven_dependencies("pom.xml", vec![]);
+        let proj = mock.invocation().project().unwrap();
+        assert!(proj.maven_projects().unwrap().is_empty());
+        assert!(proj.maven_dependencies("pom.xml").unwrap().is_empty());
+        assert!(matches!(host::reload_maven(), Err(Error::Denied(_))));
+        let req = crate::MavenRunRequest {
+            pom: "pom.xml".into(),
+            goals: vec!["test".into()],
+            debug: false,
+            name: None,
+            save_configuration: false,
+        };
+        assert!(matches!(host::run_maven(&req), Err(Error::Denied(_))));
+
+        let mock = MockHost::install().with_capabilities(&["build.run"]);
+        host::reload_maven().unwrap();
+        host::run_maven(&req).unwrap();
+        assert_eq!(mock.maven_reloads(), 1);
+        assert_eq!(mock.maven_runs(), vec![req.clone()]);
+
+        mock.set_restricted(true);
+        assert!(matches!(host::reload_maven(), Err(Error::Denied(_))));
+        assert!(matches!(host::run_maven(&req), Err(Error::Denied(_))));
     }
 }

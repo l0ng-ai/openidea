@@ -52,7 +52,7 @@ import { defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, defineUiPoint, syncUiContributions } from "../projection";
 import { catalogState, filterCatalog, filterPlugins, NO_REPOSITORY, PluginsPage } from "../PluginsPage";
 import { ConsentDialogHost, capabilityDescription, provideConsentDialog } from "../consent";
-import { useI18n } from "@/platform/i18n";
+import { setLocale, useI18n } from "@/platform/i18n";
 import {
   adoptIconTheme,
   compareVersions,
@@ -567,6 +567,19 @@ describe("store", () => {
     setPluginsBackend(createMemoryPluginsBackend([], sampleCatalog()));
     expect(await installFromDisk("plugins/hello")).toBeNull();
     expect(usePlugins.getState().plugins).toEqual([]);
+  });
+
+  it.each([true, false])("releases the preview after the consent dialog closes (accepted: %s)", async (accepted) => {
+    const backend = createMemoryPluginsBackend([], sampleCatalog());
+    const releasePackagePreview = vi.fn(async () => {});
+    setPluginsBackend({ ...backend, releasePackagePreview });
+    setConsentPrompt(async () => {
+      expect(releasePackagePreview).not.toHaveBeenCalled();
+      return accepted ? { optional: [] } : null;
+    });
+
+    expect(await installFromDisk("plugins/hello")).toBe(accepted ? "hello" : null);
+    expect(releasePackagePreview).toHaveBeenCalledExactlyOnceWith("plugins/hello");
   });
 
   it("filters by name, id, author and contribution", () => {
@@ -1416,6 +1429,95 @@ describe("secrets", () => {
     await waitFor(() => expect(screen.getByText("Not set")).toBeInTheDocument());
     expect(await backend.secrets("ai")).toEqual([]);
   });
+  it("translates plugin headings, badges and permissions on locale changes, preserving plugin text", async () => {
+    const review = plugin({
+      id: "review",
+      name: "Settings",
+      status: "inactive",
+      depends: [{ id: "base", name: "Base", version: null, optional: false, state: "missing" }],
+      capabilities: [
+        {
+          id: "project.read",
+          risk: "low",
+          description: "Read files in the open project",
+          optional: false,
+          granted: true,
+        },
+        {
+          id: "editor.write",
+          risk: "medium",
+          description: "Change text in the editor",
+          optional: false,
+          granted: true,
+        },
+        {
+          id: "fs.read:Log",
+          risk: "high",
+          description: "Read files under Log, outside the project",
+          optional: false,
+          granted: true,
+        },
+      ],
+      contributions: [
+        { point: "secrets", label: "Token" },
+        { point: "languages", label: "Review" },
+        { point: "Log", label: "Refresh" },
+      ],
+    });
+    const ui = [{ pluginId: review.id, point: "secrets", key: "token", decl: { name: "token", label: "Token" } }];
+    setPluginsBackend({ ...backend, list: async () => ({ plugins: [review], activeTheme: null, ui }) });
+    render(<PluginsPage initialTab="installed" />);
+    expect(await screen.findByRole("heading", { name: "Secrets" })).toBeVisible();
+    try {
+      await act(() => setLocale("zh"));
+      const details = within(screen.getByLabelText("Settings 详细信息"));
+      for (const text of [
+        "已启用",
+        "未安装",
+        "低",
+        "中",
+        "高",
+        "读取当前项目中的文件",
+        "修改编辑器中的文本",
+        "读取项目外 Log 下的文件",
+      ]) {
+        expect(details.getByText(text)).toBeVisible();
+      }
+      for (const name of ["密钥", "权限", "语言", "Log"]) {
+        const region = screen.getByRole("region", { name });
+        expect(within(region).getByRole("heading", { name })).toBeVisible();
+      }
+      expect(screen.getByRole("list", { name: "密钥" })).toBeVisible();
+      expect(screen.getByRole("heading", { name: "Settings" })).toBeVisible();
+      expect(screen.getByText("Refresh")).toBeVisible();
+      expect(within(screen.getByRole("list", { name: "已安装的插件" })).getByText("已安装")).toBeVisible();
+    } finally {
+      await act(() => setLocale("en"));
+    }
+    expect(screen.getByText("Enabled")).toBeVisible();
+    expect(screen.getByText("Low")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Secrets" })).toBeVisible();
+  });
+
+  it("translates plugin permission templates without translating their arguments", async () => {
+    try {
+      await setLocale("zh");
+      for (const [id, expected] of [
+        ["net:Settings", "连接到 Settings（从项目所在的计算机）"],
+        ["net:setting:Settings", "连接到 `Settings` 设置中指定的主机（从项目所在的计算机）"],
+        ["net.http:setting:Settings", "通过未加密的 HTTP 连接到 `Settings` 设置中指定的主机（从项目所在的计算机）"],
+        ["process:Run", "运行 Run — 等同于在此计算机上运行任意代码"],
+        ["fs.write:Log", "修改项目外 Log 下的文件"],
+      ] as const) {
+        expect(capabilityDescription({ id, description: "", risk: "high", granted: false, optional: false })).toBe(
+          expected,
+        );
+      }
+    } finally {
+      await setLocale("en");
+    }
+  });
+
   it("shows a declared secret on the plugin's details page", async () => {
     const ai = plugin({ id: "ai", name: "AI Commit", contributions: [{ point: "secrets", label: "API key" }] });
     const snapshot = {
@@ -1514,7 +1616,7 @@ describe("marketplace", () => {
     expect(asked[0]).toMatchObject({ pluginId: "hello", kind: "install" });
   });
 
-  it("lists community plugins before the examples, selects the first and installs from a row", async () => {
+  it("lists featured and all plugins, selects the first and installs from a row", async () => {
     setConsentPrompt(async () => ({ optional: [] }));
     const entry = (id: string, name: string, more: object = {}) => ({
       id,
@@ -1536,7 +1638,6 @@ describe("marketplace", () => {
       ...createMemoryPluginsBackend([], sampleCatalog()),
       marketUrl: async () => "https://plugins.example/index.json",
       market: async () => [
-        entry("openidea.sample", "Sample"),
         entry("acme.rare", "Rare", { downloads: 2 }),
         entry("acme.popular", "Popular", { downloads: 1500, featured: true, publisherName: "Acme Inc." }),
       ],
@@ -1548,16 +1649,14 @@ describe("marketplace", () => {
     const user = userEvent.setup();
     render(<PluginsPage />);
     const list = await screen.findByRole("list", { name: "Available plugins" });
-    await waitFor(() => expect(within(list).getByText("Examples")).toBeInTheDocument());
+    await waitFor(() => expect(within(list).getByText("All Plugins")).toBeInTheDocument());
     const headers = within(list)
-      .getAllByText(/^(Featured|All Plugins|Examples|Local)$/)
+      .getAllByText(/^(Featured|All Plugins|Local)$/)
       .map((h) => h.textContent);
-    expect(headers).toEqual(["Featured", "All Plugins", "Examples", "Local"]);
+    expect(headers).toEqual(["Featured", "All Plugins", "Local"]);
     // The first listed plugin is shown without a click.
     expect(screen.getByRole("heading", { name: "Popular" })).toBeInTheDocument();
     expect(screen.getByText("Signed by:").nextElementSibling).toHaveTextContent("Acme Inc.");
-    await user.click(within(list).getByText("Sample"));
-    expect(screen.getByRole("note")).toHaveTextContent("not maintained as a product");
     await user.click(within(list).getByRole("button", { name: "Install Rare" }));
     await waitFor(() => expect(downloads).toEqual(["acme.rare"]));
   });
@@ -1791,7 +1890,7 @@ describe("marketplace", () => {
           capabilities: [
             {
               id: "net:api.example",
-              description: "Connect to api.example",
+              description: "Connect to api.example (from the machine the project is on)",
               risk: "medium",
               optional: true,
               granted: false,
@@ -1807,7 +1906,15 @@ describe("marketplace", () => {
       const done = installFromDisk("b");
       const reason = await screen.findByText("Fetches the schema you pick.");
       expect(reason.closest("p")).toHaveTextContent("The plugin says: Fetches the schema you pick.");
-      expect(screen.getByText("Connect to api.example")).toBeInTheDocument();
+      expect(screen.getByText("Connect to api.example (from the machine the project is on)")).toBeInTheDocument();
+      try {
+        await act(() => setLocale("zh"));
+        expect(screen.getByText("连接到 api.example（从项目所在的计算机）")).toBeVisible();
+        expect(screen.getByText("中")).toBeVisible();
+        expect(screen.getByText("Fetches the schema you pick.")).toBeVisible();
+      } finally {
+        await act(() => setLocale("en"));
+      }
       // Only the capability that has one shows a reason.
       expect(screen.getAllByText("The plugin says:")).toHaveLength(1);
       await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));

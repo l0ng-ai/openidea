@@ -1054,6 +1054,7 @@ fn build_structure_set(
             libraries,
             upstream_states,
             processor_path: Vec::new(),
+            processor_states: Vec::new(),
             java_home: ctx.jdk.home.clone(),
             jvm_args: Vec::new(),
             encoding: Some("UTF-8"),
@@ -1381,6 +1382,7 @@ mod tests {
                 kind: "web".into(),
                 module: ".".into(),
                 descriptor: "WebRoot/WEB-INF/web.xml".into(),
+                descriptor_version: String::new(),
                 web_root: String::new(),
             }],
             ..Default::default()
@@ -1550,6 +1552,7 @@ mod tests {
                 kind: "web".into(),
                 module: ".".into(),
                 descriptor: "WebRoot/WEB-INF/web.xml".into(),
+                descriptor_version: String::new(),
                 web_root: String::new(),
             }],
             artifacts: vec![
@@ -2059,6 +2062,7 @@ mod tests {
                 kind: "web".into(),
                 module: ".".into(),
                 descriptor: "WebRoot/WEB-INF/web.xml".into(),
+                descriptor_version: String::new(),
                 web_root: "WebRoot".into(),
             }],
             artifacts: vec![

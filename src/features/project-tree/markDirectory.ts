@@ -5,6 +5,7 @@ import {
   PROJECT_STRUCTURE_KEYS,
   effectiveRoots,
   markFolder,
+  rootFor,
   rootRole,
   validateProjectStructure,
   type FolderRole,
@@ -53,9 +54,13 @@ export function markDirectoryMenu(paths: string[]): MenuItem | null {
   const groups = directoryGroups(paths);
   if (!groups) return null;
   const current = new Set<FolderRole | null>();
+  const detectedFrom = new Set<string | null>();
   for (const [member, folders] of groups) {
     const roots = member ? effectiveRoots(member.detected, member.structure) : currentRoots();
-    for (const folder of folders) current.add(rootRole(roots, folder));
+    for (const folder of folders) {
+      current.add(rootRole(roots, folder));
+      detectedFrom.add(rootFor(roots, folder)?.detectedFrom ?? null);
+    }
   }
   // Attached projects currently support exclusions only.
   const roles = ROLES.filter(([role]) => role === "excluded" || (groups.size === 1 && groups.has(null)));
@@ -68,6 +73,10 @@ export function markDirectoryMenu(paths: string[]): MenuItem | null {
       run: () => void markDirectories(paths, role),
     }));
   const unmark = current.size === 1 && roles.find(([role]) => current.has(role));
+  // Say which build file excluded the folder, so it is clear what Cancel Exclusion overrides.
+  const [from] = detectedFrom;
+  if (unmark && unmark[0] === "excluded" && groups.size === 1 && detectedFrom.size === 1 && from)
+    items.push({ kind: "separator" }, { kind: "header", label: tx`Excluded by ${from}` });
   if (unmark)
     items.push({
       id: "unmark",
@@ -75,6 +84,34 @@ export function markDirectoryMenu(paths: string[]): MenuItem | null {
       run: () => void markDirectories(paths, null),
     });
   return items.length ? { id: "markAs", label: "Mark Directory as", submenu: items } : null;
+}
+
+/**
+ * "Mark File as" for a selection of files: only Excluded (or Cancel Exclusion), as a file can't be
+ * a source or resource root. Not offered for a file inside an excluded folder.
+ */
+export function markFileMenu(paths: string[]): MenuItem | null {
+  const groups = directoryGroups(paths);
+  if (!groups) return null;
+  let excluded = 0;
+  for (const [member, files] of groups) {
+    const roots = member ? effectiveRoots(member.detected, member.structure) : currentRoots();
+    for (const file of files) {
+      const role = rootRole(roots, file);
+      if (role === "excluded") excluded++;
+      else if (rootFor(roots, file)?.kind === "excluded") return null;
+    }
+  }
+  const item: MenuItem =
+    excluded === paths.length
+      ? { id: "unmark", label: "Cancel Exclusion", run: () => void markDirectories(paths, null) }
+      : {
+          id: "excluded",
+          label: "Excluded",
+          icon: "folder-excluded",
+          run: () => void markDirectories(paths, "excluded"),
+        };
+  return { id: "markAs", label: "Mark File as", submenu: [item] };
 }
 
 export async function markDirectories(paths: string[], role: FolderRole | null): Promise<void> {

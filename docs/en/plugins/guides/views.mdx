@@ -75,8 +75,7 @@ Register `register_plugin!(MyPlugin, views)` and implement `openidea_plugin::vie
 draws it with its own components (theme, keyboard, speed search) and sends back what the
 user does.
 
-From the [TODO Finder](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/todo-finder)
-example:
+For example, a tool window that lists TODO comments:
 
 ```rust
 use openidea_plugin::views::{Body, ListItem, View, ViewEvent, Viewport, Views};
@@ -205,8 +204,7 @@ layout = "tab"                  # or "split" / "preview": beside the text editor
   same file follows, Undo/Redo is one history with it, and Save, the dirty mark and the
   close prompts are the document's.
 
-[CSV Editor](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/csv-editor)
-turns table edits into text edits:
+A CSV table editor turns table edits into text edits:
 
 ```rust
 fn handle(&mut self, _view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
@@ -241,8 +239,7 @@ existing DuckDB process grant. Use the page’s `openFile` and `saveFile` method
 inline scripts and styles and `data:` images, with no network and no IDE API. It talks to
 the plugin only through `openidea.postMessage(text)` and `openidea.onMessage(fn)`, which
 arrive as `ViewEvent::Message` and are answered with `host::post_view_message(view, text)`.
-[Regex Tester](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/regex-tester)
-works this way. Rendering again reloads the frame, so let the page keep its own state.
+Rendering again reloads the frame, so let the page keep its own state.
 
 The frame follows the IDE theme without reloading. Its root carries
 `data-theme="light|dark"` and these CSS variables with concrete colour values:
@@ -333,11 +330,6 @@ no cookies or storage), gets no `window.openidea`, and the plugin's page still h
 network of its own. A site that refuses to be framed (`X-Frame-Options`,
 `frame-ancestors`) stays blank.
 
-[Graphviz](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/graphviz) is a
-complete example: a Vite + React page in `web-src/`, built into `web/` by
-`plugins/build.sh official/graphviz`, whose code publishes the errors Graphviz reports as
-problems.
-
 ### Page protocols (API 1.3)
 
 With `engines.openidea = "^1.3"`, a page can send JSON messages through
@@ -356,6 +348,12 @@ The message fields and limits are in the
 [plugin guide](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#web-frame-ptys-api-13);
 the built fixtures `web-pty`, `web-log` and `web-content` under
 `crates/ide-plugin/tests/fixtures/` exercise them.
+
+## Progress bar skins
+
+With API 1.23, `[[contributes.progressBar]]` lets a package web page draw the progress indicator in the status-bar background task widget. Omit `surfaces` or set `surfaces = ["status-bar"]`. The first eligible skin wins. The task list, project opening, startup, and Settings keep their native indicators.
+
+The IDE decides when each indicator appears and disappears and handles clicks and cancellation. Each skin frame reads its own indicator's state with `openidea.progress.get()` and subscribes with `onChange(fn)`, which delivers changes at most once per animation frame. Call `ready()` after drawing; the IDE uses its native indicator in the meantime, including during startup, or if a skin cannot load. Call `ready(false)` to restore it. No capability is required, but skins aren't loaded in Restricted Mode. See [Progress bar skins](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#progress-bar-skins) for the full manifest and bridge contract.
 
 ## Services views and detail panes
 
@@ -471,5 +469,4 @@ host::set_file_decoration(&path, "status", &FileDecoration {
 - Limits: 50 editor sets and 50 tree sets per plugin, 10,000 editor items per file, 4 MiB of
   metadata. Disabling, unloading or a crash withdraws them; idle reclaim keeps them.
 
-[Blame Annotations](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/blame-annotations)
-turns `Project::vcs_blame` into end-of-line decorations.
+A blame plugin, for example, turns `Project::vcs_blame` into end-of-line decorations.

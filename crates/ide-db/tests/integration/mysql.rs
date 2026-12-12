@@ -16,6 +16,42 @@ async fn manager(tmp: &tempfile::TempDir, startup_script: &str) -> Option<DbMana
     manager_with_properties(tmp, startup_script, Vec::new()).await
 }
 
+#[tokio::test]
+async fn table_sizes_report_mysql_data_and_indexes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let schema = format!("oi_sizes_{}", uuid::Uuid::new_v4().simple());
+    let c = CancellationToken::new();
+    assert!(db.connected_table_sizes("m", &schema).await.is_err());
+    for sql in [
+        format!("CREATE DATABASE `{schema}`"),
+        format!(
+            "CREATE TABLE `{schema}`.orders (id integer PRIMARY KEY, label varchar(40), INDEX(label)) ENGINE=InnoDB"
+        ),
+        format!("INSERT INTO `{schema}`.orders VALUES (1, 'paid'), (2, 'shipped')"),
+        format!("CREATE VIEW `{schema}`.orders_view AS SELECT * FROM `{schema}`.orders"),
+    ] {
+        db.execute("m", &sql, 1, &c).await?;
+    }
+    let sizes = db.connected_table_sizes("m", &schema).await?;
+    assert_eq!(sizes.len(), 1, "{sizes:?}");
+    let size = &sizes[0];
+    assert_eq!(size.name, "orders");
+    assert!(size.data_bytes > 0 && size.index_bytes > 0);
+    assert_eq!(size.total_bytes, size.data_bytes + size.index_bytes);
+    let expected = db
+        .execute(
+            "m",
+            &format!("SELECT data_length, index_length FROM information_schema.tables WHERE table_schema = '{schema}' AND table_name = 'orders'"),
+            1,
+            &c,
+        )
+        .await?;
+    assert_eq!(expected.rows[0], [Some(size.data_bytes.to_string()), Some(size.index_bytes.to_string())]);
+    db.execute("m", &format!("DROP DATABASE `{schema}`"), 1, &c).await?;
+    Ok(())
+}
+
 async fn manager_with_properties(
     tmp: &tempfile::TempDir,
     startup_script: &str,
@@ -544,5 +580,18 @@ async fn the_read_only_connection_is_pinned_to_utf8mb4_whatever_the_source_chars
     let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
     assert_eq!(rows.rows, vec![vec![Some("1".into())]], "no hidden statement ran");
     db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
+    Ok(())
+}
+
+// #9326: the handshake sends no `SET sql_mode=(SELECT …)`, which OceanBase and StarRocks reject,
+// so `||` keeps the server's meaning (logical OR by default), as with the MySQL JDBC driver.
+#[tokio::test]
+async fn the_session_does_not_add_pipes_as_concat() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let sql =
+        "SELECT FIND_IN_SET('PIPES_AS_CONCAT', @@SESSION.sql_mode) = FIND_IN_SET('PIPES_AS_CONCAT', @@GLOBAL.sql_mode)";
+    let r = db.execute("m", sql, 10, &CancellationToken::new()).await?;
+    assert_eq!(r.rows, vec![vec![Some("1".to_owned())]]);
     Ok(())
 }

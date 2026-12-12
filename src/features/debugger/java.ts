@@ -174,9 +174,10 @@ export async function javaLaunchConfig(
   const classPaths = parsed.explicitClasspath
     ? parsed.explicitClasspath.split(info.pathListSeparator)
     : info.classPaths;
-  // java-debug starts the JVM itself, bypassing the Run process that echoes its
-  // command line. Echo the equivalent launch here so Debug and Run stay comparable.
-  preparation?.report?.(`${joinJavaArgs([resolved.command, ...resolved.args])}\n`);
+  // The adapter starts the JVM itself, bypassing the Run process that echoes its command line.
+  // The host adds the output encoding options and prints this line once the session starts,
+  // so Debug shows the command as launched, like Run.
+  const __launchEcho = joinJavaArgs([resolved.command, ...resolved.args]);
   const agentNote = await remoteJavaAgentNote(rc);
   if (agentNote) preparation?.report?.(agentNote);
   // The host adds JetBrains Runtime's flag for it, or says in the console why the session runs without.
@@ -195,6 +196,7 @@ export async function javaLaunchConfig(
       cwd,
       env: { ...rc.env },
       extraJson: JSON.stringify({
+        __launchEcho,
         projectRoot: join(root, module),
         mainClass: parsed.mainClass,
         classPaths,
@@ -217,12 +219,14 @@ export async function javaLaunchConfig(
       cwd,
       env: { ...rc.env },
       extraJson: JSON.stringify({
+        __launchEcho,
         projectRoot: join(root, module),
         mainClass: parsed.mainClass,
         classPaths,
         modulePaths: info.modulePaths,
         // HotSwap reloads the changed class files written here.
         outputDirs: info.outputDirs,
+        shortenCommandLine: rc.params?.shortenCommandLine || undefined,
         javaExec: resolved.command === "java" ? undefined : resolved.command,
         vmArgs: [...consoleVmArgs(rc), ...parsed.vmArgs],
         args: parsed.programArgs,
@@ -250,6 +254,7 @@ export async function javaLaunchConfig(
     cwd,
     env: { ...rc.env },
     extraJson: JSON.stringify({
+      __launchEcho,
       debugServer: port,
       mainClass: parsed.mainClass,
       classPaths,
@@ -259,7 +264,7 @@ export async function javaLaunchConfig(
       vmArgs: joinJavaArgs([...consoleVmArgs(rc), ...parsed.vmArgs]),
       args: joinJavaArgs(parsed.programArgs),
       // java-debug spawns the JVM itself: it must shorten a classpath too long for the OS the same way Run does.
-      shortenCommandLine: info.shortenCommandLine ?? "none",
+      shortenCommandLine: rc.params?.shortenCommandLine || (info.shortenCommandLine ?? "none"),
       console: "internalConsole",
       stopOnEntry: false,
       ...enhanced,

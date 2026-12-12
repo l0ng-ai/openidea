@@ -113,7 +113,7 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
     // Java agents load only on this machine: `openidea-server` installs no source.
     ide_run::java_agent::set_java_agent_source(Some(host.java_agents()));
     host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))));
-    // The official plugins (published with each release) are listed until the user picks another index.
+    // The index published with each release is used until the user picks another one.
     host.set_default_market_url(Some(ide_host::plugins::OFFICIAL_MARKET_INDEX.into()));
     host.set_downloads(project_host.global_settings.effective().tool_downloads);
     #[cfg(target_os = "macos")]
@@ -304,23 +304,6 @@ pub async fn plugin_forget_net_setting(
     blocking(move || plugins.forget_net_setting(&id, &setting, http)).await
 }
 
-/// Links a development plugin folder (`openidea-plugin link` does the same from a terminal).
-#[desktop_command(trust = trusted)]
-#[tauri::command]
-#[specta::specta]
-pub async fn plugin_link(state: State<'_, AppState>, path: PathBuf) -> IdeResult<PluginInfo> {
-    let host = state.plugins.clone();
-    blocking(move || host.link(&path)).await
-}
-
-#[desktop_command(trust = trusted)]
-#[tauri::command]
-#[specta::specta]
-pub async fn plugin_unlink(state: State<'_, AppState>, id: String) -> IdeResult<()> {
-    let host = state.plugins.clone();
-    blocking(move || host.unlink(&id)).await
-}
-
 /// Validated assets of a plugin whose id starts with `prefix` (icon theme mapping and SVGs).
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -363,16 +346,12 @@ pub async fn plugin_activation_event(
 }
 
 /// Plugin packages available locally for installation: `<resources>/plugins`
-/// when bundled, plus the repository's official plugins in debug builds.
+/// when bundled.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn plugin_catalog(app: AppHandle, state: State<'_, AppState>) -> IdeResult<Vec<CatalogPlugin>> {
-    let mut dirs: Vec<PathBuf> = app.path().resource_dir().map(|d| vec![d.join("plugins")]).unwrap_or_default();
-    if cfg!(debug_assertions) {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        dirs.push(repo.join("plugins/official"));
-    }
+    let dirs: Vec<PathBuf> = app.path().resource_dir().map(|d| vec![d.join("plugins")]).unwrap_or_default();
     let host = state.plugins.clone();
     blocking(move || Ok(host.catalog(&dirs))).await
 }
@@ -573,6 +552,19 @@ pub async fn plugin_unpack_package(state: State<'_, AppState>, path: PathBuf) ->
     blocking(move || host.unpack_package(&path)).await
 }
 
+/// Releases an unpacked plugin preview once its install flow is finished.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_release_package_preview(state: State<'_, AppState>, path: PathBuf) -> IdeResult<()> {
+    let host = state.plugins.clone();
+    blocking(move || {
+        host.release_package_preview(&path);
+        Ok(())
+    })
+    .await
+}
+
 /// Reads an IntelliJ theme plugin (`.jar`, Marketplace `.zip`, plugin folder) or `.theme.json` to import.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -710,7 +702,6 @@ ide_command::desktop_domain!(
     plugin_grant,
     plugin_install_dir,
     plugin_installed_intellij_themes,
-    plugin_link,
     plugin_list,
     plugin_log_tab_spawn,
     plugin_market,
@@ -720,6 +711,7 @@ ide_command::desktop_domain!(
     plugin_preview_install,
     plugin_read_intellij_theme,
     plugin_reload,
+    plugin_release_package_preview,
     plugin_revoke_net_host,
     plugin_roll_back,
     plugin_secrets,
@@ -732,7 +724,6 @@ ide_command::desktop_domain!(
     plugin_stage_package,
     plugin_subscribe,
     plugin_uninstall,
-    plugin_unlink,
     plugin_unpack_package,
     plugin_web_page,
     plugin_web_pty_spawn,

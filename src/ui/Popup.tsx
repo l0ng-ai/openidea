@@ -29,10 +29,12 @@ import {
   type Placement,
   type VirtualElement,
 } from "@floating-ui/react-dom";
+import { screenInsets } from "./screenInsets";
 import { lockDragCursor } from "./dragCursor";
 import { FOCUSABLE, onWindowDeactivate, openLayer, trapTab } from "./popupState";
 import { tx } from "@/platform/i18n";
 import styles from "./Popup.module.css";
+import { PopupDocument } from "./popupDocument";
 
 /** Layer ids of the popups a component is rendered inside: a dialog opened there leaves them open. */
 export const PopupAncestry = createContext<readonly RefObject<number | null>[]>([]);
@@ -76,9 +78,9 @@ export interface PopupProps {
   /** Move by descendants marked `data-popup-drag`, except interactive controls. */
   draggable?: boolean;
   /**
-   * `both`: the right and bottom edges and their corner resize the popup (IDEA's resizable
-   * popups); it keeps its anchored top-left corner. For a popup whose content doesn't scroll
-   * the popup itself.
+   * `both`: the two edges away from the anchor and their corner resize the popup (IDEA's resizable
+   * popups): right and bottom for one below its anchor, top for one that opened above it, left for
+   * one aligned to the anchor's end. For a popup whose content doesn't scroll the popup itself.
    */
   resizable?: "both";
   minWidth?: number;
@@ -91,8 +93,18 @@ export interface PopupProps {
   onResized?: (size: { w: number; h: number }) => void;
 }
 
-type ResizeEdge = "right" | "bottom" | "corner";
-const EDGE_CURSOR = { right: "ew-resize", bottom: "ns-resize", corner: "nwse-resize" } as const;
+type ResizeX = "left" | "right";
+type ResizeY = "top" | "bottom";
+
+const TEXT_FIELD =
+  "input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, [contenteditable]:not([contenteditable='false'])";
+const isTouchScreen = () => document.documentElement.hasAttribute("data-touch");
+
+/** Space kept from the window's edges: 6px past the status bar, notch and keyboard of a phone. */
+const edgePadding = () => {
+  const i = screenInsets();
+  return { top: i.top + 6, right: i.right + 6, bottom: i.bottom + 6, left: i.left + 6 };
+};
 
 const measureNaturalHeight: Middleware = {
   name: "measureNaturalHeight",
@@ -171,13 +183,22 @@ function PopupInner({
   onResized,
   ...aria
 }: PopupProps) {
+  const document = useContext(PopupDocument) ?? globalThis.document;
+  const window = document.defaultView!;
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const moved = position !== null;
   const centered = anchor === "center" && !moved;
   const reference = toReference(position ?? anchor);
   const hasInlineMaxHeight = style?.maxHeight != null && style.maxHeight !== "";
   const atPoint = !!anchor && typeof anchor === "object" && "x" in anchor && !("getBoundingClientRect" in anchor);
-  const fittedPosition = useRef<{ anchor: PopupAnchor; x: number; y: number } | null>(null);
+  // Where a resized popup stays: flipping again mid-gesture would move its anchored corner.
+  // Held by `bottom` / `right` rather than repositioned, which runs a frame late and jitters.
+  const [pinned, setPinned] = useState<{ placement: Placement; style: CSSProperties } | null>(null);
+  const fittedPosition = useRef<{
+    anchor: PopupAnchor;
+    x: number;
+    y: number;
+  } | null>(null);
   const middleware = useMemo(() => {
     const preservePosition: Middleware = {
       name: "preservePosition",
@@ -195,12 +216,12 @@ function PopupInner({
     return [
       offsetMw(moved ? 0 : offset),
       hasInlineMaxHeight ? null : measureNaturalHeight,
-      moved || fitToScreen ? null : flip({ padding: 6 }),
+      moved || fitToScreen || pinned ? null : flip(() => ({ padding: edgePadding() })),
       fitToScreen && !moved ? preservePosition : null,
       // At a point (a context menu) nothing is covered by moving up: fit the screen before scrolling.
-      shift({ padding: 6, crossAxis: atPoint || moved || fitToScreen }),
-      sizeMw({
-        padding: 6,
+      shift(() => ({ padding: edgePadding(), crossAxis: atPoint || moved || fitToScreen })),
+      sizeMw(() => ({
+        padding: edgePadding(),
         apply({ rects, elements, availableHeight, availableWidth, middlewareData }) {
           const floatingStyle = elements.floating.style;
           const maxHeight = Math.max(fitToScreen ? 0 : 120, availableHeight);
@@ -217,12 +238,28 @@ function PopupInner({
           floatingStyle.maxWidth = `${width}px`;
           if (matchWidth) floatingStyle.minWidth = `${Math.min(rects.reference.width, width)}px`;
         },
-      }),
+      })),
       fitToScreen && !moved ? rememberPosition : null,
     ];
-  }, [anchor, hasInlineMaxHeight, offset, matchWidth, maxWidthOverAnchor, atPoint, moved, fitToScreen, resizable]);
-  const { refs, floatingStyles, isPositioned } = useFloating({
-    placement: moved ? "bottom-start" : placement,
+  }, [
+    anchor,
+    hasInlineMaxHeight,
+    offset,
+    matchWidth,
+    maxWidthOverAnchor,
+    atPoint,
+    moved,
+    fitToScreen,
+    pinned,
+    resizable,
+  ]);
+  const {
+    refs,
+    floatingStyles,
+    isPositioned,
+    placement: placed,
+  } = useFloating({
+    placement: moved ? "bottom-start" : (pinned?.placement ?? placement),
     strategy: "fixed",
     transform: false,
     middleware,
@@ -240,6 +277,12 @@ function PopupInner({
   const outer = useContext(PopupAncestry);
   const ancestry = useMemo(() => [...outer, layerId], [outer]);
   const [size, setSize] = useState(() => (resizable && initialSize) || null);
+  // The held distances are stale in a resized window: position the popup afresh.
+  useEffect(() => {
+    const release = () => setPinned(null);
+    window.addEventListener("resize", release);
+    return () => window.removeEventListener("resize", release);
+  }, [window]);
   const cancelDrag = useRef<(() => void) | null>(null);
   const cancelResize = useRef<(() => void) | null>(null);
   useEffect(
@@ -274,7 +317,9 @@ function PopupInner({
     };
     document.addEventListener("keydown", onKey);
     document.addEventListener("pointerdown", onPointer, true);
-    const stopDeactivate = closeOnDeactivate ? onWindowDeactivate(() => onCloseRef.current("outside")) : undefined;
+    const stopDeactivate = closeOnDeactivate
+      ? onWindowDeactivate(() => onCloseRef.current("outside"), window)
+      : undefined;
     return () => {
       stopDeactivate?.();
       document.removeEventListener("keydown", onKey);
@@ -295,12 +340,19 @@ function PopupInner({
   }, []);
 
   useEffect(() => {
-    if (!autoFocus) return;
     const el = elRef.current;
     if (!el) return;
+    // On a touch screen a focused text field brings up the keyboard, which covers half the
+    // screen and pushes the popup aside: the popup takes focus instead, until a field is tapped.
+    const touch = isTouchScreen();
+    const active = document.activeElement;
+    if (touch && active instanceof HTMLElement && el.contains(active) && active.matches(TEXT_FIELD)) {
+      el.focus({ preventScroll: true });
+    }
+    if (!autoFocus) return;
     const target = el.querySelector<HTMLElement>("[data-autofocus]") ?? el.querySelector<HTMLElement>(FOCUSABLE) ?? el;
-    target.focus({ preventScroll: true });
-  }, [autoFocus]);
+    (touch && target.matches(TEXT_FIELD) ? el : target).focus({ preventScroll: true });
+  }, [autoFocus, document]);
 
   const drag = (e: ReactPointerEvent<HTMLDivElement>) => {
     const el = elRef.current;
@@ -338,23 +390,47 @@ function PopupInner({
     window.addEventListener("blur", up);
   };
 
-  const resize = (edge: ResizeEdge) => (e: ReactPointerEvent<HTMLDivElement>) => {
+  // The handles go on the sides that are free to move. A centred, dragged or `fitToScreen`
+  // popup is held by its top-left corner.
+  const [side, align] = placed.split("-");
+  const held = centered || moved || fitToScreen;
+  const resizeX: ResizeX = !held && (side === "left" || (side !== "right" && align === "end")) ? "left" : "right";
+  const resizeY: ResizeY = !held && (side === "top" || (side !== "bottom" && align === "end")) ? "top" : "bottom";
+
+  const resize = (x: ResizeX | null, y: ResizeY | null) => (e: ReactPointerEvent<HTMLDivElement>) => {
     const el = elRef.current;
     if (e.button !== 0 || !el) return;
     e.preventDefault();
     cancelResize.current?.();
-    const releaseCursor = lockDragCursor(EDGE_CURSOR[edge]);
+    const diagonal = (x === "left") === (y === "top") ? "nwse-resize" : "nesw-resize";
+    const releaseCursor = lockDragCursor(x && y ? diagonal : x ? "ew-resize" : "ns-resize");
     const start = { x: e.clientX, y: e.clientY };
     const rect = el.getBoundingClientRect();
     let last: { w: number; h: number } | null = null;
     const move = (ev: PointerEvent) => {
       if (!(ev.buttons & 1)) return up();
-      const w = edge === "bottom" ? rect.width : rect.width + ev.clientX - start.x;
-      const h = edge === "right" ? rect.height : rect.height + ev.clientY - start.y;
-      if (!last) onResizeStart?.();
+      const dx = x === "left" ? start.x - ev.clientX : x ? ev.clientX - start.x : 0;
+      const dy = y === "top" ? start.y - ev.clientY : y ? ev.clientY - start.y : 0;
+      if (!last) {
+        onResizeStart?.();
+        setPinned((previous) => ({
+          placement: placed,
+          style: {
+            ...previous?.style,
+            ...(x === "left" && { left: "auto", right: window.innerWidth - rect.right }),
+            ...(y === "top" && { top: "auto", bottom: window.innerHeight - rect.bottom }),
+          },
+        }));
+      }
       last = {
-        w: Math.min(Math.max(w, minWidth), window.innerWidth - rect.left - 6),
-        h: Math.min(Math.max(h, minHeight), window.innerHeight - rect.top - 6),
+        w: Math.min(
+          Math.max(rect.width + dx, minWidth),
+          (x === "left" ? rect.right : window.innerWidth - rect.left) - 6,
+        ),
+        h: Math.min(
+          Math.max(rect.height + dy, minHeight),
+          (y === "top" ? rect.bottom : window.innerHeight - rect.top) - 6,
+        ),
       };
       setSize(last);
     };
@@ -392,18 +468,33 @@ function PopupInner({
       className={clsx(styles.popup, centered && styles.centered, !unstyled && styles.surface, className)}
       data-positioned={centered || isPositioned || undefined}
       data-resized={size ? "" : undefined}
-      style={{ ...(!centered && floatingStyles), ...(size && { width: size.w, height: size.h }), ...style }}
+      style={{
+        ...(!centered && floatingStyles),
+        ...(size && { width: size.w, height: size.h }),
+        ...(!moved && pinned?.style),
+        ...style,
+      }}
     >
       <PopupAncestry.Provider value={ancestry}>{children}</PopupAncestry.Provider>
       {resizable && (
         <>
-          <div className={styles.resizeRight} aria-hidden onPointerDown={resize("right")} />
-          <div className={styles.resizeBottom} aria-hidden onPointerDown={resize("bottom")} />
+          <div
+            className={resizeX === "left" ? styles.resizeLeft : styles.resizeRight}
+            aria-hidden
+            onPointerDown={resize(resizeX, null)}
+          />
+          <div
+            className={resizeY === "top" ? styles.resizeTop : styles.resizeBottom}
+            aria-hidden
+            onPointerDown={resize(null, resizeY)}
+          />
           <div
             className={styles.resizeCorner}
+            data-x={resizeX}
+            data-y={resizeY}
             role="separator"
             aria-label={tx("Resize")}
-            onPointerDown={resize("corner")}
+            onPointerDown={resize(resizeX, resizeY)}
           />
         </>
       )}

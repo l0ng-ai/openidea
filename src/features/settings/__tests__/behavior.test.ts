@@ -103,10 +103,28 @@ describe("appearance & behavior settings", () => {
     expect(validateAppearanceExtras({ showToolWindowBadges: 1 }).showToolWindowBadges).toBe(true);
   });
 
+  it("defaults Show project window tabs to on and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).showProjectTabs).toBe(true);
+    expect(validateAppearanceExtras({ showProjectTabs: false }).showProjectTabs).toBe(false);
+    expect(validateAppearanceExtras({ showProjectTabs: "no" }).showProjectTabs).toBe(true);
+  });
+
+  it("defaults the sidebar project window switcher to off and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).showProjectWindowRail).toBe(false);
+    expect(validateAppearanceExtras({ showProjectWindowRail: true }).showProjectWindowRail).toBe(true);
+    expect(validateAppearanceExtras({ showProjectWindowRail: "no" }).showProjectWindowRail).toBe(false);
+  });
+
   it("defaults Hide open tool windows on shortcut to off and honours the stored value", () => {
     expect(validateAppearanceExtras({}).toggleToolWindowsOnShortcut).toBe(false);
     expect(validateAppearanceExtras({ toggleToolWindowsOnShortcut: true }).toggleToolWindowsOnShortcut).toBe(true);
     expect(validateAppearanceExtras({ toggleToolWindowsOnShortcut: "yes" }).toggleToolWindowsOnShortcut).toBe(false);
+  });
+
+  it("defaults Choose where tool windows open to off and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).toolWindowOpenIn).toBe(false);
+    expect(validateAppearanceExtras({ toolWindowOpenIn: true }).toolWindowOpenIn).toBe(true);
+    expect(validateAppearanceExtras({ toolWindowOpenIn: "yes" }).toolWindowOpenIn).toBe(false);
   });
 
   it("defaults the Navigation Bar to the status bar and migrates the legacy boolean", () => {
@@ -141,6 +159,14 @@ describe("appearance & behavior settings", () => {
     applyAppearanceOptions(validateSettings({}), root);
     expect(root.dataset.compact).toBeUndefined();
     expect(useCompactMode.getState()).toBe(false);
+  });
+
+  it("sizes project tabs to their names only when asked", () => {
+    const root = document.createElement("div");
+    applyAppearanceOptions(validateSettings({}), root);
+    expect(root.dataset.projectTabs).toBeUndefined();
+    applyAppearanceOptions(validateSettings({ appearance: { projectTabsFitNames: true } }), root);
+    expect(root.dataset.projectTabs).toBe("fit");
   });
 
   it("defaults Use smaller indents in trees to off and applies the indent variable", () => {
@@ -185,6 +211,7 @@ describe("appearance & behavior settings", () => {
       },
     });
     applyAppearanceOptions(settings, root);
+    expect(root.style.getPropertyValue("--font-message-dialog")).toBe(root.style.getPropertyValue("--font-ui"));
     expect(root.style.getPropertyValue("--font-ui")).toBe(
       '"Menlo", "Songti SC", var(--ui-platform-fonts, var(--ui-system-fonts)), var(--font-icons)',
     );
@@ -196,6 +223,7 @@ describe("appearance & behavior settings", () => {
     settings.appearance.useCustomFont = false;
     applyAppearanceOptions(settings, root);
     expect(root.style.getPropertyValue("--font-ui")).toBe("");
+    expect(root.style.getPropertyValue("--font-message-dialog")).toBe("");
   });
 
   it("formats dates with an override pattern and pretty dates", () => {

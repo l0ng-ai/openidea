@@ -3,7 +3,7 @@
  * Java side is covered by java/java-usages/tests/hierarchy.py against a real JDT LS.
  */
 import type { Page } from "@playwright/test";
-import { expect, openFromTree, test } from "./fixtures";
+import { expect, ipcCalls, openFromTree, stubDesktop, test } from "./fixtures";
 
 const captureDir = process.env.OPENIDEA_ACCEPTANCE_DIR;
 
@@ -50,47 +50,25 @@ async function openDialog(page: Page, kind: "pullUp" | "pushDown") {
   }, kind);
 }
 
-/** Stubs the server's check and the edit application; returns what reached them. */
+/** Stubs the server's check and the edit application. */
 async function stubServer(page: Page, problems: { severity: string; message: string }[]) {
-  await page.evaluate(async (problems) => {
-    const module = "/src/platform/ipc.ts";
-    const { commands } = await import(/* @vite-ignore */ module);
-    // Only the stubbed commands answer; window lookups by other features keep working.
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      configurable: true,
-      value: {
-        transformCallback: () => 1,
-        invoke: async () => null,
-        metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+  await stubDesktop(page);
+  await page.evaluate((problems) => {
+    window.__ipc.handlers.lsp_hierarchy_refactor = () => ({
+      problems,
+      edit: {
+        files: [
+          {
+            kind: "edit",
+            path: "/dev/acme-api/README.md",
+            edits: [{ range: { start: { line: 0, col: 0 }, end: { line: 0, col: 0 } }, new_text: "" }],
+          },
+        ],
       },
     });
-    const seen = ((window as unknown as { hierarchySeen: unknown[] }).hierarchySeen = [] as unknown[]);
-    commands.lspHierarchyRefactor = async (...args: unknown[]) => {
-      seen.push({ refactor: args.slice(3) });
-      return {
-        status: "ok",
-        data: {
-          problems,
-          edit: {
-            files: [
-              {
-                kind: "edit",
-                path: "/dev/acme-api/README.md",
-                edits: [{ range: { start: { line: 0, col: 0 }, end: { line: 0, col: 0 } }, new_text: "" }],
-              },
-            ],
-          },
-        },
-      };
-    };
-    commands.applyWorkspaceEdit = async (edit: unknown) => {
-      seen.push({ apply: edit });
-      return { status: "ok", data: null };
-    };
+    window.__ipc.handlers.apply_workspace_edit = () => null;
   }, problems);
 }
-
-const seen = (page: Page) => page.evaluate(() => (window as unknown as { hierarchySeen: unknown[] }).hierarchySeen);
 
 test("the editor's Refactor menu offers Pull Members Up and Push Members Down", async ({ workbench: page }) => {
   const editor = await openFromTree(page, "README.md");
@@ -135,23 +113,22 @@ test("Pull Members Up: members, interface destination, conflicts, then the edit"
   // Cancel: nothing applied, the dialog stays.
   await problems.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(dialog).toBeVisible();
-  expect(await seen(page)).toEqual([
+  expect(await ipcCalls(page, "lsp_hierarchy_refactor")).toMatchObject([
     {
-      refactor: [
-        "pullUp",
-        "speaker",
-        [
-          { id: "tail", makeAbstract: false },
-          { id: "bark", makeAbstract: true },
-        ],
+      kind: "pullUp",
+      target: "speaker",
+      choices: [
+        { id: "tail", makeAbstract: false },
+        { id: "bark", makeAbstract: true },
       ],
     },
   ]);
+  expect(await ipcCalls(page, "apply_workspace_edit")).toHaveLength(0);
   // Continue: the edit is applied and the dialog closes.
   await dialog.getByRole("button", { name: "Refactor", exact: true }).click();
   await problems.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(dialog).toBeHidden();
-  await expect.poll(async () => (await seen(page)).some((s) => "apply" in (s as object))).toBe(true);
+  await expect.poll(() => ipcCalls(page, "apply_workspace_edit")).toHaveLength(1);
 });
 
 test("Push Members Down keeps an abstract declaration when asked", async ({ workbench: page }) => {
@@ -166,7 +143,8 @@ test("Push Members Down keeps an abstract declaration when asked", async ({ work
   await stubServer(page, []);
   await dialog.getByRole("button", { name: "Refactor", exact: true }).click();
   await expect(dialog).toBeHidden();
-  const calls = await seen(page);
-  expect(calls[0]).toEqual({ refactor: ["pushDown", null, [{ id: "describe", makeAbstract: true }]] });
-  expect(calls.some((s) => "apply" in (s as object))).toBe(true);
+  expect(await ipcCalls(page, "lsp_hierarchy_refactor")).toMatchObject([
+    { kind: "pushDown", target: null, choices: [{ id: "describe", makeAbstract: true }] },
+  ]);
+  await expect.poll(() => ipcCalls(page, "apply_workspace_edit")).toHaveLength(1);
 });

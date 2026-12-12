@@ -21,6 +21,7 @@ import {
   csvDeleteRows,
   csvField,
   csvFieldRange,
+  csvMoveColumns,
   type CsvTable,
 } from "./csv";
 import {
@@ -120,7 +121,8 @@ function CsvData({ path }: { path: string }) {
     const text = view.state.doc.toString();
     const field = csvFieldRange(text, table.delimiter, row + (table.header ? 1 : 0), col);
     if (!field) return;
-    const value = table.delimiter.repeat(field.missing) + csvField(cell ?? "", table.delimiter);
+    const onlyField = col === 0 && text[field.to] !== table.delimiter;
+    const value = table.delimiter.repeat(field.missing) + csvField(cell ?? "", table.delimiter, onlyField);
     view.dispatch({ changes: { from: field.from, to: field.to, insert: value }, userEvent: "input.csv" });
   };
   // Rows and columns of the table; record indexes count the header record.
@@ -134,6 +136,13 @@ function CsvData({ path }: { path: string }) {
     change((text, t) =>
       csvAddRow(text, t.delimiter, t.columns.length, after === undefined ? undefined : after + first),
     );
+  /** A header dragged onto another column: the file's fields are written back in the new order. */
+  const moveColumn = (from: number, to: number) =>
+    change((text, t) => {
+      const order = t.columns.map((_, c) => c);
+      order.splice(to, 0, ...order.splice(from, 1));
+      return csvMoveColumns(text, t.delimiter, order);
+    });
   const newColumnName = (t: CsvTable) => {
     let n = t.columns.length + 1;
     while (t.columns.includes(`C${n}`)) n++;
@@ -213,6 +222,7 @@ function CsvData({ path }: { path: string }) {
           editable={editable}
           plainText
           onEdit={onEdit}
+          onMoveColumn={editable && table.header ? moveColumn : undefined}
           rowMenu={rowMenu}
           aria-label={tx("Table view of the file")}
         />

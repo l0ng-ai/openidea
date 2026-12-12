@@ -2005,6 +2005,7 @@ impl AutomationService {
                     memory_overrides: auto.memory_overrides.clone(),
                     idle: false,
                     ephemeral: false,
+                    swarm: false,
                 },
                 title,
                 task_meta,

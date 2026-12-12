@@ -7,6 +7,7 @@
   "sortPackageJson": false,
   "ignorePatterns": [
     "dist",
+    "mobile/gen",
     "target",
     "src/bindings.ts",
     "docs/snippets/plugin-catalog.jsx",
@@ -17,12 +18,12 @@
     "src/editor/core/cm/django/parser*.ts",
     "src/editor/core/cm/freemarker/parser*.ts",
     "plugins/themes.md",
+    "src-tauri/linux/openidea.desktop.hbs",
     "pnpm-lock.yaml",
     "**/*.toml",
     "fixtures",
     "vendor",
     "plugins/*/web",
-    "plugins/official/*/web",
     "crates/**/tests/fixtures"
   ],
   "overrides": [

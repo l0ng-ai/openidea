@@ -23,7 +23,7 @@ test("notification group controls stay inside narrow settings", async ({ workben
   await page.keyboard.press("Escape");
 
   await list.press("End");
-  const lastGroup = list.getByRole("option", { name: "Distraction Free Mode", exact: true });
+  const lastGroup = list.getByRole("option", { name: "Shortcut Conflicts", exact: true });
   await expect(lastGroup).toHaveAttribute("aria-selected", "true");
   await expect(lastGroup).toBeInViewport({ ratio: 0.98 });
   await list.press("Home");

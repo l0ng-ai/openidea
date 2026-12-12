@@ -165,6 +165,9 @@ impl EventTranslator {
                     "kind": info.kind,
                     "status": "in_progress",
                 });
+                if info.kind == "execute" {
+                    update["rawInput"] = args.clone();
+                }
                 if !info.locations.is_empty() {
                     update["locations"] = Value::Array(info.locations.clone());
                 }

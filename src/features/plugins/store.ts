@@ -458,6 +458,9 @@ export async function installFromDisk(
     notifications().notify({ group: "plugins", level: "error", title: "Could not install plugin", body: errorText(e) });
     return null;
   } finally {
+    await backend.releasePackagePreview(dir).catch((error: unknown) => {
+      console.warn("Could not release plugin package preview", error);
+    });
     usePlugins.setState({ installing: false });
     await refreshPlugins();
     if (installed) announcePluginsChanged();

@@ -28,7 +28,7 @@ import { buildToolRecovery } from "@/platform/buildToolRecovery";
 import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
 import { hostOs } from "@/platform/remote";
-import { editorService, notifications } from "@/workbench/contributions";
+import { editorService, notifications, notifyBuildSynced } from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import {
   gradleRoots,
@@ -74,6 +74,7 @@ interface BuildState {
   expanded: Record<BuildTool, Set<string>>;
   /** Execute Goal / Task popup. */
   executeOpen: BuildTool | null;
+  starters: { path: string; session: number } | null;
   /** Project selected in each tree (Maven `pom`, Gradle build/project key): where commands run. */
   current: Partial<Record<BuildTool, string>>;
 }
@@ -89,6 +90,7 @@ export const useBuild = create<BuildState>(() => ({
   settings: DEFAULT_SETTINGS,
   expanded: { maven: new Set(), gradle: new Set() },
   executeOpen: null,
+  starters: null,
   current: {},
 }));
 
@@ -96,8 +98,15 @@ export const useBuild = create<BuildState>(() => ({
 useBuild.subscribe((s) => {
   const shared = useBuildModel.getState();
   const gradleOffline = s.settings.gradle.offline;
-  if (shared.root !== s.root || shared.model !== s.model || shared.gradleOffline !== gradleOffline)
-    useBuildModel.setState({ root: s.root, model: s.model, gradleOffline });
+  const { offline: mavenOffline, skipTests: mavenSkipTests } = s.settings.maven;
+  if (
+    shared.root !== s.root ||
+    shared.model !== s.model ||
+    shared.gradleOffline !== gradleOffline ||
+    shared.mavenOffline !== mavenOffline ||
+    shared.mavenSkipTests !== mavenSkipTests
+  )
+    useBuildModel.setState({ root: s.root, model: s.model, gradleOffline, mavenOffline, mavenSkipTests });
 });
 
 // ---------------------------------------------------------------------------
@@ -282,26 +291,38 @@ async function setLinked(root: string, poms: string[], linked: boolean) {
   const settings = await commands.settingsGet();
   if (useProject.getState().project?.root !== root) return;
   const maven = settings.languages.java?.maven;
-  const unlinkedBefore = maven?.unlinkedProjects ?? [];
-  const linkedBefore = maven?.linkedProjects ?? [];
-  const known = new Set(useBuild.getState().model?.maven?.projects.map((p) => p.pom));
-  let unlinked = unlinkedBefore;
-  let extra = linkedBefore;
-  for (const pom of poms) {
-    if (linked && unlinked.includes(pom)) unlinked = unlinked.filter((p) => p !== pom);
-    else if (linked) {
-      if (!known.has(pom) && !extra.includes(pom)) extra = [...extra, pom];
-    } else if (extra.includes(pom)) extra = extra.filter((p) => p !== pom);
-    else if (!unlinked.includes(pom)) unlinked = [...unlinked, pom];
+  const unlinked = maven?.unlinkedProjects ?? [];
+  const extra = maven?.linkedProjects ?? [];
+  const opposite = linked ? unlinked : extra;
+  const remaining = opposite.filter((pom) => !poms.includes(pom));
+  const removed = remaining.length !== opposite.length;
+  let model = useBuild.getState().model;
+  if (removed) {
+    await call(
+      commands.settingsSet("project", linked ? UNLINKED_PROJECTS : LINKED_PROJECTS, JSON.stringify(remaining)),
+    );
+    if (useProject.getState().project?.root !== root) return;
+    // A parent can restore a module, and discovery can retain a project after its explicit link is gone.
+    model = await call(commands.buildModel());
+    if (useProject.getState().project?.root !== root) return;
   }
+  const known = new Set(model?.maven?.projects.map((p) => p.pom));
+  const current = linked ? extra : unlinked;
+  const additions = poms.filter((pom) => known.has(pom) !== linked && !current.includes(pom));
   if (linked) {
     setPomsSkipped(poms, false);
     linkedByUser.add("maven");
   }
-  if (unlinked === unlinkedBefore && extra === linkedBefore) return;
-  if (unlinked !== unlinkedBefore)
-    await call(commands.settingsSet("project", UNLINKED_PROJECTS, JSON.stringify(unlinked)));
-  if (extra !== linkedBefore) await call(commands.settingsSet("project", LINKED_PROJECTS, JSON.stringify(extra)));
+  if (!removed && !additions.length) return;
+  if (additions.length) {
+    await call(
+      commands.settingsSet(
+        "project",
+        linked ? LINKED_PROJECTS : UNLINKED_PROJECTS,
+        JSON.stringify([...current, ...additions]),
+      ),
+    );
+  }
   await loadModel();
 }
 
@@ -775,8 +796,9 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
       });
     // A clean reload takes down the previous failure's balloon; the log keeps it.
     else notifications().expire?.(`build-sync-${tool}`);
+    notifyBuildSynced(tool, !error);
   } catch (e) {
-    if (!isCancelled(e))
+    if (!isCancelled(e)) {
       notifications().notify({
         group: "run",
         level: "error",
@@ -784,6 +806,8 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
         ...buildToolRecovery(e instanceof Error ? e.message : String(e)),
         key: `build-sync-${tool}`,
       });
+      notifyBuildSynced(tool, false);
+    }
   } finally {
     if (useBuild.getState().syncing[tool]?.request === request) {
       setSync(undefined);
@@ -880,6 +904,7 @@ export function resetBuild() {
     sbtSyncing: false,
     error: null,
     executeOpen: null,
+    starters: null,
     current: {},
     settings: DEFAULT_SETTINGS,
     expanded: { maven: new Set(), gradle: new Set() },
@@ -889,12 +914,13 @@ export function resetBuild() {
 // ---------------------------------------------------------------------------
 // Running (through the run feature's actions)
 
-export function runConfig(config: RunConfig, mode: "run" | "debug") {
+export function runConfig(config: RunConfig, mode: "run" | "debug", mavenGoal = false) {
   // `select: false`: running a goal or task from the tool window leaves the selected configuration alone, like IDEA.
   void executeAction(mode === "debug" ? "run.debugConfig" : "run.runConfig", {
     config,
     temporary: true,
     select: false,
+    ...(mavenGoal ? { mavenGoal: true } : {}),
   });
 }
 

@@ -234,8 +234,8 @@ const SCRIPT_KEYS: Record<string, string> = {
   LOCAL_VARIABLE: "identifier",
   PARAMETER: "parameter",
   GLOBAL_VARIABLE: "globalVariable",
-  EXPORTED_VARIABLE: "globalVariable",
-  "EXPORTED.VARIABLE": "globalVariable",
+  EXPORTED_VARIABLE: "exportedVariable",
+  "EXPORTED.VARIABLE": "exportedVariable",
   INSTANCE_MEMBER_VARIABLE: "field",
   STATIC_MEMBER_VARIABLE: "constant",
   GLOBAL_FUNCTION: "globalFunction",
@@ -428,6 +428,14 @@ export function parseIcls(
     const name = entry.getAttribute("name") ?? "";
     if (!inheritedValue(entry)) continue;
     for (const id of targets(name)) {
+      // Language-specific doc comments already inherit this token. Copying its value would
+      // freeze the imported font even after the user changed Language Defaults.
+      if (
+        id.endsWith(".docComment") &&
+        ATTRIBUTE_NAMES[entry.getAttribute("baseAttributes") ?? ""] === "docComment" &&
+        !children(entry, "value").length
+      )
+        continue;
       const current = winners.get(id);
       if (!current || precedence(name) < precedence(current.getAttribute("name")!)) winners.set(id, entry);
     }

@@ -244,7 +244,7 @@ describe("bookmark gutter", () => {
 
     const icon = view.dom.querySelector(".cm-openidea-bookmark");
     expect(icon?.tagName.toLowerCase()).toBe("svg");
-    expect(icon?.getAttribute("width")).toBe("13");
+    expect(icon?.getAttribute("width")).toBe("14");
     expect(view.dom.querySelector(".cm-openidea-bookmarkMarker")?.getAttribute("title")).toBe("const answer = 42;");
     expect(view.dom.querySelector(".cm-openidea-bookmarkMnemonic")?.getAttribute("title")).toBe("Main result");
     expect(view.dom.querySelectorAll("[title='(empty line)']")).toHaveLength(1);

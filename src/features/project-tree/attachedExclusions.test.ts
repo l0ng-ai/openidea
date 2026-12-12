@@ -90,6 +90,12 @@ describe("Mark Directory as in an attached project", () => {
     expect(directoryRole(`${LIB}/target`)).toBe("excluded");
   });
 
+  it("names the detecting file only for folders of one project", () => {
+    useProjectRoots.setState({ detected: [{ path: "target", kind: "excluded", detectedFrom: "pom.xml" }] });
+    expect(markAs(`${LIB}/target`)).toContain("Excluded by pom.xml");
+    expect(markAs(`${ROOT}/target`, `${LIB}/target`)).toEqual(["Cancel Exclusion"]);
+  });
+
   it("offers Excluded or Cancel Exclusion only", () => {
     expect(markAs(`${LIB}/gen`)).toEqual(["Excluded"]);
     expect(markAs(`${LIB}/notes`)).toEqual(["Cancel Exclusion"]);

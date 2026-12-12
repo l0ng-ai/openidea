@@ -35,7 +35,10 @@ vi.mock("@/editor/core/backend", async (original) => {
   const module = await original<typeof import("@/editor/core/backend")>();
   return { ...module, ipcBackend: module.createMemoryBackend({ "/p/a.ts": "saved\n" }) };
 });
-vi.mock("@/platform/remote", () => ({ restoreRemote: () => new Promise(() => {}) }));
+vi.mock("@/platform/remote", async (original) => ({
+  ...(await original<typeof import("@/platform/remote")>()),
+  restoreRemote: () => new Promise(() => {}),
+}));
 vi.mock("./diffWindowSave", () => ({ installDiffWindowSave: async () => () => {} }));
 vi.mock("./stagedDocument", () => ({ saveStagedDocuments: async () => {} }));
 vi.mock("@/workbench/contributions", async (original) => ({

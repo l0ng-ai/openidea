@@ -1,4 +1,5 @@
 import { useProject } from "@/platform/project";
+import { sandboxFrameUrl } from "@/platform/sandboxFrame";
 /**
  * Plugin host backend: `plugin_*` IPC + a `plugin_subscribe` event channel in the desktop
  * app; an in-memory simulation (the bundled samples) in plain-browser
@@ -150,6 +151,7 @@ export interface PluginsBackend {
   marketDownload(id: string): Promise<string>;
   /** Unpacks a package file (`.oiplugin` or `.zip`); the folder to install from. */
   unpackPackage(path: string): Promise<string>;
+  releasePackagePreview(path: string): Promise<void>;
   /** Goes back to the version the last update replaced. */
   rollBack(id: string): Promise<PluginInfo>;
   /** File picker for a package: an `.oiplugin`, a `.zip` or a folder's `plugin.toml`; `null` when cancelled. */
@@ -213,6 +215,8 @@ export interface PluginsBackend {
   pickFolder(): Promise<string | null>;
   /** Subscribes to backend plugin events (this window only). */
   onEvent(handler: (e: PluginEvent) => void): () => void;
+  /** Native subscription acknowledgement, needed before a frame asks its actor for a reply. */
+  eventsReady?(): Promise<boolean>;
 }
 
 /** A file type choice of the save / open dialogs. */
@@ -225,10 +229,7 @@ export interface FileFilter {
  * `path` under the `openidea-plugin` scheme, as the platform's webview spells
  * custom schemes (WebView2 maps them onto `http://<scheme>.localhost`).
  */
-export function webSchemeUrl(path: string, windows = /windows/i.test(navigator.userAgent)): string {
-  const encoded = path.split("/").map(encodeURIComponent).join("/");
-  return windows ? `http://openidea-plugin.localhost/${encoded}` : `openidea-plugin://localhost/${encoded}`;
-}
+export const webSchemeUrl = sandboxFrameUrl;
 
 function fromBase64(b64: string): Uint8Array {
   const binary = atob(b64);
@@ -371,6 +372,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   marketDownload: (id) => call(commands.pluginMarketDownload(id)),
   unpackPackage: (path) => call(commands.pluginUnpackPackage(path)),
+  releasePackagePreview: async (path) => {
+    await call(commands.pluginReleasePackagePreview(path));
+  },
   rollBack: (id) => call(commands.pluginRollBack(id)),
   pickPackage: async () => {
     const { open } = await import("@/platform/dialog");
@@ -458,31 +462,38 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   onEvent: (handler) => {
     tauriListeners.add(handler);
-    ensureSubscribed();
+    void ensureSubscribed();
     return () => void tauriListeners.delete(handler);
   },
+  eventsReady: ensureSubscribed,
 };
 
 const tauriListeners = new Set<(e: PluginEvent) => void>();
-let subscribed = false;
+let subscription: Promise<boolean> | undefined;
 
 /** One channel per window; the backend addresses notifications and consent requests to the invoking window. */
-function ensureSubscribed() {
-  if (subscribed) return;
-  subscribed = true;
+function ensureSubscribed(): Promise<boolean> {
+  if (subscription) return subscription;
   const channel = new Channel<PluginEvent>();
   channel.onmessage = (e) => tauriListeners.forEach((l) => l(e));
-  commands
-    .pluginSubscribe(channel)
-    // Anything that changed before the channel existed is picked up by a refresh.
-    .then(() => tauriListeners.forEach((l) => l({ type: "commandsChanged" })))
-    .catch(() => (subscribed = false));
+  subscription = commands.pluginSubscribe(channel).then(
+    () => {
+      // Pick up anything that changed before the channel existed.
+      tauriListeners.forEach((l) => l({ type: "commandsChanged" }));
+      return true;
+    },
+    () => {
+      subscription = undefined;
+      return false;
+    },
+  );
+  return subscription;
 }
 
 // ---------------------------------------------------------------------------
 // Browser simulation: the bundled sample plugins, with `hello` implemented in JS.
 
-// plugins/official/harbor-night, abridged.
+// The theme template (crates/ide-host/src/bin/openidea-plugin/theme-template), abridged.
 const SAMPLE_THEMES: ActiveTheme["theme"][] = [
   {
     id: "harbor-night",
@@ -801,6 +812,7 @@ export function createMemoryPluginsBackend(
     unpackPackage: async (path) => {
       throw new IpcError({ kind: "unavailable", message: `unpacking ${path} requires the desktop app` });
     },
+    releasePackagePreview: async () => {},
     rollBack: async (id) => {
       throw new IpcError({ kind: "notFound", message: `${id} has no earlier version to roll back to` });
     },

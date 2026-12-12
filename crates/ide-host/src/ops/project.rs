@@ -1,10 +1,11 @@
-use crate::{Host, Project};
+use crate::{Host, OpenedProject, Project};
 use ide_command::command;
 use ide_core::settings::Settings;
 use ide_core::{IdeEvent, IdeResult, RequestId, TaskId};
 use ide_workspace::settings::SettingsScope;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,6 +25,23 @@ pub struct ProjectInfo {
     pub unity: Option<ide_workspace::unity::UnityProjectInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreal: Option<ide_workspace::unreal::UnrealProjectInfo>,
+    /// Previous and new keys of the drafts carried by this open request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_untitled: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LightEditInfo {
+    settings: Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    carried_untitled: Option<BTreeMap<String, String>>,
+}
+
+impl From<OpenedProject> for LightEditInfo {
+    fn from(opened: OpenedProject) -> Self {
+        Self { settings: opened.project.settings.effective(), carried_untitled: opened.carried_untitled }
+    }
 }
 
 /// The name File › Rename Project… stored in the settings of the project at `root`, read from its
@@ -57,19 +75,29 @@ pub fn info(project: &Project) -> ProjectInfo {
         workspace,
         unity: ide_workspace::unity::detect(&project.root),
         unreal: ide_workspace::unreal::detect(&project.root),
+        carried_untitled: None,
     }
+}
+
+pub fn opened_info(opened: OpenedProject) -> ProjectInfo {
+    let mut info = info(&opened.project);
+    info.carried_untitled = opened.carried_untitled;
+    info
 }
 
 /// Opens `path` in `window` (off the async workers: it touches the disk).
 pub async fn open(host: &Arc<Host>, window: &str, path: &Path) -> IdeResult<Arc<Project>> {
+    Ok(open_with_untitled(host, window, path).await?.project)
+}
+
+pub(crate) async fn open_with_untitled(host: &Arc<Host>, window: &str, path: &Path) -> IdeResult<OpenedProject> {
     let (h, window, path) = (host.clone(), window.to_owned(), path.to_path_buf());
-    host.blocking(move || h.open_project(&window, &path)).await
+    host.blocking(move || h.open_project_with_untitled(&window, &path)).await
 }
 
 #[command(trust = always, desktop_body = async)]
 pub async fn open_project(host: &Arc<Host>, window: &str, path: PathBuf) -> IdeResult<ProjectInfo> {
-    let project = open(host, window, &path).await?;
-    Ok(info(&project))
+    Ok(opened_info(open_with_untitled(host, window, &path).await?))
 }
 
 /// The project open in this window (a settings window: its parent's), if any.
@@ -86,17 +114,17 @@ pub fn close_project(host: &Host, window: &str) {
 /// Effective settings for the window's project, or global settings without one.
 #[command(trust = always, desktop_body = sync)]
 pub fn settings_get(host: &Host, window: &str) -> Settings {
-    host.with_proxy_password(match host.project(window) {
+    host.with_settings_sync_password(host.with_proxy_password(match host.project(window) {
         Ok(p) => p.settings.effective(),
         Err(_) => host.global_settings.effective(),
-    })
+    }))
 }
 
 /// Defaults plus the global layer, without any project's values: what new
 /// projects (and projects without their own value) get.
 #[command(trust = always)]
 pub fn settings_get_global(host: &Host) -> Settings {
-    host.with_proxy_password(host.global_settings.effective())
+    host.with_settings_sync_password(host.with_proxy_password(host.global_settings.effective()))
 }
 
 /// Read the same host-wide value for the close dialog and the idle timer: another project's
@@ -412,8 +440,11 @@ pub fn set_settings(
     // A LightEdit window has no project layer: its values are global.
     let project_scope = matches!(scope, SettingsScope::Project) && current.as_ref().is_some_and(|p| !p.light);
     let is_proxy = key == "proxy" || key.starts_with("proxy.");
-    let Some(mut value) = host.take_proxy_password(key, value)? else {
+    let Some(value) = host.take_proxy_password(key, value)? else {
         host.apply_proxy();
+        return Ok(SettingsApplied { settings: settings_get(host, window), project_scope, roots_changed: None });
+    };
+    let Some(mut value) = host.take_settings_sync_password(key, value)? else {
         return Ok(SettingsApplied { settings: settings_get(host, window), project_scope, roots_changed: None });
     };
     // One canonical spelling per linked POM, including a project outside the opened root.
@@ -576,6 +607,7 @@ pub fn set_settings(
     }
     let roots_changed = key == "projectStructure"
         || key.starts_with("projectStructure.")
+        || "languages.java.maven.autoDiscover".starts_with(key)
         || "languages.java.maven.unlinkedProjects".starts_with(key)
         || "languages.java.maven.linkedProjects".starts_with(key)
         || "languages.java.gradle.linkedProjects".starts_with(key);
@@ -597,7 +629,11 @@ pub fn set_settings(
         });
     }
     let roots_changed = current.as_ref().filter(|_| roots_changed && project_scope).map(|p| p.root.clone().into());
-    Ok(SettingsApplied { settings: host.with_proxy_password(settings), project_scope, roots_changed })
+    Ok(SettingsApplied {
+        settings: host.with_settings_sync_password(host.with_proxy_password(settings)),
+        project_scope,
+        roots_changed,
+    })
 }
 
 /// Reads the GitHub CLI (`gh`) keyring accounts and which account applies to `window`'s project.
@@ -643,6 +679,55 @@ pub async fn gh_set_project_account(
     .await
 }
 
+/// The projects in `folders` (Build tool files, solutions, Cargo / Go / Node manifests…), for the
+/// workspace dialog's Add Projects. On the host the window's commands run on, so a remote window
+/// lists the remote machine's folders. Cancel with `cancel_request(request)`.
+#[command(trust = always)]
+pub async fn workspace_discover_projects(
+    host: &Host,
+    request: RequestId,
+    folders: Vec<PathBuf>,
+) -> IdeResult<ide_workspace::project_discovery::ProjectDiscovery> {
+    let cancel = host.begin_request(request);
+    let result = host.blocking(move || ide_workspace::project_discovery::discover(folders, &cancel)).await;
+    host.end_request(request);
+    result
+}
+
+/// New Workspace…: writes a workspace of `projects` named `name` at `path` and returns its root.
+#[command(trust = always)]
+pub async fn workspace_create(
+    host: &Host,
+    path: PathBuf,
+    name: String,
+    projects: Vec<PathBuf>,
+) -> IdeResult<ide_core::IpcPath> {
+    host.blocking(move || {
+        ide_workspace::workspace::Workspace::save(&path, &name, projects, true)?;
+        Ok(dunce::canonicalize(path)?.into())
+    })
+    .await
+}
+
+/// Manage Workspace: renames the window's workspace and sets its projects.
+#[command(trust = always, desktop_body = async)]
+pub async fn workspace_update(
+    host: &Arc<Host>,
+    window: &str,
+    name: String,
+    projects: Vec<PathBuf>,
+) -> IdeResult<ProjectInfo> {
+    let (h, window) = (host.clone(), window.to_owned());
+    host.blocking(move || save_workspace(&h, &window, &name, projects)).await
+}
+
+/// Attaches the trusted folder `path` to the window's project as a workspace member.
+#[command(trust = always, desktop_body = async)]
+pub async fn workspace_attach(host: &Arc<Host>, window: &str, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
+    let (h, window) = (host.clone(), window.to_owned());
+    host.blocking(move || attach_workspace(&h, &window, &path)).await
+}
+
 ide_command::domain!(
     project:
     active_tasks,
@@ -665,4 +750,8 @@ ide_command::domain!(
     settings_get_global,
     settings_removed_theme,
     settings_set,
+    workspace_attach,
+    workspace_create,
+    workspace_discover_projects,
+    workspace_update,
 );

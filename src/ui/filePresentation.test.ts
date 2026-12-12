@@ -20,6 +20,9 @@ const icon = (path: string, info: JvmPresentation | null = null, spring = false)
   presentationIcon(`/p/${path}`, info, roots, "/p", spring);
 
 describe("JVM file presentation", () => {
+  it("keeps a Java exception icon in test sources", () => {
+    expect(icon("src/test/java/Fixture.java", type("exception"))).toBe("exception");
+  });
   it.each([
     ["class", "class"],
     ["abstractClass", "class-abstract"],
@@ -30,6 +33,15 @@ describe("JVM file presentation", () => {
     ["exception", "exception"],
     ["object", "kotlin-object"],
   ] as const)("maps %s to %s", (kind, expected) => expect(icon("Foo.java", type(kind))).toBe(expected));
+  it.each([
+    ["class", "kotlin-class"],
+    ["abstractClass", "kotlin-class-abstract"],
+    ["interface", "kotlin-interface"],
+    ["enum", "kotlin-enum"],
+    ["annotation", "kotlin-annotation"],
+    ["exception", "kotlin-class"],
+    ["object", "kotlin-object"],
+  ] as const)("maps %s in a Kotlin file to %s", (kind, expected) => expect(icon("Foo.kt", type(kind))).toBe(expected));
   it.each(["LIMIT.java", "AUDIT.java", "Contest.java"])("keeps the type icon of %s", (path) =>
     expect(icon(path, type("class"))).toBe("class"),
   );
@@ -123,11 +135,11 @@ describe("file icons for code", () => {
   const badge = (path: string, info: JvmPresentation | null) => presentationBadge(`/p/${path}`, info, roots, "/p");
   const boot = { ...type("class"), springBoot: true };
   const cases = [
-    ["Foo.kt", type("class"), "class", "ext:t/kotlin"],
+    ["Foo.kt", type("class"), "kotlin-class", "ext:t/kotlin"],
     ["Api.java", type("interface"), "interface", "ext:t/java"],
     ["FooTest.java", type("class"), "jvm-test", "ext:t/java"],
     ["App.java", boot, "spring-boot", "ext:t/java"],
-    ["Mode.kt", type("enum"), "enum", "ext:t/kotlin"],
+    ["Mode.kt", type("enum"), "kotlin-enum", "ext:t/kotlin"],
     ["Registry.kt", type("object"), "kotlin-object", "ext:t/kotlin"],
   ] as const;
   afterEach(() => setFileIconTheme(null));

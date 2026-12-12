@@ -152,6 +152,16 @@ describe("connection errors", () => {
       "sshSecret",
     );
     expect(connectRemedy("permissionDenied", "SSH authentication failed for me@bastion:22", ssh("openSsh"))).toBeNull();
+    expect(
+      connectRemedy("permissionDenied", "SSH server password rejected for me@bastion:22", ssh("keyPair")),
+    ).toBeNull();
+    expect(
+      connectRemedy(
+        "permissionDenied",
+        "SSH server requires a password after public key authentication",
+        ssh("keyPair"),
+      ),
+    ).toBeNull();
     expect(connectRemedy("permissionDenied", "[28P01] password authentication failed")).toBe("password");
     expect(connectRemedy("io", "connection refused")).toBeNull();
   });

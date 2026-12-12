@@ -196,6 +196,23 @@ describe("rolling back to a message", () => {
     await waitFor(() => expect(ipc.rollback).toHaveBeenCalledExactlyOnceWith(task.id, 0, true));
     expect(composerDraft(task.id).text).toBe("Original message");
   });
+
+  it("labels an expired file checkpoint and keeps a later turn available", async () => {
+    const transcript = [...entries, { ...entries[0]!, text: "Follow up" } as AgentEntry, entries[1]!];
+    useAgents.setState({
+      tasks: new Map([[task.id, { ...task, expiredCheckpoints: { baseline: true, turns: 1 } }]]),
+      entries: new Map([[task.id, transcript]]),
+    });
+    render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+    const unavailable = await screen.findByRole("button", {
+      name: "File rollback is unavailable because this checkpoint expired.",
+    });
+    expect(unavailable).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Roll Back to Here" })).toBeEnabled();
+    await userEvent.click(unavailable);
+    expect(ipc.rollback).not.toHaveBeenCalled();
+    expect(useAgents.getState().entries.get(task.id)).toEqual(transcript);
+  });
 });
 
 async function edit() {
@@ -320,7 +337,8 @@ describe("a sent message with images", () => {
     await user.click(await screen.findByRole("button", { name: "a.png" }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     expect(screen.getAllByRole("img", { name: "a.png" })).toHaveLength(2);
-    await user.click(screen.getAllByRole("button", { name: "Close" })[0]!);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Edit" }));
     expect(screen.getAllByRole("button", { name: "Remove Image" })).toHaveLength(2);
     await user.click(screen.getAllByRole("button", { name: "Remove Image" })[0]!);
@@ -545,13 +563,28 @@ describe("session composer submission", () => {
     expect(queue).toBeEnabled();
     expect(screen.getByRole("button", { name: "Stop" })).toBe(stop);
 
-    // Holding Cmd/Ctrl flips Queue to Send now live, and tooltip points back to ↵ to queue (not inverted).
+    // Holding Cmd/Ctrl flips Queue to Steer live (this agent takes messages mid-turn), and the
+    // tooltip points back to ↵ to queue (not inverted).
+    expect(queue).toHaveAttribute("data-tooltip", "Queue (⌘↵ to steer)");
     fireEvent.keyDown(window, { key: "Meta", metaKey: true, ctrlKey: true });
-    const sendNow = screen.getByRole("button", { name: "Send now" });
-    expect(sendNow).toBeEnabled();
-    expect(sendNow).toHaveAttribute("data-tooltip", "Send now (↵ to queue)");
+    const steer = screen.getByRole("button", { name: "Steer" });
+    expect(steer).toBeEnabled();
+    expect(steer).toHaveAttribute("data-tooltip", "Steer (↵ to queue)");
     fireEvent.keyUp(window, { key: "Meta", metaKey: false, ctrlKey: false });
     expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+
+    // An agent that can't be steered sends now by stopping the turn: named Send now.
+    act(() => {
+      useAgents.setState({
+        tasks: new Map([
+          [task.id, { ...task, status: "running", capabilities: { ...task.capabilities, steer: false } }],
+        ]),
+      });
+    });
+    fireEvent.keyDown(window, { key: "Meta", metaKey: true, ctrlKey: true });
+    const sendNow = screen.getByRole("button", { name: "Send now" });
+    expect(sendNow).toHaveAttribute("data-tooltip", "Send now (↵ to queue)");
+    fireEvent.keyUp(window, { key: "Meta", metaKey: false, ctrlKey: false });
 
     // Clicking Stop transitions to disabled Stopping… and invokes cancel once.
     fireEvent.click(stop);
@@ -591,14 +624,14 @@ describe("session composer submission", () => {
       typeIn(box, "Draft");
       expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
 
-      // Bare Shift (typing capitals/symbols) must NOT flip Queue to Send now in modEnter mode.
+      // Bare Shift (typing capitals/symbols) must NOT flip Queue to Steer in modEnter mode.
       fireEvent.keyDown(window, { key: "Shift", shiftKey: true, metaKey: false, ctrlKey: false });
       expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
-      expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Steer" })).toBeNull();
 
-      // Mod+Shift DOES flip Queue to Send now.
+      // Mod+Shift DOES flip Queue to Steer.
       fireEvent.keyDown(window, { key: "Shift", shiftKey: true, metaKey: true, ctrlKey: true });
-      expect(screen.getByRole("button", { name: "Send now" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
 
       // Transitioning to idle and back to running without a keyup must NOT keep altHeld stuck true.
       act(() => {

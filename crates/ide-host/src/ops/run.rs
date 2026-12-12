@@ -16,6 +16,48 @@ pub async fn run_configs(host: &Arc<Host>, window: &str) -> IdeResult<Vec<RunCon
     super::blocking(move || configs(&host, &window)).await
 }
 
+/// Cargo's runnable targets whose entry point is this source file.
+#[command(trust = trusted)]
+pub async fn run_cargo_targets(
+    host: &Host,
+    window: &str,
+    file: PathBuf,
+    request: ide_core::RequestId,
+) -> IdeResult<Option<ide_sdk::libraries::CargoTargetLookup>> {
+    let project = host.project(window)?;
+    let config_dir = host.config_dir.clone();
+    let cancel = host.begin_project_request(window, request);
+    let token = cancel.clone();
+    let result = super::blocking(move || {
+        if token.is_cancelled() || project.closed.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let file = ide_core::project_roots::resolve(&project.root, &file);
+        let mut roots = project.content_roots();
+        roots.retain(|root| root != &project.root);
+        roots.insert(0, project.root.clone());
+        if !roots.iter().any(|root| file.starts_with(root)) {
+            return Ok(None);
+        }
+        roots.sort_by_key(|root| std::cmp::Reverse(file.starts_with(root).then(|| root.components().count())));
+        let scopes = roots
+            .into_iter()
+            .map(|root| {
+                let settings = if root == project.root {
+                    project.settings.effective()
+                } else {
+                    ide_workspace::SettingsStore::load(&config_dir, Some(&root)).effective()
+                };
+                (root, settings)
+            })
+            .collect::<Vec<_>>();
+        Ok(ide_sdk::libraries::cargo_targets_for_file(&scopes, &file, &token))
+    })
+    .await;
+    host.end_request(request);
+    if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { result }
+}
+
 #[command(trust = trusted)]
 pub async fn run_save_configs(
     host: &Arc<Host>,
@@ -52,8 +94,9 @@ pub(super) fn project_configs(
     let root_suppressed = ide_run::load_suppressed_config_ids(root)?;
     let mut all = detected_and_saved(root, settings, &user, &root_suppressed);
     if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)? {
+        let mut reader = ide_workspace::ProjectSettingsReader::new(config_dir);
         for member in workspace.projects.into_iter().filter(|p| p != root && p.is_dir()) {
-            let settings = ide_workspace::SettingsStore::load(config_dir, Some(&member)).effective();
+            let settings = reader.effective(&member);
             let saved = ide_run::load_user_configs(&member)?;
             let suppressed = ide_run::load_suppressed_config_ids(&member)?;
             let configs = detected_and_saved(&member, &settings, &saved, &suppressed);
@@ -81,6 +124,66 @@ pub(super) fn project_configs(
     Ok(all)
 }
 
+/// Fast CMake-only configuration lookup for `build_run`: detects only CMake configs (plus
+/// saved configs) so building a CMake target does not scan unrelated build tools or spawn
+/// Cargo/JDK/interpreter metadata probes.
+pub(super) fn cmake_configs(
+    root: &std::path::Path,
+    settings: &ide_core::settings::Settings,
+    config_dir: &std::path::Path,
+) -> IdeResult<Vec<RunConfig>> {
+    let cmake_for = |dir: &std::path::Path, settings: &ide_core::settings::Settings| -> IdeResult<Vec<RunConfig>> {
+        let mut saved = ide_run::load_user_configs(dir)?;
+        let mut suppressed = ide_run::load_suppressed_config_ids(dir)?;
+        ide_run::upgrade_cmake_profile_ids(dir, &settings.cmake, &mut saved, &mut suppressed);
+        let excludes = crate::project::excluded_dir_matcher(dir, settings);
+        let skip_dir = |sub: &std::path::Path| {
+            sub.strip_prefix(dir)
+                .ok()
+                .filter(|rel| !rel.as_os_str().is_empty())
+                .is_some_and(|rel| excludes.is_match(rel))
+        };
+        let detected = ide_run::detect_cmake(dir, &settings.cmake, &settings.toolchains, &skip_dir);
+        ide_run::refresh_saved_cmake_profiles(&mut saved, &detected);
+        let mut all: Vec<RunConfig> = detected
+            .into_iter()
+            .filter(|d| !suppressed.contains(&d.id) && !saved.iter().any(|u| u.id == d.id))
+            .collect();
+        all.extend(saved);
+        Ok(all)
+    };
+    let mut all = cmake_for(root, settings)?;
+    let root_suppressed = ide_run::load_suppressed_config_ids(root)?;
+    let root_saved = ide_run::load_user_configs(root)?;
+    if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)? {
+        let mut reader = ide_workspace::ProjectSettingsReader::new(config_dir);
+        for member in workspace.projects.into_iter().filter(|p| p != root && p.is_dir()) {
+            let member_settings = reader.effective(&member);
+            let configs = cmake_for(&member, &member_settings)?;
+            let key = crate::project::project_key(&member);
+            let name = member.file_name().unwrap_or_default().to_string_lossy();
+            for mut config in configs {
+                for task in &mut config.extras.before_launch {
+                    if matches!(task.kind.as_str(), "run" | "build") && !task.target.is_empty() {
+                        task.target = format!("workspace:{}:{}", key, task.target);
+                    }
+                }
+                for id in &mut config.extras.compound {
+                    *id = format!("workspace:{key}:{id}");
+                }
+                config.id = format!("workspace:{}:{}", key, config.id);
+                config.name = format!("{name} / {}", config.name);
+                ide_run::scope::rebase(&mut config, &member, None);
+                config.detected = true;
+                if !root_saved.iter().any(|u| u.id == config.id) && !root_suppressed.contains(&config.id) {
+                    all.push(config);
+                }
+            }
+        }
+    }
+    Ok(all)
+}
+
 /// A project's detected configurations (minus removed ones and unlinked Maven projects), then
 /// its saved ones; toolchains from Languages & Frameworks applied. Build-tool choices stay as saved:
 /// derived defaults must not be written back as explicit environment.
@@ -100,9 +203,20 @@ fn detected_and_saved(
         .map(|_| ide_build::gradle::load_linked(root, &settings.languages.java.gradle));
     let (mut saved, mut suppressed) = (saved.to_vec(), suppressed.to_vec());
     ide_run::upgrade_cmake_profile_ids(root, &settings.cmake, &mut saved, &mut suppressed);
-    let mut detected = ide_run::detect_with_cmake(root, &excluded_poms, &settings.cmake, &settings.toolchains);
+    let excludes = crate::project::excluded_dir_matcher(root, settings);
+    let skip_dir = |dir: &Path| {
+        dir.strip_prefix(root).ok().filter(|rel| !rel.as_os_str().is_empty()).is_some_and(|rel| excludes.is_match(rel))
+    };
+    let mut detected = ide_run::detect_with_cmake_skipping(
+        root,
+        settings.languages.java.maven.auto_discover.then_some(excluded_poms.as_slice()),
+        &settings.cmake,
+        &settings.toolchains,
+        &skip_dir,
+    );
     ide_run::refresh_saved_cmake_profiles(&mut saved, &detected);
-    detected.extend(ide_run::detect_builds(root, &linked_build_dirs(root, settings, gradle.as_deref(), &detected)));
+    let (maven_dirs, gradle_dirs) = linked_build_dirs(root, settings, gradle.as_deref(), &detected);
+    detected.extend(ide_run::detect_builds(root, &maven_dirs, &gradle_dirs));
     let mut all: Vec<RunConfig> = detected
         .into_iter()
         .filter(|d| !suppressed.contains(&d.id) && !saved.iter().any(|u| u.id == d.id))
@@ -123,7 +237,7 @@ fn linked_build_dirs(
     settings: &ide_core::settings::Settings,
     gradle: Option<&[ide_build::GradleModel]>,
     detected: &[RunConfig],
-) -> Vec<std::path::PathBuf> {
+) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     let found = |kind: &str| -> Vec<std::path::PathBuf> {
         let mut dirs: Vec<_> = detected
             .iter()
@@ -165,9 +279,7 @@ fn linked_build_dirs(
                         }))
             })
         });
-    let mut dirs: Vec<_> = maven.chain(gradle).collect();
-    dirs.dedup();
-    dirs
+    (maven.collect(), gradle.collect())
 }
 
 fn linked_config(
@@ -464,7 +576,7 @@ async fn start_inner(
                     ruby_reporter: None,
                     plots: None,
                     junit_report_snapshot: None,
-                    conda_prefix: None,
+                    conda: None,
                     direct_stop: None,
                     plugin_authorized: true,
                 },
@@ -497,7 +609,7 @@ async fn start_inner(
                 ruby_reporter: None,
                 plots: None,
                 junit_report_snapshot: None,
-                conda_prefix: None,
+                conda: None,
                 direct_stop: None,
                 plugin_authorized,
             };
@@ -565,7 +677,8 @@ async fn start_inner(
     // A single Java source file runs on the project's JDK: JDK 6/8 compile it with javac
     // first (their launchers have no JEP 330 source mode), and its Eclipse module's class
     // path is honoured. The rewritten command starts below like any other.
-    java_file::prepare(&project.root, root, &settings, &mut config, &on_output, cancel).await?;
+    java_file::prepare(project.documents.clone(), &project.root, root, &settings, &mut config, &on_output, cancel)
+        .await?;
     add_java_agents(&mut config, &on_output, Some(&run_dir));
     if config.command == ide_sdk::godot::COMMAND {
         return Err(IdeError::unavailable(ide_sdk::godot::NOT_FOUND));
@@ -644,7 +757,7 @@ async fn start_inner(
             .await?;
     }
     let mut python_paths = if *root != project.root { vec![root.clone()] } else { super::python::paths(&project) };
-    let mut conda_prefix = None;
+    let mut conda = None;
     if is_python {
         let near = ide_run::scope::owner(&project.root, &config);
         python_paths = super::python::with_user_paths(
@@ -654,7 +767,7 @@ async fn start_inner(
             Some(&config.command),
             Some(&near),
         );
-        conda_prefix = super::python::conda_prefix(&host.config_dir, &project, Some(&config.command), Some(&near));
+        conda = super::python::conda_environment(&host.config_dir, &project, Some(&config.command), Some(&near));
     }
     let junit_report_snapshot = if config.is_test && config.extras.test_runner.as_deref() == Some("jvm") {
         let tool = match config.kind.as_str() {
@@ -689,7 +802,7 @@ async fn start_inner(
         ruby_reporter: ruby_reporter_dir(host, &config),
         plots: if is_python { super::plots::prepare(host, &project).await } else { None },
         junit_report_snapshot,
-        conda_prefix,
+        conda,
         direct_stop,
         plugin_authorized,
     };
@@ -1157,6 +1270,29 @@ mod ownership_tests {
     }
 
     #[test]
+    fn disabling_maven_discovery_keeps_saved_configs_and_explicit_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for name in ["example", "app"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("pom.xml"), "<project/>").unwrap();
+        }
+        let mut settings = ide_core::settings::Settings::default();
+        let saved =
+            detected_and_saved(root, &settings, &[], &[]).into_iter().find(|c| c.id == "maven:test:example").unwrap();
+        settings.languages.java.maven.auto_discover = false;
+        std::fs::write(root.join("example/build.gradle"), "").unwrap();
+        settings.languages.java.gradle.linked_projects = Some(vec!["example".into()]);
+        assert!(!detected_and_saved(root, &settings, &[], &[]).iter().any(|c| c.kind == "maven"));
+        settings.languages.java.maven.linked_projects.push("app/pom.xml".into());
+        let configs = detected_and_saved(root, &settings, &[saved], &[]);
+        assert!(configs.iter().any(|c| c.id == "maven:test:example"));
+        assert!(configs.iter().any(|c| c.id == "maven:package:app"));
+        assert!(!configs.iter().any(|c| c.id == "maven:package:example"));
+        assert!(configs.iter().any(|c| c.kind == "gradle"));
+    }
+
+    #[test]
     fn unlinked_builds_do_not_reappear_as_detected_application_configs() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -1316,6 +1452,73 @@ mod ownership_tests {
             configs.iter().find(|c| c.id == format!("maven:package:{}", external.to_string_lossy().replace('\\', "/")));
         assert_eq!(package.and_then(|c| c.cwd.as_deref()), Some(external.as_path()), "{configs:?}");
     }
+
+    #[test]
+    fn cmake_configs_skips_unrelated_language_detectors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("cpp_mod")).unwrap();
+        std::fs::write(root.join("cpp_mod/CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(cpp_mod)\n")
+            .unwrap();
+        std::fs::create_dir_all(root.join("rust_mod/src")).unwrap();
+        std::fs::write(
+            root.join("rust_mod/Cargo.toml"),
+            "[package]\nname = \"rust_mod\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("rust_mod/src/main.rs"), "fn main() {}\n").unwrap();
+
+        let configs = cmake_configs(&root, &ide_core::settings::Settings::default(), tmp.path()).unwrap();
+        assert!(configs.iter().any(|c| c.kind == "cmake"), "CMake configs should be returned: {configs:?}");
+        assert!(configs.iter().all(|c| c.kind != "cargo"), "Cargo configs should not be detected: {configs:?}");
+    }
+
+    #[test]
+    fn detected_configs_skip_excluded_folders_and_nested_worktrees() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+
+        // Main nested repo with a CMake project.
+        let app = root.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(app)\n").unwrap();
+        let run_git = |dir: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&app, &["init", "-q", "-b", "main"]);
+        run_git(&app, &["add", "."]);
+        run_git(&app, &["commit", "-q", "-m", "init"]);
+
+        // Linked worktree inside a worktree container folder.
+        let wt = root.join("copilot-worktrees/app-wt");
+        run_git(&app, &["worktree", "add", "-qb", "app-wt", wt.to_str().unwrap()]);
+
+        // User-excluded folder with another CMake project.
+        let scratch = root.join("scratch/demo");
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(scratch.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(demo)\n")
+            .unwrap();
+
+        let mut settings = ide_core::settings::Settings::default();
+        settings.files.exclude = vec!["scratch".into()];
+        let configs = detected_and_saved(&root, &settings, &[], &[]);
+        let ids: Vec<&str> = configs.iter().map(|c| c.id.as_str()).collect();
+        assert!(ids.iter().any(|id| id.contains(":app")), "main repo CMake config should be detected: {ids:?}");
+        assert!(
+            !ids.iter().any(|id| id.contains("copilot-worktrees")),
+            "nested linked worktree must be skipped: {ids:?}"
+        );
+        assert!(!ids.iter().any(|id| id.contains("scratch")), "files.exclude folder must be skipped: {ids:?}");
+    }
 }
 
 /// The file here of a path a run in a container of `target` printed (`/app/main.py`, a
@@ -1438,6 +1641,7 @@ ide_command::domain!(
     run:
     run_apply_settings,
     run_attach,
+    run_cargo_targets,
     run_close_stdin,
     run_configs,
     run_container_path,

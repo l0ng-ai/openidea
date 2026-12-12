@@ -732,6 +732,92 @@ fn external_changes() {
     f.docs.on_disk_changed(&[f.root.join("other.txt")]);
 }
 
+/// Dropped watcher events: the open files the watcher covers are re-checked as their own
+/// events would have been, by content, even where the `(mtime, length)` stamp still matches.
+#[test]
+fn dropped_events_recheck_covered_open_files_by_content() {
+    let f = fixture();
+    let (covered, other) = (f.root.join("a/stamp.txt"), f.root.join("b/stamp.txt"));
+    let ids: Vec<_> = [&covered, &other]
+        .map(|path| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "first").unwrap();
+            f.docs.open(path).unwrap().id
+        })
+        .into();
+    for path in [&covered, &other] {
+        let mtime = fs::metadata(path).unwrap().modified().unwrap();
+        fs::write(path, "other").unwrap();
+        fs::File::options().write(true).open(path).unwrap().set_modified(mtime).unwrap();
+    }
+
+    // The blind re-check trusts the stamp.
+    f.docs.sync_from_disk();
+    assert_eq!(f.docs.snapshot(ids[0]).unwrap().text, "first");
+
+    f.docs.on_events_dropped(|path| path.starts_with(f.root.join("a")));
+    let snap = f.docs.snapshot(ids[0]).unwrap();
+    assert_eq!(snap.text, "other");
+    assert!(!snap.dirty);
+    assert_eq!(f.docs.snapshot(ids[1]).unwrap().text, "first");
+}
+
+/// An empty file opened with the UTF-8 BOM default keeps it through a re-check: an unchanged
+/// empty file has nothing to compare, and the BOM is only written on save.
+#[test]
+fn rechecking_an_unchanged_empty_file_keeps_the_default_bom() {
+    let f = fixture();
+    let mut defaults = (*f.docs.file_defaults()).clone();
+    defaults.encoding = "utf-8".into();
+    defaults.utf8_bom = true;
+    f.docs.set_file_defaults(defaults);
+    let path = f.root.join("empty.txt");
+    fs::write(&path, "").unwrap();
+    let info = f.docs.open(&path).unwrap();
+    assert!(info.has_bom);
+
+    f.docs.on_events_dropped(|_| true);
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    let version = f.docs.snapshot(info.id).unwrap().version;
+    f.docs.edit(info.id, version, change(0, 0, "x")).unwrap();
+    f.docs.save(info.id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBFx");
+}
+
+/// Re-checking by content after dropped events leaves an unchanged file alone even when
+/// saving its buffer would write different bytes (mixed line endings, undecodable bytes).
+#[test]
+fn dropped_events_leave_unchanged_files_alone() {
+    let f = fixture();
+    let mixed = f.root.join("mixed.txt");
+    fs::write(&mixed, "a\r\nb\nc\r\n").unwrap();
+    let invalid = f.root.join("invalid.txt");
+    fs::write(&invalid, b"ok \xff\xfe bytes\n").unwrap();
+    let ids: Vec<_> = [&mixed, &invalid].map(|p| f.docs.open(p).unwrap()).into();
+    let before: Vec<_> = ids
+        .iter()
+        .map(|i| {
+            let s = f.docs.snapshot(i.id).unwrap();
+            (s.version, s.text)
+        })
+        .collect();
+    let events = f.events.lock().len();
+    f.docs.on_events_dropped(|_| true);
+    f.docs.on_events_dropped(|_| true);
+    let after: Vec<_> = ids
+        .iter()
+        .map(|i| {
+            let s = f.docs.snapshot(i.id).unwrap();
+            (s.version, s.text)
+        })
+        .collect();
+    let new_events: Vec<String> =
+        f.events.lock()[events..].iter().map(|e| format!("{e:?}").chars().take(160).collect()).collect();
+    assert_eq!(before, after, "events: {new_events:#?}");
+    assert!(new_events.is_empty(), "{new_events:#?}");
+    assert!(f.rec.log.lock().iter().all(|l| !l.starts_with("change")), "{:?}", f.rec.log.lock());
+}
+
 /// An IDE operation that rewrites a file with the same length and mtime still refreshes
 /// the clean buffer.
 #[test]
@@ -2532,6 +2618,29 @@ fn pom_encodings_that_arrive_later_decode_clean_open_files_again() {
     // The POM no longer names it: back to what the file is detected as.
     f.docs.set_pom_encodings(Vec::new());
     assert_eq!(f.docs.snapshot(a.id).unwrap().encoding, a.encoding);
+}
+
+#[test]
+fn a_changed_pom_encoding_redecodes_its_module() {
+    let f = fixture();
+    let latin = ide_vfs::encode("Größe", "iso-8859-15", false).unwrap();
+    let mut encodings = Vec::new();
+    let mut files = Vec::new();
+    for m in 0..50 {
+        let src = f.root.join(format!("mod{m}/src"));
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("A.java"), &latin).unwrap();
+        encodings.push((src.clone(), "utf-8".to_string()));
+        files.push(src.join("A.java"));
+    }
+    f.docs.set_pom_encodings(encodings.clone());
+    let (a, b) = (f.docs.open(&files[10]).unwrap(), f.docs.open(&files[20]).unwrap());
+
+    encodings[10].1 = "iso-8859-15".into();
+    f.docs.set_pom_encodings(encodings);
+    assert_eq!(f.docs.snapshot(a.id).unwrap().text, "Größe");
+    assert_eq!(f.docs.snapshot(a.id).unwrap().encoding, "iso-8859-15");
+    assert_eq!(f.docs.snapshot(b.id).unwrap().encoding, b.encoding, "an unchanged module keeps its decoding");
 }
 
 /// Another program writing the file right after a save, before Local History records it.

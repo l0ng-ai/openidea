@@ -92,7 +92,7 @@ Cargo workspace 由 `crates/*` 加 `src-tauri` 组成（见根目录 `Cargo.toml
 
 ## workspace 之外
 
-| 路径                       | 说明                                                                                                   |
-| -------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `sdk/rust/openidea-plugin` | 插件端 SDK：类型化的宿主 API、插件 trait，以及供 `cargo test` 使用的 mock 宿主。内含一份 `wit/` 副本。 |
-| `plugins/official/*`       | 官方插件，每个都是面向 `wasm32-wasip2` 的独立 crate；构建好的组件提交在 `dist/` 下。                   |
+| 路径                       | 说明                                                                                                                                                                 |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sdk/rust/openidea-plugin` | 插件端 SDK：类型化的宿主 API、插件 trait，以及供 `cargo test` 使用的 mock 宿主。内含一份 `wit/` 副本。                                                               |
+| `plugins/`                 | 插件指南（`README.md`、`themes.md`）和 `build.sh`；后者为 `wasm32-wasip2` 构建 `crates/ide-plugin/tests/fixtures/` 中的测试 fixture，构建好的组件提交在 `dist/` 下。 |

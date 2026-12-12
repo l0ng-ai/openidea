@@ -1,7 +1,7 @@
 //! `openidea-server`: the headless IDE backend.
 //!
 //! * `--stdio`: JSON-RPC over stdin/stdout for SSH / remote development clients.
-//! * `--attach <project>`: persistent per-project remote development daemon.
+//! * `--attach <project>`: the host's persistent remote development daemon, serving `<project>`.
 //! * `--web`: HTTP + WebSocket server exposing the full OpenIDEA web interface on a configurable port.
 //! * `--mcp-stdio`: MCP stdio bridge.
 //! * `--connect <host> <port>`: TCP relay over stdin/stdout.
@@ -146,6 +146,9 @@ fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
 
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
+    if raw_args.get(1).map(String::as_str) == Some(ide_mcp::SWARM_STDIO_FLAG) {
+        std::process::exit(ide_mcp::stdio::run_swarm());
+    }
     if let Some(project) = ide_mcp::stdio_request(&raw_args) {
         let base = server_home();
         std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&base.join("data")), project));
@@ -255,6 +258,7 @@ fn init_tracing() {
         .with_writer(std::io::stderr)
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("OPENIDEA_LOG").unwrap_or_else(|_| "info".into()))
         .init();
+    ide_core::process::raise_open_file_limit();
 }
 
 fn init_process_env(base: &std::path::Path) {
@@ -379,9 +383,11 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
         }
         #[cfg(unix)]
         Mode::Daemon(socket, build) => {
-            let peer = Arc::new(rpc::PeerSlot::default());
-            let sink_peer = peer.clone();
+            let clients = Arc::new(ide_host::clients::Clients::default());
+            let sink_clients = clients.clone();
             let plugins_data = data_dir.clone();
+            let phones = ide_host::phones::HostPhones::new(&config_dir, &data_dir);
+            let recent = Arc::new(ide_workspace::RecentProjects::load(&config_dir));
             let host = Arc::new(
                 Host::new(HostConfig {
                     config_dir,
@@ -389,7 +395,7 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                     data_dir,
                     languages,
                     syntax: Arc::default(),
-                    sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
+                    sink_for: Box::new(move |window| sink_clients.sink(window.to_owned())),
                     owner: |w| w,
                     runtime: tokio::runtime::Handle::current(),
                     project_environment: true,
@@ -398,16 +404,20 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                 .with_subversion(false),
             );
             start_mcp(&host, &base);
-            let plugins = start_plugins(&plugins_data, &host, peer.clone());
+            let plugins = start_plugins(&plugins_data, &host, clients.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} daemon ready at {}", env!("CARGO_PKG_VERSION"), socket.display());
-            let dispatcher = build_dispatcher(&plugins, plugin_languages);
+            let mut dispatcher = build_dispatcher(&plugins, plugin_languages);
+            add_daemon_commands(&mut dispatcher, &phones, &recent);
+            let shutdown = ide_core::CancellationToken::new();
+            phones.serve(&host, dispatcher.clone(), clients.clone(), shutdown.clone(), ide_host::daemon::idle_policy());
             let result = ide_host::daemon::serve(
                 &socket,
                 build,
                 host.clone(),
                 dispatcher,
-                peer,
+                clients,
+                shutdown,
                 shutdown_all(&host, plugins.as_ref()),
             )
             .await;
@@ -419,6 +429,63 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                 }
             }
         }
+    }
+}
+
+/// What a daemon answers besides the project commands: the projects opened on this host, and
+/// the paired phones a desktop lets connect here directly.
+#[cfg(unix)]
+fn add_daemon_commands(
+    dispatcher: &mut Dispatcher,
+    phones: &Arc<ide_host::phones::HostPhones>,
+    recent: &Arc<ide_workspace::RecentProjects>,
+) {
+    use ide_core::IdeError;
+    let denied = || IdeError::new(ide_core::error::ErrorKind::PermissionDenied, "a phone cannot do this");
+    let allowing = phones.clone();
+    dispatcher.add("phone_allow", TrustClass::Always, move |c| {
+        let phones = allowing.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let device: String = c.arg("device")?;
+            let name: String = c.arg("name")?;
+            phones.allow(&device, &name).await
+        }
+    });
+    let revoking = phones.clone();
+    dispatcher.add("phone_revoke", TrustClass::Always, move |c| {
+        let phones = revoking.clone();
+        async move {
+            let device: String = c.arg("device")?;
+            // A phone forgets this host for itself only.
+            if ide_pair::scope_of(&c.window).is_some_and(|scope| scope != ide_pair::scope_for(&device)) {
+                return Err(denied());
+            }
+            phones.revoke(&device)
+        }
+    });
+    let listing = recent.clone();
+    dispatcher.add("recent_projects", TrustClass::Always, move |_| {
+        let recent = listing.clone();
+        async move {
+            tokio::task::spawn_blocking(move || recent.list_live()).await.map_err(|e| IdeError::internal(e.to_string()))
+        }
+    });
+    let recording = recent.clone();
+    dispatcher.after("open_project", move |host, window| {
+        if let Ok(project) = host.project(window)
+            && !project.light
+            && let Err(e) = ide_host::ops::project::record_recent(&recording, &project)
+        {
+            tracing::warn!("cannot record {}: {}", project.root.display(), e.message);
+        }
+    });
+    if dispatcher.trust("languages").is_none() {
+        dispatcher.add("languages", TrustClass::Always, |c| async move {
+            Ok(c.host.languages.all().iter().map(ide_language::LanguageInfo::from).collect::<Vec<_>>())
+        });
     }
 }
 

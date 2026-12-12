@@ -4,7 +4,7 @@ import { executeAction } from "@/platform/actions";
 import { dirname } from "@/platform/project";
 import { shortcutLabel } from "@/platform/keymap";
 import { confirm } from "@/workbench/messages";
-import { useToolWindowLayout } from "@/workbench/toolwindows/store";
+import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import { tx, useT, useTx } from "@/platform/i18n";
 import {
   EmptyState,
@@ -234,7 +234,7 @@ export function BookmarksView() {
   }, [byKey, selected]);
   const showPreviewPanel = showPreview && previewTarget !== null;
   // Docked at a side the preview goes below the tree; at the bottom, beside it.
-  const anchor = useToolWindowLayout((s) => s.placements.bookmarks?.anchor ?? "left");
+  const anchor = useToolWindowPanelAnchor("bookmarks", "left");
   const orientation = anchor === "bottom" ? "horizontal" : "vertical";
 
   if (!items.length && !paths.length && lists.length === 1) {

@@ -4,13 +4,20 @@
  * so `validateSettings` never throws — anything unknown or malformed falls
  * back to the default (mirrors `ide-core::settings` defaults).
  */
+import { DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
 import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
-import type { AgentSettings, JsonSchemaMapping, LanguageServerSettings, Settings } from "@/platform/ipc";
+import type {
+  AgentSettings,
+  JsonSchemaMapping,
+  LanguageServerSettings,
+  Settings,
+  SwarmMachineSettings,
+} from "@/platform/ipc";
 import {
   DEFAULT_LANGUAGES,
   DEFAULT_PROJECT_STRUCTURE,
@@ -42,6 +49,7 @@ import {
 } from "./behaviorSchema";
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
 import { DEFAULT_REMOTE_IDLE_MINUTES, validRemoteIdleMinutes } from "@/platform/remoteIdle";
+import { validateSqlDialectSettings } from "@/platform/sqlDialectSettings";
 
 /** Agents › IDE MCP Server › Port: its default (`ide-core::settings::DEFAULT_MCP_PORT`) and range. */
 export const DEFAULT_MCP_PORT = 26371;
@@ -91,7 +99,7 @@ export interface ValidSettings extends WorkflowSettings {
   jsonSchemas: JsonSchemaMappingValid[];
   fileColors: FileColorSettings;
   /** Database › Query Execution. */
-  database: {
+  database: ReturnType<typeof validateSqlDialectSettings> & {
     inEditorResults: boolean;
     outputDestination: "databaseOutput" | "services";
     resolutionScopes: Array<{ path: string; dataSource: string; schema: string }>;
@@ -216,7 +224,11 @@ export { ACCENT_PRESETS } from "@/workbench/theme";
 
 type SettingsSyncValid = NonNullable<Settings["settingsSync"]>;
 const DEFAULT_SETTINGS_SYNC: SettingsSyncValid = {
+  backend: "git",
   repository: "",
+  webdavUrl: "",
+  webdavUsername: "",
+  webdavPassword: "",
   auto: true,
   appearance: true,
   editor: true,
@@ -233,7 +245,12 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   scopes: [],
   jsonSchemas: [],
   fileColors: DEFAULT_FILE_COLORS,
-  database: { inEditorResults: false, outputDestination: "databaseOutput", resolutionScopes: [] },
+  database: {
+    inEditorResults: false,
+    outputDestination: "databaseOutput",
+    resolutionScopes: [],
+    ...validateSqlDialectSettings(undefined),
+  },
   general: {
     reopenLastProject: true,
     confirmExit: true,
@@ -285,55 +302,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   spelling: { ideWords: [], projectWords: [], customDictionaries: [], defaultDictionary: "" },
   tools: {},
   languageServers: {},
-  agents: {
-    showContextUsage: true,
-    showWorkTime: true,
-    showUsageLimits: true,
-    showCost: false,
-    smoothText: true,
-    fitWindowWidth: false,
-    dictationButton: true,
-    readAloudVoice: "",
-    readAloudSpeed: "normal",
-    readRepliesAloud: false,
-    chatUseUiFont: true,
-    chatFontFamily: "Inter",
-    chatFontFallback: "",
-    chatFontSize: 13,
-    codeUseDefaultFont: true,
-    codeFontFamily: "JetBrains Mono",
-    codeFontFallback: "",
-    codeFontSize: 13,
-    thinking: "auto",
-    toolCalls: "grouped",
-    expandToolOutput: false,
-    sendWith: "enter",
-    whileRunning: "queue",
-    newTaskApprovals: "bypass",
-    networkRetryWindow: "1h",
-    resumeInterrupted: "ask",
-    confirmTerminateOnClose: true,
-    defaults: {},
-    mcpServers: {},
-    mcpRegistryUrl: "",
-    skills: {},
-    memory: {
-      providers: {},
-    },
-    plugins: {
-      marketplaces: [],
-      entries: {},
-    },
-    automations: {
-      autoStartService: false,
-      keepAliveInBackground: true,
-      keepRemoteDaemonAlive: true,
-      preventSleep: "ac",
-      misfirePolicy: "runOnce",
-      autoCleanWorktrees: true,
-      maxDirtyWorktrees: 5,
-    },
-  },
+  agents: DEFAULT_AGENT_SETTINGS,
   mcpServer: {
     enabled: false,
     runWithoutConfirmation: false,
@@ -459,6 +428,33 @@ function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["
   };
 }
 
+function agentSwarmSettings(v: unknown): Required<Required<AgentSettings>["swarm"]> {
+  const a = obj(v);
+  const machines: Record<string, SwarmMachineSettings> = {};
+  for (const [name, raw] of Object.entries(obj(a.machines))) {
+    const m = obj(raw);
+    const remoteRepoPath =
+      typeof m.remoteRepoPath === "string" && m.remoteRepoPath.trim() ? m.remoteRepoPath.trim() : undefined;
+    machines[name] = {
+      enabled: bool(m.enabled, name === "local"),
+      parallel: num(m.parallel, 4, { min: 1, max: 32 }, true),
+      ...(Array.isArray(m.excludedAgents)
+        ? { excludedAgents: m.excludedAgents.filter((x): x is string => typeof x === "string") }
+        : {}),
+      ...(remoteRepoPath ? { remoteRepoPath } : {}),
+    };
+  }
+  const memberModels: Record<string, string> = {};
+  for (const [agent, model] of Object.entries(obj(a.memberModels))) {
+    if (typeof model === "string" && model.trim()) memberModels[agent] = model.trim();
+  }
+  const memberEfforts: Record<string, string> = {};
+  for (const [agent, effort] of Object.entries(obj(a.memberEfforts))) {
+    if (typeof effort === "string" && effort.trim()) memberEfforts[agent] = effort.trim();
+  }
+  return { machines, memberModels, memberEfforts };
+}
+
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
   typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : d;
 const num = (v: unknown, d: number, { min, max }: { min: number; max: number }, int = false) => {
@@ -496,6 +492,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     jsonSchemas: validateJsonSchemas(root.jsonSchemas),
     fileColors: validateFileColors(root.fileColors),
     database: {
+      ...validateSqlDialectSettings(root.database),
       inEditorResults: bool(obj(root.database).inEditorResults, d.database.inEditorResults),
       outputDestination:
         obj(root.database).outputDestination === "services" ? "services" : d.database.outputDestination,
@@ -642,6 +639,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       memory: agentMemorySettings(agents.memory),
       plugins: agentPluginSettings(agents.plugins),
       automations: agentAutomationSettings(agents.automations),
+      swarm: agentSwarmSettings(agents.swarm),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),

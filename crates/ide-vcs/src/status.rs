@@ -32,7 +32,112 @@ pub(crate) fn status(r: &Repo) -> IdeResult<Vec<FileStatus>> {
             cli_status(r, &ignored)
         })?
     };
-    Ok(collect(r, &ignored, map, conflicts))
+    Ok(drop_line_ending_only(r, collect(r, &ignored, map, conflicts)))
+}
+
+/// Drops working-tree entries whose only difference from the index is the line endings: their
+/// size changed, so `git status` lists them, while `git diff` is empty and `git add` leaves the
+/// index untouched, because the clean conversion writes the same text back. The Commit view
+/// would offer a change that commits nothing (#9342).
+///
+/// A candidate is a modified file with a CR in it whose text, with CRLF read as LF, is the
+/// index's blob; only those are put to one `git diff --numstat`, which applies the repository's
+/// attributes and filters to decide. Without a candidate (the usual case, even with many edits)
+/// no process runs. Restricted Mode skips the check, as the comparison runs the clean filters.
+fn drop_line_ending_only(r: &Repo, rows: Vec<FileStatus>) -> Vec<FileStatus> {
+    if !crate::execution_allowed() {
+        return rows;
+    }
+    let candidates = line_ending_candidates(r, &rows);
+    if candidates.is_empty() {
+        return rows;
+    }
+    let mut args = vec![
+        // The comparison must not refresh and write the index: that write is not ours to the
+        // watcher and would schedule another refresh (#4792).
+        "-c",
+        "diff.autoRefreshIndex=false",
+        "--literal-pathspecs",
+        "diff",
+        "--numstat",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=all",
+        "--",
+    ];
+    args.extend(candidates.iter().map(String::as_str));
+    let out = match crate::cli::run_raw_env(r.root(), &args, None, &read_only()) {
+        Ok(out) if out.code == Some(0) => out,
+        _ => return rows,
+    };
+    let differs: HashSet<String> = out
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|record| {
+            let text = std::str::from_utf8(record).ok()?;
+            let mut fields = text.splitn(3, '\t');
+            fields.next()?;
+            fields.next()?;
+            fields.next().map(str::to_owned)
+        })
+        .collect();
+    rows.into_iter()
+        .filter_map(|mut row| {
+            if !candidates.contains(&row.rel_path) || differs.contains(&row.rel_path) {
+                return Some(row);
+            }
+            // A partially staged file keeps its staged side; only the worktree side goes.
+            row.unstaged = None;
+            row.staged.is_some().then_some(row)
+        })
+        .collect()
+}
+
+/// The worktree-modified rows whose file, with CRLF read as LF, hashes to the index entry's blob.
+fn line_ending_candidates(r: &Repo, rows: &[FileStatus]) -> HashSet<String> {
+    let modified: Vec<&FileStatus> = rows.iter().filter(|f| f.unstaged == Some(ChangeKind::Modified)).collect();
+    if modified.is_empty() {
+        return HashSet::new();
+    }
+    let Ok(repo) = r.gix() else { return HashSet::new() };
+    let Ok(index) = repo.index_or_empty() else { return HashSet::new() };
+    modified
+        .into_iter()
+        .filter(|row| {
+            let Some(entry) = index.entry_by_path_and_stage(
+                gix::bstr::BStr::new(row.rel_path.as_bytes()),
+                gix::index::entry::Stage::Unconflicted,
+            ) else {
+                return false;
+            };
+            if !matches!(entry.mode, gix::index::entry::Mode::FILE | gix::index::entry::Mode::FILE_EXECUTABLE) {
+                return false;
+            }
+            let Ok(mut bytes) = std::fs::read(r.root().join(&row.rel_path)) else { return false };
+            if !bytes.contains(&b'\r') {
+                return false;
+            }
+            gix::objs::compute_hash(entry.id.kind(), gix::objs::Kind::Blob, crlf_to_lf(&mut bytes))
+                .is_ok_and(|id| id == entry.id)
+        })
+        .map(|row| row.rel_path.clone())
+        .collect()
+}
+
+// The write cursor never passes the read cursor, so the hash needs no second file-sized buffer.
+fn crlf_to_lf(bytes: &mut [u8]) -> &[u8] {
+    let mut write = 0;
+    for read in 0..bytes.len() {
+        let byte = bytes[read];
+        if byte == b'\r' && bytes.get(read + 1) == Some(&b'\n') {
+            continue;
+        }
+        bytes[write] = byte;
+        write += 1;
+    }
+    &bytes[..write]
 }
 
 /// Git-ignored working-tree entries, with ignored directories reported as one entry each.
@@ -72,6 +177,12 @@ pub(crate) fn ignored_files(r: &Repo) -> IdeResult<Vec<FileStatus>> {
 /// A watcher batch touches a few files, and the full status walks the whole tree; git's own
 /// pathspec filtering keeps that batch proportional to what changed. An empty list is the
 /// full status, so a caller that lost the paths still gets a correct answer.
+///
+/// Answered in process like the full read: starting `git` for a handful of paths costs more
+/// than the status itself (a process is ~180 ms on Windows, where the walk of one path is
+/// under 20 ms). Scoped reads leave the index untouched. Restricted Mode keeps asking git
+/// with repository clean/process filters disabled. Git also answers when the in-process
+/// read fails, as for the full read.
 pub(crate) fn status_paths(r: &Repo, paths: &[String]) -> IdeResult<Vec<FileStatus>> {
     r.check_valid()?;
     // Pathspecs always take `/`, and a path that *is* the repository root names everything: both
@@ -82,11 +193,18 @@ pub(crate) fn status_paths(r: &Repo, paths: &[String]) -> IdeResult<Vec<FileStat
         return status(r);
     }
     let ignored = r.ignored.read().unwrap_or_else(|p| p.into_inner()).clone();
-    // `git status` with the pathspec, for the same reason the full read falls back to it: gitoxide's
-    // in-process pathspec matched nothing for a plain relative path here, and a silent empty
-    // answer is worse than the ~40 ms a `git` process costs on Windows.
-    let (map, conflicts) = cli_status_paths(r, &ignored, &patterns)?;
-    Ok(collect(r, &ignored, map, conflicts))
+    let (map, conflicts) = if !crate::execution_allowed() || r.cli_status.load(std::sync::atomic::Ordering::Acquire) {
+        cli_status_paths(r, &ignored, &patterns)?
+    } else {
+        gix_entries(r, &ignored, &patterns).or_else(|e| {
+            if r.is_stale() {
+                return Err(e);
+            }
+            tracing::debug!("scoped status via gitoxide failed, asking git: {}", e.message);
+            cli_status_paths(r, &ignored, &patterns)
+        })?
+    };
+    Ok(drop_line_ending_only(r, collect(r, &ignored, map, conflicts)))
 }
 
 fn collect(
@@ -199,7 +317,24 @@ fn on_network(r: &Repo) -> bool {
     ide_core::network_path::is_network_path(r.root())
 }
 
+// The path alone cannot distinguish a mounted share from a local volume on macOS.
+#[cfg(target_os = "macos")]
+fn local_volume(root: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(root.as_os_str().as_bytes()) else { return false };
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: path is NUL-terminated and statfs initializes info on success.
+    unsafe {
+        libc::statfs(path.as_ptr(), info.as_mut_ptr()) == 0 && info.assume_init().f_flags & libc::MNT_LOCAL as u32 != 0
+    }
+}
+
 fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
+    gix_entries(r, ignored, &[])
+}
+
+/// Index↔working tree and tree↔index changes, limited to `patterns` (all paths when empty).
+fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResult<Entries> {
     let mut repo = r.gix()?;
     if on_network(r) {
         use gix::config::tree::{Core, Key};
@@ -220,7 +355,7 @@ fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
     // snapshot to overwrite it. A change between the stamp and the read only skips
     // one stat refresh, which is safe.
     let index_path = repo.index_path();
-    let opened = crate::index_writes::stamp(&index_path);
+    let writeback_stamp = patterns.is_empty().then(|| crate::index_writes::stamp(&index_path));
     let platform = repo
         .status(gix::progress::Discard)
         .map_err(gx)?
@@ -228,7 +363,32 @@ fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
         .index_worktree_rewrites(None)
         .index_worktree_submodules(gix::status::Submodule::AsConfigured { check_dirty: true })
         .tree_index_track_renames(staged_renames());
-    let mut iter = platform.into_iter(Vec::<gix::bstr::BString>::new()).map_err(gx)?;
+    // On local macOS volumes, parallel stat calls beyond six workers cost both
+    // CPU and wall time. Leave remote mounts and pathspec reads alone.
+    #[cfg(target_os = "macos")]
+    let platform = if patterns.is_empty()
+        && let Ok(available) = std::thread::available_parallelism()
+        && available.get() > 6
+    {
+        let available = available.get();
+        // One snapshot sizes the cap and feeds the status read.
+        let index = repo.index_or_empty().map_err(gx)?;
+        // With at most min(available, 11) entries gitoxide starts fewer than six workers; a cap could only add some.
+        let cap = index.entries().len() > available.min(11) && local_volume(r.root());
+        platform.index(gix::worktree::IndexPersistedOrInMemory::Persisted(index)).index_worktree_options_mut(|opts| {
+            if cap {
+                opts.thread_limit = Some(6);
+            }
+        })
+    } else {
+        platform
+    };
+    // Literal pathspecs, as the Git command line runs these with `--literal-pathspecs`: a `*`
+    // or `[` in a file name names that file, not a pattern. A path naming a folder still
+    // covers what is below it (gitoxide matches the prefix at a `/`).
+    let pathspec: Vec<gix::bstr::BString> =
+        patterns.iter().map(|pattern| format!(":(literal){pattern}").into()).collect();
+    let mut iter = platform.into_iter(pathspec).map_err(gx)?;
     for item in iter.by_ref() {
         let item = item.map_err(gx)?;
         match item {
@@ -293,9 +453,12 @@ fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
             }
         }
     }
+    // A scoped scan cannot detect same-size edits outside its pathspec whose mtimes match the
+    // index's clock tick. Rewriting the index now would make those entries look clean.
     // Gitoxide's index writer omits resolve-undo data. Keep those saved conflicts.
     // Serialize write-back and identity capture with watcher queries.
-    if let Some(mut outcome) = iter.into_outcome()
+    if let Some(opened) = writeback_stamp
+        && let Some(mut outcome) = iter.into_outcome()
         && outcome.has_changes()
         && outcome.worktree_index.resolve_undo().is_none()
     {
@@ -403,14 +566,23 @@ fn parse_porcelain_v2(out: &str, ignored: &IgnoredNames) -> Entries {
                 let mut parts = rest.splitn(fields, ' ');
                 let xy = parts.next().unwrap_or("..").as_bytes();
                 let Some(path) = parts.nth(fields - 2) else { continue };
+                let worktree = xy.get(1).copied().and_then(kind);
                 let e = map.entry(path.to_owned()).or_default();
                 e.staged = xy.first().copied().and_then(kind);
-                // Intent to add shows as `.A`; worktree renames are off, as with gitoxide.
-                e.unstaged = xy.get(1).copied().and_then(kind).filter(|k| *k != ChangeKind::Renamed);
+                // Intent to add shows as `.A`. Git pairs an intent-to-add file with a deleted one
+                // as a worktree rename (`.R`), which gitoxide (worktree renames off) reports as
+                // an addition and a deletion. The deleted source may get its own record too.
+                e.unstaged = match worktree {
+                    Some(ChangeKind::Renamed) => Some(ChangeKind::Added),
+                    other => other.or(e.unstaged),
+                };
                 if tag == "2" {
                     let from = records.next().unwrap_or_default();
                     if e.staged == Some(ChangeKind::Renamed) {
                         e.renamed_from = Some(from.to_owned());
+                    }
+                    if worktree == Some(ChangeKind::Renamed) {
+                        map.entry(from.to_owned()).or_default().unstaged = Some(ChangeKind::Deleted);
                     }
                 }
             }
@@ -597,6 +769,76 @@ mod tests {
         assert_eq!(from_git.1, ["conflict.txt"]);
     }
 
+    /// The record shapes git printed for the test below, so the parser stays covered even where a
+    /// git version would not pair the files.
+    #[test]
+    fn porcelain_v2_worktree_rename_lists_the_source_as_deleted() {
+        let hash = "80c05672937255a517f4b7439a40d9038fc49d4b";
+        let rename = format!("2 .R N... 100644 100644 100644 {hash} {hash} R100 a.txt\0b.txt\0");
+        let staged = format!("1 M. N... 100644 100644 100644 {hash} {hash} b.txt\0");
+        for out in [rename.clone(), rename.clone() + &staged, staged + &rename] {
+            let (map, _) = parse_porcelain_v2(&out, &IgnoredNames::default());
+            assert_eq!(map["a.txt"].unstaged, Some(ChangeKind::Added), "{out:?}");
+            assert_eq!(map["b.txt"].unstaged, Some(ChangeKind::Deleted), "{out:?}");
+        }
+    }
+
+    /// An intent-to-add file that git pairs with a deleted tracked file comes out as a worktree
+    /// rename (`.R`); gitoxide, with worktree renames off, reports a new file and a deletion.
+    #[test]
+    fn git_and_gitoxide_agree_on_an_intent_to_add_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        git(dir, &["config", "user.name", "Test User"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+        let text = "some longer content\nthat is stable\nfor rename detection\n";
+        std::fs::write(dir.join("b.txt"), text).unwrap();
+        std::fs::write(dir.join("c.txt"), text.repeat(2)).unwrap();
+        std::fs::write(dir.join("g.txt"), text.repeat(4)).unwrap();
+        std::fs::write(dir.join("j.txt"), text.repeat(6)).unwrap();
+        commit_all(dir, "base");
+        // git lists this as `2 .R … R100 a.txt\0b.txt`.
+        std::fs::rename(dir.join("b.txt"), dir.join("a.txt")).unwrap();
+        git(dir, &["add", "-N", "a.txt"]);
+        // A source with a staged change has its own `1 M.` record, here before the rename's.
+        std::fs::write(dir.join("c.txt"), text.repeat(3)).unwrap();
+        git(dir, &["add", "c.txt"]);
+        std::fs::rename(dir.join("c.txt"), dir.join("e.txt")).unwrap();
+        git(dir, &["add", "-N", "e.txt"]);
+        // … and here after it.
+        std::fs::write(dir.join("g.txt"), text.repeat(5)).unwrap();
+        git(dir, &["add", "g.txt"]);
+        std::fs::rename(dir.join("g.txt"), dir.join("f.txt")).unwrap();
+        git(dir, &["add", "-N", "f.txt"]);
+        // A staged rename renamed again in the worktree: `2 R. k.txt←j.txt` and `2 .R l.txt←k.txt`.
+        git(dir, &["mv", "j.txt", "k.txt"]);
+        std::fs::rename(dir.join("k.txt"), dir.join("l.txt")).unwrap();
+        git(dir, &["add", "-N", "l.txt"]);
+
+        let repo = Repo::discover(dir).unwrap().expect("repository found");
+        let ignored = IgnoredNames::default();
+        let show = |(map, _): Entries| -> Vec<String> {
+            map.into_iter().map(|(k, e)| format!("{k}: {:?} {:?} {:?}", e.staged, e.unstaged, e.renamed_from)).collect()
+        };
+        let from_git = show(cli_status(&repo, &ignored).unwrap());
+        assert_eq!(
+            from_git,
+            [
+                "a.txt: None Some(Added) None",
+                "b.txt: None Some(Deleted) None",
+                "c.txt: Some(Modified) Some(Deleted) None",
+                "e.txt: None Some(Added) None",
+                "f.txt: None Some(Added) None",
+                "g.txt: Some(Modified) Some(Deleted) None",
+                "k.txt: Some(Renamed) Some(Deleted) Some(\"j.txt\")",
+                "l.txt: None Some(Added) None",
+            ]
+        );
+        assert_eq!(from_git, show(gix_status(&repo, &ignored).unwrap()));
+    }
+
     /// A chmod-only change is a modification `git status` lists and `git commit`
     /// records, so status keeps it (#2853): hidden, the Commit view could not show
     /// or commit what a push would carry. `core.fileMode=false` reports nothing.
@@ -722,5 +964,69 @@ mod tests {
         repo.set_execution_allowed(true);
         repo.status_paths(&paths).unwrap();
         assert!(marker.exists(), "control: git status did not run the filter");
+    }
+
+    #[test]
+    fn crlf_compaction_matches_the_original_byte_filter() {
+        for len in 0..=6 {
+            for mut value in 0..4usize.pow(len) {
+                let mut bytes: Vec<_> = (0..len)
+                    .map(|_| {
+                        let b = [b'\r', b'\n', 0, 0xff][value % 4];
+                        value /= 4;
+                        b
+                    })
+                    .collect();
+                let mut expected = Vec::new();
+                let mut iter = bytes.iter().peekable();
+                while let Some(&byte) = iter.next() {
+                    if byte != b'\r' || iter.peek() != Some(&&b'\n') {
+                        expected.push(byte);
+                    }
+                }
+                assert_eq!(crlf_to_lf(&mut bytes), expected);
+            }
+        }
+    }
+
+    /// #9342: a worktree file whose text differs from the index only in line endings is listed by
+    /// `git status` (its size changed) while `git add` commits nothing, so the Commit view must not
+    /// offer it. A real edit next to it stays listed.
+    #[test]
+    fn a_line_ending_only_change_is_not_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        git(dir, &["config", "user.name", "Test User"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+        git(dir, &["config", "core.autocrlf", "false"]);
+        std::fs::write(dir.join(".gitattributes"), "*.js text eol=lf\n").unwrap();
+        std::fs::write(dir.join("crlf.js"), "const a = 1;\nexport default a;\n").unwrap();
+        std::fs::write(dir.join("raw.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("edited.js"), "const b = 1;\nexport default b;\n").unwrap();
+        commit_all(dir, "base");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        // Same text, CRLF on disk, next to a real edit under the same attribute.
+        std::fs::write(dir.join("crlf.js"), "const a = 1;\r\nexport default a;\r\n").unwrap();
+        std::fs::write(dir.join("edited.js"), "const b = 2;\r\nexport default b;\r\n").unwrap();
+        // No `text` attribute: `git add` would store the CRLF, so this is a real change.
+        std::fs::write(dir.join("raw.txt"), "one\r\ntwo\r\n").unwrap();
+
+        let repo = Repo::discover(dir).unwrap().expect("repository found");
+        repo.set_execution_allowed(true);
+        let listed: Vec<String> = repo.status().unwrap().into_iter().map(|f| f.rel_path).collect();
+        assert_eq!(listed, ["edited.js", "raw.txt"], "the real edits are listed");
+        let scoped: Vec<String> =
+            repo.status_paths(&[repo.root().join("crlf.js")]).unwrap().into_iter().map(|f| f.rel_path).collect();
+        assert!(scoped.is_empty(), "the scoped read agrees");
+        // Control: the line-ending-only file really would commit nothing.
+        git(dir, &["add", "crlf.js"]);
+        let after = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "core.autocrlf=false", "status", "--porcelain", "--", "crlf.js"])
+            .output()
+            .unwrap();
+        assert!(after.stdout.is_empty(), "git add changed nothing: {}", String::from_utf8_lossy(&after.stdout));
     }
 }

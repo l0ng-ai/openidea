@@ -109,7 +109,8 @@ export function activateEmbeddedDocuments() {
     /**
      * The save before this window releases its documents. `save` skips a document made read-only on
      * disk, so the project window then takes a reference to those with changes, which stay unsaved
-     * there. Each handoff is followed by a save, which keeps text typed while it waited.
+     * there. Each handoff is followed by a save, and so is each save this window's text changed during,
+     * which keeps text typed while they ran.
      */
     async saveAndHandOff(parent: string, save: () => Promise<void>) {
       const handed = new Set<DocModel>();
@@ -122,10 +123,30 @@ export function activateEmbeddedDocuments() {
         for (const model of unsaved) handed.add(model);
         return true;
       };
-      // oxlint-disable-next-line no-await-in-loop -- each save writes what was typed during the handoff before it
-      do await save();
-      // oxlint-disable-next-line no-await-in-loop -- then hands off what that save skipped
-      while (await handOffNew());
+      // Edits this window made after a save started may have missed it: `acked` counts local edits only,
+      // so edits another window made to a shared document don't make this window save them.
+      const acked = new Map<DocModel, number>();
+      const mark = () => {
+        for (const model of manager.byPath.values()) acked.set(model, model.sync.acked);
+      };
+      mark();
+      await save();
+      for (;;) {
+        // oxlint-disable-next-line no-await-in-loop -- hands off what the save before skipped
+        if (await handOffNew()) {
+          mark();
+          // oxlint-disable-next-line no-await-in-loop -- writes what was typed during the handoff
+          await save();
+          continue;
+        }
+        const edited = [...manager.byPath.values()].filter(
+          (model) => !handed.has(model) && model.sync.acked !== acked.get(model),
+        );
+        if (!edited.length) return;
+        mark();
+        // oxlint-disable-next-line no-await-in-loop -- writes what was typed during the save before
+        await Promise.all(edited.map((model) => model.save("explicit")));
+      }
     },
     async dispose() {
       _provideDocumentAttacher(null);

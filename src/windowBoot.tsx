@@ -3,7 +3,9 @@ import ReactDOM from "react-dom/client";
 import "./styles/global.css";
 import { installRepeatedDoubleClick } from "./platform/doubleClick";
 import { installErrorLogging, logError } from "./platform/errorLog";
+import { installFormFactor } from "./platform/formFactor";
 import { installImeKeyGuard } from "./platform/ime";
+import { installLongPressContextMenu } from "./platform/longPress";
 import { installLinkClicks } from "./platform/openUrl";
 import { call, commands, isTauri } from "./platform/ipc";
 import { installPageSwipeTracking } from "./platform/pageSwipe";
@@ -40,7 +42,10 @@ export async function installCommonWindowBoot(): Promise<void> {
     // The Tauri MCP bridge returns eval results via `window.__TAURI__` on Windows/Linux
     // (macOS evaluates natively). Dev only, so release builds keep withGlobalTauri off.
     const [{ invoke }, { emit }] = await Promise.all([import("@tauri-apps/api/core"), import("@tauri-apps/api/event")]);
-    (window as unknown as { __TAURI__?: unknown }).__TAURI__ ??= { core: { invoke }, event: { emit } };
+    (window as unknown as { __TAURI__?: unknown }).__TAURI__ ??= {
+      core: { invoke },
+      event: { emit },
+    };
   }
 
   installRepeatedDoubleClick();
@@ -70,35 +75,40 @@ export async function installCommonWindowBoot(): Promise<void> {
     });
     if (os !== "macos") installFullscreenDragGuard(fullscreen);
   }
+  installFormFactor();
+  installLongPressContextMenu();
   installPointerFocus();
   installLinkClicks();
-  installImeKeyGuard();
+  installImeKeyGuard(window, { windowsEditorCommits: os === "windows" });
   installErrorLogging();
   installPageSwipeTracking(window);
 }
 
+export function useWindowWarmup(prefetchLazy: boolean) {
+  useEffect(() => {
+    hideSplash();
+    if (!prefetchLazy) return;
+    // The first file opened would otherwise also build the editor setup cold.
+    const warm = () => {
+      if (!document.querySelector(".cm-editor")) void import("./editor/core/cm/prewarm").then((m) => m.prewarmEditor());
+    };
+    const idle =
+      typeof requestIdleCallback === "function"
+        ? requestIdleCallback(warm, { timeout: 2000 })
+        : window.setTimeout(warm, 500);
+    // Views split out of the start-up bundle load in the background once the UI is up.
+    const stopPrefetch = prefetchLazyComponents();
+    return () => {
+      if (typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
+      else window.clearTimeout(idle);
+      stopPrefetch();
+    };
+  }, [prefetchLazy]);
+}
+
 export function mountWindowRoot(View: ComponentType, { prefetchLazy = false }: { prefetchLazy?: boolean } = {}): void {
   function App() {
-    useEffect(() => {
-      hideSplash();
-      if (!prefetchLazy) return;
-      // The first file opened would otherwise also build the editor setup cold.
-      const warm = () => {
-        if (!document.querySelector(".cm-editor"))
-          void import("./editor/core/cm/prewarm").then((m) => m.prewarmEditor());
-      };
-      const idle =
-        typeof requestIdleCallback === "function"
-          ? requestIdleCallback(warm, { timeout: 2000 })
-          : window.setTimeout(warm, 500);
-      // Views split out of the start-up bundle load in the background once the UI is up.
-      const stopPrefetch = prefetchLazyComponents();
-      return () => {
-        if (typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
-        else window.clearTimeout(idle);
-        stopPrefetch();
-      };
-    }, []);
+    useWindowWarmup(prefetchLazy);
     return <View />;
   }
 

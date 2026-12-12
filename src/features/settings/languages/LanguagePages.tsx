@@ -619,6 +619,8 @@ export function GradlePage() {
 }
 
 export function MavenPage() {
+  const { scope } = usePageContext();
+  const [autoDiscover, setAutoDiscover] = useSetting<boolean>("languages.java.maven.autoDiscover");
   const [delegateBuild, setDelegateBuild] = useSetting<boolean>("languages.java.maven.delegateBuild");
   const [runTestsUsing, setRunTestsUsing] = useSetting<string>("languages.java.maven.runTestsUsing");
   const [daemon, setDaemon] = useSetting<boolean>("languages.java.maven.daemon");
@@ -677,6 +679,14 @@ export function MavenPage() {
         />
       </Section>
       <Section title="Importing" stackFields>
+        {scope === "project" && (
+          <Toggle
+            label="Discover Maven projects automatically"
+            checked={autoDiscover}
+            onChange={setAutoDiscover}
+            hint="When off, Maven loads only projects you add and their modules."
+          />
+        )}
         <Toggle
           label="Automatically download sources"
           checked={downloadSources}
@@ -898,6 +908,25 @@ export function FlutterPage() {
         </Row>
       </Section>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Unity
+
+export function UnityPage() {
+  const [refreshOnSave, setRefreshOnSave] = useSetting<boolean>("languages.unity.refreshOnSave");
+  return (
+    <FormGroup>
+      <Section>
+        <Toggle
+          label="Refresh Unity assets after saving a file"
+          checked={refreshOnSave}
+          onChange={setRefreshOnSave}
+          hint="The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences."
+        />
+      </Section>
+    </FormGroup>
   );
 }
 

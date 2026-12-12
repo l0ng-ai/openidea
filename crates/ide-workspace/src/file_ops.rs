@@ -11,8 +11,14 @@ pub fn copy(from: &Path, to: &Path) -> IdeResult<()> {
     project::copy(from, to).unwrap_or_else(|| ide_vfs::copy(from, to))
 }
 
+/// Moves to the Trash; fails with `ErrorData::TrashUnavailable` rather than deleting permanently.
 pub fn delete(path: &Path) -> IdeResult<()> {
     project::delete(path).unwrap_or_else(|| ide_vfs::delete(path))
+}
+
+/// Deletes without the Trash, with the same project rules (a Unity asset takes its `.meta`).
+pub fn delete_permanently(path: &Path) -> IdeResult<()> {
+    project::delete_permanently(path).unwrap_or_else(|| ide_vfs::delete_permanently(path))
 }
 
 /// Files Local History must capture before deletion.
@@ -28,7 +34,7 @@ pub fn rename(from: &Path, to: &Path) -> IdeResult<()> {
     move_files(&moves)
 }
 
-pub(crate) fn expand_moves(moves: &[FileMove]) -> IdeResult<Vec<FileMove>> {
+pub fn expand_moves(moves: &[FileMove]) -> IdeResult<Vec<FileMove>> {
     let expanded = project::expand_moves(moves)?;
     validate_moves(&expanded)?;
     Ok(expanded)

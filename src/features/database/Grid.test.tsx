@@ -26,7 +26,13 @@ beforeEach(() => {
 });
 afterEach(() => disposeCellActions());
 
-const { measure } = vi.hoisted(() => ({ measure: vi.fn() }));
+const { measure, hitElement } = vi.hoisted(() => {
+  const hitElement = { current: null as Element | null };
+  // The header drag reads the element under the cursor off the document.
+  document.elementFromPoint = () => hitElement.current;
+  return { measure: vi.fn(), hitElement };
+});
+
 vi.mock("@tanstack/react-virtual", async () => {
   const { useMemo } = await import("react");
   return {
@@ -115,6 +121,62 @@ describe("database grid", () => {
     fireEvent.keyDown(screen.getByRole("grid"), { key: "c", code: "KeyC", ctrlKey: true });
     expect(writeText).toHaveBeenCalledWith("one\ttwo\nthree\tfour");
     expect(globalCopy).not.toHaveBeenCalled();
+  });
+  it("drags a column header onto another to reorder it", () => {
+    const onMoveColumn = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "a", type: "text" },
+          { name: "b", type: "text" },
+          { name: "c", type: "text" },
+        ]}
+        rowCount={1}
+        value={() => "x"}
+        onMoveColumn={onMoveColumn}
+        onSort={vi.fn()}
+      />,
+    );
+    const headers = screen.getAllByRole("columnheader");
+    // The drag is plain mouse tracking: press a header, move onto another, release there.
+    fireEvent.mouseDown(headers[2]!, { button: 0, clientX: 200, clientY: 10 });
+    hitElement.current = headers[0]!;
+    act(() => {
+      fireEvent.pointerMove(window, { clientX: 10, clientY: 10 });
+    });
+    expect(screen.getAllByRole("columnheader")[0]!.className).toContain("headerDrop");
+    act(() => {
+      fireEvent.pointerUp(window);
+    });
+    expect(onMoveColumn).toHaveBeenCalledWith(2, 0);
+  });
+  it("sorts the column when the header is pressed and released without moving", () => {
+    const onSort = vi.fn();
+    render(
+      <Grid
+        columns={[{ name: "a", type: "text" }]}
+        rowCount={1}
+        value={() => "x"}
+        onSort={onSort}
+        onMoveColumn={vi.fn()}
+      />,
+    );
+    const header = screen.getByRole("columnheader");
+    fireEvent.mouseDown(header, { button: 0 });
+    // hitElement stays null: the pointer never moved onto another header.
+    act(() => {
+      fireEvent.pointerUp(window);
+    });
+    expect(onSort).toHaveBeenCalledWith("a", false);
+  });
+  it("leaves the header non-draggable when the caller cannot reorder columns", () => {
+    render(<Grid columns={[{ name: "a", type: "text" }]} rowCount={1} value={() => "x"} />);
+    const onMoveColumn = vi.fn();
+    fireEvent.mouseDown(screen.getByRole("columnheader"), { button: 0 });
+    act(() => {
+      fireEvent.pointerUp(window);
+    });
+    expect(onMoveColumn).not.toHaveBeenCalled();
   });
   it("adds and removes separate rows with ⌘-click on their numbers, and drags across numbers for a range", () => {
     const writeText = vi.fn();
@@ -224,6 +286,72 @@ describe("database grid", () => {
     fireEvent.mouseUp(window);
     fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true });
     expect(writeText).toHaveBeenCalledWith("one,two\r\nthree,four");
+  });
+  it.each([
+    ["Last-Level-Support", "EndOfOrder", "Last-Level-Support,EndOfOrder"],
+    ["North, East", 'line 1\n"line 2"', '"North, East","line 1\n""line 2"""'],
+    ["Last-Level-Support", "End,Of\tOrder", 'Last-Level-Support,"End,Of\tOrder"'],
+    ["Last-Level-Support", "End\tOfOrder", 'Last-Level-Support,"End\tOfOrder"'],
+  ])("pastes a row copied as CSV into a new row (%j, %j)", (team, status, csv) => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "team", type: "text" },
+          { name: "status", type: "text" },
+        ]}
+        rowCount={2}
+        value={(row, col) => (row === 0 ? [team, status][col]! : null)}
+        rowState={(row) => (row === 1 ? "inserted" : null)}
+        copyFormat="csv"
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const [, source, target] = screen.getAllByRole("row");
+    fireEvent.mouseDown(source!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    const grid = screen.getByRole("grid");
+    fireEvent.keyDown(grid, { key: "c", metaKey: true });
+    expect(writeText).toHaveBeenCalledWith(csv);
+    fireEvent.mouseDown(target!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => writeText.mock.calls[0]![0] } });
+    expect(onEdit.mock.calls).toEqual([
+      [1, 0, team],
+      [1, 1, status],
+    ]);
+  });
+  it("keeps comma-containing values intact in plain text and TSV pastes", () => {
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "team", type: "text" },
+          { name: "status", type: "text" },
+        ]}
+        rowCount={1}
+        value={() => null}
+        copyFormat="csv"
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => "North, East" } });
+    expect(onEdit.mock.calls).toEqual([[0, 0, "North, East"]]);
+    onEdit.mockClear();
+    fireEvent.mouseDown(screen.getAllByRole("row")[1]!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => "North, East\tOpen" } });
+    expect(onEdit.mock.calls).toEqual([
+      [0, 0, "North, East"],
+      [0, 1, "Open"],
+    ]);
   });
   it("pastes a rectangle as pending edits and skips deleted rows", () => {
     const onEdit = vi.fn();

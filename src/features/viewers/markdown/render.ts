@@ -10,6 +10,7 @@
 import { Marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
 import DOMPurify from "dompurify";
 import { mathExtension } from "@/editor/lsp/markdownMath";
+import { takeDetachedHtml } from "@/platform/detachedDocument";
 import { opensOtherShare } from "@/platform/paths";
 import { footnoteExtension, renderFootnotes } from "./footnotes";
 
@@ -108,12 +109,14 @@ export function slugify(text: string): string {
     .replace(/\s/g, "-");
 }
 
-/** The id of the next heading titled `text`, counting repeats in `slugs` as GitHub does (`a`, `a-1`, `a-2`…). */
-function headingId(slugs: Map<string, number>, text: string): string {
-  const base = slugify(text);
-  const n = slugs.get(base) ?? 0;
-  slugs.set(base, n + 1);
-  return n ? `${base}-${n}` : base;
+/** Reserve an unused heading slug, including suffixes claimed by earlier headings. */
+export function uniqueHeadingSlug(slugs: Map<string, number>, base: string): string {
+  let suffix = slugs.get(base) ?? 0;
+  let id = base;
+  while (slugs.has(id)) id = `${base}-${++suffix}`;
+  slugs.set(base, suffix);
+  slugs.set(id, 0);
+  return id;
 }
 
 const countLines = (s: string) => {
@@ -257,7 +260,7 @@ export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker, 
       body = body.replace(/^<table>/, '<table data-markdown-table="">');
     }
     if (token.type === "heading") {
-      const id = headingId(slugs, (token as Token & { text: string }).text);
+      const id = uniqueHeadingSlug(slugs, slugify((token as Token & { text: string }).text));
       body = body.replace(/^<h(\d)>/, `<h$1 id="${ANCHOR_PREFIX}${id}">`);
     }
     group ??= { line: start, endLine: start, html: "" };
@@ -313,8 +316,17 @@ const SANITIZE = {
 const wrap = (line: number, endLine: number, html: string) =>
   `<div data-line="${line}" data-end-line="${endLine}">${html}</div>`;
 
+/** DOMPurify's string result (`body.innerHTML`), then drop the parser document. */
+function sanitizeHtml(
+  dirty: string,
+  config: NonNullable<Parameters<ReturnType<typeof DOMPurify>["sanitize"]>[1]>,
+): string {
+  const root = purify().sanitize(dirty, { ...config, RETURN_DOM: true });
+  return takeDetachedHtml(root instanceof HTMLElement ? root : null);
+}
+
 const sanitizeWhole = (all: readonly MarkdownBlock[]) =>
-  purify().sanitize(all.map((b) => wrap(b.line, b.endLine, b.html)).join(""), SANITIZE);
+  sanitizeHtml(all.map((b) => wrap(b.line, b.endLine, b.html)).join(""), SANITIZE);
 
 /**
  * HTML another renderer made (docutils), sanitized like the Markdown preview's, MathML kept:
@@ -322,7 +334,7 @@ const sanitizeWhole = (all: readonly MarkdownBlock[]) =>
  * {@link ANCHOR_PREFIX} (the preview shares the IDE's document).
  */
 export const sanitizePreviewHtml = (html: string) =>
-  purify().sanitize(html, { ...SANITIZE, USE_PROFILES: { html: true, mathMl: true }, SANITIZE_NAMED_PROPS: true });
+  sanitizeHtml(html, { ...SANITIZE, USE_PROFILES: { html: true, mathMl: true }, SANITIZE_NAMED_PROPS: true });
 
 /**
  * 0-based source line of the heading the preview gives the anchor `anchor` (with or without
@@ -337,7 +349,11 @@ export function headingLine(text: string, anchor: string): number | null {
   const slugs = new Map<string, number>();
   let line = front?.lines ?? 0;
   for (const token of marked.lexer(body)) {
-    if (token.type === "heading" && headingId(slugs, (token as Token & { text: string }).text) === want) return line;
+    if (
+      token.type === "heading" &&
+      uniqueHeadingSlug(slugs, slugify((token as Token & { text: string }).text)) === want
+    )
+      return line;
     line += countLines(token.raw);
   }
   return null;
@@ -422,7 +438,7 @@ function sanitizeApart(blocks: readonly string[], cache: Map<string, string | nu
   p.addHook("beforeSanitizeElements", checkParse);
   let html: string;
   try {
-    html = p.sanitize(blocks.map((b) => wrap(0, 1, b) + marker).join(""), SANITIZE);
+    html = sanitizeHtml(blocks.map((b) => wrap(0, 1, b) + marker).join(""), SANITIZE);
   } finally {
     p.removeHook("beforeSanitizeElements", checkParse);
   }

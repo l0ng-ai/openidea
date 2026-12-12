@@ -1,6 +1,8 @@
 //! Unity project identity. Generated C# solutions are optional, not root markers.
 
 pub(crate) mod assets;
+pub mod editor;
+pub mod package;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -18,6 +20,7 @@ pub struct UnityProjectInfo {
     /// File names relative to the Unity root, in stable order.
     pub solutions: Vec<String>,
     pub projects: Vec<String>,
+    pub package: package::UnityPackage,
 }
 
 pub fn is_project(root: &Path) -> bool {
@@ -35,7 +38,12 @@ pub fn detect(root: &Path) -> Option<UnityProjectInfo> {
         let value = value.trim();
         (key.trim() == "m_EditorVersion" && !value.is_empty() && value.len() <= 128).then(|| value.to_owned())
     });
-    let mut info = UnityProjectInfo { editor_version, solutions: Vec::new(), projects: Vec::new() };
+    let mut info = UnityProjectInfo {
+        editor_version,
+        solutions: Vec::new(),
+        projects: Vec::new(),
+        package: package::status(root),
+    };
     if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
             if !entry.file_type().is_ok_and(|t| t.is_file()) {

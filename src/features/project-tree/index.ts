@@ -10,12 +10,14 @@ import {
   validateProjectStructure,
   type RootFolder,
 } from "@/platform/languageSettings";
+import { projectSession } from "@/platform/projectSession";
 import { useProject } from "@/platform/project";
 import { initProjectRoots, useProjectRoots } from "@/platform/projectRoots";
 import { folderIconName } from "@/ui";
 import {
   localChangedPaths,
   notifyProjectViewExpanded,
+  provideProjectItemMenu,
   provideProjectViewExpanded,
   provideProjectViewSelection,
   registerOverlay,
@@ -29,6 +31,7 @@ import {
 } from "@/workbench/contributions";
 import { registerPluginPaneActions, registerProjectActions } from "./actions";
 import { clearLibraryProbeCache } from "./addLibrary";
+import { projectItemMenuItems } from "./itemMenu";
 import { AddLibraryDialogHost } from "./AddLibraryDialog";
 import { mavenExternalRoots } from "./mavenRoots";
 import { gradleModuleGroups } from "./moduleGroups";
@@ -36,6 +39,7 @@ import { FileRefactorDialogHost } from "./FileRefactorDialogs";
 import { NewPopupHost } from "./NewPopup";
 import { RefactoringPreviewHost } from "./RefactoringPreview";
 import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
+import { FileNestingDialogHost } from "./FileNestingDialog";
 import { loadHomeDir } from "./home";
 import { selectedNodes, undoLastFileOperation } from "./operations";
 import { ProjectView } from "./ProjectView";
@@ -93,7 +97,7 @@ export function activate(): () => void {
     }
     if (s.project !== prev.project) sync();
   });
-  // Unity regenerates these files while the IDE stays open. Refresh only metadata,
+  // Unity regenerates these files, and its packages change, while the IDE stays open. Refresh only metadata,
   // retaining the current settings and ignoring replies from a previous project.
   const unsubUnity = onIdeEvent("fsChanged", (e) => {
     const project = useProject.getState().project;
@@ -103,17 +107,25 @@ export function activate(): () => void {
       const rel = p.slice(project.root.length + 1);
       return (
         /^(Assets|Packages|ProjectSettings)(\/ProjectVersion\.txt)?$/.test(rel) ||
+        /^Packages\/[^/]+(\/package\.json)?$/.test(rel) ||
         /^[^/]+\.(csproj|sln|slnx)$/i.test(rel)
       );
     });
     if (!relevant) return;
+    const session = projectSession();
     const generation = ++unityGeneration;
     clearTimeout(unityTimer);
     unityTimer = setTimeout(async () => {
       try {
         const fresh = await commands.projectCurrent();
         const current = useProject.getState().project;
-        if (generation !== unityGeneration || current?.root !== project.root || fresh?.root !== project.root) return;
+        if (
+          session !== projectSession() ||
+          generation !== unityGeneration ||
+          current?.root !== project.root ||
+          fresh?.root !== project.root
+        )
+          return;
         useProject.setState({ project: { ...current, unity: fresh.unity } });
       } catch {
         // A project may have closed while the metadata request was in flight.
@@ -122,6 +134,8 @@ export function activate(): () => void {
   });
   // Excluded folders / exclude globs change which entries are `ignored`.
   const unsubExcludes = useProject.subscribe((s, prev) => {
+    if (s.settings?.projectStructure?.facets !== prev.settings?.projectStructure?.facets)
+      useProjectTree.setState((tree) => ({ listings: new Map(tree.listings) }));
     const ex = (x: typeof s.settings) =>
       JSON.stringify([
         x?.files?.exclude,
@@ -201,7 +215,7 @@ export function activate(): () => void {
           id: root.id,
           label: root.label,
           detail: root.detail,
-          icon: "maven-project",
+          icon: folderIconName("module"),
           path: root.path,
           order: -50 + i,
         }),
@@ -303,7 +317,10 @@ export function activate(): () => void {
   };
   if (typeof window !== "undefined") window.addEventListener("focus", onWindowFocus);
 
+  provideProjectItemMenu(projectItemMenuItems);
+
   const disposers = [
+    () => provideProjectItemMenu(undefined),
     () => {
       if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
     },
@@ -346,6 +363,7 @@ export function activate(): () => void {
     }),
     registerOverlay({ id: "project.fileRefactor", component: FileRefactorDialogHost }),
     registerOverlay({ id: "project.addLibrary", component: AddLibraryDialogHost }),
+    registerOverlay({ id: "project.fileNesting", component: FileNestingDialogHost }),
     registerOverlay({ id: "project.refactoringPreview", component: RefactoringPreviewHost }),
     registerOverlay({ id: "project.newPopup", component: NewPopupHost }),
     registerProjectActions(),

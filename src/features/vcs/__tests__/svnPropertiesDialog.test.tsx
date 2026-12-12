@@ -9,7 +9,13 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       svnPropertiesDiff: () =>
-        Promise.resolve({ status: "ok", data: [{ name: "color", value: "red", baseValue: "red" }] }),
+        Promise.resolve({
+          status: "ok",
+          data: [
+            { name: "color", value: "red", baseValue: "red" },
+            { name: "review", value: "yes", baseValue: "yes" },
+          ],
+        }),
       svnSetPropertyOptions: setProperty,
     },
   };
@@ -25,6 +31,21 @@ afterEach(() => {
 });
 
 describe("Subversion Properties", () => {
+  it("deletes the old name and sets the new one without rewriting unchanged properties", async () => {
+    setProperty.mockResolvedValue({ status: "ok", data: null });
+    useVcs.setState({ root: "/p", roots: ["/p"], kinds: { "/p": "subversion" } });
+    render(<VcsDialogHost />);
+    act(() => showSvnProperties("/p/notes.txt"));
+    fireEvent.change(await screen.findByDisplayValue("color"), { target: { value: "shade" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() =>
+      expect(setProperty.mock.calls).toEqual([
+        ["/p/notes.txt", "color", null, false],
+        ["/p/notes.txt", "shade", "red", false],
+      ]),
+    );
+  });
+
   it("lists the properties and saves a change once, however often Save is pressed (Review #2)", async () => {
     let finish: (value: unknown) => void = () => {};
     setProperty.mockImplementation(() => new Promise((resolve) => (finish = resolve)));

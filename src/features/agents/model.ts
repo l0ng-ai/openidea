@@ -7,9 +7,10 @@ import type {
   AutomationRunStatus,
   InterruptionReason,
 } from "@/bindings";
-import { isIconName } from "@/ui/icons";
+import { isIconName, type IconName } from "@/ui/icons";
 
 export const SESSION_KIND = "agent-session";
+export const COMPARE_KIND = "agent-compare";
 export const HOME_KIND = "agent-home";
 export const HOME_KEY = "agent:new";
 export const AUTOMATIONS_KIND = "agent-automations";
@@ -38,12 +39,18 @@ export const MEMORY_PAGE = "agents.memory";
 /** Settings › Agents › Automations: background scheduler, OS login service, misfire & worktree GC. */
 export const AUTOMATIONS_PAGE = "agents.automations";
 /** Settings › Agents › Command Rules. */
+export const SWARM_PAGE = "agents.swarm";
+
 export const POLICY_PAGE = "agents.policy";
 
 export const sessionKey = (task: string) => `agent:${task}`;
+export const compareKey = (batchId: string) => `agent-compare:${batchId}`;
 /** A task's Changes editor tab: its changed files and their diffs. */
 export const CHANGES_KIND = "agent-changes";
 export const changesKey = (task: string) => `agent-changes:${task}`;
+
+export const SWARM_KIND = "agent-swarm";
+export const swarmKey = (id: string) => `agent-swarm:${id}`;
 
 /** Key of a conversation in the entries store: the task's own, or its subagent `subagent`'s. */
 export const entriesKey = (task: string, subagent: string | null) => (subagent ? `${task}/${subagent}` : task);
@@ -105,6 +112,16 @@ export function providerIcon(provider: string, base?: string | null): string {
 
 export const isBusy = (s: AgentStatus) => s === "running" || s === "starting" || s === "needsInput";
 
+/** Work that outlives the turn: shells and monitors, not subagents (they show as their own chips). */
+export const backgroundTasks = (task: Pick<AgentTask, "background">) =>
+  (task.background ?? []).filter((background) => background.kind !== "local_agent");
+
+export const hasBackgroundTasks = (task: Pick<AgentTask, "background">) => backgroundTasks(task).length > 0;
+
+export function backgroundTaskIcon(task: Pick<AgentTask, "background">): IconName {
+  return backgroundTasks(task).some((background) => background.kind === "local_bash") ? "terminal" : "eye";
+}
+
 export const isInterrupted = (t: Pick<AgentTask, "status" | "interrupted"> | null | undefined) =>
   t?.status === "ready" && !!t.interrupted;
 
@@ -137,8 +154,20 @@ export function automationRunTone(status: AutomationRunStatus): AttentionTone {
   }
 }
 
+/** Team status used only for sorting and displaying a coordinator in the task list. */
+export type TaskListState = { swarmStatus?: "running" | "needsInput" | "failed" | "limited" | "stopped" };
+
 export interface TaskGroup {
-  status: "needsInput" | "failed" | "limited" | "running" | "interrupted" | "ready" | "automated" | "archived";
+  status:
+    | "needsInput"
+    | "failed"
+    | "limited"
+    | "running"
+    | "interrupted"
+    | "ready"
+    | "automated"
+    | "archived"
+    | "stopped";
   label: string;
   tasks: AgentTask[];
 }
@@ -150,6 +179,7 @@ const GROUPS: Array<[TaskGroup["status"], string, AgentStatus[]]> = [
   ["limited", "Usage Limit", ["limited"]],
   ["running", "Running", ["running", "starting"]],
   ["interrupted", "Interrupted", []],
+  ["stopped", "Stopped", []],
   ["ready", "Ready to Review", ["ready"]],
   ["automated", "Automations", []],
   ["archived", "Archived", ["archived"]],
@@ -175,15 +205,16 @@ export const isUrgentTask = (task: Pick<AgentTask, "status">): boolean =>
 
 /** The group a task is shown in (`ready` with `interrupted` goes to `interrupted`; non-urgent, non-archived automated tasks go to `automated`). */
 export const taskGroupStatus = (
-  task: Pick<AgentTask, "status" | "interrupted" | "automation">,
+  task: Pick<AgentTask, "status" | "interrupted" | "automation"> & TaskListState,
 ): TaskGroup["status"] => {
   if (task.status === "archived") return "archived";
+  if (task.swarmStatus) return task.swarmStatus;
   if (task.automation && !isUrgentTask(task)) return "automated";
   return isInterrupted(task) ? "interrupted" : groupStatus(task.status);
 };
 
-export const taskAttentionRank = (task: Pick<AgentTask, "status" | "interrupted">): number =>
-  isInterrupted(task) ? 4 : (STATUS_RANK[task.status] ?? 6);
+export const taskAttentionRank = (task: Pick<AgentTask, "status" | "interrupted"> & TaskListState): number =>
+  task.swarmStatus === "stopped" || isInterrupted(task) ? 4 : (STATUS_RANK[task.swarmStatus ?? task.status] ?? 6);
 
 /** Display title in the task list: strips auto-generated `(#N)` suffix on automated tasks since `#runNumber` is shown separately. */
 export function taskDisplayTitle(task: Pick<AgentTask, "title" | "automation">): string {
@@ -332,7 +363,7 @@ export function interruptionBannerText(reason: InterruptionReason, wasWaitingFor
     case "unexpectedExit":
       return "Interrupted when OpenIDEA exited unexpectedly.";
     case "cursorCapacity":
-      return "Cursor is still at capacity. Automatic retries have stopped.";
+      return "Cursor requests kept failing. Automatic retries have stopped.";
     case "networkTimeout":
       return "Paused after the network retry window expired.";
   }
@@ -353,7 +384,7 @@ export function recoveryDividerLabel(reason: InterruptionReason): string {
     case "unexpectedExit":
       return "Resumed after unexpected exit";
     case "cursorCapacity":
-      return "Retry after Cursor capacity limit";
+      return "Retry after a Cursor error";
     case "networkTimeout":
       return "Resumed after network drop";
   }
@@ -415,7 +446,11 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   return out;
 }
 
-type ForkTask = Pick<AgentTask, "status" | "capabilities">;
+type ForkTask = Pick<AgentTask, "status" | "capabilities" | "expiredCheckpoints">;
+
+export function fileCheckpointExpired(task: Pick<AgentTask, "expiredCheckpoints">, turn: number): boolean {
+  return turn < (task.expiredCheckpoints?.turns ?? 0);
+}
 
 /** Whether the task can be copied now: while a turn runs, the copy drops it, which needs rollback. */
 export function canForkTask(task: ForkTask): boolean {
@@ -441,6 +476,7 @@ export function replyOperations(task: ForkTask, reply: ReplyTurn | undefined, tu
       idle &&
       latest &&
       rollback &&
+      !fileCheckpointExpired(task, reply.turn) &&
       !reply.steered &&
       !!reply.prompt.text.trim() &&
       reply.prompt.attachments.length === (reply.prompt.images?.length ?? 0),

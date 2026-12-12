@@ -52,11 +52,15 @@ const STORAGE_PREFIX = "openidea.layout.v1:";
 const LAYOUT_VERSION = 2;
 
 /**
- * Options › View Mode (IDEA, without Float and Window): `dockUnpinned` docks like
+ * Options › View Mode: `dockUnpinned` docks like
  * `dockPinned` but hides once focus moves to the editor or another tool window;
  * `undock` shows over the editor without resizing it and hides the same way.
  */
-export type ToolWindowViewMode = "dockPinned" | "dockUnpinned" | "undock";
+export type ToolWindowViewMode = "dockPinned" | "dockUnpinned" | "undock" | "float" | "window";
+
+export function isDetachedMode(mode: ToolWindowViewMode): mode is "float" | "window" {
+  return mode === "float" || mode === "window";
+}
 
 /** User placement of a tool window (dragged on the stripes / "Move To"), overriding the contribution. */
 export interface ToolWindowPlacement {
@@ -64,6 +68,8 @@ export interface ToolWindowPlacement {
   /** Split area; unset: the contribution's `secondary` when on its own side, else primary. */
   split?: boolean;
   order?: number;
+  /** "Open In": the area the panel opens in, apart from the stripe button; used while the setting is on. */
+  openIn?: ToolWindowSlot;
 }
 
 export function slotOf(tw: Pick<ToolWindowContribution, "anchor" | "secondary">): ToolWindowSlot {
@@ -80,6 +86,9 @@ export function isSplitSlot(slot: ToolWindowSlot): boolean {
 
 export interface ToolWindowLayoutState {
   scope: string;
+  detached: readonly string[];
+  stashedDetached: readonly string[];
+  distractionFreeDetached: readonly string[];
   visible: SlotRecord;
   sizes: Record<ToolWindowAnchor, number>;
   /** Remember size for each tool window: the last size of each window along its side (persisted). */
@@ -116,6 +125,9 @@ export interface ToolWindowLayoutState {
 
 const initial = (): ToolWindowLayoutState => ({
   scope: "",
+  detached: [],
+  stashedDetached: [],
+  distractionFreeDetached: [],
   visible: { ...DEFAULT_VISIBLE },
   sizes: { ...DEFAULT_SIZES },
   windowSizes: {},
@@ -151,10 +163,71 @@ export function placed(
   return { ...tw, anchor: p.anchor, secondary, order: p.order ?? tw.order };
 }
 
+/** Settings › Appearance › Choose where tool windows open (off by default: a window opens where its button is, as in IDEA). */
+export function openInEnabled(): boolean {
+  return useProject.getState().settings?.appearance?.toolWindowOpenIn === true;
+}
+
+/** The area `tw` (placements applied) opens in: its "Open In" choice while enabled, else its stripe button's area. */
+export function panelSlotOf(
+  tw: ToolWindowContribution,
+  placements: Readonly<Record<string, ToolWindowPlacement>>,
+  enabled = openInEnabled(),
+): ToolWindowSlot {
+  return (enabled && placements[tw.id]?.openIn) || slotOf(tw);
+}
+
 /** The area a registered window docks in, with the user's placement applied. */
 export function slotOfId(id: string): ToolWindowSlot | undefined {
   const tw = useContributions.getState().toolWindows.get(id);
-  return tw && slotOf(placed(tw, useToolWindowLayout.getState().placements));
+  const { placements } = useToolWindowLayout.getState();
+  return tw && panelSlotOf(placed(tw, placements), placements);
+}
+
+/** The side `id`'s panel docks on, for views laid out by side; `fallback`: its contribution's anchor. */
+export function useToolWindowPanelAnchor(id: string, fallback: ToolWindowAnchor): ToolWindowAnchor {
+  const p = useToolWindowLayout((s) => s.placements[id]);
+  const enabled = useProject((s) => s.settings?.appearance?.toolWindowOpenIn === true);
+  return enabled && p?.openIn ? slotAnchor(p.openIn) : (p?.anchor ?? fallback);
+}
+
+/** Stripe button "Open In": the area the window opens in, or (null) where its button is. */
+export function setToolWindowOpenIn(id: string, slot: ToolWindowSlot | null) {
+  const tw = useContributions.getState().toolWindows.get(id);
+  if (!tw) return;
+  const s = useToolWindowLayout.getState();
+  const oldSlot = slotOfId(id)!;
+  const { openIn: _, ...rest } = s.placements[id] ?? { anchor: tw.anchor };
+  const placements = { ...s.placements, [id]: slot ? { ...rest, openIn: slot } : rest };
+  const newSlot = panelSlotOf(placed(tw, placements), placements);
+  const visible = { ...s.visible };
+  const moved = s.visible[oldSlot] === id && oldSlot !== newSlot;
+  if (moved) {
+    visible[oldSlot] = null;
+    visible[newSlot] = id;
+  }
+  const droppedMaximized = moved && s.maximized === slotAnchor(oldSlot) && slotAnchor(oldSlot) !== slotAnchor(newSlot);
+  let maximizedWindows = s.maximizedWindows;
+  if (droppedMaximized && maximizedWindows[id]) {
+    const next = { ...maximizedWindows };
+    delete next[id];
+    maximizedWindows = next;
+  }
+  update({ placements, visible, maximized: droppedMaximized ? null : s.maximized, maximizedWindows });
+}
+
+const OPEN_IN_KEYS: Record<ToolWindowSlot, string> = {
+  left: "leftTop",
+  "left-split": "leftBottom",
+  bottom: "bottomLeft",
+  "bottom-split": "bottomRight",
+  right: "rightTop",
+  "right-split": "rightBottom",
+};
+
+/** The `toolwindow.openIn.*` action for an area, or (null) for "Where Its Button Is". */
+export function openInActionId(slot: ToolWindowSlot | null): string {
+  return `toolwindow.openIn.${slot ? OPEN_IN_KEYS[slot] : "button"}`;
 }
 
 export function anchorOf(id: string): ToolWindowAnchor | undefined {
@@ -190,20 +263,23 @@ export function moveToolWindow(id: string, slot: ToolWindowSlot, before: string 
   const ids = members.map((w) => w.id);
   ids.splice(at >= 0 ? at : ids.length, 0, id);
   const placements: Record<string, ToolWindowPlacement> = { ...s.placements };
+  const openIn = s.placements[id]?.openIn;
   ids.forEach((wid, i) => {
     const order = (i + 1) * 10;
     placements[wid] =
       wid === id
-        ? { anchor: slotAnchor(slot), split: isSplitSlot(slot), order }
+        ? { anchor: slotAnchor(slot), split: isSplitSlot(slot), order, ...(openIn ? { openIn } : {}) }
         : { ...(s.placements[wid] ?? { anchor: contributions.get(wid)!.anchor }), order };
   });
+  // With an "Open In" area the panel stays where it is; only the button moves.
+  const newSlot = panelSlotOf(placed(contributions.get(id)!, placements), placements);
   const visible = { ...s.visible };
-  if (wasVisible && oldSlot !== slot) {
+  if (wasVisible && oldSlot !== newSlot) {
     visible[oldSlot] = null;
-    visible[slot] = id;
+    visible[newSlot] = id;
   }
   const oldAnchor = slotAnchor(oldSlot);
-  const droppedMaximized = wasVisible && s.maximized === oldAnchor && oldAnchor !== slotAnchor(slot);
+  const droppedMaximized = wasVisible && s.maximized === oldAnchor && oldAnchor !== slotAnchor(newSlot);
   let maximizedWindows = s.maximizedWindows;
   if (droppedMaximized && maximizedWindows[id]) {
     const next = { ...maximizedWindows };
@@ -227,7 +303,19 @@ export function resetToolWindowPlacements() {
     const tw = visible[slot] ? useContributions.getState().toolWindows.get(visible[slot]!) : undefined;
     if (tw && slotOf(tw) !== slot) visible[slot] = null;
   }
-  update({ placements: {}, stripeButtons: {}, viewModes: {}, maximizedWindows: {}, maximized: null, visible });
+  for (const id of s.detached) {
+    const tw = useContributions.getState().toolWindows.get(id);
+    if (tw) visible[slotOf(tw)] = id;
+  }
+  update({
+    placements: {},
+    stripeButtons: {},
+    detached: [],
+    viewModes: {},
+    maximizedWindows: {},
+    maximized: null,
+    visible,
+  });
 }
 
 export function viewModeOf(
@@ -237,14 +325,23 @@ export function viewModeOf(
   return viewModes[id] ?? "dockPinned";
 }
 
-/** Options › View Mode › Dock Pinned / Dock Unpinned / Undock. */
+/** Detached windows can share a home slot with a visible docked window. */
 export function setToolWindowViewMode(id: string, mode: ToolWindowViewMode) {
   const s = useToolWindowLayout.getState();
   if (viewModeOf(id, s.viewModes) === mode) return;
   const viewModes = { ...s.viewModes };
   if (mode === "dockPinned") delete viewModes[id];
   else viewModes[id] = mode;
-  update({ viewModes });
+  if (!isDetachedMode(mode) && !isDetachedMode(viewModeOf(id))) return update({ viewModes });
+  const slot = slotOfId(id);
+  if (!slot || !(s.visible[slot] === id || s.detached.includes(id))) return update({ viewModes });
+  const detached = s.detached.filter((wid) => wid !== id);
+  const visible = { ...s.visible };
+  if (isDetachedMode(mode)) {
+    detached.push(id);
+    if (visible[slot] === id) visible[slot] = null;
+  } else visible[slot] = id;
+  update({ viewModes, detached, visible, maximized: s.visible[slot] === id ? null : s.maximized });
 }
 
 function storageKey(scope: string) {
@@ -262,10 +359,17 @@ function readStorage(scope: string): Record<string, unknown> | null {
   }
 }
 
+function withoutDetachedSessions(ids: readonly string[]) {
+  const windows = useContributions.getState().toolWindows;
+  return ids.filter((id) => !windows.get(id)?.sessionContent);
+}
+
 function persist() {
   const {
     scope,
     visible: current,
+    detached,
+    distractionFreeDetached,
     sizes,
     windowSizes,
     splits,
@@ -283,6 +387,7 @@ function persist() {
       storageKey(scope),
       JSON.stringify({
         v: LAYOUT_VERSION,
+        detached: withoutDetachedSessions(distractionFreeStash ? distractionFreeDetached : detached),
         visible,
         sizes,
         windowSizes,
@@ -340,7 +445,7 @@ export function sanitizePlacements(raw: unknown, version = LAYOUT_VERSION): Reco
   const out: Record<string, ToolWindowPlacement> = {};
   if (!raw || typeof raw !== "object") return out;
   for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
-    const p = v as { anchor?: unknown; split?: unknown; secondary?: unknown; order?: unknown } | null;
+    const p = v as { anchor?: unknown; split?: unknown; secondary?: unknown; order?: unknown; openIn?: unknown } | null;
     if (!p || !ANCHORS.includes(p.anchor as ToolWindowAnchor)) continue;
     const anchor = p.anchor as ToolWindowAnchor;
     const split =
@@ -355,6 +460,7 @@ export function sanitizePlacements(raw: unknown, version = LAYOUT_VERSION): Reco
       anchor,
       ...(split !== undefined ? { split } : {}),
       ...(typeof p.order === "number" && isFinite(p.order) ? { order: p.order } : {}),
+      ...(SLOTS.includes(p.openIn as ToolWindowSlot) ? { openIn: p.openIn as ToolWindowSlot } : {}),
     };
   }
   return out;
@@ -371,7 +477,7 @@ function sanitizeViewModes(raw: unknown): Record<string, ToolWindowViewMode> {
   const out: Record<string, ToolWindowViewMode> = {};
   if (raw && typeof raw === "object")
     for (const [id, v] of Object.entries(raw as Record<string, unknown>))
-      if (v === "dockUnpinned" || v === "undock") out[id] = v;
+      if (v === "dockUnpinned" || v === "undock" || v === "float" || v === "window") out[id] = v;
   return out;
 }
 
@@ -405,22 +511,25 @@ function withoutSessionWindows(visible: SlotRecord): SlotRecord {
 
 /**
  * Moves visible windows recorded in an area they don't dock in (a layout
- * saved before a window became split, or before split areas existed) to
- * their area, unless that area already shows another window. Null: no change.
+ * saved before a window became split, or before split areas existed, or an
+ * "Open In" change) to their area, unless a window that stays shows there.
+ * All moving windows leave their areas first, so two windows can swap.
+ * Null: no change.
  */
 function reconcile(visible: SlotRecord, placements: Readonly<Record<string, ToolWindowPlacement>>): SlotRecord | null {
   const windows = useContributions.getState().toolWindows;
-  let out: SlotRecord | null = null;
+  const moves: Array<{ from: ToolWindowSlot; to: ToolWindowSlot; id: string }> = [];
   for (const slot of SLOTS) {
     const id = visible[slot];
     const tw = id ? windows.get(id) : undefined;
     if (!tw) continue;
-    const home = slotOf(placed(tw, placements));
-    if (home === slot) continue;
-    out ??= { ...visible };
-    out[slot] = null;
-    if (!out[home]) out[home] = id;
+    const home = panelSlotOf(placed(tw, placements), placements);
+    if (home !== slot) moves.push({ from: slot, to: home, id: tw.id });
   }
+  if (!moves.length) return null;
+  const out = { ...visible };
+  for (const { from } of moves) out[from] = null;
+  for (const { to, id } of moves) out[to] ??= id;
   return out;
 }
 
@@ -436,6 +545,7 @@ export function loadToolWindowLayout(scope: string, fallback?: ToolWindowLayoutS
   useToolWindowLayout.setState({
     ...initial(),
     ...layout,
+    detached: withoutDetachedSessions(layout.detached ?? []),
     layoutLoads: useToolWindowLayout.getState().layoutLoads + 1,
     scope,
     visible,
@@ -453,7 +563,7 @@ function hasRegisteredVisibleOn(
   for (const slot of [anchor, `${anchor}-split`] as const) {
     const id = visible[slot];
     const tw = id ? windows.get(id) : undefined;
-    if (tw && slotOf(placed(tw, placements)) === slot) return true;
+    if (tw && panelSlotOf(placed(tw, placements), placements) === slot) return true;
   }
   return false;
 }
@@ -464,39 +574,61 @@ function hasRegisteredVisibleOn(
  * visible window recorded in the wrong area moves to its own.
  */
 export function installToolWindowLayoutSync(): () => void {
-  return useContributions.subscribe((c, prev) => {
-    if (c.toolWindows === prev.toolWindows) return;
-    const s = useToolWindowLayout.getState();
-    const reconciled = reconcile(s.visible, s.placements);
-    const nextVisible = reconciled ?? s.visible;
-    const clearMaximized = !!s.maximized && !hasRegisteredVisibleOn(s.maximized, nextVisible, s.placements);
-    const staleFocused = !!s.focused && !c.toolWindows.has(s.focused);
-    const staleLastActive = !!s.lastActive && !c.toolWindows.has(s.lastActive);
-    if (staleFocused) setFocusedToolWindow(null);
-    if (reconciled || clearMaximized || staleLastActive) {
-      const patch: Partial<ToolWindowLayoutState> = {};
-      if (reconciled) {
-        const mounted = new Set(s.mounted);
-        for (const id of Object.values(reconciled)) if (id) mounted.add(id);
-        patch.visible = reconciled;
-        patch.mounted = mounted;
-      }
-      if (clearMaximized) patch.maximized = null;
-      if (staleLastActive) patch.lastActive = null;
-      update(patch, !!reconciled && !!s.scope && !s.distractionFreeStash);
-    } else publishVisibility();
-    if (staleFocused) focusEditor();
+  const offContributions = useContributions.subscribe((c, prev) => {
+    if (c.toolWindows !== prev.toolWindows) syncLayout();
   });
+  // Turning "Choose where tool windows open" on or off moves windows with an "Open In" area.
+  let openIn = openInEnabled();
+  const offSettings = useProject.subscribe(() => {
+    if (openIn === openInEnabled()) return;
+    openIn = !openIn;
+    syncLayout();
+  });
+  return () => {
+    offContributions();
+    offSettings();
+  };
+}
+
+/** Moves visible windows to their areas and drops stale state after registrations or Open In change. */
+function syncLayout() {
+  const c = useContributions.getState();
+  const s = useToolWindowLayout.getState();
+  const reconciled = reconcile(s.visible, s.placements);
+  const nextVisible = reconciled ?? s.visible;
+  const maximizedWindows = reconcileMaximizedWindows(s.maximized, s.visible, nextVisible, s.maximizedWindows);
+  const clearMaximized =
+    !!s.maximized &&
+    (maximizedWindows !== s.maximizedWindows || !hasRegisteredVisibleOn(s.maximized, nextVisible, s.placements));
+  const staleFocused = !!s.focused && !c.toolWindows.has(s.focused);
+  const staleLastActive = !!s.lastActive && !c.toolWindows.has(s.lastActive);
+  if (staleFocused) setFocusedToolWindow(null);
+  if (reconciled || clearMaximized || staleLastActive) {
+    const patch: Partial<ToolWindowLayoutState> = {};
+    if (reconciled) {
+      const mounted = new Set(s.mounted);
+      for (const id of Object.values(reconciled)) if (id) mounted.add(id);
+      patch.visible = reconciled;
+      patch.mounted = mounted;
+    }
+    if (clearMaximized) {
+      patch.maximized = null;
+      patch.maximizedWindows = maximizedWindows;
+    }
+    if (staleLastActive) patch.lastActive = null;
+    update(patch, !!reconciled && !!s.scope && !s.distractionFreeStash);
+  } else publishVisibility();
+  if (staleFocused) focusEditor();
 }
 
 function publishVisibility() {
-  const { visible, placements, maximized } = useToolWindowLayout.getState();
+  const { visible, placements, maximized, detached } = useToolWindowLayout.getState();
   const effectiveMax = maximized && hasRegisteredVisibleOn(maximized, visible, placements) ? maximized : null;
   for (const tw of useContributions.getState().toolWindows.values()) {
-    const window = placed(tw, placements);
+    const slot = panelSlotOf(placed(tw, placements), placements);
     setContext(
       `toolWindow.${tw.id}.visible`,
-      (!effectiveMax || effectiveMax === window.anchor) && visible[slotOf(window)] === tw.id,
+      detached.includes(tw.id) || ((!effectiveMax || effectiveMax === slotAnchor(slot)) && visible[slot] === tw.id),
     );
   }
 }
@@ -514,6 +646,22 @@ function toggleOnShortcut(): boolean {
 /** The windows docked on `anchor`'s areas in `visible`. */
 function windowsOn(anchor: ToolWindowAnchor, visible: SlotRecord): string[] {
   return [visible[anchor], visible[`${anchor}-split` as ToolWindowSlot]].filter((id): id is string => !!id);
+}
+
+/** Forget maximization owned by a window that no longer occupies that side. */
+function reconcileMaximizedWindows(
+  anchor: ToolWindowAnchor | null,
+  before: SlotRecord,
+  after: SlotRecord,
+  preferences: ToolWindowLayoutState["maximizedWindows"],
+) {
+  if (!anchor || before === after) return preferences;
+  const remaining = windowsOn(anchor, after);
+  const moved = windowsOn(anchor, before).filter((id) => preferences[id] && !remaining.includes(id));
+  if (!moved.length) return preferences;
+  const next = { ...preferences };
+  for (const id of moved) delete next[id];
+  return next;
 }
 
 /** A window shown on a side brings back its remembered size. */
@@ -541,8 +689,9 @@ function update(patch: Partial<ToolWindowLayoutState>, save = true) {
 
 export function isToolWindowVisible(id: string): boolean {
   const slot = slotOfId(id);
-  const { visible, placements, maximized } = useToolWindowLayout.getState();
+  const { visible, placements, maximized, detached } = useToolWindowLayout.getState();
   const effectiveMax = maximized && hasRegisteredVisibleOn(maximized, visible, placements) ? maximized : null;
+  if (slot && detached.includes(id)) return true;
   return !!slot && (!effectiveMax || effectiveMax === slotAnchor(slot)) && visible[slot] === id;
 }
 
@@ -573,7 +722,8 @@ export function showToolWindow(id: string, focus = false) {
   lastUsed = id;
   const s = useToolWindowLayout.getState();
   const wasVisible = isToolWindowVisible(id);
-  const nextVisible = { ...s.visible, [slot]: id };
+  const detached = isDetachedMode(viewModeOf(id));
+  const nextVisible = detached ? s.visible : { ...s.visible, [slot]: id };
   const mounted = s.mounted.has(id) ? s.mounted : new Set(s.mounted).add(id);
   const nextMaximized =
     !wasVisible && s.maximizedWindows[id]
@@ -583,12 +733,13 @@ export function showToolWindow(id: string, focus = false) {
         : null;
   update({
     visible: nextVisible,
+    detached: detached && !s.detached.includes(id) ? [...s.detached, id] : s.detached,
     // Opening a window puts its button on the stripe (IDEA).
     stripeButtons: s.stripeButtons[id] ? s.stripeButtons : { ...s.stripeButtons, [id]: true },
     mounted,
     lastActive: id,
     stashed: null,
-    maximized: nextMaximized,
+    maximized: detached ? s.maximized : nextMaximized,
     focusRequest: focus ? { id, seq: ++focusSeq } : s.focusRequest,
   });
 }
@@ -596,6 +747,17 @@ export function showToolWindow(id: string, focus = false) {
 export function hideToolWindow(id: string) {
   const slot = slotOfId(id);
   const s = useToolWindowLayout.getState();
+  if (s.detached.includes(id)) {
+    update({
+      detached: s.detached.filter((wid) => wid !== id),
+      lastActive: s.lastActive === id ? null : s.lastActive,
+    });
+    if (s.focused === id) {
+      setFocusedToolWindow(null);
+      focusEditor();
+    }
+    return;
+  }
   if (!slot || s.visible[slot] !== id) return;
   if (s.focusRequest?.id === id) servedFocusSeq = s.focusRequest.seq;
   const hadFocus = s.focused === id || isFocusWithinToolWindow(id);
@@ -649,21 +811,39 @@ export function focusToolWindow(id: string) {
 
 /** Whether Hide All Tool Windows would now restore the windows it hid (nothing visible, a stash kept). */
 export function toolWindowsRestorable(
-  s: Pick<ToolWindowLayoutState, "visible" | "stashed"> = useToolWindowLayout.getState(),
+  s: Pick<ToolWindowLayoutState, "visible" | "stashed" | "detached"> = useToolWindowLayout.getState(),
 ) {
-  return !!s.stashed && !SLOTS.some((slot) => s.visible[slot]);
+  return !!s.stashed && !s.detached.length && !SLOTS.some((slot) => s.visible[slot]);
 }
 
 /** Hides every visible window; called again with nothing visible, restores them. */
 export function hideAllToolWindows() {
   const s = useToolWindowLayout.getState();
-  const anyVisible = SLOTS.some((slot) => s.visible[slot]);
+  const anyVisible = s.detached.length > 0 || SLOTS.some((slot) => s.visible[slot]);
   if (anyVisible) {
     const hadFocus = !!s.focused;
-    update({ stashed: { ...s.visible }, stashedMaximized: s.maximized, visible: { ...NONE }, maximized: null });
+    update({
+      stashedDetached: s.detached,
+      detached: [],
+      stashed: { ...s.visible },
+      stashedMaximized: s.maximized,
+      visible: { ...NONE },
+      maximized: null,
+    });
     if (hadFocus) focusEditor();
   } else if (s.stashed) {
-    update({ visible: { ...s.stashed }, maximized: s.stashedMaximized, stashed: null, stashedMaximized: null });
+    const visible = reconcile(s.stashed, s.placements) ?? { ...s.stashed };
+    const max = s.stashedMaximized;
+    const maximizedWindows = reconcileMaximizedWindows(max, s.stashed, visible, s.maximizedWindows);
+    update({
+      detached: s.stashedDetached,
+      stashedDetached: [],
+      visible,
+      maximized: maximizedWindows === s.maximizedWindows ? max : null,
+      maximizedWindows,
+      stashed: null,
+      stashedMaximized: null,
+    });
   }
 }
 
@@ -677,6 +857,8 @@ export function enterDistractionFreeLayout() {
   if (!s.scope || s.distractionFreeStash) return;
   const hadFocus = !!s.focused;
   update({
+    distractionFreeDetached: s.detached,
+    detached: [],
     distractionFreeStash: { ...s.visible },
     visible: { ...NONE },
     maximized: null,
@@ -688,10 +870,18 @@ export function enterDistractionFreeLayout() {
 export function exitDistractionFreeLayout() {
   const s = useToolWindowLayout.getState();
   if (!s.distractionFreeStash) return;
-  const visible = { ...s.distractionFreeStash };
+  const visible = reconcile(s.distractionFreeStash, s.placements) ?? { ...s.distractionFreeStash };
   const mounted = new Set(s.mounted);
   for (const id of Object.values(visible)) if (id) mounted.add(id);
-  update({ visible, mounted, distractionFreeStash: null, maximized: null, stashed: null });
+  update({
+    visible,
+    mounted,
+    detached: s.distractionFreeDetached,
+    distractionFreeDetached: [],
+    distractionFreeStash: null,
+    maximized: null,
+    stashed: null,
+  });
   if (s.focused && !Object.values(visible).includes(s.focused)) focusEditor();
 }
 
@@ -744,7 +934,7 @@ export function restoreSidesAfterNarrowWindow() {
     visible[slot] = id;
     mounted.add(id);
   }
-  update({ visible, mounted, narrowStash: null });
+  update({ visible: reconcile(visible, s.placements) ?? visible, mounted, narrowStash: null });
 }
 
 export function hideActiveToolWindow() {
@@ -826,6 +1016,7 @@ export function setToolWindowSplit(anchor: ToolWindowAnchor, ratio: number) {
 }
 
 export function toggleMaximizeToolWindow(id: string) {
+  if (isDetachedMode(viewModeOf(id))) return;
   const a = anchorOf(id);
   if (!a) return;
   const wasVisible = isToolWindowVisible(id);
@@ -868,7 +1059,8 @@ export function setFocusedToolWindow(id: string | null, editor = false) {
   for (const slot of SLOTS) {
     const shown = useToolWindowLayout.getState().visible[slot];
     const pending = request?.id === shown && request.seq !== servedFocusSeq;
-    if (shown && shown !== id && !pending && viewModeOf(shown) !== "dockPinned") hideToolWindow(shown);
+    const mode = shown && viewModeOf(shown);
+    if (shown && shown !== id && !pending && (mode === "dockUnpinned" || mode === "undock")) hideToolWindow(shown);
   }
 }
 
@@ -887,6 +1079,7 @@ export const toolWindowServiceImpl: ToolWindowService = {
 
 /** What Window › Tool Window Layouts saves and restores. */
 export interface ToolWindowLayoutSnapshot {
+  detached?: string[];
   visible: SlotRecord;
   sizes: Record<ToolWindowAnchor, number>;
   windowSizes: Record<string, number>;
@@ -900,6 +1093,7 @@ export interface ToolWindowLayoutSnapshot {
 export function toolWindowLayoutSnapshot(): ToolWindowLayoutSnapshot {
   const s = useToolWindowLayout.getState();
   return {
+    detached: [...(s.distractionFreeStash ? s.distractionFreeDetached : s.detached)],
     visible: { ...(s.distractionFreeStash ?? s.visible), ...s.narrowStash },
     sizes: { ...s.sizes },
     windowSizes: { ...s.windowSizes },
@@ -914,14 +1108,22 @@ export function toolWindowLayoutSnapshot(): ToolWindowLayoutSnapshot {
 /** Validates a stored snapshot (unknown shape: from storage). */
 export function sanitizeLayoutSnapshot(raw: unknown, version = LAYOUT_VERSION): ToolWindowLayoutSnapshot {
   const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const modes = sanitizeViewModes(r.viewModes);
   return {
+    detached: Array.isArray(r.detached)
+      ? [
+          ...new Set(
+            r.detached.filter((id): id is string => typeof id === "string" && isDetachedMode(viewModeOf(id, modes))),
+          ),
+        ]
+      : [],
     visible: sanitizeVisible(r.visible),
     sizes: sanitizeSizes(r.sizes),
     windowSizes: sanitizeWindowSizes(r.windowSizes),
     splits: sanitizeSplits(r.splits),
     placements: sanitizePlacements(r.placements, version),
     stripeButtons: sanitizeStripeButtons(r.stripeButtons),
-    viewModes: sanitizeViewModes(r.viewModes),
+    viewModes: modes,
     maximizedWindows: sanitizeMaximizedWindows(r.maximizedWindows),
   };
 }
@@ -948,6 +1150,7 @@ export function applyToolWindowLayout(snapshot: ToolWindowLayoutSnapshot) {
     placements,
     stripeButtons: { ...snapshot.stripeButtons },
     viewModes: { ...snapshot.viewModes },
+    detached: snapshot.detached ?? [],
     maximizedWindows: sanitizeMaximizedWindows(snapshot.maximizedWindows),
     mounted,
     maximized: null,

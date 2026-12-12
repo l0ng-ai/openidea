@@ -1,4 +1,4 @@
-package openidea:plugin@1.22.0;
+package openidea:plugin@1.23.0;
 
 /// Problems in files, shown in the editor and the Problems view.
 interface diagnostics {
@@ -61,6 +61,9 @@ interface net {
         /// `{{secret:<name>}}` in a value is replaced by the plugin's secret
         /// `name` on the way out (requires `secrets`); the plugin never sees it.
         headers: list<header>,
+        /// Since API 1.23, UTF-8 bodies may also contain `{{secret:<name>}}`
+        /// placeholders (percent-encoded for `application/x-www-form-urlencoded`).
+        /// Non-UTF-8 bodies pass through unchanged.
         body: option<list<u8>>,
         /// Default 30 s; the call's own budget applies too.
         timeout-ms: option<u32>,
@@ -274,4 +277,9 @@ interface auth {
     }
     /// Binds 127.0.0.1 only. `path` has no query or fragment.
     begin-loopback: func(path: string) -> result<loopback, error>;
+    /// Like `begin-loopback`, binding an explicit unprivileged loopback port (`1024..=65535`)
+    /// for OAuth providers that require a fixed pre-registered `http://localhost:<port>/<path>`
+    /// redirect URI (API 1.23). Binds `127.0.0.1` and (when available) `[::1]`; passing `port = 0`
+    /// chooses an ephemeral port on `127.0.0.1` like `begin-loopback`.
+    begin-loopback-port: func(path: string, port: u16) -> result<loopback, error>;
 }

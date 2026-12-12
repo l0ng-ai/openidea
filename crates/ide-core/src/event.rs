@@ -11,6 +11,13 @@ use specta::Type;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// The file-parsing pass that the user can pause or resume.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
+pub struct IndexScan {
+    pub id: TaskId,
+    pub paused: bool,
+}
+
 /// The execution target recorded with an MCP agent run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -108,6 +115,8 @@ pub enum IdeEvent {
     WindowGroupsChanged,
     /// A project was loaded or unloaded for the MCP server without a window of its own.
     McpBackgroundProjectsChanged,
+    /// A phone paired with this desktop, connected, disconnected or was removed.
+    MobileDevicesChanged,
     /// Agent automations, run history, or session schedules changed on the host.
     AutomationsChanged,
     /// A window entered or left full screen, itself or as a member of a full-screen window group.
@@ -139,6 +148,10 @@ pub enum IdeEvent {
     /// The project's `flutter daemon` changed state, or a device came or went.
     FlutterDevices {
         list: FlutterDeviceList,
+    },
+    /// The Unity Editor that has the project open started, stopped, or changed state.
+    UnityEditor {
+        state: UnityEditorState,
     },
     /// Files or directories changed on disk (after debouncing, ignore rules applied).
     FsChanged {
@@ -240,12 +253,19 @@ pub enum IdeEvent {
     },
     /// Project indexing state changed (dumb mode on/off).
     IndexState {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scan: Option<IndexScan>,
         indexing: bool,
         files: u32,
         symbols: u32,
     },
     /// Git status / branch information should be refreshed.
     VcsChanged {
+        root: crate::IpcPath,
+    },
+    /// A mailmap of the repository at `root` changed: the Log shows other authors for the same
+    /// commits and its User filter matches others.
+    MailmapChanged {
         root: crate::IpcPath,
     },
     LanguageServer {
@@ -296,6 +316,11 @@ pub enum IdeEvent {
     /// The request was answered or timed out; every window drops its dialog.
     LspMessageRequestDone {
         id: u32,
+    },
+    /// Another window of the project opened a terminal: this one shows it too.
+    TerminalOpened {
+        terminal: TerminalId,
+        title: String,
     },
     TerminalExited {
         terminal: TerminalId,
@@ -435,6 +460,26 @@ pub struct FlutterDeviceList {
     pub emulators: Vec<FlutterEmulator>,
 }
 
+/// The connection to the Unity Editor that has the project open (its OpenIDEA package answers).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum UnityEditorState {
+    /// No Unity Editor has the project open.
+    #[default]
+    NotRunning,
+    /// Unity runs without an answer: no package, an older one, or another script editor selected.
+    NotConnected,
+    /// Unity answered a moment ago: it reloads scripts, enters Play mode or is busy.
+    Reconnecting,
+    Connected {
+        playing: bool,
+        paused: bool,
+        compiling: bool,
+        /// The scripts don't compile, so Unity refuses to enter Play mode.
+        compile_errors: bool,
+    },
+}
+
 /// See [`IdeEvent::Direnv`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -477,6 +522,8 @@ pub enum LspRefreshKind {
     SpringBeanMarkers,
     /// Spring AOP markers of open documents may have changed.
     SpringAopMarkers,
+    /// Spring event markers of open documents may have changed.
+    SpringEventMarkers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

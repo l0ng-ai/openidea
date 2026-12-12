@@ -75,6 +75,7 @@ import { registerGoActions } from "./goActions";
 import { registerSwiftPackageActions } from "./swiftpmActions";
 import { registerCocoaPodsActions } from "./cocoapodsActions";
 import { registerRunTabActions } from "./runTabs";
+import { invalidateCargoTargets } from "./cargoTargets";
 import { invalidateGoModules } from "./goModules";
 import { invalidatePythonPackages } from "./pythonPackages";
 import { RunWidget } from "./RunWidget";
@@ -152,7 +153,7 @@ import {
 import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
-import { compoundTargets, selectedTarget } from "./sessionTargets";
+import { selectedTarget } from "./sessionTargets";
 import { onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, showUnityAttach } from "./unity";
@@ -483,28 +484,26 @@ function configFromArg(arg: unknown): RunConfig | undefined {
   if (typeof arg === "string") return useRun.getState().configs.find((c) => c.id === arg);
   if (!arg || typeof arg !== "object") return undefined;
   if ("config" in arg) {
-    const { config, temporary, saved, select } = arg as {
+    const { config, temporary, saved, select, mavenGoal } = arg as {
       config: RunConfig;
       temporary?: boolean;
       saved?: boolean;
       select?: boolean;
+      mavenGoal?: boolean;
     };
-    // `saved`: a rerun launches the configuration as saved now, edited since it started.
-    if (saved) return useRun.getState().configs.find((c) => c.id === config.id) ?? config;
+    // Maven reruns keep the arguments chosen at launch, including a tool-window goal's profiles.
+    if (saved)
+      return config.kind === "maven" ? config : (useRun.getState().configs.find((c) => c.id === config.id) ?? config);
     // `select: false` (a tool-window goal run): the temporary configuration doesn't become selected.
-    return temporary ? adoptTemporary(config, select) : config;
+    return temporary ? adoptTemporary(config, select, mavenGoal) : config;
   }
   return arg as RunConfig;
 }
 
 /**
- * Stop: in the Run or Debug tool window, the selected tab's process; otherwise the selected
- * configuration's session, or a chooser of every running process.
- */
-/**
- * Stop. In the Run tool window: its active tab. From the run widget (`arg` "widget"): the selected
- * configuration's process. Elsewhere (shortcut, menu, Find Action), like IDEA's Stop: the only
- * stoppable process, or a list of them with Stop All when there are several.
+ * Stop. In the Run tool window: its active tab. Elsewhere (the run widget, shortcut, menu, Find
+ * Action), like IDEA's Stop: the only stoppable process, or a list of them with Stop All when
+ * there are several (under the widget's Stop when it was clicked).
  */
 function stopAction(arg?: unknown) {
   const ctx = getContext();
@@ -522,18 +521,6 @@ function stopAction(arg?: unknown) {
     }
   }
   const debug = useDebugRunSessions.getState().sessions;
-  if (arg === "widget") {
-    const compound = compoundTargets(selectedConfig(), running, debug);
-    if (compound.length) {
-      compound.forEach((s) => s.stop());
-      return;
-    }
-    const target = selectedTarget(useRun.getState().selectedId, running, debug);
-    if (target) {
-      target.stop();
-      return;
-    }
-  }
   const items = [
     ...running.map((s): MenuItem => ({
       label: s.config.name,
@@ -555,8 +542,7 @@ function stopAction(arg?: unknown) {
       debug[0]!.stop();
       return;
     }
-    const anchor = document.querySelector("[data-run-chooser]")?.getBoundingClientRect();
-    const at = anchor ? { x: anchor.left, y: anchor.bottom + 4 } : { x: window.innerWidth / 2 - 120, y: 44 };
+    const at = stopMenuAt(arg === "widget");
     showContextMenu(at, [
       { kind: "header", label: "Stop Process" },
       ...debug.map((s): MenuItem => ({ label: s.name, verbatim: true, icon: "debug", run: () => s.stop() })),
@@ -567,14 +553,21 @@ function stopAction(arg?: unknown) {
     items[0]!.run();
     return;
   }
-  const anchor = document.querySelector("[data-run-chooser]")?.getBoundingClientRect();
-  const at = anchor ? { x: anchor.left, y: anchor.bottom + 4 } : { x: window.innerWidth / 2 - 120, y: 44 };
+  const at = stopMenuAt(arg === "widget");
   showContextMenu(at, [
     { kind: "header", label: "Stop Process" },
     ...items,
     { kind: "separator" },
     { label: "Stop All", icon: "stop", danger: true, run: () => items.forEach((i) => i.run()) },
   ]);
+}
+
+/** Under the run widget's Stop when it was clicked, else under the configuration chooser. */
+function stopMenuAt(fromWidget: boolean) {
+  const anchor =
+    (fromWidget && document.querySelector("[data-run-stop]")) || document.querySelector("[data-run-chooser]");
+  const box = anchor?.getBoundingClientRect();
+  return box ? { x: box.left, y: box.bottom + 4 } : { x: window.innerWidth / 2 - 120, y: 44 };
 }
 
 /** IDEA's Rerun (⌘R / Ctrl+F5 in Run or Services): restarts the active tab or selected service. */
@@ -665,7 +658,7 @@ export function activate(): () => void {
         category: "Run",
         icon: "refresh",
         when: "projectOpen",
-        run: () => discover(),
+        run: () => discover(true),
       },
       {
         id: "unitTests.stopDiscovery",
@@ -1154,6 +1147,7 @@ export function activate(): () => void {
         when: "projectOpen",
         run: () => {
           clearRuntimeCache();
+          invalidateCargoTargets();
           return loadConfigs();
         },
       },
@@ -1387,7 +1381,10 @@ export function activate(): () => void {
       },
     ]),
     onIdeEvent("runExited", (e) => onRunExited(e.run, e.code)),
-    onIdeEvent("projectRootsChanged", scheduleReload),
+    onIdeEvent("projectRootsChanged", () => {
+      invalidateCargoTargets();
+      scheduleReload();
+    }),
     // Lets other title items follow the selected configuration (e.g. Build targets the selected run configuration).
     (() => {
       const syncBuildTarget = () => {
@@ -1436,6 +1433,7 @@ export function activate(): () => void {
         const wasRemote = !!prevLocation && parseRemoteLocation(prevLocation) !== null;
         prevLocation = nextLocation;
         resetRuns(!wasRemote);
+        invalidateCargoTargets();
         useStackTraces.setState({ tabs: [], dialog: null });
         if (s.project) void loadConfigs();
       });
@@ -1470,6 +1468,11 @@ export function activate(): () => void {
       const paths = [...e.created, ...e.modified, ...e.removed];
       // A file that moved or was deleted leaves its context configuration behind.
       dropStaleContextConfigs(e.removed);
+      if (
+        paths.some((p) => /(?:^|\/)(?:Cargo\.toml|rust-toolchain(?:\.toml)?|\.cargo\/config(?:\.toml)?)$/.test(p)) ||
+        [...e.created, ...e.removed].some((p) => p.endsWith(".rs"))
+      )
+        invalidateCargoTargets();
       if (paths.some((p) => /(?:^|\/)go\.(?:mod|work)$/.test(p))) invalidateGoModules();
       if (paths.some((p) => p.endsWith("/__init__.py"))) invalidatePythonPackages();
       if (paths.some((p) => CONFIG_FILES.test(p))) scheduleReload();

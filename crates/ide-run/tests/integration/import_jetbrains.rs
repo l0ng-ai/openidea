@@ -1333,3 +1333,56 @@ fn flutter_flavors_entry_points_arguments_and_envs() {
     assert_eq!(reason(&r, "Gone"), &SkipReason::MissingFile { file: "pubspec.yaml".into() });
     assert_eq!(reason(&r, "No entry"), &SkipReason::NothingToRun);
 }
+
+#[test]
+fn reads_the_idea_projects_inside_the_opened_folder() {
+    // A folder of repositories without a build file of its own, each opened in IDEA by itself.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    write(&root, "aaa/pom.xml", "<project><artifactId>aaa</artifactId></project>");
+    write(
+        &root,
+        "aaa/.run/dev1.run.xml",
+        &run_file(
+            "aaa-dev1",
+            r#"<configuration name="NAME" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot">
+    <module name="aaa" />
+    <option name="SPRING_BOOT_MAIN_CLASS" value="com.example.AaaApplication" />
+    <option name="ACTIVE_PROFILES" value="dev1" />
+    <option name="VM_PARAMETERS" value="-Dlogging.config=$PROJECT_DIR$/conf/logback.xml" />
+    <method v="2" />
+  </configuration>"#,
+        ),
+    );
+    write(&root, "group/bbb/pom.xml", "<project><artifactId>bbb-app</artifactId></project>");
+    write(
+        &root,
+        "group/bbb/.idea/workspace.xml",
+        &workspace(
+            r#"    <configuration name="bbb" type="Application" factoryName="Application">
+      <option name="MAIN_CLASS_NAME" value="com.example.Bbb" />
+      <module name="bbb-app" />
+      <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/run" />
+    </configuration>"#,
+        ),
+    );
+    // Dependencies and hidden folders are not searched.
+    write(&root, "node_modules/pkg/.run/Pkg.run.xml", &run_file("Pkg", DOCKERFILE));
+    write(&root, ".cache/x/.run/Cached.run.xml", &run_file("Cached", DOCKERFILE));
+
+    assert_eq!(available(&root), vec![RunImportSource::Jetbrains]);
+    let r = import_from(&root, &[]);
+    assert_eq!(r.imported.len(), 2, "{r:#?}");
+
+    let aaa = get(&r, "aaa-dev1");
+    assert_eq!(aaa.kind, "spring-boot");
+    assert_eq!(aaa.extras.module.as_deref(), Some("aaa"));
+    // `$PROJECT_DIR$` and the default working directory are the repository's own folder.
+    assert_eq!(cwd(aaa), Some(PathBuf::from("aaa")));
+    let logging = root.join("aaa/conf/logback.xml");
+    assert!(aaa.args.contains(&format!("-Dlogging.config={}", logging.display())), "{:?}", aaa.args);
+
+    let bbb = get(&r, "bbb");
+    assert_eq!(bbb.extras.module.as_deref(), Some("group/bbb"));
+    assert_eq!(cwd(bbb), Some(PathBuf::from("group/bbb/run")));
+}

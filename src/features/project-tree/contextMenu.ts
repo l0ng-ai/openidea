@@ -18,7 +18,7 @@ import {
   type MenuGroupContext,
 } from "@/workbench/contributions";
 import { canAddAsLibrary, isLibraryNode, openAddAsLibraryDialog } from "./addLibrary";
-import { directoryRole, markDirectoryMenu } from "./markDirectory";
+import { directoryRole, markDirectoryMenu, markFileMenu } from "./markDirectory";
 import { fileColorMenu } from "./fileColor";
 import type { ProjectNode } from "./model";
 import { packageKindAt } from "./packages";
@@ -69,12 +69,12 @@ export const keyLabel = (id: string) =>
 
 /**
  * The comparison for a selection, shared by the context menu and Compare With… (⌘D): two folders,
- * two files or one node. Mixed file/folder selections cannot apply.
+ * two or three files (the middle one is the base) or one node. Mixed file/folder selections cannot apply.
  */
 export function compareTarget(nodes: ProjectNode[]): { action: string; arg: unknown; label: string } | null {
   if (nodes.length === 2 && nodes.every((n) => n.dir && !n.placeholder))
     return { action: "diff.compareDirectories", arg: nodes.map((n) => n.path), label: "Compare Directories" };
-  if (nodes.length === 2 && nodes.every((n) => !n.dir))
+  if ((nodes.length === 2 || nodes.length === 3) && nodes.every((n) => !n.dir))
     return { action: "diff.compareFiles", arg: nodes.map((n) => n.path), label: "Compare Files" };
   const single = nodes.length === 1 ? nodes[0]! : null;
   if (!single || single.placeholder) return null;
@@ -209,8 +209,15 @@ function workspaceMemberItems(node: ProjectNode | null): MenuItem[] {
 }
 
 /** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
-export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center"): MenuItem[] {
-  const contributionContext = projectViewMenuGroupContext(nodes);
+/** `outsideTree`: shown away from the tree (the navigation bar), so New asks as ⌘N in the editor does. */
+export function contextMenuItems(
+  nodes: ProjectNode[],
+  at: MenuPoint = "center",
+  {
+    outsideTree = false,
+    contributionContext = projectViewMenuGroupContext(nodes),
+  }: { outsideTree?: boolean; contributionContext?: MenuGroupContext } = {},
+): MenuItem[] {
   const hasVirtualFolder = nodes.some((n) => n.virtualFolder);
   if (hasVirtualFolder) {
     nodes = nodes.filter((n) => !n.virtualFolder);
@@ -258,7 +265,7 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
   push(...workspaceMemberItems(single));
 
   push(
-    { id: "new", label: "New", submenu: newMenuItems(folder) },
+    { id: "new", label: "New", submenu: newMenuItems(folder, { outsideTree }) },
     single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },
@@ -490,6 +497,8 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
     nodes.every((n) => n.dir && !n.root && !n.placeholder && !n.group && (single || !isModuleNode(n)))
   )
     push(markDirectoryMenu(nodes.map((n) => n.path)));
+  else if (!hasVirtualFolder && nodes.every((n) => !n.dir && !n.root && !n.placeholder && !n.group))
+    push(markFileMenu(nodes.map((n) => n.path)));
   if (inProject && canAddAsLibrary(nodes))
     push({
       id: "addAsLibrary",

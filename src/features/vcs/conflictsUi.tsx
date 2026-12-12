@@ -132,6 +132,16 @@ export function showConflictsDialog(arg?: unknown) {
   ));
 }
 
+/**
+ * After the merge tool resolved `path`: back to the Conflicts dialog while its repository has
+ * other conflicted files, as IntelliJ IDEA returns to its Conflicts dialog after each file.
+ */
+export function showRemainingConflicts(path: string) {
+  const repo = repoOf(path);
+  if (repo && conflictedFiles().some((f) => f.path !== path && repoOf(f.path) === repo))
+    showConflictsDialog({ mergeRepo: repo });
+}
+
 export function canRevertResolved(paths: readonly string[]): boolean {
   const { resolvedConflicts } = useVcs.getState();
   return paths.length > 0 && paths.every((path) => resolvedConflicts.has(stripSlash(path)));

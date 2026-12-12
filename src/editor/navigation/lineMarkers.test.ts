@@ -1,7 +1,9 @@
+import { inheritanceIndex } from "./inheritanceGraph";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
+import { inheritorCandidates } from "@/editor/lsp/implementationLens";
 import { lspDoc } from "@/editor/lsp/lsp";
 import type { DeclarationTarget } from "@/editor/lsp/syntaxFallback";
 import {
@@ -263,6 +265,8 @@ function server(
     "/p/Circle.java": CIRCLE_OUTLINE,
     "/p/Base.java": BASE_OUTLINE,
   };
+  const readFiles: MarkerDeps["readFiles"] = async (paths) => new Map(paths.map((p) => [p, FILES[p] ?? null]));
+  const index = inheritance && inheritanceIndex(inheritance, { readFiles });
   const deps = (path: string): MarkerDeps => ({
     implementations: async (positions) => {
       calls.implementations.push(positions);
@@ -281,11 +285,11 @@ function server(
       },
       outline: async (p) => outlines[p] ?? [],
     },
-    readFiles: async (paths) => new Map(paths.map((p) => [p, FILES[p] ?? null])),
-    inheritance: inheritance
+    readFiles,
+    inheritance: index
       ? async () => {
           calls.inheritance++;
-          return inheritance;
+          return index;
         }
       : undefined,
   });
@@ -300,6 +304,14 @@ function pythonServer(
   modules: Record<string, string> = {},
 ) {
   const calls = { implementations: 0, inheritance: 0, modules: [] as string[] };
+  const readFiles: MarkerDeps["readFiles"] = async (paths) => new Map(paths.map((p) => [p, files[p] ?? null]));
+  const index = inheritanceIndex(inheritance, {
+    readFiles,
+    moduleFile: async (module, from) => {
+      calls.modules.push(`${module}@${from}`);
+      return modules[`${module}@${from}`] ?? null;
+    },
+  });
   const deps = (): MarkerDeps => ({
     implementations: async () => {
       calls.implementations++;
@@ -311,14 +323,10 @@ function pythonServer(
       },
       outline: async (p) => outlines[p] ?? [],
     },
-    readFiles: async (paths) => new Map(paths.map((p) => [p, files[p] ?? null])),
-    moduleFile: async (module, from) => {
-      calls.modules.push(`${module}@${from}`);
-      return modules[`${module}@${from}`] ?? null;
-    },
+    readFiles,
     inheritance: async () => {
       calls.inheritance++;
-      return inheritance;
+      return index;
     },
   });
   return { calls, deps };
@@ -603,6 +611,31 @@ describe("library sources", () => {
     expect(cachedMarkers(candidates, ALL, cache)).toEqual([]);
   });
 
+  it("asks an indexing server for types and visible methods, without adding a method lens", async () => {
+    const { deps, calls } = server(shapeImpls, {});
+    const candidates = libraryCandidates(markerCandidates(SHAPE_OUTLINE, lines(SHAPE)), true);
+    const cache = emptyCache();
+    await fillMarkers(SHAPE_PATH, candidates, ALL, { ...deps(SHAPE_PATH), visible: (c) => c.line === 1 }, cache);
+    expect(calls.implementations).toEqual([
+      [
+        { line: 0, col: 17 },
+        { line: 1, col: 11 },
+      ],
+    ]);
+    expect(inheritorCandidates(candidates).map((c) => c.name)).toEqual(["Shape"]);
+    expect(cachedMarkers(candidates, ALL, cache).map((m) => [m.kind, m.line, m.targets.length])).toEqual([
+      ["implemented", 0, 2],
+      ["implemented", 1, 2],
+    ]);
+  });
+
+  it("keeps cached library methods suppressed when the indexed provider does not serve this document", async () => {
+    const { deps, calls } = server(shapeImpls, {});
+    const candidates = libraryCandidates(markerCandidates(SHAPE_OUTLINE, lines(SHAPE)), true, false);
+    await fillMarkers(SHAPE_PATH, candidates, ALL, { ...deps(SHAPE_PATH), visible: () => true }, emptyCache());
+    expect(calls.implementations).toEqual([[{ line: 0, col: 17 }]]);
+  });
+
   it("also drops Go's implicit interface queries", () => {
     const candidates = libraryCandidates(markerCandidates(GO_OUTLINE, lines(GO), { implicitInterfaces: true }));
     expect(candidates.some((c) => c.inheritable || c.implicit)).toBe(false);
@@ -715,6 +748,85 @@ describe("clicking a marker", () => {
 });
 
 describe("inheritance gutter", () => {
+  it("debounces visible library methods and cancels pending requests on scroll and close", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    type Request = { request: number; positions: Pos[] };
+    const requests: (Request & { resolve: (locations: Location[][]) => void })[] = [];
+    const cancel = vi.fn();
+    setInvokeRoute(async (command, args) => {
+      if (command === "doc_outline") return SHAPE_OUTLINE;
+      if (command === "lsp_library_source_origin") {
+        return { archive: "/cache/library-sources.jar", entry: "Shape.java", decompiled: false };
+      }
+      if (command === "lsp_document_servers") return [1];
+      if (command === "lsp_servers") return [{ id: 1, name: "java-analyzer" }];
+      if (command === "lsp_type_hierarchy") return [];
+      if (command === "lsp_implementations") {
+        return new Promise<Location[][]>((resolve) => requests.push({ ...(args as Request), resolve }));
+      }
+      if (command === "cancel_request") cancel((args as { id: number }).id);
+      return null;
+    });
+    const ctx = {
+      doc: 32,
+      path: "/cache/java-analyzer/sources/src/1234567890abcdef/Shape.java",
+      language: "java",
+      uiMode: null,
+      readOnly: true,
+    };
+    const off = setLibraryRoots("indexed-java-library", ["/cache/java-analyzer/sources"]);
+    const view = new EditorView({
+      doc: Text.of(SHAPE),
+      extensions: [lspDoc.of(ctx), iconAreaExtension, implementationGutter(ctx)],
+      parent: document.body,
+    });
+    let top = 20;
+    Object.defineProperty(view.scrollDOM, "clientHeight", { value: 20 });
+    vi.spyOn(view, "documentTop", "get").mockImplementation(() => -top);
+    vi.spyOn(view, "lineBlockAtHeight").mockImplementation((height) =>
+      view.lineBlockAt(view.state.doc.line(Math.floor(height / 20) + 1).from),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(400);
+      expect(requests).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(requests.map((r) => r.positions)).toEqual([
+        [
+          { line: 0, col: 17 },
+          { line: 1, col: 11 },
+        ],
+      ]);
+
+      top = 40;
+      fireEvent.scroll(view.scrollDOM);
+      expect(cancel).toHaveBeenCalledWith(requests[0]!.request);
+      requests[0]!.resolve([[loc("/p/Circle.java", 0)], [loc("/p/Circle.java", 2)]]);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(requests).toHaveLength(1);
+      expect(view.dom.querySelector(".cm-openidea-lineMarker-implemented")).toBeNull();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(requests.map((r) => r.positions)).toEqual([
+        [
+          { line: 0, col: 17 },
+          { line: 1, col: 11 },
+        ],
+        [
+          { line: 0, col: 17 },
+          { line: 2, col: 19 },
+        ],
+      ]);
+    } finally {
+      view.destroy();
+      off();
+      setInvokeRoute(null);
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+    expect(cancel).toHaveBeenCalledWith(requests[1]!.request);
+    requests[1]!.resolve([[], []]);
+  });
+
   it.each([
     { type: "interface", source: SHAPE, outline: SHAPE_OUTLINE },
     { type: "abstract class", source: BASE, outline: BASE_OUTLINE },
@@ -1135,7 +1247,7 @@ describe("python inheritance fallback", () => {
       [1, "overridden", ["/p/a.py"]],
       [4, "overriding", ["/p/a.py"]],
     ]);
-    // The graph is asked once per cache, not once per candidate.
+    // The pass gets the shared index once for all candidates.
     expect(calls.inheritance).toBe(1);
   });
 
@@ -1290,6 +1402,36 @@ describe("python inheritance fallback", () => {
     expect(cachedMarkers(candidates, ALL, cache).map((m) => [m.line, m.kind, m.targets.map((t) => t.path)])).toEqual([
       [4, "overriding", ["/p/b.py"]],
     ]);
+  });
+
+  it("keeps unrelated inheritance out of repeated marker passes for an edited Python file", async () => {
+    const path = "/p/focus.py";
+    const outline = [item("Focus", "class", 0, 1, [], 6)];
+    const unrelatedBases = vi.fn(() => ["Shared"]);
+    const graph: ClassInheritance[] = [
+      { path, line: 0, col: 6, name: "Focus", bases: [] },
+      { path: "/attached/child.py", line: 0, col: 6, name: "Child", bases: ["Focus"] },
+      ...Array.from({ length: 512 }, (_, i) => ({
+        path: `/p/packages/package_${i}/model.py`,
+        line: 0,
+        col: 6,
+        name: "Model",
+        get bases() {
+          return unrelatedBases();
+        },
+      })),
+    ];
+    const { deps } = pythonServer(graph, { [path]: outline });
+    const candidates = markerCandidates(outline, () => "");
+    const edit = async () => {
+      const cache = emptyCache();
+      await fillMarkers(path, candidates, ALL, deps(), cache);
+      return cachedMarkers(candidates, ALL, cache).flatMap((m) => m.targets.map((t) => t.path));
+    };
+    expect(await edit()).toEqual(["/attached/child.py"]);
+    unrelatedBases.mockClear();
+    expect(await edit()).toEqual(["/attached/child.py"]);
+    expect(unrelatedBases).not.toHaveBeenCalled();
   });
 
   it("reads no other file's imports for a shared base this file does not declare", async () => {

@@ -12,7 +12,7 @@ export const test = base.extend<{ workbench: Page }>({
   },
   workbench: async ({ page }, provide) => {
     const errors: string[] = [];
-    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
     await page.goto("/");
     await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
     await expect(page.getByRole("treeitem", { name: /acme-api/ })).toBeVisible();
@@ -65,6 +65,8 @@ export async function stubDesktop(page: Page) {
       // This window is the only one.
       handlers: {
         "plugin:window|get_all_windows": () => [],
+        // The in-memory project keeps deleted files for Undo, like the Trash.
+        fs_has_trash: () => true,
         // The browser workbench opens its sample project as trusted.
         project_trust_status: ({ path }) => {
           const trusted = path === "/dev/acme-api";

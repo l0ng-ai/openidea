@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
+import { PhoneLinkStatus } from "@/phone/PhoneLinkStatus";
+import { onPhoneProjectsChanged } from "@/phone/project";
 import { executeAction, useActions } from "@/platform/actions";
 import { call, commands, isTauri, type OpenProject, type RecentProject } from "@/platform/ipc";
 import { HighlightedText, Icon, Popup, showContextMenu, type IconName, T } from "@/ui";
@@ -16,6 +18,7 @@ type Entry =
   | { kind: "project"; open: boolean; m: RecentMatch };
 
 const ACTIONS: { id: string; label: string; icon: IconName }[] = [
+  { id: "phone.projectsAndConnections", label: "Switch Project…", icon: "remote" },
   { id: "file.newProject", label: "New Project…", icon: "plus" },
   { id: "file.openProject", label: "Open…", icon: "folder" },
   { id: "vcs.clone", label: "Clone Repository…", icon: "branch" },
@@ -48,7 +51,11 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
-  useEffect(() => void loadRecent(), []);
+  useEffect(() => {
+    const off = import.meta.env.VITE_OPENIDEA_PHONE ? onPhoneProjectsChanged(loadRecent) : undefined;
+    void loadRecent();
+    return off;
+  }, []);
 
   const entries = useMemo<Entry[]>(() => {
     // A remote window's project is keyed like its recent entry (`wsl://…`, `ssh://…`).
@@ -191,6 +198,7 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
           </div>
         )}
       </div>
+      {import.meta.env.VITE_OPENIDEA_PHONE && <PhoneLinkStatus />}
     </Popup>
   );
 }

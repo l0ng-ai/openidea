@@ -423,14 +423,12 @@ async fn git_inside_a_working_copy_keeps_its_files_and_its_changes() {
     let lists = vcs::vcs_backend_changelists(&host, "main", Some(root.clone())).await.unwrap().unwrap();
     assert!(lists.iter().all(|l| l.files.is_empty()), "{lists:?}");
     vcs::vcs_backend_changelist_move(&host, "main", vec![outside.clone()], id.clone()).await.unwrap();
-    vcs::vcs_backend_changelist_edit(&host, "main", Some(root.clone()), id.clone(), "UI".into(), "menus".into())
-        .await
-        .unwrap();
+    project.with_backend_at(Some(&root), |b| b.edit_changelist(&id, "UI", "menus")).unwrap();
     let lists = vcs::vcs_backend_changelists(&host, "main", Some(root.clone())).await.unwrap().unwrap();
     assert_eq!(lists.len(), 1);
     assert_eq!((lists[0].name.as_str(), lists[0].comment.as_str()), ("UI", "menus"));
     assert_eq!(lists[0].files.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), std::slice::from_ref(&outside));
-    vcs::vcs_backend_changelist_delete(&host, "main", Some(root.clone()), id).await.unwrap();
+    project.with_backend_at(Some(&root), |b| b.delete_changelist(&id)).unwrap();
     assert_eq!(vcs::vcs_backend_changelists(&host, "main", Some(root.clone())).await.unwrap(), Some(Vec::new()));
     assert!(
         vcs::vcs_backend_changelist_create(&host, "main", Some(lib.clone()), "x".into(), String::new()).await.is_err()
