@@ -56,9 +56,18 @@ test("a disabled control says why, and a narrow window keeps them all in view", 
   await emit(page, { kind: "notConnected" });
   const play = controls(page).getByRole("button", { name: "Play or Stop in Unity" });
   await expect(play).toBeDisabled();
+  // As a button with `disabled`, it doesn't react to the pointer.
+  const look = () =>
+    play.evaluate((e) => {
+      const { opacity, color, backgroundColor, cursor } = getComputedStyle(e);
+      return { opacity, color, backgroundColor, cursor };
+    });
+  const idle = await look();
+  expect(idle).toMatchObject({ opacity: "0.4", cursor: "default" });
   const box = (await play.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await expect(page.getByRole("tooltip")).toContainText("Install version 1.1.0 or later");
+  expect(await look()).toEqual(idle);
   await play.focus();
   await expect(play).toBeFocused();
   await page.keyboard.press("Enter");
