@@ -374,6 +374,7 @@ const ICONS = {
   "new-line": "inline/newLine",
   "search-history": "inline/searchHistory",
   filter: "general/filter",
+  "group-by": "actions/groupBy",
   refresh: "general/refresh",
   quote: "openidea/general/quote",
   settings: "general/settings",

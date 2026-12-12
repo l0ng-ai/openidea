@@ -15,7 +15,11 @@ const pending = new Map<string, number>();
 const visible = new Map<string, number>();
 const versions = new Map<string, number>();
 const mtimes = new Map<string, number>();
-const cache = create<{ entries: ReadonlyMap<string, JvmPresentation | null> }>(() => ({ entries: new Map() }));
+type Entry = JvmPresentation & { bases?: string[] };
+const cache = create<{ entries: ReadonlyMap<string, Entry | null> }>(() => ({ entries: new Map() }));
+// The first request for a leaf doesn't know which changes can invalidate it until IPC returns.
+const changedBases = new Set<string>();
+let indexGeneration = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let running = false;
 let epoch = 0;
@@ -38,14 +42,22 @@ async function flush() {
   if (!batch.length) return;
   running = true;
   const gen = epoch;
+  const index = indexGeneration;
+  changedBases.clear();
   try {
     const results = await call(commands.jvmFilePresentations(batch.map(([p]) => p)));
     if (gen !== epoch) return;
     const entries = new Map(cache.getState().entries);
     for (const [path, version] of batch) {
       if ((versions.get(path) ?? 0) !== version) continue;
+      const result = results.find((r) => r.path === path);
+      const bases = result?.bases;
+      if (bases?.length && (index !== indexGeneration || bases.some((base) => changedBases.has(base)))) {
+        enqueue(path);
+        continue;
+      }
       entries.delete(path);
-      entries.set(path, results.find((r) => r.path === path)?.presentation ?? null);
+      entries.set(path, result ? { ...result.presentation, bases } : null);
     }
     while (entries.size > MAX_CACHE) entries.delete(entries.keys().next().value!);
     cache.setState({ entries });
@@ -68,10 +80,15 @@ async function flush() {
   }
 }
 
-export function invalidateFilePresentations(paths: readonly string[]) {
+export function invalidateFilePresentations(paths: readonly string[], reindexed = false) {
+  const names = new Set(paths.filter((path) => JVM.test(path)).map((path) => basename(path).replace(JVM, "")));
+  if (running) for (const name of names) changedBases.add(name);
+  if (reindexed) indexGeneration++;
   const entries = new Map(cache.getState().entries);
   for (const key of new Set([...entries.keys(), ...visible.keys()])) {
-    if (!paths.some((p) => key === p || key.startsWith(p + "/"))) continue;
+    const bases = entries.get(key)?.bases;
+    const changed = bases?.some((base) => reindexed || names.has(base));
+    if (!changed && !paths.some((p) => key === p || key.startsWith(p + "/"))) continue;
     entries.delete(key);
     versions.set(key, (versions.get(key) ?? 0) + 1);
   }
@@ -83,16 +100,36 @@ function mount(path: string) {
   if (users++ === 0) {
     cache.setState({ entries: new Map() });
     mtimes.clear();
-    const fs = onIdeEvent("fsChanged", (e) => invalidateFilePresentations([...e.created, ...e.modified, ...e.removed]));
+    // A lookup can race the initial scan or the indexing of a newly created base.
+    let scanning = true;
+    const created = new Set<string>();
+    const fs = onIdeEvent("fsChanged", (e) => {
+      for (const path of e.created) {
+        if (scanning) break;
+        if (JVM.test(path)) created.add(path);
+        if (created.size >= MAX_CACHE) scanning = true;
+      }
+      invalidateFilePresentations([...e.created, ...e.modified, ...e.removed]);
+    });
+    const index = onIdeEvent("indexState", (e) => {
+      if (!e.indexing && (scanning || created.size)) {
+        invalidateFilePresentations(scanning ? [] : [...created], scanning);
+        created.clear();
+      }
+      scanning = e.indexing;
+    });
     const project = useProject.subscribe((s, prev) => {
       if (s.project === prev.project) return;
       epoch++;
+      scanning = true;
+      created.clear();
       versions.clear();
       pending.clear();
       cache.setState({ entries: new Map() });
     });
     dispose = () => {
       fs();
+      index();
       project();
     };
   }
@@ -147,6 +184,7 @@ function codeIcon(
   const name = basename(path);
   const role = root ? rootFor(roots, relativePath(root, path))?.kind : null;
   if (info.springBoot) return "spring-boot";
+  if (info.kind === "exception" && name.endsWith(".java")) return "exception";
   if (/(Tests?|[a-z\d]IT)\.(java|kt)$/.test(name) || role === "test") return "jvm-test";
   const kind: Record<NonNullable<JvmPresentation["kind"]>, IconName> = /\.kt$/.test(name) ? KOTLIN_KINDS : JAVA_KINDS;
   return kind[info.kind];

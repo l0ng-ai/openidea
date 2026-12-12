@@ -919,6 +919,7 @@ tools_list                                   outside_restricted project_host bin
 tools_uninstall                              outside_restricted project_host bindings async
 tools_updates                                outside_restricted project_host bindings async
 undo_workspace_edit                          always             project_host bindings async
+unity_add_package                            trusted            project_host bindings async
 unity_editor_command                         trusted            project_host bindings async
 unity_editor_state                           trusted            project_host bindings async
 user_font_data                               always             desktop      -        async

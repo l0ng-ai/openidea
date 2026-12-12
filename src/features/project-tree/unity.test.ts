@@ -3,7 +3,7 @@ import type { FileEntry } from "@/bindings";
 import { DEFAULT_TREE_OPTIONS, visibleEntries } from "./model";
 import { currentModel, initProjectTree, modeShows, setViewMode, useProjectTree } from "./store";
 
-const unity = { editorVersion: "2022.3.62f1", solutions: [], projects: [] };
+const unity = { editorVersion: "2022.3.62f1", solutions: [], projects: [], package: "installed" as const };
 const entry = (path: string, dir = false): FileEntry => ({
   path,
   name: path.slice(path.lastIndexOf("/") + 1),

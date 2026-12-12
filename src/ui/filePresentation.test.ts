@@ -20,6 +20,9 @@ const icon = (path: string, info: JvmPresentation | null = null, spring = false)
   presentationIcon(`/p/${path}`, info, roots, "/p", spring);
 
 describe("JVM file presentation", () => {
+  it("keeps a Java exception icon in test sources", () => {
+    expect(icon("src/test/java/Fixture.java", type("exception"))).toBe("exception");
+  });
   it.each([
     ["class", "class"],
     ["abstractClass", "class-abstract"],

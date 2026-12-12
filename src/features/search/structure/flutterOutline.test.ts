@@ -82,6 +82,17 @@ describe("outline store", () => {
     expect(outline.getState().items?.[0]?.name).toBe("Plain");
   });
 
+  it("refreshes only the active outline after a language override on the same document", async () => {
+    const outline = await open("markdown");
+    const { emitLocalIdeEvent } = await import("@/platform/ipc");
+    emitLocalIdeEvent({ type: "docLanguage", doc: 8, language: "dart", uiMode: null });
+    expect(ipc.docOutline).toHaveBeenCalledTimes(1);
+    emitLocalIdeEvent({ type: "docLanguage", doc: 7, language: "dart", uiMode: null });
+    expect(outline.getState().language).toBe("dart");
+    expect(ipc.docFlutterOutline).toHaveBeenCalledWith(7);
+    expect(ipc.docOutline).toHaveBeenCalledTimes(2);
+  });
+
   it("does not ask for a widget tree outside Dart", async () => {
     await open("rust");
     expect(ipc.docFlutterOutline).not.toHaveBeenCalled();
