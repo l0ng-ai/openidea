@@ -483,16 +483,18 @@ function configFromArg(arg: unknown): RunConfig | undefined {
   if (typeof arg === "string") return useRun.getState().configs.find((c) => c.id === arg);
   if (!arg || typeof arg !== "object") return undefined;
   if ("config" in arg) {
-    const { config, temporary, saved, select } = arg as {
+    const { config, temporary, saved, select, mavenGoal } = arg as {
       config: RunConfig;
       temporary?: boolean;
       saved?: boolean;
       select?: boolean;
+      mavenGoal?: boolean;
     };
-    // `saved`: a rerun launches the configuration as saved now, edited since it started.
-    if (saved) return useRun.getState().configs.find((c) => c.id === config.id) ?? config;
+    // Maven reruns keep the arguments chosen at launch, including a tool-window goal's profiles.
+    if (saved)
+      return config.kind === "maven" ? config : (useRun.getState().configs.find((c) => c.id === config.id) ?? config);
     // `select: false` (a tool-window goal run): the temporary configuration doesn't become selected.
-    return temporary ? adoptTemporary(config, select) : config;
+    return temporary ? adoptTemporary(config, select, mavenGoal) : config;
   }
   return arg as RunConfig;
 }

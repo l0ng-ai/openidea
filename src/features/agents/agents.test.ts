@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentConfigOption, AgentEntry, AgentStatus, AgentTask } from "@/bindings";
+import type { AgentConfigOption, AgentEntry, AgentProvider, AgentStatus, AgentTask } from "@/bindings";
 import {
   applyCompletion,
   approvalDefaults,
@@ -484,6 +484,14 @@ describe("agent composer", () => {
     });
   });
 
+  it("does not apply the global bypass default to task-only client approvals", () => {
+    const clientApproval = {
+      ...option("openidea.approval", ["ask", "bypass"], "ask"),
+      category: "approval",
+    };
+    expect(approvalDefaults([clientApproval], "bypass")).toEqual({});
+  });
+
   it("picks the main settings and cycles the mode", () => {
     const config = [option("fast", ["on"], null), option("mode", ["ask", "code"], "code"), option("model", ["m"], "m")];
     expect(mainOptions(config).map((o) => o.id)).toEqual(["model", "mode", "fast"]);
@@ -820,6 +828,25 @@ describe("typed path references", () => {
 });
 
 describe("new task defaults", () => {
+  it("lets only the draft opt in to task-only approvals", async () => {
+    const { draftConfig } = await import("./store");
+    const { defaultOptions } = await import("./AgentList");
+    const approval = {
+      id: "openidea.approval",
+      name: "Approvals",
+      category: "approval",
+      current: "ask",
+      values: [{ value: "ask" }, { value: "bypass" }],
+    } as AgentConfigOption;
+    const provider = { id: "triage-acp", config: [approval] } as AgentProvider;
+    const defaults = { [approval.id]: "bypass" };
+    expect(defaultOptions(provider, defaults)).toEqual([]);
+    expect(draftConfig(provider, [], defaults, "bypass")[0]?.current).toBe("ask");
+    expect(draftConfig(provider, [{ id: approval.id, value: "bypass" }], defaults, "bypass")[0]?.current).toBe(
+      "bypass",
+    );
+  });
+
   it("start a draft with the agent's defaults until the draft picks", async () => {
     const { draftConfig } = await import("./store");
     const option = (id: string, current: string, values: string[]) =>

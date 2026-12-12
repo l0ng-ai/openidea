@@ -41,7 +41,7 @@ const inheritorsEnabled = () => editorPrefs().inlay.codeVision && editorPrefs().
 
 /** Declarations that can have inheritors: extensible types and the methods they can override. */
 export function inheritorCandidates(candidates: readonly MarkerCandidate[]): MarkerCandidate[] {
-  return candidates.filter((c) => c.inheritable && !c.implicit);
+  return candidates.filter((c) => c.inheritable && !c.implicit && !c.viewportInheritors);
 }
 
 const setLenses = StateEffect.define<CodeLens[]>();

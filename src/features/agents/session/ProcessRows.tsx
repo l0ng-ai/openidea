@@ -8,10 +8,15 @@ import { runDuration, summarizeWork, workParts, type WorkSummary } from "../time
 import { liveTool, sameRow, type IndexedEntry, type ProcessRow, type ToolEntryData } from "./conversationRows";
 import { Fold } from "./Folds";
 import { commandTitle, type RowTask, samePropsExcept, shortTitle } from "./shared";
-import { ThoughtEntry, ToolEntry } from "./toolEntries";
+import { PlanEntry, ThoughtEntry, ToolEntry } from "./toolEntries";
 
 /** "Edited 2 files · Ran 3 commands": top 2 most telling clauses, capped so the summary stays scannable. */
-function workSummaryText(work: WorkSummary, tx: ReturnType<typeof useTx>, toolCalls: number): string[] {
+function workSummaryText(
+  work: WorkSummary,
+  tx: ReturnType<typeof useTx>,
+  toolCalls: number,
+  hasPlan: boolean,
+): string[] {
   const all = workParts(work);
   const top = all.slice(0, 2).map((p) => tx(p.text).replace("{count}", String(p.count)));
   if (all.length > 2) {
@@ -20,6 +25,7 @@ function workSummaryText(work: WorkSummary, tx: ReturnType<typeof useTx>, toolCa
   }
   if (!top.length && toolCalls) top.push(`${toolCalls} ${tx(toolCalls === 1 ? "tool call" : "tool calls")}`);
   if (!top.length && work.thoughts) top.push(tx("Reasoning"));
+  if (!top.length && hasPlan) top.push(tx("Plan"));
   return top;
 }
 
@@ -70,7 +76,8 @@ export const ProcessRun = memo(function ProcessRun({
   const elapsed = runDuration(rawEntries);
   const { added, removed } = work;
   const working = busy && row.entries.some(({ index }) => index === lastIndex);
-  const parts = workSummaryText(work, tx, tools.length);
+  const hasPlan = row.entries.some(({ entry }) => entry.type === "plan" && entry.items.length > 0);
+  const parts = workSummaryText(work, tx, tools.length, hasPlan);
   // What the run is doing now: the call still running, or the reasoning it ends with.
   const live = [...tools].reverse().find(({ entry }) => liveTool(entry))?.entry;
   const last = row.entries.at(-1)!.entry;
@@ -123,6 +130,8 @@ export const ProcessRun = memo(function ProcessRun({
               working={busy && index === lastIndex}
               onDiagramDrawn={onDiagramDrawn}
             />
+          ) : entry.type === "plan" ? (
+            <PlanEntry key={index} items={entry.items} foldId={`plan:${index}`} />
           ) : null,
         )}
       </div>
