@@ -25,6 +25,7 @@ ide-pair = { path = "crates/ide-pair" }
 ide-lsp = { path = "crates/ide-lsp" }
 ide-dap = { path = "crates/ide-dap" }
 ide-vcs = { path = "crates/ide-vcs" }
+ide-p4 = { path = "crates/ide-p4" }
 ide-svn = { path = "crates/ide-svn" }
 ide-github = { path = "crates/ide-github" }
 ide-terminal = { path = "crates/ide-terminal" }
