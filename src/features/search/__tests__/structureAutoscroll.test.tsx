@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { setShownLine } from "@/editor/api";
+import { _emitEditorEvent, setShownLine } from "@/editor/api";
 import type { OutlineItem } from "@/platform/ipc";
 
 vi.mock("../structure/store", async (orig) => ({
@@ -28,7 +28,7 @@ describe("Structure Autoscroll from Source", () => {
     cleanup();
     act(() => setShownLine(path, null));
     useTracking.setState({ caret: null });
-    useStructureExpansion.setState({ path: null, keys: new Set() });
+    useStructureExpansion.setState({ byDoc: new Map() });
   });
 
   it("follows the line a view shows instead of the editor, else the caret", () => {
@@ -58,7 +58,7 @@ describe("Structure Autoscroll from Source", () => {
 describe("Structure outline", () => {
   afterEach(() => {
     cleanup();
-    useStructureExpansion.setState({ path: null, keys: new Set() });
+    useStructureExpansion.setState({ byDoc: new Map() });
     useStructureOptions.setState({ alphabetical: false });
   });
 
@@ -128,6 +128,48 @@ describe("Structure outline", () => {
     act(() => useOutline.setState({ items: [], loading: false }));
     expect(screen.getByRole("button", { name: "View Options" })).toBe(options);
     expect(screen.queryByRole("button", { name: "Select Current Symbol" })).not.toBeInTheDocument();
+  });
+
+  it("closes View Options on a document change without reopening it on return", () => {
+    const code = { path: "/p/main.py", doc: 2, language: "python", items: [section("Counter", 0)] };
+    useOutline.setState(code);
+    render(<StructureHeaderActions />);
+    const options = screen.getByRole("button", { name: "View Options" });
+    fireEvent.click(options);
+    expect(options).toHaveAttribute("aria-expanded", "true");
+    act(() => useOutline.setState({ path, doc: 1, language: "markdown" }));
+    expect(options).toBeDisabled();
+    act(() => useOutline.setState(code));
+    expect(options).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(options);
+    act(() => useOutline.setState({ path: "/p/renamed.py" }));
+    expect(options).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps folds per open document and applies default expansion to new symbols", () => {
+    const items = [section("First", 0, [section("one", 1)]), section("Second", 10, [section("two", 11)])];
+    const a = { path: "/p/a.ts", doc: 1, language: "typescript", items, loading: false };
+    const b = { ...a, path: "/p/b.ts", doc: 2 };
+    useStructureOptions.setState({ autoscrollFromSource: false });
+    useOutline.setState(a);
+    render(<StructureView />);
+    const toggle = (name: string) =>
+      fireEvent.mouseDown(screen.getByRole("treeitem", { name }).querySelector("[data-tree-toggle]")!, { button: 0 });
+    toggle("First");
+    expect(screen.queryByText("one")).toBeNull();
+    act(() => useOutline.setState(b));
+    expect(screen.getByText("one")).toBeVisible();
+    toggle("Second");
+    act(() => useOutline.setState(a));
+    expect(screen.queryByText("one")).toBeNull();
+    expect(screen.getByText("two")).toBeVisible();
+    act(() => useOutline.setState({ items: [...items, section("Third", 20, [section("three", 21)])] }));
+    expect(screen.getByText("three")).toBeVisible();
+    act(() => useOutline.setState(b));
+    expect(screen.queryByText("two")).toBeNull();
+    act(() => _emitEditorEvent({ type: "docClosed", doc: a.doc, path: a.path }));
+    act(() => useOutline.setState(a));
+    expect(screen.getByText("one")).toBeVisible();
   });
 
   it("starts a code outline at its actual symbols and keeps their icons", () => {

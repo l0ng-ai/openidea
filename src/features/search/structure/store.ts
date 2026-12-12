@@ -6,7 +6,7 @@
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { editorsFor, useEditorRegistry } from "@/editor/api";
+import { editorsFor, onEditorEvent, useEditorRegistry } from "@/editor/api";
 import { onLspRefresh } from "@/editor/lsp/availability";
 import { projectPythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
 import { call, commands, IpcError, nextRequestId, type OutlineItem, type Pos } from "@/platform/ipc";
@@ -155,7 +155,7 @@ async function loadFlutter(doc: number, language: string) {
 async function load(doc: number, path: string, language: string) {
   const my = ++seq;
   useOutline.setState((s) =>
-    s.path === path
+    s.path === path && s.doc === doc
       ? { language, loading: true }
       : {
           path,
@@ -298,10 +298,29 @@ useStructureOptions.subscribe((s) =>
   }),
 );
 
-export const useStructureExpansion = create<{ path: string | null; keys: ReadonlySet<string> }>(() => ({
-  path: null,
-  keys: new Set(),
+// Keep explicit folds with the open document. Symbols added by a later outline use the language default.
+export const useStructureExpansion = create<{ byDoc: ReadonlyMap<number, ReadonlyMap<string, boolean>> }>(() => ({
+  byDoc: new Map(),
 }));
+
+export function setStructureExpansion(
+  doc: number | null,
+  keys: readonly string[],
+  expanded: ReadonlySet<string> | boolean,
+) {
+  if (doc === null || !keys.length) return;
+  const state = new Map(keys.map((key) => [key, typeof expanded === "boolean" ? expanded : expanded.has(key)]));
+  useStructureExpansion.setState(({ byDoc }) => ({ byDoc: new Map(byDoc).set(doc, state) }));
+}
+
+onEditorEvent((event) => {
+  if (event.type !== "docClosed") return;
+  const { byDoc } = useStructureExpansion.getState();
+  if (!byDoc.has(event.doc)) return;
+  const next = new Map(byDoc);
+  next.delete(event.doc);
+  useStructureExpansion.setState({ byDoc: next });
+});
 
 const outlinePreferences = (s: StructureOptions) => ({
   alphabetical: s.alphabetical,
@@ -368,16 +387,12 @@ export function useStructureHeaderMenu(): MenuItem[] {
     {
       label: "Expand All",
       icon: "expand-all",
-      run: () =>
-        useStructureExpansion.setState({
-          path: useOutline.getState().path,
-          keys: new Set(allKeys(getOutlineNodes(true))),
-        }),
+      run: () => setStructureExpansion(useOutline.getState().doc, allKeys(getOutlineNodes(true)), true),
     },
     {
       label: "Collapse All",
       icon: "collapse-all",
-      run: () => useStructureExpansion.setState({ path: useOutline.getState().path, keys: new Set() }),
+      run: () => setStructureExpansion(useOutline.getState().doc, allKeys(getOutlineNodes(true)), false),
     },
     { kind: "separator" },
     {

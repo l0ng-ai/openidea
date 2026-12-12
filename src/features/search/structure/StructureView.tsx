@@ -37,6 +37,7 @@ import {
   isMarkdownOutline,
   releaseInheritedMembers,
   requestInheritedMembers,
+  setStructureExpansion,
   useStructureExpansion,
   useLiveOutline,
   useOutline,
@@ -150,15 +151,17 @@ export function StructureView() {
   const caret = useTracking((s) => s.caret);
   const shownLine = useShownLine(path);
   const markdown = useOutline(isMarkdownOutline);
-  const expansion = useStructureExpansion();
+  const doc = useOutline((s) => s.doc);
+  const expansion = useStructureExpansion((s) => (doc === null ? undefined : s.byDoc.get(doc)));
   const nodes = useOutlineNodes(true);
   const tree = useRef<TreeHandle>(null);
   const revealing = useRef(false);
 
+  const expandable = useMemo(() => allKeys(nodes), [nodes]);
   const expanded = useMemo(() => {
-    if (expansion.path === path && path) return expansion.keys;
-    return new Set(markdown ? nodes.filter((n) => n.children.length).map((n) => n.key) : allKeys(nodes));
-  }, [expansion, markdown, nodes, path]);
+    const roots = markdown ? new Set(nodes.map((n) => n.key)) : null;
+    return new Set(expandable.filter((key) => expansion?.get(key) ?? (!roots || roots.has(key))));
+  }, [expandable, expansion, markdown, nodes]);
 
   // Autoscroll from source: select the innermost symbol around the caret, or
   // around the line on screen of a Markdown file shown Preview only.
@@ -174,13 +177,13 @@ export function StructureView() {
     if (!caretKey) return;
     const ancestors = caretPath.slice(0, -1);
     if (ancestors.some((key) => !expanded.has(key))) {
-      useStructureExpansion.setState({ path, keys: new Set([...expanded, ...ancestors]) });
+      setStructureExpansion(doc, expandable, new Set([...expanded, ...ancestors]));
       return;
     }
     revealing.current = true;
     tree.current?.reveal(caretKey);
     revealing.current = false;
-  }, [caretKey, caretPath, expanded, path]);
+  }, [caretKey, caretPath, doc, expandable, expanded]);
 
   if (!path)
     return (
@@ -215,7 +218,7 @@ export function StructureView() {
         getChildren={(n) => (n.children.length ? n.children : undefined)}
         isExpandable={(n) => n.children.length > 0}
         expanded={expanded}
-        onExpandedChange={(keys) => useStructureExpansion.setState({ path, keys })}
+        onExpandedChange={(keys) => setStructureExpansion(doc, expandable, keys)}
         onSelectionChange={(_next, lead) => {
           if (revealing.current || !lead) return;
           if (useStructureOptions.getState().autoscrollToSource) navigate(path, lead, false);
@@ -236,6 +239,12 @@ export function StructureHeaderActions() {
   const items = useOutline((s) => s.flutter ?? s.items);
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    return useOutline.subscribe((next, prev) => {
+      if (next.path !== prev.path || next.doc !== prev.doc || isMarkdownOutline(next)) setOpen(false);
+    });
+  }, [open]);
   const showMenu = open && !markdown;
   const narrowed = useStructureOptions(
     (s) =>
