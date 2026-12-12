@@ -14,6 +14,7 @@ import { notifications } from "@/workbench/contributions";
 import { useExecutionPoint, resumeExecution } from "../state";
 import { useOverlays, type InlineStepTarget } from "../ui/popoverStore";
 import styles from "./editor.module.css";
+import { charAround } from "@/platform/codePoints";
 
 const IDENT = /[\p{L}\p{N}_$]/u;
 
@@ -36,7 +37,7 @@ function isCallBoundary(text: string, from: number): boolean {
 
 function identifierEnd(text: string, from: number): number {
   let i = from;
-  while (i < text.length && IDENT.test(text[i]!)) i++;
+  while (i < text.length && IDENT.test(charAround(text, i))) i++;
   return i;
 }
 
@@ -67,7 +68,9 @@ export function locateStepTargets(lineText: string, line: number, targets: StepI
         break;
       }
     }
-    if (from < 0 || to <= from || used.has(from)) return null;
+    // A column inside a surrogate pair cannot be drawn; fall back to the chooser.
+    const split = (i: number) => !lineText.startsWith(charAround(lineText, i), i);
+    if (from < 0 || to <= from || used.has(from) || split(from) || split(to)) return null;
     used.add(from);
     out.push({ id: t.id, from, to });
   }

@@ -238,6 +238,12 @@ describe("Tab expansion", () => {
     expect(v.state.doc.toString()).toBe("fn main() {\n    for item in items.iter() {\n      \n    }");
   });
 
+  it("does not expand a postfix key followed by a supplementary-plane letter", async () => {
+    const doc = "fn main() {\n    items.iter().for𠮷";
+    const v = await editor("rust", doc, doc.length - 2);
+    expect(expandPostfixAtCaret(v)).toBe(false);
+  });
+
   it("wraps compound expressions for .not and offers a chooser", async () => {
     const v = await editor("java", "class A { void f() { boolean b = x > y.not");
     expect(expandPostfixAtCaret(v)).toBe(true);

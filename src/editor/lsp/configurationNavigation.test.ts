@@ -51,6 +51,12 @@ it("uses the whole Maven element value for the navigation underline", () => {
   expect(multilineView.state.sliceDoc(multilineRange.from, multilineRange.to)).toBe("cdf-parent");
 });
 
+it("keeps a supplementary-plane letter in a configuration key", () => {
+  const view = editor(1, "yaml", "𠮷key: 1\n");
+  const range = navigationWord(view, 2)!;
+  expect(view.state.sliceDoc(range.from, range.to)).toBe("𠮷key");
+});
+
 let off: () => void;
 beforeEach(() => {
   vi.useFakeTimers();

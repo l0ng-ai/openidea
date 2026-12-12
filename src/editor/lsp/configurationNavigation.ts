@@ -11,6 +11,7 @@ import { useProject } from "@/platform/project";
 import { onServerSettled } from "./availability";
 import { docOf, lspRequest } from "./lsp";
 import { offsetToPos } from "./positions";
+import { charAround } from "@/platform/codePoints";
 
 // Events provide invalidation; the age limit is a backstop for servers/remote
 // file systems which do not report every semantic change, and for a request the
@@ -114,8 +115,8 @@ export function navigationWord(view: EditorView, offset: number): { from: number
   const nameChar = /[\p{L}\p{N}_.$-]/u;
   let from = offset - line.from;
   let to = from;
-  while (from > 0 && nameChar.test(line.text[from - 1]!)) from--;
-  while (to < line.text.length && nameChar.test(line.text[to]!)) to++;
+  while (from > 0 && nameChar.test(charAround(line.text, from - 1))) from--;
+  while (to < line.text.length && nameChar.test(charAround(line.text, to))) to++;
   return from < to ? { from: line.from + from, to: line.from + to } : null;
 }
 

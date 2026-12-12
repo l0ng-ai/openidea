@@ -76,6 +76,7 @@ import { tooltipBounds } from "@/editor/core/cm/setup";
 import { completionLabelOffset } from "./theme";
 import { expectedFromSignature, expectedFromText, mentionedNames, smartItems } from "./smartCompletion";
 import { pythonInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
+import { charAround } from "@/platform/codePoints";
 
 interface RequestContext {
   doc: number;
@@ -538,7 +539,7 @@ export function callParens(
   // An empty text is inserted by the item's server command (kotlin-lsp), parentheses included.
   if (item.isSnippet || !item.kind || !CALLABLE.has(item.kind) || !item.insertText || /[(<[{]/.test(item.insertText))
     return null;
-  const next = line.text.charAt(end - line.from);
+  const next = charAround(line.text, end - line.from);
   if (next && /[(\p{L}\p{N}_$'"`]/u.test(next)) return null;
   if (IMPORT_LINE.test(line.text.slice(0, start - line.from))) return null;
   const sig = item.labelDetail ?? item.detail ?? "";

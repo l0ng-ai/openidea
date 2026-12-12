@@ -25,7 +25,7 @@ import {
 } from "./tabs";
 import { NavigationHistory } from "./navHistory";
 import { emptyStack, extendSelection, shrinkSelection } from "./selectionStack";
-import { humpLeft, humpRight } from "./camelHumps";
+import { humpLeft, humpRight, wordEndRight, wordStartLeft } from "./camelHumps";
 
 const file = (path: string) => ({ kind: "file", key: `file:${path}`, path });
 const labels = (s: TabsState, pane = s.activePane) =>
@@ -364,6 +364,24 @@ describe("camel humps", () => {
     expect(stops("snake_case_name", "right")).toEqual([6, 11, 15]);
     expect(stops("foo.barBaz(x)", "right")).toEqual([3, 4, 7, 10, 11, 12, 13]);
     expect(stops("  value2Go", "right")).toEqual([7, 8, 10]);
+  });
+
+  it("keeps supplementary-plane letters and digits whole", () => {
+    // 𠮷 (U+20BB7), 𝐀 / 𝐚 (bold capital / small a) and 𝟙 are surrogate pairs.
+    expect(stops("foo 𠮷野", "left")).toEqual([4, 0]);
+    expect(stops("foo 𠮷野", "right")).toEqual([3, 7]);
+    expect(stops("x𝐀𝐚y", "right")).toEqual([1, 6]);
+    expect(stops("𝐀𝐀𝐚", "right")).toEqual([2, 6]);
+    expect(stops("𝐀𝐀𝐚", "left")).toEqual([2, 0]);
+    expect(stops("a𝟙b", "right")).toEqual([1, 3, 4]);
+    expect(stops("吉野 吉田", "right")).toEqual([2, 5]);
+  });
+
+  it("deletes a whole word that has supplementary-plane letters", () => {
+    expect(wordStartLeft("foo 𠮷野", 7)).toBe(4);
+    expect(wordEndRight("foo 𠮷野", 4)).toBe(7);
+    expect(wordStartLeft("a.😀", 4)).toBe(1);
+    expect(wordStartLeft("foo 吉野", 6)).toBe(4);
   });
 });
 

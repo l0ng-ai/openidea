@@ -38,6 +38,10 @@ describe("expression scanning", () => {
     expect(scan("var a = new ArrayList<String>()", "java")).toBe("new ArrayList<String>()");
     expect(scan("val n = user?.name!!", "kotlin")).toBe("user?.name!!");
     expect(scan("print(len(xs))", "python")).toBe("print(len(xs))");
+    expect(scan("x = 𠮷v", "java")).toBe("𠮷v");
+    expect(scan("x = a𠮷", "java")).toBe("a𠮷");
+    expect(scan("x = 吉r`hi`", "typescript")).toBe("`hi`");
+    expect(scan("x = 𠮷r`hi`", "typescript")).toBe("`hi`");
     expect(scan("a + b", "go")).toBe("b");
     expect(scan("  f(", "go")).toBe("");
   });

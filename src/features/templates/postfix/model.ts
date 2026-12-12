@@ -7,6 +7,7 @@ import { syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import { TS_LANGS } from "../live/builtins";
 import type { TemplateVariable } from "../live/model";
+import { charAround } from "@/platform/codePoints";
 
 export interface PostfixTemplate {
   /** Stable id: `<lang group>.<key>`. */
@@ -440,7 +441,7 @@ function skipStringBack(text: string, end: number): number {
       while (
         k > 0 &&
         /[rbfuRBFU#]/.test(text[k - 1]!) &&
-        !(k > 1 && IDENT.test(text[k - 2]!) && !/[rbfuRBFU]/.test(text[k - 2]!))
+        !(k > 1 && IDENT.test(charAround(text, k - 2)) && !/[rbfuRBFU]/.test(text[k - 2]!))
       )
         k--;
       return k;
@@ -490,20 +491,20 @@ export function scanExpressionStart(text: string, end: number, language: string)
         break;
       }
       // `foo?` / `foo!!` / `foo!` and Rust macro calls `vec![…]`.
-      if (ops.includes(c) || (c === "!" && language === "rust" && IDENT.test(text[i - 2] ?? ""))) {
+      if (ops.includes(c) || (c === "!" && language === "rust" && IDENT.test(charAround(text, i - 2)))) {
         i--;
         continue;
       }
       if (c === ">" && GENERIC_LANGS.has(language) && i !== end) {
         const g = matchGeneric(text, i);
-        if (g > 0 && (IDENT.test(text[g - 1] ?? "") || text.slice(g - 2, g) === "::")) {
+        if (g > 0 && (IDENT.test(charAround(text, g - 1)) || text.slice(g - 2, g) === "::")) {
           i = g;
           continue;
         }
         break;
       }
-      if (IDENT.test(c)) {
-        while (i > 0 && IDENT.test(text[i - 1]!)) i--;
+      if (IDENT.test(charAround(text, i - 1))) {
+        while (i > 0 && IDENT.test(charAround(text, i - 1))) i--;
         // Lifetimes / labels are not expressions; numbers are fine.
         break;
       }

@@ -21,6 +21,13 @@ describe("expression at the mouse for Quick Evaluate (#4772)", () => {
     expect(at("x = list.g|et (i);", true)).toBe("list.get (i)");
   });
 
+  it("keeps supplementary-plane letters in the name", () => {
+    expect(at("x = 𠮷|v + 1;", false)).toBe("𠮷v");
+    expect(at("x = 𠮷.𠮷|v;", false)).toBe("𠮷.𠮷v");
+    expect(at("x = 吉.吉|v;", false)).toBe("吉.吉v");
+    expect(at("x = a|𝟙 + 1;", false)).toBe("a𝟙");
+  });
+
   it("follows member chains through calls and indexing to the clicked member", () => {
     expect(at("a.getB().c|()", true)).toBe("a.getB().c()");
     expect(at("a.get|B().c()", true)).toBe("a.getB()");
