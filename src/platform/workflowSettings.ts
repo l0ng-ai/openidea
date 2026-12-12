@@ -861,6 +861,19 @@ export async function setConsoleSoftWrap(softWrap: boolean): Promise<void> {
   });
 }
 
+/**
+ * Settings › Version Control › Confirmation › Open diff as editor tab, written by the diff
+ * viewer's settings menu. Writes the global client layer and clears any project-layer override
+ * so the choice takes effect at once across the main and diff windows.
+ */
+export async function setDiffAsEditorTab(asEditorTab: boolean): Promise<void> {
+  let settings = await call(commands.settingsSet("global", "vcs.diffAsEditorTab", JSON.stringify(asEditorTab)));
+  if (validateWorkflow(settings).vcs.diffAsEditorTab !== asEditorTab) {
+    settings = await call(commands.settingsSet("project", "vcs.diffAsEditorTab", "null"));
+  }
+  useProject.setState({ settings });
+}
+
 /** React hook over one section, e.g. `useWorkflowSettings((s) => s.terminal)`. */
 export function useWorkflowSettings<T>(select: (s: WorkflowSettings) => T): T {
   return useProject((p) => {
