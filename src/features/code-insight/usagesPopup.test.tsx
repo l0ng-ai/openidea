@@ -13,9 +13,10 @@ const referenceResponse = vi.fn(
 );
 const loc = { path: "/p/b.ts", range: { start: { line: 1, col: 4 }, end: { line: 1, col: 8 } } };
 const lspReferences = vi.fn(async () => ({ status: "ok", data: null }));
+const cancelRequest = vi.fn(async () => {});
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
-  return { ...actual, commands: { ...actual.commands, lspReferences } };
+  return { ...actual, commands: { ...actual.commands, lspReferences, cancelRequest } };
 });
 vi.mock("@/workbench/contributions", async (orig) => ({
   ...(await orig<typeof import("@/workbench/contributions")>()),
@@ -393,12 +394,32 @@ it("does not reopen after dismissal or let a superseded response replace a newer
     }),
   );
   const old = showUsagesPopup();
-  const fresh = showUsagesPopup();
+  const fresh = showUsagesPopup({ doc: 1, path: "/p/a.ts", line: 1, col: 0, word: "other", view: null });
   await fresh;
   dismissUsagesPopup();
   oldResolve(result);
   await old;
   expect(useUsagesPopup.getState().open).toBe(false);
+});
+
+it("keeps the same in-flight search when Show Usages is invoked again at the same caret", async () => {
+  const locations = [loc, { ...loc, path: "/p/other.ts" }];
+  let answer!: () => void;
+  referenceResponse.mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = () => resolve({ locations, incomplete: null });
+    }),
+  );
+  const sent = lspReferences.mock.calls.length;
+  const cancelled = cancelRequest.mock.calls.length;
+  const first = showUsagesPopup();
+  const repeated = showUsagesPopup();
+  answer();
+  await Promise.all([first, repeated]);
+  expect(lspReferences).toHaveBeenCalledTimes(sent + 1);
+  expect(cancelRequest).toHaveBeenCalledTimes(cancelled);
+  expect(useUsagesPopup.getState()).toMatchObject({ open: true, loading: false });
+  expect(useUsagesPopup.getState().groups).toHaveLength(2);
 });
 
 it("keeps filter controls available when all classified rows are hidden", () => {
