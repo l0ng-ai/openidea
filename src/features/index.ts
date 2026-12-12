@@ -29,6 +29,7 @@ import { activate as build } from "./build";
 import { activate as templates } from "./templates";
 import { activate as todo } from "./todo";
 import { activate as settings } from "./settings";
+import { deferredSettingsPages } from "./deferredSettingsPages";
 import { activate as app } from "./app";
 import { activate as perf } from "./perf";
 import { activate as plugins } from "./plugins";
@@ -94,6 +95,7 @@ const features: Array<[string, Activate]> = [
   ["templates", templates],
   ["todo", todo],
   ["settings", settings],
+  ...deferredSettingsPages,
   ["perf", perf],
   ["plugins", plugins],
   ["tools", tools],
@@ -158,6 +160,7 @@ const PHONE_STARTUP = new Set([
   "search",
   "vcs",
   "settings",
+  ...deferredSettingsPages.map(([name]) => name),
   "database",
   "agents",
 ]);
