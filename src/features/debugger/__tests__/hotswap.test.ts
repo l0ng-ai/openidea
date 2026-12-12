@@ -30,6 +30,7 @@ vi.mock("@/platform/javaLaunch", async (importOriginal) => ({
   resolveJavaLaunch,
 }));
 
+const saveAll = vi.hoisted(() => vi.fn(async () => {}));
 const notes = vi.hoisted(
   () => [] as Array<{ level: string; title: string; body?: unknown; actions?: { label: string; run: () => void }[] }>,
 );
@@ -38,7 +39,7 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
   return {
     ...real,
     notifications: () => ({ notify: (n: (typeof notes)[number]) => void notes.push(n) }),
-    maybeEditorService: () => ({ saveAll: async () => undefined }),
+    maybeEditorService: () => ({ saveAll }),
   };
 });
 
@@ -100,6 +101,7 @@ describe("HotSwap", () => {
   beforeEach(() => {
     notes.length = 0;
     useProject.setState({ project: null, settings: undefined });
+    saveAll.mockClear();
     executeAction.mockClear();
     ipc.cancelRequest.mockClear();
     ipc.javaBuildWorkspace.mockClear();
@@ -195,6 +197,7 @@ describe("HotSwap", () => {
     );
     // Automatic updates must leave a refusal pending for the next explicit update.
     await reloadChangedClasses(true, outputs);
+    expect(saveAll).not.toHaveBeenCalled();
     expect(notes.at(-1)?.level).toBe("error");
     expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(1, outputs.outputDirs, outputs.classFiles);
     expect(ipc.debugRedefineClasses).toHaveBeenCalledTimes(1);

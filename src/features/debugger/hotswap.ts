@@ -222,14 +222,16 @@ export async function reloadChangedClasses(
     if (build) {
       // A reload of every session saves and compiles pending saves itself; a scoped reload
       // (one configuration's update) leaves them for their own prompt.
-      if (!built && !configId) savedJavaFiles.clear();
-      try {
-        savingForHotSwap = true;
-        await maybeEditorService()?.saveAll();
-      } catch {
-        /* best effort */
-      } finally {
-        savingForHotSwap = false;
+      if (!built) {
+        if (!configId) savedJavaFiles.clear();
+        try {
+          savingForHotSwap = true;
+          await maybeEditorService()?.saveAll();
+        } catch {
+          /* best effort */
+        } finally {
+          savingForHotSwap = false;
+        }
       }
       // One build per target: jdtls builds the workspace java-debug follows; java-analyzer
       // sessions build their own module with the IDE's Java build.
