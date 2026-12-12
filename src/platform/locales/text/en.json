@@ -750,6 +750,8 @@
   "Pinned": "Pinned",
   "Models": "Models",
   "Effort Level": "Effort Level",
+  "Ultracode": "Ultracode",
+  "Run a dynamic workflow on every task, at any effort level": "Run a dynamic workflow on every task, at any effort level",
   "Fast": "Fast",
   "Standard": "Standard",
   "Model settings": "Model settings",

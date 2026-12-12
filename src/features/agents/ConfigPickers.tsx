@@ -121,6 +121,11 @@ function isClientApproval(option: AgentConfigOption): boolean {
   return option.id === TASK_ONLY_APPROVAL || option.id === "openidea.cursor.approval";
 }
 
+/** Text OpenIDEA writes itself; agent-supplied text stays verbatim in every UI language. */
+function isOpenIDEAAuthored(option: AgentConfigOption): boolean {
+  return isClientApproval(option) || option.id === "ultracode";
+}
+
 /** Agent text is shown verbatim. Approval text supplied by OpenIDEA uses the catalog. */
 function pickerValueOption(option: AgentConfigOption, v: AgentConfigOption["values"][number]): SelectOption {
   const verbatim = !isClientApproval(option);
@@ -871,7 +876,7 @@ function ModelSettings({
             <div key={o.id} className={clsx(styles.quickRow, styles.quickToggleRow)}>
               <span
                 className={styles.quickLabel}
-                title={isClientApproval(o) ? tx(o.description ?? undefined) : (o.description ?? undefined)}
+                title={isOpenIDEAAuthored(o) ? tx(o.description ?? undefined) : (o.description ?? undefined)}
               >
                 {label}
               </span>

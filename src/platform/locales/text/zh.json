@@ -679,6 +679,8 @@
   "Unpin model": "取消置顶模型",
   "Models": "模型",
   "Effort Level": "思考强度",
+  "Ultracode": "超级模式",
+  "Run a dynamic workflow on every task, at any effort level": "为每个任务运行动态工作流，不受思考强度限制",
   "Fast": "快速",
   "Standard": "标准",
   "Model settings": "模型设置",
