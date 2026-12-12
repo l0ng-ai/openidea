@@ -1189,8 +1189,7 @@ fn in_place_hook(stage: &str, scratch: &Path) -> std::io::Result<()> {
 /// `index` in `paths.json`, before the truncate:
 /// a failed write is put back from them, and after a crash they stay there. Another file found
 /// at the path is refused and left as it is. Not `ide_vfs::save_file`: the write must use the
-/// handle whose identity was checked, the copy belongs in the crash-safe snapshot folder, and
-/// `save_file` refuses read-only files that delete-and-copy restores.
+/// handle whose identity was checked and the copy belongs in the crash-safe snapshot folder.
 fn restore_in_place(
     path: &Path,
     file: FileIdentity,
@@ -1220,13 +1219,8 @@ fn restore_in_place(
     // Only a file that still holds what the operation wrote is written in place.
     let Some(expected) = expected else { return Ok(false) };
     in_place_hook("open", scratch)?;
-    // Until the truncate nothing was written: a file that can't be opened for writing, or whose
-    // bytes can't be kept, is replaced as main does.
-    let mut handle = match fs::OpenOptions::new().read(true).write(true).open(path) {
-        Ok(handle) => handle,
-        Err(_) if file_identity(path) == Some(file) => return Ok(false),
-        Err(error) => return Err(error.into()),
-    };
+    // Once restoring a shared file, falling back to replacement on error would split its links.
+    let mut handle = fs::OpenOptions::new().read(true).write(true).open(path)?;
     in_place_hook("opened", scratch)?;
     let meta = handle.metadata()?;
     // The path is checked too: a file moved onto it after the open leaves the opened one with
@@ -1249,16 +1243,11 @@ fn restore_in_place(
     if blake3::hash(&now) != expected {
         return Ok(false);
     }
-    let copy = (|| {
+    let copy = {
         let mut copy = tempfile::Builder::new().prefix(&format!("in-place-{index}-")).tempfile_in(scratch)?;
         copy.write_all(&now)?;
         ide_vfs::sync(copy.as_file(), copy.path())?;
-        copy.keep().map(|(_, copy)| copy).map_err(|error| error.error)
-    })();
-    let copy = match copy {
-        Ok(copy) => copy,
-        Err(_) if file_identity(path) == Some(file) => return Ok(false),
-        Err(error) => return Err(error.into()),
+        copy.keep().map_err(|error| error.error)?.1
     };
     // Persists the manifest that maps the copy to its path, the copy's name, the folder's recovery
     // marker and the folder's own name. A temp dir we may not open (mode 0300) only loses the
@@ -2019,11 +2008,10 @@ mod tests {
         }
     }
 
-    /// A hard-linked file that can't be opened for writing is replaced as main does, instead of
-    /// being left with the refactored text.
+    /// A failed rollback must report the error without separating the links.
     #[cfg(unix)]
     #[test]
-    fn rollback_replaces_a_linked_file_it_cannot_open_for_writing() {
+    fn rollback_keeps_a_linked_file_it_cannot_open_for_writing() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let [first, link, second] = ["a.txt", "b.txt", "c.txt"].map(|name| tmp.path().join(name));
@@ -2031,16 +2019,40 @@ mod tests {
         fs::hard_link(&first, &link).unwrap();
         fs::write(&second, "old\n").unwrap();
         let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
-        docs.apply_workspace_edit_inner(&replace_old(&[&first, &second]), true, &mut |index| {
-            if index == 1 {
-                fs::set_permissions(&first, fs::Permissions::from_mode(0o444))?;
-                return Err(IdeError::new(ErrorKind::Io, "injected commit failure"));
-            }
-            Ok(())
-        })
-        .unwrap_err();
-        assert_eq!(fs::read_to_string(&first).unwrap(), "old\n");
+        let error = docs
+            .apply_workspace_edit_inner(&replace_old(&[&first, &second]), true, &mut |index| {
+                if index == 1 {
+                    fs::set_permissions(&first, fs::Permissions::from_mode(0o444))?;
+                    return Err(IdeError::new(ErrorKind::Io, "injected commit failure"));
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        if fs::OpenOptions::new().write(true).open(&link).is_ok() {
+            // A privileged process may still write a read-only file.
+            assert_eq!(fs::read_to_string(&link).unwrap(), "old\n");
+            return;
+        }
+        assert!(error.message.contains("rollback failed"), "{}", error.message);
+        assert_eq!(linked_file(&first).unwrap(), file_identity(&link).unwrap());
+        assert_eq!(fs::read_to_string(&first).unwrap(), "new\n");
         assert_eq!(fs::read_to_string(&second).unwrap(), "old\n");
+        let recovery = error.message.split_once("Recovery files: ").unwrap().1;
+        fs::remove_dir_all(recovery).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_refuses_to_replace_a_linked_file_if_the_recovery_copy_fails() {
+        let (tmp, _docs, _, file, link, _) = linked_edit(false);
+        let backup = tmp.path().join("before");
+        fs::write(&backup, "old\n").unwrap();
+        let id = linked_file(&file).unwrap();
+        let mut written = Written::from([(id, blake3::hash(b"new\n"))]);
+        // A regular file in place of the scratch directory makes creating the copy fail.
+        assert!(restore_in_place(&file, id, &backup, &backup, 0, &mut written).is_err());
+        assert_eq!(linked_file(&file), Some(id));
+        assert_eq!(fs::read_to_string(link).unwrap(), "new\n");
     }
 
     /// Undo and then redo both write a hard-linked file in place, so its other link follows both.
