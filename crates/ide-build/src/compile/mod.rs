@@ -146,7 +146,7 @@ impl BuildPlan {
             let Some(build) = step.gradle_build.as_ref().and_then(|dir| builds.iter().find(|b| b.dir == *dir)) else {
                 continue;
             };
-            step.android = AndroidSources::new(&step.cwd, &build.projects);
+            step.android = AndroidSources::new(&step.cwd, build.projects.iter());
             if step.android.is_some() {
                 step.format = Format::AndroidGradle;
             }
