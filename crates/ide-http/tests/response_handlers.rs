@@ -87,7 +87,7 @@ fn handler_files_must_stay_in_the_project() {
     let prepare = |handler: &str| {
         let text = format!("GET http://localhost/\n\n> {handler}\n");
         let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(&root), env: None };
-        ide_http::prepare_run(&input, &HashMap::new()).map(|_| ())
+        ide_http::prepare_run(&input, &HashMap::new(), &CancellationToken::new()).map(|_| ())
     };
     assert!(prepare("ok.js").is_ok());
     let e = prepare("../evil.js").unwrap_err();
@@ -130,7 +130,7 @@ async fn unsaved_buffer_resolves_handler_files_from_the_project_root() {
     let prepare = |handler: &str, root: Option<&std::path::Path>| {
         let text = format!("GET http://localhost/\n\n> {handler}\n");
         let input = RunInput { text: &text, index: 0, file: None, root, env: None };
-        ide_http::prepare_run(&input, &HashMap::new()).map(|_| ())
+        ide_http::prepare_run(&input, &HashMap::new(), &CancellationToken::new()).map(|_| ())
     };
     assert!(prepare("../evil.js", Some(&root)).is_err());
     assert!(prepare(outside.to_str().unwrap(), Some(&root)).is_err());

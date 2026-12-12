@@ -38,7 +38,13 @@ WEBSOCKET ws://localhost:8080/events
 ### Regular HTTP request
 POST https://example.test/messages
 
-{"message": "HTTP still works", "count": 1}`,
+{"message": "HTTP still works", "count": 1}
+
+### Signed request
+< {%
+/x
+%}
+GET https://example.test/signed`,
   extensions: [support!, syntaxHighlighting(openideaHighlightStyle)],
 });
 

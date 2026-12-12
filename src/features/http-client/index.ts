@@ -22,7 +22,7 @@ import {
 import { registerFileNavigation } from "./fileNavigation";
 import { registerUrlNavigation } from "./urlNavigation";
 import { registerVariableNavigation } from "./variableNavigation";
-import { HTTP_LANGUAGE, httpEditorExtension, refreshRequests, requestAtCaret } from "./editor";
+import { HTTP_LANGUAGE, httpEditorExtension, refreshForAction, requestAtCaret } from "./editor";
 import { HttpClientHeaderActions, HttpClientView } from "./HttpClientView";
 import { httpLanguageDescription } from "./language";
 import { SERVICE_VIEW, copyAsCurl, openEnvironmentFile, resetHttpClient, runAll, runRequest } from "./store";
@@ -79,7 +79,7 @@ function filePath(path: string, virtual?: boolean): string | null {
 async function runAtCaret() {
   const e = activeHttpEditor();
   if (!e) return;
-  await refreshRequests(e.view);
+  if (!(await refreshForAction(e.view))) return;
   const r = requestAtCaret(e.view);
   if (!r) {
     notifications().notify({ level: "info", title: "No HTTP request at the caret", key: "http-run" });
@@ -92,7 +92,7 @@ async function runAtCaret() {
 async function copyAtCaret() {
   const e = activeHttpEditor();
   if (!e) return;
-  await refreshRequests(e.view);
+  if (!(await refreshForAction(e.view))) return;
   const r = requestAtCaret(e.view);
   if (!r) {
     notifications().notify({ level: "info", title: "No HTTP request at the caret", key: "http-run" });

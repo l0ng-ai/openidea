@@ -157,6 +157,13 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
+.scriptSectionTitle {
+  margin: 0;
+  padding: var(--space-2) var(--space-2) 0;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-code-bold);
+  color: var(--fg-secondary);
+}
 .pre {
   margin: 0;
   padding: 8px;

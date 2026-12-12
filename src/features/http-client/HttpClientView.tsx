@@ -5,7 +5,7 @@
  */
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import type { HttpExchange, HttpHistoryEntry, HttpScriptResult } from "@/platform/ipc";
+import type { HttpExchange, HttpHistoryEntry, HttpPreScriptResult, HttpScriptResult } from "@/platform/ipc";
 import {
   Button,
   EmptyState,
@@ -169,7 +169,7 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
           { id: "body", label: "Response" },
           { id: "headers", label: r ? tx`Headers (${r.headers.length})` : "Headers" },
           { id: "request", label: "Request" },
-          ...(ex.script ? [{ id: "tests", label: testsLabel(ex.script) }] : []),
+          ...(ex.script || ex.preScript ? [{ id: "tests", label: testsLabel(ex.script) }] : []),
         ]}
         trailing={
           tab === "body" && body != null ? (
@@ -237,7 +237,7 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
             </pre>
           ))}
         {tab === "headers" && r && <HeaderTable headers={r.headers} />}
-        {tab === "tests" && ex.script && <ScriptResult script={ex.script} />}
+        {tab === "tests" && (ex.script || ex.preScript) && <TestsTab script={ex.script} preScript={ex.preScript} />}
         {tab === "request" && (
           <pre className={styles.pre}>
             {`${ex.request.method} ${ex.request.url}\n`}
@@ -276,11 +276,41 @@ function highlighted(lines: readonly { text: string }[], matches: readonly Conso
   return <Fragment>{out}</Fragment>;
 }
 
-function testsLabel(script: HttpScriptResult): string {
-  const total = script.tests.length;
-  if (!total) return tx("Tests");
-  const passed = script.tests.filter((t) => t.passed).length;
-  return tx`Tests (${passed}/${total})`;
+function testsLabel(script: HttpScriptResult | null | undefined): string {
+  const tests = script?.tests ?? [];
+  if (!tests.length) return tx("Tests");
+  const passed = tests.filter((t) => t.passed).length;
+  return tx`Tests (${passed}/${tests.length})`;
+}
+
+function handlerReported(script: HttpScriptResult | null | undefined): boolean {
+  return script != null && (script.error != null || script.tests.length > 0 || script.logs.length > 0);
+}
+
+/** Pre-request logs above response-handler results. The section is omitted when the script logged nothing. */
+function TestsTab({
+  script,
+  preScript,
+}: {
+  script: HttpScriptResult | null | undefined;
+  preScript: HttpPreScriptResult | null | undefined;
+}) {
+  const logs = preScript?.logs ?? [];
+  const handler = handlerReported(script);
+  return (
+    <>
+      {logs.length > 0 && (
+        <section aria-labelledby="http-pre-request-script">
+          <h3 id="http-pre-request-script" className={styles.scriptSectionTitle}>
+            {tx("Pre-request script")}
+          </h3>
+          <pre className={styles.pre}>{logs.join("\n")}</pre>
+        </section>
+      )}
+      {handler && script && <ScriptResult script={script} />}
+      {!logs.length && !handler && <EmptyState title="No tests" />}
+    </>
+  );
 }
 
 /** What the response handlers reported: their error, `client.test` outcomes and `client.log` lines. */
@@ -308,7 +338,6 @@ function ScriptResult({ script }: { script: HttpScriptResult }) {
           {script.logs.join("\n")}
         </pre>
       )}
-      {script.error == null && !script.tests.length && !script.logs.length && <EmptyState title="No tests" />}
     </>
   );
 }
