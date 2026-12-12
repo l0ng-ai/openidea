@@ -157,6 +157,70 @@ fn nonce() -> String {
     format!("{n:x}-{}", std::process::id())
 }
 
+/// Windows scanners and readers can temporarily prevent renames and deletions.
+fn retry_file_operation<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+        for delay in [20, 40, 80, 160, 320] {
+            match operation() {
+                Err(e)
+                    if e.raw_os_error()
+                        .is_some_and(|code| matches!(code as u32, ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(delay))
+                }
+                result => return result,
+            }
+        }
+    }
+    operation()
+}
+
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    retry_file_operation(|| std::fs::rename(from, to))
+}
+
+#[cfg(windows)]
+fn clear_readonly_tree(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Ok(());
+    }
+    let mut permissions = meta.permissions();
+    if permissions.readonly() {
+        permissions.set_readonly(false);
+        std::fs::set_permissions(path, permissions)?;
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            clear_readonly_tree(&entry?.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_package_dir(path: &Path) -> io::Result<()> {
+    match retry_file_operation(|| {
+        #[cfg(windows)]
+        clear_readonly_tree(path)?;
+        std::fs::remove_dir_all(path)
+    }) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !path.try_exists()? => Ok(()),
+        result => result,
+    }
+}
+
+fn copy_file(src: &Path, dest: &Path) -> io::Result<()> {
+    retry_file_operation(|| std::fs::copy(src, dest))?;
+    #[cfg(windows)]
+    retry_file_operation(|| clear_readonly_tree(dest))?;
+    Ok(())
+}
+
 /// Copies `files` (plus manifest and licence files) from `src` into `target`
 /// atomically, recording `hash`.
 pub fn install_package(src: &Path, target: &Path, files: &[PathBuf], hash: &str) -> io::Result<()> {
@@ -166,24 +230,24 @@ pub fn install_package(src: &Path, target: &Path, files: &[PathBuf], hash: &str)
     let staging = parent.join(format!("{STAGING}{name}-{}", nonce()));
     let result = (|| {
         std::fs::create_dir_all(&staging)?;
-        std::fs::copy(src.join(ide_extension::MANIFEST_FILE), staging.join(ide_extension::MANIFEST_FILE))?;
+        copy_file(&src.join(ide_extension::MANIFEST_FILE), &staging.join(ide_extension::MANIFEST_FILE))?;
         for file in files {
             let to = staging.join(file);
             if let Some(dir) = to.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            std::fs::copy(src.join(file), to)?;
+            copy_file(&src.join(file), &to)?;
         }
-        for lic in LICENSE_FILES {
-            if src.join(lic).is_file() {
-                std::fs::copy(src.join(lic), staging.join(lic))?;
+        for name in LICENSE_FILES.iter().copied().chain([ide_extension::package::SIGNATURE_FILE]) {
+            if src.join(name).is_file() {
+                copy_file(&src.join(name), &staging.join(name))?;
             }
         }
         std::fs::write(staging.join(HASH_FILE), hash)?;
-        swap(&staging, target, |from, to| std::fs::rename(from, to))
+        swap(&staging, target, rename)
     })();
     if result.is_err() {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = remove_package_dir(&staging);
     }
     result
 }
@@ -205,9 +269,12 @@ fn read_pointer(root: &Path, name: &str) -> Option<String> {
 
 /// Replaces the pointer file `name` atomically.
 fn write_pointer(root: &Path, name: &str, version: &str) -> io::Result<()> {
-    let tmp = root.join(format!(".{name}.tmp"));
-    std::fs::write(&tmp, version)?;
-    std::fs::rename(&tmp, root.join(name))
+    use std::io::Write;
+
+    let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+    tmp.write_all(version.as_bytes())?;
+    let tmp = tmp.into_temp_path();
+    rename(&tmp, &root.join(name))
 }
 
 /// The directory of a plugin's active version under its `root`
@@ -236,10 +303,18 @@ fn migrate_flat(root: &Path, version_of: impl Fn(&Path) -> Option<String>) -> io
     let name = root.file_name().and_then(|n| n.to_str()).ok_or_else(|| io::Error::other("bad plugin directory"))?;
     // `.old-<name>-…` is restored by `recover` if this is interrupted.
     let old = parent.join(format!("{OLD}{name}-{}", nonce()));
-    std::fs::rename(root, &old)?;
-    std::fs::create_dir_all(root)?;
-    std::fs::rename(&old, root.join(&version))?;
-    write_pointer(root, ACTIVE_FILE, &version)
+    rename(root, &old)?;
+    if let Err(error) = std::fs::create_dir(root) {
+        rename(&old, root)?;
+        return Err(error);
+    }
+    let migrate = write_pointer(root, ACTIVE_FILE, &version).and_then(|()| rename(&old, &root.join(&version)));
+    if let Err(error) = migrate {
+        remove_package_dir(root)?;
+        rename(&old, root)?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Installs `files` of `src` as `<root>/<version>` and makes it the active
@@ -255,13 +330,38 @@ pub fn install_version(
     let version = version_dir(version)?;
     std::fs::create_dir_all(root)?;
     migrate_flat(root, version_of)?;
-    install_package(src, &root.join(version), files, hash)?;
-    let previous = read_pointer(root, ACTIVE_FILE).filter(|v| v != version);
-    if let Some(p) = &previous {
-        write_pointer(root, PREVIOUS_FILE, p)?;
+    let target = root.join(version);
+    let already_installed = target.try_exists()?;
+    install_package(src, &target, files, hash)?;
+    let active = read_pointer(root, ACTIVE_FILE);
+    if active.as_deref() == Some(version) {
+        return Ok(None);
     }
-    write_pointer(root, ACTIVE_FILE, version)?;
-    Ok(previous)
+    let previous = read_pointer(root, PREVIOUS_FILE);
+    let mut previous_written = false;
+    let activate = (|| {
+        if let Some(v) = &active {
+            write_pointer(root, PREVIOUS_FILE, v)?;
+            previous_written = true;
+        }
+        write_pointer(root, ACTIVE_FILE, version)
+    })();
+    if let Err(error) = activate {
+        if previous_written {
+            let restore = match previous {
+                Some(v) => write_pointer(root, PREVIOUS_FILE, &v),
+                None => retry_file_operation(|| std::fs::remove_file(root.join(PREVIOUS_FILE))),
+            };
+            if let Err(e) = restore {
+                tracing::warn!(path = %root.display(), "cannot restore previous plugin version pointer: {e}");
+            }
+        }
+        if !already_installed {
+            let _ = remove_package_dir(&target);
+        }
+        return Err(error);
+    }
+    Ok(active)
 }
 
 /// Makes `version` active again (rollback). The replaced version stays until [`prune`].
@@ -285,7 +385,7 @@ pub fn prune(root: &Path) {
         let path = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
         if path.is_dir() && !keep.contains(&name) {
-            let _ = std::fs::remove_dir_all(&path);
+            let _ = remove_package_dir(&path);
         }
     }
 }
@@ -304,7 +404,7 @@ fn swap(staging: &Path, target: &Path, rename: impl Fn(&Path, &Path) -> io::Resu
         rename(&old, target)?;
         return Err(e);
     }
-    if let Err(e) = std::fs::remove_dir_all(&old) {
+    if let Err(e) = remove_package_dir(&old) {
         tracing::warn!("removing the previous version {}: {e}", old.display());
     }
     Ok(())
@@ -323,21 +423,26 @@ pub fn recover(dir: &Path) {
         }
         let Some(file) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
         if file.starts_with(STAGING) {
-            let _ = std::fs::remove_dir_all(&path);
+            let _ = remove_package_dir(&path);
         } else if let Some(rest) = file.strip_prefix(OLD) {
             // `<name>-<nonce>-<pid>`: the name is everything before the last two parts.
             let parts: Vec<&str> = rest.rsplitn(3, '-').collect();
             let name = parts.get(2).copied().unwrap_or_default();
             let target = dir.join(name);
             // A layout migration interrupted after creating the new root: it is still empty.
-            if !name.is_empty() && target.is_dir() && active_dir(&target).is_none() {
-                let _ = std::fs::remove_dir_all(&target);
+            if !name.is_empty()
+                && target.is_dir()
+                && active_dir(&target).is_none()
+                && let Err(e) = remove_package_dir(&target)
+            {
+                tracing::warn!(path = %target.display(), "cannot restore interrupted plugin install: {e}");
+                continue;
             }
             if !name.is_empty() && !target.exists() {
                 tracing::warn!("restoring {} after an interrupted install", target.display());
-                let _ = std::fs::rename(&path, &target);
+                let _ = rename(&path, &target);
             } else {
-                let _ = std::fs::remove_dir_all(&path);
+                let _ = remove_package_dir(&path);
             }
         }
     }
@@ -459,6 +564,47 @@ mod tests {
         swap(&staging, &target, |a, b| std::fs::rename(a, b)).unwrap();
         assert_eq!(std::fs::read_to_string(target.join("v")).unwrap(), "2");
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1, "old version removed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reinstall_waits_for_old_package_file_and_cleans_readonly_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let root = tmp.path().join("plugins/p");
+        let version = root.join("1.0.0");
+        let manifest = ide_extension::MANIFEST_FILE;
+        let component = PathBuf::from("plugin.wasm");
+        let files = std::slice::from_ref(&component);
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join(manifest), "old manifest").unwrap();
+        std::fs::write(src.join(&component), "old bytes").unwrap();
+        install_version(&src, &root, "1.0.0", files, "old", |_| None).unwrap();
+
+        let old = version.join(&component);
+        let mut permissions = std::fs::metadata(&old).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&old, permissions.clone()).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(old).unwrap();
+        std::fs::write(src.join(manifest), "new manifest").unwrap();
+        std::fs::write(src.join(&component), "new bytes").unwrap();
+        std::fs::set_permissions(src.join(&component), permissions).unwrap();
+
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        let result = install_version(&src, &root, "1.0.0", files, "new", |_| None);
+        release.join().unwrap();
+        result.unwrap();
+        assert_eq!(active_dir(&root), Some(version.clone()));
+        assert_eq!(std::fs::read_to_string(version.join(&component)).unwrap(), "new bytes");
+        assert!(!std::fs::metadata(version.join(&component)).unwrap().permissions().readonly());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "old package cleaned up");
+        clear_readonly_tree(&src).unwrap();
     }
 
     #[test]

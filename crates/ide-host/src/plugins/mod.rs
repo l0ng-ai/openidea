@@ -396,6 +396,7 @@ pub struct PluginHost {
     project_policy: RwLock<ProjectPolicy>,
     engine: PluginEngine,
     plugins_dir: PathBuf,
+    unpacked_packages: Mutex<Vec<tempfile::TempDir>>,
     sink: Arc<dyn PluginEventSink>,
     limits: Limits,
     registry: Arc<ExtensionRegistry>,
@@ -550,6 +551,7 @@ impl PluginHost {
             engine: PluginEngine::new().map_err(IdeError::internal)?,
             ledger,
             plugins_dir,
+            unpacked_packages: Mutex::default(),
             sink,
             limits,
             registry,
@@ -1105,14 +1107,23 @@ impl PluginHost {
         let subject = Subject::Installed(id.clone());
         let old_grant = self.ledger.lock().get(&subject).cloned();
         self.unload(&id);
-        let previous = if same_dir {
-            std::fs::write(current.as_ref().expect("same dir").join(install::HASH_FILE), &hash)?;
-            None
+        let installed = if same_dir {
+            std::fs::write(current.as_ref().expect("same dir").join(install::HASH_FILE), &hash).map(|()| None)
         } else {
             let version_of = |d: &Path| Manifest::load(d).ok().map(|m| m.version);
-            let previous = install::install_version(src, &root, &version, &files, &hash, version_of)?;
-            market::copy_signature(src, &root.join(&version));
-            previous
+            install::install_version(src, &root, &version, &files, &hash, version_of)
+        };
+        let previous = match installed {
+            Ok(previous) => previous,
+            Err(error) => {
+                tracing::warn!(plugin = %id, %version, path = %root.display(), %error, "plugin installation failed");
+                if let Some(dir) = install::active_dir(&root) {
+                    self.load_dir(&dir, PluginSource::Installed, None);
+                    self.settle_dependents(&id);
+                }
+                self.changed();
+                return Err(error.into());
+            }
         };
         // Consent covers what the install page showed.
         let request = request_for(&subject, &pkg.manifest, &hash, &set.capabilities);
