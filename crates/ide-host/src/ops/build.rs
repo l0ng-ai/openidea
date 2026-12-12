@@ -123,6 +123,44 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
     model
 }
 
+/// The workspace model a reload publishes. Without its reply (`skip_model`), the members the
+/// reload did not run, and offline the reloaded one too (no snapshot sources to refresh), need
+/// only what publishing reads of them: their declared Maven projects.
+fn published_model(
+    root: &Path,
+    scopes: &[workspace::Scope],
+    tool: BuildTool,
+    build_dir: Option<&str>,
+    offline: bool,
+    skip_model: bool,
+) -> BuildModel {
+    if !skip_model || tool != BuildTool::Maven {
+        return workspace::load_scopes(root, scopes);
+    }
+    workspace::load_scopes_with(root, scopes, |scope| {
+        if !offline && workspace::selected(scope, root, tool, build_dir) {
+            load(&scope.root, &scope.cache, &scope.settings)
+        } else {
+            load_declared(&scope.root, &scope.cache, &scope.settings)
+        }
+    })
+}
+
+/// The Maven projects of [`load`] as their POMs declare them, without cached sync results or
+/// launch settings.
+fn load_declared(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
+    BuildModel {
+        maven: ide_build::load_declared_maven(
+            root,
+            cache,
+            ide_sdk::apply::maven_local_repository(root, settings),
+            &settings.languages.java.maven,
+            maven_jdk_version(root, settings),
+        ),
+        ..BuildModel::default()
+    }
+}
+
 /// The build model as [`sync_options`] syncs it: a load that differs in the JDK or the linked
 /// projects finds its own last sync out of date.
 pub(super) fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
@@ -671,7 +709,8 @@ fn cached_maven_sources(
 
 /// Runs Maven (`help:effective-pom dependency:tree`) or Gradle (`tasks --all`) in the
 /// background, reporting progress on `on_progress`; cancellable with `cancel_request(request)`.
-/// Returns the refreshed model; a failed build is reported in its `syncError`.
+/// Returns the refreshed model, none with `skip_model` (a reload of several members wants only
+/// the last one's); a failed build is reported in its `syncError`.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn build_sync(
@@ -683,7 +722,9 @@ pub async fn build_sync(
     profiles: Vec<String>,
     build_dir: Option<String>,
     on_progress: Channel<SyncProgress>,
-) -> IdeResult<BuildModel> {
+    // Clients before it send none.
+    #[default] skip_model: bool,
+) -> IdeResult<Option<BuildModel>> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     let token = host.begin_project_request(window, request);
@@ -749,7 +790,7 @@ pub async fn build_sync(
             }
         }
         let scopes = workspace::scopes(&p, &config)?;
-        let model = workspace::load_scopes(&p.root, &scopes);
+        let model = published_model(&p.root, &scopes, tool, build_dir.as_deref(), offline, skip_model);
         apply_source_encodings(&p, &model);
         let updates = workspace::update_files(&p.root, &scopes, &model, tool, None);
         let reimports = reimport_files(&p.root, &scopes, &model, tool, build_dir.as_deref(), offline);
@@ -823,7 +864,7 @@ pub async fn build_sync(
         if completion_token.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        Ok(model)
+        Ok((!skip_model).then_some(model))
     }
     .await;
     host.end_request(request);
@@ -1922,6 +1963,116 @@ mod reimport_tests {
         let files = |offline| reimport_files(&root, &scopes, &model, BuildTool::Maven, None, offline);
         assert_eq!(files(false), [root.join("pom.xml")]);
         assert!(files(true).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod published_model_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reload_without_its_reply_publishes_what_the_whole_model_would() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("workspace");
+        let pom = |dir: &Path, body: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(
+                dir.join("pom.xml"),
+                format!("<project><groupId>g</groupId>{body}<version>1</version></project>"),
+            )
+            .unwrap();
+        };
+        let reactor = base.join("reactor");
+        pom(
+            &reactor,
+            "<artifactId>parent</artifactId><packaging>pom</packaging><modules><module>a</module><module>hidden</module></modules>
+             <profiles><profile><id>extra</id><modules><module>extra</module></modules></profile></profiles>",
+        );
+        pom(
+            &reactor.join("a"),
+            "<artifactId>a</artifactId><properties><project.build.sourceEncoding>GBK</project.build.sourceEncoding></properties>",
+        );
+        pom(&reactor.join("hidden"), "<artifactId>hidden</artifactId>");
+        pom(&reactor.join("extra"), "<artifactId>extra</artifactId>");
+        let single = base.join("single");
+        pom(
+            &single,
+            "<artifactId>single</artifactId><properties><project.build.sourceEncoding>ISO-8859-15</project.build.sourceEncoding></properties>",
+        );
+        let mut hidden = Settings::default();
+        hidden.languages.java.maven.unlinked_projects = vec!["hidden/pom.xml".into()];
+        let scopes = [
+            workspace::Scope { root: reactor.clone(), cache: base.join("cache/reactor"), settings: hidden },
+            workspace::Scope { root: single.clone(), cache: base.join("cache/single"), settings: Settings::default() },
+        ];
+        ide_build::save_maven_profiles(&scopes[0].cache, &["extra".into()]).unwrap();
+        // A synced cache adds the resolved dependencies the declared projects leave out.
+        for (scope, artifacts) in scopes.iter().zip([&["parent", "a", "extra"][..], &["single"]]) {
+            let tree: String = artifacts
+                .iter()
+                .map(|a| {
+                    format!("[INFO] --- dependency:3.8.1:tree (default-cli) @ {a} ---\n[INFO] g:{a}:jar:1\n[INFO] \\- g:lib:jar:1-SNAPSHOT:compile\n")
+                })
+                .collect();
+            std::fs::write(scope.root.join("tree.txt"), tree).unwrap();
+            std::fs::write(scope.root.join("mvnw"), "#!/bin/sh\ncat \"$(dirname \"$0\")/tree.txt\"\n").unwrap();
+            std::fs::set_permissions(scope.root.join("mvnw"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            let current = load(&scope.root, &scope.cache, &scope.settings);
+            let profiles = ide_build::maven_profiles(&scope.cache);
+            let options = sync_options(&scope.root, &scope.settings, &current, true, &profiles);
+            ide_build::sync_maven(&scope.root, &scope.cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        }
+        let whole = workspace::load_scopes(&root, &scopes);
+        let resolved = whole.maven.as_ref().unwrap().projects.iter().filter(|p| !p.dependencies.is_empty()).count();
+        assert_eq!(resolved, 4, "every project has its synced dependencies");
+        let declared = |p: &ide_build::MavenProject| {
+            (p.pom.clone(), p.dir.clone(), p.project_root.clone(), p.modules.clone(), p.source_encoding.clone())
+        };
+        let projects = |m: &BuildModel| m.maven.as_ref().unwrap().projects.iter().map(declared).collect::<Vec<_>>();
+        assert_eq!(projects(&whole).len(), 4, "a, extra and the parent of the reactor, and the single project");
+        for member in [&reactor, &single] {
+            let dir = ide_core::ipc_path::to_ipc(member);
+            for offline in [true, false] {
+                let model = published_model(&root, &scopes, BuildTool::Maven, Some(&dir), offline, true);
+                assert_eq!(projects(&model), projects(&whole));
+                assert_eq!(
+                    source_encoding::pom_encodings(&root, &model),
+                    source_encoding::pom_encodings(&root, &whole)
+                );
+                for dir in [None, Some(dir.as_str())] {
+                    assert_eq!(
+                        workspace::update_files(&root, &scopes, &model, BuildTool::Maven, dir),
+                        workspace::update_files(&root, &scopes, &whole, BuildTool::Maven, dir),
+                    );
+                    assert_eq!(
+                        reimport_files(&root, &scopes, &model, BuildTool::Maven, dir, offline),
+                        reimport_files(&root, &scopes, &whole, BuildTool::Maven, dir, offline),
+                    );
+                }
+                // Online, the reloaded member's projects are whole: their snapshot sources are refreshed.
+                let own = |m: &BuildModel| {
+                    m.maven
+                        .clone()
+                        .unwrap()
+                        .projects
+                        .into_iter()
+                        .filter(|p| p.project_root.as_deref() == Some(&dir))
+                        .collect::<Vec<_>>()
+                };
+                if !offline {
+                    assert_eq!(own(&model), own(&whole));
+                }
+            }
+        }
+        assert_eq!(published_model(&root, &scopes, BuildTool::Maven, None, true, false), whole);
+        assert_eq!(
+            published_model(&root, &scopes, BuildTool::Gradle, None, true, true),
+            whole,
+            "Gradle publishes the whole model"
+        );
     }
 }
 

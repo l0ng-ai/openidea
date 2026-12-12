@@ -97,12 +97,7 @@ pub fn load_linked_with_jdk(
     gradle_settings: &ide_core::settings::GradleSettings,
     maven_jdk_version: Option<u32>,
 ) -> BuildModel {
-    let maven = maven::has_projects(root, settings).then(|| {
-        let activation =
-            maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
-        let repo = maven_repo.or_else(maven::default_local_repo);
-        let mut m = maven::load_with_activation(root, repo, &activation, &settings.linked_projects);
-        maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
+    let maven = load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version).map(|mut m| {
         // The user settings' profiles can be chosen too (`-P` applies to them as well).
         if let Some(settings_file) = maven::user_settings_file(root, settings) {
             for p in maven::settings_profiles(&settings_file) {
@@ -132,6 +127,25 @@ pub fn load_linked_with_jdk(
         .collect();
     sync::apply_sbt_dependencies(cache_dir, &mut sbt);
     BuildModel { maven, gradle, sbt }
+}
+
+/// The linked Maven projects of `root` as their POMs declare them under the profiles of the last
+/// sync: no user settings profiles and no cached sync results.
+pub fn load_declared_maven(
+    root: &Path,
+    cache_dir: &Path,
+    maven_repo: Option<PathBuf>,
+    settings: &ide_core::settings::MavenSettings,
+    maven_jdk_version: Option<u32>,
+) -> Option<MavenModel> {
+    maven::has_projects(root, settings).then(|| {
+        let activation =
+            maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
+        let repo = maven_repo.or_else(maven::default_local_repo);
+        let mut m = maven::load_with_activation(root, repo, &activation, &settings.linked_projects);
+        maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
+        m
+    })
 }
 
 /// Gradle project folders outside `root` as of the last sync (`includeFlat` siblings):

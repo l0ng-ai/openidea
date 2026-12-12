@@ -132,7 +132,15 @@ it("lists linked Maven projects and keeps duplicate profile choices and goal dir
   await act(async () => {
     await vi.advanceTimersByTimeAsync(PROFILE_RELOAD_DELAY_MS);
   });
-  expect(mocks.sync).toHaveBeenCalledWith("maven", expect.any(Number), false, ["local"], members[1], expect.anything());
+  expect(mocks.sync).toHaveBeenCalledWith(
+    "maven",
+    expect.any(Number),
+    false,
+    ["local"],
+    members[1],
+    expect.anything(),
+    false,
+  );
   const runs: { config: RunConfig; select?: boolean }[] = [];
   const off = registerAction({
     id: "run.runConfig",
@@ -180,6 +188,40 @@ it("reloads all Maven members with their own profile choices", async () => {
   ]);
 });
 
+it("asks only the last member of a Reload All for its model and keeps that one", async () => {
+  const stale: BuildModel = { ...model, maven: { ...model.maven!, syncError: "an earlier member's model" } };
+  // A server before `skipModel` returns every model: only the last one may land.
+  for (const first of [null, stale]) {
+    const fresh: BuildModel = { ...model };
+    mocks.sync.mockClear();
+    mocks.sync.mockResolvedValueOnce(first).mockResolvedValueOnce(fresh);
+    // oxlint-disable-next-line no-await-in-loop -- each case reloads on its own
+    await syncTool("maven");
+    expect(mocks.sync.mock.calls.map((c) => [c[4], c[6]])).toEqual([
+      [members[0], true],
+      [members[1], false],
+    ]);
+    expect(useBuild.getState().model).toBe(fresh);
+  }
+
+  // An attached primary project (no `projectRoot`) reloads every member, as before.
+  const attached: BuildModel = {
+    ...model,
+    maven: {
+      ...model.maven!,
+      projects: model.maven!.projects.map((p, i) => ({ ...p, projectRoot: i ? p.projectRoot : null })),
+    },
+  };
+  useBuild.setState({ model: attached });
+  mocks.sync.mockClear();
+  mocks.sync.mockResolvedValue(attached);
+  await syncTool("maven");
+  expect(mocks.sync.mock.calls.map((c) => [c[4], c[6]])).toEqual([
+    [null, false],
+    [members[1], false],
+  ]);
+});
+
 it("shows and runs duplicate Gradle tasks with each member's wrapper and refresh directory", async () => {
   const roots = gradleRoots(model.gradle ?? []);
   act(() =>
@@ -206,7 +248,15 @@ it("shows and runs duplicate Gradle tasks with each member's wrapper and refresh
   off();
   expect(runs[0]).toMatchObject({ cwd: members[1], command: `${members[1]}/gradlew`, args: ["test"] });
   await syncTool("gradle", members[1]);
-  expect(mocks.sync).toHaveBeenCalledWith("gradle", expect.any(Number), false, [], members[1], expect.anything());
+  expect(mocks.sync).toHaveBeenCalledWith(
+    "gradle",
+    expect.any(Number),
+    false,
+    [],
+    members[1],
+    expect.anything(),
+    false,
+  );
 });
 
 it("refreshes availability after workspace membership changes and does not load untrusted windows", async () => {

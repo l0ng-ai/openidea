@@ -199,6 +199,7 @@ async fn malicious_project_stays_editable_then_starts_in_place_after_trust() {
             vec![],
             None,
             ops::Channel::new(|_| {}),
+            false,
         )
     };
     assert!(sync().await.is_err(), "restricted build marker: {}", root.join("build.marker").exists());

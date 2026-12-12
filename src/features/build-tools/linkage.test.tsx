@@ -646,7 +646,15 @@ it("routes Reload to the chosen independent build", async () => {
   act(() => useBuild.setState({ model }));
   await executeAction("gradle.reload", { buildDir: "second" });
   await vi.waitFor(() =>
-    expect(mocks.sync).toHaveBeenCalledWith("gradle", expect.any(Number), false, [], "second", expect.anything()),
+    expect(mocks.sync).toHaveBeenCalledWith(
+      "gradle",
+      expect.any(Number),
+      false,
+      [],
+      "second",
+      expect.anything(),
+      false,
+    ),
   );
 });
 
@@ -732,7 +740,7 @@ it("offers builds found only in subfolders instead of syncing them on open", asy
   ]);
   offers[0]!.actions[0]!.run();
   await vi.waitFor(() =>
-    expect(mocks.sync).toHaveBeenCalledWith("maven", expect.any(Number), false, [], null, expect.anything()),
+    expect(mocks.sync).toHaveBeenCalledWith("maven", expect.any(Number), false, [], null, expect.anything(), false),
   );
 });
 

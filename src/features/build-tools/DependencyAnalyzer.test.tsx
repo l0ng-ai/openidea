@@ -292,6 +292,7 @@ describe("dependency analyzer for Gradle", () => {
         [],
         "linked",
         expect.anything(),
+        false,
       );
       expect(ipc.gradle).not.toHaveBeenCalled();
       expect(screen.getByRole("button", { name: "Configuration" })).toBeDisabled();

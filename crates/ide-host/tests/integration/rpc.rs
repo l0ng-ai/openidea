@@ -845,3 +845,40 @@ async fn custom_agents_are_saved_on_the_project_host() {
     invoke(&peer, "close_project", json!({})).await.unwrap();
     peer.kill();
 }
+
+/// A reload that drops its reply (`skipModel`, a Reload All member before the last) answers
+/// `null` over the protocol; a client that doesn't send the argument gets the model.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_build_sync_without_its_reply_answers_null() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let project = dunce::canonicalize(tmp.path()).unwrap().join("app");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("pom.xml"),
+        "<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version></project>",
+    )
+    .unwrap();
+    std::fs::write(project.join("mvnw"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(project.join("mvnw"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let base = tmp.path().join("server");
+    let peer_slot = Arc::new(OnceLock::new());
+    let host = Arc::new(Host::new(common::host_config(&base)));
+    host.trust.decide(&project, true, false).unwrap();
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(host, Dispatcher::standard(), peer_slot, sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let peer = Peer::connect(cr, cw, Arc::new(Client::default()));
+    let _: ServerInfo = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
+    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
+    let sync = |args: Value| {
+        let mut call = json!({ "tool": "maven", "request": 7, "offline": true, "profiles": [], "buildDir": null, "onProgress": { "$channel": 1 } });
+        call.as_object_mut().unwrap().extend(args.as_object().unwrap().clone());
+        invoke(&peer, "build_sync", call)
+    };
+    assert_eq!(sync(json!({ "skipModel": true })).await.unwrap(), Value::Null);
+    assert!(sync(json!({})).await.unwrap()["maven"]["projects"].is_array());
+}

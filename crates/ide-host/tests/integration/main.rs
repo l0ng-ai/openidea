@@ -30,6 +30,7 @@ mod java_build;
 mod jdtls_excluded_checkout;
 mod light_edit;
 mod maven_external;
+mod maven_reload_all;
 mod mcp;
 mod mcp_secrets;
 mod nav_inheritance;
