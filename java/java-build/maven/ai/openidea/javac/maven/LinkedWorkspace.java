@@ -76,8 +76,9 @@ public final class LinkedWorkspace implements WorkspaceReader {
         if (files == null) return null;
         if ("pom".equals(artifact.getExtension())) return files[0];
         if (!"jar".equals(artifact.getExtension())) return null;
-        boolean tests = "tests".equals(artifact.getClassifier()) || "test-jar".equals(artifact.getProperty("type", ""));
-        if (!tests && !artifact.getClassifier().isEmpty()) return null;
+        String classifier = artifact.getClassifier();
+        if (!classifier.isEmpty() && !"tests".equals(classifier)) return null;
+        boolean tests = "tests".equals(classifier) || "test-jar".equals(artifact.getProperty("type", ""));
         File dir = files[tests ? 2 : 1];
         if (dir != null) dir.mkdirs();
         return dir;

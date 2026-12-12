@@ -1904,19 +1904,25 @@ fn a_prepare_run_that_needs_a_linked_jar_as_an_archive_falls_back_to_the_install
 
 #[test]
 fn a_launch_keeps_a_classifier_jar_of_a_linked_project() {
-    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
-    let app = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(
-        "<version>1.0-SNAPSHOT</version></dependency>",
-        "<version>1.0-SNAPSHOT</version><classifier>extra</classifier></dependency>",
-    );
-    let projects = [("core", core.clone()), ("app", app)];
-    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
-    let installed = f.root.join(".repo/t/core/1.0-SNAPSHOT");
-    fs::copy(installed.join("core-1.0-SNAPSHOT.jar"), installed.join("core-1.0-SNAPSHOT-extra.jar")).unwrap();
-    let built = f.launch(false);
-    assert_eq!(built.failure, None, "{:?}", built.messages);
-    assert!(built.class_paths.iter().any(|p| p.ends_with("core-1.0-SNAPSHOT-extra.jar")), "{:?}", built.class_paths);
-    assert_eq!(run_app(&built.class_paths), "jar");
+    for (kind, classifier) in [("jar", "extra"), ("test-jar", "integration-tests")] {
+        let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+        let app = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(
+            "</dependency>",
+            &format!("<type>{kind}</type><classifier>{classifier}</classifier></dependency>"),
+        );
+        let projects = [("core", core.clone()), ("app", app)];
+        // The linked project has test output, but only the installed classifier jar supplies c.C.
+        let mut files = SOURCES.to_vec();
+        files.push(("core/src/test/java/c/T.java", "package c; public class T {}"));
+        let Some(f) = workspace(&projects, &[core], &files) else { return };
+        let installed = f.root.join(".repo/t/core/1.0-SNAPSHOT");
+        let jar = format!("core-1.0-SNAPSHOT-{classifier}.jar");
+        fs::copy(installed.join("core-1.0-SNAPSHOT.jar"), installed.join(&jar)).unwrap();
+        let built = f.launch(false);
+        assert_eq!(built.failure, None, "{kind}: {:?}", built.messages);
+        assert!(built.class_paths.iter().any(|p| p.ends_with(&jar)), "{:?}", built.class_paths);
+        assert_eq!(run_app(&built.class_paths), "jar");
+    }
 }
 
 /// A processor generating `a.Gen` whose `TEXT` is the Java expression `text`.
