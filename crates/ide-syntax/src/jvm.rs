@@ -71,23 +71,146 @@ fn annotation(node: Node, source: &str, name: &str) -> bool {
     })
 }
 
-fn exception_base(node: Node, source: &str) -> bool {
-    if matches!(node.kind(), "type_arguments" | "value_arguments" | "explicit_delegation") {
-        return false;
+/// The primary declaration and its single superclass edge, including explicit imports.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JvmTypeNames {
+    pub name: Option<String>,
+    super_name: Option<String>,
+    wildcard_imports: Vec<String>,
+}
+
+impl JvmTypeNames {
+    pub fn qualified_base(&self) -> Option<String> {
+        let base = self.super_name.as_deref()?;
+        if !base.contains('.')
+            && let Some((package, _)) = self.name.as_deref()?.rsplit_once('.')
+        {
+            return Some(format!("{package}.{base}"));
+        }
+        Some(base.to_owned())
     }
-    if matches!(node.kind(), "type_identifier" | "user_type" | "scoped_type_identifier") {
-        let name = if node.kind() == "user_type" || node.kind() == "scoped_type_identifier" {
-            node.named_children(&mut node.walk())
-                .filter(|n| matches!(n.kind(), "identifier" | "type_identifier"))
-                .last()
-                .map(|n| text(n, source))
-                .unwrap_or_default()
-        } else {
-            text(node, source)
-        };
-        return name.ends_with("Exception") || name.ends_with("Error") || name == "Throwable";
+
+    pub fn imported_base(&self, candidate: &str) -> bool {
+        candidate.rsplit_once('.').is_some_and(|(package, name)| {
+            self.super_name.as_deref() == Some(name) && self.wildcard_imports.iter().any(|s| s == package)
+        })
     }
-    node.named_children(&mut node.walk()).any(|n| exception_base(n, source))
+
+    /// Only known platform types can establish ancestry without an indexed source file.
+    /// An arbitrary class ending in Exception or Error need not extend Throwable.
+    pub fn extends_exception(&self) -> bool {
+        let Some(base) = self.super_name.as_deref() else { return false };
+        known_exception(base)
+            || (!base.contains('.') && self.wildcard_imports.iter().any(|p| known_exception(&format!("{p}.{base}"))))
+    }
+}
+
+fn known_exception(base: &str) -> bool {
+    let name = base.strip_prefix("java.lang.").or_else(|| base.strip_prefix("kotlin.")).unwrap_or(base);
+    matches!(
+        name,
+        "Throwable"
+            | "Exception"
+            | "RuntimeException"
+            | "Error"
+            | "AssertionError"
+            | "IllegalArgumentException"
+            | "IllegalStateException"
+            | "UnsupportedOperationException"
+            | "NullPointerException"
+            | "IndexOutOfBoundsException"
+            | "ReflectiveOperationException"
+            | "java.io.IOException"
+            | "java.io.UncheckedIOException"
+            | "java.io.FileNotFoundException"
+            | "java.io.EOFException"
+            | "java.io.InterruptedIOException"
+            | "java.util.NoSuchElementException"
+            | "java.util.ConcurrentModificationException"
+            | "java.util.concurrent.CancellationException"
+            | "java.util.concurrent.CompletionException"
+            | "java.util.concurrent.ExecutionException"
+            | "java.util.concurrent.TimeoutException"
+    )
+}
+
+fn type_name(node: Node<'_>, source: &str) -> Option<String> {
+    if matches!(node.kind(), "user_type" | "scoped_type_identifier" | "type_identifier")
+        && node.byte_range().len() > 1024
+    {
+        return None;
+    }
+    match node.kind() {
+        "identifier" | "type_identifier" => Some(text(node, source).trim_matches('`').to_owned()),
+        "scoped_type_identifier" | "user_type" => {
+            if children(node).iter().any(|n| n.kind() == "type_arguments") {
+                return None;
+            }
+            let names: Vec<_> = node.named_children(&mut node.walk()).filter_map(|n| type_name(n, source)).collect();
+            (!names.is_empty()).then(|| names.join("."))
+        }
+        "superclass" | "annotated_type" | "constructor_invocation" | "delegation_specifier" => {
+            node.named_children(&mut node.walk()).find_map(|n| type_name(n, source))
+        }
+        "delegation_specifiers" => {
+            // Kotlin can list an interface before its superclass constructor.
+            let specs = children(node);
+            specs
+                .iter()
+                .flat_map(|n| children(*n))
+                .find(|n| n.kind() == "constructor_invocation")
+                .and_then(|n| type_name(n, source))
+                .or_else(|| specs.iter().find_map(|n| type_name(*n, source)))
+        }
+        _ => None,
+    }
+}
+
+fn type_names(top: Node<'_>, node: Node<'_>, parts: &[Node<'_>], source: &str) -> JvmTypeNames {
+    let package = top
+        .named_children(&mut top.walk())
+        .find(|n| matches!(n.kind(), "package_declaration" | "package_header"))
+        .and_then(|n| {
+            n.named_children(&mut n.walk())
+                .find(|c| matches!(c.kind(), "identifier" | "scoped_identifier" | "qualified_identifier"))
+        })
+        .map(|n| text(n, source))
+        .unwrap_or_default();
+    let local = |name: &str| if package.is_empty() { name.to_owned() } else { format!("{package}.{name}") };
+    let name = node.child_by_field_name("name").map(|n| local(text(n, source).trim_matches('`')));
+    if parts.iter().any(|p| p.kind() == "type_parameters") {
+        return JvmTypeNames { name, ..Default::default() };
+    }
+    let mut wildcard_imports = Vec::new();
+    let super_name = parts
+        .iter()
+        .find(|n| matches!(n.kind(), "superclass" | "delegation_specifiers"))
+        .and_then(|n| type_name(*n, source))
+        .map(|base| {
+            if base.contains('.') {
+                return base;
+            }
+            for import in
+                top.named_children(&mut top.walk()).filter(|n| matches!(n.kind(), "import" | "import_declaration"))
+            {
+                let Some(path) = import.named_child(0) else { continue };
+                let full = text(path, source);
+                if text(import, source).contains('*') {
+                    wildcard_imports.push(full.to_owned());
+                    continue;
+                }
+                let short = import
+                    .named_child(1)
+                    .map(|alias| text(alias, source))
+                    .unwrap_or_else(|| full.rsplit('.').next().unwrap_or(full));
+                if short == base {
+                    wildcard_imports.clear();
+                    return full.to_owned();
+                }
+            }
+            base
+        });
+    JvmTypeNames { name, super_name, wildcard_imports }
 }
 
 fn members(node: Node<'_>) -> Vec<Node<'_>> {
@@ -197,9 +320,26 @@ impl StructureService {
         stem: &str,
         cancel: &CancellationToken,
     ) -> StructureResult<JvmPresentation> {
+        let (mut presentation, names) = self.jvm_declaration(snap, stem, cancel)?;
+        if matches!(presentation.kind, Some(JvmTypeKind::Class | JvmTypeKind::AbstractClass))
+            && names.extends_exception()
+            && !(presentation.kind == Some(JvmTypeKind::AbstractClass) && snap.language.as_str() == "kotlin")
+        {
+            presentation.kind = Some(JvmTypeKind::Exception);
+        }
+        Ok(presentation)
+    }
+
+    /// Read the display kind and its inheritance edge in one syntax pass.
+    pub fn jvm_declaration(
+        &self,
+        snap: &Snapshot,
+        stem: &str,
+        cancel: &CancellationToken,
+    ) -> StructureResult<(JvmPresentation, JvmTypeNames)> {
         self.run(snap, cancel, |cx| {
             if !matches!(cx.grammar, "java" | "kotlin") {
-                return Ok(JvmPresentation::default());
+                return Ok(Default::default());
             }
             let top = cx.tree.root_node();
             // A compact source file (Java 25, JEP 512): top-level methods belong to the file's implicit class.
@@ -209,7 +349,10 @@ impl StructureService {
                 .collect();
             if !methods.is_empty() {
                 let runnable = methods.iter().any(|n| java_main(*n, snap.text, false));
-                return Ok(JvmPresentation { kind: Some(JvmTypeKind::Class), runnable, ..Default::default() });
+                return Ok((
+                    JvmPresentation { kind: Some(JvmTypeKind::Class), runnable, ..Default::default() },
+                    JvmTypeNames::default(),
+                ));
             }
             let types: Vec<_> = top.named_children(&mut top.walk()).filter(|n| is_type(*n)).collect();
             let Some(node) = types
@@ -218,13 +361,12 @@ impl StructureService {
                 .or(types.first())
                 .copied()
             else {
-                return Ok(JvmPresentation::default());
+                return Ok(Default::default());
             };
             let parts = children(node);
             let modifiers = parts.iter().find(|n| n.kind() == "modifiers").copied();
             let has = |word| modifiers.is_some_and(|m| keyword(m, snap.text, word));
-            let supertype = parts.iter().find(|n| matches!(n.kind(), "superclass" | "delegation_specifiers"));
-            let exception = supertype.is_some_and(|s| exception_base(*s, snap.text));
+            let names = type_names(top, node, &parts, snap.text);
             let kind = match node.kind() {
                 "annotation_type_declaration" => JvmTypeKind::Annotation,
                 "interface_declaration" => JvmTypeKind::Interface,
@@ -234,8 +376,6 @@ impl StructureService {
                 _ if has("annotation") => JvmTypeKind::Annotation,
                 _ if has("enum") => JvmTypeKind::Enum,
                 _ if parts.iter().any(|n| n.kind() == "interface") => JvmTypeKind::Interface,
-                _ if cx.grammar == "kotlin" && has("abstract") => JvmTypeKind::AbstractClass,
-                _ if exception => JvmTypeKind::Exception,
                 _ if has("abstract") => JvmTypeKind::AbstractClass,
                 _ => JvmTypeKind::Class,
             };
@@ -258,7 +398,7 @@ impl StructureService {
             });
             let deprecated = modifiers.is_some_and(|m| annotation(m, snap.text, "Deprecated"))
                 || cx.grammar == "java" && javadoc_deprecated(node, snap.text);
-            Ok(JvmPresentation { kind: Some(kind), spring_boot, runnable, deprecated })
+            Ok((JvmPresentation { kind: Some(kind), spring_boot, runnable, deprecated }, names))
         })
     }
 }

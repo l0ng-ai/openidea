@@ -330,6 +330,24 @@ impl ProjectIndex {
         files.into_iter().map(|file| file.path.clone()).collect()
     }
 
+    /// Exact source candidates for a bounded lookup. Refuse a crowded basename
+    /// before collecting paths: truncation could hide an ambiguous declaration.
+    pub fn source_candidates(&self, name: &str, limit: usize) -> Option<Vec<PathBuf>> {
+        let data = self.shared.data.read();
+        let slots = data.slots_named(name);
+        if slots.len() > limit {
+            return None;
+        }
+        Some(
+            slots
+                .iter()
+                .filter_map(|&slot| data.files[slot as usize].as_ref())
+                .filter(|file| !file.ignored)
+                .map(|file| file.path.clone())
+                .collect(),
+        )
+    }
+
     /// Find exact basenames across the indexed workspace in O(matches) via the basename index.
     pub fn files_with_names(&self, names: &HashSet<&OsStr>) -> Vec<PathBuf> {
         if names.is_empty() {
