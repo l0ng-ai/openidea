@@ -208,6 +208,18 @@ describe("Markdown Live Preview — Phase 2 (rich WidgetType replacements)", () 
     expect(view.dom.textContent).toContain("E = mc^2");
   });
 
+  it("handles multiline images/links and unterminated backslash math lines safely without errors or stalls", () => {
+    const pixel = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+    const pathological = `$$${"\\".repeat(60)}`;
+    const doc = `![line1\nline2](${pixel})\n\n[label](https://example.com\n "title")\n\n${pathological}\n\nEnd`;
+    const started = performance.now();
+    const view = createLiveView(doc, { selection: doc.length });
+    expect(performance.now() - started).toBeLessThan(500);
+    // Multiline link keeps its opening bracket visible when its suffix spans a line break.
+    expect(view.dom.textContent).toContain("[label](https://example.com");
+    expect(view.dom.textContent).toContain("line1");
+  });
+
   it("renders Mermaid diagrams when unfocused and shows a live preview below when editing", async () => {
     const doc = "```mermaid\ngraph TD\n  A --> B\n```\n\nEnd";
     const view = createLiveView(doc, { selection: doc.length });

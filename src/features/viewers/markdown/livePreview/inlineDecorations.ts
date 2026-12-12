@@ -87,15 +87,19 @@ export function buildInlineDecorations(view: EditorView): DecorationSet {
     decos.push(deco.range(lineFrom));
   };
 
+  const doc = state.doc;
+  const sameLine = (from: number, to: number) => doc.lineAt(from).number === doc.lineAt(to).number;
+
   const addReplace = (from: number, to: number, deco: Decoration): boolean => {
     if (to <= from) return false;
+    // ViewPlugin replacements must never span a line break in CodeMirror 6.
+    if (!sameLine(from, to)) return false;
     if (overlapsAny(replacedSpans, from, to)) return false;
     replacedSpans.push({ from, to });
     decos.push(deco.range(from, to));
     return true;
   };
 
-  const doc = state.doc;
   const tree = syntaxTree(state);
 
   for (const { from: rangeFrom, to: rangeTo } of view.visibleRanges) {
@@ -246,7 +250,8 @@ export function buildInlineDecorations(view: EditorView): DecorationSet {
               attributes: href ? { "data-md-href": href, title: href } : {},
             });
             decos.push(linkDeco.range(openBracket.to, closeBracket.from));
-            if (!selectionOverlaps(state, from, to)) {
+            const suffixOnOneLine = closeBracket.from >= to || sameLine(closeBracket.from, to);
+            if (!selectionOverlaps(state, from, to) && suffixOnOneLine) {
               addReplace(openBracket.from, openBracket.to, hideDeco);
               if (closeBracket.from < to) addReplace(closeBracket.from, to, hideDeco);
             } else {
@@ -291,7 +296,7 @@ export function buildInlineDecorations(view: EditorView): DecorationSet {
           const closeBracket = marks.find((m) => state.sliceDoc(m.from, m.to) === "]");
           const alt = openMark && closeBracket ? state.sliceDoc(openMark.to, closeBracket.from) : "";
 
-          if (!selectionOverlaps(state, from, to)) {
+          if (!selectionOverlaps(state, from, to) && sameLine(from, to)) {
             addReplace(
               from,
               to,

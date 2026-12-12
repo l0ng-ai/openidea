@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { Text } from "@codemirror/state";
+import { markdownLanguage } from "@codemirror/lang-markdown";
 import {
+  MAX_TABLE_CELLS,
   escapeTableCell,
   formatCellChange,
   formatColumnAlignment,
@@ -16,15 +18,29 @@ import {
 const SAMPLE = [
   "| Name | Expression | Notes |",
   "| :--- | :---: | ---: |",
-  "| Alpha | `a | b` | first \\| row |",
-  "| Beta | $x | y$ | second |",
+  "| Alpha | `a \\| b` | first \\| row |",
+  "| Beta | $5 | second |",
 ].join("\n");
 
+function hasLezerTable(md: string): boolean {
+  const tree = markdownLanguage.parser.parse(md);
+  let found = false;
+  tree.iterate({
+    enter(node) {
+      if (node.name === "Table") {
+        found = true;
+        return false;
+      }
+    },
+  });
+  return found;
+}
+
 describe("GFM table model", () => {
-  it("splits pipe rows while respecting escapes, inline code, and inline math", () => {
-    const line = "| Alpha | `a | b` | $x | y$ | keep \\| pipe |";
+  it("splits pipe rows using GFM pipe boundaries so currency like $5 never swallows separators", () => {
+    const line = "| a | $5 | c | keep \\| pipe |";
     const segs = splitTableSegments(line).map((s) => line.slice(s.start, s.end).trim());
-    expect(segs).toEqual(["Alpha", "`a | b`", "$x | y$", "keep \\| pipe"]);
+    expect(segs).toEqual(["a", "$5", "c", "keep \\| pipe"]);
   });
 
   it("parses header, alignments, and body rows with accurate offsets", () => {
@@ -35,13 +51,20 @@ describe("GFM table model", () => {
     expect(parsed!.alignments).toEqual(["left", "center", "right"]);
     expect(parsed!.rows).toHaveLength(3);
     expect(parsed!.rows[0]!.map((c) => c.trimmed)).toEqual(["Name", "Expression", "Notes"]);
-    expect(parsed!.rows[1]!.map((c) => c.trimmed)).toEqual(["Alpha", "`a | b`", "first \\| row"]);
-    expect(parsed!.rows[2]!.map((c) => c.trimmed)).toEqual(["Beta", "$x | y$", "second"]);
+    expect(parsed!.rows[1]!.map((c) => c.trimmed)).toEqual(["Alpha", "`a \\| b`", "first \\| row"]);
+    expect(parsed!.rows[2]!.map((c) => c.trimmed)).toEqual(["Beta", "$5", "second"]);
   });
 
-  it("rejects non-table text", () => {
+  it("rejects non-table text and tables exceeding MAX_TABLE_CELLS before allocating cells", () => {
     expect(parseMarkdownTable("just a paragraph\nsecond line")).toBeNull();
     expect(parseMarkdownTable("| only header |")).toBeNull();
+
+    // 250 columns × 41 rows = 10,250 > MAX_TABLE_CELLS (10,000)
+    const cols = 250;
+    const header = `| ${Array.from({ length: cols }, (_, i) => `c${i}`).join(" | ")} |`;
+    const delim = `| ${Array.from({ length: cols }, () => "---").join(" | ")} |`;
+    const body = Array.from({ length: Math.ceil(MAX_TABLE_CELLS / cols) + 1 }, () => "| x |").join("\n");
+    expect(parseMarkdownTable(`${header}\n${delim}\n${body}`)).toBeNull();
   });
 
   it("applies minimal single-cell edits without touching sibling cells or rows", () => {
@@ -53,15 +76,16 @@ describe("GFM table model", () => {
       [
         "| Name | Expression | Notes |",
         "| :--- | :---: | ---: |",
-        "| Gamma | `a | b` | first \\| row |",
-        "| Beta | $x | y$ | second |",
+        "| Gamma | `a \\| b` | first \\| row |",
+        "| Beta | $5 | second |",
       ].join("\n"),
     );
   });
 
-  it("escapes raw pipes outside code/math and turns line breaks into <br>", () => {
-    expect(escapeTableCell("a | b\n`c | d`")).toBe("a \\| b<br>`c | d`");
-    expect(escapeTableCell("$x | y$ | z")).toBe("$x | y$ \\| z");
+  it("escapes literal pipes everywhere (including code and TeX spans) and turns line breaks into <br>", () => {
+    expect(escapeTableCell("a | b\n`c | d`")).toBe("a \\| b<br>`c \\| d`");
+    expect(escapeTableCell("$x | y$ | z")).toBe("$x \\| y$ \\| z");
+    expect(escapeTableCell("already \\| escaped")).toBe("already \\| escaped");
   });
 
   it("updates column alignment on the delimiter row only and toggles off when repeated", () => {
@@ -89,7 +113,7 @@ describe("GFM table model", () => {
     const deleted = formatDeleteRow(parsed, 1)!;
     const withoutRow = SAMPLE.slice(0, deleted.from) + deleted.insert + SAMPLE.slice(deleted.to);
     expect(withoutRow).toBe(
-      ["| Name | Expression | Notes |", "| :--- | :---: | ---: |", "| Beta | $x | y$ | second |"].join("\n"),
+      ["| Name | Expression | Notes |", "| :--- | :---: | ---: |", "| Beta | $5 | second |"].join("\n"),
     );
   });
 
@@ -107,6 +131,39 @@ describe("GFM table model", () => {
 
     const singleCol = parseMarkdownTable("| Only |\n| --- |\n| Val |", 0)!;
     expect(formatDeleteColumn(singleCol, 0)).toBeNull();
+  });
+
+  it("keeps outerless tables valid under the Lezer GFM parser after column edits", () => {
+    const outerless = ["A | B", "--- | ---", "x | y"].join("\n");
+    const parsed = parseMarkdownTable(outerless, 0)!;
+
+    // Insert column at right edge -> empty edge cell requires outer pipes to remain a valid GFM table.
+    const afterInsertRight = formatInsertColumn(parsed, 1).insert;
+    expect(hasLezerTable(afterInsertRight)).toBe(true);
+    expect(parseMarkdownTable(afterInsertRight, 0)?.alignments).toHaveLength(3);
+
+    // Delete column B -> 1-column table requires outer pipes to remain a valid GFM table.
+    const afterDeleteB = formatDeleteColumn(parsed, 1)!.insert;
+    expect(hasLezerTable(afterDeleteB)).toBe(true);
+    expect(parseMarkdownTable(afterDeleteB, 0)?.alignments).toHaveLength(1);
+
+    // Insert column in the middle -> outerless form stays unambiguous and is preserved.
+    const afterInsertMid = formatInsertColumn(parsed, 0).insert;
+    expect(afterInsertMid.startsWith("A |  | B")).toBe(true);
+    expect(hasLezerTable(afterInsertMid)).toBe(true);
+  });
+
+  it("preserves extra body cells outside the header column count on column insert and delete", () => {
+    const withExtra = ["| H1 | H2 |", "| --- | --- |", "| x | y | extra |"].join("\n");
+    const parsed = parseMarkdownTable(withExtra, 0)!;
+    expect(parsed.rows[1]!.map((c) => c.trimmed)).toEqual(["x", "y"]);
+    expect(parsed.rowExtras[1]).toEqual(["extra"]);
+
+    const afterInsert = formatInsertColumn(parsed, 0).insert;
+    expect(afterInsert.split("\n")[2]).toBe("| x |  | y | extra |");
+
+    const afterDelete = formatDeleteColumn(parsed, 0)!.insert;
+    expect(afterDelete.split("\n")[2]).toBe("| y | extra |");
   });
 
   it("deletes the full table cleanly including one trailing newline", () => {

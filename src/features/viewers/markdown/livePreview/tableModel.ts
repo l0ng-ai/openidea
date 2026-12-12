@@ -1,11 +1,16 @@
 /**
  * Pure GFM pipe-table parser and minimal-diff editor helpers for Markdown Live Preview.
  *
- * Cell splitting honours escaped pipes (`\|`), inline code spans (`` `a | b` ``), and
- * inline TeX math (`$a | b$`). Single-cell edits produce exact byte-range changes so
- * untouched cells and formatting stay lossless.
+ * Follows GFM table cell boundaries (splitting on unescaped `|` so currency like `$5`
+ * never swallows separators, and escaping literal `|` as `\|` on commit). Enforces a cell
+ * budget before allocating the grid, preserves extra body cells beyond the header column
+ * count on column edits, and emits outer pipes when an outerless edit would become
+ * ambiguous under GFM.
  */
 import type { Text } from "@codemirror/state";
+
+/** Maximum `rows * columns` expanded into an interactive table widget; larger tables stay as source. */
+export const MAX_TABLE_CELLS = 10_000;
 
 export type ColumnAlign = "none" | "left" | "center" | "right";
 
@@ -38,6 +43,8 @@ export interface ParsedTable {
   delimiterTo: number;
   /** Row 0 is the header row; rows 1..N are body rows. All rows are normalized to `colCount`. */
   rows: TableCellSpan[][];
+  /** Extra raw body cells beyond `colCount` (hidden by GFM, preserved across column mutations). */
+  rowExtras: string[][];
   /** Line ranges for each logical row (row 0 = header line, rows 1..N = body lines). */
   rowLines: Array<{ from: number; to: number }>;
 }
@@ -50,7 +57,7 @@ export interface TableEditResult {
   focusCol?: number;
 }
 
-/** Splits a GFM table line into cell segment ranges `[start, end)` relative to `line`. */
+/** Splits a GFM table line into cell segment ranges `[start, end)` at unescaped `|` boundaries. */
 export function splitTableSegments(line: string): Array<{ start: number; end: number }> {
   const lead = line.length - line.trimStart().length;
   const trail = line.trimEnd().length;
@@ -61,33 +68,13 @@ export function splitTableSegments(line: string): Array<{ start: number; end: nu
   let segStart = pos;
   const segments: Array<{ start: number; end: number }> = [];
 
-  let inBackticks = 0;
-  let inMath = false;
-
   while (pos < trail) {
     const ch = line[pos]!;
-    if (ch === "\\" && inBackticks === 0 && pos + 1 < trail) {
+    if (ch === "\\" && pos + 1 < trail) {
       pos += 2;
       continue;
     }
-    if (ch === "`") {
-      let run = 1;
-      while (pos + run < trail && line[pos + run] === "`") run++;
-      if (inBackticks === 0) inBackticks = run;
-      else if (inBackticks === run) inBackticks = 0;
-      pos += run;
-      continue;
-    }
-    if (ch === "$" && inBackticks === 0) {
-      if (!inMath && pos + 1 < trail && line[pos + 1] !== " " && line[pos + 1] !== "$") {
-        inMath = true;
-      } else if (inMath) {
-        inMath = false;
-      }
-      pos++;
-      continue;
-    }
-    if (ch === "|" && inBackticks === 0 && !inMath) {
+    if (ch === "|") {
       segments.push({ start: segStart, end: pos });
       segStart = pos + 1;
     }
@@ -122,7 +109,7 @@ function parseDelimiterCell(raw: string): ColumnAlign | null {
   return "none";
 }
 
-function parseRowCells(line: string, lineFrom: number, colCount: number): TableCellSpan[] {
+function parseRowCells(line: string, lineFrom: number, colCount: number): { cells: TableCellSpan[]; extras: string[] } {
   const segs = splitTableSegments(line);
   const cells: TableCellSpan[] = [];
   for (let i = 0; i < colCount; i++) {
@@ -141,7 +128,8 @@ function parseRowCells(line: string, lineFrom: number, colCount: number): TableC
       cells.push({ raw: "", trimmed: "", from: end, to: end, contentFrom: end, contentTo: end });
     }
   }
-  return cells;
+  const extras = segs.length > colCount ? segs.slice(colCount).map((seg) => line.slice(seg.start, seg.end).trim()) : [];
+  return { cells, extras };
 }
 
 /** Parses a GFM pipe table substring starting at `baseOffset` in the document. */
@@ -166,16 +154,26 @@ export function parseMarkdownTable(source: string, baseOffset = 0): ParsedTable 
   const colCount = Math.max(alignments.length, headerSegs.length);
   while (alignments.length < colCount) alignments.push("none");
 
+  // Enforce the expanded cell budget before padding rows or allocating cell records.
+  let rowCount = 1;
+  for (let i = 2; i < lines.length; i++) {
+    if (lines[i]!.trim()) rowCount++;
+  }
+  if (rowCount * colCount > MAX_TABLE_CELLS) return null;
+
   const lead = headerLine.slice(0, headerLine.length - headerLine.trimStart().length);
   const hasOuterPipes = headerLine.trimStart().startsWith("|");
 
   const rows: TableCellSpan[][] = [];
+  const rowExtras: string[][] = [];
   const rowLines: Array<{ from: number; to: number }> = [];
 
   let offset = baseOffset;
   const headerFrom = offset;
   const headerTo = offset + headerLine.length;
-  rows.push(parseRowCells(headerLine, headerFrom, colCount));
+  const parsedHeader = parseRowCells(headerLine, headerFrom, colCount);
+  rows.push(parsedHeader.cells);
+  rowExtras.push(parsedHeader.extras);
   rowLines.push({ from: headerFrom, to: headerTo });
   offset = headerTo + 1;
 
@@ -189,7 +187,9 @@ export function parseMarkdownTable(source: string, baseOffset = 0): ParsedTable 
     const lineTo = offset + line.length;
     offset = lineTo + 1;
     if (!line.trim()) continue;
-    rows.push(parseRowCells(line, lineFrom, colCount));
+    const parsedRow = parseRowCells(line, lineFrom, colCount);
+    rows.push(parsedRow.cells);
+    rowExtras.push(parsedRow.extras);
     rowLines.push({ from: lineFrom, to: lineTo });
   }
 
@@ -202,42 +202,23 @@ export function parseMarkdownTable(source: string, baseOffset = 0): ParsedTable 
     delimiterFrom,
     delimiterTo,
     rows,
+    rowExtras,
     rowLines,
   };
 }
 
-/** Escapes unescaped pipes outside inline code/math and converts newlines to `<br>` for a GFM table cell. */
+/** Escapes all unescaped `|` as `\|` (per GFM table rules, including code/TeX spans) and converts newlines to `<br>`. */
 export function escapeTableCell(text: string): string {
   const singleLine = text.replace(/\r?\n/g, "<br>");
   let out = "";
-  let inBackticks = 0;
-  let inMath = false;
   for (let i = 0; i < singleLine.length; i++) {
     const ch = singleLine[i]!;
-    if (ch === "\\" && inBackticks === 0 && i + 1 < singleLine.length) {
+    if (ch === "\\" && i + 1 < singleLine.length) {
       out += ch + singleLine[i + 1]!;
       i++;
       continue;
     }
-    if (ch === "`") {
-      let run = 1;
-      while (i + run < singleLine.length && singleLine[i + run] === "`") run++;
-      if (inBackticks === 0) inBackticks = run;
-      else if (inBackticks === run) inBackticks = 0;
-      out += singleLine.slice(i, i + run);
-      i += run - 1;
-      continue;
-    }
-    if (ch === "$" && inBackticks === 0) {
-      if (!inMath && i + 1 < singleLine.length && singleLine[i + 1] !== " " && singleLine[i + 1] !== "$") {
-        inMath = true;
-      } else if (inMath) {
-        inMath = false;
-      }
-      out += ch;
-      continue;
-    }
-    if (ch === "|" && inBackticks === 0 && !inMath) {
+    if (ch === "|") {
       out += "\\|";
     } else {
       out += ch;
@@ -264,23 +245,38 @@ function serializeRow(cells: readonly string[], lead: string, outerPipes: boolea
   return outerPipes ? `${lead}|${body}|` : `${lead}${cells.join(" | ")}`;
 }
 
+function needsExplicitOuterPipes(
+  rows: readonly (readonly string[])[],
+  colCount: number,
+  preferredOuterPipes: boolean,
+): boolean {
+  if (preferredOuterPipes || colCount <= 1) return true;
+  return rows.some((row) => !row[0]?.trim() || !row.at(-1)?.trim());
+}
+
 function serializeTable(
   rows: readonly (readonly string[])[],
   alignments: readonly ColumnAlign[],
   lead: string,
   outerPipes: boolean,
+  rowExtras?: readonly (readonly string[])[],
 ): string {
+  const fullRows = rows.map((row, idx) => {
+    const extras = rowExtras?.[idx];
+    return extras && extras.length ? [...row, ...extras] : row;
+  });
+  const useOuter = needsExplicitOuterPipes(fullRows, alignments.length, outerPipes);
   const out: string[] = [];
-  out.push(serializeRow(rows[0] ?? [], lead, outerPipes));
+  out.push(serializeRow(fullRows[0] ?? [], lead, useOuter));
   out.push(
     serializeRow(
       alignments.map((a) => delimiterToken(a)),
       lead,
-      outerPipes,
+      useOuter,
     ),
   );
-  for (let i = 1; i < rows.length; i++) {
-    out.push(serializeRow(rows[i]!, lead, outerPipes));
+  for (let i = 1; i < fullRows.length; i++) {
+    out.push(serializeRow(fullRows[i]!, lead, useOuter));
   }
   return out.join("\n");
 }
@@ -306,7 +302,8 @@ export function formatCellChange(
   if (cell.from === cell.to && cell.raw === "") {
     const line = table.rowLines[row]!;
     const cells = targetRow.map((c, idx) => (idx === col ? escaped : c.trimmed));
-    return { from: line.from, to: line.to, insert: serializeRow(cells, table.lead, table.hasOuterPipes) };
+    const useOuter = table.hasOuterPipes || cells.length <= 1 || !cells[0]?.trim() || !cells.at(-1)?.trim();
+    return { from: line.from, to: line.to, insert: serializeRow(cells, table.lead, useOuter) };
   }
 
   const needsLeadingSpace = table.hasOuterPipes || col > 0;
@@ -324,10 +321,11 @@ export function formatColumnAlignment(table: ParsedTable, col: number, align: Co
   if (col < 0 || col >= table.alignments.length) return null;
   const nextAlign: ColumnAlign = table.alignments[col] === align ? "none" : align;
   const nextAlignments = table.alignments.map((a, i) => (i === col ? nextAlign : a));
+  const useOuter = table.hasOuterPipes || nextAlignments.length <= 1;
   const line = serializeRow(
     nextAlignments.map((a) => delimiterToken(a)),
     table.lead,
-    table.hasOuterPipes,
+    useOuter,
   );
   return { from: table.delimiterFrom, to: table.delimiterTo, insert: line };
 }
@@ -339,7 +337,7 @@ export function formatInsertRow(table: ParsedTable, afterRow: number): TableEdit
   const blankRow = serializeRow(
     Array.from({ length: colCount }, () => ""),
     table.lead,
-    table.hasOuterPipes,
+    table.hasOuterPipes || colCount <= 1,
   );
   // Row 0 is above the delimiter line, so inserting after row 0 inserts after the delimiter line.
   const insertAt = clamped === 0 ? table.delimiterTo : table.rowLines[clamped]!.to;
@@ -368,7 +366,7 @@ export function formatDeleteRow(table: ParsedTable, row: number): TableEditResul
   };
 }
 
-/** Inserts a new empty column right after `afterCol`. */
+/** Inserts a new empty column right after `afterCol`, preserving extra body cells beyond `colCount`. */
 export function formatInsertColumn(table: ParsedTable, afterCol: number): TableEditResult {
   const insertIdx = Math.max(0, Math.min(afterCol + 1, table.alignments.length));
   const nextAlignments = [
@@ -383,13 +381,13 @@ export function formatInsertColumn(table: ParsedTable, afterCol: number): TableE
   return {
     from: table.from,
     to: table.to,
-    insert: serializeTable(nextRows, nextAlignments, table.lead, table.hasOuterPipes),
+    insert: serializeTable(nextRows, nextAlignments, table.lead, table.hasOuterPipes, table.rowExtras),
     focusRow: 0,
     focusCol: insertIdx,
   };
 }
 
-/** Deletes column `col` (refuses when only 1 column remains). */
+/** Deletes column `col` (refuses when only 1 column remains), preserving extra body cells beyond `colCount`. */
 export function formatDeleteColumn(table: ParsedTable, col: number): TableEditResult | null {
   if (table.alignments.length <= 1 || col < 0 || col >= table.alignments.length) return null;
   const nextAlignments = table.alignments.filter((_, i) => i !== col);
@@ -397,7 +395,7 @@ export function formatDeleteColumn(table: ParsedTable, col: number): TableEditRe
   return {
     from: table.from,
     to: table.to,
-    insert: serializeTable(nextRows, nextAlignments, table.lead, table.hasOuterPipes),
+    insert: serializeTable(nextRows, nextAlignments, table.lead, table.hasOuterPipes, table.rowExtras),
     focusRow: 0,
     focusCol: Math.min(col, nextAlignments.length - 1),
   };

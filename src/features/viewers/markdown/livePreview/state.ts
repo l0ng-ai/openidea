@@ -135,16 +135,46 @@ export function selectionCrossesOutside(state: EditorState, from: number, to: nu
   return false;
 }
 
-const SINGLE_LINE_DISPLAY_MATH = /^ {0,3}\$\$((?:\\[\s\S]|[^$\n]|\$(?!\$))+?)\$\$[ \t]*$/;
 const FENCE_DOLLAR_OPEN = /^ {0,3}\$\$[ \t]*$/;
+
+/** Linear-time matcher for single-line `$$...$$` display math (no backtracking on unterminated backslashes). */
+export function matchSingleLineDisplayMath(line: string): string | null {
+  let start = 0;
+  while (start < 3 && start < line.length && line[start] === " ") start++;
+  if (!line.startsWith("$$", start)) return null;
+  let i = start + 2;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "$" && line[i + 1] === "$") {
+      const trailing = line.slice(i + 2);
+      if (/^[ \t]*$/.test(trailing)) {
+        const inner = line.slice(start + 2, i).trim();
+        return inner.length > 0 ? inner : null;
+      }
+      return null;
+    }
+    i++;
+  }
+  return null;
+}
 
 /**
  * Finds display math blocks (`$$...$$` single-line or multi-line) in `doc`, skipping
- * any ranges inside fenced code blocks or tables.
+ * any ranges inside fenced code blocks or tables. Scans sorted intervals with a moving cursor.
  */
 export function findBlockMathRanges(doc: Text, skipRanges: readonly { from: number; to: number }[]): BlockMathRange[] {
   const ranges: BlockMathRange[] = [];
-  const isSkipped = (pos: number) => skipRanges.some((r) => pos >= r.from && pos <= r.to);
+  const sorted = skipRanges.length > 1 ? [...skipRanges].sort((a, b) => a.from - b.from || a.to - b.to) : skipRanges;
+  let skipIdx = 0;
+  const isSkipped = (pos: number): boolean => {
+    while (skipIdx < sorted.length && sorted[skipIdx]!.to < pos) skipIdx++;
+    const cur = sorted[skipIdx];
+    return cur !== undefined && pos >= cur.from && pos <= cur.to;
+  };
 
   let lineNo = 1;
   while (lineNo <= doc.lines) {
@@ -153,9 +183,9 @@ export function findBlockMathRanges(doc: Text, skipRanges: readonly { from: numb
       lineNo++;
       continue;
     }
-    const single = SINGLE_LINE_DISPLAY_MATH.exec(line.text);
-    if (single && single[1]!.trim()) {
-      ranges.push({ from: line.from, to: line.to, tex: single[1]!.trim() });
+    const single = matchSingleLineDisplayMath(line.text);
+    if (single !== null) {
+      ranges.push({ from: line.from, to: line.to, tex: single });
       lineNo++;
       continue;
     }

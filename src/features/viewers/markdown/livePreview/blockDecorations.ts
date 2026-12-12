@@ -25,18 +25,26 @@ import { parseMarkdownTable } from "./tableModel";
 import { TableWidget } from "./tableWidget";
 import { MathWidget, MermaidWidget, RawTableBannerWidget } from "./widgets";
 
+type CachedBlock =
+  | { kind: "table"; from: number; to: number; source: string; rows: number }
+  | { kind: "mermaid"; from: number; to: number; body: string; innerPos: number }
+  | { kind: "math"; from: number; to: number; tex: string; innerPos: number };
+
 export interface BlockDecorationState {
   decorations: DecorationSet;
   /** Document ranges currently replaced by block widgets (skipped by inline decorations). */
   replaced: readonly { from: number; to: number }[];
   /** Rendered (non-raw) GFM tables in document order, for keyboard entry from adjacent lines. */
   tables: readonly { from: number; to: number; rows: number }[];
+  /** Parsed block metadata cached until the document or syntax tree changes. */
+  blocks: readonly CachedBlock[];
 }
 
 const EMPTY_BLOCK_STATE: BlockDecorationState = {
   decorations: Decoration.none,
   replaced: [],
   tables: [],
+  blocks: [],
 };
 
 function fencedBody(state: EditorState, nodeFrom: number, nodeTo: number): { body: string; innerPos: number } {
@@ -59,19 +67,8 @@ function fencedBody(state: EditorState, nodeFrom: number, nodeTo: number): { bod
   };
 }
 
-function buildBlockDecorations(state: EditorState): BlockDecorationState {
-  if (!state.field(markdownLivePreviewField, false) || state.doc.length > HEAVY_LIMIT) {
-    return EMPTY_BLOCK_STATE;
-  }
-
-  const config = state.facet(livePreviewConfig);
-  const readOnly = Boolean(config.readOnly || state.readOnly);
-  const activeCell = state.field(activeTableCellField, false) ?? null;
-  const rawTable = state.field(rawTableField, false) ?? null;
-
-  const decos: Range<Decoration>[] = [];
-  const replaced: Array<{ from: number; to: number }> = [];
-  const tables: Array<{ from: number; to: number; rows: number }> = [];
+function scanBlocks(state: EditorState): CachedBlock[] {
+  const blocks: CachedBlock[] = [];
   const skipMathRanges: Array<{ from: number; to: number }> = [];
 
   syntaxTree(state).iterate({
@@ -80,34 +77,9 @@ function buildBlockDecorations(state: EditorState): BlockDecorationState {
         skipMathRanges.push({ from: node.from, to: node.to });
         const source = state.sliceDoc(node.from, node.to);
         const parsed = parseMarkdownTable(source, node.from);
-        if (!parsed) return false;
-
-        if (rawTable === node.from) {
-          decos.push(
-            Decoration.widget({
-              widget: new RawTableBannerWidget(node.from),
-              block: true,
-              side: -1,
-            }).range(node.from),
-          );
-          return false;
+        if (parsed) {
+          blocks.push({ kind: "table", from: node.from, to: node.to, source, rows: parsed.rows.length });
         }
-
-        if (selectionCrossesOutside(state, node.from, node.to)) {
-          return false;
-        }
-
-        const isActive = activeCell !== null && activeCell.tableFrom === node.from;
-        const activeRow = isActive ? activeCell.row : -1;
-        const activeCol = isActive ? activeCell.col : -1;
-        decos.push(
-          Decoration.replace({
-            widget: new TableWidget(node.from, node.to, source, activeRow, activeCol, readOnly),
-            block: true,
-          }).range(node.from, node.to),
-        );
-        replaced.push({ from: node.from, to: node.to });
-        tables.push({ from: node.from, to: node.to, rows: parsed.rows.length });
         return false;
       }
 
@@ -118,75 +90,104 @@ function buildBlockDecorations(state: EditorState): BlockDecorationState {
         if (lang !== "mermaid" && lang !== "math") return false;
 
         const { body, innerPos } = fencedBody(state, node.from, node.to);
-        const focused = selectionOverlapsLines(state, node.from, node.to);
-
-        if (lang === "mermaid") {
-          if (!focused && body.trim()) {
-            decos.push(
-              Decoration.replace({
-                widget: new MermaidWidget(body, innerPos, false),
-                block: true,
-              }).range(node.from, node.to),
-            );
-            replaced.push({ from: node.from, to: node.to });
-          } else if (body.trim()) {
-            decos.push(
-              Decoration.widget({
-                widget: new MermaidWidget(body, innerPos, true),
-                block: true,
-                side: 1,
-              }).range(node.to),
-            );
-          }
-          return false;
-        }
-
-        if (lang === "math") {
-          const tex = body.trim();
-          if (!focused && tex) {
-            decos.push(
-              Decoration.replace({
-                widget: new MathWidget(tex, true, innerPos, false),
-                block: true,
-              }).range(node.from, node.to),
-            );
-            replaced.push({ from: node.from, to: node.to });
-          } else if (tex) {
-            decos.push(
-              Decoration.widget({
-                widget: new MathWidget(tex, true, innerPos, true),
-                block: true,
-                side: 1,
-              }).range(node.to),
-            );
-          }
-          return false;
+        if (lang === "mermaid" && body.trim()) {
+          blocks.push({ kind: "mermaid", from: node.from, to: node.to, body, innerPos });
+        } else if (lang === "math" && body.trim()) {
+          blocks.push({ kind: "math", from: node.from, to: node.to, tex: body.trim(), innerPos });
         }
         return false;
       }
     },
   });
 
-  // Display math blocks (`$$...$$` single-line or multi-line)
-  const mathBlocks = findBlockMathRanges(state.doc, skipMathRanges);
-  for (const m of mathBlocks) {
-    const focused = selectionOverlapsLines(state, m.from, m.to);
-    const innerPos = Math.min(m.to, m.from + 2);
+  for (const m of findBlockMathRanges(state.doc, skipMathRanges)) {
+    blocks.push({ kind: "math", from: m.from, to: m.to, tex: m.tex, innerPos: Math.min(m.to, m.from + 2) });
+  }
+
+  return blocks;
+}
+
+function buildBlockDecorations(state: EditorState, cachedBlocks?: readonly CachedBlock[]): BlockDecorationState {
+  if (!state.field(markdownLivePreviewField, false) || state.doc.length > HEAVY_LIMIT) {
+    return EMPTY_BLOCK_STATE;
+  }
+
+  const blocks = cachedBlocks ?? scanBlocks(state);
+  const config = state.facet(livePreviewConfig);
+  const readOnly = Boolean(config.readOnly || state.readOnly);
+  const activeCell = state.field(activeTableCellField, false) ?? null;
+  const rawTable = state.field(rawTableField, false) ?? null;
+
+  const decos: Range<Decoration>[] = [];
+  const replaced: Array<{ from: number; to: number }> = [];
+  const tables: Array<{ from: number; to: number; rows: number }> = [];
+
+  for (const block of blocks) {
+    if (block.kind === "table") {
+      if (rawTable === block.from) {
+        decos.push(
+          Decoration.widget({
+            widget: new RawTableBannerWidget(block.from),
+            block: true,
+            side: -1,
+          }).range(block.from),
+        );
+        continue;
+      }
+      if (selectionCrossesOutside(state, block.from, block.to)) {
+        continue;
+      }
+      const isActive = activeCell !== null && activeCell.tableFrom === block.from;
+      const activeRow = isActive ? activeCell.row : -1;
+      const activeCol = isActive ? activeCell.col : -1;
+      decos.push(
+        Decoration.replace({
+          widget: new TableWidget(block.from, block.to, block.source, activeRow, activeCol, readOnly),
+          block: true,
+        }).range(block.from, block.to),
+      );
+      replaced.push({ from: block.from, to: block.to });
+      tables.push({ from: block.from, to: block.to, rows: block.rows });
+      continue;
+    }
+
+    const focused = selectionOverlapsLines(state, block.from, block.to);
+    if (block.kind === "mermaid") {
+      if (!focused) {
+        decos.push(
+          Decoration.replace({
+            widget: new MermaidWidget(block.body, block.innerPos, false),
+            block: true,
+          }).range(block.from, block.to),
+        );
+        replaced.push({ from: block.from, to: block.to });
+      } else {
+        decos.push(
+          Decoration.widget({
+            widget: new MermaidWidget(block.body, block.innerPos, true),
+            block: true,
+            side: 1,
+          }).range(block.to),
+        );
+      }
+      continue;
+    }
+
     if (!focused) {
       decos.push(
         Decoration.replace({
-          widget: new MathWidget(m.tex, true, innerPos, false),
+          widget: new MathWidget(block.tex, true, block.innerPos, false),
           block: true,
-        }).range(m.from, m.to),
+        }).range(block.from, block.to),
       );
-      replaced.push({ from: m.from, to: m.to });
+      replaced.push({ from: block.from, to: block.to });
     } else {
       decos.push(
         Decoration.widget({
-          widget: new MathWidget(m.tex, true, innerPos, true),
+          widget: new MathWidget(block.tex, true, block.innerPos, true),
           block: true,
           side: 1,
-        }).range(m.to),
+        }).range(block.to),
       );
     }
   }
@@ -195,6 +196,7 @@ function buildBlockDecorations(state: EditorState): BlockDecorationState {
     decorations: Decoration.set(decos, true),
     replaced,
     tables,
+    blocks,
   };
 }
 
@@ -204,15 +206,16 @@ export const blockDecorationsField = StateField.define<BlockDecorationState>({
     const wasEnabled = tr.startState.field(markdownLivePreviewField, false);
     const isEnabled = tr.state.field(markdownLivePreviewField, false);
     if (!isEnabled) return wasEnabled ? EMPTY_BLOCK_STATE : value;
+    const structureChanged = !wasEnabled || tr.docChanged || syntaxTree(tr.state) !== syntaxTree(tr.startState);
+    if (structureChanged) {
+      return buildBlockDecorations(tr.state);
+    }
     if (
-      !wasEnabled ||
-      tr.docChanged ||
       tr.selection ||
-      syntaxTree(tr.state) !== syntaxTree(tr.startState) ||
       tr.startState.field(activeTableCellField, false) !== tr.state.field(activeTableCellField, false) ||
       tr.startState.field(rawTableField, false) !== tr.state.field(rawTableField, false)
     ) {
-      return buildBlockDecorations(tr.state);
+      return buildBlockDecorations(tr.state, value.blocks);
     }
     return value;
   },
