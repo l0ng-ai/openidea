@@ -13510,5 +13510,6 @@
   "Can't move '{name}' to the Trash: {reason}. Delete it permanently?": "无法将 '{name}' 移到回收站：{reason}。要永久删除它吗？",
   "Can't move {count} items to the Trash: {reason}. Delete them permanently?": "无法将 {count} 个项目移到回收站：{reason}。要永久删除它们吗？",
   "This server's version may delete permanently if the Trash is unavailable. Update the server to be asked first.": "此版本的服务器在回收站不可用时可能会直接永久删除。更新服务器后会先询问。",
-  "This host has no Trash: the existing file is deleted permanently.": "此主机没有回收站：现有文件将被永久删除。"
+  "This host has no Trash: the existing file is deleted permanently.": "此主机没有回收站：现有文件将被永久删除。",
+  "Excluded by {source}": "由 {source} 排除"
 }
