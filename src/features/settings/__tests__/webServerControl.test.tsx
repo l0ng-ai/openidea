@@ -1,7 +1,9 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type WebServerStatus } from "@/platform/ipc";
+import { registerActions } from "@/platform/actions";
+import { settingsActions } from "../actions";
 
 const calls = {
   status: vi.fn(),
@@ -45,7 +47,17 @@ function section() {
   return screen.findByRole("region", { name: "Server" });
 }
 
+let disposeActions: (() => void) | null = null;
+
+beforeEach(() => {
+  // The page dispatches the real `webServer.start`/`webServer.stop` actions; without
+  // them `executeAction` returns false and the IPC mocks below are never reached.
+  disposeActions = registerActions(settingsActions(() => {}));
+});
+
 afterEach(() => {
+  disposeActions?.();
+  disposeActions = null;
   vi.clearAllMocks();
 });
 
