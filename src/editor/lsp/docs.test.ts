@@ -73,6 +73,11 @@ describe("Quick Documentation signatures", () => {
     ["kotlin", `data class Record(\n  ${long}\n)`],
     ["kotlin", `data class Record(${long}`],
     ["kotlin", `data class Record @Inject(a, b) constructor(${long})`],
+    [
+      "kotlin",
+      'data class RawExample(val first: String = """x", y""", val second: String = """p", q""", val third: Int = 1)',
+    ],
+    ["kotlin", 'data class Template(val first: String = "${join("a, b")}", val second: String = "example")'],
     ["kotlin", `class Record(${long})`],
     ["scala", `data class Record(${long})`],
   ])("keeps %s code as received for %s", async (language, text) => {
