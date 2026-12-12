@@ -42,7 +42,7 @@ pub use private::create_private_dir;
 pub use rules::ExcludeMatcher;
 #[cfg(windows)]
 pub use watch::RecursiveWatchSet;
-pub use watch::{WatchMode, Watcher};
+pub use watch::{WatchMode, WatchScope, Watcher};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -428,6 +428,9 @@ pub struct FsBatch {
     /// them: a code generator's output reaches a running server without a restart, while
     /// the rest of the build folder stays out of the project's views and index.
     pub generated: PathChanges,
+    /// The OS dropped events (FSEvents "must scan subdirs" during a large checkout, inotify
+    /// queue overflow): files in this scope may have changed without being listed above.
+    pub rescan: Option<WatchScope>,
 }
 
 /// Files created, modified or removed in one batch.
@@ -464,6 +467,7 @@ impl FsBatch {
             && self.ignored_changes.is_empty()
             && self.ignore_rules.is_empty()
             && self.generated.is_empty()
+            && self.rescan.is_none()
     }
 }
 
