@@ -161,6 +161,8 @@ pub struct Project {
     excluded_dirs: Mutex<Option<ExcludedDirs>>,
     /// Bumped when an input of [`Self::exclude_globs`] on disk may have changed (a build or workspace file).
     exclusions_epoch: Arc<std::sync::atomic::AtomicU64>,
+    /// [`groovy_exclusions_key`] the language servers were last configured with.
+    groovy_exclusions: Arc<Mutex<Vec<String>>>,
     /// Keeps `ide_sdk::libraries` watcher-backed caches active while `watcher` is healthy.
     pub(crate) _library_watch: Arc<Mutex<Option<ide_sdk::libraries::WatchedLibraryRoot>>>,
     /// A LightEdit window's loose files ([`Host::open_light`]): global settings only,
@@ -559,25 +561,38 @@ impl Host {
                         Some(member) if member != window_root => build_cache.join(crate::project::project_key(member)),
                         _ => build_cache.clone(),
                     };
-                    // The window's own exclusions, else those of the member the server runs in.
-                    // A member's own list is anchored at the member, unlike `Project::exclude_globs_in`'s fallback.
-                    let excludes = if root == window_root {
+                    // As External Libraries leaves them out: in the window's folder, the window's
+                    // exclusions matched from there (see `Project::root_of`); in a project the
+                    // window's walk doesn't reach (attached from outside it, or in a folder it skips,
+                    // as the index has it), that project's own list, anchored at the project.
+                    let (excludes_root, excludes) = if root.starts_with(window_root)
+                        && !ide_index::walk_skips(window_root, root)
+                    {
                         // Cloned: the computation reads build files.
                         let (detected, external, members) = (
                             detected_roots.read().clone(),
                             external_roots.read().clone(),
                             member_excludes.read().clone(),
                         );
-                        project_exclude_globs(root, &effective, &detected, &external, &members)
+                        (
+                            window_root,
+                            project_exclude_globs(window_root, &settings.effective(), &detected, &external, &members),
+                        )
                     } else {
                         let members = member_excludes.read().clone();
-                        root_globs(&settings.effective(), &members, root).unwrap_or_else(|| {
+                        let own = root_globs(&settings.effective(), &members, root).unwrap_or_else(|| {
                             exclude_globs(root, &effective, &ide_workspace::roots::detect(root), &BTreeMap::new())
-                        })
+                        });
+                        (root, own)
                     };
                     let excludes = dir_matcher(&excludes);
-                    let classpath = crate::ops::java::groovy_classpath(root, &cache, &effective, &excludes);
-                    set_groovy_classpath(cfg, classpath);
+                    let classpath = crate::ops::java::groovy_classpath(
+                        root,
+                        &cache,
+                        &effective,
+                        (excludes_root.as_path(), &excludes),
+                    );
+                    set_groovy_classpath(cfg, classpath, &effective);
                 }
                 ide_sdk::apply::server_protocol_overrides(cfg, &effective);
                 // After the overrides: the PHP version they may set decides the storage.
@@ -756,6 +771,7 @@ impl Host {
         let vcs_status_flight: Arc<VcsStatusFlight> = Arc::default();
         let libraries_flight: Arc<LibrariesFlight> = Arc::default();
         let exclusions_epoch: Arc<std::sync::atomic::AtomicU64> = Arc::default();
+        let groovy_exclusions = Arc::new(Mutex::new(groovy_exclusions_key(&excludes, &member_excludes.read())));
         let library_watch: Arc<Mutex<Option<ide_sdk::libraries::WatchedLibraryRoot>>> = Arc::default();
         let watcher = {
             let files_events_active = files_events_active.clone();
@@ -763,6 +779,7 @@ impl Host {
             let vcs_status_flight = vcs_status_flight.clone();
             let libraries_flight = libraries_flight.clone();
             let exclusions_epoch = exclusions_epoch.clone();
+            let groovy_exclusions = groovy_exclusions.clone();
             let library_watch = library_watch.clone();
             let window = window.to_owned();
             let kotlin_bridge = kotlin_bridge.clone();
@@ -958,7 +975,11 @@ impl Host {
                             if let Some(watcher) = watcher_weak.get().and_then(std::sync::Weak::upgrade) {
                                 watcher.set_excludes(&fresh_excludes);
                             }
+                            let key = groovy_exclusions_key(&fresh_excludes, &members);
+                            drop(members);
+                            // After the write: the settings hook reads the detected roots.
                             *detected_roots.write() = fresh;
+                            reconfigure_on_exclusion_change(&lsp, &groovy_exclusions, key);
                             sink.emit(IdeEvent::ProjectRootsChanged { root: root.clone().into() });
                         }
                     }
@@ -1221,6 +1242,7 @@ impl Host {
             libraries_flight,
             excluded_dirs: Mutex::default(),
             exclusions_epoch,
+            groovy_exclusions,
             _library_watch: library_watch,
             files_events_active,
             light: false,
@@ -1668,6 +1690,7 @@ impl Host {
             libraries_flight: Arc::default(),
             excluded_dirs: Mutex::default(),
             exclusions_epoch: Arc::default(),
+            groovy_exclusions: Arc::default(),
             _library_watch: Arc::default(),
             files_events_active: Arc::new(AtomicBool::new(false)),
             light: true,
@@ -2708,6 +2731,8 @@ impl Project {
             index_roots(&self.root, roots.clone(), &settings, &self.member_excludes.read()),
             excludes.clone(),
         );
+        let key = groovy_exclusions_key(&excludes, &self.member_excludes.read());
+        reconfigure_on_exclusion_change(&self.lsp, &self.groovy_exclusions, key);
         self.watcher.set_excludes(&excludes);
         let mut watchers = self.content_watchers.lock();
         watchers.retain(|(p, _)| roots.contains(p));
@@ -2851,9 +2876,40 @@ fn member_excludes(settings: &SettingsStore, root: &Path) -> BTreeMap<PathBuf, V
         .collect()
 }
 
+/// What groovy-language-server's classpath leaves out: the window's excluded folders and those
+/// each workspace project marked (absolute: a member may lie outside the window's folder).
+fn groovy_exclusions_key(globs: &[String], members: &BTreeMap<PathBuf, Vec<String>>) -> Vec<String> {
+    let mut key = globs.to_vec();
+    for (dir, own) in members {
+        key.extend(own.iter().map(|g| format!("{}{g}", dir.display())));
+    }
+    key
+}
+
+/// Reconfigures the language servers when the excluded folders change, wherever they changed from,
+/// while a server configured with them runs: groovy-language-server's classpath leaves them out,
+/// PHPantom indexes without them. Computing groovy's classpath walks the libraries, so other
+/// windows don't pay for it.
+fn reconfigure_on_exclusion_change(lsp: &Arc<LspManager>, last: &Mutex<Vec<String>>, key: Vec<String>) {
+    if std::mem::replace(&mut *last.lock(), key.clone()) != key
+        && lsp.servers().iter().any(|s| s.name == "groovy-language-server" || s.name == "phpantom")
+    {
+        lsp.reconfigure_soon();
+    }
+}
+
 /// Sets groovy-language-server's classpath, an empty one too: a reconfigure sends these settings
 /// without restarting, so leaving them out would keep the libraries of the previous classpath.
-fn set_groovy_classpath(cfg: &mut ide_language::LanguageServerConfig, classpath: Vec<String>) {
+/// An empty one leaves a classpath set in the server's initialization options to the server.
+fn set_groovy_classpath(
+    cfg: &mut ide_language::LanguageServerConfig,
+    classpath: Vec<String>,
+    settings: &ide_core::settings::Settings,
+) {
+    let own = settings.language_servers.get(&cfg.name).and_then(|ls| ls.initialization_options.as_ref());
+    if classpath.is_empty() && own.is_some_and(|o| o.pointer("/groovy/classpath").is_some()) {
+        return;
+    }
     let mut settings = cfg.settings.take().filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
     ide_sdk::apply::merge(&mut settings, serde_json::json!({ "groovy": { "classpath": classpath } }));
     cfg.settings = Some(settings);
@@ -3828,9 +3884,29 @@ mod maven_linkage_tests {
         let mut cfg: ide_language::LanguageServerConfig =
             serde_json::from_value(serde_json::json!({ "name": "groovy-language-server", "command": "groovy" }))
                 .unwrap();
-        super::set_groovy_classpath(&mut cfg, vec!["/lib/a.jar".into()]);
-        super::set_groovy_classpath(&mut cfg, Vec::new());
+        let settings = ide_core::settings::Settings::default();
+        super::set_groovy_classpath(&mut cfg, vec!["/lib/a.jar".into()], &settings);
+        super::set_groovy_classpath(&mut cfg, Vec::new(), &settings);
         assert_eq!(cfg.settings, Some(serde_json::json!({ "groovy": { "classpath": [] } })));
+    }
+
+    #[test]
+    fn an_empty_groovy_classpath_leaves_the_one_set_in_initialization_options() {
+        let mut cfg: ide_language::LanguageServerConfig =
+            serde_json::from_value(serde_json::json!({ "name": "groovy-language-server", "command": "groovy" }))
+                .unwrap();
+        let settings: ide_core::settings::Settings = serde_json::from_value(serde_json::json!({
+            "languageServers": { "groovy-language-server": {
+                "initializationOptions": { "groovy": { "classpath": ["/opt/acme/api.jar"] } }
+            } }
+        }))
+        .unwrap();
+        super::set_groovy_classpath(&mut cfg, Vec::new(), &settings);
+        ide_sdk::apply::server_protocol_overrides(&mut cfg, &settings);
+        let sent = cfg.settings.clone().unwrap_or_default();
+        let init = serde_json::to_value(&cfg.initialization_options).unwrap();
+        assert!(sent.pointer("/groovy/classpath").is_none(), "{sent}");
+        assert_eq!(init.pointer("/groovy/classpath"), Some(&serde_json::json!(["/opt/acme/api.jar"])));
     }
 
     #[test]

@@ -2571,6 +2571,24 @@ fn libraries_include_nested_packages_and_refresh_after_install() {
 }
 
 #[test]
+fn libraries_skip_a_walk_that_starts_in_a_skipped_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("node_modules/dep")).unwrap();
+    std::fs::write(root.join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
+    let skip_dir = |dir: &Path| dir == root;
+    let groups = crate::libraries::project_libraries_stream(
+        root,
+        &Settings::default(),
+        &[],
+        &skip_dir,
+        &ide_core::CancellationToken::new(),
+        &|_| {},
+    );
+    assert!(!groups.iter().flat_map(|g| &g.roots).any(|r| r.path.0.starts_with(root)), "{groups:?}");
+}
+
+#[test]
 fn libraries_skip_workspace_members_in_skipped_folders() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

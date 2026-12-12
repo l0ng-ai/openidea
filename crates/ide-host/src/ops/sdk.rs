@@ -1048,13 +1048,6 @@ mod tests {
         host.close_project("b");
     }
 
-    #[test]
-    fn excluded_files_reconfigure_language_servers() {
-        // The groovy server's classpath leaves out excluded folders (Project Structure changes reconfigure too).
-        assert!(crate::ops::project::reaches_servers_as_settings("files.exclude"));
-        assert!(crate::ops::project::reaches_servers_as_settings("files.ignoredNames"));
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn project_libraries_skip_folders_a_nested_workspace_project_excludes() {
         let temp = tempfile::tempdir().unwrap();

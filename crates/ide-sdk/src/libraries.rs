@@ -177,6 +177,10 @@ pub fn project_libraries_stream(
 
 fn library_project_roots(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, cancel: &CancellationToken) -> Vec<PathBuf> {
     use ide_core::project_roots::{SEARCH_DEPTH, discover_matching_skipping, expand_members, node_workspace_members};
+    // The walk itself never skips where it starts.
+    if skip_dir(root) {
+        return Vec::new();
+    }
     let mut roots = discover_matching_skipping(root, SEARCH_DEPTH, false, cancel, skip_dir, |dir| {
         [
             "package.json",
