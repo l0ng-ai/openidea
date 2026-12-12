@@ -917,6 +917,20 @@ export class DocModel {
       if (outline) next[info.path] = outline;
       return next;
     }, true);
+    // Save As keeps the views mounted. Publish their new paths together, including
+    // the active handle that the native window title follows.
+    useEditorRegistry.setState(({ editors, active }) => {
+      const next = new Set(editors);
+      for (const slot of this.slots) {
+        const old = slot.handle;
+        if (!old) continue;
+        slot.handle = { ...old, ctx: this.ctx() };
+        next.delete(old);
+        next.add(slot.handle);
+        if (active === old) active = slot.handle;
+      }
+      return { editors: next, active };
+    });
     _emitEditorEvent({ type: "docSaved", doc: this.doc, path: this.path });
   }
 
