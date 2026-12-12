@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { inForeground } from "@/editor/lsp/foreground";
 
 const calls: string[] = [];
 /** The editor at the caret (`null`: none, as for a search from outside an editor). */
@@ -16,6 +17,10 @@ vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
   return { ...actual, commands: { ...actual.commands, lspReferences } };
 });
+vi.mock("@/workbench/contributions", async (orig) => ({
+  ...(await orig<typeof import("@/workbench/contributions")>()),
+  toolWindowService: () => ({ show: () => {} }),
+}));
 vi.mock("@/platform/keymap", async (orig) => ({
   ...(await orig<typeof import("@/platform/keymap")>()),
   shortcutLabel: (id: string) => (id === "find.showUsages" ? "⌥⌘F7" : ""),
@@ -48,8 +53,10 @@ vi.mock("./usages", async (orig) => ({
   showUsageResults: (a: unknown) => showUsageResults(a),
 }));
 
+const { IpcError } = await import("@/platform/ipc");
 const { UsagesPopup, filterUsages, setUsagesPopupPreview, usageLocations } = await import("./UsagesPopup");
-const { showUsagesPopup, useUsagesPopup, dismissUsagesPopup, setUsagesPopupScope } = await import("./usages");
+const { findUsages, showUsagesPopup, useUsagesPopup, dismissUsagesPopup, setUsagesPopupScope, resetUsages } =
+  await import("./usages");
 
 const usage = (path: string, line: number, text: string) => ({ path, line, col: 0, endCol: 3, text });
 const groups = [
@@ -332,6 +339,46 @@ it("preserves an exact multiline semantic range when transferring to Find", () =
   expect(
     usageLocations([{ path: "/Bean.java", usages: [{ ...usage("/Bean.java", 1, "b.value()"), sourceLocation }] }]),
   ).toEqual([sourceLocation]);
+});
+
+it.each([
+  ["Find Usages", findUsages],
+  ["Show Usages", showUsagesPopup],
+])("%s holds foreground priority until the search settles", async (_, run) => {
+  let finish!: () => void;
+  referenceResponse.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve({ locations: [loc], incomplete: null });
+    }),
+  );
+  const started = lspReferences.mock.calls.length;
+  const pending = run();
+  try {
+    await vi.waitFor(() => expect(lspReferences).toHaveBeenCalledTimes(started + 1));
+    expect(inForeground()).toBe(true);
+  } finally {
+    finish();
+    await pending;
+    resetUsages();
+  }
+  expect(inForeground()).toBe(false);
+});
+
+it("stops loading when the current Show Usages request is cancelled", async () => {
+  let cancel!: (error: unknown) => void;
+  referenceResponse.mockReturnValueOnce(
+    new Promise((_, reject) => {
+      cancel = reject;
+    }),
+  );
+  const pending = showUsagesPopup();
+  try {
+    await vi.waitFor(() => expect(useUsagesPopup.getState()).toMatchObject({ open: true, loading: true }));
+  } finally {
+    cancel(new IpcError({ kind: "cancelled", message: "cancelled", data: null }));
+    await pending;
+  }
+  expect(useUsagesPopup.getState()).toMatchObject({ open: false, loading: false });
 });
 
 it("does not reopen after dismissal or let a superseded response replace a newer popup", async () => {

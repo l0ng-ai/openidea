@@ -4,6 +4,7 @@ import { Channel } from "@tauri-apps/api/core";
 import type { ClassifiedReference, ReferenceAccess, ReferenceKind, Location, References, RequestId } from "@/bindings";
 import { contributedUsages, editorsFor } from "@/editor/api";
 import { clearLineTokens } from "@/editor/lineTokens";
+import { foreground } from "@/editor/lsp/foreground";
 import { showPendingHint } from "@/editor/lsp/hint";
 import { incompleteNote } from "@/editor/lsp/lsp";
 import { dedupeLocations } from "@/editor/lsp/navigation";
@@ -456,15 +457,17 @@ async function searchUsages(
     const request = nextRequestId();
     inflight.set(id, request);
     try {
-      const { groups, note, librariesSkipped } = await inDocument((caret) =>
-        fetchUsages(
-          caret,
-          request,
-          (found) => {
-            if (inflight.get(id) === request)
-              replaceUsageTab(id, { ...loading, groups: found.groups, note: found.note });
-          },
-          libraries,
+      const { groups, note, librariesSkipped } = await foreground(() =>
+        inDocument((caret) =>
+          fetchUsages(
+            caret,
+            request,
+            (found) => {
+              if (inflight.get(id) === request)
+                replaceUsageTab(id, { ...loading, groups: found.groups, note: found.note });
+            },
+            libraries,
+          ),
         ),
       );
       const scope = searchedScope(libraries, librariesSkipped, widenable);
@@ -514,7 +517,7 @@ export async function showUsageResults(arg: unknown) {
 export function dismissUsagesPopup() {
   if (popupRequest !== null) void commands.cancelRequest(popupRequest).catch(() => {});
   popupRequest = null;
-  useUsagesPopup.setState({ open: false });
+  useUsagesPopup.setState({ open: false, loading: false });
 }
 
 /** How long Show Usages waits for all usages before it opens with those found so far. */
@@ -590,15 +593,17 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
   const timer = setTimeout(openEarly, EARLY_POPUP_DELAY_MS);
   const again = shortcutLabel("find.showUsages");
   try {
-    const { groups, note, librariesSkipped } = await fetchUsages(
-      c,
-      request,
-      (partial) => {
-        if (!usageCount(partial.groups)) return;
-        found = partial;
-        if (early) openEarly();
-      },
-      libraries,
+    const { groups, note, librariesSkipped } = await foreground(() =>
+      fetchUsages(
+        c,
+        request,
+        (partial) => {
+          if (!usageCount(partial.groups)) return;
+          found = partial;
+          if (early) openEarly();
+        },
+        libraries,
+      ),
     ).finally(() => {
       clearTimeout(timer);
       pending();
@@ -658,10 +663,10 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     else if (scope === "libraries") hint("Only one usage in Project and Libraries", "info", counted);
     else hint("Only one usage in Project Files", "info", counted);
   } catch (e) {
-    if (popupRequest !== request || isCancelled(e)) return;
+    if (popupRequest !== request) return;
     if (early && !shown && !reopened) useUsagesPopup.setState({ open: false, loading: false });
     else if (early || reopened) useUsagesPopup.setState({ loading: false });
-    reportError(e);
+    if (!isCancelled(e)) reportError(e);
   } finally {
     if (popupRequest === request) popupRequest = null;
   }
