@@ -41,6 +41,7 @@ import { HexViewer } from "./HexViewer";
 import { MediaViewer } from "./MediaViewer";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
 import { registerMarkdownLiveSource } from "./markdown/live";
+import { registerMarkdownLivePreview } from "./markdown/livePreview";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
 import type { LayoutMode } from "./layoutModes";
 import { registerSvgLiveSource } from "./svg/live";
@@ -127,6 +128,18 @@ function layoutTarget(arg: unknown): { tabId: string; set: (tabId: string, mode:
   return null;
 }
 
+function markdownLiveTarget(arg: unknown): string | null {
+  if (typeof arg === "string") {
+    if (svgModes.useModes.getState().byTab[arg] || rstModes.useModes.getState().byTab[arg]) return null;
+    return arg;
+  }
+  const editor = activeEditor();
+  const path = editor?.ctx.path ?? "";
+  if (!editor?.tabId) return null;
+  if (isMarkdownPath(path) || useMarkdownModes.getState().byTab[editor.tabId]) return editor.tabId;
+  return null;
+}
+
 function markdownActions(): Action[] {
   const mode = (id: string, title: string, m: LayoutMode, icon: string): Action => ({
     id,
@@ -143,6 +156,19 @@ function markdownActions(): Action[] {
   });
   return [
     mode("markdown.editorOnly", "Editor Only", "editor", "editor-only"),
+    {
+      id: "markdown.livePreview",
+      title: "Live Preview",
+      category: "Markdown",
+      icon: "live-preview",
+      keywords: ["markdown", "live", "preview", "wysiwyg", "layout"],
+      when: "textEditorActive",
+      enabled: ({ arg }) => !!markdownLiveTarget(arg),
+      run: ({ arg }) => {
+        const tabId = markdownLiveTarget(arg);
+        if (tabId) setMarkdownMode(tabId, "live");
+      },
+    },
     mode("markdown.editorAndPreview", "Editor and Preview", "split", "editor-preview"),
     mode("markdown.previewOnly", "Preview Only", "preview", "preview-only"),
     {
@@ -238,6 +264,7 @@ export function activate(): () => void {
       findBarInSource: true,
     }),
     registerMarkdownLiveSource(),
+    registerMarkdownLivePreview(),
     registerTextEditorWrapper({
       id: "viewers.svg",
       fallback: true,

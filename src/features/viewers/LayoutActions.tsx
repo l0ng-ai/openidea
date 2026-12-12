@@ -1,9 +1,20 @@
 import { IconButton } from "@/ui";
 import type { LayoutMode } from "./layoutModes";
+import type { MarkdownLayoutMode } from "./markdown/modes";
 import styles from "./markdown/Markdown.module.css";
 
-/** Editor Only / Editor and Preview / Preview Only buttons of a text editor with a preview. */
-export function LayoutActions({ tabId, mode, label }: { tabId: string; mode: LayoutMode; label: string }) {
+/** Editor Only / (Live Preview) / Editor and Preview / Preview Only buttons of a text editor with a preview. */
+export function LayoutActions({
+  tabId,
+  mode,
+  label,
+  livePreview = false,
+}: {
+  tabId: string;
+  mode: LayoutMode | MarkdownLayoutMode;
+  label: string;
+  livePreview?: boolean;
+}) {
   return (
     <div className={styles.layoutActions} role="toolbar" aria-label={label}>
       <IconButton
@@ -15,6 +26,17 @@ export function LayoutActions({ tabId, mode, label }: { tabId: string; mode: Lay
         actionArg={tabId}
         pressed={mode === "editor"}
       />
+      {livePreview && (
+        <IconButton
+          icon="live-preview"
+          iconSize={16}
+          size="small"
+          title="Live Preview"
+          action="markdown.livePreview"
+          actionArg={tabId}
+          pressed={mode === "live"}
+        />
+      )}
       <IconButton
         icon="editor-preview"
         iconSize={16}

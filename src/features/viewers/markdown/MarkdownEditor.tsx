@@ -35,7 +35,7 @@ import {
 import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { useToolWindowLayout, viewModeOf } from "@/workbench/toolwindows/store";
-import { editorsFor, setShownLine } from "@/editor/api";
+import { editorsFor, setShownLine, useEditorRegistry } from "@/editor/api";
 import { POINTER_DRAG_SLOP } from "@/editor/core/cm/prefs";
 import { highlightInto } from "@/editor/lsp/markdown";
 import {
@@ -82,6 +82,7 @@ import type { renderMathSvg } from "./mathSvg";
 import { renderParallelMath } from "./parallelMathSvg";
 import { modeOf, pinMarkdownMode, useMarkdownModes } from "./modes";
 import { MarkdownLayoutActions } from "./MarkdownLayoutActions";
+import { syncMarkdownLivePreview } from "./livePreview";
 import {
   ANCHOR_PREFIX,
   createMarkdownMarkupRenderer,
@@ -181,10 +182,25 @@ export function MarkdownEditor({
   const tabError = useTabErrors((s) => s[tabId]);
   const shown = usePaneShown();
   const stacked = useMarkdownPreviewLayout() === "stacked";
-  const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
+  const sourcePath = usePreviewSourcePath(path, tabId, shown && (mode === "split" || mode === "preview"));
   useEffect(() => pinMarkdownMode(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
+
+  const livePreviewEnabled = mode === "live" && !tabError;
+  useLayoutEffect(() => {
+    const apply = () => {
+      const el = editorRef.current;
+      const editors = useEditorRegistry.getState().editors;
+      for (const ed of editors) {
+        if (ed.tabId === tabId || (el && ed.view.dom && el.contains(ed.view.dom))) {
+          syncMarkdownLivePreview(ed.view, livePreviewEnabled);
+        }
+      }
+    };
+    apply();
+    return useEditorRegistry.subscribe(apply);
+  }, [livePreviewEnabled, tabId]);
 
   const active = useTabs((s) => s.panes[s.activePane]?.active === tabId);
   const previewOnly = mode === "preview" && !tabError;
@@ -275,7 +291,7 @@ export function MarkdownEditor({
           </div>
         </SplitPanel>
         {mode === "split" && <SplitHandle aria-label={tx("Resize Markdown preview")} />}
-        {mode !== "editor" && (
+        {mode !== "editor" && mode !== "live" && (
           <SplitPanel id="preview" style={{ overflow: "hidden" }} {...splitBounds}>
             <Suspense
               fallback={
