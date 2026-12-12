@@ -151,6 +151,19 @@ describe("GFM table model", () => {
     const afterInsertMid = formatInsertColumn(parsed, 0).insert;
     expect(afterInsertMid.startsWith("A |  | B")).toBe(true);
     expect(hasLezerTable(afterInsertMid)).toBe(true);
+
+    // Clearing an existing edge cell in an outerless header row rewrites that row with outer pipes.
+    const clearEdge = formatCellChange(parsed, 0, 1, "")!;
+    const afterClearEdge = outerless.slice(0, clearEdge.from) + clearEdge.insert + outerless.slice(clearEdge.to);
+    expect(afterClearEdge.split("\n")[0]).toBe("| A |  |");
+    expect(hasLezerTable(afterClearEdge)).toBe(true);
+
+    // Deleting col 0 when col 1 starts with Markdown block syntax (`# b`) emits outer pipes.
+    const withBlockLead = ["a | # b | c", "--- | --- | ---", "x | y | z"].join("\n");
+    const parsedBlock = parseMarkdownTable(withBlockLead, 0)!;
+    const afterDeleteLead = formatDeleteColumn(parsedBlock, 0)!.insert;
+    expect(afterDeleteLead.split("\n")[0]).toBe("| # b | c |");
+    expect(hasLezerTable(afterDeleteLead)).toBe(true);
   });
 
   it("preserves extra body cells outside the header column count on column insert and delete", () => {

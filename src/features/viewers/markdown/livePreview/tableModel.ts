@@ -245,13 +245,26 @@ function serializeRow(cells: readonly string[], lead: string, outerPipes: boolea
   return outerPipes ? `${lead}|${body}|` : `${lead}${cells.join(" | ")}`;
 }
 
+const LEADING_BLOCK_SYNTAX = /^(?:#{1,6}(?:[ \t]|$)|>|[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|`{3,}|~{3,}|<)/;
+
+function startsWithBlockSyntax(cell: string): boolean {
+  return LEADING_BLOCK_SYNTAX.test(cell.trimStart());
+}
+
+function rowNeedsOuterPipes(cells: readonly string[], colCount: number, preferredOuterPipes: boolean): boolean {
+  if (preferredOuterPipes || colCount <= 1) return true;
+  const first = cells[0]?.trim() ?? "";
+  const last = cells.at(-1)?.trim() ?? "";
+  return !first || !last || startsWithBlockSyntax(first);
+}
+
 function needsExplicitOuterPipes(
   rows: readonly (readonly string[])[],
   colCount: number,
   preferredOuterPipes: boolean,
 ): boolean {
   if (preferredOuterPipes || colCount <= 1) return true;
-  return rows.some((row) => !row[0]?.trim() || !row.at(-1)?.trim());
+  return rows.some((row) => rowNeedsOuterPipes(row, colCount, false));
 }
 
 function serializeTable(
@@ -298,11 +311,17 @@ export function formatCellChange(
   const escaped = escapeTableCell(nextRaw.trim());
   if (escaped === cell.trimmed) return null;
 
-  // If the source row had fewer pipes than `colCount`, rewrite just that row cleanly.
-  if (cell.from === cell.to && cell.raw === "") {
+  const isEdgeCol = col === 0 || col === targetRow.length - 1;
+  const breaksOuterless =
+    !table.hasOuterPipes && ((!escaped && isEdgeCol) || (col === 0 && startsWithBlockSyntax(escaped)));
+
+  // If the source row had fewer pipes than `colCount`, or editing an outerless edge cell would
+  // make the row ambiguous under GFM, rewrite just that row cleanly (with explicit outer pipes when needed).
+  if ((cell.from === cell.to && cell.raw === "") || breaksOuterless) {
     const line = table.rowLines[row]!;
-    const cells = targetRow.map((c, idx) => (idx === col ? escaped : c.trimmed));
-    const useOuter = table.hasOuterPipes || cells.length <= 1 || !cells[0]?.trim() || !cells.at(-1)?.trim();
+    const extras = table.rowExtras[row] ?? [];
+    const cells = [...targetRow.map((c, idx) => (idx === col ? escaped : c.trimmed)), ...extras];
+    const useOuter = rowNeedsOuterPipes(cells, table.alignments.length, table.hasOuterPipes);
     return { from: line.from, to: line.to, insert: serializeRow(cells, table.lead, useOuter) };
   }
 
