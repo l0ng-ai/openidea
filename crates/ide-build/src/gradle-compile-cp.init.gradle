@@ -59,6 +59,11 @@ def report = { Project project, String scope ->
 if (isolated && gradle.parent == null) gradle.ext.openideaReports = new java.util.concurrent.ConcurrentLinkedQueue()
 def evaluated = new java.util.concurrent.ConcurrentLinkedQueue()
 if (isolated) gradle.afterProject { p ->
+    // Gradle selects this task by name across all subprojects. Fall back before any
+    // user-defined task of the same name (or its dependencies) can execute.
+    if (p.gradle.parent == null && p.tasks.names.contains('openideaCompileCp')) {
+        throw new GradleException("Task openideaCompileCp already exists in ${p.path}")
+    }
     evaluated << p
     if (p != p.rootProject || p.gradle.parent != null) return
     def reports = top.ext.openideaReports

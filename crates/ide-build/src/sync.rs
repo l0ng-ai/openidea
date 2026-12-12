@@ -278,8 +278,6 @@ fn hash_files(files: &[PathBuf]) -> String {
     hash_contents(files, |f| std::fs::read(f).unwrap_or_default())
 }
 
-/// Like IDEA's auto-import CRC: editing a comment or reformatting a build script
-/// does not make the last sync stale.
 /// Identifies the scripts run with Isolated Projects kept: a build they failed on is tried again with newer ones.
 fn isolated_scripts_key() -> String {
     let text = format!("{MODEL_INIT_SCRIPT}{}", gradle::CANONICAL_PATHS_SCRIPT);
@@ -306,6 +304,8 @@ pub(crate) fn isolated_projects_failed(root: &Path, cache: &Path, model: &Gradle
         .is_ok_and(|stamp| Some(stamp) == isolated_failed_stamp(root, &model.dir, &reported_gradle_projects(&cache)))
 }
 
+/// Like IDEA's auto-import CRC: editing a comment or reformatting a build script
+/// does not make the last sync stale.
 pub(crate) fn hash_gradle_files(files: &[PathBuf]) -> String {
     hash_contents(files, |f| {
         let text = std::fs::read_to_string(f).unwrap_or_default();
@@ -656,7 +656,7 @@ pub fn sync_gradle_model(
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    let mut isolated_failed = isolated && known_failing;
+    let mut isolated_failed = false;
     // No report with Isolated Projects kept (a Gradle too old for the script, a build that disables
     // `tasks`, a violation of its own, a broken build): read it with Isolated Projects off, as before.
     // Remembered until the build files change, so a failing build pays for the second run once.
@@ -680,6 +680,11 @@ pub fn sync_gradle_model(
         test_tasks: true,
     };
     write_cache(&cache_dir, GRADLE_CACHE, &cache)?;
+    // A fallback alone tells us nothing about isolated mode. Keep the original stamp so a
+    // changed or missing project report invalidates it on the next sync or probe.
+    if isolated && known_failing {
+        return Ok(());
+    }
     let stamp = cache_dir.join(ISOLATED_FAILED);
     match isolated_failed.then(|| isolated_failed_stamp(root, &model.dir, &cache.projects)).flatten() {
         Some(text) => std::fs::write(&stamp, text)?,

@@ -1412,6 +1412,17 @@ done
         sync().unwrap();
         let calls = fs::read_to_string(root.join("calls")).unwrap();
         assert_eq!(calls.split_whitespace().collect::<Vec<_>>().join(" "), "ip plain plain plain");
+
+        // A failed fallback loses the computed project from the latest report. Its build file
+        // must not silently drop out of the failure stamp and keep isolated syncs disabled.
+        let working = fs::read_to_string(&wrapper).unwrap();
+        fs::write(&wrapper, "#!/bin/sh\necho plain >> calls\nexit 1\n").unwrap();
+        sync().unwrap();
+        fs::write(&wrapper, working).unwrap();
+        write(root, "extra/build.gradle", "plugins { id 'java' }\nversion = '2'");
+        sync().unwrap();
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(calls.split_whitespace().collect::<Vec<_>>().join(" "), "ip plain plain plain plain ip plain");
     }
 
     /// The classpath probe leaves Isolated Projects on (#8261) but configures the build every time, as
@@ -1458,8 +1469,17 @@ done
         assert_eq!(fs::read_to_string(root.join("configured.txt")).unwrap(), "xx", "a probe reused the cache");
         write(root, "gradle.properties", "org.gradle.daemon=false\n");
         assert_eq!(classpath(), stored);
-        // A root project with a task of the probe's name: probed as before.
         write(root, "gradle.properties", ISOLATED);
+        // A name collision must never run a user task, even in a subproject.
+        write(
+            root,
+            "lib/build.gradle",
+            "plugins { id 'java' }\ndef marker = file('ran')\ntasks.register('openideaCompileCp') { doLast { marker.text = 'yes' } }\n",
+        );
+        assert_eq!(classpath(), stored);
+        assert!(!root.join("lib/ran").exists());
+        write(root, "lib/build.gradle", "plugins { id 'java' }\n");
+        // A root project with a task of the probe's name: probed as before.
         write(root, "build.gradle", "tasks.register('openideaCompileCp')\n");
         assert_eq!(classpath(), stored);
     }
@@ -1481,7 +1501,11 @@ done
                 let mut words = request.split_whitespace();
                 let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or("/"));
                 let unavailable = down.load(std::sync::atomic::Ordering::SeqCst);
-                let body = if unavailable { None } else { fs::read(dir.join(path.trim_start_matches('/'))).ok() };
+                let relative = Path::new(path.trim_start_matches('/'));
+                let body = (!unavailable
+                    && relative.components().all(|c| matches!(c, std::path::Component::Normal(_))))
+                .then(|| fs::read(dir.join(relative)).ok())
+                .flatten();
                 let status = match (&body, unavailable) {
                     (_, true) => "503 Service Unavailable",
                     (Some(_), _) => "200 OK",
