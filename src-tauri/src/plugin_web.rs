@@ -2,9 +2,10 @@
 //! (`<plugin id>/<revision>/<path>`, see `ide_host::plugins::web`).
 //!
 //! Pages run in a sandboxed frame (an opaque origin), so every response allows
-//! any origin to read it (module scripts and fonts are fetched in CORS mode),
-//! and is immutable: the revision in the URL changes with the installed
-//! package. HTML gets a CSP of its own, in case a page navigates its frame to
+//! any origin to read it (module scripts and fonts are fetched in CORS mode).
+//! Files of installed packages are immutable: the revision in the URL changes
+//! with the package and on reload. Linked and project plugins change on disk,
+//! so their files are revalidated. HTML gets a CSP of its own, in case a page navigates its frame to
 //! one: still sandboxed, still no network. A page whose declaration lists
 //! `frames` (API 1.16) may also embed those origins the user granted; its HTML
 //! is revalidated, since the grants can change while the revision stays.
