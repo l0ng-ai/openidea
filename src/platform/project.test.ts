@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getContext } from "./context";
 import { executeAction, isActionKeyEnabled, registerAction } from "./actions";
 import { commands } from "./ipc";
-import { dirname, openProject, relativeDir, useProject } from "./project";
+import { dirname, openProject, provideProjectDraftFlush, relativeDir, useProject } from "./project";
 import { confirmProjectTrust } from "./projectTrust";
 
 vi.mock("./projectTrust", () => ({ confirmProjectTrust: vi.fn(async () => {}) }));
@@ -65,6 +65,25 @@ it("leaves the current project alone when trust is cancelled", async () => {
   await expect(openProject(next.root)).rejects.toThrow("cancelled");
   expect(commands.openProject).not.toHaveBeenCalled();
   expect(useProject.getState()).toMatchObject({ project: old, opening: false, openingPath: null });
+});
+
+it("keeps editor input frozen throughout the final draft flush and project open", async () => {
+  let finish!: (value: Awaited<ReturnType<typeof commands.openProject>>) => void;
+  vi.mocked(commands.openProject).mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  const dispose = provideProjectDraftFlush(async () => {
+    expect(document.body.hasAttribute("inert")).toBe(true);
+    expect(commands.openProject).not.toHaveBeenCalled();
+  });
+  try {
+    const opening = openProject(next.root);
+    await vi.waitFor(() => expect(commands.openProject).toHaveBeenCalled());
+    expect(document.body.hasAttribute("inert")).toBe(true);
+    finish({ status: "ok", data: next });
+    await opening;
+    expect(document.body.hasAttribute("inert")).toBe(false);
+  } finally {
+    dispose();
+  }
 });
 
 describe("relativeDir", () => {

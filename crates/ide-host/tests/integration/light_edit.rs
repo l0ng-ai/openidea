@@ -68,8 +68,14 @@ async fn only_the_last_window_leaving_a_project_carries_its_drafts_into_light_ed
     assert!(first.documents.untitled_buffers().is_empty());
     assert_eq!(project.documents.snapshot(original.id).unwrap().text, "shared draft");
 
-    let last = host.open_light_empty("w2").unwrap();
-    assert_eq!(last.documents.untitled_buffers(), vec![("untitled:Untitled-1".into(), "shared draft".into(), true)]);
+    let last = host.open_light_with_untitled("w2", None).unwrap();
+    assert_eq!(
+        last.project.documents.untitled_buffers(),
+        vec![("untitled:Untitled-1".into(), "shared draft".into(), true)]
+    );
+    let result = serde_json::to_value(ops::project::LightEditInfo::from(last)).unwrap();
+    assert!(result["settings"].is_object());
+    assert_eq!(result["carriedUntitled"]["untitled:Untitled-1"], "untitled:Untitled-1");
     host.close_project("w1");
     host.close_project("w2");
 }

@@ -223,6 +223,41 @@ describe("untitled editor input", () => {
     }
   });
 
+  it("keeps the draft open when the backend could not acknowledge its edits", async () => {
+    await ctrl!.openUntitled({ focus: false });
+    const slot = ctrl!.slotFor(activeTab().id)!;
+    vi.spyOn(backend, "edit").mockRejectedValue(new Error("edit failed"));
+    vi.spyOn(backend, "snapshot").mockRejectedValue(new Error("snapshot failed"));
+    slot.dispatchLocal({ changes: { from: 0, insert: "pending draft" } });
+    await expect(ctrl!.prepareClose()).rejects.toThrow("Untitled files were not saved");
+    expect(slot.currentState().doc.toString()).toBe("pending draft");
+    expect(slot.model.sync.idle).toBe(false);
+  });
+
+  it("opens a tab for a draft transferred from another view of the previous project", async () => {
+    const draft = await backend.openUntitled(null);
+    await backend.edit(draft.id, draft.version, [{ from: 0, to: 0, insert: "shared draft" }]);
+    try {
+      useProject.setState({
+        project: {
+          root: "/destination",
+          name: "destination",
+          displayName: "destination",
+          trusted: true,
+          isGit: false,
+          settings: {},
+          carriedUntitled: { [draft.path]: draft.path },
+        },
+      });
+      expect(activeTab().input.path).toBe(draft.path);
+      const slot = await ctrl!.ensureSlot(activeTab().id);
+      expect(slot?.currentState().doc.toString()).toBe("shared draft");
+      expect(slot?.model.getMeta().dirty).toBe(true);
+    } finally {
+      useProject.setState({ project: null });
+    }
+  });
+
   it.each(["untitled:Untitled-1", "untitled:Untitled-2", null])(
     "binds a carried draft to the destination registry at %s",
     async (destination) => {

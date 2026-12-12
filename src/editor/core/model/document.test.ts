@@ -854,6 +854,30 @@ describe("DocumentManager + slots", () => {
     }
   });
 
+  it("does not reuse an untitled open that is still pending across a project switch", async () => {
+    const { backend, manager } = setup({});
+    const draft = await backend.openUntitled(null);
+    const held = deferred();
+    vi.spyOn(backend, "openUntitled")
+      .mockImplementationOnce(async () => {
+        await held.promise;
+        return draft;
+      })
+      .mockResolvedValueOnce({ ...draft, id: draft.id + 1, text: "new registry" });
+    try {
+      const stale = expect(manager.acquire(draft.path)).rejects.toThrow("The project changed");
+      manager.releaseProjectDocuments(false);
+      const active = await manager.acquire(draft.path);
+      held.resolve();
+      await stale;
+      expect(active.doc).toBe(draft.id + 1);
+      expect(manager.get(draft.path)).toBe(active);
+    } finally {
+      held.resolve();
+      manager.stop();
+    }
+  });
+
   it("Save All rejects a failed document save after saving the remaining dirty documents", async () => {
     const { backend, manager } = setup({ "/p/a.txt": "a\n", "/p/b.txt": "b\n" }, { files: { autoSave: false } });
     try {

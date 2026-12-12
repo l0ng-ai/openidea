@@ -203,14 +203,18 @@ async function openRecentNow(
     return true;
   }
   useRecent.setState({ opening: project.path });
+  let preparedClose = false;
   try {
     const outcome = await call(commands.windowOpenProject(project.path, false, [], false));
     if (outcome.kind !== "current") return true;
-    if (!(await confirmLeaveProject())) return false;
+    if (current || useProject.getState().lightEdit) {
+      if (!(await confirmLeaveProject())) return false;
+      preparedClose = true;
+    }
     await openProject(project.path);
     return true;
   } catch (e) {
-    maybeEditorService()?.cancelClose?.();
+    if (preparedClose) maybeEditorService()?.cancelClose?.();
     if (isCancelled(e)) return false;
     const error = failure(e);
     const { message } = error;

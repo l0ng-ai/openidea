@@ -30,6 +30,20 @@ pub struct ProjectInfo {
     pub carried_untitled: Option<BTreeMap<String, String>>,
 }
 
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LightEditInfo {
+    settings: Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    carried_untitled: Option<BTreeMap<String, String>>,
+}
+
+impl From<OpenedProject> for LightEditInfo {
+    fn from(opened: OpenedProject) -> Self {
+        Self { settings: opened.project.settings.effective(), carried_untitled: opened.carried_untitled }
+    }
+}
+
 /// The name File › Rename Project… stored in the settings of the project at `root`, read from its
 /// own settings file alone (no merge or validation: this runs for window titles).
 fn own_name(root: &Path) -> Option<String> {

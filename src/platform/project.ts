@@ -29,6 +29,35 @@ useProject.subscribe((s) => setContext("projectOpening", s.openingPath !== null)
 /** `keepUntitled`: the window opens another project in place and keeps its untitled buffers. */
 type LeaveGuard = (keepUntitled: boolean) => Promise<boolean>;
 let leaveGuard: LeaveGuard | null = null;
+let flushDrafts: (() => Promise<void>) | null = null;
+
+export function provideProjectDraftFlush(flush: () => Promise<void>): () => void {
+  flushDrafts = flush;
+  return () => {
+    if (flushDrafts === flush) flushDrafts = null;
+  };
+}
+
+/** Pause edits between the last draft flush and replacement of the document registry. */
+async function withSyncedDrafts<T>(open: () => Promise<T>): Promise<T> {
+  const { project, lightEdit } = useProject.getState();
+  const flush = flushDrafts;
+  if (!flush || (!project && !lightEdit)) return open();
+  const { suspendKeyboardDispatch } = await import("./keymap");
+  const focused = document.activeElement;
+  const inert = document.body.hasAttribute("inert");
+  if (focused instanceof HTMLElement) focused.blur();
+  document.body.toggleAttribute("inert", true);
+  const resumeKeys = suspendKeyboardDispatch();
+  try {
+    await flush();
+    return await open();
+  } finally {
+    resumeKeys();
+    document.body.toggleAttribute("inert", inert);
+    if (!inert && focused instanceof HTMLElement && focused.isConnected) focused.focus();
+  }
+}
 
 /** Installs the check run before this window leaves its project (unsaved changes). */
 export function provideLeaveProjectGuard(guard: LeaveGuard): () => void {
@@ -64,9 +93,11 @@ export async function openProject(path: string): Promise<ProjectInfo> {
   await confirmProjectTrust(path, "local");
   useProject.setState({ opening: true, openingPath: path });
   try {
-    const project = await call(commands.openProject(path));
-    useProject.setState({ project, settings: project.settings, lightEdit: false });
-    return project;
+    return await withSyncedDrafts(async () => {
+      const project = await call(commands.openProject(path));
+      useProject.setState({ project, settings: project.settings, lightEdit: false });
+      return project;
+    });
   } catch (error) {
     // Opening may fail after the backend has already closed the old project.
     if (useProject.getState().project) {
@@ -82,14 +113,18 @@ export async function openProject(path: string): Promise<ProjectInfo> {
 
 /** Switches this window to LightEdit for the loose file `path` (kept when already in LightEdit). */
 export async function openLightEdit(path: string): Promise<void> {
-  const { settings, carriedUntitled } = await call(commands.lightEditOpen(path));
-  useProject.setState({ project: null, settings, lightEdit: true, lightEditCarriedUntitled: carriedUntitled });
+  await withSyncedDrafts(async () => {
+    const { settings, carriedUntitled } = await call(commands.lightEditOpen(path));
+    useProject.setState({ project: null, settings, lightEdit: true, lightEditCarriedUntitled: carriedUntitled });
+  });
 }
 
 /** Switches this window to LightEdit without a file (File › New File from the welcome screen). */
 export async function openLightEditUntitled(): Promise<void> {
-  const { settings, carriedUntitled } = await call(commands.lightEditOpenUntitled());
-  useProject.setState({ project: null, settings, lightEdit: true, lightEditCarriedUntitled: carriedUntitled });
+  await withSyncedDrafts(async () => {
+    const { settings, carriedUntitled } = await call(commands.lightEditOpenUntitled());
+    useProject.setState({ project: null, settings, lightEdit: true, lightEditCarriedUntitled: carriedUntitled });
+  });
 }
 
 export async function closeProject() {

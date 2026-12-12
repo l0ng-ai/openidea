@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { isSameOrInside } from "@/platform/paths";
-import { basename, dirname, useProject } from "@/platform/project";
+import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
   _emitEditorEvent,
@@ -390,6 +390,7 @@ export class EditorController implements SlotHost {
 
   start() {
     this.manager.start();
+    this.disposers.push(provideProjectDraftFlush(() => this.flushUntitledDrafts()));
     _provideNavigationHistory(() => this.nav.snapshot());
     _provideOpenEditorPaths(() => openFilePaths(useTabs.getState()));
     let prevTabs = useTabs.getState();
@@ -465,6 +466,7 @@ export class EditorController implements SlotHost {
           const paths = s.lightEdit ? s.lightEditCarriedUntitled : s.project?.carriedUntitled;
           const oldPaths = previous.lightEdit ? previous.lightEditCarriedUntitled : previous.project?.carriedUntitled;
           const carriedPaths = paths === oldPaths ? undefined : paths;
+          const unopenedDrafts = new Set(Object.values(carriedPaths ?? {}));
           const carriedUntitled: Tab[] = [];
           let carriedActive: string | null = null;
           const cs = useTabs.getState();
@@ -474,6 +476,7 @@ export class EditorController implements SlotHost {
               if (!path || !isUntitledUri(path)) continue;
               const next = carriedPaths ? carriedPaths[path] : path;
               if (!next) continue;
+              unopenedDrafts.delete(next);
               carriedUntitled.push({ ...tab, input: untitledInput(next) });
               if (pane.id === cs.activePane && pane.active === tab.id) carriedActive = tab.id;
             }
@@ -486,7 +489,7 @@ export class EditorController implements SlotHost {
           try {
             useTabs.setState(initialTabsState(), true);
             this.manager.releaseProjectDocuments(!carriedPaths && (!!scope || s.lightEdit));
-            if (carriedUntitled.length) {
+            if (carriedUntitled.length || unopenedDrafts.size) {
               let st = useTabs.getState();
               const firstPane = paneIds(st)[0]!;
               let active: string | null = null;
@@ -495,6 +498,11 @@ export class EditorController implements SlotHost {
                 st = opened.state;
                 restoredDrafts.add(opened.tabId);
                 if (tab.id === carriedActive) active = opened.tabId;
+              }
+              for (const path of unopenedDrafts) {
+                const opened = openTab(st, firstPane, untitledInput(path), { activate: false });
+                st = opened.state;
+                restoredDrafts.add(opened.tabId);
               }
               if (active) st = activateTab(st, firstPane, active);
               useTabs.setState(st, true);
@@ -868,6 +876,7 @@ export class EditorController implements SlotHost {
         return this.slots.get(tabId) ?? this.createSlot(tabId, m, init);
       })
       .catch((e: unknown) => {
+        if (!this.locateTab(tabId)) return null;
         if (this.restoredTabs.has(tabId) && isErrorKind(e, "notFound")) {
           // A file from the saved session no longer exists: drop its tab quietly.
           this.restoredTabs.delete(tabId);
@@ -2592,9 +2601,7 @@ export class EditorController implements SlotHost {
       };
       this.closeSession = session;
       try {
-        await Promise.all(
-          [...this.manager.byPath.values()].filter((m) => isUntitledUri(m.path)).map((m) => m.sync.whenIdle()),
-        );
+        await this.flushUntitledDrafts();
         if (generation !== this.projectGeneration || this.closeSession !== session)
           throw new Error("The editor close decision is no longer current");
         for (const d of documents) {
@@ -2617,6 +2624,12 @@ export class EditorController implements SlotHost {
     }).finally(() => {
       --this.closeRequests;
     });
+  }
+
+  private async flushUntitledDrafts() {
+    const drafts = [...this.manager.byPath.values()].filter((m) => isUntitledUri(m.path));
+    await Promise.all(drafts.map((m) => m.sync.whenIdle()));
+    if (drafts.some((m) => !m.sync.idle)) throw new Error(tx("Untitled files were not saved"));
   }
 
   cancelClose(): void {

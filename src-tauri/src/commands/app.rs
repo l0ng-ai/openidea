@@ -7,7 +7,6 @@ use ide_workspace::settings::SettingsScope;
 use ide_workspace::{RecentProject, RecentProjectGroup};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tauri::{Manager, State, Window};
 
@@ -26,6 +25,7 @@ pub struct AppInfo {
     pub window_buttons: ide_core::platform::WindowButtonLayout,
 }
 
+use ide_host::ops::project::LightEditInfo;
 pub use ide_host::ops::project::ProjectInfo;
 
 #[desktop_command(trust = always)]
@@ -118,20 +118,6 @@ pub(crate) async fn open_project(window: Window, path: PathBuf) -> IdeResult<Pro
         tracing::warn!(%error, "cannot persist windows after opening a project");
     }
     Ok(info)
-}
-
-#[derive(Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct LightEditInfo {
-    settings: Settings,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    carried_untitled: Option<BTreeMap<String, String>>,
-}
-
-impl From<ide_host::OpenedProject> for LightEditInfo {
-    fn from(opened: ide_host::OpenedProject) -> Self {
-        Self { settings: opened.project.settings.effective(), carried_untitled: opened.carried_untitled }
-    }
 }
 
 /// Edits the loose file `path` in this window without a project (LightEdit);
