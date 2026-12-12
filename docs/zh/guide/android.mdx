@@ -3,7 +3,7 @@ title: "Android 与 Logcat"
 description: "在 Logcat 工具窗口中查看已连接 Android 设备或模拟器的日志。"
 ---
 
-OpenIDEA 目前的 Android 支持就是 **Logcat 日志** 工具窗口：通过 `adb` 实时显示已连接设备或模拟器的日志，并提供级别和文本过滤。它不负责构建、安装或运行 Android 应用，也不管理模拟器、不编辑 Android 资源。
+OpenIDEA 目前的 Android 支持就是 **Logcat 日志** 工具窗口：通过 `adb` 实时显示已连接设备或模拟器的日志，并提供级别和文本过滤。它不负责构建、安装或运行 Android 应用，也不管理模拟器、不编辑 Android 资源。Android 项目的 SDK 配置、Gradle 同步和构建变体见 [Android 开发指南](/zh/languages/android)。
 
 ## 准备 adb
 
@@ -46,24 +46,33 @@ Logcat 调用的是 Android SDK platform-tools 里的 `adb`，OpenIDEA 不自带
 
 过滤框的写法和 Android Studio 的 Logcat 一致：
 
-| 表达式                                       | 匹配                                  |
-| -------------------------------------------- | ------------------------------------- |
-| `tag:glide`                                  | 标签包含 `glide`                      |
-| `message:boom`（或 `msg:`）                  | 消息包含 `boom`                       |
-| `pid:4242`                                   | 进程 ID 或线程 ID 为 4242             |
-| `level:error`、`level:warn,error`、`level:e` | 级别为其中之一（可写名称或首字母）    |
-| `-tag:chatty`                                | 排除匹配的行（也可以用 `!`）          |
-| `a b`                                        | 同时满足（也可以用 `&`）              |
-| `a\|b`                                       | 满足其一                              |
-| `(a\|b) -c`                                  | 分组                                  |
-| `message~:^Tile.*`                           | 不区分大小写的正则表达式              |
-| `message:"two words"`                        | 带引号的值                            |
-| `glide`                                      | 不带字段的词会匹配标签、消息或 `#pid` |
+| 表达式                                       | 匹配                                          |
+| -------------------------------------------- | --------------------------------------------- |
+| `tag:glide`                                  | 标签包含 `glide`                              |
+| `message:boom`（或 `msg:`）                  | 消息包含 `boom`                               |
+| `package:com.example`                        | 写入该行的应用及其其他进程                    |
+| `package:mine`                               | 项目已同步的 Android 模块的应用               |
+| `process:MyApp`                              | 进程名包含 `MyApp`                            |
+| `pid:4242`                                   | 进程 ID 或线程 ID 为 4242                     |
+| `level:error`、`level:warn,error`、`level:e` | 级别为其中之一（可写名称或首字母）            |
+| `-tag:chatty`                                | 排除匹配的行（也可以用 `!`）                  |
+| `a b`                                        | 同时满足（也可以用 `&`）                      |
+| `a\|b`                                       | 满足其一                                      |
+| `(a\|b) -c`                                  | 分组                                          |
+| `message~:^Tile.*`                           | 不区分大小写的正则表达式                      |
+| `message:"two words"`                        | 带引号的值                                    |
+| `glide`                                      | 不带字段的词会匹配标签、消息、进程名或 `#pid` |
 
 文本匹配不区分大小写。按 `Enter` 把当前过滤条件存入历史，在过滤框里按 `↑` / `↓` 可以翻看之前的条件。历史最多保留 20 条。
+
+`package:` 和 `process:` 需要设备上的进程名。OpenIDEA 从设备的 `ps` 和 `ActivityManager` 的日志行读取进程名，所以应用重启后仍能继续匹配。工具栏的包名按钮会在过滤框中加上 `package:mine`；`package:mine` 的具体含义见 [Android 开发指南](/zh/languages/android#package-与-process)。
+
+## 堆栈帧
+
+消息中的 JVM 堆栈帧（`at com.example.Bar.baz(Bar.kt:42)`）和 URL 是链接。点击链接，或用键盘聚焦后按 `Enter`，即可在对应行打开文件。
 
 ## 限制
 
 - 视图只保留最近 20,000 行。
 - 一次只能查看一台设备。
-- 没有按应用包名或进程选择的功能，不能保存过滤预设，也不能导出日志。
+- 不能保存过滤预设，也不能导出日志。

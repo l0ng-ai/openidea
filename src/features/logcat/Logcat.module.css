@@ -42,6 +42,7 @@
   user-select: text;
   cursor: text;
   position: relative;
+  container-type: inline-size;
 }
 .canvas {
   position: relative;
@@ -64,7 +65,9 @@
 }
 .time {
   flex: none;
-  width: 92px;
+  /* "12:52:39.123": in characters, so a larger code font does not wrap it. */
+  width: 12ch;
+  white-space: nowrap;
   color: var(--fg-subtle);
 }
 .pid {
@@ -81,9 +84,48 @@
   white-space: nowrap;
   color: var(--fg-muted);
 }
+.package {
+  flex: none;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-subtle);
+}
+.package:empty {
+  display: none;
+}
+/* A narrow tool window keeps its width for the message: the process name and most of the tag go. */
+@container (max-width: 720px) {
+  .package {
+    display: none;
+  }
+  .tag {
+    max-width: 12ch;
+  }
+}
+@container (max-width: 480px) {
+  .pid {
+    display: none;
+  }
+  .tag {
+    max-width: 8ch;
+  }
+}
 .message {
   flex: 1;
   min-width: 0;
+}
+.link {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--link) 45%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.link:hover {
+  color: var(--link-hover);
+  text-decoration-color: currentColor;
 }
 
 /* Level colours follow Android Studio: errors red, warnings amber, info default,

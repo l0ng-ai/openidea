@@ -3,7 +3,7 @@ title: "Android and Logcat"
 description: "Watch the log of a connected Android device or emulator in the Logcat tool window."
 ---
 
-OpenIDEA's Android support is the **Logcat** tool window: it streams the log of a connected device or emulator through `adb`, with level and text filters. It does not build, install or run Android apps, manage emulators or edit Android resources.
+The **Logcat** tool window streams the log of a connected device or emulator through `adb`, with level and text filters. It does not build, install or run Android apps, manage emulators or edit Android resources. For SDK setup, Gradle sync and build variants of Android projects, see the [Android language guide](/en/languages/android).
 
 ## Set up adb
 
@@ -46,24 +46,33 @@ The status line shows whether the stream is running, `Paused` while paused, the 
 
 The filter box takes expressions in the same shape as Android Studio's Logcat:
 
-| Expression                                   | Matches                                             |
-| -------------------------------------------- | --------------------------------------------------- |
-| `tag:glide`                                  | Tag contains `glide`                                |
-| `message:boom` (or `msg:`)                   | Message contains `boom`                             |
-| `pid:4242`                                   | Process or thread id is 4242                        |
-| `level:error`, `level:warn,error`, `level:e` | Level is one of those (names or letters)            |
-| `-tag:chatty`                                | Excludes matching lines (`!` works too)             |
-| `a b`                                        | Both (`&` works too)                                |
-| `a\|b`                                       | Either                                              |
-| `(a\|b) -c`                                  | Grouping                                            |
-| `message~:^Tile.*`                           | Case-insensitive regular expression                 |
-| `message:"two words"`                        | Quoted value                                        |
-| `glide`                                      | A bare word matches the tag, the message, or `#pid` |
+| Expression                                   | Matches                                                              |
+| -------------------------------------------- | -------------------------------------------------------------------- |
+| `tag:glide`                                  | Tag contains `glide`                                                 |
+| `message:boom` (or `msg:`)                   | Message contains `boom`                                              |
+| `package:com.example`                        | The app that wrote the line, and its other processes                 |
+| `package:mine`                               | The apps of the project's synced Android modules                     |
+| `process:MyApp`                              | Process name contains `MyApp`                                        |
+| `pid:4242`                                   | Process or thread id is 4242                                         |
+| `level:error`, `level:warn,error`, `level:e` | Level is one of those (names or letters)                             |
+| `-tag:chatty`                                | Excludes matching lines (`!` works too)                              |
+| `a b`                                        | Both (`&` works too)                                                 |
+| `a\|b`                                       | Either                                                               |
+| `(a\|b) -c`                                  | Grouping                                                             |
+| `message~:^Tile.*`                           | Case-insensitive regular expression                                  |
+| `message:"two words"`                        | Quoted value                                                         |
+| `glide`                                      | A bare word matches the tag, the message, the process name or `#pid` |
 
 Text matching is case-insensitive. Press `Enter` to save the filter to the history, and `↑` / `↓` in the filter box to step through earlier filters. The history keeps the last 20 filters.
+
+`package:` and `process:` need the process names of the device, which OpenIDEA reads from its `ps` and from `ActivityManager`'s log lines, so they keep matching an app after it restarts. The package button in the toolbar adds `package:mine`. See the [Android language guide](/en/languages/android#package-and-process) for what `package:mine` stands for.
+
+## Stack frames
+
+JVM stack frames in a message (`at com.example.Bar.baz(Bar.kt:42)`) and URLs are links. Click one, or focus it and press `Enter`, to open the file at that line.
 
 ## Limits
 
 - The view keeps the most recent 20,000 lines.
 - One device at a time.
-- No package or process picker, no saved filter presets and no export of the log.
+- No saved filter presets and no export of the log.

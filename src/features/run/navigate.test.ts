@@ -47,7 +47,31 @@ vi.mock("@/platform/ipc", () => ({
   },
 }));
 
-const { declarationLine, resolveTarget } = await import("./navigate");
+const { declarationLine, nameCandidates, resolveTarget } = await import("./navigate");
+
+describe("JVM frame candidates", () => {
+  it("lists every project file a frame can be, for a chooser", async () => {
+    const free = "/p/app/src/free/java/com/acme/flavor/Config.kt";
+    const paid = "/p/app/src/paid/java/com/acme/flavor/Config.kt";
+    const moved = "/p/app/src/main/kotlin/Config.kt";
+    files[free] = files[paid] = "package com.acme.flavor\nobject Config";
+    files[moved] = "package com.acme.moved\nobject Config";
+    try {
+      expect((await nameCandidates(jvmFrameTarget("com.acme.flavor.Config", "Config.kt", 9))).sort()).toEqual([
+        free,
+        paid,
+      ]);
+      // Not under its package directory: the declared package decides.
+      expect(await nameCandidates(jvmFrameTarget("com.acme.moved.Config", "Config.kt", 9))).toEqual([moved]);
+      // A framework class the project does not have.
+      expect(await nameCandidates(jvmFrameTarget("android.app.Activity", "Activity.java", 1))).toEqual([]);
+    } finally {
+      delete files[free];
+      delete files[paid];
+      delete files[moved];
+    }
+  });
+});
 
 describe("JS tests without a line", () => {
   it("are found in their file by describe chain and name", async () => {
