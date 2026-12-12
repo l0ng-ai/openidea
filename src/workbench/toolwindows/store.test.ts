@@ -1013,6 +1013,27 @@ describe("choose where tool windows open", () => {
     expect(useToolWindowLayout.getState().visible.bottom).toBeNull();
   });
 
+  it("restores Hide All without the maximized state of a window moved to another side meanwhile", () => {
+    setOpenIn(true);
+    moveToolWindow("problems", "bottom-split");
+    showToolWindow("problems");
+    showToolWindow("terminal");
+    toggleMaximizeToolWindow("terminal");
+    hideAllToolWindows();
+    hideAllToolWindows();
+    // Nothing moved: the side stays maximized.
+    expect(useToolWindowLayout.getState().maximized).toBe("bottom");
+    hideAllToolWindows();
+    setToolWindowOpenIn("terminal", "right");
+    hideAllToolWindows();
+    const s = useToolWindowLayout.getState();
+    expect(s.visible.right).toBe("terminal");
+    expect(s.visible["bottom-split"]).toBe("problems");
+    expect(s.maximized).toBeNull();
+    expect(s.maximizedWindows.terminal).toBeUndefined();
+    expect(isToolWindowVisible("terminal")).toBe(true);
+  });
+
   it("sets the Open In area through the toolwindow.openIn actions", async () => {
     const dispose = installToolWindowActions();
     try {

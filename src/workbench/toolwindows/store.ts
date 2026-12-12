@@ -810,11 +810,22 @@ export function hideAllToolWindows() {
     });
     if (hadFocus) focusEditor();
   } else if (s.stashed) {
+    const visible = reconcile(s.stashed, s.placements) ?? { ...s.stashed };
+    // A window that left the maximized side meanwhile (Open In) takes the maximized state with it.
+    const max = s.stashedMaximized;
+    const movedOff = max ? windowsOn(max, s.stashed).filter((id) => !windowsOn(max, visible).includes(id)) : [];
+    let maximizedWindows = s.maximizedWindows;
+    if (movedOff.some((id) => maximizedWindows[id])) {
+      const next = { ...maximizedWindows };
+      for (const id of movedOff) delete next[id];
+      maximizedWindows = next;
+    }
     update({
       detached: s.stashedDetached,
       stashedDetached: [],
-      visible: reconcile(s.stashed, s.placements) ?? { ...s.stashed },
-      maximized: s.stashedMaximized,
+      visible,
+      maximized: movedOff.length ? null : max,
+      maximizedWindows,
       stashed: null,
       stashedMaximized: null,
     });
