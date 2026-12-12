@@ -297,6 +297,25 @@ describe("VCS status ownership", () => {
     expect(useVcs.getState().refsVersion).toBe(refsVersion + 1);
   });
 
+  it("merges a path batch in place, and reads the whole status when the batch may have split a rename", async () => {
+    useProject.setState({ project: git });
+    await refreshNow();
+    const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+    const added: FileStatus = { ...modified, staged: "added", unstaged: null };
+    vi.spyOn(commands, "vcsStatusPaths").mockResolvedValueOnce(ok([added]));
+    await refreshPathsNow([modified.path]);
+    expect(useVcs.getState().status).toEqual([conflicted, added]);
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+
+    // The scoped read itself reports a rename: only the full status has both ends of it.
+    const renamed: FileStatus = { ...added, staged: "renamed", renamedFrom: "src/old.ts" };
+    vi.mocked(commands.vcsStatus).mockResolvedValue(ok([conflicted, renamed]));
+    vi.spyOn(commands, "vcsStatusPaths").mockResolvedValueOnce(ok([renamed]));
+    await refreshPathsNow([modified.path]);
+    expect(useVcs.getState().status).toEqual([conflicted, renamed]);
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads + 1);
+  });
+
   it("drains a queued refresh for the new project without retrying the old incremental refresh", async () => {
     useProject.setState({ project: git });
     await refreshNow();
