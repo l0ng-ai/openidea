@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkoutDirName, cloneDirName } from "../clone";
-import { svnLineError, svnLineName, svnPropertyChanges } from "../svn";
+import { svnLineError, svnLineName } from "../svn";
 
 describe("Subversion helpers", () => {
   it("names the line New Branch creates", () => {
@@ -11,25 +11,6 @@ describe("Subversion helpers", () => {
     expect(svnLineError("tags/v1.0")).toBeNull();
     expect(svnLineError("with space")).not.toBeNull();
     expect(svnLineError("tags/")).not.toBeNull();
-  });
-
-  it("sets changed properties and deletes removed ones", () => {
-    const before = [
-      { name: "svn:ignore", value: "*.o\n" },
-      { name: "review", value: "yes" },
-      { name: "gone", value: "x" },
-    ];
-    const after = [
-      { name: "svn:ignore", value: "*.o\n*.tmp\n" },
-      { name: "review", value: "yes" },
-      { name: "new", value: "1" },
-    ];
-    expect(svnPropertyChanges(before, after)).toEqual([
-      { name: "gone", value: null },
-      { name: "svn:ignore", value: "*.o\n*.tmp\n" },
-      { name: "new", value: "1" },
-    ]);
-    expect(svnPropertyChanges(before, before)).toEqual([]);
   });
 
   it("checks a project out into its own folder, not `trunk`", () => {

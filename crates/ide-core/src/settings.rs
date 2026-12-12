@@ -1363,6 +1363,7 @@ pub struct AppearanceSettings {
     pub main_menu_style: String,
     /// A lone Alt press focuses or opens the main menu (IDEA `ide.windows.main.menu.focus.on.alt`).
     pub main_menu_alt: bool,
+    pub menu_mnemonics: bool,
     /// Settings open in a native window of their own (IDEA parity); off opens them
     /// as a dialog inside the project window, which needs no new webview.
     pub settings_in_separate_window: bool,
@@ -1377,6 +1378,8 @@ pub struct AppearanceSettings {
     pub remember_tool_window_sizes: bool,
     /// Tool window shortcuts hide an open unfocused window right away instead of focusing it first.
     pub toggle_tool_windows_on_shortcut: bool,
+    /// Stripe buttons offer "Open In": a tool window's panel can open in another area than its button's.
+    pub tool_window_open_in: bool,
     /// View › Appearance › Toolbar; hidden leaves IDEA's compact window header.
     pub show_main_toolbar: bool,
     pub show_status_bar: bool,
@@ -1514,6 +1517,7 @@ impl Default for AppearanceSettings {
             menu_icons: true,
             main_menu_style: "hamburger".into(),
             main_menu_alt: true,
+            menu_mnemonics: true,
             settings_in_separate_window: true,
             ide_antialiasing: default_antialiasing(),
             editor_antialiasing: default_antialiasing(),
@@ -1523,6 +1527,7 @@ impl Default for AppearanceSettings {
             widescreen_tool_windows: false,
             remember_tool_window_sizes: false,
             toggle_tool_windows_on_shortcut: false,
+            tool_window_open_in: false,
             show_main_toolbar: true,
             show_status_bar: true,
             show_project_tabs: true,
@@ -2927,6 +2932,21 @@ mod tests {
     }
 
     #[test]
+    fn tool_window_open_in_defaults_off_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"appearance":{"showToolWindowNames":true}}"#).unwrap();
+        assert!(!old.appearance.tool_window_open_in);
+        assert!(!Settings::default().appearance.tool_window_open_in);
+        for enabled in [true, false] {
+            let mut settings = Settings::default();
+            settings.appearance.tool_window_open_in = enabled;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["appearance"]["toolWindowOpenIn"], enabled);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.appearance.tool_window_open_in, enabled);
+        }
+    }
+
+    #[test]
     fn antialiasing_defaults_match_os_and_round_trip() {
         let expected = if cfg!(target_os = "windows") { "subpixel" } else { "greyscale" };
         let defaults = AppearanceSettings::default();
@@ -2997,12 +3017,17 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"appearance":{"compactMode":true}}"#).unwrap();
         assert_eq!(old.appearance.main_menu_style, "hamburger");
         assert!(old.appearance.main_menu_alt);
+        assert!(old.appearance.menu_mnemonics);
         let merged: Settings = serde_json::from_str(r#"{"appearance":{"mainMenuStyle":"merged"}}"#).unwrap();
         assert_eq!(merged.appearance.main_menu_style, "merged");
         assert_eq!(serde_json::to_value(merged).unwrap()["appearance"]["mainMenuStyle"], "merged");
-        let off: Settings = serde_json::from_str(r#"{"appearance":{"mainMenuAlt":false}}"#).unwrap();
+        let off: Settings =
+            serde_json::from_str(r#"{"appearance":{"mainMenuAlt":false,"menuMnemonics":false}}"#).unwrap();
         assert!(!off.appearance.main_menu_alt);
-        assert_eq!(serde_json::to_value(off).unwrap()["appearance"]["mainMenuAlt"], false);
+        assert!(!off.appearance.menu_mnemonics);
+        let stored = serde_json::to_value(off).unwrap();
+        assert_eq!(stored["appearance"]["mainMenuAlt"], false);
+        assert_eq!(stored["appearance"]["menuMnemonics"], false);
     }
 
     #[test]

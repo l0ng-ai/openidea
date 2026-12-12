@@ -3076,3 +3076,32 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+:global(:root[data-form-factor="phone"]) {
+  .session {
+    --agent-fs-ui: calc(max(var(--fs-ui), var(--fs-input-large)) + var(--agent-font-zoom, 0px));
+  }
+  .markdown,
+  .user {
+    line-height: 1.55;
+  }
+  .markdown :global(li + li) {
+    margin-top: var(--space-1);
+  }
+  .markdown :global(:not(pre) > code) {
+    font-size: var(--agent-fs-code, var(--fs-code));
+  }
+  /* Keep the first column compact. Wider data scrolls inside the table. */
+  .markdown :global(:is(th, td)) {
+    min-width: 8.5em;
+    padding: var(--space-1-5);
+  }
+  .markdown :global(:is(th, td):first-child) {
+    min-width: 4.5em;
+  }
+  .messageActions {
+    --size-icon-button-small: var(--h-list-row);
+    align-items: center;
+    gap: var(--space-0-5);
+  }
+}

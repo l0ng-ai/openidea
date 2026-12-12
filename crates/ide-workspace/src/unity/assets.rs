@@ -173,6 +173,10 @@ pub fn delete(path: &Path) -> IdeResult<()> {
     delete_with(path, &ide_vfs::delete)
 }
 
+pub fn delete_permanently(path: &Path) -> IdeResult<()> {
+    delete_with(path, &ide_vfs::delete_permanently)
+}
+
 fn delete_with(path: &Path, remove: &dyn Fn(&Path) -> IdeResult<()>) -> IdeResult<()> {
     let paths = deletion_paths(path)?;
     let root = project_root(path).ok_or_else(|| IdeError::invalid("Expected a Unity asset path"))?;

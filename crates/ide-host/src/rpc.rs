@@ -357,7 +357,7 @@ where
 {
     // Streaming ids belong to the calling connection, not the next window to attach.
     let connection = Arc::new(OnceLock::new());
-    let client = Arc::new(OnceLock::new());
+    let (registration, state) = tokio::sync::watch::channel(ClientRegistration::default());
     let scope = match &kind {
         ClientKind::Phone(scope) => Some(scope.clone()),
         _ => None,
@@ -366,14 +366,15 @@ where
         host,
         dispatcher,
         peer: connection.clone(),
-        daemon: Some(DaemonClient { shutdown, idle_policy, clients: clients.clone(), generation: client.clone() }),
+        daemon: Some(DaemonClient { shutdown, idle_policy, clients: clients.clone(), registration: state }),
         scope,
         stop: Default::default(),
     });
     let p = Peer::connect(reader, writer, handler);
     let _ = connection.set(p.clone());
+    registration.send_replace(ClientRegistration { peer: Some(p.clone()), generation: None });
     let generation = clients.add(p.clone(), kind);
-    let _ = client.set(generation);
+    registration.send_replace(ClientRegistration { peer: None, generation: Some(generation) });
     (p, generation)
 }
 
@@ -462,31 +463,68 @@ struct ServerHandler {
     stop: std::sync::atomic::AtomicBool,
 }
 
+#[derive(Clone, Default)]
+struct ClientRegistration {
+    /// Available as soon as the reader starts, so EOF can abort a pending registration.
+    peer: Option<Peer>,
+    generation: Option<u64>,
+}
+
 /// A client of a persistent daemon.
 struct DaemonClient {
     shutdown: ide_core::CancellationToken,
     idle_policy: RemoteIdlePolicy,
     clients: Arc<Clients>,
-    generation: Arc<OnceLock<u64>>,
+    registration: tokio::sync::watch::Receiver<ClientRegistration>,
 }
 
 impl DaemonClient {
-    fn generation(&self) -> u64 {
-        self.generation.get().copied().unwrap_or_default()
+    fn generation(&self, runtime: &tokio::runtime::Handle) -> IdeResult<u64> {
+        if self.shutdown.is_cancelled() {
+            return Err(IdeError::unavailable("remote backend is stopping"));
+        }
+        if let Some(generation) = self.registration.borrow().generation {
+            return Ok(generation);
+        }
+        // The reader starts before registration. A dropped sender, closed peer
+        // or daemon shutdown releases any requests waiting for the client.
+        runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = self.shutdown.cancelled() => Err(IdeError::unavailable("remote backend is stopping")),
+                generation = self.wait_for_registration() => {
+                    generation.ok_or_else(|| IdeError::unavailable("the connection closed before registration"))
+                }
+            }
+        })
     }
 
-    fn kind(&self) -> ClientKind {
-        self.clients.kind(self.generation()).unwrap_or(ClientKind::Pending)
+    async fn wait_for_registration(&self) -> Option<u64> {
+        let mut registration = self.registration.clone();
+        let state = registration.wait_for(|s| s.peer.is_some() || s.generation.is_some()).await.ok()?.clone();
+        if let Some(generation) = state.generation {
+            return Some(generation);
+        }
+        let peer = state.peer?;
+        tokio::select! {
+            biased;
+            _ = peer.closed() => None,
+            state = registration.wait_for(|s| s.generation.is_some()) => state.ok()?.generation,
+        }
+    }
+
+    fn kind(&self, generation: u64) -> ClientKind {
+        self.clients.kind(generation).unwrap_or(ClientKind::Pending)
     }
 
     /// `initialize` from this connection: who it is, replacing that client's earlier connection.
-    fn initialize(&self, host: &Arc<Host>, params: &Value) -> IdeResult<()> {
-        if matches!(self.kind(), ClientKind::Phone(_)) {
+    fn initialize(&self, host: &Arc<Host>, params: &Value, generation: u64) -> IdeResult<()> {
+        if matches!(self.kind(generation), ClientKind::Phone(_)) {
             return Ok(());
         }
         let name = params.get("client").and_then(Value::as_str).map(str::to_owned);
         let _one = self.clients.transition();
-        for (kind, old) in self.clients.identify(self.generation(), name)? {
+        for (kind, old) in self.clients.identify(generation, name)? {
             // Await an acknowledgement before tearing down the old transport.
             let _ = host.runtime.block_on(tokio::time::timeout(
                 std::time::Duration::from_millis(750),
@@ -500,8 +538,8 @@ impl DaemonClient {
 
     /// `shutdown` from this connection: a desktop window that names itself stops its projects,
     /// and the daemon stops when nothing else needs it. Gives whether the daemon stops.
-    fn shutdown(&self, host: &Arc<Host>) -> bool {
-        let kind = self.kind();
+    fn shutdown(&self, host: &Arc<Host>, generation: u64) -> bool {
+        let kind = self.kind(generation);
         match &kind {
             ClientKind::Desktop(Some(_)) => {}
             ClientKind::Desktop(None) => return true,
@@ -517,7 +555,7 @@ impl DaemonClient {
                 }
             }
         }
-        !self.clients.others(self.generation()) && host.projects().is_empty() && !self.clients.keep_alive()
+        !self.clients.others(generation) && host.projects().is_empty() && !self.clients.keep_alive()
     }
 }
 
@@ -541,21 +579,30 @@ impl Handler for ServerHandler {
     fn on_notification(&self, _method: &str, _params: Value) {}
 
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
-        if self.daemon.as_ref().is_some_and(|d| d.shutdown.is_cancelled()) {
-            return Err((codes::INTERNAL_ERROR, "remote backend is stopping".into()));
-        }
+        let daemon = self
+            .daemon
+            .as_ref()
+            .map(|daemon| {
+                let generation = daemon.generation(&self.host.runtime)?;
+                if self.peer.current().is_some_and(|peer| peer.is_closed()) {
+                    return Err(IdeError::unavailable("the connection closed"));
+                }
+                Ok((daemon, generation))
+            })
+            .transpose()
+            .map_err(error_reply)?;
         let internal = |e: serde_json::Error| (codes::INTERNAL_ERROR, e.to_string());
         match method {
             "initialize" => {
-                if let Some(daemon) = &self.daemon {
-                    daemon.initialize(&self.host, &params).map_err(error_reply)?;
+                if let Some((daemon, generation)) = daemon {
+                    daemon.initialize(&self.host, &params, generation).map_err(error_reply)?;
                 }
                 serde_json::to_value(server_info(self.daemon.as_ref().map(|d| d.idle_policy))).map_err(internal)
             }
             "commands" => serde_json::to_value(self.dispatcher.commands()).map_err(internal),
             "shutdown" => {
-                if let Some(daemon) = &self.daemon {
-                    self.stop.store(daemon.shutdown(&self.host), std::sync::atomic::Ordering::Release);
+                if let Some((daemon, generation)) = daemon {
+                    self.stop.store(daemon.shutdown(&self.host, generation), std::sync::atomic::Ordering::Release);
                 }
                 Ok(Value::Null)
             }
@@ -568,13 +615,13 @@ impl Handler for ServerHandler {
                         format!("window {} belongs to another client", call.window),
                     )));
                 }
-                let window = match &self.daemon {
-                    Some(daemon) => {
+                let window = match daemon {
+                    Some((daemon, generation)) => {
                         // A client that calls before `initialize` (an earlier version) gives no name.
-                        if daemon.kind() == ClientKind::Pending {
-                            daemon.initialize(&self.host, &Value::Null).map_err(error_reply)?;
+                        if daemon.kind(generation) == ClientKind::Pending {
+                            daemon.initialize(&self.host, &Value::Null, generation).map_err(error_reply)?;
                         }
-                        daemon.kind().server_window(&call.window).map_err(error_reply)?
+                        daemon.kind(generation).server_window(&call.window).map_err(error_reply)?
                     }
                     None => call.window,
                 };
@@ -626,6 +673,100 @@ pub fn error_from_reply(e: ide_jsonrpc::RpcError) -> IdeError {
 mod tests {
     use super::*;
     use ide_core::event::{AskpassKind, McpUiRequest, NotifyLevel};
+
+    #[tokio::test]
+    async fn an_early_request_waits_for_its_daemon_client_registration() {
+        early_daemon_request(RegistrationOutcome::Registered).await;
+    }
+
+    #[tokio::test]
+    async fn an_early_request_errors_when_daemon_client_registration_fails() {
+        early_daemon_request(RegistrationOutcome::Failed).await;
+    }
+
+    #[tokio::test]
+    async fn an_early_request_errors_when_the_daemon_shuts_down_before_registration() {
+        early_daemon_request(RegistrationOutcome::Shutdown).await;
+    }
+
+    #[tokio::test]
+    async fn an_early_request_errors_when_the_peer_disconnects_before_registration() {
+        early_daemon_request(RegistrationOutcome::Disconnected).await;
+    }
+
+    enum RegistrationOutcome {
+        Registered,
+        Failed,
+        Shutdown,
+        Disconnected,
+    }
+
+    async fn early_daemon_request(outcome: RegistrationOutcome) {
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Arc::new(Host::new(crate::HostConfig::for_test(tmp.path())));
+        let (registration, state) = tokio::sync::watch::channel(ClientRegistration::default());
+        let shutdown = ide_core::CancellationToken::new();
+        let (socket, remote) = tokio::io::duplex(64);
+        let (reader, writer) = tokio::io::split(socket);
+        let peer = Peer::connect(reader, writer, Arc::new(ide_jsonrpc::NoopHandler));
+        if matches!(outcome, RegistrationOutcome::Disconnected) {
+            registration.send_replace(ClientRegistration { peer: Some(peer.clone()), generation: None });
+        }
+        let connection = Arc::new(OnceLock::from(peer.clone()));
+        let handler = ServerHandler {
+            host,
+            dispatcher: Dispatcher::default(),
+            scope: None,
+            peer: connection,
+            daemon: Some(DaemonClient {
+                shutdown: shutdown.clone(),
+                idle_policy: RemoteIdlePolicy { override_seconds: None },
+                clients: Arc::default(),
+                registration: state,
+            }),
+            stop: Default::default(),
+        };
+        let (started, handling) = tokio::sync::oneshot::channel();
+        let (reply, mut result) = tokio::sync::oneshot::channel();
+        // Use a regular thread so an indefinite wait fails via timeout without hanging the test runtime.
+        let worker = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            let _ = reply.send(handler.on_request("commands", Value::Null));
+        });
+        handling.await.unwrap();
+        let before_registration = tokio::time::timeout(Duration::from_millis(100), &mut result).await;
+        let expected_error = match outcome {
+            RegistrationOutcome::Registered => {
+                registration.send_replace(ClientRegistration { peer: None, generation: Some(1) });
+                None
+            }
+            RegistrationOutcome::Failed => {
+                drop(registration);
+                Some("the connection closed before registration")
+            }
+            RegistrationOutcome::Shutdown => {
+                shutdown.cancel();
+                Some("remote backend is stopping")
+            }
+            RegistrationOutcome::Disconnected => {
+                drop(remote);
+                Some("the connection closed before registration")
+            }
+        };
+        assert!(before_registration.is_err(), "an early request completed before registration");
+        let result =
+            tokio::time::timeout(Duration::from_secs(5), result).await.expect("the early request must finish").unwrap();
+        worker.join().unwrap();
+        if let Some(message) = expected_error {
+            let (code, error) = result.unwrap_err();
+            assert_eq!(code, codes::INTERNAL_ERROR);
+            assert_eq!(serde_json::from_str::<IdeError>(&error).unwrap().message, message);
+        } else {
+            assert_eq!(result.unwrap(), serde_json::json!([]));
+        }
+    }
 
     #[test]
     fn a_server_cannot_raise_desktop_prompts() {
