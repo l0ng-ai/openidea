@@ -955,6 +955,27 @@ mod tests {
     }
 
     #[test]
+    fn jsp_uses_the_web_project_root_inside_a_git_repository() {
+        let reg = reg();
+        let jsp = reg.get(&LanguageId::new("jsp")).unwrap();
+        let [server] = jsp.language_servers.as_slice() else { panic!("expected one JSP server") };
+        assert_eq!(server.command, "openidea-jsp-lsp");
+        assert_eq!(server.args, ["--stdio"]);
+        assert!(!server.require_root_marker);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        for marker in ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"] {
+            let web = root.join(format!("web-{marker}"));
+            std::fs::create_dir(&web).unwrap();
+            std::fs::write(web.join(marker), "").unwrap();
+            let found = crate::marked_root(Some(root), &web.join("view.jsp"), &server.root_markers);
+            assert_eq!(found, Some(web), "{marker}");
+        }
+    }
+
+    #[test]
     fn oxlint_serves_js_files_only_below_its_config() {
         let reg = reg();
         let tmp = tempfile::tempdir().unwrap();
