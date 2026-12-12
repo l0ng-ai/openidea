@@ -100,7 +100,8 @@ struct Record {
     bytes: u64,
     undone: bool,
     paths: Vec<SavedPath>,
-    documents: Vec<(DocId, DocState)>,
+    /// Each document's state, and the file its path named then (see [`text_path`]).
+    documents: Vec<(DocId, DocState, PathBuf)>,
     after: Vec<WorkspaceEditPrecondition>,
     /// External writes seen by each open document as of `after` (see [`Documents::external_writes`]).
     writes: Vec<(DocId, u64)>,
@@ -539,7 +540,7 @@ impl Documents {
             history.next += 1;
             let id = history.next;
             let mut affected: Vec<ide_core::IpcPath> = roots.into_iter().map(Into::into).collect();
-            affected.extend(record.documents.iter().map(|(_, state)| state.path.clone().into()));
+            affected.extend(record.documents.iter().map(|(_, state, _)| state.path.clone().into()));
             affected.sort();
             affected.dedup();
             history.records.push_back((id, record));
@@ -607,8 +608,10 @@ impl Documents {
         let mut documents = Vec::new();
         for id in self.open_documents() {
             self.with_doc(id, |state| {
-                if roots.iter().any(|p| text_path(&state.path).is_ok_and(|file| file.starts_with(p))) {
-                    documents.push((id, state.clone()));
+                if let Ok(file) = text_path(&state.path)
+                    && roots.iter().any(|p| file.starts_with(p))
+                {
+                    documents.push((id, state.clone(), file));
                 }
                 Ok(())
             })?;
@@ -627,7 +630,7 @@ impl Documents {
             serde_json::to_vec(&manifest).map_err(|error| IdeError::internal(error.to_string()))?,
         )?;
         let bytes = snapshot_bytes(directory.path())?
-            .saturating_add(documents.iter().map(|(_, state)| u64::from(state.doc.len_utf16()) * 2).sum::<u64>());
+            .saturating_add(documents.iter().map(|(_, state, _)| u64::from(state.doc.len_utf16()) * 2).sum::<u64>());
         if bytes > MAX_HISTORY_BYTES {
             return Err(IdeError::invalid("workspace edit exceeds the 256 MiB recovery snapshot limit"));
         }
@@ -661,7 +664,7 @@ impl Documents {
         }
         let staged = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
         staged.set_file_defaults(Arc::unwrap_or_clone(self.file_defaults()));
-        let mut seed = record.documents.clone();
+        let mut seed: Vec<_> = record.documents.iter().map(|(id, state, _)| (*id, state.clone())).collect();
         // Closed files need the original path's encoding/EditorConfig too, not
         // the settings of the temporary staging directory.
         for file in &edit.files {
@@ -860,7 +863,7 @@ impl Documents {
                 errors.push(format!("{}: {error}", saved.path.display()));
             }
         }
-        for (id, before) in &record.documents {
+        for (id, before, file) in &record.documents {
             if self.slot(*id).is_err() {
                 continue;
             }
@@ -875,14 +878,14 @@ impl Documents {
                 let disk_failed =
                     text_path(&state.path).is_ok_and(|path| failed_paths.iter().any(|failed| path.starts_with(failed)));
                 // A restore that a rollback follows leaves the buffers of files it left alone to it.
-                // The path with only its parent resolved is matched too: another file at it may be a
-                // symlink, and the stored path may reach the folder through a link (/var on macOS).
+                // The file the path named when backed up is matched too: another file at it now may be
+                // a symlink, and the path may reach its folder through a link (/var on macOS).
                 let replaced = last
                     && left.iter().any(|Left { path: left, replaced, .. }| {
                         *replaced
-                            && [normalized(&state.path), text_path(&state.path)]
-                                .into_iter()
-                                .any(|path| path.is_ok_and(|path| path.starts_with(left)))
+                            && (file.starts_with(left)
+                                || state.path.starts_with(left)
+                                || text_path(&state.path).is_ok_and(|path| path.starts_with(left)))
                     });
                 let dirty = disk_failed || ((before.dirty || replaced) && differs_from_disk(state)?);
                 let disk_conflict = state.disk_conflict;
@@ -908,7 +911,7 @@ impl Documents {
         let paths: Vec<PathBuf> = self
             .open_documents()
             .into_iter()
-            .filter(|id| !record.documents.iter().any(|(saved, _)| saved == id))
+            .filter(|id| !record.documents.iter().any(|(saved, _, _)| saved == id))
             .filter_map(|id| self.with_doc(id, |state| Ok(state.path.clone())).ok())
             .filter(|path| {
                 text_path(path).is_ok_and(|path| record.paths.iter().any(|saved| path.starts_with(&saved.path)))
@@ -1693,7 +1696,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn rollback_leaves_a_file_that_replaced_the_path_and_stops_autosave() {
-        for replacement in ["file", "symlink", "none"] {
+        // The document may also be open through a link to the file: its path then never names it.
+        for (replacement, alias) in ["file", "symlink", "none"].into_iter().flat_map(|r| [(r, false), (r, true)]) {
             let tmp = tempfile::tempdir().unwrap();
             let file = tmp.path().join("a.txt");
             let link = tmp.path().join("b.txt");
@@ -1704,7 +1708,11 @@ mod tests {
             fs::write(&second, "two\n").unwrap();
             fs::write(&other, "other\n").unwrap();
             let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
-            let doc = docs.open(&file).unwrap().id;
+            let opened = if alias { tmp.path().join("alias.txt") } else { file.clone() };
+            if alias {
+                std::os::unix::fs::symlink(&file, &opened).unwrap();
+            }
+            let doc = docs.open(&opened).unwrap().id;
             let edit = WorkspaceEdit {
                 files: [&file, &second]
                     .into_iter()
@@ -1743,12 +1751,12 @@ mod tests {
                 error.message
             );
             let at_path = if replaced { "other\n" } else { "new\n" };
-            assert_eq!(fs::read_to_string(&file).unwrap(), at_path, "{replacement}");
-            assert_eq!(fs::read_to_string(&link).unwrap(), "new\n", "{replacement}");
-            assert!(docs.snapshot(doc).unwrap().dirty, "{replacement}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), at_path, "{replacement} alias={alias}");
+            assert_eq!(fs::read_to_string(&link).unwrap(), "new\n", "{replacement} alias={alias}");
+            assert!(docs.snapshot(doc).unwrap().dirty, "{replacement} alias={alias}");
             // Only another file at the path stops autosave; a file left as it was gets the buffer.
             let conflict = docs.with_doc(doc, |state| Ok(state.disk_conflict)).unwrap();
-            assert_eq!(conflict, replaced, "{replacement}");
+            assert_eq!(conflict, replaced, "{replacement} alias={alias}");
             if let Some(recovery) = error.message.split("Recovery files: ").nth(1) {
                 fs::remove_dir_all(recovery).unwrap();
             }
