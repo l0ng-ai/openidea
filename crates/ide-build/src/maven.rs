@@ -2361,6 +2361,39 @@ pub fn build_files(root: &Path, model: &MavenModel) -> Vec<PathBuf> {
     files
 }
 
+/// A POM without comments and whitespace where Maven reads neither, like
+/// [`crate::gradle::script_fingerprint`]: outside the root element and in elements that hold
+/// only elements. A comment inside text stays (removing it joins the text around it), and text
+/// keeps its spaces (a profile can match `Mac  OS X` exactly). `None` when it doesn't parse.
+pub(crate) fn pom_fingerprint(text: &str) -> Option<String> {
+    const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let space = |n: roxmltree::Node| n.is_text() && n.text().is_some_and(|t| t.trim_matches(SPACE).is_empty());
+    let elements_only = |p: roxmltree::Node| {
+        p.is_root() || p.children().any(|c| c.is_element()) && p.children().all(|c| !c.is_text() || space(c))
+    };
+    let mut skip: Vec<_> = doc
+        .descendants()
+        .filter(|&n| (n.is_comment() || space(n)) && n.parent().is_some_and(elements_only))
+        .map(|n| n.range())
+        .collect();
+    // Outside the root element the parser keeps no whitespace nodes: skip the gaps' trailing whitespace.
+    let mut end = 0;
+    for start in doc.root().children().map(|n| n.range()).chain(std::iter::once(text.len()..text.len())) {
+        skip.push(end + text[end..start.start].trim_end_matches(SPACE).len()..start.start);
+        end = start.end;
+    }
+    skip.sort_by_key(|r| (r.start, r.end));
+    let mut kept = String::with_capacity(text.len());
+    let mut at = 0;
+    for range in skip {
+        kept.push_str(&text[at..range.start]);
+        at = range.end;
+    }
+    kept.push_str(&text[at..]);
+    Some(kept)
+}
+
 /// Projects and their plugins / dependencies from `mvn help:effective-pom` output
 /// (`<project>` or `<projects>`), keyed `groupId:artifactId`.
 pub fn parse_effective_pom(text: &str) -> Vec<(String, Vec<MavenPlugin>, Vec<MavenDependency>)> {

@@ -70,6 +70,10 @@ struct MavenCache {
     /// Hash of the `.mvn` option files of the sync; `None` in caches from before they were hashed.
     #[serde(default)]
     option_hash: Option<String>,
+    /// Per build file, the hashes of its bytes and of its [`maven::pom_fingerprint`]; empty in
+    /// caches from before comments were ignored, which compare `hash`.
+    #[serde(default)]
+    pom_hashes: Vec<(String, Option<String>)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -329,6 +333,28 @@ pub(crate) fn hash_gradle_files(files: &[PathBuf]) -> String {
     })
 }
 
+/// The hash of a POM's bytes and, like [`hash_gradle_files`], of its [`maven::pom_fingerprint`]
+/// when it is UTF-8 and parses.
+fn pom_hashes(file: &PathBuf) -> (String, Option<String>) {
+    let bytes = std::fs::read(file).unwrap_or_default();
+    (hash_contents(std::slice::from_ref(file), |_| bytes.clone()), fingerprint_hash(file, &bytes))
+}
+
+fn fingerprint_hash(file: &PathBuf, bytes: &[u8]) -> Option<String> {
+    let text = maven::pom_fingerprint(std::str::from_utf8(bytes).ok()?)?;
+    Some(hash_contents(std::slice::from_ref(file), |_| text.clone().into_bytes()))
+}
+
+/// Whether each POM kept its bytes or only changed what Maven doesn't read since the sync;
+/// only a POM whose bytes changed is parsed.
+fn poms_unchanged(files: &[PathBuf], cached: &[(String, Option<String>)]) -> bool {
+    files.len() == cached.len()
+        && files.iter().zip(cached).all(|(f, (raw, pom))| {
+            hash_files(std::slice::from_ref(f)) == *raw
+                || pom.is_some() && fingerprint_hash(f, &std::fs::read(f).unwrap_or_default()) == *pom
+        })
+}
+
 fn hash_contents(files: &[PathBuf], read: impl Fn(&Path) -> Vec<u8>) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     let mut feed = |bytes: &[u8]| {
@@ -360,8 +386,16 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     model.sync_error = cache.error;
     // Keep an older cache usable, but include it in the next workspace reload until options are hashed.
     model.untracked_inputs |= cache.option_hash.is_none();
+    let files = maven::build_files(root, model);
     // Another JDK can switch profiles of the same build files.
-    let changed = cache.hash != hash_files(&maven::build_files(root, model))
+    // Inputs outside the hashed files (a file-activated profile, a parent or BOM from the local
+    // repository) may have changed too: keep comparing bytes, as an edit then always resynced.
+    let poms_changed = if cache.pom_hashes.is_empty() || model.untracked_inputs {
+        cache.hash != hash_files(&files)
+    } else {
+        !poms_unchanged(&files, &cache.pom_hashes)
+    };
+    let changed = poms_changed
         || cache.jdk_activations.is_some_and(|jdks| jdks != model.jdk_activations)
         || cache.option_hash.is_some_and(|hash| hash != hash_files(&model.option_files));
     model.stale = !cache.verbose || changed;
@@ -567,9 +601,11 @@ pub fn sync_maven_skipping(
     let mut model = maven::load_from_poms(root, maven::default_local_repo(), &activation, linked, poms);
     maven::UnlinkedProjects::from_model(&model, &options.maven_settings).filter(&mut model);
     std::fs::create_dir_all(cache_dir)?;
+    let build_files = maven::build_files(root, &model);
     let mut cache = MavenCache {
         version: MAVEN_CACHE_VERSION,
-        hash: hash_files(&maven::build_files(root, &model)),
+        hash: hash_files(&build_files),
+        pom_hashes: build_files.iter().map(pom_hashes).collect(),
         verbose: true,
         jdk_activations: Some(model.jdk_activations.clone()),
         option_hash: Some(hash_files(&model.option_files)),
@@ -1210,6 +1246,136 @@ printf '@openidea-model\t%s\n' '{app}'
     }
 
     #[test]
+    fn pom_fingerprints_skip_only_what_maven_ignores() {
+        let fp = |text: &str| maven::pom_fingerprint(text);
+        assert_eq!(fp("\u{feff}<!-- a --><p>\n  <x/>\n</p>").as_deref(), Some("\u{feff}<p><x/></p>"));
+        assert_eq!(fp("<?xml version=\"1.0\"?>\n<!-- a -->\n<p/>\n").as_deref(), Some("<?xml version=\"1.0\"?><p/>"));
+        assert_eq!(fp("<p>\r\n  <x/>\r\n</p>"), fp("<p>\n<x/></p>"));
+        assert_eq!(fp("<p>&#32;<x/></p>"), fp("<p><x/></p>"));
+        for kept in [
+            "<p><x>Mac  OS X</x><y> </y></p>",
+            "<p>1<!-- a -->2</p>",
+            "<p>&#160;<x/></p>",
+            "<p>a<!-- a --><x/></p>",
+            "<p><?pi <!-- a --> ?></p>",
+        ] {
+            assert_eq!(fp(kept).as_deref(), Some(kept));
+        }
+        // Without the comment the text around it joins: Maven reads another value, or rejects it.
+        assert_ne!(fp("<p><q>a\r<!--c-->\nb</q></p>"), fp("<p><q>a\r\nb</q></p>"));
+        assert_ne!(fp("<p><q>]]<!--c-->></q></p>"), fp("<p><q>]]></q></p>"));
+        for broken in [
+            "<p><!-- unfinished</p>",
+            "<!DOCTYPE p><p/>",
+            "<p><!-- a -- b --><x/></p>",
+            "\n<?xml version=\"1.0\"?><p/>",
+        ] {
+            assert_eq!(fp(broken), None, "{broken}");
+        }
+    }
+
+    #[test]
+    fn a_pom_that_does_not_parse_matches_only_its_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pom = tmp.path().join("pom.xml");
+        std::fs::write(&pom, "<p><!-- unfinished</p>").unwrap();
+        let files = [pom.clone()];
+        // The fingerprint of another POM that happens to equal these bytes.
+        let same_text = hash_contents(&files, |_| b"<p><!-- unfinished</p>".to_vec());
+        assert!(!poms_unchanged(&files, &[("other".into(), Some(same_text))]));
+        assert!(poms_unchanged(&files, &[pom_hashes(&pom)]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn maven_cache_ignores_pom_comment_and_layout_edits() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        let cache_dir = tmp.path().join("cache");
+        std::fs::create_dir_all(&root).unwrap();
+        let launcher = tmp.path().join("mvn");
+        let tree = "[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---\\n[INFO] g:a:jar:1\\n\
+                    [INFO] \\\\- g:lib:jar:1:compile\\n";
+        std::fs::write(&launcher, format!("#!/bin/sh\nprintf '{tree}'\n")).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options =
+            SyncOptions { maven_command: Some(launcher.to_string_lossy().into_owned()), ..Default::default() };
+        let pom = root.join("pom.xml");
+        let decl = "<?xml version=\"1.0\"?>\n";
+        let plain = format!(
+            "{decl}<project>\n  <groupId>g</groupId>\n  <artifactId>a</artifactId>\n  <version>1</version>\n</project>\n"
+        );
+        let sync = |text: &str| {
+            std::fs::write(&pom, text).unwrap();
+            sync_maven(&root, &cache_dir, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        };
+        let load = |text: &str| {
+            std::fs::write(&pom, text).unwrap();
+            let loaded = crate::load_linked(&root, &cache_dir, None, &Default::default(), &Default::default());
+            let maven = loaded.maven.unwrap();
+            assert!(maven.synced_at.is_some() && maven.sync_error.is_none(), "{:?}", maven.sync_error);
+            maven
+        };
+        // A current model keeps the synced dependencies; a stale one shows only what the POM declares.
+        let stale = |text: &str| {
+            let maven = load(text);
+            let dependencies = &maven.projects[0].dependencies;
+            if maven.stale {
+                assert!(dependencies.is_empty(), "{dependencies:?}");
+            } else {
+                assert_eq!(dependencies[0].artifact_id, "lib");
+            }
+            maven.stale
+        };
+        sync(&plain);
+        let note = plain.replace("  <version>", "  <!-- pinned for the release -->\n  <version>");
+        assert!(!stale(&note), "adding a comment");
+        assert!(!stale(&note.replace("pinned for the release", "pinned\n     until 2.0")), "editing a comment");
+        assert!(!stale(&plain.replace("</version>", "</version><!-- note -->")), "a comment after an element");
+        assert!(!stale(&plain.replace(decl, &format!("{decl}<!-- license -->\n"))), "a header comment");
+        assert!(!stale(&plain.replace("\n  <", "\n\t\t<")), "reindenting");
+        assert!(!stale(&plain.replace('\n', "\r\n")), "line endings");
+        assert!(!stale(&plain));
+        assert!(stale(&note.replace(">1<", ">2<")), "a version change with the comment");
+        assert!(stale(&plain.replace("<version>1</version>", "<!-- <version>1</version> -->")), "commenting out");
+        assert!(stale(&plain.replace("<version>1", "<!-- unfinished <version>1")), "an unfinished comment");
+        assert!(stale(&plain.replace(">1<", ">1<!-- c -->0<")), "a comment inside a value");
+        // Maven rejects a no-break space where XML allows only layout whitespace.
+        assert!(stale(&plain.replace("  <version>", "\u{a0} <version>")), "a no-break space");
+        let value = |v: &str| plain.replace("<version>1</version>", &format!("<version>1</version><name>{v}</name>"));
+        sync(&value("Mac  OS X"));
+        assert!(stale(&value("Mac OS X")), "spaces inside a value");
+        sync(&value("<![CDATA[<!-- a -->]]>"));
+        assert!(stale(&value("<![CDATA[<!-- b -->]]>")), "comment-like text in CDATA is content");
+        sync(&plain);
+        std::fs::create_dir_all(root.join("m")).unwrap();
+        std::fs::write(root.join("m/pom.xml"), "<project><groupId>g</groupId><artifactId>m</artifactId></project>")
+            .unwrap();
+        assert!(stale(&note.replace("</project>", "<modules><module>m</module></modules></project>")), "a module");
+        std::fs::create_dir_all(root.join(".mvn")).unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "-Pextra\n").unwrap();
+        assert!(stale(&note), "an option file with the comment");
+        std::fs::remove_dir_all(root.join(".mvn")).unwrap();
+        // A file-activated profile reads more than the hashed POMs: any edit resyncs, as before.
+        let activated = plain.replace(
+            "</project>",
+            "<profiles><profile><id>x</id><activation><file><exists>src</exists></file></activation></profile></profiles></project>",
+        );
+        sync(&activated);
+        let edited = load(&activated.replace("  <version>", "  <!-- c -->\n  <version>"));
+        assert!(edited.untracked_inputs && edited.stale);
+        // A cache written before comments were ignored keeps the byte comparison.
+        sync(&note);
+        let file = cache_dir.join(MAVEN_CACHE);
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("pom_hashes").unwrap();
+        std::fs::write(&file, json.to_string()).unwrap();
+        assert!(!stale(&note));
+        assert!(stale(&plain));
+    }
+
+    #[test]
     fn maven_option_files_make_the_cache_stale_once_recorded() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("p");
@@ -1269,6 +1435,7 @@ printf '@openidea-model\t%s\n' '{app}'
             verbose: true,
             jdk_activations: None,
             option_hash: None,
+            pom_hashes: Vec::new(),
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
@@ -1321,6 +1488,7 @@ printf '@openidea-model\t%s\n' '{app}'
             verbose: true,
             jdk_activations: None,
             option_hash: None,
+            pom_hashes: Vec::new(),
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
