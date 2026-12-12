@@ -1,23 +1,29 @@
-import { commands, IpcError, isTauri } from "@/platform/ipc";
-import { hostOs, useRemote } from "@/platform/remote";
+import { commands, IpcError } from "@/platform/ipc";
+import { useRemote } from "@/platform/remote";
 
-let known: Promise<boolean> | null = null;
+/**
+ * `trash`: Delete moves items to the Trash and asks before deleting permanently. `none`: the host
+ * has no Trash (Android); deletes are permanent. `unknown`: the host can't say (an older server,
+ * whose Delete may still fall back to a permanent delete without asking).
+ */
+export type TrashSupport = "trash" | "none" | "unknown";
+
+let known: Promise<TrashSupport> | null = null;
 
 // A window attaches to (or leaves) a remote server in place: the files are then another host's.
 useRemote.subscribe((state, previous) => {
   if (state.session !== previous.session) known = null;
 });
 
-/**
- * Whether the host that runs this window's file commands (the server in a remote window) has a
- * Trash that Delete moves items to. Android has none: deletes there are permanent.
- */
-export function hostHasTrash(): Promise<boolean> {
-  if (!isTauri()) return Promise.resolve(true);
-  const pending = (known ??= commands.fsHasTrash().catch(() => {
-    known = null;
-    return hostOs() !== "android";
-  }));
+/** The Trash of the host that runs this window's file commands (the server in a remote window). */
+export function hostTrash(): Promise<TrashSupport> {
+  const pending = (known ??= Promise.resolve()
+    .then(() => commands.fsHasTrash())
+    .then((has): TrashSupport => (has ? "trash" : "none"))
+    .catch(() => {
+      known = null;
+      return "unknown";
+    }));
   return pending;
 }
 

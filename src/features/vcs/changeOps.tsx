@@ -1,5 +1,5 @@
 /** Local change operations: commit, rollback, add, stash. */
-import { useEffect, useId, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import type { CommitApplyKind, CommitSelection, FileStatus, Stash } from "@/bindings";
 import { attachDocument } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
@@ -7,7 +7,7 @@ import { call, commands, IpcError, isTauri } from "@/platform/ipc";
 import { Button, Checkbox, Dialog, Input, Radio, T } from "@/ui";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { upsertTaskSoon } from "@/workbench/tasks";
-import { deleteToTrash } from "@/workbench/trashDelete";
+import { deleteNotice, deleteToTrash } from "@/workbench/trashDelete";
 import { groupOf, remainingOverrides, renamedFromPath } from "./changes";
 import { runCommitChecks, runCommitModifications, syncCommitEdits } from "./commitChecks";
 import { commitTargetsGit, contributedCheckProblems, currentPlan, selectionOf } from "./commitSelection";
@@ -24,7 +24,7 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import { useTodoSettings } from "@/platform/todo";
 import { todoFilterSelection } from "@/platform/todoFilterSelection";
 import { notifyFileOperation } from "@/platform/fileOps";
-import { hostHasTrash } from "@/platform/trash";
+import { hostTrash } from "@/platform/trash";
 import { useProject } from "@/platform/project";
 import { confirmDialog, openDialog } from "./dialogs";
 import { validateBranchName } from "./branchOps";
@@ -513,7 +513,8 @@ function finishCommitDraft(
 export async function deleteFiles(paths: readonly string[]) {
   if (!paths.length) return;
   const question = paths.length === 1 ? tx`Delete '${baseName(paths[0]!)}'?` : tx`Delete ${paths.length} items?`;
-  const permanently = !(await hostHasTrash());
+  const trash = await hostTrash();
+  const permanently = trash === "none";
   const ok = await confirmDialog({
     title: "Delete",
     okLabel: "Delete",
@@ -521,8 +522,12 @@ export async function deleteFiles(paths: readonly string[]) {
     message: (
       <>
         {question}
-        <br />
-        {permanently ? <T>Items are deleted permanently.</T> : <T>Items are moved to the Trash.</T>}
+        {deleteNotice(trash).map((line) => (
+          <Fragment key={line}>
+            <br />
+            {line}
+          </Fragment>
+        ))}
       </>
     ),
   });

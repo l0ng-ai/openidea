@@ -1,6 +1,23 @@
 import { tx } from "@/platform/i18n";
-import { isTrashUnavailable } from "@/platform/trash";
+import { isTrashUnavailable, type TrashSupport } from "@/platform/trash";
 import { ask } from "@/workbench/messages";
+
+/** What a Delete confirmation says happens to the items, one line each. */
+export function deleteNotice(support: TrashSupport): string[] {
+  if (support === "none") return [tx("Items are deleted permanently.")];
+  if (support === "trash") return [tx("Items are moved to the Trash.")];
+  return [
+    tx("Items are moved to the Trash."),
+    tx(
+      "This server's version may delete permanently if the Trash is unavailable. Update the server to be asked first.",
+    ),
+  ];
+}
+
+/** The extra line of an Overwrite question on a host without a Trash. */
+export function overwriteNotice(support: TrashSupport): string | null {
+  return support === "none" ? tx("This host has no Trash: the existing file is deleted permanently.") : null;
+}
 
 export interface TrashDeleteResult<T> {
   /** Deleted items, in the order of the paths given. */

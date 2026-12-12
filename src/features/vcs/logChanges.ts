@@ -411,6 +411,7 @@ export async function getFilesFromRevision(files: readonly RevisionFile[]): Prom
     tx("Get from Revision"),
     async () => {
       const removed: string[] = [];
+      let written = 0;
       for (const f of files) {
         if (!f.from) {
           // oxlint-disable-next-line no-await-in-loop -- a deleted file is removed only after checking it still exists; working-tree operations stay ordered
@@ -424,15 +425,19 @@ export async function getFilesFromRevision(files: readonly RevisionFile[]): Prom
         if ((await readWorkingText(f.path)) === null) await call(commands.fsCreateFile(f.path));
         // oxlint-disable-next-line no-await-in-loop -- files are written in selection order so the working tree is updated deterministically
         await writeFileText(f.path, text, { save: true });
+        written++;
       }
-      const { failed } = await deleteToTrash(removed, (path, permanently) =>
+      const { deleted, failed } = await deleteToTrash(removed, (path, permanently) =>
         call(commands.fsDelete(path, permanently)),
       );
       if (failed.length)
         throw new Error(failed.map(({ path, error }) => `${baseName(path)}: ${errorMessage(error)}`).join("\n"));
-      return files.length;
+      // Files kept when asked to delete them permanently are not counted.
+      return written + deleted.length;
     },
-    { success: (n) => (n === 1 ? tx("Got 1 file from revision") : tx`Got ${n} files from revision`) },
+    {
+      success: (n) => (n === 0 ? "" : n === 1 ? tx("Got 1 file from revision") : tx`Got ${n} files from revision`),
+    },
   );
   return true;
 }

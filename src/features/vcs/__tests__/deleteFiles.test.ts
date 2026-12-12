@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   fsDelete: vi.fn(),
   call: vi.fn(),
   ask: vi.fn(),
-  hasTrash: vi.fn(async () => true),
+  trash: vi.fn(async (): Promise<"trash" | "none" | "unknown"> => "trash"),
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
@@ -20,7 +20,7 @@ vi.mock("@/workbench/messages", async (original) => ({
 }));
 vi.mock("@/platform/trash", async (original) => ({
   ...(await original<typeof import("@/platform/trash")>()),
-  hostHasTrash: mocks.hasTrash,
+  hostTrash: mocks.trash,
 }));
 vi.mock("../dialogs", async (original) => ({
   ...(await original<typeof import("../dialogs")>()),
@@ -40,7 +40,7 @@ const deleteItem = (menu: MenuItem[]) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.hasTrash.mockResolvedValue(true);
+  mocks.trash.mockResolvedValue("trash");
   mocks.fsDelete.mockImplementation((path: string, permanently: boolean | null) => ({ path, permanently }));
   mocks.call.mockResolvedValue(null);
 });
@@ -112,7 +112,7 @@ describe("Delete… in the Changes view", () => {
   });
 
   it("says up front when the host has no Trash and then deletes permanently", async () => {
-    mocks.hasTrash.mockResolvedValue(false);
+    mocks.trash.mockResolvedValue("none");
     mocks.confirm.mockResolvedValue(true);
     await deleteFiles(["/p/a.txt"]);
     expect(JSON.stringify(mocks.confirm.mock.calls[0]![0].message)).toContain("Items are deleted permanently.");
