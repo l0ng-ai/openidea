@@ -17,6 +17,8 @@ pub(super) fn percent_encode_form_value(input: &str) -> String {
     out
 }
 
+// Match common JSON serializer spellings. Unicode escapes of ASCII characters
+// or mixed literal and escaped non-ASCII characters can pass through.
 fn json_escape_non_ascii(input: &str, uppercase: bool) -> String {
     use std::fmt::Write;
     let mut output = String::with_capacity(input.len());
