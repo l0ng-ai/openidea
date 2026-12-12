@@ -74,3 +74,13 @@ it("offers OpenIDEA's debugpy when an SSH target's interpreter has none", () => 
   result.actions[0]!.run();
   expect(executeAction).toHaveBeenCalledWith("tools.install", "debugpy");
 });
+
+it.each([
+  "The Android SDK was not found. Set its location in Settings › Languages & Frameworks › Android, or install it with Android Studio or the Android command-line tools (sdkmanager).",
+  'The Android SDK at /opt/sdk lacks platforms;android-36. Install with: sdkmanager --sdk_root=/opt/sdk "platforms;android-36"',
+])("links an Android SDK report to the Android settings: %s", (message) => {
+  const result = buildToolRecovery(message);
+  expect(result.body).toBe(message);
+  result.actions[0]!.run();
+  expect(executeAction).toHaveBeenCalledWith("file.settings", "languages.android");
+});

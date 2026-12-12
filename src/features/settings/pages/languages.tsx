@@ -1,6 +1,6 @@
 /**
  * PyCharm's top-level "Python" group (Interpreter) and
- * Languages & Frameworks › Flutter / Go / Java / Markdown / Node.js / PHP / Rust / Swift / TypeScript / Zig. Pages live in
+ * Languages & Frameworks › Android / Flutter / Go / Java / Markdown / Node.js / PHP / Rust / Swift / TypeScript / Zig. Pages live in
  * `../languages/`; settings are `languages.*` / `projectStructure.*`.
  */
 import { GO_BUILD_TAG_SECTIONS, GoBuildTagsPage } from "../languages/GoBuildTags";
@@ -51,6 +51,7 @@ const JsonSchemasEditor = lazyPage("languages.jsonSchemas", () =>
 );
 const DotnetPage = lazyPage("languages.dotnet", () => import("../languages/DotnetPage").then((m) => m.DotnetPage));
 const ZigPage = lazyPage("languages.zig", () => import("../languages/LanguagePages").then((m) => m.ZigPage));
+const AndroidPage = lazyPage("languages.android", () => import("../languages/AndroidPage").then((m) => m.AndroidPage));
 const SwiftPage = lazyPage("languages.swift", () => import("../languages/LanguagePages").then((m) => m.SwiftPage));
 
 export const LANGUAGES_GROUP = "Languages & Frameworks";
@@ -413,6 +414,25 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     order: 405,
     keywords: ["typescript version", "tsdk", "tsserver", "node_modules", "vtsls", "tsserver log"],
     component: TypeScriptPage,
+  },
+  {
+    id: "languages.android",
+    projectScope: true,
+    defaultScope: "project",
+    title: "Android",
+    group: LANGUAGES_GROUP,
+    order: 388.5,
+    keywords: [
+      "android sdk",
+      "android_home",
+      "android_sdk_root",
+      "sdk.dir",
+      "local.properties",
+      "sdkmanager",
+      "platform-tools",
+      "build variant",
+    ],
+    component: AndroidPage,
   },
   {
     id: "languages.swift",

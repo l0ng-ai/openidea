@@ -80,7 +80,9 @@ pub fn configs(host: &Host, window: &str) -> IdeResult<Vec<RunConfig>> {
             if let Some(plugins) = host.plugin_host() {
                 plugins.refresh_run_configurations(&project.root);
             }
-            project_configs(&project.root, &project.settings.effective(), &host.config_dir)
+            let mut all = project_configs(&project.root, &project.settings.effective(), &host.config_dir)?;
+            android::add_configs(&project, &mut all)?;
+            Ok(all)
         },
     )
 }
@@ -539,6 +541,7 @@ async fn start_inner(
     if config.kind == "tomcat" && config.extras.target.as_deref().is_some_and(|t| !t.is_empty()) {
         return Err(IdeError::invalid("Tomcat Local requires the local machine"));
     }
+    android::require_local(&config)?;
     if let Some(id) = config.extras.target.as_deref().filter(|t| !t.is_empty()) {
         let settings = project.settings.effective();
         if id.starts_with("plugin-target:") {
@@ -709,6 +712,9 @@ async fn start_inner(
     let xcode_container = matches!(config.kind.as_str(), "xcode" | "xcode-test")
         .then(|| xcode_container(&config).map(|c| run_dir.join(c)))
         .flatten();
+    if config.kind == ide_android::run::KIND {
+        direct_stop = android::prepare(host, &project, &mut config, on_output.clone(), cancel).await?;
+    }
     if config.kind == "xcode" {
         let dir = run_dir.clone();
         let say = on_output.clone();
@@ -1100,6 +1106,7 @@ pub async fn run_attach(host: &Host, window: &str, id: RunId, on_output: Channel
     )
 }
 
+mod android;
 pub mod commands;
 pub(crate) mod container;
 mod java_file;
