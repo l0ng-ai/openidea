@@ -150,8 +150,11 @@ describe("Maven tree", () => {
       "site",
       "deploy",
     ]);
-    expect(nodeIcon(top[2]!)).toBe("maven-module");
+    expect(nodeIcon(top[2]!)).toBe("maven-project");
     expect(nodeIcon(roots[1]!)).toBe("maven-project");
+    // Lifecycle stays a folder; each phase is a gear.
+    expect(nodeIcon(top[0]!)).toBe("folder");
+    expect(nodeIcon(children(top[0]!)[0]!)).toBe("build-task");
   });
 
   it("sorts Maven profiles by ID ignoring case while preserving the order used for Maven arguments", () => {
@@ -179,6 +182,7 @@ describe("Maven tree", () => {
     const goals = children(plugin);
     expect(labels(goals)).toEqual(["surefire:help", "surefire:test"]);
     expect(isRunnable(goals[1]!)).toBe(true);
+    expect(nodeIcon(goals[1]!)).toBe("maven-plugin-goal");
     const deps = children(kids[2]!);
     expect(labels(deps)).toEqual(["org.junit.jupiter:junit-jupiter:5.10.2"]);
     expect(labels(children(deps[0]!))).toEqual(["org.junit.jupiter:junit-jupiter-api:5.10.2"]);
@@ -195,7 +199,11 @@ describe("Maven tree", () => {
     expect(labels(top)).toEqual(["Lifecycle", "Plugins", "Run Configurations", "core", "Demo App"]);
     expect(labels(mavenChildren(top[2]!, maven, configs)!)).toEqual(["root"]);
     const runs = mavenChildren(top[3]!, maven, configs)!.find((n) => n.kind === "runConfigs")!;
-    expect(labels(mavenChildren(runs, maven, configs)!)).toEqual(["core [test]"]);
+    const runItems = mavenChildren(runs, maven, configs)!;
+    expect(labels(runItems)).toEqual(["core [test]"]);
+    expect(nodeIcon(top[2]!)).toBe("build-task");
+    expect(nodeIcon(runs)).toBe("build-task");
+    expect(nodeIcon(runItems[0]!)).toBe("file-maven");
   });
 
   it("expand all opens folders but not dependency subtrees", () => {
@@ -451,6 +459,9 @@ describe("Gradle tree and runs", () => {
     const roots = gradleRoots([gradle]);
     expect(labels(roots)).toEqual(["gradle-demo"]);
     expect(labels(kids(roots[0]!))).toEqual(["Tasks", "Run Configurations", "app", "core"]);
+    const runs = kids(roots[0]!)[1]!;
+    expect(nodeIcon(runs)).toBe("folder");
+    expect(nodeIcon(kids(runs)[0]!)).toBe("build-task");
     const app = kids(roots[0]!)[2]!;
     const groups = kids(kids(app)[0]!);
     expect(labels(groups)).toEqual(["application", "build", "verification", "other"]);
