@@ -51,7 +51,7 @@ import {
   type InstallJob,
 } from "./store";
 import styles from "./LanguageServersPage.module.css";
-import { tx } from "@/platform/i18n";
+import { LOCALES, resolveLocale, tx, useI18n } from "@/platform/i18n";
 
 const STATUS_TONE: Record<ToolInfo["status"], "success" | "accent" | "warning"> = {
   installed: "success",
@@ -104,7 +104,7 @@ function languageEntry(name: string, tools: ToolInfo[]): LanguageEntry {
   return { name, tools, missing, state };
 }
 
-/** Widely used languages first, most used first; the rest follow by name. */
+/** Search tie order: popular languages first, then the alphabetical order of the list. */
 const POPULAR = [
   "JavaScript",
   "TypeScript",
@@ -142,8 +142,8 @@ function popularity(name: string): number {
   return i < 0 ? POPULAR.length : i + (base === name ? 0 : 0.5);
 }
 
-/** One entry per language the tools serve, popular languages first; tools serving none come last. */
-export function groupByLanguage(tools: readonly ToolInfo[]): LanguageEntry[] {
+/** One entry per language the tools serve, in name order; tools serving none come last. */
+export function groupByLanguage(tools: readonly ToolInfo[], locale?: string): LanguageEntry[] {
   const byName = new Map<string, ToolInfo[]>();
   for (const t of tools)
     for (const lang of t.languages.length ? t.languages : [OTHER]) {
@@ -152,7 +152,7 @@ export function groupByLanguage(tools: readonly ToolInfo[]): LanguageEntry[] {
       byName.set(lang, list);
     }
   return [...byName]
-    .sort(([a], [b]) => (a === OTHER ? 1 : b === OTHER ? -1 : popularity(a) - popularity(b) || a.localeCompare(b)))
+    .sort(([a], [b]) => (a === OTHER ? 1 : b === OTHER ? -1 : a.localeCompare(b, locale)))
     .map(([name, list]) => languageEntry(name, list));
 }
 
@@ -172,7 +172,7 @@ export function filterLanguages(langs: readonly LanguageEntry[], query: string, 
   return langs
     .map((l) => [l, rank(l)] as const)
     .filter(([l, r]) => r >= 0 && (!needsSetup || l.missing.length > 0))
-    .sort((a, b) => a[1] - b[1])
+    .sort((a, b) => a[1] - b[1] || (q ? popularity(a[0].name) - popularity(b[0].name) : 0))
     .map(([l]) => l);
 }
 
@@ -684,7 +684,8 @@ export function LanguageServersPage() {
     return { all: list, pending: added };
   }, [tools, servers, applied, known]);
 
-  const languages = useMemo(() => groupByLanguage(all), [all]);
+  const locale = useI18n((s) => s.locale);
+  const languages = useMemo(() => groupByLanguage(all, LOCALES[resolveLocale(locale)].tag), [all, locale]);
   const shown = useMemo(() => filterLanguages(languages, query, needsSetup), [languages, query, needsSetup]);
   // A tool picked outside the list (a server just added) brings its language along.
   const current = shown.find((l) => l.name === selectedLanguage);
