@@ -1,6 +1,6 @@
 import { onWorkspaceEditHistory, whenAllSynced, workspaceEditHistory } from "@/editor/api";
 import { onIdeEvent } from "@/platform/ipc";
-import { projectSession } from "@/platform/project";
+import { projectSession } from "@/platform/projectSession";
 import { notifications } from "@/workbench/contributions";
 
 /**

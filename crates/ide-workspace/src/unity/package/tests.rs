@@ -42,6 +42,9 @@ fn finds_the_package_in_the_manifest() {
         ("https://github.com/l0ng-ai/openidea-unity.git#main", Installed),
         ("https://github.com/l0ng-ai/openidea-unity.git", Installed),
         ("https://github.com/someone/fork.git#v1.0.0", Installed),
+        ("https://github.com/l0ng-ai/openidea-unity-fork.git#v1.0.0", Installed),
+        ("https://example.org/l0ng-ai/openidea-unity.git#v1.0.0", Installed),
+        ("file:../l0ng-ai/openidea-unity#v1.0.0", Installed),
         ("file:../openidea-unity", Installed),
         ("1.0.0", Installed),
     ] {
@@ -92,6 +95,11 @@ fn adds_only_its_entry_in_the_files_own_layout() {
             "{\n  \"testables\": []\n}",
             format!("{{\n  \"dependencies\": {{\n    {ours}\n  }},\n  \"testables\": []\n}}"),
         ),
+        ("{\n\t\"dependencies\": {}\n}", format!("{{\n\t\"dependencies\": {{\n\t\t{ours}\n\t}}\n}}")),
+        (
+            "{\n\t\"testables\": []\n}",
+            format!("{{\n\t\"dependencies\": {{\n\t\t{ours}\n\t}},\n\t\"testables\": []\n}}"),
+        ),
         ("{}", format!("{{\n  \"dependencies\": {{\n    {ours}\n  }}\n}}")),
         ("{ \"é😀\": 1, \"dependencies\": { \"a\": \"1\" } }", {
             format!("{{ \"é😀\": 1, \"dependencies\": {{ {ours}, \"a\": \"1\" }} }}")
@@ -107,4 +115,17 @@ fn raises_only_the_version_of_an_older_one() {
         let before = manifest(&format!("{url}#v1.0.0"));
         assert_eq!(applied(&before), manifest(&format!("{url}#v1.1.0")));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_linked_manifest() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let target = root.join("other.json");
+    std::fs::create_dir(root.join("Packages")).unwrap();
+    std::fs::write(&target, "{}").unwrap();
+    std::os::unix::fs::symlink(&target, root.join(MANIFEST)).unwrap();
+    assert_eq!(status(root), UnityPackage::Unreadable);
+    assert!(manifest_path(root).is_err());
 }

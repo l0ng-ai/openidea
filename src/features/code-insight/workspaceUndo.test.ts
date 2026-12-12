@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { provideNotificationService, type NotificationService } from "@/workbench/contributions";
+import { useRemote } from "@/platform/remote";
 import { useProject } from "@/platform/project";
 import { installWorkspaceEditUndo } from "./workspaceUndo";
 
@@ -82,4 +83,25 @@ it("still undoes after the project's metadata was read again", async () => {
 it("does not announce an agent's edit as a refactoring", () => {
   emitLocalIdeEvent({ type: "workspaceEditApplied", id: 20, paths: [], moves: [], byAgent: true });
   expect(notices).toEqual([]);
+});
+
+it("rejects Undo after switching remote sessions at the same root", async () => {
+  const previous = useProject.getState().project;
+  const remote = useRemote.getState().session;
+  const project = { root: "/game", name: "Game" } as NonNullable<typeof previous>;
+  const connect = (host: string) => {
+    useRemote.setState({ session: { root: project.root, host } as NonNullable<typeof remote> });
+    useProject.setState({ project: { ...project } });
+  };
+  try {
+    connect("a");
+    emitLocalIdeEvent({ type: "workspaceEditApplied", id: 21, paths: [], moves: [], byAgent: false });
+    connect("b");
+    await notices[0]!.actions![0]!.run();
+    expect(mocks.undo).not.toHaveBeenCalled();
+    expect(notices[1]).toMatchObject({ level: "error" });
+  } finally {
+    useRemote.setState({ session: remote });
+    useProject.setState({ project: previous });
+  }
 });

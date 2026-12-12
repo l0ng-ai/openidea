@@ -213,16 +213,42 @@ async fn adds_the_package_to_the_manifest_and_undoes_it() {
     let url = "https://github.com/l0ng-ai/openidea-unity.git#v1.1.0";
     std::fs::write(&manifest, before).unwrap();
     assert_eq!(package(), UnityPackage::Missing);
-    ops::unity::unity_add_package(&host, "main").await.unwrap();
+    host.set_project_trust(&root, false, false).await.unwrap();
+    assert!(ops::unity::unity_add_package(&host, "main").await.is_err());
+    assert_eq!(read(), before);
+    host.set_project_trust(&root, true, false).await.unwrap();
+
+    // A package can be embedded between the pane reading metadata and the click.
+    let embedded = root.join("Packages/clone");
+    std::fs::create_dir(&embedded).unwrap();
+    std::fs::write(embedded.join("package.json"), r#"{"name":"com.openidea.ide"}"#).unwrap();
+    assert_eq!(ops::unity::unity_add_package(&host, "main").await.unwrap(), UnityPackage::Installed);
+    assert_eq!(read(), before);
+    assert_eq!(*applied.lock().unwrap(), None);
+    std::fs::remove_file(embedded.join("package.json")).unwrap();
+
+    std::fs::remove_file(root.join("ProjectSettings/ProjectVersion.txt")).unwrap();
+    assert!(ops::unity::unity_add_package(&host, "main").await.is_err());
+    assert_eq!(read(), before);
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    assert_eq!(ops::unity::unity_add_package(&host, "main").await.unwrap(), UnityPackage::Missing);
     let added = before.replace("    \"com.unity", &format!("    \"com.openidea.ide\": \"{url}\",\r\n    \"com.unity"));
     assert_eq!(read(), added);
     assert_eq!(package(), UnityPackage::Installed);
 
     let id = applied.lock().unwrap().take().unwrap();
-    ops::unity::unity_add_package(&host, "main").await.unwrap();
+    assert_eq!(ops::unity::unity_add_package(&host, "main").await.unwrap(), UnityPackage::Installed);
     assert_eq!(read(), added);
     assert_eq!(*applied.lock().unwrap(), None);
     ops::lsp::undo_workspace_edit(&host, "main", id).await.unwrap();
     assert_eq!(read(), before);
+
+    let older = added.replace("#v1.1.0", "#v1.0.0");
+    std::fs::write(&manifest, &older).unwrap();
+    assert_eq!(ops::unity::unity_add_package(&host, "main").await.unwrap(), UnityPackage::Outdated);
+    assert_eq!(read(), added);
+    let id = applied.lock().unwrap().take().unwrap();
+    ops::lsp::undo_workspace_edit(&host, "main", id).await.unwrap();
+    assert_eq!(read(), older);
     host.close_project("main");
 }

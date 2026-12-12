@@ -13560,5 +13560,6 @@
   "Switch to Unity to install it. Then select OpenIDEA as the external script editor in Preferences > External Tools and regenerate the project files.": "切换到 Unity 后会自动安装。然后在 Preferences > External Tools 中将 OpenIDEA 选为外部脚本编辑器，并重新生成项目文件。",
   "Packages/manifest.json was not changed": "未更改 Packages/manifest.json",
   "The project has no Packages/manifest.json": "此项目没有 Packages/manifest.json",
-  "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json 不是有效的包清单"
+  "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json 不是有效的包清单",
+  "This is not a Unity project": "这不是 Unity 项目"
 }

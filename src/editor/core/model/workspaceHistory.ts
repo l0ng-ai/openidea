@@ -13,7 +13,7 @@ import {
 } from "@/editor/api";
 import { editorsFollowAppliedMoves, reversedMoves, withEditorsFollowing } from "@/editor/fileMoves";
 import { call, commands, onIdeEvent, type FileMove } from "@/platform/ipc";
-import { projectSession } from "@/platform/project";
+import { projectSession } from "@/platform/projectSession";
 
 interface Marker {
   id: number;

@@ -86,7 +86,7 @@ test("a disabled control says why, and a narrow window keeps them all in view", 
 
 test("the Unity pane offers the package from the keyboard, also when narrow", async ({ workbench: page }) => {
   await openUnityProject(page, "missing");
-  await page.evaluate(() => (window.__ipc.handlers.unity_add_package = () => null));
+  await page.evaluate(() => (window.__ipc.handlers.unity_add_package = () => "missing"));
   const notice = page.getByRole("status").filter({ hasText: "does not have the OpenIDEA package" });
   const add = notice.getByRole("button", { name: "Add Package" });
   await add.focus();

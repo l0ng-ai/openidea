@@ -6681,5 +6681,6 @@
   "Switch to Unity to install it. Then select OpenIDEA as the external script editor in Preferences > External Tools and regenerate the project files.": "Switch to Unity to install it. Then select OpenIDEA as the external script editor in Preferences > External Tools and regenerate the project files.",
   "Packages/manifest.json was not changed": "Packages/manifest.json was not changed",
   "The project has no Packages/manifest.json": "The project has no Packages/manifest.json",
-  "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json is not a valid package manifest"
+  "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json is not a valid package manifest",
+  "This is not a Unity project": "This is not a Unity project"
 }

@@ -31,6 +31,7 @@ import { clearLineTokens } from "@/editor/lineTokens";
 import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
 import { executeAction, getAction, registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { iconResolver } from "@/features/plugins/iconThemeResolver";
 import { FILES_DRAG, registerDropTarget, setFileIconTheme, type MenuItem } from "@/ui";
@@ -376,9 +377,21 @@ describe("ProjectView", () => {
     cleanup();
     setup();
     expect(screen.queryByRole("button", { name: "Add Package" })).toBeNull();
-    localStorage.clear();
-    dispose();
-    useProject.setState({ project: null });
+    const previous = useRemote.getState().session;
+    try {
+      act(() =>
+        useRemote.setState({
+          session: { root: ROOT, target: { kind: "ssh", config: "other" } } as NonNullable<typeof previous>,
+        }),
+      );
+      open();
+      expect(screen.getByRole("button", { name: "Add Package" })).toBeInTheDocument();
+    } finally {
+      act(() => useRemote.setState({ session: previous }));
+      localStorage.clear();
+      dispose();
+      useProject.setState({ project: null });
+    }
   });
 
   it("shows the root with its path and loads children lazily", async () => {

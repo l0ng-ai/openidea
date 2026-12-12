@@ -4,6 +4,7 @@ import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent, type UnityCommand, type UnityEditorState } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { projectSession } from "@/platform/projectSession";
 import { editorService, notifications } from "@/workbench/contributions";
 
 export const PROJECT = "unity.project";
@@ -98,23 +99,28 @@ export async function sendToUnity(command: UnityCommand) {
 
 /** Adds the OpenIDEA package to the project's manifest, or raises its version. */
 export async function addPackage() {
-  const outdated = useProject.getState().project?.unity?.package === "outdated";
+  const session = projectSession();
   try {
-    await call(commands.unityAddPackage());
+    const previous = await call(commands.unityAddPackage());
+    if (session !== projectSession() || previous === "installed") return;
+    const outdated = previous === "outdated";
     notifications().notify({
       group: "unity",
       level: "info",
       key: "unity.package",
+      userInitiated: true,
       title: outdated ? "OpenIDEA package updated" : "OpenIDEA package added",
       body: outdated
         ? "Switch to Unity to install the new version."
         : "Switch to Unity to install it. Then select OpenIDEA as the external script editor in Preferences > External Tools and regenerate the project files.",
     });
   } catch (err) {
+    if (session !== projectSession()) return;
     notifications().notify({
       group: "unity",
       level: "warning",
       key: "unity.package",
+      userInitiated: true,
       title: "Packages/manifest.json was not changed",
       body: tx(err instanceof Error ? err.message : String(err)),
     });

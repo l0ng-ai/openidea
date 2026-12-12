@@ -10,6 +10,7 @@ import {
   validateProjectStructure,
   type RootFolder,
 } from "@/platform/languageSettings";
+import { projectSession } from "@/platform/projectSession";
 import { useProject } from "@/platform/project";
 import { initProjectRoots, useProjectRoots } from "@/platform/projectRoots";
 import { folderIconName } from "@/ui";
@@ -111,13 +112,20 @@ export function activate(): () => void {
       );
     });
     if (!relevant) return;
+    const session = projectSession();
     const generation = ++unityGeneration;
     clearTimeout(unityTimer);
     unityTimer = setTimeout(async () => {
       try {
         const fresh = await commands.projectCurrent();
         const current = useProject.getState().project;
-        if (generation !== unityGeneration || current?.root !== project.root || fresh?.root !== project.root) return;
+        if (
+          session !== projectSession() ||
+          generation !== unityGeneration ||
+          current?.root !== project.root ||
+          fresh?.root !== project.root
+        )
+          return;
         useProject.setState({ project: { ...current, unity: fresh.unity } });
       } catch {
         // A project may have closed while the metadata request was in flight.

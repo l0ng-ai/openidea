@@ -79,6 +79,7 @@ import {
   useProjectPresentation,
   type BuildPresentation,
 } from "@/platform/projectPresentation";
+import { projectLocation, useRemote } from "@/platform/remote";
 import { relativePath, useProject } from "@/platform/project";
 import { folderKind } from "./folderKind";
 import { PROJECT_TYPES, projectTypeFolderBadge } from "@/ui/projectType";
@@ -739,6 +740,7 @@ export function ProjectView() {
   const info = useMemo(() => visibleInfo(model, expanded), [model, expanded]);
   const mode = useProjectTree((s) => s.mode);
   const unity = useProjectTree((s) => s.unity);
+  const unityLocation = useRemote(() => unity && projectLocation(root));
   const outlines = useProjectTree((s) => s.outlines);
   const showMembers = options.showMembers;
 
@@ -1338,7 +1340,9 @@ export function ProjectView() {
       onCut={(e) => onClipboard(e, "project.cut")}
       onPaste={(e) => onClipboard(e, "project.paste")}
     >
-      {mode === "unity" && unity && <UnityNotice key={root} root={root} unity={unity} onDone={focusTree} />}
+      {mode === "unity" && unity && unityLocation && (
+        <UnityNotice key={unityLocation} location={unityLocation} unity={unity} onDone={focusTree} />
+      )}
       {!model.roots.length && (
         <div className={styles.empty}>
           {txTemplate(`Nothing to show in ${VIEW_MODES.find(([id]) => id === mode)?.[1] ?? "this view"}`)}

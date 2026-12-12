@@ -227,13 +227,21 @@ describe("Unity controls", () => {
     expect(mocks.notify).toHaveBeenLastCalledWith(
       expect.objectContaining({ level: "warning", body: "The project has no Packages/manifest.json" }),
     );
-    mocks.addPackage.mockImplementation(() => ok(null));
+    mocks.addPackage.mockImplementationOnce(() => ok("missing"));
     expect(offer("missing")).toBe(true);
     await executeAction("unity.addPackage");
     expect(mocks.notify).toHaveBeenLastCalledWith(expect.objectContaining({ title: "OpenIDEA package added" }));
-    expect(offer("outdated")).toBe(true);
+    mocks.addPackage.mockImplementationOnce(() => ok("outdated"));
+    // The version on disk may have changed since the last metadata refresh.
     await executeAction("unity.addPackage");
-    expect(mocks.notify).toHaveBeenLastCalledWith(expect.objectContaining({ title: "OpenIDEA package updated" }));
+    expect(mocks.notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "OpenIDEA package updated", userInitiated: true }),
+    );
+    expect(offer("outdated")).toBe(true);
+    mocks.notify.mockClear();
+    mocks.addPackage.mockImplementationOnce(() => ok("installed"));
+    await executeAction("unity.addPackage");
+    expect(mocks.notify).not.toHaveBeenCalled();
     open(null);
     expect(isActionEnabled(getAction("unity.addPackage")!)).toBe(false);
   });

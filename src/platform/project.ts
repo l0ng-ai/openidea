@@ -24,13 +24,6 @@ export const useProject = create<ProjectState>(() => ({
   lightEdit: false,
 }));
 
-let session = 0;
-useProject.subscribe((s, prev) => {
-  if (s.project?.root !== prev.project?.root) session++;
-});
-/** Differs once the project closed or another one opened. The project object also changes when its metadata is read again. */
-export const projectSession = () => session;
-
 useProject.subscribe((s) => setContext("projectOpening", s.openingPath !== null));
 
 /** `keepUntitled`: the window opens another project in place and keeps its untitled buffers. */

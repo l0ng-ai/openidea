@@ -1,10 +1,13 @@
 //! The running Unity Editor. It is reached from the project host, where Unity runs too.
 use crate::Host;
 use ide_command::command;
-use ide_core::error::ErrorKind;
 use ide_core::event::UnityEditorState;
 use ide_core::{FileEdit, IdeError, IdeResult, WorkspaceEdit};
-use ide_workspace::unity::{editor::UnityCommand, package};
+use ide_workspace::unity::{
+    self,
+    editor::UnityCommand,
+    package::{self, UnityPackage},
+};
 
 /// Follows the Unity Editor while the project is open and trusted. Changes arrive as `IdeEvent::UnityEditor`.
 #[command(trust = trusted)]
@@ -21,19 +24,29 @@ pub async fn unity_editor_command(host: &Host, window: &str, command: UnityComma
 }
 
 /// Adds the OpenIDEA package to the Unity project's manifest, or raises its version. Unity installs
-/// it when it next has the focus. Nothing changes when the manifest already has it.
+/// it when it next has the focus. Returns the status before the edit, or `installed` for a no-op.
 #[command(trust = trusted)]
-pub async fn unity_add_package(host: &Host, window: &str) -> IdeResult<()> {
+pub async fn unity_add_package(host: &Host, window: &str) -> IdeResult<UnityPackage> {
     let project = host.project(window)?;
     super::blocking(move || {
-        let path = project.root.join(package::MANIFEST);
-        let text = project.text_of(&path).map_err(|error| match error.kind {
-            ErrorKind::NotFound => IdeError::not_found("The project has no Packages/manifest.json"),
-            _ => error,
-        })?;
-        let Some((_, edit)) = package::edit(&text)? else { return Ok(()) };
-        let file = FileEdit::Edit { path: path.into(), edits: vec![edit], version: None };
-        project.documents.apply_workspace_edit(&WorkspaceEdit { files: vec![file], ..Default::default() })
+        project.require_trust()?;
+        if !unity::is_project(&project.root) {
+            return Err(IdeError::invalid("This is not a Unity project"));
+        }
+        let path = package::manifest_path(&project.root)?;
+        let file = FileEdit::Edit { path: path.clone().into(), edits: Vec::new(), version: None };
+        let mut change = WorkspaceEdit { files: vec![file], ..Default::default() };
+        // Unity can rewrite the file while we compute the insertion point.
+        project.documents.prepare_workspace_edit(&mut change)?;
+        let Some((status, edit)) = package::edit(&project.text_of(&path)?)? else {
+            return Ok(UnityPackage::Installed);
+        };
+        if package::is_embedded(&project.root) {
+            return Ok(UnityPackage::Installed);
+        }
+        change.files[0] = FileEdit::Edit { path: path.into(), edits: vec![edit], version: None };
+        project.documents.apply_workspace_edit(&change)?;
+        Ok(status)
     })
     .await
 }
