@@ -866,6 +866,39 @@ describe("ProjectView", () => {
     });
   });
 
+  it("follows Save As with Always Select Opened File even when the editor handle stays mounted", async () => {
+    let path = "untitled:1";
+    let changed!: () => void;
+    provideEditorService({
+      activeInput: () => ({ path }),
+      onActiveInputChange: (fn: () => void) => {
+        changed = fn;
+        return () => {};
+      },
+    } as never);
+    const active = { ctx: { path, doc: 7 } };
+    const { rows, row } = setup();
+    try {
+      await waitFor(() => expect(rows()).toContain("README.md"));
+      act(() => {
+        setViewOption("autoscrollFromSource", true);
+        useEditorRegistry.setState({ active } as never);
+      });
+      act(() => {
+        path = "/w/acme/README.md";
+        useDocMeta.setState({ [path]: { doc: 7 } } as never);
+        changed?.();
+      });
+      await waitFor(() => expect(row("README.md")).toHaveAttribute("aria-selected", "true"));
+    } finally {
+      act(() => {
+        setViewOption("autoscrollFromSource", false);
+        useEditorRegistry.setState({ active: null });
+        useDocMeta.setState({}, true);
+      });
+    }
+  });
+
   it("follows tab switches with Always Select Opened File, hiding Select Opened File", async () => {
     const focusEditor = (path: string) => act(() => useEditorRegistry.setState({ active: { ctx: { path } } } as never));
     const selected = () =>

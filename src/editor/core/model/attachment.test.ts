@@ -519,6 +519,18 @@ describe("a file open under two path spellings (a symlink)", () => {
     manager.stop();
   });
 
+  it("drops a pending alias and its backend reference on project switch", async () => {
+    const { backend, manager } = linked({ [alias]: "old" });
+    const pending = manager.acquire(canonical);
+    manager.releaseProjectDocuments();
+    await expect(pending).rejects.toThrow("project changed");
+    expect(manager.get(alias)).toBeUndefined();
+    expect(manager.get(canonical)).toBeUndefined();
+    expect(useDocMeta.getState()[alias]).toBeUndefined();
+    expect(backend.docs.size).toBe(0);
+    manager.stop();
+  });
+
   it("drops every spelling when a tab hands the document over to another window", async () => {
     const { backend, manager } = linked({ [alias]: "old" }, { files: { autoSave: false } });
     const first = new EditorSlot(await manager.acquire(alias), "first", host);

@@ -401,7 +401,8 @@ export function CodeBreadcrumbs({
   const language = useDocMeta((s) => s[path]?.language);
   const outline = useOutline((s) => s[path]);
   const [popup, setPopup] = useState<{ nav: NavSegment; anchor: HTMLElement } | null>(null);
-  let chain = useCaretSymbols(path, outline);
+  const activeTab = useTabs((s) => s.panes[s.activePane]?.active);
+  let chain = useCaretSymbols(activeTab && activeTab !== tabId ? null : path, outline);
   if (!chain) {
     // Not the active editor (another split): its own caret, as of this render.
     const caret = editorController().slots.get(tabId)?.caret();

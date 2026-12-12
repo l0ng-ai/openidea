@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent as ReactClipboardEvent,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -688,6 +689,9 @@ async function allFolders(paths: readonly string[]): Promise<boolean> {
 
 // ---------------------------------------------------------------------------
 
+const activeTabPath = () => maybeEditorService()?.activeInput?.()?.path ?? null;
+const subscribeActiveTab = (fn: () => void) => maybeEditorService()?.onActiveInputChange?.(fn) ?? (() => {});
+
 export function ProjectView() {
   const txTemplate = useTxTemplate();
   // Rows compute their file icons while rendering: redraw when the icon theme changes.
@@ -819,20 +823,14 @@ export function ProjectView() {
 
   // Autoscroll from source: follow the active editor, under its tab's own spelling of the path
   // (a file opened through a symlink).
-  const active = useEditorRegistry((s) => s.active);
-  const autoscrolled = useRef<string | null>(null);
+  const editorPath = useEditorRegistry((s) => s.active?.ctx.path);
+  const editorDoc = useEditorRegistry((s) => s.active?.ctx.doc);
+  const tabPath = useSyncExternalStore(subscribeActiveTab, activeTabPath);
+  const tabDoc = useDocMeta((s) => (tabPath ? s[tabPath]?.doc : undefined));
+  const activePath = tabDoc != null && tabDoc === editorDoc ? tabPath : editorPath;
   useEffect(() => {
-    if (!options.autoscrollFromSource || !active) {
-      autoscrolled.current = null;
-      return;
-    }
-    const tab = maybeEditorService()?.activeInput?.()?.path;
-    const path = tab && useDocMeta.getState()[tab]?.doc === active.ctx.doc ? tab : active.ctx.path;
-    // Another split of the same file is not a reason to scroll the tree back to it.
-    if (path === autoscrolled.current) return;
-    autoscrolled.current = path;
-    revealPath(path, false);
-  }, [active, options.autoscrollFromSource]);
+    if (options.autoscrollFromSource && activePath) revealPath(activePath, false);
+  }, [activePath, options.autoscrollFromSource]);
 
   const isExpandable = useCallback(
     (n: ProjectNode) =>
