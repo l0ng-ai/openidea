@@ -146,12 +146,12 @@ enum PrewarmOutcome {
 
 /// Keep the first native anchor, but read membership and selection again when the animation ends.
 #[derive(Default)]
-struct DeferredJoins {
+pub(super) struct DeferredJoins {
     anchors: Vec<String>,
 }
 
 impl DeferredJoins {
-    fn defer<'a>(
+    pub(super) fn defer<'a>(
         &mut self,
         anchor: &str,
         mut members: impl Iterator<Item = &'a str> + Clone,
@@ -166,7 +166,7 @@ impl DeferredJoins {
         true
     }
 
-    fn take_ready(
+    pub(super) fn take_ready(
         &mut self,
         groups: &WindowGroups,
         transitioning: impl Fn(&str) -> bool,
@@ -288,7 +288,7 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
                     queue.defer(
                         anchor.label(),
                         members.iter().map(|w| w.label()),
-                        crate::titlebar::fullscreen_transitioning,
+                        crate::titlebar::fullscreen_blocks_join,
                     )
                 }) {
                     tracing::debug!(
@@ -332,7 +332,7 @@ pub fn flush_deferred_joins(app: &AppHandle) {
         return;
     }
     let ready = DEFERRED_JOINS
-        .with_borrow_mut(|queue| queue.take_ready(&state.groups.lock(), crate::titlebar::fullscreen_transitioning));
+        .with_borrow_mut(|queue| queue.take_ready(&state.groups.lock(), crate::titlebar::fullscreen_blocks_join));
     // Moving a tab can synchronously send more window notifications. Hold no locks or borrows.
     for (anchor, group) in ready {
         let Some(anchor) = app.get_webview_window(&anchor) else { continue };
