@@ -49,9 +49,10 @@ test("nested solution folders hold projects and solution items that open in the 
     });
   });
   const tree = page.getByRole("tree", { name: "Project" });
-  await tree.getByRole("treeitem", { name: /Solution 'Acme'/ }).click();
+  await tree.getByRole("treeitem", { name: /^Acme\b/ }).click();
   await page.keyboard.press("ArrowRight");
-  for (const folder of ["src", "libs"]) {
+  // A solution folder's name ends with Rider's count of the projects in it and its subfolders.
+  for (const folder of ["src 1 project", "libs 1 project"]) {
     const node = tree.getByRole("treeitem", { name: folder, exact: true }).first();
     await node.click();
     await page.keyboard.press("ArrowRight");

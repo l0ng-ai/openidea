@@ -48,7 +48,7 @@ test("a project lists its packages, projects, frameworks and analyzers under Dep
     });
   });
   const tree = page.getByRole("tree", { name: "Project" });
-  await tree.getByRole("treeitem", { name: /Solution 'Acme'/ }).click();
+  await tree.getByRole("treeitem", { name: /^Acme\b/ }).click();
   await page.keyboard.press("ArrowRight");
   const app = tree.getByRole("treeitem", { name: "App", exact: true });
   await app.click();

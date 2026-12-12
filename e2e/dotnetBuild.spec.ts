@@ -55,7 +55,7 @@ test("Build .NET Project on a solution runs in the Build window", async ({ workb
     });
   }, FILE);
 
-  await page.getByRole("treeitem", { name: /Solution 'Acme'/ }).click({ button: "right" });
+  await page.getByRole("treeitem", { name: /^Acme\b/ }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Build .NET Project" }).click();
   await expect(page.getByText("; expected").first()).toBeVisible();
   await expect(page.getByText("Build failed: 1 error").first()).toBeVisible();

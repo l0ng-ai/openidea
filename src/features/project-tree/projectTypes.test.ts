@@ -46,6 +46,17 @@ describe("automatic project types", () => {
     expect([...useProjectTree.getState().projectTypes.values()]).toEqual(Array(9).fill("go"));
     expect(backend.fsReadDir).toHaveBeenCalledTimes(9);
   });
+  it("finds a .NET solution whatever type wins, once every root was read", async () => {
+    backend.fsReadDir.mockImplementation(async (root: string) =>
+      ok(root === "/web" ? [entry("package.json"), entry("Shop.sln")] : [entry("go.mod")]),
+    );
+    initProjectTree("/ws", "Workspace", ["/api", "/web"]);
+    expect(useProjectTree.getState().dotnet).toBeNull();
+    await waitFor(() => expect(useProjectTree.getState().dotnet).toBe(true));
+    expect(useProjectTree.getState().projectTypes.get("/web")).toBe("node");
+    initProjectTree("/api", "Api");
+    await waitFor(() => expect(useProjectTree.getState().dotnet).toBe(false));
+  });
   it("detects the type for New menu templates in a single project", async () => {
     initProjectTree("/app");
     await waitFor(() => expect(useProjectTree.getState().projectTypes.get("/app")).toBe("node"));

@@ -7,6 +7,7 @@ import {
   dotnetTestArgs,
   jsonOutput,
   type DotnetProject,
+  type DotnetSolution,
   type DotnetWorkspace,
 } from "@/platform/dotnet";
 import { dirname, useProject } from "@/platform/project";
@@ -23,6 +24,11 @@ export interface Package {
 }
 interface State {
   model: DotnetWorkspace;
+  /**
+   * The solutions of a scan still evaluating its projects: read from the solution files alone,
+   * for the Solution pane. Every other use waits for `model`.
+   */
+  discovered: DotnetSolution[];
   selected: string;
   framework: string;
   configuration: string;
@@ -36,6 +42,7 @@ interface State {
 }
 const initial: State = {
   model: { projects: [], solutions: [] },
+  discovered: [],
   selected: "",
   framework: "",
   configuration: "Debug",
@@ -124,12 +131,16 @@ async function contextProject(): Promise<DotnetProject | null> {
   return isDotnetProjectPath(path) ? evaluateProject(path, s.configuration, "") : null;
 }
 
+/** Clears `discovered` without a new (equal) state when it is empty already. */
+const noDiscovered = (): Partial<State> => (useDotnet.getState().discovered.length ? { discovered: [] } : {});
+
 async function task(work: (signal: AbortSignal) => Promise<Partial<State>>, afterSuccess?: () => Promise<unknown>) {
   controller?.abort();
   const current = ++generation;
   const abort = new AbortController();
   controller = abort;
-  useDotnet.setState({ busy: true, error: "" });
+  // `discovered` belongs to the scan of a running reload: any new task aborts it.
+  useDotnet.setState({ busy: true, error: "", ...noDiscovered() });
   try {
     const patch = await work(abort.signal);
     if (current === generation && !abort.signal.aborted) {
@@ -141,7 +152,8 @@ async function task(work: (signal: AbortSignal) => Promise<Partial<State>>, afte
   } finally {
     if (current === generation) {
       controller = undefined;
-      useDotnet.setState({ busy: false });
+      // A failed or cancelled scan must not leave its solutions for the next one.
+      useDotnet.setState({ busy: false, ...noDiscovered() });
     }
   }
 }
@@ -154,7 +166,11 @@ export function reloadDotnet() {
   if (!root) return;
   const old = useDotnet.getState();
   return task(async (signal) => {
-    const model = await dotnetWorkspace(root, signal);
+    const model = await dotnetWorkspace(root, signal, (discovered) => {
+      // A loaded model stays shown until this scan replaces it: the tree ignores `discovered` then.
+      const loaded = useDotnet.getState().model;
+      if (!signal.aborted && !loaded.projects.length && !loaded.solutions.length) useDotnet.setState({ discovered });
+    });
     let project = model.projects.find((p) => p.path === old.selected) ?? model.projects[0];
     const sameProject = project?.path === old.selected;
     const configurations = project?.configurations ?? [];

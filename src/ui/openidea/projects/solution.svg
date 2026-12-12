@@ -1,0 +1,6 @@
+<!-- OpenIDEA: a .NET solution (.sln / .slnx): a window with a .NET badge, in the style of Rider's. -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M8 13.5H12C12.8284 13.5 13.5 12.8284 13.5 12V4C13.5 3.17157 12.8284 2.5 12 2.5H4C3.17157 2.5 2.5 3.17157 2.5 4V8" stroke="#6C707E"/>
+<rect x="3" y="3" width="10" height="2" fill="#6C707E"/>
+<path d="M4.5 9L7.5 12L4.5 15L1.5 12Z" fill="#834DF0"/>
+</svg>

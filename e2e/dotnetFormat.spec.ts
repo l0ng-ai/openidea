@@ -65,7 +65,7 @@ test("a solution runs and verifies dotnet format in the Build window", async ({ 
     });
   }, FILE);
 
-  const solution = page.getByRole("treeitem", { name: /Solution 'Acme'/ });
+  const solution = page.getByRole("treeitem", { name: /^Acme\b/ });
   await solution.click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Verify dotnet format (No Changes)" })).toBeVisible();
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/a4-solution-menu.png`, animations: "disabled" });
