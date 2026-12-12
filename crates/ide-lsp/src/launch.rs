@@ -404,7 +404,7 @@ mod tests {
         std::fs::create_dir(&shims).unwrap();
         let target = tmp.path().join("json-server.cmd");
         std::fs::write(&target, "@echo off\r\nset PATH\r\n").unwrap();
-        let path = [r"C:\tool", "c:/TOOL/", r"C:\other"].repeat(400).join(";");
+        let path = [r"C:\tool", "C:/tool/", r"C:\other"].repeat(400).join(";");
         assert!(exceeds_windows_cmd_limit(OsStr::new(&path)));
 
         let shim = shims.join("json-server.exe");

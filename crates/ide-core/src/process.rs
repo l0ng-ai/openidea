@@ -1086,18 +1086,22 @@ pub fn record_startup_registry_env() {
 /// Windows without case.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn path_entry_key(dir: &Path) -> OsString {
+    normalized_path_entry(dir, cfg!(windows))
+}
+
+fn normalized_path_entry(dir: &Path, fold_case: bool) -> OsString {
     let text = dir.as_os_str().as_encoded_bytes();
     let end = text.iter().rposition(|&byte| !matches!(byte, b'\\' | b'/')).map_or(0, |index| index + 1);
     // Keep drive-relative C: distinct from the root C:\, and empty PATH entries distinct from /.
     let end = if end == 0 || (end == 2 && text[1] == b':') { text.len().min(end + 1) } else { end };
     let mut key = text[..end].to_vec();
-    if cfg!(windows) {
+    if fold_case {
         key.make_ascii_lowercase();
-        if !key.starts_with(br"\\?\") {
-            for byte in &mut key {
-                if *byte == b'/' {
-                    *byte = b'\\';
-                }
+    }
+    if cfg!(windows) && !key.starts_with(br"\\?\") {
+        for byte in &mut key {
+            if *byte == b'/' {
+                *byte = b'\\';
             }
         }
     }
@@ -1105,13 +1109,14 @@ fn path_entry_key(dir: &Path) -> OsString {
     unsafe { OsString::from_encoded_bytes_unchecked(key) }
 }
 
-/// Retains the first spelling of each directory in search order.
+/// Retains the first spelling of each directory in search order. Case variants are kept
+/// because even on Windows a directory can contain distinct names that differ only in case.
 pub fn deduplicate_path(path: &OsStr) -> OsString {
     let mut seen = std::collections::HashSet::new();
     let mut duplicate = false;
     let dirs: Vec<_> = std::env::split_paths(path)
         .filter(|dir| {
-            let first = seen.insert(path_entry_key(dir));
+            let first = seen.insert(normalized_path_entry(dir, false));
             duplicate |= !first;
             first
         })
@@ -1622,6 +1627,13 @@ mod tests {
     }
 
     #[test]
+    fn deduplicating_path_preserves_differently_cased_directories() {
+        let path = std::env::join_paths(["Tools/Bin", "Tools/Bin", "Tools/bin"]).unwrap();
+        let expected = std::env::join_paths(["Tools/Bin", "Tools/bin"]).unwrap();
+        assert_eq!(deduplicate_path(&path), expected);
+    }
+
+    #[test]
     fn compacts_a_path_too_long_for_cmd() {
         use std::path::PathBuf;
 
@@ -1649,7 +1661,7 @@ mod tests {
         let script = tmp.path().join("show-path.cmd");
         std::fs::write(&script, "@echo off\r\nset PATH\r\n").unwrap();
         let path = std::env::join_paths(
-            std::iter::once(r"C:\My Tools").chain(std::iter::repeat_n(r"c:\MY TOOLS\", 800)).chain([r"C:\Later"]),
+            std::iter::once(r"C:\My Tools").chain(std::iter::repeat_n(r"C:/My Tools/", 800)).chain([r"C:\Later"]),
         )
         .unwrap();
         assert!(exceeds_windows_cmd_limit(&path));
