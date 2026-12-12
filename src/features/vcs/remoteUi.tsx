@@ -43,6 +43,7 @@ import {
 import { PushChanges, pushChangesKey } from "./PushChanges";
 import { PushCheckStatus } from "./PushCheckStatus";
 import { PushTagOptions, projectPushStorageKey, usePushTagOptions } from "./PushTagOptions";
+import { RepoColor } from "./RepoColor";
 import { PushReview, usePushDiff } from "./PushDiff";
 import {
   PushInspectionBanner,
@@ -969,6 +970,7 @@ function MultiPushDialog({
                           aria-label={repoName(n.repo.root)}
                         />
                       )}
+                      <RepoColor root={n.repo.root} className={styles.pushRepoColor} />
                       <span className={styles.pushRepoLabel} title={repoName(n.repo.root)}>
                         {repoName(n.repo.root)}
                       </span>
