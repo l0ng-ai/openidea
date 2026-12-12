@@ -67,6 +67,17 @@ async fn project_in(
     (host, root, seen)
 }
 
+/// Runs `action` again until the Log is told something, under load the watcher may still be settling.
+async fn until_told(seen: &Mutex<Vec<PathBuf>>, action: impl Fn()) {
+    for _ in 0..60 {
+        action();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if !seen.lock().unwrap().is_empty() {
+            return;
+        }
+    }
+}
+
 /// What the Log shows after a `.mailmap` edit it was told about: the User filter's matches, its
 /// list of authors, and the authors of a page loaded before the edit.
 async fn assert_follows_the_edit(host: &Host, root: &Path, seen: &Mutex<Vec<PathBuf>>, edit: impl Fn()) {
@@ -83,14 +94,7 @@ async fn assert_follows_the_edit(host: &Host, root: &Path, seen: &Mutex<Vec<Path
     assert_eq!(authors(log(&page).await.unwrap()), ["Variant Name", "Canonical Name"]);
     let users = || vcs::vcs_log_users(host, "main", Some(root.to_path_buf()));
     assert_eq!(users().await.unwrap().len(), 2);
-    // Written again until the watcher, which may still be settling under load, reports it.
-    for _ in 0..60 {
-        edit();
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        if !seen.lock().unwrap().is_empty() {
-            break;
-        }
-    }
+    until_told(seen, edit).await;
     let root = dunce::canonicalize(root).unwrap();
     assert!(seen.lock().unwrap().iter().all(|seen| *seen == root), "{:?}", seen.lock().unwrap());
     assert!(!seen.lock().unwrap().is_empty(), "the Log was not told about the edit");
@@ -119,13 +123,11 @@ async fn a_mailmap_file_named_after_opening_reaches_the_log() {
     let mailmap = base.join("authors.map");
     std::fs::write(&mailmap, "# none yet\n").unwrap();
     let (host, root, seen) = project(&base, |_| {}).await;
-    let repo = root.clone();
-    // Named again with each try: the project watcher may not be up for the first one.
-    assert_follows_the_edit(&host, &root, &seen, || {
-        git(&repo, &["config", "mailmap.file", mailmap.to_str().unwrap()]);
-        std::fs::write(&mailmap, MAPPING).unwrap();
-    })
-    .await;
+    until_told(&seen, || git(&root, &["config", "mailmap.file", mailmap.to_str().unwrap()])).await;
+    assert!(!seen.lock().unwrap().is_empty(), "the Log was not told about the config");
+    // An edit of the file alone: the config change has already been told.
+    seen.lock().unwrap().clear();
+    assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&mailmap, MAPPING).unwrap()).await;
 }
 
 /// `mailmap.file` outside the project: no project watcher sees it.
@@ -183,6 +185,8 @@ async fn a_mailmap_file_of_a_project_trusted_after_opening_reaches_the_log() {
     let (host, root, seen) =
         project_in(&base, |root| git(root, &["config", "mailmap.file", mailmap.to_str().unwrap()]), None, false).await;
     host.set_project_trust(&root, true, false).await.unwrap();
+    // An edit of the file alone: the trust change has already been told.
+    seen.lock().unwrap().clear();
     assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&mailmap, MAPPING).unwrap()).await;
 }
 

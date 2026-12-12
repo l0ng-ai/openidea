@@ -72,6 +72,9 @@ impl MetadataWatch {
     /// Watches the metadata of `repos` that the project watcher of `covered` doesn't report:
     /// git directories outside it, and submodule git directories (`.git/modules/…`) inside it.
     pub fn set_repos(&self, repos: &[Arc<Repo>], covered: &Path) {
+        // Held from before the mailmaps are read: a call that read them earlier can't replace
+        // the watches of one that read them later.
+        let mut watcher = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
         let covered = dunce::canonicalize(covered).unwrap_or_else(|_| covered.to_path_buf());
         let mut wanted = BTreeMap::new();
         for repo in repos {
@@ -110,9 +113,8 @@ impl MetadataWatch {
                 }
             }
         }
-        let mut watcher = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
         // Not held while notify (un)watches: on macOS that waits for the event thread, whose
-        // callback locks `dirs`. The `watcher` lock keeps `set_repos` calls from interleaving.
+        // callback locks `dirs`.
         let dirs = self.dirs.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for dir in dirs.keys().filter(|d| !wanted.contains_key(*d)) {
             let _ = watcher.unwatch(dir);
