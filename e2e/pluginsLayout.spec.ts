@@ -97,8 +97,10 @@ test("plugin secrets keep their labels, status and actions visible in narrow det
   await input.fill("fixture");
   await input.press("Enter");
   await expect(secrets.getByText("Stored")).toBeVisible();
-  await expect(secrets.getByRole("button", { name: "Save" })).toBeVisible();
-  await expect(secrets.getByRole("button", { name: `Remove ${label}` })).toBeVisible();
+  const save = secrets.getByRole("button", { name: "Save" });
+  const remove = secrets.getByRole("button", { name: `Remove ${label}` });
+  await expect(save).toBeVisible();
+  await expect(remove).toBeVisible();
   await expect(input).toHaveValue("");
   const fields = [secrets, secrets.getByText(label, { exact: true }), secrets.getByText("Stored")];
   await Promise.all(
@@ -109,6 +111,20 @@ test("plugin secrets keep their labels, status and actions visible in narrow det
       );
     }),
   );
+
+  // At minimum window width the stored state needs space for both actions and a replacement value.
+  await page.setViewportSize({ width: 400, height: 760 });
+  await expect.poll(async () => (await secrets.boundingBox())!.width).toBeLessThan(210);
+  await input.fill("replacement");
+  const field = (await input.boundingBox())!;
+  const saveBox = (await save.boundingBox())!;
+  const removeBox = (await remove.boundingBox())!;
+  expect(saveBox.y).toBeGreaterThanOrEqual(field.y + field.height);
+  expect(removeBox.y).toBeCloseTo(saveBox.y, 0);
+  expect(await secrets.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await remove.click();
+  await expect(secrets.getByText("Not set")).toBeVisible();
+  await expect(input).toHaveValue("");
 });
 
 test("a long secret save error wraps below the controls without clipping", async ({ workbench: page }) => {

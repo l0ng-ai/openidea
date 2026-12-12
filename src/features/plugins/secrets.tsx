@@ -67,20 +67,22 @@ function SecretRow({
             if (value && !e.repeat) void save(value);
           }}
         />
-        <Button size="small" variant="ghost" disabled={busy || !value} onClick={() => void save(value)}>
-          <T>Save</T>
-        </Button>
-        {isSet && (
-          <Button
-            size="small"
-            variant="ghost"
-            disabled={busy}
-            onClick={() => void save(null)}
-            aria-label={tx`Remove ${decl.label}`}
-          >
-            <T>Remove</T>
+        <div className={styles.secretActions}>
+          <Button size="small" variant="ghost" disabled={busy || !value} onClick={() => void save(value)}>
+            <T>Save</T>
           </Button>
-        )}
+          {isSet && (
+            <Button
+              size="small"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => void save(null)}
+              aria-label={tx`Remove ${decl.label}`}
+            >
+              <T>Remove</T>
+            </Button>
+          )}
+        </div>
       </div>
       {error && (
         <span className={styles.error} role="alert">

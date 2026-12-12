@@ -562,7 +562,8 @@
   padding: var(--space-2);
 }
 .secretInfo,
-.secretControls {
+.secretControls,
+.secretActions {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -579,9 +580,14 @@
 }
 .secretControls {
   flex: 1 1 20em;
+  flex-wrap: wrap;
 }
 .secretControls input {
-  flex: 1;
+  flex: 1 1 6em;
+}
+.secretActions {
+  flex-wrap: wrap;
+  margin-inline-start: auto;
 }
 .secretRow > .error {
   flex-basis: 100%;
