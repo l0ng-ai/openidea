@@ -52,16 +52,19 @@ impl Repo {
     /// smudge filter yields it. At most `max` bytes are read.
     pub(crate) fn lfs_smudged(&self, rel: &str, shown: &Path, id: &str, size: u64, max: usize) -> IdeResult<Vec<u8>> {
         // Filters are programs named by the repository's config.
+        // Untrusted projects and external logs never run them.
         if !crate::execution_allowed() {
-            return Err(IdeError::unavailable("Git LFS requires a trusted project"));
+            return Err(IdeError::unavailable("Git LFS content is not loaded in an untrusted repository"));
         }
         if size > max as u64 {
             return Err(IdeError::invalid(format!("{} is too large to preview", shown.display())));
         }
         let path = format!("--path={rel}");
         let args = ["cat-file", "--filters", &path, id];
-        let content = cli::run_bounded(self.root(), &args, &CancellationToken::new(), max)?.stdout;
-        // No filter ran (not configured, or smudging is skipped): the pointer came back.
+        // The content is asked for explicitly, so a skip inherited from the environment doesn't apply.
+        let env = [("GIT_LFS_SKIP_SMUDGE", OsStr::new("0"))];
+        let content = cli::run_bounded_env(self.root(), &args, &CancellationToken::new(), max, &env)?.stdout;
+        // No filter ran (not configured or not installed): the pointer came back.
         if pointer_size(&content).is_some() {
             return Err(IdeError::unavailable("Git LFS content is not available"));
         }

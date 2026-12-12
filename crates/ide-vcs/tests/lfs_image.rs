@@ -49,14 +49,20 @@ fn reads_lfs_content_of_a_revision_and_the_index() {
     assert_eq!(too_small.message, "icon.png is too large to preview");
     assert_eq!(repo.file_bytes_at_bounded(Path::new("plain.bin"), "HEAD", big).unwrap(), Some(plain.clone()));
 
-    // Without smudging the filter hands the pointer back, which is not content.
+    // A skip inherited from the environment doesn't stop the explicit read.
     unsafe { std::env::set_var("GIT_LFS_SKIP_SMUDGE", "1") };
-    let skipped = repo.file_bytes_at_bounded(icon, "HEAD", big).unwrap_err();
-    assert_eq!(skipped.kind, ErrorKind::Unavailable);
+    assert_eq!(repo.file_bytes_at_bounded(icon, "HEAD", big).unwrap(), Some(committed.clone()));
     unsafe { std::env::remove_var("GIT_LFS_SKIP_SMUDGE") };
 
     let untrusted = Repo::discover(&work).unwrap().unwrap();
     let blocked = untrusted.file_bytes_at_bounded(icon, "HEAD", big).unwrap_err();
     assert_eq!(blocked.kind, ErrorKind::Unavailable);
+    assert_eq!(blocked.message, "Git LFS content is not loaded in an untrusted repository");
     assert_eq!(untrusted.file_bytes_at_bounded(Path::new("plain.bin"), "HEAD", big).unwrap(), Some(plain));
+
+    // Without an LFS filter the pointer comes back, which is not content.
+    git(&work, &["lfs", "uninstall", "--local"]);
+    let unfiltered = repo.file_bytes_at_bounded(icon, "HEAD", big).unwrap_err();
+    assert_eq!(unfiltered.kind, ErrorKind::Unavailable);
+    assert_eq!(unfiltered.message, "Git LFS content is not available");
 }
