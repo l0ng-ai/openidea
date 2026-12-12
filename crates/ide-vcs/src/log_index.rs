@@ -305,7 +305,7 @@ impl LogIndex {
         self.get_with_table(repo, id, None)
     }
 
-    /// Reloads the mailmap when one of `files` (see [`crate::write::mailmap_files`]) changed since
+    /// Reloads the mailmap when one of `files` (see [`crate::Repo::mailmap_files`]) changed since
     /// the last read, so a Log refresh applies an edit with no restart. Called once per top-level
     /// operation, not per commit.
     pub(crate) fn mailmap(&mut self, repo: &gix::Repository, files: &[PathBuf]) -> &gix::mailmap::Snapshot {

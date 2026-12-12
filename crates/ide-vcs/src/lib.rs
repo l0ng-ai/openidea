@@ -2846,8 +2846,9 @@ impl Repo {
     /// starts without it: only a caller that knows the project is trusted grants it.
     pub fn set_execution_allowed(&self, allowed: bool) {
         let _scope = self.execution_scope();
-        self.execution_allowed.store(allowed, std::sync::atomic::Ordering::Release);
-        *self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        if self.execution_allowed.swap(allowed, std::sync::atomic::Ordering::AcqRel) != allowed {
+            *self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
     }
     /// The git executable from this repository's project settings (`None` or empty: the default,
     /// see [`set_default_git_executable`]). A relative path resolves against the worktree root.

@@ -685,7 +685,9 @@ export function installGitLog(): () => void {
     const ofRepo = (repo: string | null | undefined) => (repo ?? e.root) === e.root;
     const comparisons = new Set(useGitLog.getState().logTabs.flatMap((tab) => (tab.comparison ? [tab.id] : [])));
     for (const [id, view] of parked) {
-      if (view.commits.length && !view.commits.some((c) => ofRepo(commitRepo(c)))) continue;
+      // A User filter may match commits of this repository now that it listed none before.
+      if (!view.filters.authors.length && view.commits.length && !view.commits.some((c) => ofRepo(commitRepo(c))))
+        continue;
       if (comparisons.has(id)) void reloadLog({ preserve: true, join: false }, id);
       else parked.set(id, { ...freshView(view.filters), options: view.options });
     }
