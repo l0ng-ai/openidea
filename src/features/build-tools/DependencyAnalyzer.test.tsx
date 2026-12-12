@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { executeAction } from "@/platform/actions";
+import { executeAction, registerAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import type { BuildModel, GradleDependency, GradleModel, MavenDependency } from "@/platform/ipc";
 import { menuGroupItems, provideEditorService, type EditorService } from "@/workbench/contributions";
@@ -198,14 +198,18 @@ const gradle: GradleModel = {
 
 describe("dependency analyzer for Gradle", () => {
   let dispose: () => void = () => {};
+  const reload = vi.fn();
+  let unregister: () => void;
   const openInput = vi.fn(() => Promise.resolve());
   beforeEach(() => {
     provideEditorService({ openInput, activePath: () => null } as unknown as EditorService);
     setContext("projectOpen", true);
+    unregister = registerAction({ id: "libraries.reload", title: "Reload External Libraries", run: reload });
     dispose = activate();
     act(() => useBuild.setState({ root: "/g", model: { maven: null, gradle: [gradle] } }));
   });
   afterEach(() => {
+    unregister();
     dispose();
     setContext("projectOpen", false);
     vi.clearAllMocks();
@@ -235,6 +239,7 @@ describe("dependency analyzer for Gradle", () => {
     render(<DependencyAnalyzer input={{ kind: ANALYZER_KIND, key: ANALYZER_KIND }} />);
     expect(ipc.gradle).toHaveBeenCalledWith(":app", "runtimeClasspath", false, expect.any(Number), "");
     await screen.findByText("com.fasterxml.jackson.core:jackson-databind");
+    expect(reload).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Show conflicts only", pressed: false }));
     expect(screen.queryByText("org.springframework.boot:spring-boot-starter-json")).toBeNull();
     fireEvent.mouseDown(screen.getByText("com.fasterxml.jackson.core:jackson-databind").closest("[role=treeitem]")!, {
@@ -346,6 +351,7 @@ describe("dependency analyzer for Gradle", () => {
     act(() => useAnalyzer.setState({ module: 'gradle:["",":"]' }));
     render(<DependencyAnalyzer input={{ kind: ANALYZER_KIND, key: ANALYZER_KIND }} />);
     expect(await screen.findByText("Cannot resolve dependencies")).toBeTruthy();
+    expect(reload).not.toHaveBeenCalled();
     expect(screen.getByText(/Could not resolve all files/)).toBeTruthy();
     ipc.gradle.mockResolvedValue([]);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));

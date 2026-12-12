@@ -15,7 +15,7 @@ export function writeDesktopText(path: string, text: string): Promise<void> {
 /** Write base64-encoded bytes to a path already confirmed in the desktop's save dialog. */
 export async function writeDesktopBase64(path: string, data: string): Promise<void> {
   if (!isRemoteWindow()) {
-    await call(commands.fsDelete(path)).catch(() => {});
+    await call(commands.fsDelete(path, true)).catch(() => {});
     await call(commands.fsCreateFileBytes(path, data));
     return;
   }
@@ -23,6 +23,6 @@ export async function writeDesktopBase64(path: string, data: string): Promise<vo
     if (!isErrorKind(e, "notFound")) throw e;
     return null;
   });
-  if (kind === "file") await callDesktop("fs_delete", { path });
+  if (kind === "file") await callDesktop("fs_delete", { path, permanently: true });
   await callDesktop("fs_create_file_bytes", { path, data });
 }

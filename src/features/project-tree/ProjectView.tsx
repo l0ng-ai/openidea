@@ -921,12 +921,14 @@ export function ProjectView() {
     if (target.every((n) => n.group && !n.virtualFolder) || target.some((n) => n.member)) return;
     // Contributed groups and collapsed library folders may read the filesystem first (bounded wait).
     const at = { x: e.clientX, y: e.clientY };
+    // The same context reaches the contributions' preparation and their items.
+    const contributionContext = projectViewMenuGroupContext(target);
     void Promise.all([
-      prepareMenuGroups("projectView", projectViewMenuGroupContext(target)),
+      prepareMenuGroups("projectView", contributionContext),
       prepareLibraryTargets(target.filter((n) => !n.virtualFolder)),
     ]).then(() => {
       if (useProjectTree.getState().mode !== state.mode) return;
-      const items = contextMenuItems(target, at);
+      const items = contextMenuItems(target, at, { contributionContext });
       if (items.length) showContextMenu(at, items);
     });
   }, []);
@@ -968,6 +970,7 @@ export function ProjectView() {
     if (e.button === 0) dragged.current = false;
     if (
       e.button !== 0 ||
+      (e.pointerType === "touch" && e.currentTarget.closest("[data-mobile-shell]")) ||
       node.member ||
       node.placeholder ||
       node.readOnly ||
@@ -1131,6 +1134,7 @@ export function ProjectView() {
         overflowLocked = false;
         setOverflowX("");
       }
+      window.removeEventListener("pointerdown", cleanup, true);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cleanup);
@@ -1140,6 +1144,8 @@ export function ProjectView() {
       setDropTarget(null);
       setDrag(null);
     };
+    // WebKit can leave a compatibility mouse press after a tap. Never carry it into the next gesture.
+    window.addEventListener("pointerdown", cleanup, true);
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cleanup);

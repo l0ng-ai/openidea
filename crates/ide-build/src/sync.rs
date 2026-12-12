@@ -278,6 +278,32 @@ fn hash_files(files: &[PathBuf]) -> String {
     hash_contents(files, |f| std::fs::read(f).unwrap_or_default())
 }
 
+/// Identifies the scripts run with Isolated Projects kept: a build they failed on is tried again with newer ones.
+fn isolated_scripts_key() -> String {
+    let text = format!("{MODEL_INIT_SCRIPT}{}", gradle::CANONICAL_PATHS_SCRIPT);
+    let hash = text.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    format!("{hash:016x}")
+}
+
+/// Written by a sync that failed with Isolated Projects kept: the scripts and the build files' hash.
+const ISOLATED_FAILED: &str = "isolated-failed";
+
+/// Hashes the build files of the projects `projects` (a sync's report) adds to the build's settings,
+/// whatever model the caller loaded: the writing sync, the next sync and the probe see the same set.
+fn isolated_failed_stamp(root: &Path, dir: &str, projects: &[ReportedProject]) -> Option<String> {
+    let mut model = gradle::load_build(root, Path::new(dir))?;
+    gradle::merge_reported_projects(root, &mut model, projects);
+    Some(format!("{} {}", isolated_scripts_key(), hash_gradle_files(&gradle::build_files(root, &model))))
+}
+
+/// Whether the last sync of this build failed with Isolated Projects kept and its build files haven't
+/// changed since: the sync and the classpath probe then go straight to today's arguments.
+pub(crate) fn isolated_projects_failed(root: &Path, cache: &Path, model: &GradleModel) -> bool {
+    let cache = gradle::cache_dir(cache, &model.dir);
+    std::fs::read_to_string(cache.join(ISOLATED_FAILED))
+        .is_ok_and(|stamp| Some(stamp) == isolated_failed_stamp(root, &model.dir, &reported_gradle_projects(&cache)))
+}
+
 /// Like IDEA's auto-import CRC: editing a comment or reformatting a build script
 /// does not make the last sync stale.
 pub(crate) fn hash_gradle_files(files: &[PathBuf]) -> String {
@@ -583,40 +609,63 @@ pub fn sync_gradle_model(
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
+    let known_failing = isolated_projects_failed(root, cache_dir, model);
     let mut model = model.clone();
     let cache_dir = gradle::cache_dir(cache_dir, &model.dir);
     std::fs::create_dir_all(&cache_dir)?;
-    let init_script = cache_dir.join("openidea-model.gradle");
-    std::fs::write(&init_script, MODEL_INIT_SCRIPT)?;
-    let mut args: Vec<String> = vec![
-        "--console=plain".into(),
-        "-q".into(),
-        // The init script reports the evaluated projects, even when a build enables the configuration cache.
-        "-Dorg.gradle.configuration-cache=false".into(),
-    ];
-    args.extend(gradle::no_isolated_projects(&root.join(&model.dir), &options.env));
-    args.extend(["--init-script".into(), init_script.to_string_lossy().into_owned(), "tasks".into(), "--all".into()]);
-    if options.offline {
-        args.push("--offline".into());
-    }
+    let build_dir = root.join(&model.dir);
+    let unavailable = std::cell::Cell::new(false);
     progress(SyncProgress { message: "Loading Gradle tasks".into(), fraction: None });
-    let out = match run(
-        options.gradle_command.as_deref().unwrap_or(&model.command),
-        &args,
-        &root.join(&model.dir),
-        &options.env,
-        cancel,
-        |_| {},
-    ) {
-        Ok(out) => out,
-        Err(_) if cancel.is_cancelled() => return Err(IdeError::cancelled()),
-        Err(error) if error.kind == ide_core::error::ErrorKind::Unavailable => {
-            Output { success: false, text: error.message, truncated: false }
+    // `per_project`: the build enables Isolated Projects and keeps it, with the configuration cache.
+    let attempt = |per_project: bool| -> IdeResult<Output> {
+        let extra = if per_project { gradle::CANONICAL_PATHS_SCRIPT } else { "" };
+        // Apart: another sync of this build may be reading the other version.
+        let init_script =
+            cache_dir.join(if per_project { "openidea-model-isolated.gradle" } else { "openidea-model.gradle" });
+        std::fs::write(&init_script, format!("{MODEL_INIT_SCRIPT}{extra}"))?;
+        let mut args: Vec<String> = vec!["--console=plain".into(), "-q".into()];
+        if per_project {
+            args.push(gradle::ISOLATED_PROJECTS_ARG.into());
+        } else {
+            // The init script reports the evaluated projects, even when a build enables the configuration cache.
+            args.push("-Dorg.gradle.configuration-cache=false".into());
+            args.extend(gradle::no_isolated_projects(&build_dir, &options.env));
         }
-        Err(error) => return Err(error),
+        args.extend([
+            "--init-script".into(),
+            init_script.to_string_lossy().into_owned(),
+            "tasks".into(),
+            "--all".into(),
+        ]);
+        if options.offline {
+            args.push("--offline".into());
+        }
+        let command = options.gradle_command.as_deref().unwrap_or(&model.command);
+        match run(command, &args, &build_dir, &options.env, cancel, |_| {}) {
+            Ok(out) => Ok(out),
+            Err(_) if cancel.is_cancelled() => Err(IdeError::cancelled()),
+            Err(error) if error.kind == ide_core::error::ErrorKind::Unavailable => {
+                unavailable.set(true);
+                Ok(Output { success: false, text: error.message, truncated: false })
+            }
+            Err(error) => Err(error),
+        }
     };
+    let isolated = gradle::enables_isolated_projects(&build_dir, &options.env);
+    let mut out = attempt(isolated && !known_failing)?;
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
+    }
+    let mut isolated_failed = false;
+    // No report with Isolated Projects kept (a Gradle too old for the script, a build that disables
+    // `tasks`, a violation of its own, a broken build): read it with Isolated Projects off, as before.
+    // Remembered until the build files change, so a failing build pays for the second run once.
+    if isolated && !known_failing && (!out.success || parse_reported_projects(&out.text).is_empty()) {
+        isolated_failed = !unavailable.get();
+        out = attempt(false)?;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
     }
     let projects = if out.success { parse_reported_projects(&out.text) } else { Vec::new() };
     // Hash the build files of the reported projects, or the model is stale right after the sync.
@@ -630,7 +679,20 @@ pub fn sync_gradle_model(
         resources: true,
         test_tasks: true,
     };
-    write_cache(&cache_dir, GRADLE_CACHE, &cache)
+    write_cache(&cache_dir, GRADLE_CACHE, &cache)?;
+    // A fallback alone tells us nothing about isolated mode. Keep the original stamp so a
+    // changed or missing project report invalidates it on the next sync or probe.
+    if isolated && known_failing {
+        return Ok(());
+    }
+    let stamp = cache_dir.join(ISOLATED_FAILED);
+    match isolated_failed.then(|| isolated_failed_stamp(root, &model.dir, &cache.projects)).flatten() {
+        Some(text) => std::fs::write(&stamp, text)?,
+        None => {
+            let _ = std::fs::remove_file(&stamp);
+        }
+    }
+    Ok(())
 }
 
 /// Runs this build's `openideaReport` task and caches what sbt evaluated. The report plugin is
@@ -868,6 +930,95 @@ mod tests {
         };
         sync_gradle(root, &root.join("cache"), &options, &CancellationToken::new(), &|_| {}).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("actual-env")).unwrap(), "/jdk21\n/gradle-cache\n");
+    }
+
+    /// A build without Isolated Projects is synced with the command line and script it had before #8261.
+    #[cfg(unix)]
+    #[test]
+    fn gradle_sync_without_isolated_projects_keeps_its_command_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("build.gradle"), "").unwrap();
+        let launcher = root.join("gradle-stub");
+        std::fs::write(&launcher, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> actual-args\n").unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = SyncOptions {
+            gradle_command: Some(launcher.to_string_lossy().into_owned()),
+            env: BTreeMap::from([("GRADLE_USER_HOME".into(), root.join("gradle-home").to_string_lossy().into_owned())]),
+            ..Default::default()
+        };
+        let cache = root.join("cache");
+        sync_gradle(root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        let script = gradle::cache_dir(&cache, "").join("openidea-model.gradle").to_string_lossy().into_owned();
+        let expected = [
+            "--console=plain",
+            "-q",
+            "-Dorg.gradle.configuration-cache=false",
+            "--init-script",
+            script.as_str(),
+            "tasks",
+            "--all",
+        ]
+        .join("\n");
+        assert_eq!(std::fs::read_to_string(root.join("actual-args")).unwrap(), expected + "\n");
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), MODEL_INIT_SCRIPT);
+    }
+
+    #[test]
+    fn inherited_pom_changes_invalidate_the_child_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let shared = tmp.path().join("shared");
+        let cache = tmp.path().join("cache");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        let parent = shared.join("pom.xml");
+        let write_version = |version: &str| {
+            std::fs::write(
+                &parent,
+                format!(
+                    "<project><groupId>g</groupId><artifactId>parent</artifactId><version>1</version>\
+                 <properties><lib.version>{version}</lib.version></properties></project>"
+                ),
+            )
+            .unwrap();
+        };
+        write_version("1");
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project><parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version>
+            <relativePath>../shared/pom.xml</relativePath></parent><artifactId>child</artifactId>
+            <dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId>
+            <version>${lib.version}</version></dependency></dependencies></project>"#,
+        )
+        .unwrap();
+        let load = || maven::load_with_repo(&root, None);
+        let original = load();
+        let cached = MavenCache {
+            version: MAVEN_CACHE_VERSION,
+            hash: hash_files(&maven::build_files(&root, &original)),
+            verbose: true,
+            projects: vec![CachedMavenProject {
+                key: original.projects[0].key(),
+                dependencies: original.projects[0].dependencies.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        write_cache(&cache, MAVEN_CACHE, &cached).unwrap();
+        let read = || {
+            let mut model = load();
+            apply_maven_cache(&root, &cache, &mut model);
+            model
+        };
+        assert!(!read().stale);
+        write_version("2");
+        let changed = read();
+        assert!(changed.stale);
+        assert_eq!(changed.projects[0].dependencies[0].version.as_deref(), Some("2"));
+        std::fs::remove_file(parent).unwrap();
+        assert!(read().stale);
     }
 
     #[test]
@@ -1491,14 +1642,12 @@ mod tests {
         );
     }
 
+    /// The sync leaves Isolated Projects and the configuration cache on (#8261): the second sync
+    /// reuses the cache, and both cache what the same build reports without Isolated Projects.
     /// Needs `JAVA_HOME` and Gradle (`OPENIDEA_TEST_GRADLE`, else `gradle` on the search path).
     #[test]
-    fn gradle_sync_lists_tasks_of_builds_that_enable_isolated_projects() {
-        let has_jdk = std::env::var_os("JAVA_HOME").is_some();
-        let gradle = std::env::var_os("OPENIDEA_TEST_GRADLE")
-            .map(std::path::PathBuf::from)
-            .or_else(|| ide_core::process::find_executable("gradle", &ide_core::tool_path::search_path()));
-        let Some(gradle) = gradle.filter(|_| has_jdk) else {
+    fn gradle_sync_keeps_isolated_projects_and_reports_the_same_build() {
+        let Some((gradle, _)) = gradle::test_gradle() else {
             eprintln!("skipped: needs JAVA_HOME and gradle (OPENIDEA_TEST_GRADLE)");
             return;
         };
@@ -1509,9 +1658,17 @@ mod tests {
                 "gradle.properties",
                 "org.gradle.daemon=false\norg.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n",
             ),
-            ("settings.gradle", "rootProject.name = 'root'\ninclude 'lib'\n"),
+            (
+                "settings.gradle",
+                // A reused configuration cache skips the settings script: it counts the configurations.
+                "rootProject.name = 'root'\ninclude 'lib', 'app'\nincludeBuild 'inc'\nnew File(settingsDir, 'configured.txt') << 'x'\n",
+            ),
             ("build.gradle", ""),
-            ("lib/build.gradle", "plugins { id 'java' }\n"),
+            ("lib/build.gradle", "plugins { id 'java' }\nsourceSets.main.java.srcDirs = ['linked']\n"),
+            ("app/build.gradle", "plugins { id 'java' }\ndependencies { implementation project(':lib') }\n"),
+            ("inc/settings.gradle", "rootProject.name = 'inc'\ninclude 'tool'\n"),
+            ("inc/tool/build.gradle", "plugins { id 'java' }\n"),
+            ("buildSrc/build.gradle", "plugins { id 'java' }\n"),
         ];
         for (rel, text) in files {
             let path = root.join(rel);
@@ -1521,12 +1678,49 @@ mod tests {
         let mut model = gradle::load(&root).unwrap();
         model.command = gradle.to_string_lossy().into_owned();
         let cache = root.join(".cache");
-        sync_gradle_model(&root, &cache, &model, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
-        let loaded = crate::load(&root, &cache, None);
-        let build = &loaded.gradle[0];
-        assert_eq!(build.sync_error, None);
-        let lib = build.projects.iter().find(|p| p.path == ":lib").expect("the reported :lib project");
-        assert!(lib.tasks.iter().any(|t| t.name == "compileJava"), "{:?}", lib.tasks);
+        let sync = || {
+            sync_gradle_model(&root, &cache, &model, &SyncOptions::default(), &CancellationToken::new(), &|_| {})
+                .unwrap();
+            let mut cached: GradleCache = read_cache(&gradle::cache_dir(&cache, &model.dir), GRADLE_CACHE).unwrap();
+            assert_eq!(cached.error, None);
+            cached.tasks.sort_by(|a, b| (&a.0, &a.1.name).cmp(&(&b.0, &b.1.name)));
+            cached.projects.sort_by(|a, b| a.path.cmp(&b.path));
+            (cached.projects, cached.tasks)
+        };
+        let configured = || std::fs::read_to_string(root.join("configured.txt")).unwrap().len();
+        let stored = sync();
+        let paths: Vec<&str> = stored.0.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(paths, [":", ":app", ":buildSrc", ":inc", ":inc:tool", ":lib"]);
+        assert!(
+            stored.1.iter().any(|(project, task)| project == ":lib" && task.name == "compileJava"),
+            "{:?}",
+            stored.1
+        );
+        let reused = sync();
+        assert_eq!(configured(), 1, "the second sync configured the build again");
+        assert_eq!(reused, stored);
+        std::fs::write(root.join("gradle.properties"), "org.gradle.daemon=false\n").unwrap();
+        assert_eq!(sync(), stored, "the same build without Isolated Projects");
+        assert_eq!(configured(), 2);
+        // A reused cache would keep the folder a symbolic link pointed to.
+        #[cfg(unix)]
+        {
+            let source = |projects: &[gradle::ReportedProject]| {
+                projects.iter().find(|p| p.path == ":lib").unwrap().source_sets[0].src.clone()
+            };
+            std::fs::write(root.join("gradle.properties"), files[0].1).unwrap();
+            for target in ["one", "two"] {
+                std::fs::create_dir_all(root.join("lib").join(target)).unwrap();
+                let _ = std::fs::remove_file(root.join("lib/linked"));
+                std::os::unix::fs::symlink(target, root.join("lib/linked")).unwrap();
+                assert_eq!(source(&sync().0), [root.join("lib").join(target).to_string_lossy()]);
+            }
+        }
+        // The report rides on `tasks`: without it the sync reads the build as before.
+        std::fs::write(root.join("gradle.properties"), files[0].1).unwrap();
+        std::fs::write(root.join("build.gradle"), "tasks.named('tasks') { enabled = false }\n").unwrap();
+        let read: Vec<String> = sync().0.into_iter().map(|p| p.path).collect();
+        assert_eq!(read, [":", ":app", ":buildSrc", ":inc", ":inc:tool", ":lib"]);
     }
 
     /// Shell lines setting `$src` to the plugin source folder the `--addPluginSbtFile` file adds.
