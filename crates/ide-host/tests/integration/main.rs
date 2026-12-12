@@ -83,6 +83,7 @@ mod roslyn_project_references;
 mod roslyn_unity;
 mod rpc;
 mod run_configs;
+mod sbt_linkage;
 mod search_encoding;
 mod settings_sync;
 mod shared_project;
