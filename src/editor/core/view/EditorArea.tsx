@@ -840,13 +840,14 @@ function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
   const [open, setOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const phone = useFormFactor((s) => s.formFactor === "phone");
+  const touch = useFormFactor((s) => s.touch);
   const editing = useTouchEditing((s) => s.editing);
   return (
     <div className={styles.tabActions}>
       <ContributedToolbar slot="editor.title" />
       {LayoutActions && <LayoutActions path={tab.input.path!} tabId={tab.id} />}
-      {phone ? (
-        // A phone has no room for splits; its editors open for reading (`touchReadMode`).
+      {touch && (
+        // A touch screen's editors open for reading (`touchReadMode`).
         <IconButton
           icon={editing ? "check" : "edit"}
           title={editing ? "Done" : "Edit"}
@@ -860,7 +861,9 @@ function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
             else content?.blur();
           }}
         />
-      ) : (
+      )}
+      {/* A phone has no room for splits. */}
+      {!phone && (
         <IconButton
           icon="split"
           title="Split Right"

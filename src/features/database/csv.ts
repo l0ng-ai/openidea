@@ -50,7 +50,7 @@ export interface CsvTable {
  */
 export function parseCsv(text: string, path: string, header?: boolean): CsvTable {
   const delimiter = detectDelimiter(text, path);
-  const rows = parseDelimited(text, delimiter).filter((r) => r.length > 1 || r[0] !== "");
+  const rows = parseDelimited(text, delimiter, true);
   const named = header ?? looksLikeHeader(rows);
   const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
   const names = named ? rows.shift()! : [];
@@ -75,7 +75,8 @@ export function csvCellAt(text: string, delimiter: string, at: number): { record
   let col = 0;
   let length = 0;
   let quoted = false;
-  let i = bomOf(text);
+  let recordStart = bomOf(text);
+  let i = recordStart;
   for (; i < text.length && i < at; i++) {
     const ch = text[i]!;
     if (quoted) {
@@ -89,13 +90,14 @@ export function csvCellAt(text: string, delimiter: string, at: number): { record
       col++;
       length = 0;
     } else if (ch === "\n" || ch === "\r") {
+      if (i > recordStart) record++;
       if (ch === "\r" && text[i + 1] === "\n") i++;
-      if (col > 0 || length > 0) record++;
+      recordStart = i + 1;
       col = 0;
       length = 0;
     } else length++;
   }
-  const blank = !quoted && col === 0 && length === 0 && (at >= text.length || text[at] === "\n" || text[at] === "\r");
+  const blank = i === recordStart && (at >= text.length || text[at] === "\n" || text[at] === "\r");
   return blank ? null : { record, col };
 }
 
@@ -153,9 +155,11 @@ export function csvFieldRange(
   return null;
 }
 
-/** `value` as one field of a `delimiter`-separated line: quoted when it holds the delimiter, a quote or a line break. */
-export function csvField(value: string, delimiter: string): string {
-  return value.includes(delimiter) || /["\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+/** Encode a field, quoting an empty value when it is the whole record. */
+export function csvField(value: string, delimiter: string, onlyField = false): string {
+  return (onlyField && value === "") || value.includes(delimiter) || /["\r\n]/.test(value)
+    ? `"${value.replace(/"/g, '""')}"`
+    : value;
 }
 
 export interface CsvRecord {
@@ -254,7 +258,8 @@ export function csvDeleteColumns(text: string, delimiter: string, cols: readonly
     const { fields } = record;
     const kept = fields.filter((_, c) => !set.includes(c));
     if (kept.length === fields.length) return [];
-    if (!kept.length) return [{ from: fields[0]!.from, to: fields.at(-1)!.to, insert: '""' }];
+    if (!kept.length || (kept.length === 1 && kept[0]!.from === kept[0]!.to))
+      return [{ from: fields[0]!.from, to: fields.at(-1)!.to, insert: '""' }];
     // The leading removed fields go up to the first kept one; any other takes the delimiter before it.
     const first = fields.findIndex((_, c) => !set.includes(c));
     const changes: Change[] = first > 0 ? [{ from: fields[0]!.from, to: fields[first]!.from }] : [];

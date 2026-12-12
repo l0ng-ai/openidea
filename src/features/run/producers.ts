@@ -9,7 +9,7 @@
  * Files outside the project (scratches) run from their own directory with
  * globally installed tools.
  */
-import type { RunConfig } from "@/platform/ipc";
+import type { CargoTarget, RunConfig } from "@/platform/ipc";
 import { ipcPath, isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { isTestPath } from "@/platform/languageSettings";
 import { currentRoots } from "@/platform/projectRoots";
@@ -20,9 +20,12 @@ import { goGenerateConfig } from "./goGenerate";
 import { goTestParts } from "./goArguments";
 import {
   allClosest,
+  cargoDirTarget,
+  cargoRoots,
   contextConfig,
   doctestConfig,
   fileRole,
+  mainConfigFor,
   implicitPythonTests,
   projectPython,
   PYTHON_KINDS,
@@ -94,6 +97,8 @@ export interface ContextInput {
   content?: string;
   /** Go: the module path of a module directory (`go.mod`), when known. */
   goModule?: (dir: string) => string | null | undefined;
+  /** Cargo entry points for the source file, when metadata is available. */
+  cargoTargets?: (file: string) => readonly CargoTarget[] | undefined;
   /** Python: whether a directory is a package (`__init__.py`), when known. */
   pythonPackage?: (dir: string) => boolean | undefined;
   /** 0-based caret line: the element at the caret wins over the file. */
@@ -841,7 +846,31 @@ function buildOwners(rel: string, configs: readonly RunConfig[], kinds: readonly
   );
 }
 
+const CARGO_TARGET_DIRECTORIES = /(?:^|\/)(?:tests|examples|benches)\//;
+
 const cargoOwner = (rel: string, configs: readonly RunConfig[]) => buildOwners(rel, configs, ["cargo"]);
+/** Launch from the package folder so Cargo selects that package, including in a workspace. */
+function cargoTargetProduction(input: ContextInput, s: FileSite, target: CargoTarget, element?: RunTarget): Produced {
+  const tests = element && element.kind !== "main";
+  const subcommand = target.kind === "bench" ? "bench" : tests || target.kind === "test" ? "test" : "run";
+  const packageDir = dirName(target.manifestPath);
+  const cwd = packageDir === input.root ? null : relTo(packageDir, input.root);
+  const args = [subcommand, "--package", target.packageName, `--${target.kind}`, target.name];
+  if (tests && element.path.length) {
+    const path = element.path.join("::");
+    args.push("--", ...(element.kind === "suite" ? [`${path}::`] : [path, "--exact"]));
+  }
+  const name = tests ? element.name : `cargo ${subcommand} ${target.name}`;
+  const config: RunConfig = {
+    ...fileConfig(s, "cargo", "cargo", args, subcommand === "bench" ? null : "codelldb"),
+    id: `context:file:${s.idPath}#${hash(target.manifestPath)}:${target.kind}:${target.name}${tests ? `:${element.path.join("::")}` : ""}`,
+    name,
+    cwd,
+    isTest: subcommand !== "run",
+  };
+  return { name, scope: element ? "element" : "file", config };
+}
+
 const hasBuildTool = (rel: string, configs: readonly RunConfig[], kinds: readonly string[]) =>
   buildOwners(rel, configs, kinds).length > 0;
 const JVM_BUILDS = ["maven", "gradle"];
@@ -904,8 +933,15 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
         };
     }
     if (/\.t?scn$/i.test(rel)) return godotScene(rel, configs);
+    if (lang === "rust") {
+      const cargo = input.cargoTargets?.(input.path);
+      if (cargo !== undefined) {
+        const target = cargo.find((t) => t.kind === "test" || t.kind === "bench" || hasRustMain(input.content));
+        return target ? cargoTargetProduction(input, s, target) : null;
+      }
+    }
     // Project-aware: test files through the project's test runner, Cargo / Go / Gradle / Maven mains.
-    const role = fileRole(rel, input.content, undefined, hasDjangoTests(configs));
+    const role = fileRole(rel, input.content, undefined, hasDjangoTests(configs), cargoRoots(configs));
     if (role === "test") {
       const found = testConfigFor(rel, configs, undefined, input.content);
       const test = found && goTestNamed(found, input);
@@ -923,7 +959,9 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       return { name: config.name, scope: "file", config };
     }
     if (lang === "rust" && cargoOwner(rel, configs).length) {
-      const example = /(?:^|\/)examples\/([^/]+)\.rs$/.exec(rel)?.[1];
+      const dir = cargoDirTarget(rel, cargoRoots(configs));
+      const example =
+        /(?:^|\/)examples\/([^/]+)\.rs$/.exec(rel)?.[1] ?? (dir?.kind === "example" ? dir.name : undefined);
       if (example && hasRustMain(input.content)) {
         const base = cargoOwner(rel, configs).find((c) => c.args[0] === "run") ?? cargoOwner(rel, configs)[0]!;
         const config: RunConfig = {
@@ -1210,7 +1248,7 @@ export function standaloneTargets(content: string, path: string): RunTarget[] {
 
 /** Run targets of a file for the caret / gutter: project-aware inside the project, standalone outside. */
 export function fileTargets(
-  input: Pick<ContextInput, "path" | "root" | "configs" | "contentRoots">,
+  input: Pick<ContextInput, "path" | "root" | "configs" | "contentRoots" | "cargoTargets">,
   content: string,
 ): RunTarget[] {
   input = scopedInput(input);
@@ -1226,8 +1264,13 @@ export function fileTargets(
   }
   if (/\.zig$/.test(input.path)) return zigTargets(content);
   if (/\.swift$/.test(input.path)) return s.inProject && swiftPackageDir(s.rel) !== null ? swiftTargets(content) : [];
+  const metadata = rust && s.inProject ? input.cargoTargets?.(input.path) : undefined;
+  if (metadata?.length === 0 && CARGO_TARGET_DIRECTORIES.test(s.rel)) return [];
   const cargo =
-    s.inProject && (cargoOwner(s.rel, input.configs).length > 0 || /(^|\/)(src|tests|examples|benches)\//.test(s.rel));
+    s.inProject &&
+    (metadata !== undefined ||
+      cargoOwner(s.rel, input.configs).length > 0 ||
+      /(^|\/)(src|tests|examples|benches)\//.test(s.rel));
   if (rust && !cargo) return standaloneTargets(content, input.path);
   if (!targetLanguage(input.path)) return [];
   if (!s.inProject) {
@@ -1243,7 +1286,17 @@ export function fileTargets(
     hasDjangoTests(input.configs),
     testsInTestDirectory(input.configs),
     specsInSpecDirectory(input.configs),
+    cargoRoots(input.configs),
+    metadata === undefined ? undefined : metadata.length > 0,
   );
+  // `src/bin/<name>/main.rs` runs only through its binary's configuration.
+  if (
+    rust &&
+    metadata === undefined &&
+    cargoDirTarget(s.rel, cargoRoots(input.configs))?.kind === "bin" &&
+    !mainConfigFor(s.rel, [...input.configs])
+  )
+    return targets.filter((t) => t.kind !== "main");
   return /\.java$/.test(input.path) ? [...targets, ...inheritedRunTargets(input.path, content)] : targets;
 }
 
@@ -1253,6 +1306,11 @@ function elementProduction(input: ContextInput, env: ToolEnv, target: RunTarget)
   if (target.kind === "generate") {
     const config = goGenerateConfig(input.path, "file", input.content?.split("\n")[target.line]);
     return config ? { name: config.name, scope: "element", config } : null;
+  }
+  if (s.inProject && input.path.endsWith(".rs")) {
+    const cargo = input.cargoTargets?.(input.path);
+    const entry = cargo?.[0];
+    if (entry) return cargoTargetProduction(input, s, entry, target);
   }
   if (target.kind === "main") {
     // Java / Kotlin main classes in a Maven / Gradle project: an Application configuration.
@@ -1319,11 +1377,19 @@ export function produceFuzz(input: ContextInput, env: ToolEnv): Produced | null 
  */
 export function produceContextChoices(input: ContextInput, env: ToolEnv): Produced[] {
   input = scopedInput(input);
+  const cargo = input.path.endsWith(".rs") ? input.cargoTargets?.(input.path) : undefined;
+  if (cargo && cargo.length > 1) {
+    return cargo.flatMap((target) => {
+      const choice = produceContext({ ...input, cargoTargets: () => [target] }, env);
+      return choice ? [{ ...choice, detail: target.packageName }] : [];
+    });
+  }
   const produced = produceContext(input, env);
   if (!produced?.config || produced.scope === "directory" || !isProjectPath(input)) return produced ? [produced] : [];
   const rel = relTo(input.path, input.root);
   const cmake = cmakeTargets(input);
   if (cmake.length > 1) return cmake.map((config) => ({ name: config.name, scope: produced.scope, config }));
+  if (cargo?.length) return [produced];
   const bases = testBasesFor(rel, [...input.configs], input.content);
   if (bases.length < 2) return [produced];
   let element: RunTarget | null = null;

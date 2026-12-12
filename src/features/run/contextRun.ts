@@ -35,6 +35,7 @@ import {
 import { runWithExecutor } from "./executors";
 import { jdwpLaunch } from "./javaDebug";
 import { scriptEntries, scriptMenuItems, type ScriptEntry } from "./npmGutter";
+import { cargoTargetsForFile, loadCargoTargets } from "./cargoTargets";
 import { goModulePath, loadGoModules } from "./goModules";
 import { isPythonPackage, loadPythonPackages } from "./pythonPackages";
 import { remoteDebugBlocked } from "./remote";
@@ -68,11 +69,15 @@ const isAbsolute = (p: string) => p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p)
  * The project side of every run input (editor, gutter, menus, actions): built in one place
  * so no entry point runs a project file as a stray one.
  */
-export function projectContext(): Pick<ContextInput, "root" | "configs" | "goModule" | "contentRoots"> {
+export function projectContext(): Pick<
+  ContextInput,
+  "root" | "configs" | "goModule" | "contentRoots" | "cargoTargets"
+> {
   return {
     root: useProject.getState().project?.root ?? null,
     configs: useRun.getState().configs,
     goModule: goModulePath,
+    cargoTargets: cargoTargetsForFile,
     contentRoots: projectContentRoots(),
   };
 }
@@ -96,12 +101,13 @@ export async function produceResolved(input: ContextInput, dir = false): Promise
   const configs = useRun.getState().configs;
   if (dir || /\.go$/.test(input.path)) await loadGoModules(input.root, configs);
   if (dir) return produceDirectory({ ...input, goModule: goModulePath });
+  await loadCargoTargets(input.path);
   if (/\.py$/.test(input.path) && hasRelativeImports(input.content)) await loadPythonPackages(input.path);
   const fresh = { ...input, configs, goModule: goModulePath, pythonPackage: isPythonPackage };
   const named = produceContext(fresh, OPTIMISTIC);
   if (!named) return null;
   // Project configurations (tests, cargo, gradle…) need no runtime lookup.
-  if (named.config && !named.config.id.startsWith("context:file:")) return named;
+  if (named.config && (named.config.kind === "cargo" || !named.config.id.startsWith("context:file:"))) return named;
   const lang = scriptLanguage(input.path, input.content);
   const env = await toolEnv(
     neededTools(fresh),
@@ -243,6 +249,7 @@ export async function runContextAction(debug: boolean, arg?: unknown): Promise<b
   const input = target ?? editorInput();
   if (!input) return false;
   const dir = target?.dir ?? false;
+  if (!dir) await loadCargoTargets(input.path);
   const choices = dir
     ? []
     : produceContextChoices({ ...input, configs: useRun.getState().configs, goModule: goModulePath }, OPTIMISTIC);
@@ -390,6 +397,7 @@ export async function prepareMenu(_menu: ContextMenuId, ctx: MenuGroupContext): 
   const path = ctx.paths[0]!;
   if (ctx.dirs?.[0] || /\.go$/.test(path))
     await loadGoModules(useProject.getState().project?.root ?? null, useRun.getState().configs).catch(() => {});
+  if (!ctx.dirs?.[0]) await loadCargoTargets(path);
   if (ctx.text !== undefined || ctx.dirs?.[0]) return;
   if (!needsContent(path) || peekContent(path) !== undefined || !isTauri() || isVirtualUri(path)) return;
   const text = await call(commands.fsReadText(path));

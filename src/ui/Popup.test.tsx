@@ -137,6 +137,63 @@ describe("Popup", () => {
     expect(onResizeStart).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    ["top-start", "Top", "Right", [50, -100], ["450px", "400px"]],
+    ["top-end", "Top", "Left", [-50, -100], ["450px", "400px"]],
+    ["bottom-end", "Bottom", "Left", [-50, 50], ["450px", "350px"]],
+  ] as const)("resizes a %s popup by the edges away from its anchor", (placement, y, x, [dx, dy], expected) => {
+    render(
+      <Popup
+        open
+        anchor={{ x: 500, y: 500 }}
+        placement={placement}
+        onClose={() => {}}
+        aria-label="Branches"
+        resizable="both"
+        initialSize={{ w: 400, h: 300 }}
+      >
+        <div>rows</div>
+      </Popup>,
+    );
+    // Dragged before jsdom, which lays nothing out, positions it: the placement is the requested one.
+    const popup = screen.getByRole("dialog", { name: "Branches" });
+    // Away from the window's origin, so there is room to grow to the left and up.
+    popup.getBoundingClientRect = () =>
+      new DOMRect(500, 400, parseFloat(popup.style.width), parseFloat(popup.style.height));
+    const corner = screen.getByRole("separator", { name: "Resize" });
+    fireEvent.pointerDown(corner, { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: dx, clientY: dy });
+    fireEvent.pointerUp(window);
+    expect([popup.style.width, popup.style.height]).toEqual(expected);
+    expect(popup.querySelector(`.${popupStyles[`resize${y}`]}`)).not.toBeNull();
+    expect(popup.querySelector(`.${popupStyles[`resize${x}`]}`)).not.toBeNull();
+  });
+
+  it("lets go of the held edges when the window is resized, keeping the size", () => {
+    render(
+      <Popup
+        open
+        anchor={{ x: 500, y: 500 }}
+        placement="top-end"
+        onClose={() => {}}
+        aria-label="Branches"
+        resizable="both"
+        initialSize={{ w: 400, h: 300 }}
+      >
+        <div>rows</div>
+      </Popup>,
+    );
+    const popup = screen.getByRole("dialog", { name: "Branches" });
+    popup.getBoundingClientRect = () => new DOMRect(500, 400, 400, 300);
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: -50, clientY: -50 });
+    fireEvent.pointerUp(window);
+    expect([popup.style.right, popup.style.bottom]).not.toContain("");
+    fireEvent(window, new Event("resize"));
+    expect([popup.style.right, popup.style.bottom]).toEqual(["", ""]);
+    expect([popup.style.width, popup.style.height]).toEqual(["450px", "350px"]);
+  });
+
   it("releases resize listeners and cursor lock when pointercancel interrupts a resize", () => {
     const onResized = vi.fn();
     render(

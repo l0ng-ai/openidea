@@ -23,6 +23,8 @@ pub(super) struct Settings {
     pub mode: String,
     /// ACP `availableCommands`.
     pub commands: Vec<Value>,
+    /// Started without `--allow-dangerously-skip-permissions` (as root), so no bypass mode.
+    pub no_bypass: bool,
 }
 
 pub(super) const MODEL: &str = "model";
@@ -82,6 +84,7 @@ impl Settings {
             effort: settings.pointer("/applied/effort").and_then(Value::as_str).unwrap_or("default").to_owned(),
             mode: init.get("current_permission_mode").and_then(Value::as_str).unwrap_or("default").to_owned(),
             commands: commands(init.get("commands"), &[]),
+            no_bypass: false,
         };
         out.model = out.model_value(configured, applied);
         out
@@ -120,7 +123,12 @@ impl Settings {
 
     pub fn modes(&self) -> Vec<&'static str> {
         let auto = self.current_model().is_some_and(|m| m.auto_mode);
-        MODES.iter().map(|m| m.0).filter(|m| *m != "auto" || auto).collect()
+        MODES
+            .iter()
+            .map(|m| m.0)
+            .filter(|m| *m != "auto" || auto)
+            .filter(|m| *m != "bypassPermissions" || !self.no_bypass)
+            .collect()
     }
 
     pub fn options(&self) -> Value {
