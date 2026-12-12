@@ -505,9 +505,9 @@ it("shows the new remote branch hint for a typed branch but not for a typed ref"
 
   const target = await screen.findByRole("combobox", { name: "Target branch of b" });
   fireEvent.change(target, { target: { value: "release" } });
-  expect(screen.getByText("new remote branch")).toBeInTheDocument();
+  expect(screen.getByTitle("new remote branch")).toHaveTextContent("New");
   fireEvent.change(target, { target: { value: "refs/for/main" } });
-  expect(screen.queryByText("new remote branch")).toBeNull();
+  expect(screen.queryByTitle("new remote branch")).toBeNull();
 });
 
 it("normalizes a full branch ref for ordinary branch pushes", async () => {

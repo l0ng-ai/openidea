@@ -286,6 +286,13 @@
   display: flex;
   flex-direction: column;
   padding: var(--space-2) var(--space-3) var(--space-3);
+  container: push-rows / inline-size;
+}
+/* With the pane dragged narrow, the repository name keeps the room, as the Stash list drops its branch. */
+@container push-rows (max-width: 320px) {
+  .pushRepoLabel + .pushSourceBranch {
+    display: none;
+  }
 }
 .pushListWrap {
   flex: 1;
@@ -742,13 +749,32 @@
   color: var(--fg-subtle);
   font-size: var(--fs-small);
 }
+/* A narrow row gives way in order: the source branch down to a few letters (its inline min-width),
+   then the target field down to its minimum (it scrolls), then the repository name. The factors keep
+   each later part's share of the shrinking under a layout unit, as in the Git Log's merged branch
+   tree: a fraction of a pixel ends a name with an ellipsis. */
+.pushRepoRow > .pushRowTarget {
+  flex-shrink: 1000000;
+  min-width: min(18ch, 40%);
+}
+.pushRepoLabel + .pushSourceBranch {
+  max-width: 33%;
+  flex-shrink: 1000000000;
+}
+.pushRowTarget ~ .pushSourceBranch {
+  flex: none;
+}
+/* The remote keeps its full name while the target field still has its minimum beside it. */
+.pushRepoRow .pushRowTarget > button:not(:only-child) {
+  flex-shrink: 0;
+  max-width: min(18ch, calc(100% - 9ch));
+}
 .pushRowTarget {
   --h-field: var(--h-control-small);
   --h-control: var(--h-control-small);
   display: inline-flex;
   align-items: center;
   gap: var(--space-0-5);
-  min-width: 10ch;
   font-size: var(--fs-small);
 }
 .pushTargetControls > button,
