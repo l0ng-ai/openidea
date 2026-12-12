@@ -139,7 +139,8 @@ function analyzerGradle(arg: unknown): string | null {
   return null;
 }
 
-const synced = new Set<string>();
+const syncedMaven = new Set<string>();
+const syncedGradle = new Set<string>();
 
 function listed(paths: string[]): string {
   return paths.length > 3 ? `${paths.slice(0, 3).join(", ")}, …` : paths.join(", ");
@@ -204,9 +205,9 @@ function apply(model: BuildModel | null, registered: Registered) {
   const members = new Set(project?.workspace?.projects ?? []);
   const offered = { maven: [] as Array<string | null>, gradle: [] as string[] };
   for (const member of new Set(model?.maven?.projects.map((p) => p.projectRoot ?? null))) {
-    const key = JSON.stringify(["maven", root, member]);
-    if (model?.maven?.syncedAt == null && !synced.has(key)) {
-      synced.add(key);
+    const key = JSON.stringify([root, member]);
+    if (model?.maven?.syncedAt == null && !syncedMaven.has(key)) {
+      syncedMaven.add(key);
       const atRoot = model?.maven?.projects.some(
         (p) => (p.projectRoot ?? null) === member && (p.dir === "" || p.dir === member),
       );
@@ -216,8 +217,8 @@ function apply(model: BuildModel | null, registered: Registered) {
   }
   for (const build of model?.gradle ?? []) {
     const key = JSON.stringify([root, build.dir]);
-    if (build.syncedAt == null && !synced.has(key)) {
-      synced.add(key);
+    if (build.syncedAt == null && !syncedGradle.has(key)) {
+      syncedGradle.add(key);
       const linked = gradle.linkedProjects?.includes(build.dir) || linkedByUser.has(`gradle:${build.dir}`);
       if (build.dir === "" || members.has(build.dir) || linked) requestSync("gradle", build.dir);
       else offered.gradle.push(build.dir);
@@ -313,7 +314,8 @@ export function activate(): () => void {
     }),
     useProject.subscribe((s, prev) => {
       if (s.project?.root === prev.project?.root && s.project?.trusted === prev.project?.trusted) return;
-      synced.clear();
+      syncedGradle.clear();
+      syncedMaven.clear();
       resetBuild();
       useSbtTree.setState({ expanded: null });
       if (s.project) void loadModel();
@@ -332,6 +334,11 @@ export function activate(): () => void {
     onIdeEvent("projectRootsChanged", scheduleLoad),
     // Launch settings affect the model's commands and file exclusions affect Maven discovery.
     onIdeEvent("settingsChanged", (e) => {
+      if (e.key === "languages.java.maven.autoDiscover") {
+        notifications().expire?.("build-found-maven");
+        linkedByUser.delete("maven");
+        syncedMaven.clear();
+      }
       if (
         e.key === "languages" ||
         e.key.startsWith("languages.java") ||
@@ -363,7 +370,7 @@ export function activate(): () => void {
           const dir = (arg as { buildDir?: unknown } | undefined)?.buildDir;
           const root = useBuild.getState().root;
           if (await unlinkGradleProjects(typeof dir === "string" ? dir : null))
-            synced.delete(JSON.stringify([root, dir]));
+            syncedGradle.delete(JSON.stringify([root, dir]));
         },
       },
       {
@@ -665,7 +672,8 @@ export function activate(): () => void {
     setContext("build.gradle", false);
     setContext("build.sbt", false);
     useSbtTree.setState({ expanded: null });
-    synced.clear();
+    syncedGradle.clear();
+    syncedMaven.clear();
     resetBuild();
   };
 }

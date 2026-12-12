@@ -51,6 +51,10 @@ async fn serves_projects_files_documents_search_and_runs() {
     let project = tmp.path().join("demo");
     std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(project.join("src/main.py"), "print('needle')\n").unwrap();
+    let base_type = project.join("src/Parent.kt");
+    std::fs::write(&base_type, "package api\nabstract class Parent : Throwable()").unwrap();
+    let leaf = project.join("src/Leaf.java");
+    std::fs::write(&leaf, "package app; import api.Parent; class Leaf extends Parent {}").unwrap();
     let base = tmp.path().join("server");
 
     let peer_slot = Arc::new(OnceLock::new());
@@ -79,7 +83,13 @@ async fn serves_projects_files_documents_search_and_runs() {
     let opened = invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
     assert_eq!(opened["name"], "demo");
     assert_eq!(opened["trusted"], false);
-    invoke(&peer, "index_status", json!({})).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while invoke(&peer, "index_status", json!({})).await.unwrap()["indexing"] == true {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("project indexing");
     let metrics = invoke(&peer, "host_metrics", json!({ "includeProcesses": true })).await.unwrap();
     assert!(metrics["cpuCores"].as_u64().unwrap() >= 1);
     assert_eq!(metrics["processes"][0]["label"], "Backend");
@@ -226,6 +236,14 @@ async fn serves_projects_files_documents_search_and_runs() {
     let icons = invoke(&peer, "jvm_file_presentations", json!({ "paths": [java, kotlin] })).await.unwrap();
     assert_eq!(icons[0]["presentation"]["kind"], "abstractClass");
     assert_eq!(icons[1]["presentation"]["kind"], "object");
+    // Only the leaf is visible. Its base may change without being requested itself.
+    let leaf_args = json!({ "paths": [leaf] });
+    let icons = invoke(&peer, "jvm_file_presentations", leaf_args.clone()).await.unwrap();
+    assert_eq!(icons[0]["presentation"]["kind"], "exception");
+    assert_eq!(icons[0]["bases"], json!(["Parent", "Throwable"]));
+    std::fs::write(&base_type, "package api\nabstract class Parent").unwrap();
+    let icons = invoke(&peer, "jvm_file_presentations", leaf_args).await.unwrap();
+    assert_eq!(icons[0]["presentation"]["kind"], "class");
     // Replacing a file invalidates its cached metadata, including same-size writes.
     std::fs::write(&java, "interface Foo {}     ").unwrap();
     std::fs::OpenOptions::new()
