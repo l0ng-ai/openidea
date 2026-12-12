@@ -67,6 +67,9 @@ struct MavenCache {
     /// [`MavenModel::jdk_activations`] of the sync; `None` in caches from before they were recorded.
     #[serde(default)]
     jdk_activations: Option<BTreeSet<String>>,
+    /// Hash of the `.mvn` option files of the sync; `None` in caches from before they were hashed.
+    #[serde(default)]
+    option_hash: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -343,9 +346,12 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     }
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
+    // Keep an older cache usable, but include it in the next workspace reload until options are hashed.
+    model.untracked_inputs |= cache.option_hash.is_none();
     // Another JDK can switch profiles of the same build files.
     let changed = cache.hash != hash_files(&maven::build_files(root, model))
-        || cache.jdk_activations.is_some_and(|jdks| jdks != model.jdk_activations);
+        || cache.jdk_activations.is_some_and(|jdks| jdks != model.jdk_activations)
+        || cache.option_hash.is_some_and(|hash| hash != hash_files(&model.option_files));
     model.stale = !cache.verbose || changed;
     // A cache older than the current build files: its effective-POM plugins and
     // resolved dependencies would hide what the POMs declare now (a just added
@@ -528,6 +534,7 @@ pub fn sync_maven_skipping(
         hash: hash_files(&maven::build_files(root, &model)),
         verbose: true,
         jdk_activations: Some(model.jdk_activations.clone()),
+        option_hash: Some(hash_files(&model.option_files)),
         ..MavenCache::default()
     };
     // Where the build resolves its jars, and therefore where the plugin goals are read from.
@@ -1031,6 +1038,48 @@ mod tests {
     }
 
     #[test]
+    fn maven_option_files_make_the_cache_stale_once_recorded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        let cache_dir = tmp.path().join("cache");
+        std::fs::create_dir_all(root.join(".mvn")).unwrap();
+        std::fs::write(root.join("pom.xml"), "<project><groupId>g</groupId><artifactId>a</artifactId></project>")
+            .unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "-Pextra\n").unwrap();
+        let load = || maven::load_with_repo(&root, None);
+        let write = |option_hash: Option<String>| {
+            let model = load();
+            let cache = MavenCache {
+                version: MAVEN_CACHE_VERSION,
+                hash: hash_files(&maven::build_files(&root, &model)),
+                verbose: true,
+                option_hash,
+                ..MavenCache::default()
+            };
+            write_cache(&cache_dir, MAVEN_CACHE, &cache).unwrap();
+            model
+        };
+        let read = || {
+            let mut model = load();
+            apply_maven_cache(&root, &cache_dir, &mut model);
+            model
+        };
+        // The upgrade alone doesn't trigger a reload, but the next workspace reload must include it.
+        let model = write(None);
+        let legacy = read();
+        assert!(!legacy.stale);
+        assert!(legacy.untracked_inputs);
+        write(Some(hash_files(&model.option_files)));
+        let current = read();
+        assert!(!current.stale);
+        assert!(!current.untracked_inputs);
+        std::fs::write(root.join(".mvn/maven.config"), "-Pother\n").unwrap();
+        assert!(read().stale);
+        std::fs::remove_file(root.join(".mvn/maven.config")).unwrap();
+        assert!(read().stale);
+    }
+
+    #[test]
     fn caches_merge_and_go_stale() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("p");
@@ -1047,6 +1096,7 @@ mod tests {
             error: None,
             verbose: true,
             jdk_activations: None,
+            option_hash: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
@@ -1098,6 +1148,7 @@ mod tests {
             error: None,
             verbose: true,
             jdk_activations: None,
+            option_hash: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
