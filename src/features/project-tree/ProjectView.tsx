@@ -209,17 +209,11 @@ function iconFor(
       themedFolderIconName(nameOf(node.path), expanded, holdsOpen, node.path, role) ?? role;
     const kind = folderKind(node, roots, root, build, detected, webRoots);
     if (kind !== "plain") return named(folderIconName(kind));
-    // The main project root is the module itself: show the generic module glyph.
-    // A Maven module is likewise a module, not a Maven folder — the Maven glyph
-    // belongs to the Maven tool window, not to module rows in the Project tree.
-    if (!(node.root && node.path === root)) {
-      const rel = root ? relativePath(root, node.path) : null;
-      // Modules outside the project are keyed by their absolute folder.
-      const key = rel !== null && build.modules.has(rel) ? rel : node.path;
-      const module = root ? moduleFolderIcon(key, node.root, build.modules) : null;
-      if (module === "maven-module") return named("module");
-      if (module) return named(module as IconName);
-    }
+    const rel = root ? (node.path === root ? "" : relativePath(root, node.path)) : null;
+    // Modules outside the project are keyed by their absolute folder.
+    const key = rel !== null && build.modules.has(rel) ? rel : node.path;
+    const module = root ? moduleFolderIcon(key, node.root, build.modules) : null;
+    if (module) return named(module as IconName);
     if (libraryDir) return "folder-library";
     return node.root ? "module" : (themedFolderIconName(node.label, expanded, holdsOpen, node.path) ?? "folder");
   }
@@ -483,7 +477,6 @@ const Row = memo(function Row({
       data-project-icon={icon}
       data-project-type-badge={typeBadge}
       data-project-code-badge={codeBadge ?? undefined}
-      data-project-badge={node.badge}
       data-dir={node.dir || undefined}
       data-unavailable={unavailable || undefined}
       title={deco.tooltip ?? hint ?? undefined}
@@ -506,15 +499,6 @@ const Row = memo(function Row({
         {codeBadge && (
           <Icon
             name={codeBadge}
-            size={8}
-            className={clsx(styles.typeBadge, dimIcon && styles.faded)}
-            style={{ width: 8, height: 8 }}
-          />
-        )}
-        {/* A contributed group's own badge (e.g. External Libraries on a dependency group). */}
-        {node.badge && (
-          <Icon
-            name={node.badge}
             size={8}
             className={clsx(styles.typeBadge, dimIcon && styles.faded)}
             style={{ width: 8, height: 8 }}

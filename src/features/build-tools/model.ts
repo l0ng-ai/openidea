@@ -415,8 +415,6 @@ export function nodeIcon(node: BuildNode): string {
     case "runConfigs":
     case "tasks":
       return "folder";
-    case "phase":
-      return "settings";
     case "plugin":
       return "maven-plugin";
     case "goal":
@@ -425,12 +423,12 @@ export function nodeIcon(node: BuildNode): string {
       return "folder-library";
     case "dependency":
       return "library";
-    case "runConfig":
-      return node.config.kind === "gradle" ? "build-task" : "settings";
     case "gradleProject":
       return "file-gradle";
     case "taskGroup":
       return "build-task-group";
+    case "phase":
+    case "runConfig":
     case "task":
       return "build-task";
   }

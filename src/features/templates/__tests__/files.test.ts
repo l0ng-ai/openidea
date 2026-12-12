@@ -234,12 +234,15 @@ describe("rendering", () => {
     expect(java.kinds.map((k) => k.id)).toContain("exception");
     const exception = java.kinds.find((k) => k.id === "exception")!;
     expect(exception.icon).toBe("exception");
+    expect(
+      renderFileTemplate(exception.body, { name: "Exception", fileName: "Exception.java", packageName: "" }).text,
+    ).toContain("public class Exception extends java.lang.Exception");
     const r = renderFileTemplate(exception.body, {
       name: "BoomException",
       fileName: "BoomException.java",
       packageName: "com.acme",
     });
-    expect(r.text).toBe("package com.acme;\n\npublic class BoomException extends Exception {\n    \n}\n");
+    expect(r.text).toBe("package com.acme;\n\npublic class BoomException extends java.lang.Exception {\n    \n}\n");
   });
 
   it("gives each Java kind the matching project-tree code icon", () => {

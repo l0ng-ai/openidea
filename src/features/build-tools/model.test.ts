@@ -154,7 +154,7 @@ describe("Maven tree", () => {
     expect(nodeIcon(roots[1]!)).toBe("maven-project");
     // Lifecycle stays a folder; each phase is a gear.
     expect(nodeIcon(top[0]!)).toBe("folder");
-    expect(nodeIcon(children(top[0]!)[0]!)).toBe("settings");
+    expect(nodeIcon(children(top[0]!)[0]!)).toBe("build-task");
   });
 
   it("sorts Maven profiles by ID ignoring case while preserving the order used for Maven arguments", () => {
@@ -201,7 +201,7 @@ describe("Maven tree", () => {
     const runItems = mavenChildren(runs, maven, configs)!;
     expect(labels(runItems)).toEqual(["core [test]"]);
     expect(nodeIcon(runs)).toBe("folder");
-    expect(nodeIcon(runItems[0]!)).toBe("settings");
+    expect(nodeIcon(runItems[0]!)).toBe("build-task");
   });
 
   it("expand all opens folders but not dependency subtrees", () => {

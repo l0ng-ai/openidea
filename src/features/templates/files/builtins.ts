@@ -322,7 +322,7 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
         id: "exception",
         label: "Exception",
         icon: "exception",
-        body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic class $NAME$ extends Exception {\n    $END$\n}\n',
+        body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic class $NAME$ extends java.lang.Exception {\n    $END$\n}\n',
       },
       {
         id: "test",

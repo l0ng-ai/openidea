@@ -1023,9 +1023,7 @@ function flushPending(batch: ListingBatch) {
     // A folder dropped while the batch was reading stays dropped.
     if (result.reload && !listings.has(path)) continue;
     const merged = mergeListing(listings.get(path), result.entries);
-    if (merged !== listings.get(path)) {
-      (next ??= new Map(listings)).set(path, merged);
-    }
+    if (merged !== listings.get(path)) (next ??= new Map(listings)).set(path, merged);
     if (result.recovered) (recovered ??= []).push(path);
   }
   let opened: Set<string> | undefined;

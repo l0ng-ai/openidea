@@ -9,13 +9,13 @@ describe("build presentation context", () => {
       ["", tool],
       ["app", tool],
     ]);
-    expect(moduleFolderIcon("", true, modules)).toBe(tool === "maven" ? "maven-module" : "gradle-project");
-    expect(moduleFolderIcon("app", false, modules)).toBe(`${tool}-module`);
+    expect(moduleFolderIcon("", true, modules)).toBe(tool === "maven" ? "module" : "gradle-project");
+    expect(moduleFolderIcon("app", false, modules)).toBe(tool === "maven" ? "module" : "gradle-module");
     expect(moduleFolderIcon("plain", false, modules)).toBeNull();
   });
   it("uses the same Maven folder glyph for attached project roots", () => {
     const modules = new Map([["/other", "maven"]] as const);
-    expect(moduleFolderIcon("/other", true, modules)).toBe("maven-module");
+    expect(moduleFolderIcon("/other", true, modules)).toBe("module");
   });
   it("marks nested module folders, not the project root or plain folders", () => {
     const modules = new Map<string, "maven" | "gradle">([

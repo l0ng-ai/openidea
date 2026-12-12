@@ -16,8 +16,6 @@ export interface ProjectViewRootEntry {
   label: string;
   /** Icon name from `ui/icons`. */
   icon: string;
-  /** Small icon overlaid on the bottom-right of `icon`. */
-  badge?: string;
   /** Folder whose contents the node lists (outside the project, or a `beforeProject` project folder); omitted for a group of `children`. */
   path?: string;
   /** `path` is a file: shown as a leaf (a solution item under a solution folder), not a folder listing. */

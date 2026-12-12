@@ -144,6 +144,28 @@ describe("Save File as Template action and dialog", () => {
 });
 
 describe("file-template scheme storage", () => {
+  it("upgrades saved Java kinds once and respects later removals", () => {
+    const java = () => fileTemplates().find((t) => t.id === "java")!;
+    const kinds = [
+      { id: "class", label: "My class", body: "// custom" },
+      { id: "test", label: "Test", body: "// test" },
+    ];
+    localStorage.setItem(
+      FILE_TEMPLATES_KEY,
+      JSON.stringify({ templates: { java: { ...java(), enabled: false, kinds } } }),
+    );
+    reloadFileTemplates();
+    expect(java().enabled).toBe(false);
+    expect(java().kinds).toMatchObject([
+      { ...kinds[0], icon: "class" },
+      { id: "exception", icon: "exception" },
+      { ...kinds[1], icon: "jvm-test" },
+    ]);
+    saveFileTemplate({ ...java(), kinds: java().kinds.filter((k) => k.id !== "exception") });
+    reloadFileTemplates();
+    expect(java().kinds.map((k) => k.id)).toEqual(["class", "test"]);
+  });
+
   it("saves to Default without switching or modifying a selected Project scheme", () => {
     useProject.setState({ project: { root: "/p", name: "p" } as unknown as ProjectInfo });
     reloadFileTemplates();
