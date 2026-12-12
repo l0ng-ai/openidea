@@ -204,7 +204,8 @@ function dirNodes(trie: Trie, prefix: string, root: string, group: GroupId, scop
 
 function collect(t: Trie): FileStatus[] {
   const out = [...t.files];
-  for (const s of t.dirs.values()) out.push(...collect(s));
+  // One push per file: a folder can hold more changed files than fit in call arguments.
+  for (const s of t.dirs.values()) for (const f of collect(s)) out.push(f);
   return out;
 }
 

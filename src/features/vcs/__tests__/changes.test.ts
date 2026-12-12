@@ -109,6 +109,13 @@ describe("buildChangeTree", () => {
     ]);
     expect(changes.children![0]!.files).toHaveLength(3);
   });
+
+  it("groups by directory a folder with more files below it than fit in call arguments", () => {
+    const many = Array.from({ length: 1_000_000 }, (_, i) => fs(`top/big/f${i}`, null, "untracked"));
+    const tree = buildChangeTree([...many, fs("top/x", null, "untracked")], "/r", true);
+    const top = tree.flatMap((group) => group.children ?? []).find((n) => n.label === "top");
+    expect(top?.files).toHaveLength(1_000_001);
+  });
 });
 
 describe("unversioned file grouping", () => {
