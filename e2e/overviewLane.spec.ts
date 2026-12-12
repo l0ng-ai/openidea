@@ -52,12 +52,20 @@ test("overview marks and vertical scrollbar thumb stay in separate lanes in narr
   workbench: page,
 }) => {
   await page.setViewportSize({ width: 760, height: 600 });
-  const editor = await openFromTree(page, "build.gradle.kts");
-  await editor.locator(".cm-content").click();
-  await page.keyboard.press("Meta+a");
-  await page.keyboard.insertText(
-    Array.from({ length: 200 }, (_, i) => `val longDiagnosticLine${i} = "${"x".repeat(80)}"`).join("\n"),
+  const lineCount = 4000;
+  const path = "/dev/acme-api/build.gradle.kts";
+  await page.evaluate(
+    async ({ lineCount, path }) => {
+      const backend = "/src/editor/core/backend.ts";
+      const { docBackend } = await import(/* @vite-ignore */ backend);
+      const text = Array.from({ length: lineCount }, (_, i) => `val longDiagnosticLine${i} = "${"x".repeat(80)}"`).join(
+        "\n",
+      );
+      docBackend().files.set(path, text);
+    },
+    { lineCount, path },
   );
+  const editor = await openFromTree(page, "build.gradle.kts");
   await page.getByRole("button", { name: "Split Right", exact: true }).click();
   await editor.locator(".cm-content").click();
   await page.keyboard.press("Meta+f");
@@ -72,6 +80,41 @@ test("overview marks and vertical scrollbar thumb stay in separate lanes in narr
   expect(markBox!.x + markBox!.width).toBeLessThanOrEqual(thumbBox!.x);
 
   const scroller = editor.locator(".cm-scroller");
+  await expect
+    .poll(() => scroller.evaluate((s) => (s as HTMLElement).offsetHeight - s.clientHeight))
+    .toBeGreaterThan(0);
+  await page.evaluate(
+    async ({ line, path }) => {
+      const diagnostics = "/src/editor/lsp/diagnostics.ts";
+      const { setFileDiagnostics } = await import(/* @vite-ignore */ diagnostics);
+      setFileDiagnostics(path, "overview-test", [
+        {
+          severity: "error",
+          message: "Last-line diagnostic",
+          range: { start: { line, col: 4 }, end: { line, col: 8 } },
+        },
+      ]);
+    },
+    { line: lineCount - 1, path },
+  );
+  const lastMark = editor.locator('.cm-openidea-overviewMark[title="Last-line diagnostic"]');
+  await expect(lastMark).toBeVisible();
+  const { bottom, trackTop, visibleHeight, markCoversScrollbar } = await lastMark.evaluate((el) => {
+    const lane = el.parentElement!.getBoundingClientRect();
+    const scroller = el.closest(".cm-editor")!.querySelector(".cm-scroller")!;
+    const trackTop = scroller.getBoundingClientRect().top + scroller.clientHeight;
+    const mark = el.getBoundingClientRect();
+    return {
+      bottom: lane.bottom,
+      trackTop,
+      visibleHeight: Math.min(mark.bottom, lane.bottom) - Math.max(mark.top, lane.top),
+      markCoversScrollbar: document.elementFromPoint(mark.x + mark.width / 2, trackTop + 1) === el,
+    };
+  });
+  expect(Math.abs(bottom - trackTop)).toBeLessThanOrEqual(1);
+  expect(markCoversScrollbar).toBe(false);
+  expect(visibleHeight).toBeGreaterThanOrEqual(2.9);
+
   await scroller.evaluate((s) => (s.scrollTop = 0));
   const dragX = thumbBox!.x + thumbBox!.width / 2;
   const dragY = thumbBox!.y + 6;

@@ -14,6 +14,7 @@ export const changeLane: Extension = gutter({
 });
 
 const MAX_RENDERED = 4000;
+const MIN_MARK_HEIGHT = { line: 3, thin: 2, full: 2 };
 
 /** How far (px) a click may miss a mark on the overview lane. */
 const MARK_TOLERANCE = 6;
@@ -176,11 +177,13 @@ class OverviewLane {
         const frag = document.createDocumentFragment();
         for (const r of rows) {
           const el = document.createElement("div");
+          const kind = r.mark.kind ?? "line";
+          const minHeight = `${MIN_MARK_HEIGHT[kind]}px`;
           el.className =
-            r.mark.kind === "thin" || r.mark.kind === "full"
-              ? `cm-openidea-overviewMark cm-openidea-overviewMark-${r.mark.kind}`
-              : "cm-openidea-overviewMark";
-          el.style.top = `${r.top}${unit}`;
+            kind === "line" ? "cm-openidea-overviewMark" : `cm-openidea-overviewMark cm-openidea-overviewMark-${kind}`;
+          // Keep the minimum-height dash visible at the bottom, including during resize.
+          el.style.top = `clamp(0px, ${r.top}${unit}, calc(100% - ${minHeight}))`;
+          el.style.minHeight = minHeight;
           el.style.height = `${r.height}${unit}`;
           el.style.background = r.mark.color;
           el.dataset.pos = String(r.mark.from);
