@@ -54,9 +54,13 @@ export function markDirectoryMenu(paths: string[]): MenuItem | null {
   const groups = directoryGroups(paths);
   if (!groups) return null;
   const current = new Set<FolderRole | null>();
+  const detectedFrom = new Set<string | null>();
   for (const [member, folders] of groups) {
     const roots = member ? effectiveRoots(member.detected, member.structure) : currentRoots();
-    for (const folder of folders) current.add(rootRole(roots, folder));
+    for (const folder of folders) {
+      current.add(rootRole(roots, folder));
+      detectedFrom.add(rootFor(roots, folder)?.detectedFrom ?? null);
+    }
   }
   // Attached projects currently support exclusions only.
   const roles = ROLES.filter(([role]) => role === "excluded" || (groups.size === 1 && groups.has(null)));
@@ -69,6 +73,10 @@ export function markDirectoryMenu(paths: string[]): MenuItem | null {
       run: () => void markDirectories(paths, role),
     }));
   const unmark = current.size === 1 && roles.find(([role]) => current.has(role));
+  // Say which build file excluded the folder, so it is clear what Cancel Exclusion overrides.
+  const [from] = detectedFrom;
+  if (unmark && unmark[0] === "excluded" && groups.size === 1 && detectedFrom.size === 1 && from)
+    items.push({ kind: "separator" }, { kind: "header", label: tx`Excluded by ${from}` });
   if (unmark)
     items.push({
       id: "unmark",
