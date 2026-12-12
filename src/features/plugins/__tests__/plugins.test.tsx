@@ -52,7 +52,7 @@ import { defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, defineUiPoint, syncUiContributions } from "../projection";
 import { catalogState, filterCatalog, filterPlugins, NO_REPOSITORY, PluginsPage } from "../PluginsPage";
 import { ConsentDialogHost, capabilityDescription, provideConsentDialog } from "../consent";
-import { useI18n } from "@/platform/i18n";
+import { setLocale, useI18n } from "@/platform/i18n";
 import {
   adoptIconTheme,
   compareVersions,
@@ -1429,6 +1429,36 @@ describe("secrets", () => {
     await waitFor(() => expect(screen.getByText("Not set")).toBeInTheDocument());
     expect(await backend.secrets("ai")).toEqual([]);
   });
+  it("translates plugin headings and region names on locale changes, preserving plugin text", async () => {
+    const review = plugin({
+      id: "review",
+      name: "Settings",
+      contributions: [
+        { point: "secrets", label: "Token" },
+        { point: "languages", label: "Review" },
+        { point: "Log", label: "Refresh" },
+      ],
+    });
+    const ui = [{ pluginId: review.id, point: "secrets", key: "token", decl: { name: "token", label: "Token" } }];
+    setPluginsBackend({ ...backend, list: async () => ({ plugins: [review], activeTheme: null, ui }) });
+    render(<PluginsPage initialTab="installed" />);
+    expect(await screen.findByRole("heading", { name: "Secrets" })).toBeVisible();
+    try {
+      await act(() => setLocale("zh"));
+      for (const name of ["密钥", "权限", "语言", "Log"]) {
+        const region = screen.getByRole("region", { name });
+        expect(within(region).getByRole("heading", { name })).toBeVisible();
+      }
+      expect(screen.getByRole("list", { name: "密钥" })).toBeVisible();
+      expect(screen.getByRole("heading", { name: "Settings" })).toBeVisible();
+      expect(screen.getByText("Refresh")).toBeVisible();
+      expect(within(screen.getByRole("list", { name: "已安装的插件" })).getByText("已安装")).toBeVisible();
+    } finally {
+      await act(() => setLocale("en"));
+    }
+    expect(screen.getByRole("heading", { name: "Secrets" })).toBeVisible();
+  });
+
   it("shows a declared secret on the plugin's details page", async () => {
     const ai = plugin({ id: "ai", name: "AI Commit", contributions: [{ point: "secrets", label: "API key" }] });
     const snapshot = {

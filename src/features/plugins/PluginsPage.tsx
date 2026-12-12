@@ -74,7 +74,7 @@ import { createPortal } from "react-dom";
 import styles from "./PluginsPage.module.css";
 import { pluginsBackend } from "./backend";
 import { confirm } from "@/workbench/messages";
-import { tx, useI18n } from "@/platform/i18n";
+import { tx, useI18n, useTx } from "@/platform/i18n";
 import { PluginMarkdown, localizePluginText } from "./pluginMarkdown";
 
 const STATUS: Record<
@@ -113,7 +113,10 @@ const POINT_TITLES: Record<string, string> = {
   locales: "Translations",
 };
 
-const pointTitle = (point: string) => uiPoint(point)?.title ?? POINT_TITLES[point] ?? point;
+function pointTitle(point: string) {
+  const title = uiPoint(point)?.title ?? POINT_TITLES[point];
+  return title ? tx(title) : point;
+}
 
 export const NO_REPOSITORY = "There is no online plugin repository";
 
@@ -358,7 +361,7 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
   return (
     <>
       {plugin.depends.length > 0 && (
-        <Section title="Requires">
+        <Section title={tx("Requires")}>
           <ul className={styles.items} aria-label={tx("Required plugins")}>
             {plugin.depends.map((dep) => (
               <li key={dep.id} className={styles.item}>
@@ -374,7 +377,7 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
         </Section>
       )}
       {plugin.dependents.length > 0 && (
-        <Section title="Required by">
+        <Section title={tx("Required by")}>
           <ul className={styles.items} aria-label={tx("Plugins that require this one")}>
             {plugin.dependents.map((dependent) => (
               <li key={dependent.id} className={styles.item}>
@@ -386,7 +389,7 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
         </Section>
       )}
       {plugin.extensionPoints.length > 0 && (
-        <Section title="Extension points">
+        <Section title={tx("Extension points")}>
           <ul className={styles.items} aria-label={tx("Extension points this plugin offers")}>
             {plugin.extensionPoints.map((point) => (
               <li key={point.id} className={styles.item}>
@@ -874,7 +877,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
 
       <Relations plugin={plugin} />
 
-      <Section title="Permissions" anchor="permissions">
+      <Section title={tx("Permissions")} anchor="permissions">
         <CapabilityList plugin={plugin} busy={busy} />
       </Section>
 
@@ -883,7 +886,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
       ))}
 
       {plugin.hasCode && plugin.stats.activations > 0 && (
-        <Section title="Statistics">
+        <Section title={tx("Statistics")}>
           <div className={styles.muted}>
             {tx`Activated ${plugin.stats.activations}× (last in ${(plugin.stats.activationMs ?? 0).toFixed(1)} ms), ${plugin.stats.calls} calls, ${plugin.stats.errors} errors, slowest ${(plugin.stats.maxCallMs ?? 0).toFixed(1)} ms`}
           </div>
@@ -1022,7 +1025,7 @@ function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
         )}
       </dl>
       {entry.capabilities.length > 0 && (
-        <Section title="Permissions">
+        <Section title={tx("Permissions")}>
           <ul className={styles.items}>
             {sortByRisk(entry.capabilities).map((c) => (
               <CapabilityRow key={c.id} cap={c} />
@@ -1359,7 +1362,7 @@ function MarketDetails({
         )}
       </dl>
       {(entry.capabilities?.length ?? 0) > 0 && (
-        <Section title="Permissions">
+        <Section title={tx("Permissions")}>
           <ul className={styles.items}>
             {(entry.capabilities ?? []).map((c) => (
               <li key={c} className={clsx(styles.item, styles.mono)}>
@@ -1446,6 +1449,7 @@ function useSuggestions(market: readonly MarketPlugin[] | null): Map<string, str
  * `initialTab` picks the one shown first (the marketplace by default).
  */
 export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab } = {}) {
+  const tx = useTx();
   const { plugins, loaded, loading, error, installing, catalog, catalogError, market, marketUrl, marketError } =
     usePlugins();
   const downloading = usePlugins((s) => Object.keys(s.downloading).length > 0);
@@ -1634,9 +1638,9 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
           </div>
           {tab === "installed" ? (
             <ul className={styles.list} aria-label={tx("Installed plugins")}>
-              {installedGroup("installed", "Installed", downloaded)}
-              {installedGroup("linked", "Linked for development", linked)}
-              {installedGroup("dev", "Project (.openidea/plugins)", dev)}
+              {installedGroup("installed", tx("Installed"), downloaded)}
+              {installedGroup("linked", tx("Linked for development"), linked)}
+              {installedGroup("dev", tx("Project (.openidea/plugins)"), dev)}
               {loaded && shown.length === 0 && (
                 <li className={styles.listEmpty}>
                   {plugins.length === 0 ? tx("No plugins installed.") : tx("No plugins match.")}
@@ -1675,7 +1679,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
               />
               {catalogShown.length > 0 && (
                 <ListHeader
-                  title="Local"
+                  title={tx("Local")}
                   count={catalogShown.length}
                   collapsed={collapsed.has("local")}
                   onToggle={() => toggleGroup("local")}
