@@ -1453,19 +1453,20 @@ pub(crate) struct Entry {
 fn is_link(path: &Path) -> bool {
     match path.symlink_metadata() {
         Ok(meta) => meta.file_type().is_symlink(),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        // Missing, or below a file: nothing there to be a link.
+        Err(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
     }
 }
 
-/// The folders of `rel`, found at `path`, that are links: with one, nothing at `path` is in the
-/// checkout.
-fn links_above<'a>(path: &'a Path, rel: &str) -> impl Iterator<Item = &'a Path> {
-    let folders = Path::new(rel).components().count().saturating_sub(1);
+/// The folders of `native` (the path below the checkout), found at `path`, that are links: with
+/// one, nothing at `path` is in the checkout.
+fn links_above<'a>(path: &'a Path, native: &Path) -> impl Iterator<Item = &'a Path> {
+    let folders = native.components().count().saturating_sub(1);
     path.ancestors().skip(1).take(folders).filter(|folder| is_link(folder))
 }
 
-fn under_link(path: &Path, rel: &str) -> bool {
-    links_above(path, rel).next().is_some()
+fn under_link(path: &Path, native: &Path) -> bool {
+    links_above(path, native).next().is_some()
 }
 
 fn in_linked_folder(rel: &str) -> IdeError {
@@ -1494,7 +1495,7 @@ fn symlink(target: Vec<u8>, path: &Path) -> std::io::Result<()> {
 
 /// The entry of `rel` at `path` (`Some(None)`: none), or `None` when it is there but can't be read.
 pub(crate) fn on_disk(path: &Path, rel: &str) -> Option<Option<Entry>> {
-    if under_link(path, rel) {
+    if under_link(path, Path::new(rel)) {
         return Some(None);
     }
     if !is_link(path) {
@@ -1515,7 +1516,9 @@ fn at_rev(repo: &Repo, path: &Path, rev: &str) -> IdeResult<Option<Entry>> {
         rev
     };
     let Some(bytes) = repo.file_bytes_at(path, Some(rev))? else { return Ok(None) };
-    let link = repo.diff_entry_at(path, rev)?.is_some_and(|entry| entry.mode == "120000");
+    // With `core.symlinks` off, Git checks a link out as a file holding its target.
+    let link = repo.diff_entry_at(path, rev)?.is_some_and(|entry| entry.mode == "120000")
+        && repo.config_get_bool("core.symlinks")? != Some(false);
     Ok(Some(Entry { link, bytes }))
 }
 
@@ -1603,6 +1606,19 @@ fn restore_content(
     }
 }
 
+/// Where `change` is below the checkout: its `rel_path`, unless that was written for the user
+/// (the files of nested repositories are named from the folder holding them).
+/// `nested_base` holds that folder once found.
+fn native_rel(nested_base: &mut Option<Option<PathBuf>>, cwd: &Path, change: &AgentChange) -> PathBuf {
+    if change.repo.is_some() {
+        let base = nested_base.get_or_insert_with(|| nested_repos(cwd).ok().flatten().map(|(base, _)| base));
+        if let Some(rel) = base.as_deref().and_then(|base| change.path.0.strip_prefix(base).ok()) {
+            return rel.to_path_buf();
+        }
+    }
+    PathBuf::from(&change.rel_path)
+}
+
 /// Rolls `change` back: to the copy saved when the task started when the file had changes
 /// then (`before`, `saved` holding the copies), otherwise to `rev` (removed when `rev` lacks
 /// it, or when there is no `rev`: the repository had no commits).
@@ -1613,7 +1629,8 @@ pub(crate) fn restore(
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
 ) -> IdeResult<()> {
-    put(&change.path.0, &change.rel_path, restore_content(cwd, rev, change, before, saved)?)
+    let native = native_rel(&mut None, cwd, change);
+    put(&change.path.0, &native, &change.rel_path, restore_content(cwd, rev, change, before, saved)?)
 }
 
 /// The files the task changed since it started, with what to put back. Fails, changing
@@ -1632,13 +1649,15 @@ pub(crate) fn plan_restore(
     };
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
+    let mut nested_base = None;
     for change in &changes {
         for change in std::iter::once(change).chain(sources.get(&change.rel_path)) {
             if !seen.insert(change.rel_path.clone()) {
                 continue;
             }
             let content = restore_content(at.cwd(), rev.as_deref(), change, before, saved)?;
-            out.push(PutBack { rel: change.rel_path.clone(), path: change.path.0.clone(), content });
+            let native = native_rel(&mut nested_base, at.cwd(), change);
+            out.push(PutBack { rel: change.rel_path.clone(), native, path: change.path.0.clone(), content });
         }
     }
     check_links(&out)?;
@@ -1651,27 +1670,19 @@ fn check_links(planned: &[PutBack]) -> IdeResult<()> {
     let removed: BTreeSet<&Path> = planned.iter().filter(|f| f.content.is_none()).map(|f| f.path.as_path()).collect();
     for file in planned.iter().filter(|f| f.content.is_some()) {
         // Only the outermost link counts: the ones seen through it go when it does.
-        if links_above(&file.path, &file.rel).last().is_some_and(|folder| !removed.contains(folder)) {
+        if links_above(&file.path, &file.native).last().is_some_and(|folder| !removed.contains(folder)) {
             return Err(in_linked_folder(&file.rel));
         }
     }
     Ok(())
 }
 
-/// Whether Git checks links out as links here (`core.symlinks`).
-fn checks_out_links(parent: &Path) -> IdeResult<bool> {
-    Ok(match Repo::discover(parent)? {
-        Some(repo) => repo.config_get_bool("core.symlinks")? != Some(false),
-        None => true,
-    })
-}
-
-/// Puts `content` at `rel`, found at `path`, or removes what is there when there is none.
-/// Never writes or removes through a link.
+/// Puts `content` at `path`, which is `native` below the checkout (named `rel` to the user), or
+/// removes what is there when there is none. Never writes or removes through a link.
 #[cfg(unix)]
-fn put(path: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
-    let root = checkout_root(path, rel)?;
-    let (dir, name) = match open_parent(root, rel, content.is_some())? {
+fn put(path: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
+    let root = checkout_root(path, native)?;
+    let (dir, name) = match open_parent(root, native, content.is_some())? {
         Parent::Open(dir, name) => (dir, name),
         Parent::Absent => return Ok(()),
         Parent::Linked => {
@@ -1681,24 +1692,19 @@ fn put(path: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
             };
         }
     };
-    // With `core.symlinks` off, Git checks a link out as a file holding its target.
-    let symlinks = match &content {
-        Some(entry) if entry.link => checks_out_links(path.parent().unwrap_or(path))?,
-        _ => true,
-    };
-    put_in(&dir, &name, content, symlinks)
+    put_in(&dir, &name, content)
 }
 
-/// The folder `rel` is relative to, given where `rel` was found.
+/// The folder `native` is relative to, given where `native` was found.
 #[cfg(unix)]
-fn checkout_root<'a>(path: &'a Path, rel: &str) -> IdeResult<&'a Path> {
-    let parts = Path::new(rel).components();
+fn checkout_root<'a>(path: &'a Path, native: &Path) -> IdeResult<&'a Path> {
+    let parts = native.components();
     if parts.clone().any(|part| !matches!(part, std::path::Component::Normal(_))) {
-        return Err(IdeError::invalid(format!("{rel} is not a path inside the checkout")));
+        return Err(IdeError::invalid(format!("{} is not a path inside the checkout", native.display())));
     }
     path.ancestors()
         .nth(parts.count())
-        .ok_or_else(|| IdeError::invalid(format!("{rel} is not inside {}", path.display())))
+        .ok_or_else(|| IdeError::invalid(format!("{} is not inside {}", native.display(), path.display())))
 }
 
 /// Where the folder of a file is, looked up from the checkout without following a link.
@@ -1711,23 +1717,47 @@ enum Parent {
     Linked,
 }
 
-/// Opens the folder of `rel` one step at a time from the checkout's handle (the checkout itself
-/// may be reached through a link), never following a link, so nothing can swap a folder for a
-/// link between the check and the write. Missing folders are made when `create`.
+/// Opens the folder `name`, in `at` (the checkout itself when `None`), without following a link
+/// when `nofollow`. A folder that can be searched but not read is opened with a search-only handle
+/// where the system has one.
 #[cfg(unix)]
-fn open_parent(root: &Path, rel: &str, create: bool) -> IdeResult<Parent> {
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
-    use rustix::io::Errno;
-    let Some((file, folders)) =
-        Path::new(rel).iter().collect::<Vec<_>>().split_last().map(|(f, d)| (f.to_os_string(), d.to_vec()))
-    else {
-        return Err(IdeError::invalid(format!("{rel} is not a path inside the checkout")));
+fn open_dir(
+    at: Option<&std::os::fd::OwnedFd>,
+    name: &Path,
+    nofollow: bool,
+) -> rustix::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    let mut flags = OFlags::DIRECTORY | OFlags::CLOEXEC;
+    if nofollow {
+        flags |= OFlags::NOFOLLOW;
+    }
+    let open = |flags: OFlags| match at {
+        Some(dir) => rustix::fs::openat(dir, name, flags, Mode::empty()),
+        None => rustix::fs::open(name, flags, Mode::empty()),
     };
-    let mut dir =
-        rustix::fs::open(root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).map_err(io_err)?;
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match open(flags | OFlags::RDONLY) {
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+        Err(rustix::io::Errno::ACCES) => open(flags | OFlags::PATH),
+        found => found,
+    }
+}
+
+/// Opens the folder of `native` one step at a time from the checkout's handle (the checkout
+/// itself may be reached through a link), never following a link, so nothing can swap a folder
+/// for a link between the check and the write. Missing folders are made when `create`.
+#[cfg(unix)]
+fn open_parent(root: &Path, native: impl AsRef<Path>, create: bool) -> IdeResult<Parent> {
+    use rustix::fs::{AtFlags, FileType, Mode};
+    use rustix::io::Errno;
+    let native = native.as_ref();
+    let Some((file, folders)) =
+        native.iter().collect::<Vec<_>>().split_last().map(|(f, d)| (f.to_os_string(), d.to_vec()))
+    else {
+        return Err(IdeError::invalid(format!("{} is not a path inside the checkout", native.display())));
+    };
+    let mut dir = open_dir(None, root, false).map_err(io_err)?;
     for folder in folders {
-        dir = match rustix::fs::openat(&dir, folder, flags, Mode::empty()) {
+        dir = match open_dir(Some(&dir), Path::new(folder), true) {
             Ok(next) => next,
             Err(Errno::NOENT) if !create => return Ok(Parent::Absent),
             Err(Errno::NOENT) => {
@@ -1735,7 +1765,7 @@ fn open_parent(root: &Path, rel: &str, create: bool) -> IdeResult<Parent> {
                     Ok(()) | Err(Errno::EXIST) => {}
                     Err(e) => return Err(io_err(e)),
                 }
-                rustix::fs::openat(&dir, folder, flags, Mode::empty()).map_err(io_err)?
+                open_dir(Some(&dir), Path::new(folder), true).map_err(io_err)?
             }
             // A link, or something that isn't a folder.
             Err(e @ (Errno::LOOP | Errno::NOTDIR)) => {
@@ -1760,7 +1790,7 @@ fn io_err(e: rustix::io::Errno) -> IdeError {
 /// Puts `content` at `name` in `dir`, or removes what is there when there is none. A link in the
 /// way is replaced, not followed, and so is a file where a link was.
 #[cfg(unix)]
-fn put_in(dir: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, content: Option<Entry>, symlinks: bool) -> IdeResult<()> {
+fn put_in(dir: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, content: Option<Entry>) -> IdeResult<()> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
     use std::io::Write;
     let is_link = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
@@ -1772,7 +1802,7 @@ fn put_in(dir: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, content: Option<En
         }
     }
     let Some(entry) = content else { return Ok(()) };
-    if entry.link && symlinks {
+    if entry.link {
         rustix::fs::symlinkat(entry.bytes.as_slice(), dir, name).map_err(std::io::Error::from)?;
     } else {
         let file = rustix::fs::openat(
@@ -1793,8 +1823,8 @@ fn put_in(dir: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, content: Option<En
 /// Folders are checked by path, so a folder swapped for a link between the check and the write
 /// is not caught here (Rust's standard library has no handle-relative file calls on Windows).
 #[cfg(not(unix))]
-fn put(path: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
-    if under_link(path, rel) {
+fn put(path: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
+    if under_link(path, native) {
         return match content {
             None => Ok(()),
             Some(_) => Err(in_linked_folder(rel)),
@@ -1811,9 +1841,8 @@ fn put(path: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
         }
     }
     let Some(entry) = content else { return Ok(()) };
-    let parent = path.parent().unwrap_or(path);
-    std::fs::create_dir_all(parent)?;
-    if entry.link && checks_out_links(parent)? {
+    std::fs::create_dir_all(path.parent().unwrap_or(path))?;
+    if entry.link {
         symlink(entry.bytes, path)?;
     } else {
         std::fs::write(path, entry.bytes)?;
@@ -1935,6 +1964,9 @@ pub(crate) fn prune_turn_copies<'a>(dir: &Path, turns: impl IntoIterator<Item = 
 pub(crate) struct PutBack {
     /// Relative to the checkout, as the task names it.
     pub rel: String,
+    /// The same path as it is on disk below the checkout (`rel` writes a folder separator for
+    /// a `\` that is part of a name).
+    pub native: PathBuf,
     pub path: PathBuf,
     /// `None`: there was no file.
     pub content: Option<Entry>,
@@ -1962,7 +1994,7 @@ pub(crate) fn rewind(cwd: &Path, start: &TurnStart, dir: &Path, rels: &BTreeSet<
         if !case_collision && on_disk(&path, rel).is_some_and(|now| now == then) {
             continue;
         }
-        out.push(PutBack { rel: rel.clone(), path, content: then });
+        out.push(PutBack { rel: rel.clone(), native: PathBuf::from(rel), path, content: then });
     }
     check_links(&out)?;
     Ok(out)
@@ -1982,7 +2014,7 @@ pub(crate) fn put_back(
         let should_restamp = matches!(before.get(&file.rel), Some(Some(_)))
             && file.content.is_some()
             && saved.and_then(|d| saved_copy(d, &file.rel)) == file.content;
-        put(&file.path, &file.rel, file.content)?;
+        put(&file.path, &file.native, &file.rel, file.content)?;
         if should_restamp {
             restamped.push((file.rel, stamp(&file.path)));
         }
@@ -3220,13 +3252,109 @@ mod tests {
                 std::fs::rename(repo.join("sub"), repo.join("moved")).unwrap();
                 symlink(&outside, repo.join("sub")).unwrap();
 
-                put_in(&dir, &name, content.clone(), true).unwrap();
+                put_in(&dir, &name, content.clone()).unwrap();
 
                 assert_eq!(std::fs::read_to_string(outside.join("f.txt")).unwrap(), "outside", "{content:?}");
+                // The change landed in the folder that was opened.
+                let landed = repo.join("moved/f.txt");
+                match &content {
+                    Some(Entry { link: false, .. }) => assert_eq!(std::fs::read_to_string(&landed).unwrap(), "new"),
+                    Some(Entry { link: true, .. }) => {
+                        assert_eq!(std::fs::read_link(&landed).unwrap(), Path::new("x"))
+                    }
+                    None => assert!(landed.symlink_metadata().is_err()),
+                }
                 std::fs::remove_file(repo.join("sub")).unwrap();
                 std::fs::rename(repo.join("moved"), repo.join("sub")).unwrap();
                 std::fs::write(repo.join("sub/f.txt"), "old").unwrap();
             }
+        }
+
+        /// A name with a `\\` in it is listed with a `/` in its place, so the user's name for a file
+        /// isn't its path.
+        #[test]
+        fn a_file_is_found_by_its_path_not_by_the_name_the_user_sees() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let path = root.join("a\\b.txt");
+            std::fs::write(&path, "old").unwrap();
+
+            let content = Some(Entry { link: false, bytes: b"new".to_vec() });
+            put(&path, Path::new("a\\b.txt"), "a/b.txt", content).unwrap();
+
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+            assert!(!root.join("a").exists());
+        }
+
+        /// A folder the plan replaces with a file is not a link in the way of what goes below it.
+        #[test]
+        fn what_is_below_a_file_the_plan_removes_is_put_back() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            std::fs::write(root.join("sub"), "now a file").unwrap();
+            let file = |rel: &str, content| PutBack {
+                rel: rel.to_owned(),
+                native: PathBuf::from(rel),
+                path: root.join(rel),
+                content,
+            };
+            let kept = Some(Entry { link: false, bytes: b"kept".to_vec() });
+            let plan = vec![file("sub", None), file("sub/a/c.txt", kept.clone())];
+
+            check_links(&plan).unwrap();
+            put_back(plan, &BTreeMap::new(), None).unwrap();
+
+            assert_eq!(std::fs::read_to_string(root.join("sub/a/c.txt")).unwrap(), "kept");
+            // Without the removal the file is in the way, and nothing is written.
+            std::fs::remove_dir_all(root.join("sub")).unwrap();
+            std::fs::write(root.join("sub"), "a file").unwrap();
+            assert!(put(&root.join("sub/a/c.txt"), Path::new("sub/a/c.txt"), "sub/a/c.txt", kept).is_err());
+            assert_eq!(std::fs::read_to_string(root.join("sub")).unwrap(), "a file");
+        }
+
+        /// A link kept from before the task comes back as a link whatever `core.symlinks` says;
+        /// only what Git holds is read through that setting.
+        #[test]
+        fn a_saved_link_is_a_link_and_git_links_follow_core_symlinks() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            git(&root, &["init", "-q", "-b", "main"]);
+            git(&root, &["config", "user.email", "t@t"]);
+            git(&root, &["config", "user.name", "t"]);
+            std::fs::write(root.join("a.txt"), "a").unwrap();
+            symlink("a.txt", root.join("tracked")).unwrap();
+            git(&root, &["add", "."]);
+            git(&root, &["commit", "-q", "-m", "one"]);
+            let repo = Repo::discover(&root).unwrap().unwrap();
+
+            assert!(at_rev(&repo, &root.join("tracked"), "HEAD").unwrap().unwrap().link);
+            git(&root, &["config", "core.symlinks", "false"]);
+            let held = at_rev(&repo, &root.join("tracked"), "HEAD").unwrap().unwrap();
+            assert!(!held.link);
+            assert_eq!(held.bytes, b"a.txt");
+
+            let saved = Some(Entry { link: true, bytes: b"a.txt".to_vec() });
+            put(&root.join("mine"), Path::new("mine"), "mine", saved).unwrap();
+            assert_eq!(std::fs::read_link(root.join("mine")).unwrap(), Path::new("a.txt"));
+        }
+
+        /// A folder that can be searched and written but not read is still a way to a known file.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_folder_that_cannot_be_read_is_still_searched() {
+            use std::os::unix::fs::PermissionsExt;
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            std::fs::create_dir(root.join("sub")).unwrap();
+            std::fs::write(root.join("sub/f.txt"), "old").unwrap();
+            std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o300)).unwrap();
+
+            let content = Some(Entry { link: false, bytes: b"new".to_vec() });
+            let put = put(&root.join("sub/f.txt"), Path::new("sub/f.txt"), "sub/f.txt", content);
+
+            std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            put.unwrap();
+            assert_eq!(std::fs::read_to_string(root.join("sub/f.txt")).unwrap(), "new");
         }
 
         #[test]
