@@ -3275,8 +3275,24 @@ a duplicate. `TabPlacement` supports `Active`, `SplitRight`, and `SplitBottom`;
 params, visible }`), `onChange(fn)`, and `close()`, and `openidea.postMessage`
 / `onMessage` route strictly to that tab's `key` (arriving as
 `ViewEvent::tab_message` rather than broadcast `ViewEvent::Message`, alongside
-`ViewEvent::tab_visibility` and `ViewEvent::tab_closed`). Built-in icon names
-that are not recognized by the IDE fall back to the default `plugin` icon.
+`ViewEvent::tab_visibility` and `ViewEvent::tab_closed`).
+
+`title` is always plain text and is used as the tab's accessible name, tooltip,
+and overflow menu label. To customize a tab's leading icon per instance:
+
+- `icon` on `web-tab` / `web-tab-patch` accepts either a built-in icon name
+  (unrecognized names fall back to `plugin`) or a relative package `.svg` path
+  sanitized by the host, just like `views.icon` and command icons (place runtime
+  SVGs under the tab's `web/` directory or a manifest declaration so install,
+  packaging, and remote sync include them). Pass `""` in `web-tab-patch` to
+  clear the override back to the `[[contributes.webTabs]]` declaration's icon.
+- `icon-data` (`icon_data`) accepts one leading raster image as a
+  `data:image/<png|jpeg|gif|webp>;base64,...` URI (decoded ≤ 32 KiB, 1×1 to
+  256×256 px) for runtime images such as avatars or workspace custom emoji. The
+  host decodes the payload and validates the actual image format and dimensions,
+  rejecting URLs, paths, SVG, and mislabeled or non-raster data. `icon-data`
+  takes precedence over `icon` while set; pass `""` in `web-tab-patch` to clear
+  it and fall back to `icon` or the declaration's icon.
 
 #### Custom run configuration forms
 

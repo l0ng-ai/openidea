@@ -1559,6 +1559,7 @@ mod imp {
             key: tab.key.clone(),
             title: tab.title.clone(),
             icon: tab.icon.clone(),
+            icon_data: tab.icon_data.clone(),
             params: tab.params.clone(),
             badge: tab.badge.map(tab_badge_to),
             badge_tooltip: tab.badge_tooltip.clone(),
@@ -1572,6 +1573,7 @@ mod imp {
         let patch = wit::views::WebTabPatch {
             title: patch.title.clone(),
             icon: patch.icon.clone(),
+            icon_data: patch.icon_data.clone(),
             params: patch.params.clone(),
             badge: patch.badge.map(tab_badge_to),
             badge_tooltip: patch.badge_tooltip.clone(),

@@ -1003,21 +1003,21 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       });
       return true;
     case "openWebTab": {
-      upsertWebTab(e.pluginId, e.tab);
+      upsertWebTab(e.pluginId, e.tab, e.iconSvg);
       const edge =
         e.tab.placement === "splitRight" ? "right" : e.tab.placement === "splitBottom" ? "bottom" : undefined;
       void maybeEditorService()?.openInput(
         {
           kind: PLUGIN_WEB_TAB_EDITOR_KIND,
           key: webTabInputKey(e.pluginId, e.tab.tabId, e.tab.key),
-          data: webTabInputData(e.pluginId, e.tab),
+          data: webTabInputData(e.pluginId, e.tab, e.iconSvg),
         },
         { focus: e.tab.focus, edge },
       );
       return true;
     }
     case "updateWebTab":
-      patchWebTab(e.pluginId, e.tabId, e.key, e.patch);
+      patchWebTab(e.pluginId, e.tabId, e.key, e.patch, e.iconSvg);
       return true;
     case "closeWebTab":
       void maybeEditorService()?.closeInput?.(webTabInputKey(e.pluginId, e.tabId, e.key));

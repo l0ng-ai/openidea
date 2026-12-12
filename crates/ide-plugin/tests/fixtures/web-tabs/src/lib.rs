@@ -2,6 +2,9 @@
 use openidea_plugin::views::{TabBadge, TabPlacement, View, ViewEvent, Viewport, Views, WebTab, WebTabPatch};
 use openidea_plugin::{Error, Invocation, Plugin, host, register_plugin};
 
+/// Complete 1×1 RGBA PNG (70 bytes: signature, IHDR, zlib-compressed IDAT, IEND).
+const VALID_1X1_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+
 #[derive(Default)]
 struct WebTabsFixture {
     events: Vec<String>,
@@ -29,6 +32,27 @@ impl Plugin for WebTabsFixture {
                 host::open_web_tab(&tab)?;
                 Ok(None)
             }
+            "open-icon" => {
+                let mut parts = arg.splitn(3, '|');
+                let key = parts.next().filter(|s| !s.is_empty()).unwrap_or("ch:brand");
+                let title = parts.next().filter(|s| !s.is_empty()).unwrap_or("#brand");
+                let icon = parts.next().unwrap_or("web/icons/brand.svg");
+                let mut tab = WebTab::new("conversation", key, title);
+                tab.icon = Some(icon.into());
+                host::open_web_tab(&tab)?;
+                Ok(None)
+            }
+            "open-raster" => {
+                let mut parts = arg.splitn(3, '|');
+                let key = parts.next().filter(|s| !s.is_empty()).unwrap_or("dm:avatar");
+                let title = parts.next().filter(|s| !s.is_empty()).unwrap_or("@alex");
+                let icon_data = parts.next().unwrap_or(VALID_1X1_PNG);
+                let mut tab = WebTab::new("conversation", key, title);
+                tab.icon = Some("web/icons/brand.svg".into());
+                tab.icon_data = Some(icon_data.into());
+                host::open_web_tab(&tab)?;
+                Ok(None)
+            }
             "open-undeclared" => {
                 let tab = WebTab::new("missing", "k1", "Missing");
                 host::open_web_tab(&tab)?;
@@ -46,6 +70,19 @@ impl Plugin for WebTabsFixture {
                         ..WebTabPatch::default()
                     },
                 )?;
+                Ok(None)
+            }
+            "update-icon" => {
+                let mut parts = arg.splitn(3, '|');
+                let key = parts.next().unwrap_or("ch:brand");
+                let opt = |raw: Option<&str>| match raw {
+                    None | Some("-") => None,
+                    Some("PNG") => Some(VALID_1X1_PNG.to_owned()),
+                    Some(v) => Some(v.to_owned()),
+                };
+                let icon = opt(parts.next());
+                let icon_data = opt(parts.next());
+                host::update_web_tab("conversation", key, &WebTabPatch { icon, icon_data, ..WebTabPatch::default() })?;
                 Ok(None)
             }
             "close" => {

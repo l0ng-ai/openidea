@@ -404,6 +404,7 @@ pub struct WebTab {
     pub key: String,
     pub title: String,
     pub icon: Option<String>,
+    pub icon_data: Option<String>,
     pub params: Option<String>,
     pub badge: Option<TabBadge>,
     pub badge_tooltip: Option<String>,
@@ -419,6 +420,7 @@ impl WebTab {
             key: key.into(),
             title: title.into(),
             icon: None,
+            icon_data: None,
             params: None,
             badge: None,
             badge_tooltip: None,
@@ -433,6 +435,7 @@ impl WebTab {
 pub struct WebTabPatch {
     pub title: Option<String>,
     pub icon: Option<String>,
+    pub icon_data: Option<String>,
     pub params: Option<String>,
     pub badge: Option<TabBadge>,
     pub badge_tooltip: Option<String>,

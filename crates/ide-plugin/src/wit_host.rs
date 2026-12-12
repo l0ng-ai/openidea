@@ -2791,8 +2791,16 @@ pub fn normalize_view_badge(badge: Option<&str>) -> Result<Option<String>, Strin
 const MAX_WEB_TAB_KEY: usize = 128;
 const MAX_WEB_TAB_TITLE: usize = 256;
 const MAX_WEB_TAB_ICON: usize = 128;
+const MAX_WEB_TAB_ICON_PATH: usize = 256;
+const MAX_WEB_TAB_ICON_DATA_BYTES: usize = 32 << 10;
+const MAX_WEB_TAB_ICON_DIM: u32 = 256;
 const MAX_WEB_TAB_TOOLTIP: usize = 128;
 const MAX_WEB_TAB_PARAMS: usize = 256 << 10;
+
+/// Returns `true` when `icon` names a package `.svg` path rather than a built-in icon name.
+pub fn is_web_tab_svg_path(icon: &str) -> bool {
+    icon.ends_with(".svg")
+}
 
 /// Validates a plugin web tab key (API 1.23): 1–128 bytes with no control characters.
 pub fn validate_web_tab_key(key: &str) -> Result<(), String> {
@@ -2812,6 +2820,305 @@ fn validate_single_line(value: &str, name: &str, max: usize, allow_empty: bool) 
     Ok(())
 }
 
+fn validate_web_tab_icon(icon: &str, allow_empty: bool) -> Result<(), String> {
+    if allow_empty && icon.is_empty() {
+        return Ok(());
+    }
+    if icon.trim().is_empty() || icon.chars().any(char::is_control) {
+        return Err("web tab icon must be a non-empty built-in icon name or relative package .svg path".into());
+    }
+    if icon.contains('/') || icon.contains('\\') || icon.contains('.') || icon.contains(':') {
+        if icon.len() > MAX_WEB_TAB_ICON_PATH {
+            return Err(format!("web tab icon path is up to {MAX_WEB_TAB_ICON_PATH} bytes"));
+        }
+        if !icon.ends_with(".svg") || icon.contains('\\') || icon.contains(':') {
+            return Err("web tab icon must be a built-in icon name or a relative package .svg path".into());
+        }
+        ide_extension::check_relative(Path::new(icon), "web tab icon")?;
+        return Ok(());
+    }
+    if icon.len() > MAX_WEB_TAB_ICON {
+        return Err(format!("web tab icon is up to {MAX_WEB_TAB_ICON} bytes without control characters"));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RasterFormat {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
+
+fn b64_val(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn decode_base64_strict(payload: &str, max_bytes: usize) -> Option<Vec<u8>> {
+    let bytes = payload.as_bytes();
+    if bytes.len() < 4 || !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let pad = bytes.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad > 2 {
+        return None;
+    }
+    let decoded_len = (bytes.len() / 4) * 3 - pad;
+    if decoded_len == 0 || decoded_len > max_bytes {
+        return None;
+    }
+    let mut out = Vec::with_capacity(decoded_len);
+    for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let is_last = (idx + 1) * 4 == bytes.len();
+        let v0 = b64_val(chunk[0])?;
+        let v1 = b64_val(chunk[1])?;
+        if is_last && pad == 2 {
+            if chunk[2] != b'=' || chunk[3] != b'=' || (v1 & 0x0f) != 0 {
+                return None;
+            }
+            out.push((v0 << 2) | (v1 >> 4));
+        } else if is_last && pad == 1 {
+            let v2 = b64_val(chunk[2])?;
+            if chunk[3] != b'=' || (v2 & 0x03) != 0 {
+                return None;
+            }
+            out.push((v0 << 2) | (v1 >> 4));
+            out.push((v1 << 4) | (v2 >> 2));
+        } else {
+            let v2 = b64_val(chunk[2])?;
+            let v3 = b64_val(chunk[3])?;
+            out.push((v0 << 2) | (v1 >> 4));
+            out.push((v1 << 4) | (v2 >> 2));
+            out.push((v2 << 6) | v3);
+        }
+    }
+    Some(out)
+}
+
+fn parse_raster_dimensions(format: RasterFormat, bytes: &[u8]) -> Option<(u32, u32)> {
+    match format {
+        RasterFormat::Png => {
+            if bytes.len() < 33 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+                return None;
+            }
+            let ihdr_len = u32::from_be_bytes(bytes[8..12].try_into().ok()?);
+            if ihdr_len != 13 || &bytes[12..16] != b"IHDR" {
+                return None;
+            }
+            let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+            let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+            let bit_depth = bytes[24];
+            let color_type = bytes[25];
+            let valid_depth =
+                matches!((bit_depth, color_type), (1 | 2 | 4 | 8 | 16, 0) | (8 | 16, 2 | 4 | 6) | (1 | 2 | 4 | 8, 3));
+            if !valid_depth || bytes[26] != 0 || bytes[27] != 0 || !matches!(bytes[28], 0 | 1) {
+                return None;
+            }
+            let mut offset = 33usize;
+            let mut seen_idat = false;
+            let mut seen_iend = false;
+            while offset < bytes.len() {
+                if offset + 12 > bytes.len() {
+                    return None;
+                }
+                let chunk_len = u32::from_be_bytes(bytes[offset..offset + 4].try_into().ok()?) as usize;
+                let chunk_type = &bytes[offset + 4..offset + 8];
+                if !chunk_type.iter().all(u8::is_ascii_alphabetic) {
+                    return None;
+                }
+                let next = offset.checked_add(12)?.checked_add(chunk_len)?;
+                if next > bytes.len() {
+                    return None;
+                }
+                if chunk_type == b"IDAT" {
+                    seen_idat = true;
+                } else if chunk_type == b"IEND" {
+                    if chunk_len != 0 || next != bytes.len() {
+                        return None;
+                    }
+                    seen_iend = true;
+                    break;
+                }
+                offset = next;
+            }
+            (seen_idat && seen_iend).then_some((w, h))
+        }
+        RasterFormat::Gif => {
+            if bytes.len() < 14 || (&bytes[..6] != b"GIF87a" && &bytes[..6] != b"GIF89a") || bytes.last() != Some(&0x3b)
+            {
+                return None;
+            }
+            let w = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+            let h = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+            let packed = bytes[10];
+            let gct_bytes = if (packed & 0x80) != 0 { 3usize << ((packed & 0x07) + 1) } else { 0 };
+            let after_gct = 13usize.checked_add(gct_bytes)?;
+            if after_gct + 1 >= bytes.len() || !matches!(bytes[after_gct], 0x21 | 0x2c) {
+                return None;
+            }
+            Some((w, h))
+        }
+        RasterFormat::Jpeg => {
+            if bytes.len() < 16 || bytes[0] != 0xff || bytes[1] != 0xd8 {
+                return None;
+            }
+            let mut dims = None;
+            let mut i = 2usize;
+            while i < bytes.len() {
+                if bytes[i] != 0xff {
+                    return None;
+                }
+                while i < bytes.len() && bytes[i] == 0xff {
+                    i += 1;
+                }
+                if i >= bytes.len() {
+                    return None;
+                }
+                let marker = bytes[i];
+                i += 1;
+                if marker == 0x00 {
+                    return None;
+                }
+                if marker == 0xd9 {
+                    break;
+                }
+                if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+                    continue;
+                }
+                if i + 2 > bytes.len() {
+                    return None;
+                }
+                let seg_len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+                if seg_len < 2 || i.checked_add(seg_len).is_none_or(|end| end > bytes.len()) {
+                    return None;
+                }
+                if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+                    if seg_len < 8 {
+                        return None;
+                    }
+                    if dims.is_none() {
+                        let precision = bytes[i + 2];
+                        let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+                        let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+                        let components = bytes[i + 7];
+                        if !matches!(precision, 8 | 12 | 16) || !matches!(components, 1 | 3 | 4) {
+                            return None;
+                        }
+                        dims = Some((w, h));
+                    }
+                }
+                i += seg_len;
+                if marker == 0xda {
+                    return bytes[i..].windows(2).any(|w| w == [0xff, 0xd9]).then_some(dims).flatten();
+                }
+            }
+            None
+        }
+        RasterFormat::Webp => {
+            if bytes.len() < 25 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+                return None;
+            }
+            let riff_size = u32::from_le_bytes(bytes[4..8].try_into().ok()?) as usize;
+            if riff_size < 12 || riff_size.checked_add(8) != Some(bytes.len()) {
+                return None;
+            }
+            let chunk_size = u32::from_le_bytes(bytes[16..20].try_into().ok()?) as usize;
+            if 20usize.checked_add(chunk_size).is_none_or(|end| end > bytes.len()) {
+                return None;
+            }
+            match &bytes[12..16] {
+                b"VP8 " => {
+                    if chunk_size < 10 || (bytes[20] & 1) != 0 || bytes[23..26] != [0x9d, 0x01, 0x2a] {
+                        return None;
+                    }
+                    let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff);
+                    let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff);
+                    Some((w, h))
+                }
+                b"VP8L" => {
+                    if chunk_size < 5 || bytes[20] != 0x2f {
+                        return None;
+                    }
+                    let bits = u32::from_le_bytes(bytes[21..25].try_into().ok()?);
+                    let w = (bits & 0x3fff) + 1;
+                    let h = ((bits >> 14) & 0x3fff) + 1;
+                    Some((w, h))
+                }
+                b"VP8X" => {
+                    if chunk_size != 10 || bytes.len() <= 30 {
+                        return None;
+                    }
+                    let w = (u32::from(bytes[24]) | (u32::from(bytes[25]) << 8) | (u32::from(bytes[26]) << 16)) + 1;
+                    let h = (u32::from(bytes[27]) | (u32::from(bytes[28]) << 8) | (u32::from(bytes[29]) << 16)) + 1;
+                    let mut offset = 30usize;
+                    let mut has_image = false;
+                    while offset < bytes.len() {
+                        if offset + 8 > bytes.len() {
+                            return None;
+                        }
+                        let fourcc = &bytes[offset..offset + 4];
+                        let len = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().ok()?) as usize;
+                        let padded = len.checked_add(len & 1)?;
+                        let next = offset.checked_add(8)?.checked_add(padded)?;
+                        if next > bytes.len() {
+                            return None;
+                        }
+                        if matches!(fourcc, b"VP8 " | b"VP8L" | b"ANMF") {
+                            has_image = true;
+                        }
+                        offset = next;
+                    }
+                    has_image.then_some((w, h))
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Validates a `web-tab.icon-data` / `web-tab-patch.icon-data` raster data URI (API 1.23):
+/// `data:image/<png|jpeg|gif|webp>;base64,...`, decoded <= 32 KiB, real raster payload matching
+/// its declared MIME type, and dimensions 1..=256 px.
+pub fn validate_web_tab_icon_data(data_url: &str, allow_empty: bool) -> Result<(), String> {
+    if allow_empty && data_url.is_empty() {
+        return Ok(());
+    }
+    if data_url.is_empty() || data_url.chars().any(char::is_control) {
+        return Err("web tab icon-data must be a data:image/<png|jpeg|gif|webp>;base64,... URI".into());
+    }
+    let (format, payload) = if let Some(p) = data_url.strip_prefix("data:image/png;base64,") {
+        (RasterFormat::Png, p)
+    } else if let Some(p) = data_url.strip_prefix("data:image/jpeg;base64,") {
+        (RasterFormat::Jpeg, p)
+    } else if let Some(p) = data_url.strip_prefix("data:image/gif;base64,") {
+        (RasterFormat::Gif, p)
+    } else if let Some(p) = data_url.strip_prefix("data:image/webp;base64,") {
+        (RasterFormat::Webp, p)
+    } else {
+        return Err("web tab icon-data must be a data:image/<png|jpeg|gif|webp>;base64,... URI".into());
+    };
+    let decoded = decode_base64_strict(payload, MAX_WEB_TAB_ICON_DATA_BYTES).ok_or_else(|| {
+        format!("web tab icon-data must be valid base64 decoding to 1–{MAX_WEB_TAB_ICON_DATA_BYTES} bytes")
+    })?;
+    let (w, h) = parse_raster_dimensions(format, &decoded).ok_or_else(|| {
+        "web tab icon-data does not decode to a valid raster image matching its declared MIME type".to_owned()
+    })?;
+    if w == 0 || h == 0 || w > MAX_WEB_TAB_ICON_DIM || h > MAX_WEB_TAB_ICON_DIM {
+        return Err(format!(
+            "web tab icon-data dimensions must be 1×1 to {MAX_WEB_TAB_ICON_DIM}×{MAX_WEB_TAB_ICON_DIM} px (got {w}×{h})"
+        ));
+    }
+    Ok(())
+}
+
 /// Validates a `views.open-web-tab` payload (API 1.23).
 pub fn validate_web_tab(tab: &crate::WebTab) -> Result<(), String> {
     if tab.tab_id.trim().is_empty() || tab.tab_id.len() > 64 || tab.tab_id.chars().any(char::is_control) {
@@ -2820,7 +3127,10 @@ pub fn validate_web_tab(tab: &crate::WebTab) -> Result<(), String> {
     validate_web_tab_key(&tab.key)?;
     validate_single_line(&tab.title, "title", MAX_WEB_TAB_TITLE, false)?;
     if let Some(icon) = &tab.icon {
-        validate_single_line(icon, "icon", MAX_WEB_TAB_ICON, false)?;
+        validate_web_tab_icon(icon, false)?;
+    }
+    if let Some(icon_data) = &tab.icon_data {
+        validate_web_tab_icon_data(icon_data, false)?;
     }
     if let Some(params) = &tab.params
         && params.len() > MAX_WEB_TAB_PARAMS
@@ -2839,7 +3149,10 @@ pub fn validate_web_tab_patch(patch: &crate::WebTabPatch) -> Result<(), String> 
         validate_single_line(title, "title", MAX_WEB_TAB_TITLE, false)?;
     }
     if let Some(icon) = &patch.icon {
-        validate_single_line(icon, "icon", MAX_WEB_TAB_ICON, true)?;
+        validate_web_tab_icon(icon, true)?;
+    }
+    if let Some(icon_data) = &patch.icon_data {
+        validate_web_tab_icon_data(icon_data, true)?;
     }
     if let Some(params) = &patch.params
         && params.len() > MAX_WEB_TAB_PARAMS
@@ -2882,6 +3195,7 @@ impl From<views::WebTab> for crate::WebTab {
             key: tab.key,
             title: tab.title,
             icon: tab.icon,
+            icon_data: tab.icon_data,
             params: tab.params,
             badge: tab.badge.map(Into::into),
             badge_tooltip: tab.badge_tooltip,
@@ -2896,6 +3210,7 @@ impl From<views::WebTabPatch> for crate::WebTabPatch {
         Self {
             title: patch.title,
             icon: patch.icon,
+            icon_data: patch.icon_data,
             params: patch.params,
             badge: patch.badge.map(Into::into),
             badge_tooltip: patch.badge_tooltip,

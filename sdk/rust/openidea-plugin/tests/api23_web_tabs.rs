@@ -4,12 +4,18 @@ use openidea_plugin::mock::MockHost;
 use openidea_plugin::views::{TabBadge, TabMessage, TabPlacement, TabVisibility, ViewEvent, WebTab, WebTabPatch};
 use openidea_plugin::{Error, host};
 
+const VALID_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+const VALID_GIF: &str = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+const VALID_WEBP: &str = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+const VALID_JPEG: &str = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAALCAABAAEBAREA/8QAFAAAAQAAAAAAAAAAAAAAAAAAAP/EABQQAAEAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8Af//Z";
+
 #[test]
 fn mock_host_records_web_tab_lifecycle_and_patches() {
     let host = MockHost::install();
 
     let mut ch = WebTab::new("conversation", "ch:C123", "#backend-alerts");
-    ch.icon = Some("hash".into());
+    ch.icon = Some("web/icons/brand.svg".into());
+    ch.icon_data = Some(VALID_PNG.into());
     ch.params = Some(r#"{"kind":"channel","id":"C123"}"#.into());
     ch.badge = Some(TabBadge::Accent);
     ch.badge_tooltip = Some("3 mentions".into());
@@ -25,6 +31,7 @@ fn mock_host_records_web_tab_lifecycle_and_patches() {
         &WebTabPatch {
             title: Some("#backend-alerts (muted)".into()),
             icon: Some(String::new()),
+            icon_data: Some(String::new()),
             params: Some(r#"{"muted":true}"#.into()),
             badge: Some(TabBadge::None),
             badge_tooltip: Some(String::new()),
@@ -35,10 +42,25 @@ fn mock_host_records_web_tab_lifecycle_and_patches() {
     let updated = host.web_tabs().get(&("conversation".into(), "ch:C123".into())).cloned().unwrap();
     assert_eq!(updated.title, "#backend-alerts (muted)");
     assert_eq!(updated.icon, None);
+    assert_eq!(updated.icon_data, None);
     assert_eq!(updated.params.as_deref(), Some(r#"{"muted":true}"#));
     assert_eq!(updated.badge, Some(TabBadge::None));
     assert_eq!(updated.badge_tooltip, None);
     assert_eq!(host.web_tab_updates().len(), 1);
+
+    // Updating icon_data to GIF / WebP / JPEG works cleanly.
+    for raster in [VALID_GIF, VALID_WEBP, VALID_JPEG] {
+        host::update_web_tab(
+            "conversation",
+            "ch:C123",
+            &WebTabPatch { icon_data: Some(raster.into()), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(
+            host.web_tabs().get(&("conversation".into(), "ch:C123".into())).and_then(|t| t.icon_data.as_deref()),
+            Some(raster)
+        );
+    }
 
     host::post_tab_message("conversation", "ch:C123", r#"{"type":"messages"}"#).unwrap();
     assert_eq!(host.tab_messages(), vec![("conversation".into(), "ch:C123".into(), r#"{"type":"messages"}"#.into())]);
@@ -62,6 +84,29 @@ fn mock_host_rejects_invalid_web_tab_arguments() {
         host::update_web_tab("conv", "k", &WebTabPatch { title: Some("bad\ntitle".into()), ..Default::default() }),
         Err(Error::Invalid(_))
     ));
+
+    // Unsafe paths, non-SVG paths, and URLs are rejected on `icon`.
+    for bad_icon in ["", "../evil.svg", "/etc/a.svg", "icons/a.png", "https://example.com/a.svg", VALID_PNG] {
+        let mut tab = WebTab::new("conv", "k", "t");
+        tab.icon = Some(bad_icon.into());
+        assert!(matches!(host::open_web_tab(&tab), Err(Error::Invalid(_))), "icon: {bad_icon}");
+    }
+
+    // Mislabeled MIME, SVG, URLs, paths, truncated headers, and empty strings on open are rejected on `icon_data`.
+    let mislabeled = VALID_JPEG.replacen("image/jpeg", "image/png", 1);
+    for bad_data in [
+        "",
+        "data:image/png;base64,iVBORw0KGgo=",
+        &mislabeled,
+        "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+        "https://example.com/a.png",
+        "icons/a.png",
+        "data:image/png;base64,not base64!",
+    ] {
+        let mut tab = WebTab::new("conv", "k", "t");
+        tab.icon_data = Some(bad_data.into());
+        assert!(matches!(host::open_web_tab(&tab), Err(Error::Invalid(_))), "icon_data: {bad_data}");
+    }
 }
 
 #[test]

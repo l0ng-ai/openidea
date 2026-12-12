@@ -243,10 +243,13 @@ interface views {
         tab-id: string,
         /// Stable per-tab key (1–128 bytes, no control characters); reopening focuses the existing tab.
         key: string,
-        /// Tab title shown in the editor tab strip (1–256 bytes, single line).
+        /// Plain-text tab title shown in the editor tab strip (1–256 bytes, single line).
         title: string,
-        /// Optional built-in icon name overriding the declaration's icon.
+        /// Optional built-in icon name or relative package `.svg` path overriding the declaration's icon.
         icon: option<string>,
+        /// Optional leading raster icon (`data:image/<png|jpeg|gif|webp>;base64,...`, decoded <= 32 KiB,
+        /// 1..=256 px) for runtime images such as custom emoji or avatars; takes precedence over `icon`.
+        icon-data: option<string>,
         /// Optional JSON string passed to the tab page via `openidea.tab.get()` (at most 256 KiB).
         params: option<string>,
         /// Optional trailing status dot tone (`none` hides it).
@@ -260,11 +263,12 @@ interface views {
     }
 
     /// Partial update applied to an already-open web tab (API 1.23).
-    /// Omitted fields are unchanged; an empty string clears `icon`, `params`, or `badge-tooltip`;
-    /// `tab-badge::none` clears `badge`.
+    /// Omitted fields are unchanged; an empty string clears `icon`, `icon-data`, `params`, or
+    /// `badge-tooltip`; `tab-badge::none` clears `badge`.
     record web-tab-patch {
         title: option<string>,
         icon: option<string>,
+        icon-data: option<string>,
         params: option<string>,
         badge: option<tab-badge>,
         badge-tooltip: option<string>,

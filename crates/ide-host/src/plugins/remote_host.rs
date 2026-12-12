@@ -146,8 +146,29 @@ pub fn package_digest(dir: &Path, files: &[PathBuf]) -> IdeResult<String> {
 /// arrival: a server may send anything, and only what acts on the remote project
 /// passes. A command may only be another plugin command, which runs on the server.
 pub fn forwarded(event: &PluginEvent) -> bool {
-    if let PluginEvent::ExecuteCommand { id, .. } = event {
-        return plugin_command(id);
+    match event {
+        PluginEvent::ExecuteCommand { id, .. } => return plugin_command(id),
+        PluginEvent::OpenWebTab { tab, icon_svg, .. } => {
+            return ide_plugin::validate_web_tab(tab).is_ok()
+                && icon_svg.as_deref().is_none_or(|svg| {
+                    tab.icon.as_deref().is_some_and(ide_plugin::is_web_tab_svg_path)
+                        && svg.len() <= super::icons::MAX_SVG
+                        && super::icons::sanitize_svg(svg).is_ok()
+                });
+        }
+        PluginEvent::UpdateWebTab { tab_id, key, patch, icon_svg, .. } => {
+            return !tab_id.trim().is_empty()
+                && tab_id.len() <= 64
+                && !tab_id.chars().any(char::is_control)
+                && ide_plugin::validate_web_tab_key(key).is_ok()
+                && ide_plugin::validate_web_tab_patch(patch).is_ok()
+                && icon_svg.as_deref().is_none_or(|svg| {
+                    patch.icon.as_deref().is_some_and(ide_plugin::is_web_tab_svg_path)
+                        && svg.len() <= super::icons::MAX_SVG
+                        && super::icons::sanitize_svg(svg).is_ok()
+                });
+        }
+        _ => {}
     }
     matches!(
         event,
@@ -177,8 +198,6 @@ pub fn forwarded(event: &PluginEvent) -> bool {
             | PluginEvent::OpenTerminal { .. }
             | PluginEvent::OpenLocation { .. }
             | PluginEvent::OpenLogTab { .. }
-            | PluginEvent::OpenWebTab { .. }
-            | PluginEvent::UpdateWebTab { .. }
             | PluginEvent::CloseWebTab { .. }
             | PluginEvent::WebTabMessage { .. }
             | PluginEvent::CopyToClipboard { .. }

@@ -3766,24 +3766,134 @@ mod tests {
             serde_json::json!({ "key": "ch:C123" })
         );
 
-        // Validation guards on tab_id, key, title, and patch fields.
-        let bad_id = crate::WebTab {
-            tab_id: "x".repeat(65),
+        // Validation guards on tab_id, key, title, icon, icon_data, and patch fields.
+        let valid_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+        let valid_gif = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+        let valid_webp = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+        let valid_jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAALCAABAAEBAREA/8QAFAAAAQAAAAAAAAAAAAAAAAAAAP/EABQQAAEAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8Af//Z";
+
+        let base_tab = || crate::WebTab {
+            tab_id: "conv".into(),
             key: "ch:1".into(),
             title: "#a".into(),
             icon: None,
+            icon_data: None,
             params: None,
             badge: None,
             badge_tooltip: None,
             focus: true,
             placement: crate::TabPlacement::Active,
         };
+        let bad_id = crate::WebTab { tab_id: "x".repeat(65), ..base_tab() };
         assert!(crate::validate_web_tab(&bad_id).unwrap_err().contains("1–64"));
         assert!(crate::validate_web_tab_key("bad\nkey").is_err());
         assert!(
             crate::validate_web_tab_patch(&crate::WebTabPatch { title: Some("  ".into()), ..Default::default() })
                 .is_err()
         );
+
+        // Package SVG paths and built-in icon names are accepted on `icon`; unsafe paths/URLs/non-SVG are rejected.
+        for ok in ["bell", "review-comment", "icons/slack.svg", "web/icons/brand.svg", "brand.svg"] {
+            assert!(crate::validate_web_tab(&crate::WebTab { icon: Some(ok.into()), ..base_tab() }).is_ok(), "{ok}");
+        }
+        assert!(crate::is_web_tab_svg_path("web/icons/brand.svg"));
+        assert!(!crate::is_web_tab_svg_path("bell"));
+        for bad in [
+            "",
+            "  ",
+            "../outside.svg",
+            "/etc/passwd.svg",
+            "./icons/a.svg",
+            "icons\\slack.svg",
+            "icons/slack.png",
+            "icons/slack.SVG",
+            "https://example.com/icon.svg",
+            valid_png,
+        ] {
+            assert!(
+                crate::validate_web_tab(&crate::WebTab { icon: Some(bad.into()), ..base_tab() }).is_err(),
+                "icon should be rejected: {bad}"
+            );
+        }
+        // Empty string clears `icon` and `icon_data` in patches, but is rejected in open.
+        assert!(
+            crate::validate_web_tab_patch(&crate::WebTabPatch {
+                icon: Some(String::new()),
+                icon_data: Some(String::new()),
+                ..Default::default()
+            })
+            .is_ok()
+        );
+        assert!(crate::validate_web_tab(&crate::WebTab { icon_data: Some(String::new()), ..base_tab() }).is_err());
+
+        // Real raster images in all four formats pass validation.
+        for ok in [valid_png, valid_gif, valid_webp, valid_jpeg] {
+            assert!(
+                crate::validate_web_tab(&crate::WebTab { icon_data: Some(ok.into()), ..base_tab() }).is_ok(),
+                "valid raster should pass: {ok}"
+            );
+        }
+
+        // Mislabeled MIME types, SVG, URLs, paths, truncated headers, bad base64, oversized dimensions/bytes fail.
+        let png_sig_only = "data:image/png;base64,iVBORw0KGgo="; // 8-byte PNG signature without IHDR/IDAT/IEND
+        let mislabeled_jpeg_as_png = valid_jpeg.replacen("image/jpeg", "image/png", 1);
+        let mislabeled_png_as_gif = valid_png.replacen("image/png", "image/gif", 1);
+        let mislabeled_webp_as_png = valid_webp.replacen("image/webp", "image/png", 1);
+        let mislabeled_gif_as_jpeg = valid_gif.replacen("image/gif", "image/jpeg", 1);
+        // Valid-looking 257x1 PNG (exceeds 256 px cap).
+        let oversized_dim_png = {
+            let mut png = Vec::new();
+            png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+            png.extend_from_slice(&13u32.to_be_bytes());
+            png.extend_from_slice(b"IHDR");
+            png.extend_from_slice(&257u32.to_be_bytes());
+            png.extend_from_slice(&1u32.to_be_bytes());
+            png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+            png.extend_from_slice(&1u32.to_be_bytes());
+            png.extend_from_slice(b"IDAT");
+            png.extend_from_slice(&[0, 0, 0, 0, 0]);
+            png.extend_from_slice(&0u32.to_be_bytes());
+            png.extend_from_slice(b"IEND");
+            png.extend_from_slice(&[0, 0, 0, 0]);
+            // Base64 encode using a small test helper.
+            fn b64(input: &[u8]) -> String {
+                const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                let mut out = String::new();
+                for c in input.chunks(3) {
+                    let b0 = c[0] as u32;
+                    let b1 = *c.get(1).unwrap_or(&0) as u32;
+                    let b2 = *c.get(2).unwrap_or(&0) as u32;
+                    let n = (b0 << 16) | (b1 << 8) | b2;
+                    out.push(T[((n >> 18) & 63) as usize] as char);
+                    out.push(T[((n >> 12) & 63) as usize] as char);
+                    out.push(if c.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
+                    out.push(if c.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+                }
+                out
+            }
+            format!("data:image/png;base64,{}", b64(&png))
+        };
+        let oversized_bytes = format!("data:image/png;base64,{}", "AAAA".repeat(11_000)); // 33,000 decoded bytes > 32 KiB
+        for bad in [
+            png_sig_only,
+            &mislabeled_jpeg_as_png,
+            &mislabeled_png_as_gif,
+            &mislabeled_webp_as_png,
+            &mislabeled_gif_as_jpeg,
+            &oversized_dim_png,
+            &oversized_bytes,
+            "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+            "data:image/svg+xml,<svg/>",
+            "https://example.com/avatar.png",
+            "icons/avatar.png",
+            "data:image/png;base64,not base64!",
+            "data:image/png;base64,AB==", // non-zero trailing pad bits
+        ] {
+            assert!(
+                crate::validate_web_tab(&crate::WebTab { icon_data: Some(bad.into()), ..base_tab() }).is_err(),
+                "icon_data should be rejected: {bad}"
+            );
+        }
     }
 
     #[test]

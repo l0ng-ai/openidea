@@ -378,10 +378,24 @@ pub enum PluginEvent {
     OpenLogTab { plugin_id: String, key: String, title: String, log: ide_plugin::ServiceLog },
     /// Open or focus a plugin web editor tab (`views.open-web-tab`, API 1.23).
     #[serde(rename_all = "camelCase")]
-    OpenWebTab { plugin_id: String, tab: ide_plugin::WebTab },
+    OpenWebTab {
+        plugin_id: String,
+        tab: ide_plugin::WebTab,
+        /// Sanitized package SVG markup when `tab.icon` names a package `.svg` path.
+        #[serde(default)]
+        icon_svg: Option<String>,
+    },
     /// Update an open plugin web editor tab (`views.update-web-tab`, API 1.23).
     #[serde(rename_all = "camelCase")]
-    UpdateWebTab { plugin_id: String, tab_id: String, key: String, patch: ide_plugin::WebTabPatch },
+    UpdateWebTab {
+        plugin_id: String,
+        tab_id: String,
+        key: String,
+        patch: ide_plugin::WebTabPatch,
+        /// Sanitized package SVG markup when `patch.icon` names a package `.svg` path.
+        #[serde(default)]
+        icon_svg: Option<String>,
+    },
     /// Close an open plugin web editor tab (`views.close-web-tab`, API 1.23).
     #[serde(rename_all = "camelCase")]
     CloseWebTab { plugin_id: String, tab_id: String, key: String },

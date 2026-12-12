@@ -22,12 +22,24 @@ id = "open-split"
 title = "Open Split Conversation"
 
 [[contributes.commands]]
+id = "open-icon"
+title = "Open Conversation With Icon"
+
+[[contributes.commands]]
+id = "open-raster"
+title = "Open Conversation With Raster Icon"
+
+[[contributes.commands]]
 id = "open-undeclared"
 title = "Open Undeclared Tab"
 
 [[contributes.commands]]
 id = "update"
 title = "Update Conversation"
+
+[[contributes.commands]]
+id = "update-icon"
+title = "Update Conversation Icon"
 
 [[contributes.commands]]
 id = "close"

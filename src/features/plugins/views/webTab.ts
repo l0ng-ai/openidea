@@ -10,12 +10,50 @@
  */
 import { create } from "zustand";
 import type { TabBadge, WebTab, WebTabPatch } from "@/bindings";
-import { ICON_NAMES } from "@/ui";
+import { ICON_NAMES, registerExternalIcons } from "@/ui";
 import { notifyTabTitlesChanged } from "@/workbench/contributions";
 
 export const PLUGIN_WEB_TAB_EDITOR_KIND = "pluginWebTab";
 
 const BUILTIN_ICONS = new Set<string>(ICON_NAMES);
+const MAX_WEB_TAB_ICON_DATA_URI = 48 * 1024;
+const RASTER_DATA_URI_RE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/;
+
+const registeredSvgIcons = new Map<string, () => void>();
+
+function svgHash(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(16);
+}
+
+export function webTabSvgIconName(pluginId: string, svg: string): string {
+  return `ext:${pluginId}/webTabSvg-${svgHash(svg)}`;
+}
+
+/** Registers sanitized package SVG markup as an external icon and returns its `ext:` name. */
+export function registerWebTabSvgIcon(pluginId: string, svg: string | null | undefined): string | null {
+  if (!svg || !svg.trimStart().startsWith("<svg")) return null;
+  const name = webTabSvgIconName(pluginId, svg);
+  if (!registeredSvgIcons.has(name)) {
+    registeredSvgIcons.set(name, registerExternalIcons([[name, svg]]));
+  }
+  return name;
+}
+
+function pruneUnusedWebTabSvgIcons() {
+  if (registeredSvgIcons.size === 0) return;
+  const liveNames = new Set<string>();
+  for (const tab of Object.values(useWebTabs.getState().tabs)) {
+    if (tab.iconSvg) liveNames.add(webTabSvgIconName(tab.pluginId, tab.iconSvg));
+  }
+  for (const [name, dispose] of registeredSvgIcons) {
+    if (!liveNames.has(name)) {
+      dispose();
+      registeredSvgIcons.delete(name);
+    }
+  }
+}
 
 export interface WebTabDecl {
   id: string;
@@ -42,6 +80,8 @@ export interface PluginWebTabInputData {
   key: string;
   title: string;
   icon?: string | null;
+  iconSvg?: string | null;
+  iconData?: string | null;
   params?: string | null;
   badge?: TabBadge | null;
   badgeTooltip?: string | null;
@@ -53,6 +93,8 @@ export interface WebTabState {
   key: string;
   title: string;
   icon: string | null;
+  iconSvg: string | null;
+  iconData: string | null;
   params: string | null;
   badge: TabBadge | null;
   badgeTooltip: string | null;
@@ -68,6 +110,12 @@ export function webTabInputKey(pluginId: string, tabId: string, key: string): st
 export function resolveBuiltinTabIcon(icon: string | null | undefined): string | null {
   if (!icon) return null;
   return BUILTIN_ICONS.has(icon) ? icon : null;
+}
+
+/** Client-side defence-in-depth guard for a validated leading raster `iconData` URI. */
+export function resolveWebTabIconData(iconData: string | null | undefined): string | null {
+  if (!iconData || iconData.length > MAX_WEB_TAB_ICON_DATA_URI) return null;
+  return RASTER_DATA_URI_RE.test(iconData) ? iconData : null;
 }
 
 // --- Declared templates (`[[contributes.webTabs]]`) -------------------------------
@@ -111,13 +159,15 @@ export function getWebTabDecl(pluginId: string, tabId: string): RegisteredWebTab
 
 export const useWebTabs = create<{ tabs: Record<string, WebTabState> }>(() => ({ tabs: {} }));
 
-export function webTabInputData(pluginId: string, tab: WebTab): PluginWebTabInputData {
+export function webTabInputData(pluginId: string, tab: WebTab, iconSvg: string | null = null): PluginWebTabInputData {
   return {
     pluginId,
     tabId: tab.tabId,
     key: tab.key,
     title: tab.title,
     icon: tab.icon ?? null,
+    iconSvg: iconSvg ?? null,
+    iconData: tab.iconData ?? null,
     params: tab.params ?? null,
     badge: tab.badge ?? null,
     badgeTooltip: tab.badgeTooltip ?? null,
@@ -125,7 +175,7 @@ export function webTabInputData(pluginId: string, tab: WebTab): PluginWebTabInpu
 }
 
 /** Inserts or updates live metadata for a tab being opened. */
-export function upsertWebTab(pluginId: string, tab: WebTab): WebTabState {
+export function upsertWebTab(pluginId: string, tab: WebTab, iconSvg: string | null = null): WebTabState {
   const inputKey = webTabInputKey(pluginId, tab.tabId, tab.key);
   const next: WebTabState = {
     pluginId,
@@ -133,11 +183,15 @@ export function upsertWebTab(pluginId: string, tab: WebTab): WebTabState {
     key: tab.key,
     title: tab.title,
     icon: tab.icon ?? null,
+    iconSvg: iconSvg ?? null,
+    iconData: tab.iconData ?? null,
     params: tab.params ?? null,
     badge: tab.badge ?? null,
     badgeTooltip: tab.badgeTooltip ?? null,
   };
+  if (next.iconSvg) registerWebTabSvgIcon(pluginId, next.iconSvg);
   useWebTabs.setState((s) => ({ tabs: { ...s.tabs, [inputKey]: next } }));
+  pruneUnusedWebTabSvgIcons();
   notifyTabTitlesChanged();
   return next;
 }
@@ -152,16 +206,25 @@ export function ensureWebTabState(inputKey: string, data: PluginWebTabInputData)
     key: data.key,
     title: data.title,
     icon: data.icon ?? null,
+    iconSvg: data.iconSvg ?? null,
+    iconData: data.iconData ?? null,
     params: data.params ?? null,
     badge: data.badge ?? null,
     badgeTooltip: data.badgeTooltip ?? null,
   };
+  if (state.iconSvg) registerWebTabSvgIcon(state.pluginId, state.iconSvg);
   useWebTabs.setState((s) => (s.tabs[inputKey] ? s : { tabs: { ...s.tabs, [inputKey]: state } }));
   return state;
 }
 
 /** Applies a partial patch from `views.update-web-tab`. */
-export function patchWebTab(pluginId: string, tabId: string, key: string, patch: WebTabPatch): boolean {
+export function patchWebTab(
+  pluginId: string,
+  tabId: string,
+  key: string,
+  patch: WebTabPatch,
+  iconSvg: string | null = null,
+): boolean {
   const inputKey = webTabInputKey(pluginId, tabId, key);
   let updated = false;
   let titleOrIconChanged = false;
@@ -175,8 +238,16 @@ export function patchWebTab(pluginId: string, tabId: string, key: string, patch:
     }
     if (patch.icon != null) {
       const icon = patch.icon === "" ? null : patch.icon;
-      if (next.icon !== icon) titleOrIconChanged = true;
+      const nextSvg = patch.icon === "" ? null : (iconSvg ?? null);
+      if (next.icon !== icon || next.iconSvg !== nextSvg) titleOrIconChanged = true;
       next.icon = icon;
+      next.iconSvg = nextSvg;
+      if (nextSvg) registerWebTabSvgIcon(pluginId, nextSvg);
+    }
+    if (patch.iconData != null) {
+      const nextData = patch.iconData === "" ? null : patch.iconData;
+      if (next.iconData !== nextData) titleOrIconChanged = true;
+      next.iconData = nextData;
     }
     if (patch.params != null) {
       next.params = patch.params === "" ? null : patch.params;
@@ -190,6 +261,7 @@ export function patchWebTab(pluginId: string, tabId: string, key: string, patch:
     updated = true;
     return { tabs: { ...s.tabs, [inputKey]: next } };
   });
+  if (updated) pruneUnusedWebTabSvgIcons();
   if (titleOrIconChanged) notifyTabTitlesChanged();
   return updated;
 }
@@ -200,12 +272,14 @@ export function removeWebTab(inputKey: string) {
     const { [inputKey]: _, ...rest } = s.tabs;
     return { tabs: rest };
   });
+  pruneUnusedWebTabSvgIcons();
   pendingTabMessages.delete(inputKey);
 }
 
 export function clearWebTabs(pluginId?: string, tabId?: string) {
   if (!pluginId) {
     useWebTabs.setState((s) => (Object.keys(s.tabs).length ? { tabs: {} } : s));
+    pruneUnusedWebTabSvgIcons();
     pendingTabMessages.clear();
     return;
   }
@@ -222,6 +296,7 @@ export function clearWebTabs(pluginId?: string, tabId?: string) {
     }
     return changed ? { tabs } : s;
   });
+  pruneUnusedWebTabSvgIcons();
 }
 
 // --- Per-tab message bus (`views.post-tab-message`) -------------------------------
