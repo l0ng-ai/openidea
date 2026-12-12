@@ -15,6 +15,8 @@ import {
 } from "@/platform/fileManager";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { ask, confirm, confirmChecked } from "@/workbench/messages";
+import { deleteNotice, deleteToTrash, overwriteNotice } from "@/workbench/trashDelete";
+import { hostTrash, type TrashSupport } from "@/platform/trash";
 import { osClipboard } from "./clipboard";
 import { lastFileRefactoring, nextFileOperation, runFileRefactoring, undoFileRefactoring } from "./fileRefactor";
 import { openFileRefactorDialog, rememberedOptions } from "./FileRefactorDialogs";
@@ -69,6 +71,11 @@ const caseInsensitiveOs = (os: string) => os === "windows" || os === "macos";
 
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** `text`, and `line` under it when there is one. */
+function withLine(text: string, line: string | null) {
+  return line ? createElement(Fragment, null, text, createElement("br"), line) : text;
 }
 
 function fail(title: string, e: unknown) {
@@ -510,6 +517,8 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
   const files = nodes.filter((n) => !n.dir && top.has(n.path)).map((n) => n.path);
   // IDEA's Delete dialog: "Safe delete (with usage search)", remembered.
   const searchable = files.length > 0 && files.length <= SAFE_DELETE_MAX_FILES;
+  const trash = await hostTrash();
+  const permanently = trash === "none";
   const answer = await confirmChecked({
     title: "Delete",
     ok: "Delete",
@@ -520,8 +529,7 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
       Fragment,
       null,
       deleteQuestion(paths, folders > 0),
-      createElement("br"),
-      tx("Items are moved to the Trash."),
+      ...deleteNotice(trash).flatMap((line) => [createElement("br"), line]),
     ),
   });
   if (!answer) return;
@@ -533,25 +541,24 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
     }
   }
   if (searchable && answer.checked && !(await safeToDelete(files))) return;
-  const next = selectionAfterDelete(visibleNodes(), paths);
+  const rows = visibleNodes();
   const fs = projectFs(root);
-  const parents = new Set<string>();
-  const errors: string[] = [];
-  const deleted: NonNullable<typeof lastDelete>["items"] = [];
-  for (const p of paths) {
-    try {
-      // oxlint-disable-next-line no-await-in-loop -- deletes run in order; snapshots and errors keep path order for Undo
-      const restore = await fs.delete(p);
-      parents.add(parentOf(p));
-      deleted.push({ path: p, restore });
-    } catch (e) {
-      errors.push(`${nameOf(p)}: ${errorMessage(e)}`);
-    }
-  }
+  // Snapshots and errors keep path order for Undo.
+  const result = await deleteToTrash(paths, (p, permanent) => fs.delete(p, permanent), permanently);
+  const deleted = result.deleted.map(({ path, value }) => ({ path, restore: value }));
+  const parents = new Set(deleted.map(({ path }) => parentOf(path)));
+  const errors = result.failed.map(({ path, error }) => `${nameOf(path)}: ${errorMessage(error)}`);
   if (deleted.length && get().root === root) lastDelete = { root, items: deleted, seq: nextFileOperation() };
   if (errors.length)
     notifications().notify({ level: "error", title: "Some items could not be deleted", body: errors.join("\n") });
   await Promise.all([...parents].map((d) => loadDir(d, true)));
+  // Items kept (the permanent delete declined) keep the selection and focus where they were.
+  const next = deleted.length
+    ? selectionAfterDelete(
+        rows,
+        deleted.map(({ path }) => path),
+      )
+    : null;
   if (next) revealPath(next, refocus);
 }
 
@@ -724,11 +731,12 @@ async function pasteJavaCode(target: string): Promise<boolean> {
   const path = joinPath(target, name);
   await loadDir(target);
   const exists = (get().listings.get(target) ?? []).some((e) => e.name === name);
+  const trash = exists ? await hostTrash() : "trash";
   if (
     exists &&
     !(await confirm({
       title: tx("Paste"),
-      message: tx`File '${name}' already exists. Do you want to overwrite it?`,
+      message: withLine(tx`File '${name}' already exists. Do you want to overwrite it?`, overwriteNotice(trash)),
       ok: "Overwrite",
     }))
   )
@@ -739,7 +747,7 @@ async function pasteJavaCode(target: string): Promise<boolean> {
     return [];
   };
   try {
-    await (exists ? replaceFile(path, create) : create());
+    if ((await (exists ? replaceFile(path, create, trash) : create())) === null) return true;
   } catch (e) {
     fail(tx`Cannot paste ${name}`, e);
     return true;
@@ -849,10 +857,24 @@ async function copyDialogPaths(
 
 /**
  * Replaces the file at `path` with what `write` puts there. The old file goes to the Trash and Local
- * History, like any delete, and comes back when `write` fails or reports what it skipped.
+ * History, like any delete, and comes back when `write` fails or reports what it skipped. A host
+ * without a Trash (the Overwrite question said so) deletes it permanently; when the Trash refuses it,
+ * the user decides, and `null` means the old file was kept.
  */
-async function replaceFile(path: string, write: () => Promise<string[]>): Promise<string[]> {
-  const restore = await projectFs(get().root ?? "/").delete(path);
+async function replaceFile(
+  path: string,
+  write: () => Promise<string[]>,
+  trash: TrashSupport,
+): Promise<string[] | null> {
+  const fs = projectFs(get().root ?? "/");
+  const { deleted, failed } = await deleteToTrash(
+    [path],
+    (p, permanently) => fs.delete(p, permanently),
+    trash === "none",
+  );
+  if (failed[0]) throw failed[0].error;
+  const restore = deleted[0]?.value;
+  if (!restore) return null;
   let written = false;
   try {
     const skipped = await write();
@@ -883,11 +905,12 @@ async function askNameConflict(
   target: string,
   dir: boolean,
   more: boolean,
+  trash: TrashSupport,
 ): Promise<{ choice: ConflictChoice; all: boolean } | null> {
   const folder = nameOf(target) || target;
   const r = await ask({
     title: dir ? "Folder Already Exists" : "File Already Exists",
-    body: tx`${name} already exists in ${folder}.`,
+    body: withLine(tx`${name} already exists in ${folder}.`, dir ? null : overwriteNotice(trash)),
     icon: "warning",
     buttons: [
       ...(dir ? [] : [{ id: "overwrite", label: "Overwrite" }]),
@@ -941,6 +964,7 @@ export async function transfer(
       }),
     );
   let conflictsLeft = conflicts.length - own.size;
+  const trash: TrashSupport = conflictsLeft > 0 ? await hostTrash() : "trash";
   let forAll: ConflictChoice | null = null;
   try {
     for (const src of paths) {
@@ -969,7 +993,7 @@ export async function transfer(
         let choice: ConflictChoice | null = forAll;
         if (!choice) {
           // oxlint-disable-next-line no-await-in-loop -- one question per conflicting file, in order
-          const answer = await askNameConflict(name, target, folder, conflictsLeft > 0);
+          const answer = await askNameConflict(name, target, folder, conflictsLeft > 0, trash);
           if (!answer) break;
           choice = answer.choice;
           if (answer.all) forAll = choice;
@@ -984,7 +1008,9 @@ export async function transfer(
         if (source === "local") {
           const write = () => fs.importLocal(src, to, upload);
           // oxlint-disable-next-line no-await-in-loop -- cancellation is checked per source; each import feeds the taken-name set
-          const skipped = await (replace ? replaceFile(to, write) : write());
+          const skipped = await (replace ? replaceFile(to, write, trash) : write());
+          // Kept when asked to delete it permanently.
+          if (skipped === null) continue;
           errors.push(...skipped);
           if (replace && skipped.length) continue;
         } else {

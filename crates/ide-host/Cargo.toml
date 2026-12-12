@@ -10,6 +10,7 @@ name = "openidea-server"
 path = "src/bin/server.rs"
 
 [dependencies]
+aho-corasick = "1"
 encoding_rs.workspace = true
 ide-command.workspace = true
 ide-core.workspace = true

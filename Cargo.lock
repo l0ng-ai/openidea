@@ -4681,6 +4681,7 @@ dependencies = [
 name = "ide-host"
 version = "0.1.59"
 dependencies = [
+ "aho-corasick",
  "base64 0.22.1",
  "blake3",
  "bytes",

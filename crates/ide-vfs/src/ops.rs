@@ -1,6 +1,6 @@
 //! Create / rename / delete / copy.
 
-use ide_core::error::ErrorKind;
+use ide_core::error::{ErrorData, ErrorKind};
 use ide_core::{IdeError, IdeResult};
 use std::fs;
 use std::path::Path;
@@ -156,26 +156,54 @@ pub(crate) fn remove_permanently(path: &Path) -> IdeResult<()> {
     Ok(())
 }
 
-pub(crate) fn delete(path: &Path, #[allow(unused_variables)] use_trash: bool) -> IdeResult<()> {
+pub(crate) fn has_trash() -> bool {
+    cfg!(not(target_os = "android"))
+}
+
+pub(crate) fn delete(path: &Path, use_trash: bool) -> IdeResult<()> {
+    delete_with(path, use_trash, move_to_trash)
+}
+
+/// Never falls back to a permanent delete: the caller promised the user a recoverable one.
+pub(crate) fn delete_with(
+    path: &Path,
+    use_trash: bool,
+    trash: impl FnOnce(&Path) -> Result<(), String>,
+) -> IdeResult<()> {
     if !exists(path) {
         return Err(not_found(path));
     }
-    #[cfg(not(target_os = "android"))]
     if use_trash {
-        #[allow(unused_mut)]
-        let mut ctx = trash::TrashContext::default();
-        #[cfg(target_os = "macos")]
-        {
-            use trash::macos::{DeleteMethod, TrashContextExtMacos};
-            // No Finder scripting: no permission prompt, no sound.
-            ctx.set_delete_method(DeleteMethod::NsFileManager);
-        }
-        match ctx.delete(path) {
-            Ok(()) => return Ok(()),
-            Err(e) => tracing::warn!("cannot move {} to trash ({e}); deleting permanently", path.display()),
-        }
+        return trash(path).map_err(|reason| {
+            tracing::warn!("cannot move {} to the trash: {reason}", path.display());
+            IdeError { kind: ErrorKind::Unavailable, message: reason, data: Some(ErrorData::TrashUnavailable) }
+        });
     }
     remove_permanently(path)
+}
+
+#[cfg(target_os = "android")]
+fn move_to_trash(_path: &Path) -> Result<(), String> {
+    Err("this system has no Trash".into())
+}
+
+#[cfg(not(target_os = "android"))]
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    #[allow(unused_mut)]
+    let mut ctx = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        // No Finder scripting: no permission prompt, no sound.
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    ctx.delete(path).map_err(|e| match e {
+        trash::Error::Unknown { description } | trash::Error::Os { description, .. } => description,
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios")))]
+        trash::Error::FileSystem { source, .. } => source.to_string(),
+        trash::Error::TargetedRoot => "a root folder cannot be moved to the Trash".into(),
+        e => e.to_string(),
+    })
 }
 
 pub(crate) fn copy(from: &Path, to: &Path) -> IdeResult<()> {

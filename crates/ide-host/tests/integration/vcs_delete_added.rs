@@ -52,23 +52,12 @@ async fn deleting_an_added_file_drops_it_from_the_index_and_undo_keeps_the_index
     std::fs::write(root.join("dir/new file.txt"), "new\n").unwrap();
     std::fs::write(root.join("staged.txt"), "staged\n").unwrap();
     git(&root, &["add", "."]);
-    let (host, project) = open(&base, &root).await;
+    let (host, _project) = open(&base, &root).await;
 
-    // What Delete does (`delete_recorded`: the same paths, history, removal and backend hook),
-    // without the system Trash `fs_delete_with_undo` moves things to.
-    let delete = |path: &Path| {
-        let paths = ide_workspace::file_ops::deletion_paths(path).unwrap();
-        let undo = project.history.capture_deletion_undo(&paths, 1 << 20);
-        if path.is_dir() {
-            std::fs::remove_dir_all(path).unwrap()
-        } else {
-            std::fs::remove_file(path).unwrap()
-        }
-        project.with_backend_of(path, |b| b.files_deleted(&paths)).unwrap();
-        undo
-    };
-    let undo_dir = delete(&root.join("dir"));
-    let undo_staged = delete(&root.join("staged.txt"));
+    // Delete Permanently: the same paths, history, removal and backend hook, without the system Trash.
+    let delete = |path: PathBuf| ide_host::ops::fs::fs_delete_with_undo(&host, "main", path, Some(true));
+    let undo_dir = delete(root.join("dir")).await.unwrap();
+    let undo_staged = delete(root.join("staged.txt")).await.unwrap();
     assert_eq!(git(&root, &["status", "--porcelain"]), "MD staged.txt");
 
     ide_host::ops::fs::fs_undo_delete(&host, "main", undo_dir).await.unwrap();

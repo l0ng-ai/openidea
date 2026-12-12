@@ -33,7 +33,7 @@ vi.mock("@/platform/remote", async (original) => ({
   connectRemote: vi.fn(async () => {}),
 }));
 // The backend answers with the global settings, here: whatever the test set up.
-const lightEditOpen = vi.fn(async (_path: string) => ({ status: "ok", data: useProject.getState().settings ?? {} }));
+const lightEditOpen = vi.fn(async (_path: string) => ok({ settings: useProject.getState().settings ?? {} }));
 // Paths ending in `.txt` are files, the rest folders; `/gone` does not exist.
 const fsEntryKind = vi.fn(async (p: string) =>
   p === "/gone"
