@@ -15,7 +15,16 @@ pub async fn env_reload(host: &Arc<Host>, window: &str) -> IdeResult<EnvReloaded
     let root = host.project(window).ok().filter(|p| !p.light && p.is_trusted()).map(|p| p.root.clone());
     let sink = host.window_sink(window);
     let h = host.clone();
-    host.blocking(move || h.environment.reload(root.as_deref(), &sink)).await
+    host.blocking(move || {
+        let reloaded = h.environment.reload(root.as_deref(), &sink)?;
+        // The login shell is every project's: their Android SDK and `PATH` follow it.
+        ide_core::project_env::host_changed();
+        for project in h.projects() {
+            crate::android_env::apply(&project);
+        }
+        Ok(reloaded)
+    })
+    .await
 }
 
 ide_command::domain!(env: env_reload);

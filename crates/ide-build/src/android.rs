@@ -393,8 +393,7 @@ pub fn launcher_in_manifest(text: &str) -> Option<String> {
         let body_end = if open.ends_with('/') {
             tag_end
         } else {
-            let close = if alias { "</activity-alias>" } else { "</activity>" };
-            tail.find(close).unwrap_or(tail.len())
+            closing_tag(tail, if alias { "</activity-alias" } else { "</activity" }).unwrap_or(tail.len())
         };
         if launches(&tail[tag_end..body_end], &names)
             && let Some(name) = names.iter().find_map(|n| attribute(open, n))
@@ -404,6 +403,11 @@ pub fn launcher_in_manifest(text: &str) -> Option<String> {
         rest = &tail[body_end.max(1)..];
     }
     None
+}
+
+/// Where the closing tag `</name` starts; whitespace may precede its `>`.
+fn closing_tag(text: &str, name: &str) -> Option<usize> {
+    text.match_indices(name).map(|(i, _)| i).find(|i| text[i + name.len()..].trim_start().starts_with('>'))
 }
 
 /// Where a tag closes, from any place after its `<` outside a value: the first `>` outside a
@@ -442,7 +446,7 @@ fn android_names(text: &str) -> Vec<String> {
 /// `LAUNCHER` category, by their exact `android:name`.
 fn launches(body: &str, android_names: &[String]) -> bool {
     body.split("<intent-filter").skip(1).any(|filter| {
-        let filter = filter.find("</intent-filter>").map_or(filter, |end| &filter[..end]);
+        let filter = closing_tag(filter, "</intent-filter").map_or(filter, |end| &filter[..end]);
         let names = |element: &'static str| {
             filter.split(element).skip(1).filter_map(|tag| {
                 let tag = &tag[..tag_end(tag).unwrap_or(tag.len())];
@@ -485,22 +489,28 @@ fn strip_comments(text: &str) -> String {
     out
 }
 
+/// The value of attribute `name` of a tag; text inside another attribute's value is none.
 fn attribute(tag: &str, name: &str) -> Option<String> {
-    let mut rest = tag;
-    while let Some(i) = rest.find(name) {
-        let before = rest[..i].chars().last();
-        let after = rest[i + name.len()..].trim_start();
-        rest = &rest[i + name.len()..];
-        if !before.is_some_and(char::is_whitespace) {
+    let mut at = 0;
+    while let Some(c) = tag[at..].chars().next() {
+        let next = at + c.len_utf8();
+        // A whole quoted value is passed over; an unterminated one is not, for a later attribute.
+        let value = matches!(c, '"' | '\'').then(|| tag[next..].find(c)).flatten();
+        if let Some(len) = value {
+            at = next + len + 1;
             continue;
         }
-        let Some(value) = after.strip_prefix('=') else { continue };
-        let value = value.trim_start();
-        // An unquoted or unterminated value: look for a later, well-formed one.
-        let Some(quote) = value.chars().next().filter(|c| *c == '"' || *c == '\'') else { continue };
-        let value = &value[1..];
-        let Some(end) = value.find(quote) else { continue };
-        return Some(value[..end].trim().to_owned());
+        at = next;
+        if !c.is_whitespace() {
+            continue;
+        }
+        let quoted =
+            tag[at..].strip_prefix(name).and_then(|rest| rest.trim_start().strip_prefix('=')).map(str::trim_start);
+        if let Some(quote) = quoted.and_then(|v| v.chars().next()).filter(|c| matches!(c, '"' | '\''))
+            && let Some((value, _)) = quoted.and_then(|v| v[1..].split_once(quote))
+        {
+            return Some(value.trim().to_owned());
+        }
     }
     None
 }
@@ -893,6 +903,15 @@ mod tests {
             </intent-filter></activity></manifest>"#;
         assert_eq!(launcher_in_manifest(quoted).as_deref(), Some(".Q"), "`>` inside a value ends no tag");
         assert_eq!(manifest_package(quoted).as_deref(), Some("a.b"));
+        let spaced = r#"<activity android:name=".Settings"></activity ><activity android:label="Hint android:name='.Other'"
+            android:name=".Home"><intent-filter><action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/></intent-filter
+            ></activity>"#;
+        assert_eq!(
+            launcher_in_manifest(spaced).as_deref(),
+            Some(".Home"),
+            "`</activity >` closes; a label holds no name"
+        );
         let prefixed = r#"<manifest xmlns:tools="http://schemas.android.com/tools"
             xmlns:a = 'http://schemas.android.com/apk/res/android'><activity tools:name=".T" a:name=".P"><intent-filter>
             <action a:name="android.intent.action.MAIN"/><category a:name="android.intent.category.LAUNCHER"/>

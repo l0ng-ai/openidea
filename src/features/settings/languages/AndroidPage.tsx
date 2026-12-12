@@ -8,14 +8,15 @@ import { call, commands, onIdeEvent, type AndroidSdkStatus } from "@/platform/ip
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { Button, Spinner, T } from "@/ui";
+import { useAppliedSetting, usePageContext } from "../components/context";
 import { Row, Section } from "../components/Form";
 import { tildify } from "./components";
 import { PathInput } from "./PathInput";
 import styles from "./Sdk.module.css";
 
-/** Where the SDK in use comes from. */
-function sourceLabel(status: AndroidSdkStatus): string {
-  if (status.source === "setting") return tx("This setting");
+/** Where the SDK in use comes from; `overridden`: not from the global value being edited, but the project's own. */
+function sourceLabel(status: AndroidSdkStatus, overridden: boolean): string {
+  if (status.source === "setting") return overridden ? tx("The project's own setting") : tx("This setting");
   if (status.source === "localProperties") return tx("sdk.dir in local.properties");
   if (status.source === "environment") return status.variable ?? "ANDROID_HOME";
   return tx("Default location");
@@ -28,6 +29,9 @@ export function AndroidPage() {
   const root = useProject((s) => s.project?.root ?? null);
   // The applied value: the backend resolves the SDK from the saved settings, not the staged ones.
   const sdk = useProject((s) => s.settings?.languages?.android?.sdk ?? "");
+  const { scope } = usePageContext();
+  const globalSdk = useAppliedSetting<string>("languages.android.sdk", "global");
+  const overridden = scope === "global" && sdk !== globalSdk;
   const [status, setStatus] = useState<{
     root: string;
     sdk: string;
@@ -98,7 +102,22 @@ export function AndroidPage() {
           hint="Gradle, kotlin-lsp, runs and terminals of this project get it as ANDROID_HOME and ANDROID_SDK_ROOT, with platform-tools on PATH. Empty uses, in order: ANDROID_HOME or ANDROID_SDK_ROOT from the project's .envrc (the IDE then sets neither variable and adds nothing to PATH), sdk.dir in local.properties, ANDROID_HOME or ANDROID_SDK_ROOT, then the default location. Changing it restarts the Kotlin and Java language servers."
         />
         {root && (
-          <Row label="SDK in use" hint={current?.source ? sourceLabel(current) : null}>
+          <Row
+            label={current?.path && !current.applied ? "Detected SDK" : "SDK in use"}
+            hint={
+              current?.source ? (
+                <>
+                  {sourceLabel(current, overridden)}
+                  {!current.applied && (
+                    <>
+                      {" · "}
+                      <T>Not applied: the project is not trusted or not an Android project</T>
+                    </>
+                  )}
+                </>
+              ) : null
+            }
+          >
             {current === undefined ? (
               <Spinner size={14} />
             ) : (

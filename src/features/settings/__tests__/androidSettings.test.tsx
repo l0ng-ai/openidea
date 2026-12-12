@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useProject } from "@/platform/project";
 import type { AndroidSdkStatus, ProjectInfo } from "@/platform/ipc";
@@ -21,14 +21,17 @@ import { AndroidPage } from "../languages/AndroidPage";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { openSettings } from "../model/staging";
 
-const PAGE_CONTEXT = { pageId: "languages.android", scope: "project" } as const;
+const PAGE_CONTEXTS = {
+  project: { pageId: "languages.android", scope: "project" },
+  global: { pageId: "languages.android", scope: "global" },
+} as const;
 
-function renderPage(answer: AndroidSdkStatus) {
+function renderPage(answer: AndroidSdkStatus, scope: "project" | "global" = "project") {
   status.current = answer;
   useProject.setState({ settings: structuredClone(DEFAULT_SETTINGS), project: { root: "/p" } as ProjectInfo });
   openSettings("languages.android");
   render(
-    <PageContext.Provider value={PAGE_CONTEXT}>
+    <PageContext.Provider value={PAGE_CONTEXTS[scope]}>
       <AndroidPage />
     </PageContext.Provider>,
   );
@@ -45,6 +48,7 @@ describe("Android settings page", () => {
       path: "/opt/android-sdk",
       source: "localProperties",
       variable: null,
+      applied: true,
       gradlePath: null,
       missing: ["platform-tools", "platforms;android-36"],
       installCommand: 'sdkmanager --sdk_root=/opt/android-sdk platform-tools "platforms;android-36"',
@@ -60,7 +64,15 @@ describe("Android settings page", () => {
   });
 
   it("says so when no SDK is found", async () => {
-    renderPage({ path: null, source: null, variable: null, gradlePath: null, missing: [], installCommand: null });
+    renderPage({
+      path: null,
+      source: null,
+      variable: null,
+      applied: true,
+      gradlePath: null,
+      missing: [],
+      installCommand: null,
+    });
     expect(await screen.findByRole("alert")).toHaveTextContent("No Android SDK was found.");
     expect(screen.getByRole("textbox", { name: "Android SDK location" })).toHaveAttribute(
       "placeholder",
@@ -73,6 +85,7 @@ describe("Android settings page", () => {
       path: "/opt/android-sdk",
       source: "localProperties",
       variable: null,
+      applied: true,
       gradlePath: null,
       missing: ["platforms;android-36"],
       installCommand: 'sdkmanager "platforms;android-36"',
@@ -82,6 +95,7 @@ describe("Android settings page", () => {
       path: "/opt/android-sdk",
       source: "localProperties",
       variable: null,
+      applied: true,
       gradlePath: null,
       missing: [],
       installCommand: null,
@@ -95,6 +109,7 @@ describe("Android settings page", () => {
       path: "/opt/android-sdk",
       source: "environment",
       variable: "ANDROID_SDK_ROOT",
+      applied: true,
       gradlePath: null,
       missing: [],
       installCommand: null,
@@ -108,6 +123,7 @@ describe("Android settings page", () => {
       path: "/chosen",
       source: "setting",
       variable: null,
+      applied: true,
       gradlePath: "/opt/other-sdk",
       missing: [],
       installCommand: null,
@@ -117,13 +133,54 @@ describe("Android settings page", () => {
     );
   });
 
+  it("shows an SDK the project does not get as detected only", async () => {
+    renderPage({
+      path: "/opt/android-sdk",
+      source: "default",
+      variable: null,
+      applied: false,
+      gradlePath: null,
+      missing: [],
+      installCommand: null,
+    });
+    expect(await screen.findByText(/Detected SDK/)).toBeInTheDocument();
+    expect(screen.getByText(/Not applied/)).toBeInTheDocument();
+    expect(screen.queryByText(/SDK in use/)).toBeNull();
+  });
+
+  it("does not call the project's SDK the global setting's", async () => {
+    const answer: AndroidSdkStatus = {
+      path: "/project-sdk",
+      source: "setting",
+      variable: null,
+      applied: true,
+      gradlePath: null,
+      missing: [],
+      installCommand: null,
+    };
+    renderPage(answer, "global");
+    expect(await screen.findByText("This setting")).toBeInTheDocument();
+    const settings = structuredClone(DEFAULT_SETTINGS);
+    settings.languages.android.sdk = "/project-sdk";
+    act(() => useProject.setState({ settings }));
+    expect(await screen.findByText("The project's own setting")).toBeInTheDocument();
+  });
+
   it("tells a failed lookup from a missing SDK, and retries it", async () => {
     const lookup = vi.mocked((await import("@/platform/ipc")).commands.androidSdkStatus);
     lookup.mockResolvedValueOnce({
       status: "error",
       error: { kind: "unavailable", message: "x", data: null },
     } as never);
-    renderPage({ path: null, source: null, variable: null, gradlePath: null, missing: [], installCommand: null });
+    renderPage({
+      path: null,
+      source: null,
+      variable: null,
+      applied: true,
+      gradlePath: null,
+      missing: [],
+      installCommand: null,
+    });
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t look up the Android SDK.");
     expect(screen.getByRole("alert")).not.toHaveTextContent("No Android SDK was found.");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
