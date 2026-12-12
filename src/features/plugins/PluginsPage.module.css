@@ -541,7 +541,8 @@
   min-height: 28px;
   padding: 0 4px 0 10px;
 }
-.item + .item {
+.item + .item,
+.secretRow + .secretRow {
   border-top: 1px solid var(--border);
 }
 .itemMain {
@@ -551,6 +552,46 @@
   color: var(--fg);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.secretRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2);
+}
+.secretInfo,
+.secretControls,
+.secretActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.secretInfo {
+  flex: 1 1 14em;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+.secretStatus {
+  flex: none;
+  white-space: nowrap;
+}
+.secretControls {
+  flex: 1 1 20em;
+  flex-wrap: wrap;
+}
+.secretControls input {
+  flex: 1 1 6em;
+}
+.secretActions {
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+}
+.secretRow > .error {
+  flex-basis: 100%;
+  margin-top: 0;
 }
 
 /* Permission dialog and notices */
