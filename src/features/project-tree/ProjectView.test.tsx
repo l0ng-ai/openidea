@@ -866,35 +866,75 @@ describe("ProjectView", () => {
     });
   });
 
-  it("follows Save As with Always Select Opened File even when the editor handle stays mounted", async () => {
-    let path = "untitled:1";
-    let changed!: () => void;
-    provideEditorService({
-      activeInput: () => ({ path }),
-      onActiveInputChange: (fn: () => void) => {
-        changed = fn;
-        return () => {};
-      },
-    } as never);
-    const active = { ctx: { path, doc: 7 } };
+  it.each(["README.md", "new.ts", "src/new.ts"])(
+    "follows Save As to %s before the file watcher catches up",
+    async (file) => {
+      let path = "untitled:1";
+      let changed!: () => void;
+      provideEditorService({
+        activeInput: () => ({ path }),
+        onActiveInputChange: (fn: () => void) => {
+          changed = fn;
+          return () => {};
+        },
+      } as never);
+      const active = { ctx: { path, doc: 7 } };
+      const { rows, row } = setup();
+      try {
+        await waitFor(() => expect(rows()).toContain("README.md"));
+        act(() => {
+          setViewOption("autoscrollFromSource", true);
+          useEditorRegistry.setState({ active } as never);
+        });
+        if (file.startsWith("src/")) {
+          act(() => useProjectTree.setState({ expanded: new Set([ROOT, ROOT + "/src"]) }));
+          await waitFor(() => expect(rows()).toContain("App.kt"));
+        }
+        // Save As writes to disk before the watcher refreshes this already loaded folder.
+        path = ROOT + "/" + file;
+        fs.onChange = undefined;
+        if (file !== "README.md") await fs.createFile(path);
+        act(() => {
+          useDocMeta.setState({ [path]: { doc: 7 } } as never);
+          changed?.();
+        });
+        await waitFor(() => expect(row(file.split("/").pop()!)).toHaveAttribute("aria-selected", "true"));
+      } finally {
+        act(() => {
+          setViewOption("autoscrollFromSource", false);
+          useEditorRegistry.setState({ active: null });
+          useDocMeta.setState({}, true);
+        });
+      }
+    },
+  );
+
+  it("does not reveal a previous tab after a slow directory refresh", async () => {
     const { rows, row } = setup();
+    const listing = deferred<void>();
+    const focus = (path: string) => act(() => useEditorRegistry.setState({ active: { ctx: { path } } } as never));
     try {
       await waitFor(() => expect(rows()).toContain("README.md"));
-      act(() => {
-        setViewOption("autoscrollFromSource", true);
-        useEditorRegistry.setState({ active } as never);
+      fs.onChange = undefined;
+      await fs.createFile(ROOT + "/new.ts");
+      const read = fs.readDir.bind(fs);
+      const refresh = vi.spyOn(fs, "readDir").mockImplementationOnce(async (dir) => {
+        await listing.promise;
+        return read(dir);
       });
-      act(() => {
-        path = "/w/acme/README.md";
-        useDocMeta.setState({ [path]: { doc: 7 } } as never);
-        changed?.();
-      });
+      act(() => setViewOption("autoscrollFromSource", true));
+      focus(ROOT + "/new.ts");
+      expect(refresh).toHaveBeenCalledWith(ROOT);
+      focus(ROOT + "/README.md");
       await waitFor(() => expect(row("README.md")).toHaveAttribute("aria-selected", "true"));
+      await act(async () => listing.resolve());
+      await waitFor(() => expect(rows()).toContain("new.ts"));
+      expect(row("README.md")).toHaveAttribute("aria-selected", "true");
     } finally {
+      listing.resolve();
       act(() => {
         setViewOption("autoscrollFromSource", false);
         useEditorRegistry.setState({ active: null });
-        useDocMeta.setState({}, true);
       });
     }
   });
