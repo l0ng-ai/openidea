@@ -21,6 +21,7 @@ import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { effectiveRoots } from "@/platform/languageSettings";
 import { openExternalUrl } from "@/platform/openUrl";
+import { ipcPath } from "@/platform/paths";
 import { basename, useProject } from "@/platform/project";
 import { attachedProjectOf, currentDetectedRoots, currentRoots, useProjectRoots } from "@/platform/projectRoots";
 import { copyText, fileIconName } from "@/ui";
@@ -47,7 +48,18 @@ import {
   type PullRequestAssetState,
   type RemoteItemMeta,
 } from "./sessionAssetsModel";
-import { lookupLinkedWorktrees, lookupSymbols, symbolLookupPlan, symbolsForTask, symbolTargets } from "./symbolLinks";
+import { useAgents } from "./store";
+import { conversationContextTiers, folderPathHint } from "./symbolContext";
+import {
+  contextLookupRoots,
+  lookupLinkedWorktrees,
+  lookupRepoRoots,
+  lookupSymbolsAcross,
+  nestedReposUnder,
+  symbolLookupPlan,
+  symbolsForTask,
+  symbolTargets,
+} from "./symbolLinks";
 import { originRemoteUrl } from "./originRemote";
 import styles from "./Session.module.css";
 
@@ -303,12 +315,63 @@ function observeMarkdownSymbols(el: Element, onVisible: () => void): () => void 
   };
 }
 
-function mentionedPaths(root: HTMLElement): string[] {
-  const codePaths = [...root.querySelectorAll("code")].map((code) => pathLink(code.textContent ?? "", "")?.path);
-  const linkPaths = [...root.querySelectorAll("a[href]")].map(
-    (anchor) => fileHref(anchor.getAttribute("href") ?? "", "")?.path,
-  );
-  return [...codePaths, ...linkPaths].filter((path): path is string => !!path);
+function mentionedPaths(
+  root: HTMLElement,
+  cwd: string,
+  home: string | null,
+  nestedRepos: readonly string[],
+): { files: string[]; contextPaths: string[] } {
+  const files: string[] = [];
+  const contextPaths: string[] = [];
+  const seenFiles = new Set<string>();
+  const seenContext = new Set<string>();
+  const addFile = (path: string | undefined) => {
+    if (!path || seenFiles.has(path)) return;
+    seenFiles.add(path);
+    files.push(path);
+  };
+  const addContext = (path: string | null | undefined) => {
+    if (!path || seenContext.has(path)) return;
+    seenContext.add(path);
+    contextPaths.push(path);
+  };
+  const normCwd = ipcPath(cwd).replace(/\/+$/, "");
+  const foldCase = /^[A-Za-z]:\//.test(normCwd) || normCwd.startsWith("//");
+  const repoByName = new Map<string, string>();
+  const prefix = normCwd ? (normCwd.endsWith("/") ? normCwd : `${normCwd}/`) : "";
+  for (const repo of nestedRepos) {
+    if (!prefix) continue;
+    const match = foldCase ? repo.toLowerCase().startsWith(prefix.toLowerCase()) : repo.startsWith(prefix);
+    if (!match) continue;
+    const rel = repo.slice(prefix.length);
+    if (rel && !rel.includes("/")) repoByName.set(foldCase ? rel.toLowerCase() : rel, repo);
+  }
+  for (const code of root.querySelectorAll("code")) {
+    if (code.parentElement?.tagName === "PRE") continue;
+    const text = code.textContent ?? "";
+    const relFile = pathLink(text, "", home)?.path;
+    if (relFile) {
+      addFile(relFile);
+      addContext(pathLink(text, cwd, home)?.path);
+      continue;
+    }
+    const dir = folderPathHint(text, cwd, home);
+    if (dir) {
+      addContext(dir);
+      continue;
+    }
+    const trimmed = text.trim();
+    const repo = repoByName.get(foldCase ? trimmed.toLowerCase() : trimmed);
+    if (repo) addContext(repo);
+  }
+  for (const anchor of root.querySelectorAll("a[href]")) {
+    const href = anchor.getAttribute("href") ?? "";
+    const relFile = fileHref(href, "", home)?.path;
+    if (relFile && !relFile.endsWith("/")) addFile(relFile);
+    const resolved = fileHref(href, cwd, home)?.path;
+    if (resolved) addContext(resolved.replace(/\/+$/, ""));
+  }
+  return { files, contextPaths };
 }
 
 /** Cached GitHub `owner/repo` per workspace root so PR/Issue clicks know if an item is local. */
@@ -398,29 +461,45 @@ async function linkSymbols(
   root: HTMLElement,
   spans: HTMLElement[],
   cwd: string,
+  home: string | null,
   taskProjectRoot?: string | null,
   isolation?: AgentTask["isolation"],
+  sessionKey?: string,
+  entryIndex?: number,
   onRetrySpan?: (code: HTMLElement) => void,
 ) {
   const plan = buildLookupPlan(cwd, taskProjectRoot, isolation);
   if (!plan.within) return;
   const expectedPlanKey = planSignature(plan);
+  const project = useProject.getState().project;
+  const repoRoots = plan.remapTo ? [] : await lookupRepoRoots(project?.root ?? cwd);
+  const nestedRepos = nestedReposUnder(cwd, repoRoots);
+  const entries = sessionKey ? useAgents.getState().entries.get(sessionKey) : undefined;
+  const conversation = conversationContextTiers(entries, entryIndex, cwd, home);
+  const mentioned = mentionedPaths(root, cwd, home, nestedRepos);
+  const lookupFolders = contextLookupRoots(plan, cwd, mentioned.contextPaths, conversation, repoRoots);
+  if (!lookupFolders.length) return;
   const refs = spans.map((code) => symbolRefs.get(code)!);
-  const answers = lookupSymbols(
-    plan.within,
+  const answers = lookupSymbolsAcross(
+    lookupFolders,
     refs.map((ref) => ref.name),
   );
   let wtLookup = plan.remapTo ? await lookupLinkedWorktrees(plan.sourceRoot) : { ok: true, worktrees: [] };
   if (plan.remapTo && !wtLookup.ok) wtLookup = await lookupLinkedWorktrees(plan.sourceRoot);
   const unverifiedMembers = wtLookup.ok ? [] : (useProject.getState().project?.workspace?.projects ?? []);
-  const mentioned = mentionedPaths(root);
+  const contextTiers = [...conversation.currentTurn, ...conversation.priorTurns];
+  const targetContext = {
+    replyPaths: mentioned.contextPaths,
+    tiers: contextTiers,
+    repoRoots,
+  };
   await Promise.all(
     spans.map(async (code, at) => {
       if (await fileChecks.get(code)) return;
       const ref = refs[at]!;
       const raw = await answers.get(ref.name)!;
       const found = symbolsForTask(raw, plan, wtLookup.worktrees, unverifiedMembers);
-      const targets = symbolTargets(ref, found, mentioned, cwd);
+      const targets = symbolTargets(ref, found, mentioned.files, cwd, targetContext);
       if (!code.isConnected || planSignature(buildLookupPlan(cwd, taskProjectRoot, isolation)) !== expectedPlanKey) {
         return;
       }
@@ -638,6 +717,8 @@ export function Markdown({
   cwd,
   projectRoot,
   isolation,
+  sessionKey,
+  entryIndex,
   onDiagramDrawn,
   boardPost,
 }: {
@@ -649,6 +730,10 @@ export function Markdown({
   projectRoot?: string | null;
   /** Task isolation mode (`task.isolation`), so worktrees inside `projectRoot` remap to `cwd`. */
   isolation?: AgentTask["isolation"];
+  /** Conversation entries key (`task.id` or `entriesKey(task.id, subagent.id)`) for turn/session context. */
+  sessionKey?: string;
+  /** Index of this entry inside the session's entries list, used to scope context to the current turn first. */
+  entryIndex?: number;
   /** A diagram drew after the message rendered: the conversation may follow the end. */
   onDiagramDrawn?: () => void;
 }) {
@@ -754,7 +839,9 @@ export function Markdown({
     };
     const lookUp = (spans: HTMLElement[]) => {
       spans.forEach((span) => looked.current.add(span));
-      if (spans.length) void linkSymbols(root, spans, cwd, projectRoot, isolation, scheduleRetry);
+      if (spans.length) {
+        void linkSymbols(root, spans, cwd, home, projectRoot, isolation, sessionKey, entryIndex, scheduleRetry);
+      }
     };
     const timer = setTimeout(() => {
       const spans = [...root.querySelectorAll<HTMLElement>("code")].filter(
@@ -778,7 +865,20 @@ export function Markdown({
       if (retryTimer !== null) clearTimeout(retryTimer);
       unobserve?.();
     };
-  }, [text, cwd, projectRoot, isolation, project, projectStructure, rootsProject, detectedRoots, attachedRoots]);
+  }, [
+    text,
+    cwd,
+    home,
+    projectRoot,
+    isolation,
+    sessionKey,
+    entryIndex,
+    project,
+    projectStructure,
+    rootsProject,
+    detectedRoots,
+    attachedRoots,
+  ]);
   // Mermaid diagrams: before paint, so cached ones don't flash their source. Only a
   // draw that lands after the render needs the follow — cached ones are in place by
   // the time the conversation's own render pass scrolls.

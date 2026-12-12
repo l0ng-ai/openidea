@@ -1,8 +1,19 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { SymbolKind, SymbolMatch } from "@/platform/ipc";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import type { AgentEntry } from "@/bindings";
+import { emitLocalIdeEvent, type SymbolKind, type SymbolMatch } from "@/platform/ipc";
 import { symbolRef } from "./conversation";
-import { inTaskFolder, lookupSymbols, symbolLookupPlan, symbolsForTask, symbolTargets } from "./symbolLinks";
+import { conversationContextTiers, extractCommandPaths, folderPathHint } from "./symbolContext";
+import {
+  contextLookupRoots,
+  inTaskFolder,
+  lookupRepoRoots,
+  lookupSymbols,
+  resetSymbolLinksForTests,
+  symbolLookupPlan,
+  symbolsForTask,
+  symbolTargets,
+} from "./symbolLinks";
 
 const symbol = (
   name: string,
@@ -21,7 +32,10 @@ const symbol = (
   indices: [],
 });
 
-afterEach(clearMocks);
+afterEach(() => {
+  clearMocks();
+  resetSymbolLinksForTests();
+});
 
 describe("symbolTargets", () => {
   const views = [symbol("FooView", "/repo/web/view.ts"), symbol("FooView", "/repo/app/view.ts")];
@@ -282,5 +296,173 @@ describe("lookupSymbols", () => {
     const requested = Array.from({ length: 2001 }, (_, i) => `Name${i}`);
     const found = lookupSymbols("/large", requested);
     expect((await found.get("Name0"))!.map((match) => match.name)).toEqual(["Name0"]);
+  });
+});
+
+describe("conversation context and parent-folder narrowing", () => {
+  const user = (text: string, attachments: string[] = []): AgentEntry => ({
+    type: "user",
+    text,
+    attachments,
+    steered: false,
+  });
+  const tool = (opts: { locations?: string[]; diffs?: string[]; command?: string; title?: string }): AgentEntry => ({
+    type: "tool",
+    id: "t",
+    kind: opts.command ? "execute" : "read",
+    title: opts.title ?? "",
+    status: "completed",
+    locations: opts.locations ?? [],
+    output: null,
+    diffs: (opts.diffs ?? []).map((path) => ({ path, added: 1, removed: 0 })),
+    command: opts.command ?? null,
+  });
+
+  it("extracts folder hints, cd, and git -C targets", () => {
+    expect(folderPathHint("openidea-iroh-p2p/", "/all")).toBe("/all/openidea-iroh-p2p");
+    expect(folderPathHint(".local/wt-foo/src", "/all")).toBe("/all/.local/wt-foo/src");
+    expect(folderPathHint("bi-stream", "/all")).toBeNull();
+    expect(extractCommandPaths("cd openidea-iroh-p2p && cargo test", "/all")).toEqual(["/all/openidea-iroh-p2p"]);
+    expect(extractCommandPaths("git -C /all/openidea-web-tabs status", "/all")).toEqual(["/all/openidea-web-tabs"]);
+  });
+
+  it("partitions context paths into current turn and recent prior turns newest first", () => {
+    const entries: AgentEntry[] = [
+      user("Inspect `openidea/src/old.rs`"),
+      tool({ locations: ["/all/openidea/src/old.rs"] }),
+      { type: "agent", text: "Done inspecting." },
+      user("Fix PR in openidea-iroh-p2p", ["openidea-iroh-p2p/Cargo.toml"]),
+      tool({ command: "git -C openidea-iroh-p2p diff", diffs: ["openidea-iroh-p2p/src-tauri/src/quinn.rs"] }),
+      { type: "agent", text: "Run `sync_plugin_packages`." },
+    ];
+    expect(conversationContextTiers(entries, 5, "/all")).toEqual({
+      currentTurn: [
+        [
+          "/all/openidea-iroh-p2p/src-tauri/src/quinn.rs",
+          "/all/openidea-iroh-p2p",
+          "/all/openidea-iroh-p2p/Cargo.toml",
+        ],
+      ],
+      priorTurns: [["/all/openidea/src/old.rs"]],
+    });
+  });
+
+  it("narrows parent-folder lookup roots to active nested repos while respecting hidden worktrees", () => {
+    const plan = symbolLookupPlan({ cwd: "/all", taskProjectRoot: "/all", isolation: "local", windowRoot: "/all" });
+    const repos = ["/all/openidea", "/all/openidea-iroh-p2p", "/all/openidea-web-tabs"];
+
+    // Active repo in current turn (+ loose file directly in `/all`) scopes the query directly.
+    expect(
+      contextLookupRoots(
+        plan,
+        "/all",
+        [],
+        { currentTurn: [["/all/notes.md", "/all/openidea-iroh-p2p/src-tauri/src/quinn.rs"]], priorTurns: [] },
+        repos,
+      ),
+    ).toEqual(["/all/openidea-iroh-p2p"]);
+
+    // No paths in current turn -> uses most recent prior turn's repo.
+    expect(
+      contextLookupRoots(
+        plan,
+        "/all",
+        [],
+        {
+          currentTurn: [],
+          priorTurns: [["/all/openidea-iroh-p2p/src-tauri/src/quinn.rs"], ["/all/openidea/src/a.rs"]],
+        },
+        repos,
+      ),
+    ).toEqual(["/all/openidea-iroh-p2p"]);
+
+    // Current turn in a hidden/unlisted worktree must NOT fall back to an older turn's VCS repo.
+    expect(
+      contextLookupRoots(
+        plan,
+        "/all",
+        [],
+        {
+          currentTurn: [["/all/.local/wt-fix/src-tauri/src/quinn.rs"]],
+          priorTurns: [["/all/openidea-iroh-p2p/src-tauri/src/quinn.rs"]],
+        },
+        repos,
+      ),
+    ).toEqual(["/all"]);
+
+    // Single-repo project keeps its normal lookup root.
+    const singlePlan = symbolLookupPlan({ cwd: "/repo", windowRoot: "/repo" });
+    expect(
+      contextLookupRoots(singlePlan, "/repo", ["/repo/src/a.ts"], { currentTurn: [], priorTurns: [] }, ["/repo"]),
+    ).toEqual(["/repo"]);
+  });
+
+  it("narrows duplicate sibling checkouts via VCS roots and suffix inference without collapsing a single repo", () => {
+    const ref = symbolRef("sync_plugin_packages")!;
+    const candidates = [
+      symbol("sync_plugin_packages", "/all/.dogfood-worktree/src-tauri/src/remote_dev.rs", "function"),
+      symbol("sync_plugin_packages", "/all/.local/wt-fix/src-tauri/src/remote_dev.rs", "function"),
+      symbol("sync_plugin_packages", "/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs", "function"),
+      symbol("sync_plugin_packages", "/all/openidea/src-tauri/src/remote_dev.rs", "function"),
+    ];
+    const repos = ["/all/openidea", "/all/openidea-iroh-p2p"];
+
+    // Known VCS repo in reply or turn context wins.
+    expect(
+      symbolTargets(ref, candidates, [], "/all", {
+        tiers: [["/all/openidea-iroh-p2p/src-tauri/src/quinn.rs"]],
+        repoRoots: repos,
+      }).map((s) => s.path),
+    ).toEqual(["/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs"]);
+
+    // Hidden worktree not in vcsRoots narrows via duplicate-checkout suffix inference and beats prior turn's repo.
+    expect(
+      symbolTargets(ref, candidates, [], "/all", {
+        tiers: [["/all/.local/wt-fix/src/features/agents/symbolLinks.ts"], ["/all/openidea/src/main.rs"]],
+        repoRoots: repos,
+      }).map((s) => s.path),
+    ).toEqual(["/all/.local/wt-fix/src-tauri/src/remote_dev.rs"]);
+
+    // In a single repo, touching an unrelated sibling file does NOT hide genuine multiple definitions.
+    const singleRepoViews = [symbol("BarView", "/repo/src/bar.ts"), symbol("BarView", "/repo/web/bar.ts")];
+    expect(
+      symbolTargets(symbolRef("BarView")!, singleRepoViews, [], "/repo", {
+        tiers: [["/repo/src/other.ts"]],
+        repoRoots: ["/repo"],
+      }).map((s) => s.path),
+    ).toEqual(["/repo/src/bar.ts", "/repo/web/bar.ts"]);
+
+    // Touching the exact file in the current turn DOES prefer that file.
+    expect(
+      symbolTargets(symbolRef("BarView")!, singleRepoViews, [], "/repo", {
+        tiers: [["/repo/web/bar.ts"]],
+        repoRoots: ["/repo"],
+      }).map((s) => s.path),
+    ).toEqual(["/repo/web/bar.ts"]);
+  });
+
+  it("caches vcsRoots per window root and invalidates on projectRootsChanged / vcsChanged", async () => {
+    let calls = 0;
+    mockWindows("main");
+    mockIPC((cmd) => {
+      if (cmd !== "vcs_roots") return null;
+      calls++;
+      return [{ root: "/all/openidea", unavailable: false }];
+    });
+    expect(await lookupRepoRoots("/all")).toEqual(["/all/openidea"]);
+    expect(await lookupRepoRoots("/all")).toEqual(["/all/openidea"]);
+    expect(calls).toBe(1);
+
+    emitLocalIdeEvent({ type: "vcsChanged", root: "/all/openidea" });
+    expect(await lookupRepoRoots("/all")).toEqual(["/all/openidea"]);
+    expect(calls).toBe(1);
+
+    emitLocalIdeEvent({ type: "vcsChanged", root: "/all" });
+    expect(await lookupRepoRoots("/all")).toEqual(["/all/openidea"]);
+    expect(calls).toBe(2);
+
+    emitLocalIdeEvent({ type: "projectRootsChanged", root: "/all" });
+    expect(await lookupRepoRoots("/all")).toEqual(["/all/openidea"]);
+    expect(calls).toBe(3);
   });
 });

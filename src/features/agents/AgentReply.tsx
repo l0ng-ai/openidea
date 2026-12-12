@@ -12,6 +12,8 @@ export function AgentReply({
   streaming,
   cwd,
   task,
+  sessionKey,
+  entryIndex,
   reply,
   turnCount = 0,
   onDiagramDrawn,
@@ -21,6 +23,8 @@ export function AgentReply({
   streaming?: boolean;
   cwd: string;
   task?: RowTask;
+  sessionKey?: string;
+  entryIndex?: number;
   reply?: ReplyTurn;
   turnCount?: number;
   onDiagramDrawn?: () => void;
@@ -35,6 +39,8 @@ export function AgentReply({
         cwd={cwd}
         projectRoot={task?.projectRoot}
         isolation={task?.isolation}
+        sessionKey={sessionKey ?? task?.id}
+        entryIndex={entryIndex}
         onDiagramDrawn={onDiagramDrawn}
       />
       {actions && text.trim() && (

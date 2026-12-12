@@ -4,8 +4,9 @@
  */
 import { call, commands, isTauri, onIdeEvent, type SymbolMatch } from "@/platform/ipc";
 import type { RootFolder } from "@/platform/languageSettings";
-import { ipcPath } from "@/platform/paths";
+import { ipcPath, isAbsolutePath } from "@/platform/paths";
 import type { SymbolRef } from "./conversation";
+import type { ConversationContext } from "./symbolContext";
 
 /** Index answers by the folder they were asked in, then by name. */
 const answers = new Map<string, Map<string, Promise<SymbolMatch[]>>>();
@@ -22,6 +23,14 @@ export interface LinkedWorktreesResult {
   ok: boolean;
   worktrees: string[];
 }
+
+/** Discovered VCS roots per open window root, invalidated on root/repo topology changes. */
+const repoRootsCache = new Map<string, Promise<string[]>>();
+const MAX_REPO_ROOT_CACHES = 8;
+let repoRootsSubscribed = false;
+
+/** Maximum active nested repositories queried individually before falling back to `plan.within`. */
+const MAX_SCOPED_REPOS = 3;
 
 /** Conventional folders excluded from indexing for agent worktrees (`AGENT_WORKTREE_DIRS` in `ide-host`). */
 const AGENT_WORKTREE_DIRS = [".worktrees", ".claude/worktrees"] as const;
@@ -255,6 +264,212 @@ export function symbolLookupPlan(scope: SymbolLookupScope): SymbolLookupPlan {
   return makePlan(sourceRoot, sourceRoot, cwd, scope, rootsBase);
 }
 
+/** Clears symbol, VCS-root, and worktree lookup caches; for unit tests only. */
+export function resetSymbolLinksForTests() {
+  answers.clear();
+  repoRootsCache.clear();
+  worktreesCache.clear();
+}
+
+function ensureRepoRootsSubscription() {
+  if (repoRootsSubscribed || typeof onIdeEvent !== "function") return;
+  try {
+    onIdeEvent("projectRootsChanged", () => repoRootsCache.clear());
+    onIdeEvent("vcsChanged", (event) => {
+      const changed = normalizeFolder(event.root);
+      for (const key of repoRootsCache.keys()) {
+        if (sameFolder(key, changed)) repoRootsCache.delete(key);
+      }
+    });
+    repoRootsSubscribed = true;
+  } catch {
+    // Ignore when running under mockIPC without Tauri window metadata.
+  }
+}
+
+/**
+ * Known VCS repository / worktree roots for the open project, cached per window root.
+ * Used when a session's `cwd` is a non-git parent directory containing sibling checkouts.
+ */
+export function lookupRepoRoots(windowRoot: string): Promise<string[]> {
+  const key = normalizeFolder(windowRoot);
+  if (!key || !isTauri() || typeof commands.vcsRoots !== "function") return Promise.resolve([]);
+  ensureRepoRootsSubscription();
+  const cached = repoRootsCache.get(key);
+  if (cached) {
+    repoRootsCache.delete(key);
+    repoRootsCache.set(key, cached);
+    return cached;
+  }
+  if (repoRootsCache.size >= MAX_REPO_ROOT_CACHES) repoRootsCache.delete(repoRootsCache.keys().next().value!);
+  const req = call(commands.vcsRoots()).then(
+    (roots) => {
+      if (!Array.isArray(roots)) {
+        repoRootsCache.delete(key);
+        return [];
+      }
+      return roots
+        .filter((r) => r && !r.unavailable && typeof r.root === "string")
+        .map((r) => normalizeFolder(r.root))
+        .filter(Boolean);
+    },
+    () => {
+      repoRootsCache.delete(key);
+      return [];
+    },
+  );
+  repoRootsCache.set(key, req);
+  return req;
+}
+
+/** Innermost repository root in `repoRoots` equal to or containing `path`, or `null`. */
+function ownerRepo(path: string, repoRoots: readonly string[]): string | null {
+  const normalized = normalizeFolder(path);
+  if (!normalized || !repoRoots.length) return null;
+  let best: string | null = null;
+  for (const root of repoRoots) {
+    if ((sameFolder(root, normalized) || under(root, normalized)) && (!best || root.length > best.length)) {
+      best = root;
+    }
+  }
+  return best;
+}
+
+function resolveContextPaths(paths: readonly string[], cwd: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of paths) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const normalized = isAbsolutePath(trimmed)
+      ? normalizeFolder(trimmed)
+      : joinFolder(cwd, trimmed.replace(/^(?:\.\/)+/, ""));
+    const key = compareKey(normalized);
+    if (!normalized || seen.has(key)) continue;
+    seen.add(key);
+    out.push(normalized);
+  }
+  return out;
+}
+
+/** True when `path` lies inside a subfolder below `cwd` (not a loose file directly in `cwd`). */
+function inSubfolderUnder(cwd: string, path: string, knownRepos: readonly string[]): boolean {
+  const rel = relativeUnder(cwd, path);
+  if (!rel) return false;
+  return rel.includes("/") || knownRepos.some((repo) => sameFolder(repo, path));
+}
+
+function inspectReposInPaths(
+  paths: readonly string[],
+  cwd: string,
+  nestedRepos: readonly string[],
+): { repos: string[]; hasUnlistedSubfolder: boolean; hasSubfolder: boolean } {
+  const resolved = resolveContextPaths(paths, cwd);
+  const repos: string[] = [];
+  const seen = new Set<string>();
+  let hasUnlistedSubfolder = false;
+  let hasSubfolder = false;
+  for (const path of resolved) {
+    if (!under(cwd, path)) continue;
+    const repo = ownerRepo(path, nestedRepos);
+    if (repo) {
+      hasSubfolder = true;
+      if (!seen.has(repo)) {
+        seen.add(repo);
+        repos.push(repo);
+      }
+      continue;
+    }
+    if (inSubfolderUnder(cwd, path, nestedRepos)) {
+      hasSubfolder = true;
+      hasUnlistedSubfolder = true;
+    }
+  }
+  return { repos, hasUnlistedSubfolder, hasSubfolder };
+}
+
+/** Repository roots strictly inside `cwd`, using OS-appropriate path normalization. */
+export function nestedReposUnder(cwd: string, repoRoots: readonly string[]): string[] {
+  const normCwd = normalizeFolder(cwd);
+  if (!normCwd || !repoRoots.length) return [];
+  return repoRoots.map(normalizeFolder).filter((repo) => !!repo && under(normCwd, repo));
+}
+
+/**
+ * When a session's `cwd` is a non-git parent folder containing nested repositories/worktrees,
+ * narrows the `find_symbols_named` lookup root(s) to the repository(ies) active in the current
+ * reply/turn (or most recent prior turn). Avoids both sibling-worktree noise and the per-name
+ * backend cap truncating the active checkout behind alphabetically earlier checkouts.
+ */
+export function contextLookupRoots(
+  plan: SymbolLookupPlan,
+  cwd: string,
+  replyPaths: readonly string[],
+  conversation: ConversationContext,
+  repoRoots: readonly string[],
+): string[] {
+  if (!plan.within) return [];
+  if (plan.remapTo || !repoRoots.length) return [plan.within];
+  const normCwd = normalizeFolder(cwd);
+  if (!normCwd || !sameFolder(plan.within, normCwd)) return [plan.within];
+  const normalizedRepos = repoRoots.map(normalizeFolder).filter(Boolean);
+  if (ownerRepo(normCwd, normalizedRepos)) return [plan.within];
+  const nestedRepos = normalizedRepos.filter((repo) => under(normCwd, repo));
+  if (!nestedRepos.length) return [plan.within];
+
+  const currentPaths = [...replyPaths, ...conversation.currentTurn.flat()];
+  const current = inspectReposInPaths(currentPaths, normCwd, nestedRepos);
+  if (current.hasSubfolder) {
+    if (!current.hasUnlistedSubfolder && current.repos.length >= 1 && current.repos.length <= MAX_SCOPED_REPOS) {
+      return current.repos;
+    }
+    return [plan.within];
+  }
+
+  for (const tier of conversation.priorTurns) {
+    const prior = inspectReposInPaths(tier, normCwd, nestedRepos);
+    if (!prior.hasSubfolder) continue;
+    if (!prior.hasUnlistedSubfolder && prior.repos.length >= 1 && prior.repos.length <= MAX_SCOPED_REPOS) {
+      return prior.repos;
+    }
+    return [plan.within];
+  }
+
+  return [plan.within];
+}
+
+/** Runs `lookupSymbols` across one or more folders and merges unique matches per name. */
+export function lookupSymbolsAcross(
+  folders: readonly string[],
+  names: Iterable<string>,
+): Map<string, Promise<SymbolMatch[]>> {
+  const uniqueFolders = [...new Set(folders.map(normalizeFolder).filter(Boolean))];
+  const wanted = [...new Set(names)];
+  if (!uniqueFolders.length) return new Map(wanted.map((name) => [name, Promise.resolve([])]));
+  if (uniqueFolders.length === 1) return lookupSymbols(uniqueFolders[0]!, wanted);
+  const perFolder = uniqueFolders.map((folder) => lookupSymbols(folder, wanted));
+  const merged = new Map<string, Promise<SymbolMatch[]>>();
+  for (const name of wanted) {
+    merged.set(
+      name,
+      Promise.all(perFolder.map((map) => map.get(name)!)).then((groups) => {
+        const out: SymbolMatch[] = [];
+        const seen = new Set<string>();
+        for (const group of groups) {
+          for (const item of group) {
+            const key = `${compareKey(ipcPath(item.path))}:${item.range.start.line}:${item.range.start.col}:${item.kind}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(item);
+          }
+        }
+        return out;
+      }),
+    );
+  }
+  return merged;
+}
+
 /** The index's symbols named exactly each of `names` inside `within`; one request for the names not asked before. */
 export function lookupSymbols(within: string, names: Iterable<string>): Map<string, Promise<SymbolMatch[]>> {
   const key = normalizeFolder(within);
@@ -297,15 +512,69 @@ function preferred(symbols: SymbolMatch[], ...preferences: Array<(symbol: Symbol
   }, symbols);
 }
 
+export interface SymbolTargetContext {
+  /** Paths (files or folders) mentioned in the current reply, resolved against `cwd`. */
+  replyPaths?: readonly string[];
+  /** Ordered context-path tiers from closest to farthest (current turn, then prior turns newest first). */
+  tiers?: readonly (readonly string[])[];
+  /** Known VCS repository / worktree roots from `vcsRoots()`. */
+  repoRoots?: readonly string[];
+}
+
 /**
- * The definitions `ref` names among `symbols` (same name, kind, container and file), the
- * ones in a file the reply names first, then the ones in the task's folder `cwd`.
+ * Infers each candidate's checkout root when sibling copies under `cwd` define the same symbol
+ * at the same relative path of at least 2 segments (e.g. `.../src-tauri/src/remote_dev.rs`).
+ * Handles hidden/unlisted worktrees (like `.dogfood-worktree` or `.local/wt-*`) that `vcsRoots` skips.
+ */
+function inferredCheckoutRoots(pool: readonly SymbolMatch[], cwd: string): Map<SymbolMatch, string> {
+  const fold = isWindowsPath(cwd);
+  const segKey = (seg: string) => (fold ? seg.toLowerCase() : seg);
+  const entries = pool
+    .map((symbol) => {
+      const rel = relativeUnder(cwd, symbol.path);
+      return rel ? { symbol, rel, segs: rel.split("/") } : null;
+    })
+    .filter((entry): entry is { symbol: SymbolMatch; rel: string; segs: string[] } => !!entry);
+
+  const roots = new Map<SymbolMatch, string>();
+  for (let i = 0; i < entries.length; i++) {
+    const a = entries[i]!;
+    let bestSuffix = 0;
+    for (let j = 0; j < entries.length; j++) {
+      if (i === j) continue;
+      const b = entries[j]!;
+      if (compareKey(a.rel) === compareKey(b.rel)) continue;
+      let common = 0;
+      while (
+        common < a.segs.length - 1 &&
+        common < b.segs.length - 1 &&
+        segKey(a.segs[a.segs.length - 1 - common]!) === segKey(b.segs[b.segs.length - 1 - common]!)
+      ) {
+        common++;
+      }
+      if (common > bestSuffix) bestSuffix = common;
+    }
+    if (bestSuffix >= 2) {
+      roots.set(a.symbol, joinFolder(cwd, a.segs.slice(0, a.segs.length - bestSuffix).join("/")));
+    }
+  }
+  return roots;
+}
+
+/**
+ * The definitions `ref` names among `symbols` (same name, kind, container and file), preferring:
+ * 1. a file named in the reply,
+ * 2. a file touched/mentioned in the current turn or recent prior turns,
+ * 3. the active repository / worktree root (from `vcsRoots`, or duplicate-checkout prefix inference
+ *    for unlisted worktrees in a parent folder),
+ * 4. the task's folder `cwd`.
  */
 export function symbolTargets(
   ref: SymbolRef,
   symbols: readonly SymbolMatch[],
   mentioned: readonly string[],
   cwd: string,
+  context?: SymbolTargetContext,
 ): SymbolMatch[] {
   const exact = symbols.filter(
     (symbol) =>
@@ -314,11 +583,79 @@ export function symbolTargets(
       (!ref.container || symbol.container?.split(/\.|::/).pop() === ref.container) &&
       (!ref.file || matchesPath(symbol.path, ref.file)),
   );
-  return preferred(
-    exact,
-    (symbol) => mentioned.some((path) => matchesPath(symbol.path, path)),
-    (symbol) => under(cwd, symbol.path),
-  );
+  if (exact.length <= 1) return exact;
+
+  let pool = preferred(exact, (symbol) => mentioned.some((path) => matchesPath(symbol.path, path)));
+  if (pool.length <= 1) return pool;
+
+  const tiers = context?.tiers ?? [];
+  for (const tier of tiers) {
+    pool = preferred(pool, (symbol) => tier.some((path) => matchesPath(symbol.path, path)));
+    if (pool.length <= 1) return pool;
+  }
+
+  const normCwd = normalizeFolder(cwd);
+  const repoRoots = (context?.repoRoots ?? []).map(normalizeFolder).filter(Boolean);
+  const enclosingRepo = normCwd ? ownerRepo(normCwd, repoRoots) : null;
+  const nestedRepos = normCwd ? repoRoots.filter((repo) => under(normCwd, repo)) : [];
+  const allTiers: readonly (readonly string[])[] = [
+    ...(context?.replyPaths?.length ? [context.replyPaths] : mentioned.length ? [mentioned] : []),
+    ...tiers,
+  ];
+
+  if (repoRoots.length && allTiers.length) {
+    for (const tier of allTiers) {
+      const resolved = resolveContextPaths(tier, normCwd);
+      const tierRepos = new Set<string>();
+      let hasUnlistedSubfolder = false;
+      for (const path of resolved) {
+        const repo = ownerRepo(path, repoRoots);
+        if (repo) {
+          tierRepos.add(repo);
+        } else if (normCwd && inSubfolderUnder(normCwd, path, nestedRepos)) {
+          hasUnlistedSubfolder = true;
+        }
+      }
+      if (tierRepos.size > 0 && !hasUnlistedSubfolder) {
+        const narrowed = pool.filter((symbol) => {
+          const repo = ownerRepo(symbol.path, repoRoots);
+          return !!repo && tierRepos.has(repo);
+        });
+        if (narrowed.length) {
+          pool = narrowed;
+          break;
+        }
+      } else if (hasUnlistedSubfolder) {
+        break;
+      }
+    }
+  }
+  if (pool.length <= 1) return pool;
+
+  if (!enclosingRepo && normCwd && allTiers.length) {
+    const candidateRepos = new Set(pool.map((symbol) => ownerRepo(symbol.path, repoRoots)).filter(Boolean));
+    const allInOneKnownRepo = candidateRepos.size === 1 && pool.every((symbol) => !!ownerRepo(symbol.path, repoRoots));
+    if (!allInOneKnownRepo) {
+      const checkoutRoots = inferredCheckoutRoots(pool, normCwd);
+      const distinctRoots = new Set([...checkoutRoots.values()].map(compareKey));
+      if (distinctRoots.size >= 2) {
+        for (const tier of allTiers) {
+          const inCwd = resolveContextPaths(tier, normCwd).filter((path) => under(normCwd, path));
+          if (!inCwd.length) continue;
+          const narrowed = pool.filter((symbol) => {
+            const root = checkoutRoots.get(symbol);
+            return !!root && inCwd.some((path) => sameFolder(root, path) || under(root, path));
+          });
+          if (narrowed.length) {
+            pool = narrowed;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return preferred(pool, (symbol) => under(normCwd, symbol.path));
 }
 
 /**
