@@ -50,6 +50,7 @@ import {
   hideNativeScrollbar,
   lazyComponent,
   selectableText,
+  useSelectionBoundary,
 } from "@/ui";
 import {
   FIND_CURRENT_HIGHLIGHT,
@@ -805,6 +806,7 @@ function MarkdownPreview({
     typeof markup === "string" ? hasMathMarkup(markup) : markup.some((block) => hasMathMarkup(block.html));
   const renderSvg = hasMath ? use(loadSvgRenderer()) : null;
   const ref = useRef<HTMLDivElement>(null);
+  useSelectionBoundary(ref);
   const shortcutFocus = useRef(false);
   const setShortcutFocus = useCallback((focused: boolean) => {
     if (shortcutFocus.current === focused) return;
