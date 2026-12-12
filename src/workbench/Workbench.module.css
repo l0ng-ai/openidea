@@ -117,6 +117,7 @@
 /* Islands frame; the project colour washes in from the Project widget's icon (IDEA project gradient),
    or from the top-left corner while the toolbar has no Project widget (`projectGradient.ts`). */
 .framed {
+  --workbench-background-image: var(--background-image);
   background:
     radial-gradient(
       600px 300px at var(--project-gradient-x, 0) 0,
@@ -124,20 +125,6 @@
       transparent
     ),
     var(--bg-frame);
-}
-
-/* Settings › Appearance › Background Image (variables from the settings runtime). */
-.framed::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: var(--z-background-image);
-  pointer-events: none;
-  background-image: var(--background-image, none);
-  background-size: var(--background-image-size, cover);
-  background-repeat: var(--background-image-repeat, no-repeat);
-  background-position: var(--background-image-position, center);
-  opacity: var(--background-image-opacity, 0);
 }
 
 /* LightEdit: the editor as the only island, inset like the project frame's. */

@@ -4,6 +4,7 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { formatDateTime } from "@/platform/dateFormat";
+import { canOpenWithSystemApp } from "@/platform/fileManager";
 import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import {
   bindingsFor,
@@ -86,7 +87,7 @@ import {
   useMenuSlotItems,
 } from "@/workbench/contributions";
 import { evaluateWhen, useContextKeys } from "@/platform/context";
-import { useToolWindowLayout } from "@/workbench/toolwindows/store";
+import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import {
   aggregateCheck,
   buildChangeTree,
@@ -289,9 +290,7 @@ export function CommitToolWindow() {
 export function StashContent({ tab, toolWindow = "commit" }: { tab: CommitTab; toolWindow?: "commit" | "git" }) {
   const anyGit = useAnyGit();
   const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf) && anyGit;
-  const anchor = useToolWindowLayout(
-    (s) => s.placements[toolWindow]?.anchor ?? (toolWindow === "git" ? "bottom" : "left"),
-  );
+  const anchor = useToolWindowPanelAnchor(toolWindow, toolWindow === "git" ? "bottom" : "left");
   const orientation = anchor === "bottom" ? "horizontal" : "vertical";
   if (combine)
     return (
@@ -427,8 +426,8 @@ export function listMenu(id: string, active: boolean, files: readonly FileStatus
 /** Whether the change leaves the file in the working tree. */
 const onDisk = existsOnDisk;
 
-/** The working-tree path to resolve a Project-tree presentation icon from, or null when absent on disk. */
-function presentationPath(node: ChangeNode): string | null {
+/** The working-tree path of a file row that still exists on disk. */
+function onDiskFilePath(node: ChangeNode): string | null {
   if (node.type !== "file" || ignoredDirectory(node) || node.files[0]?.dir || !node.path || node.kind === "deleted")
     return null;
   if (node.files[0] && !onDisk(node.files[0])) return null;
@@ -480,15 +479,32 @@ export function nodeMenu(
       { kind: "action", action: "vcs.showDiffInNewWindow", arg: data },
     ];
   }
+  const associatedPaths = [
+    ...new Set(
+      nodes
+        .map(onDiskFilePath)
+        .filter((path) => path !== null)
+        .map(stripSlash),
+    ),
+  ];
+  const openInAssociatedApp: MenuItem | null = canOpenWithSystemApp()
+    ? {
+        kind: "action",
+        action: "project.openWithAssociatedApp",
+        arg: associatedPaths,
+        disabled: !associatedPaths.length,
+      }
+    : null;
   if (nodes.some((node) => node.group === "ignored")) {
     const items: MenuItem[] = [];
     if (first?.path) {
-      items.push(
-        ignoredDirectory(first)
-          ? { kind: "action", action: "project.revealInFinder", arg: first.path }
-          : { label: "Jump to Source", icon: "external-link", run: () => jumpToChangeSource(first) },
-      );
+      if (ignoredDirectory(first)) {
+        items.push({ kind: "action", action: "project.revealInFinder", arg: first.path });
+      } else {
+        items.push({ label: "Jump to Source", icon: "external-link", run: () => jumpToChangeSource(first) });
+      }
     }
+    if (openInAssociatedApp && associatedPaths.length) items.push(openInAssociatedApp);
     if (deletable.length) {
       items.push({ label: "Delete…", icon: "trash", run: () => void deleteFiles(deletable) });
     }
@@ -660,6 +676,7 @@ export function nodeMenu(
       disabled: !first?.path || first.kind === "deleted" || !!first.files[0]?.dir,
       run: () => first && jumpToChangeSource(first),
     },
+    ...(openInAssociatedApp ? [openInAssociatedApp] : []),
     { label: "Copy Path", icon: "copy", run: () => copyChangePaths(nodes, "absolute") },
     { label: "Copy File Name", icon: "copy", run: () => copyChangePaths(nodes, "name") },
     ...(staging ? [] : [{ kind: "separator" as const }, ...fileActions, ...stageActions]),
@@ -759,14 +776,15 @@ function useCommitChecks() {
   const staging = useStagingArea();
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
   // Which roots have an index decides how their files are included.
+  const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   const kinds = useVcs((s) => s.kinds);
   return useMemo(
     () =>
       dialogList
         ? dialogListChecks(status, root, lists, userChecks, dialogList)
-        : inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll),
+        : inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll, includeByDefault),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- inclusionChecks reads the kinds from the store
-    [status, root, lists, userChecks, staging, allowCommitAll, kinds, dialogList],
+    [status, root, lists, userChecks, staging, allowCommitAll, includeByDefault, kinds, dialogList],
   );
 }
 
@@ -886,7 +904,7 @@ export function LocalChangesView() {
   const preview = useCommit((s) => s.diffPreview);
   const path = useCommit((s) => (s.selection.length === 1 ? s.selection[0] : null));
   const working = usePreviewDiff("local", path);
-  const anchor = useToolWindowLayout((s) => s.placements.git?.anchor ?? "bottom");
+  const anchor = useToolWindowPanelAnchor("git", "bottom");
   return (
     <SplitGroup
       orientation={anchor === "bottom" ? "horizontal" : "vertical"}
@@ -1465,7 +1483,7 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                   },
                 }),
             };
-            const iconPath = presentationPath(n);
+            const iconPath = onDiskFilePath(n);
             return (
               <span
                 className={clsx(styles.nodeRow, n.type === "group" && dropTarget === n.changelist && styles.dropTarget)}
@@ -1629,6 +1647,7 @@ export interface CommitRunner {
  */
 export function useCommitRunner(included: number, onCommitted?: () => void): CommitRunner {
   const amend = useCommit((s) => s.amend);
+  const git = useCommitTargetsGit();
   const merging = useVcs((s) => s.branch?.operation === "merge");
   const [emptyError, setEmptyError] = useState(false);
   const busy = useCommit((s) => !!s.operation);
@@ -1649,7 +1668,13 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   return {
     emptyError,
     clearEmptyError: () => setEmptyError(false),
-    canCommit: hasAvailableRepo && hasRepository && (included > 0 || amend || merging) && !busy && !loadingAmend,
+    canCommit:
+      hasAvailableRepo &&
+      hasRepository &&
+      (included > 0 || amend || merging) &&
+      !busy &&
+      !loadingAmend &&
+      (!amend || git),
     run,
   };
 }
@@ -1724,7 +1749,7 @@ export function CommitMessageField({
   return (
     <>
       <div className={styles.commitBar}>
-        {git && (
+        {(git || amend) && (
           <Checkbox checked={amend} disabled={!hasAvailableRepo} onChange={(v) => void setAmend(v)} label="Amend" />
         )}
         {git && chooseAmendTarget && amendRoot && <AmendTargetMenu root={amendRoot} />}
@@ -1967,10 +1992,13 @@ function CommitPanel({ included }: { included: number }) {
   const root = useVcs((s) => s.root);
   const checks = useCommit((s) => s.checks);
   const lists = useChangelists((s) => s.state);
+  const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
+  const kinds = useVcs((s) => s.kinds);
   // Git's Commit All: not when a working copy's file is what was chosen (a mixed project).
   const commitAll = useMemo(
-    () => staging && allowCommitAll && commitsAll(status, root ?? "", lists, checks, allowCommitAll),
-    [staging, allowCommitAll, status, root, lists, checks],
+    () => staging && allowCommitAll && commitsAll(status, root ?? "", lists, checks, allowCommitAll, includeByDefault),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitsAll reads the kinds from the store
+    [staging, allowCommitAll, status, root, lists, checks, includeByDefault, kinds],
   );
 
   return (

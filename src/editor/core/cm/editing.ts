@@ -1315,9 +1315,8 @@ export const toggleCase: Command = (view) => {
     const t = targets[state.selection.ranges.indexOf(r)];
     if (!t) return { range: r };
     const insert = caseOf(state, t.from, t.to, lower);
-    const range = r.empty
-      ? EditorSelection.range(t.from, t.from + insert.length)
-      : EditorSelection.range(r.anchor, r.head);
+    const end = t.from + insert.length;
+    const range = r.anchor > r.head ? EditorSelection.range(end, t.from) : EditorSelection.range(t.from, end);
     return { changes: { from: t.from, to: t.to, insert }, range };
   });
   view.dispatch(state.update(tr, { userEvent: "input.case" }));

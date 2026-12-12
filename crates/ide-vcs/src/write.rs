@@ -1,4 +1,4 @@
-//! Operations delegated to the git CLI (all writes, plus blame and textual diffs).
+//! Git mutations, blame and textual diffs.
 
 use crate::TextEncoding;
 use crate::case_rename;
@@ -16,7 +16,8 @@ use gix::bstr::{BStr, ByteSlice};
 use ide_core::error::{ErrorData, ErrorKind, PushDivergence};
 use ide_core::workflow_settings::{FetchTagsMode, GitAnnotateMovement, GitAnnotateSettings};
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const UNCOMMITTED_AUTHOR: &str = "Not Committed Yet";
@@ -554,6 +555,197 @@ pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()>
         .map(str::to_owned)
         .collect();
     run_paths(r, &["rm", "--cached", "-q", "--ignore-unmatch"], &added)
+}
+
+/// The cache-tree and the entry offsets can be rebuilt after a move. Every other extension
+/// needs to be preserved, including those that Gitoxide's reader skips.
+fn rebuildable_index_extensions(mut extensions: &[u8]) -> bool {
+    while !extensions.is_empty() {
+        let Some((signature, data)) = extensions.split_first_chunk::<4>() else { return false };
+        let Some((len, data)) = data.split_first_chunk::<4>() else { return false };
+        if !matches!(signature, b"TREE" | b"EOIE" | b"IEOT") {
+            return false;
+        }
+        let Some(rest) = data.get(u32::from_be_bytes(*len) as usize..) else { return false };
+        extensions = rest;
+    }
+    true
+}
+
+/// A file or folder the IDE moved keeps its index entries under the new name, as `git mv` would
+/// have: an added file stays added (also intent-to-add), a committed one shows as renamed, and
+/// staged content stays staged. Left as they were: paths Git does not track, entries whose new
+/// path the index already has (or has a file above or below), conflicted entries (`git mv` refuses
+/// those), entries whose file was already gone from disk or is now a folder, entries marked
+/// skip-worktree or assume-unchanged, intent-to-add entries whose file turned into a symlink or
+/// back, what lies behind a symlink or inside another repository, and submodules (their
+/// `.gitmodules` would need moving).
+/// With `only`, just the entries at those paths move. Returns where the moved entries went.
+pub(crate) fn move_index_entries(
+    r: &Repo,
+    from: &Path,
+    to: &Path,
+    only: Option<&HashSet<PathBuf>>,
+) -> IdeResult<Vec<PathBuf>> {
+    use gix::index::{
+        entry::{Flags, Mode, Stage, Stat},
+        write::{Extensions, Options},
+    };
+    fn under<'a>(path: &'a [u8], dir: &[u8]) -> Option<&'a [u8]> {
+        path.strip_prefix(dir).filter(|rest| rest.is_empty() || rest.starts_with(b"/"))
+    }
+    let from = r.given_rel_path(from)?;
+    let to = r.given_rel_path(to)?;
+    if from.is_empty() || to.is_empty() || from == to || only.is_some_and(HashSet::is_empty) {
+        return Ok(Vec::new());
+    }
+    let repo = r.gix()?;
+    let fold = crate::repo::ignores_case(&repo);
+    let key = |path: &[u8]| if fold { path.to_ascii_lowercase() } else { path.to_vec() };
+    let index_path = repo.index_path();
+    if !index_path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    // Hold Git's normal index lock from the planning read until publication so a concurrent
+    // stage cannot be overwritten by a move planned from an earlier index.
+    let _status_writes = crate::index_writes::lock();
+    let mut lock =
+        gix::lock::File::acquire_to_update_resource(&index_path, gix::lock::acquire::Fail::Immediately, None, 0)
+            .map_err(gx)?;
+    let mut index = repo.open_index().map_err(gx)?;
+    // Only the source uses the index's spelling. The destination keeps the requested casing.
+    let from = if fold { crate::repo::index_spelling(&index, &from).unwrap_or(from) } else { from };
+    if from == to {
+        return Ok(Vec::new());
+    }
+    let moved_link = std::fs::symlink_metadata(r.abs_path(&to)).is_ok_and(|m| m.file_type().is_symlink());
+    // What stays in the index: the entries that are not moving, and the folders above them.
+    let mut staying = std::collections::HashSet::new();
+    let mut staying_dirs = std::collections::HashSet::new();
+    for path in index.entries().iter().map(|e| e.path(&index)).filter(|path| under(path, from.as_bytes()).is_none()) {
+        let path = key(path);
+        for (i, _) in path.iter().enumerate().filter(|(_, b)| **b == b'/') {
+            staying_dirs.insert(path[..i].to_vec());
+        }
+        staying.insert(path);
+    }
+    // A folder on the way that is a symlink or another repository is not where the entry's file
+    // went, nor where it came from.
+    let crossed = |rel: &str| {
+        Path::new(rel).ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()).any(|p| {
+            let abs = r.abs_path(&p.to_string_lossy());
+            abs.join(".git").exists() || std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink())
+        })
+    };
+    if crossed(&from) {
+        return Ok(Vec::new());
+    }
+    let mut removed = HashSet::new();
+    let mut replacements = Vec::new();
+    let mut moved = Vec::new();
+    for (position, entry) in index.entries().iter().enumerate() {
+        let path: &[u8] = entry.path(&index);
+        let Some(rest) = under(path, from.as_bytes()) else { continue };
+        if only.is_some_and(|only| !only.contains(&r.abs_path(&String::from_utf8_lossy(path)))) {
+            continue;
+        }
+        if entry.stage() != Stage::Unconflicted {
+            return Ok(Vec::new());
+        }
+        let new = [to.as_bytes(), rest].concat();
+        let Ok(new_rel) = std::str::from_utf8(&new) else { continue };
+        let taken = staying_dirs.contains(&key(&new))
+            || Path::new(new_rel)
+                .ancestors()
+                .filter(|p| !p.as_os_str().is_empty())
+                .any(|p| staying.contains(&key(p.to_string_lossy().as_bytes())));
+        let Ok(meta) = std::fs::symlink_metadata(r.abs_path(new_rel)) else { continue };
+        let hidden = entry.flags.intersects(Flags::SKIP_WORKTREE | Flags::ASSUME_VALID);
+        // An intent-to-add entry still describes the working file and must match its kind.
+        let retyped = entry.flags.contains(Flags::INTENT_TO_ADD)
+            && (entry.mode == Mode::SYMLINK) != meta.file_type().is_symlink();
+        if taken
+            || hidden
+            || retyped
+            || entry.mode == Mode::COMMIT
+            || meta.is_dir()
+            || (moved_link && !rest.is_empty())
+            || crossed(new_rel)
+        {
+            continue;
+        }
+        moved.push(r.abs_path(new_rel));
+        removed.insert(position);
+        replacements.push((new, entry.id, entry.flags, entry.mode));
+    }
+    if replacements.is_empty() {
+        return Ok(moved);
+    }
+    if index.link().is_some() || index.is_sparse() {
+        return Err(IdeError::unavailable("The Git index uses a split or sparse representation"));
+    }
+
+    // Require a lossless round trip of the entry data so the writer cannot drop unsupported
+    // flags or change an index version it cannot write. Check the extension bytes separately
+    // because their caches may have a different encoding even when the entries are identical.
+    let original = std::fs::read(&index_path)?;
+    let hash = repo.object_hash();
+    let skip_hash = original.ends_with(hash.null().as_bytes());
+    let options = Options { extensions: Extensions::None, skip_hash };
+    let mut encoded = Vec::with_capacity(original.len());
+    index.write_to(&mut encoded, options).map_err(gx)?;
+    let entries_end = encoded.len() - hash.len_in_bytes();
+    let extension_end = original.len().saturating_sub(hash.len_in_bytes());
+    if original.get(..entries_end) != Some(&encoded[..entries_end])
+        || !original.get(entries_end..extension_end).is_some_and(rebuildable_index_extensions)
+    {
+        return Err(IdeError::unavailable("The Git index cannot be rewritten without losing information"));
+    }
+
+    index.remove_entries(|position, _, _| removed.contains(&position));
+    let original_timestamp = index.timestamp();
+    for entry in index.entries_mut() {
+        // Once the index has a newer timestamp, Git won't check the contents of a racily clean
+        // entry unless its cached stat data differs. Allow for Git builds that compare whole seconds.
+        if entry.stat.is_racy(original_timestamp, Default::default()) {
+            entry.stat.size = 0;
+        }
+    }
+    for (path, id, flags, mode) in replacements {
+        // Clear the stat cache so any unstaged changes at the new path are compared with its staged blob.
+        index.dangerously_push_entry(Stat::default(), id, flags, mode, path.as_bstr());
+    }
+    index.sort_entries();
+    // Both the old and new parent trees need rebuilding.
+    index.remove_tree();
+    encoded.clear();
+    index.write_to(&mut encoded, options).map_err(gx)?;
+    let permissions = std::fs::metadata(&index_path)?.permissions();
+    lock.with_mut(|out| {
+        out.write_all(&encoded)?;
+        out.set_permissions(permissions)?;
+        out.sync_all()
+    })?;
+    lock.commit().map_err(gx)?;
+    Ok(moved)
+}
+
+impl Repo {
+    /// [`Backend::file_moved`](crate::Backend::file_moved) for Git, limited to the entries at
+    /// `only` when given (an undo takes back just what the move carried). Returns where the
+    /// moved entries went.
+    pub fn move_index_entries(
+        &self,
+        from: &Path,
+        to: &Path,
+        only: Option<&HashSet<PathBuf>>,
+    ) -> IdeResult<Vec<PathBuf>> {
+        let _scope = self.execution_scope();
+        if !crate::execution_allowed() {
+            return Ok(Vec::new());
+        }
+        move_index_entries(self, from, to, only)
+    }
 }
 
 pub(crate) fn stage_patch(r: &Repo, patch: &str, encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>) -> IdeResult<()> {

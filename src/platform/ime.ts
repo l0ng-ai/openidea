@@ -17,11 +17,19 @@ function isPlainTextField(target: EventTarget | null): boolean {
  * Keeps IME keys away from every handler of an `<input>` / `<textarea>`. Each handler that
  * reacts to Enter, arrows or Escape must otherwise guard with {@link isImeKey} itself, and
  * the ones that forget run the key that picks a candidate (Replace, run a line, check out a
- * branch, commit a cell edit). Default actions are untouched, so the input method still works.
+ * branch, commit a cell edit). On Windows, CodeMirror's keymap can also consume a commit key
+ * when there is no active composition, inserting a newline before the committed text reaches
+ * the editor. Keep that key away from the keymap while leaving native editing and IME events alone.
  */
-export function installImeKeyGuard(target: Window = window): () => void {
+export function installImeKeyGuard(target: Window = window, { windowsEditorCommits = false } = {}): () => void {
   const onKeyDown = (e: KeyboardEvent) => {
-    if (isImeKey(e) && isPlainTextField(e.target)) e.stopImmediatePropagation();
+    if (!isImeKey(e)) return;
+    const commitInEditor =
+      windowsEditorCommits &&
+      !e.isComposing &&
+      e.target instanceof Element &&
+      e.target.closest('.cm-content[contenteditable="true"]');
+    if (isPlainTextField(e.target) || commitInEditor) e.stopImmediatePropagation();
   };
   target.addEventListener("keydown", onKeyDown, true);
   return () => target.removeEventListener("keydown", onKeyDown, true);

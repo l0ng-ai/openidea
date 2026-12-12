@@ -500,7 +500,9 @@ impl ProjectIndex {
 
     /// Symbols named exactly one of `names` whose file is inside `root`, at most `limit` per name.
     pub fn symbols_named_any(&self, names: &[String], root: &Path, limit: usize) -> Vec<SymbolMatch> {
-        matching::symbols_named_any(&self.shared.data.read(), names, root, limit)
+        // The index uses filesystem spelling, while a saved session may use a path alias.
+        let canonical = dunce::canonicalize(root).ok();
+        matching::symbols_named_any(&self.shared.data.read(), names, canonical.as_deref().unwrap_or(root), limit)
     }
 
     /// Incrementally re-indexes changed paths (called from the vfs watcher).

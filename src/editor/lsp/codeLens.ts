@@ -300,6 +300,8 @@ class UsagesLensPlugin {
   private cacheDoc: Text | null = null;
   private outline: { doc: Text; items: OutlineItem[]; targets: LensTarget[] } | null = null;
   private generation = 0;
+  private activeGeneration: number | null = null;
+  private viewportChanged = false;
   private pending = new Set<RequestId>();
   /** Keys whose count came back incomplete (the server was indexing): not shown, asked again once it settles. */
   private incomplete = new Set<string>();
@@ -385,11 +387,18 @@ class UsagesLensPlugin {
   update(u: ViewUpdate) {
     // A re-shown tab ran nothing while hidden, and its counts may have been
     // invalidated meanwhile; when they are cached the pass only redraws.
-    if (u.docChanged || u.viewportChanged || shownAgain(u)) this.refresh();
+    if (u.docChanged) this.refresh();
+    else if (u.viewportChanged || shownAgain(u)) {
+      // Scrolling and layout changes don't invalidate references. Keep the current
+      // batch's counts and look at the latest viewport once they come back.
+      if (this.activeGeneration === this.generation) this.viewportChanged = true;
+      else this.schedule();
+    }
   }
 
   private cancel() {
     this.generation++;
+    this.viewportChanged = false;
     for (const id of this.pending) void commands.cancelRequest(id).catch(() => {});
     this.pending.clear();
   }
@@ -415,6 +424,10 @@ class UsagesLensPlugin {
       return;
     }
     const gen = this.generation;
+    if (this.activeGeneration === gen) {
+      this.viewportChanged = true;
+      return;
+    }
     const usagesWanted = usagesEnabled() && !isLibrarySource(doc);
     const usages = usagesWanted && !usagesBackoff.active(doc.doc);
     const authors = authorEnabled() && !doc.virtual;
@@ -436,6 +449,7 @@ class UsagesLensPlugin {
       this.retries = new Map();
       this.cacheDoc = text;
     }
+    this.activeGeneration = gen;
     try {
       if (this.outline?.doc !== text) {
         const items = await lspRequest(() => commands.docOutline(doc.doc), wanted);
@@ -512,6 +526,7 @@ class UsagesLensPlugin {
           }),
         );
         if (!wanted()) return;
+        if (this.viewportChanged) break;
       }
       if (unavailable) usagesBackoff.mark(doc.doc);
       if (retry) this.schedule();
@@ -596,6 +611,14 @@ class UsagesLensPlugin {
         const shown = view.state.field(lensField).lenses;
         if (shown.some((l) => l.placeholder))
           view.dispatch({ effects: setLenses.of(shown.filter((l) => !l.placeholder)) });
+      }
+    } finally {
+      if (this.activeGeneration === gen) {
+        this.activeGeneration = null;
+        if (this.viewportChanged && wanted() && !this.closed) {
+          this.viewportChanged = false;
+          this.schedule();
+        }
       }
     }
   }

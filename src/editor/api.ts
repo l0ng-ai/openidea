@@ -44,6 +44,7 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { cornerInset } from "@/editor/core/cm/cornerInset";
 export { iconAreaSource, mapLineStart, type IconAreaSource } from "@/editor/core/cm/iconArea";
 export { lineNumberOption, setLineNumberOptions, type LineNumberOptions } from "@/editor/core/cm/lineNumberOptions";
+export { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 export {
   invalidateNavigationProviders,
   navigationEpoch,
@@ -63,6 +64,8 @@ export { offsetsToRange, offsetToPos, posToOffset, rangeToOffsets, textEditsToCh
 
 /** Documents above this size (UTF-16 units) skip per-line decorations. */
 export const HEAVY_LIMIT = 8_000_000;
+
+export { sqlEditorLanguage } from "./sqlEditorLanguage";
 
 export interface EditorDocContext {
   doc: number;
@@ -559,7 +562,7 @@ export function editorCorner(view: EditorView): HTMLElement {
   Object.assign(el.style, {
     position: "absolute",
     top: "4px",
-    right: "16px",
+    right: "calc(var(--cm-overview-width, 12px) + 4px)",
     zIndex: "5",
     display: "flex",
     alignItems: "center",

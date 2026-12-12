@@ -958,9 +958,12 @@ async fn refresh_library_archives(
         .unwrap_or_default()
     };
     for (doc, uri) in changed {
-        match lsp.virtual_document(&uri).await {
-            Ok(vd) => {
-                if let Err(e) = documents.replace_virtual(doc, &vd.text, &vd.encoding, vd.has_bom) {
+        match lsp.refresh_virtual(doc, &uri).await {
+            Ok(content) => {
+                let vd = content.document;
+                if let Err(e) =
+                    documents.replace_virtual_from(doc, &vd.text, &vd.encoding, vd.has_bom, content.provider)
+                {
                     tracing::debug!("refreshing {uri}: {e}");
                 }
             }

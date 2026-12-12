@@ -642,8 +642,23 @@ export function WebView({
       } | null;
       if (m?.tag !== FRAME_TAG) return;
       if (m.focus === true) {
-        const host = frame.current.ownerDocument;
-        if (host.activeElement === frame.current && host.hasFocus()) notifyFocusElement(frame.current);
+        const tryNotify = (): boolean => {
+          const f = frame.current;
+          if (!f) return true;
+          const host = f.ownerDocument;
+          if (host.activeElement === f && host.hasFocus()) {
+            notifyFocusElement(f);
+            return true;
+          }
+          return false;
+        };
+        // WebKit can fire iframe `pointerdown` slightly before updating `host.activeElement`;
+        // retry on the microtask and next frame while keeping the `activeElement` guard intact.
+        if (!tryNotify()) {
+          queueMicrotask(() => {
+            if (!tryNotify()) requestAnimationFrame(() => void tryNotify());
+          });
+        }
       } else if (m.key && typeof m.key === "object") {
         // A shortcut the page didn't handle: as if pressed on the frame, for the IDE's keymap. The
         // page can post one at any time and can take the focus, but it cannot fake the user's own
@@ -651,6 +666,7 @@ export function WebView({
         const host = frame.current.ownerDocument;
         const activation = host.defaultView?.navigator.userActivation;
         if (host.activeElement !== frame.current || !host.hasFocus() || (activation && !activation.isActive)) return;
+        notifyFocusElement(frame.current);
         const k = m.key as KeyboardEventInit;
         const init: KeyboardEventInit = {};
         for (const f of ["key", "code"] as const) if (typeof k[f] === "string") init[f] = k[f];

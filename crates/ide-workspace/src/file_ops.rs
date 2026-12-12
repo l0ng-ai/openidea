@@ -28,7 +28,7 @@ pub fn rename(from: &Path, to: &Path) -> IdeResult<()> {
     move_files(&moves)
 }
 
-pub(crate) fn expand_moves(moves: &[FileMove]) -> IdeResult<Vec<FileMove>> {
+pub fn expand_moves(moves: &[FileMove]) -> IdeResult<Vec<FileMove>> {
     let expanded = project::expand_moves(moves)?;
     validate_moves(&expanded)?;
     Ok(expanded)

@@ -1337,7 +1337,7 @@ echo 'openjdk version 1.8'
         configure_jdtls(&mut plain, Path::new("/p"), Path::new("/data"), &[], None, None, JDTLS_MIN_JAVA, &[], None);
         let data = |c: &LanguageServerConfig| c.args[c.args.iter().position(|a| a == "-data").unwrap() + 1].clone();
         assert_ne!(data(&cfg), data(&plain), "a separate workspace, so everything is rebuilt with the agent");
-        let patched = Path::new("/managed/lombok-1.18.48-openidea.3.jar");
+        let patched = Path::new("/managed/lombok-1.18.48-openidea.4.jar");
         let mut fixed = jdtls();
         configure_jdtls(
             &mut fixed,
@@ -1361,7 +1361,7 @@ echo 'openjdk version 1.8'
             None,
             JDTLS_MIN_JAVA,
             &[],
-            Some(Path::new("/managed/lombok-1.18.48-openidea.2.jar")),
+            Some(Path::new("/managed/lombok-1.18.48-openidea.3.jar")),
         );
         assert_ne!(
             data(&previous),

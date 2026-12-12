@@ -7,6 +7,7 @@
  * the drawn diagram hides the code block, and `onDiagramDrawn` lets the conversation
  * follow the end when a diagram draws after the last streamed chunk.
  */
+import type { AgentTask } from "@/bindings";
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
@@ -18,8 +19,11 @@ import { executeAction } from "@/platform/actions";
 import { takeDetachedHtml } from "@/platform/detachedDocument";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { effectiveRoots } from "@/platform/languageSettings";
 import { openExternalUrl } from "@/platform/openUrl";
+import { ipcPath } from "@/platform/paths";
 import { basename, useProject } from "@/platform/project";
+import { attachedProjectOf, currentDetectedRoots, currentRoots, useProjectRoots } from "@/platform/projectRoots";
 import { copyText, fileIconName } from "@/ui";
 import { editorService, type DeclarationChoice } from "@/workbench/contributions";
 import { hasMermaid, renderMermaidIn } from "@/features/viewers/markdown/mermaid";
@@ -44,7 +48,18 @@ import {
   type PullRequestAssetState,
   type RemoteItemMeta,
 } from "./sessionAssetsModel";
-import { inTaskFolder, lookupSymbols, symbolTargets } from "./symbolLinks";
+import { useAgents } from "./store";
+import { conversationContextTiers, folderPathHint } from "./symbolContext";
+import {
+  contextLookupRoots,
+  lookupLinkedWorktrees,
+  lookupRepoRoots,
+  lookupSymbolsAcross,
+  nestedReposUnder,
+  symbolLookupPlan,
+  symbolsForTask,
+  symbolTargets,
+} from "./symbolLinks";
 import { originRemoteUrl } from "./originRemote";
 import styles from "./Session.module.css";
 
@@ -246,8 +261,12 @@ const symbolRefs = new WeakMap<Element, SymbolRef>();
 const fileChecks = new WeakMap<Element, Promise<boolean>>();
 /** Inline code naming a symbol defined in several places: the chooser's targets. */
 const choices = new WeakMap<Element, DeclarationChoice[]>();
+/** Inline code spans currently linked by `linkSymbols` (as opposed to existing-file `pathLink`s). */
+const symbolLinked = new WeakSet<Element>();
 /** How long a reply's text stays unchanged before its symbols are looked up. */
 const SETTLE_MS = 400;
+/** Backoff delays (ms) when retrying symbol links after transient worktree enumeration failures. */
+const WORKTREE_RETRY_DELAYS_MS = [1000, 3000, 8000] as const;
 
 /**
  * Shared IntersectionObserver for Markdown symbol resolution: observes each `<Markdown>`
@@ -296,12 +315,68 @@ function observeMarkdownSymbols(el: Element, onVisible: () => void): () => void 
   };
 }
 
-function mentionedPaths(root: HTMLElement): string[] {
-  const codePaths = [...root.querySelectorAll("code")].map((code) => pathLink(code.textContent ?? "", "")?.path);
-  const linkPaths = [...root.querySelectorAll("a[href]")].map(
-    (anchor) => fileHref(anchor.getAttribute("href") ?? "", "")?.path,
-  );
-  return [...codePaths, ...linkPaths].filter((path): path is string => !!path);
+function mentionedPaths(
+  root: HTMLElement,
+  cwd: string,
+  home: string | null,
+  nestedRepos: readonly string[],
+): { files: string[]; contextPaths: string[] } {
+  const files: string[] = [];
+  const contextPaths: string[] = [];
+  const seenFiles = new Set<string>();
+  const seenContext = new Set<string>();
+  const addFile = (path: string | undefined) => {
+    if (!path || seenFiles.has(path)) return;
+    seenFiles.add(path);
+    files.push(path);
+  };
+  const addContext = (path: string | null | undefined) => {
+    if (!path || seenContext.has(path)) return;
+    seenContext.add(path);
+    contextPaths.push(path);
+  };
+  const normCwd = ipcPath(cwd).replace(/\/+$/, "");
+  const foldCase = /^[A-Za-z]:\//.test(normCwd) || normCwd.startsWith("//");
+  const repoByName = new Map<string, string>();
+  const prefix = normCwd ? (normCwd.endsWith("/") ? normCwd : `${normCwd}/`) : "";
+  for (const repo of nestedRepos) {
+    if (!prefix) continue;
+    const match = foldCase ? repo.toLowerCase().startsWith(prefix.toLowerCase()) : repo.startsWith(prefix);
+    if (!match) continue;
+    const rel = repo.slice(prefix.length);
+    if (rel && !rel.includes("/")) repoByName.set(foldCase ? rel.toLowerCase() : rel, repo);
+  }
+  for (const code of root.querySelectorAll("code")) {
+    if (code.parentElement?.tagName === "PRE") continue;
+    const text = code.textContent ?? "";
+    const symbolFile = symbolRefs.get(code)?.file;
+    if (symbolFile) {
+      addContext(pathLink(symbolFile, cwd, home)?.path);
+      continue;
+    }
+    const relFile = pathLink(text, "", home)?.path;
+    if (relFile) {
+      addFile(relFile);
+      addContext(pathLink(text, cwd, home)?.path);
+      continue;
+    }
+    const dir = folderPathHint(text, cwd, home);
+    if (dir) {
+      addContext(dir);
+      continue;
+    }
+    const trimmed = text.trim();
+    const repo = repoByName.get(foldCase ? trimmed.toLowerCase() : trimmed);
+    if (repo) addContext(repo);
+  }
+  for (const anchor of root.querySelectorAll("a[href]")) {
+    const href = anchor.getAttribute("href") ?? "";
+    const relFile = fileHref(href, "", home)?.path;
+    if (relFile && !relFile.endsWith("/")) addFile(relFile);
+    const resolved = fileHref(href, cwd, home)?.path;
+    if (resolved) addContext(resolved.replace(/\/+$/, ""));
+  }
+  return { files, contextPaths };
 }
 
 /** Cached GitHub `owner/repo` per workspace root so PR/Issue clicks know if an item is local. */
@@ -367,22 +442,95 @@ function isCommitSha(text: string): boolean {
   return /^[0-9a-f]{7,40}$/.test(text) && /[0-9]/.test(text) && /[a-f]/.test(text);
 }
 
-/** Links `spans` of the reply in `root` to their definitions: one index lookup for all their names. */
-async function linkSymbols(root: HTMLElement, spans: HTMLElement[], cwd: string) {
-  const projectRoot = useProject.getState().project?.root ?? cwd;
+function buildLookupPlan(cwd: string, taskProjectRoot?: string | null, isolation?: AgentTask["isolation"]) {
+  const { project } = useProject.getState();
+  const attached = attachedProjectOf(cwd) ?? (taskProjectRoot ? attachedProjectOf(taskProjectRoot) : null);
+  return symbolLookupPlan({
+    cwd,
+    taskProjectRoot,
+    isolation,
+    windowRoot: project?.root,
+    workspaceProjects: project?.workspace?.projects,
+    roots: attached ? effectiveRoots(attached.detected, attached.structure) : currentRoots(),
+    detectedRoots: attached ? attached.detected : currentDetectedRoots(),
+    rootsBase: attached ? attached.root : project?.root,
+  });
+}
+
+function planSignature(plan: ReturnType<typeof symbolLookupPlan>): string {
+  return `${plan.within}\0${plan.sourceRoot}\0${plan.remapTo ?? ""}\0${plan.excludeFromRemap?.join("\0") ?? ""}`;
+}
+
+interface SymbolLinkPass {
+  isCurrent(): boolean;
+  spansForContext(key: string): HTMLElement[];
+  didLookUp(span: HTMLElement): void;
+  retry(): void;
+}
+
+/** Links the reply's pending symbols to their definitions. */
+async function linkSymbols(
+  root: HTMLElement,
+  pass: SymbolLinkPass,
+  cwd: string,
+  home: string | null,
+  taskProjectRoot?: string | null,
+  isolation?: AgentTask["isolation"],
+  sessionKey?: string,
+  entryIndex?: number,
+) {
+  const plan = buildLookupPlan(cwd, taskProjectRoot, isolation);
+  const expectedPlanKey = planSignature(plan);
+  const project = useProject.getState().project;
+  const repoRoots = plan.remapTo || !plan.within ? [] : await lookupRepoRoots(project?.root ?? cwd);
+  if (!pass.isCurrent()) return;
+  const nestedRepos = nestedReposUnder(cwd, repoRoots);
+  const entries = sessionKey ? useAgents.getState().entries.get(sessionKey) : undefined;
+  const conversation = conversationContextTiers(entries, entryIndex, cwd, home);
+  const mentioned = mentionedPaths(root, cwd, home, nestedRepos);
+  const contextTiers = [...conversation.currentTurn, ...conversation.priorTurns];
+  const spans = pass.spansForContext(JSON.stringify([expectedPlanKey, cwd, mentioned, conversation, repoRoots]));
+  if (!spans.length) return;
+  const lookupFolders = contextLookupRoots(plan, cwd, mentioned.contextPaths, conversation, repoRoots);
+  if (!lookupFolders.length) return;
   const refs = spans.map((code) => symbolRefs.get(code)!);
-  const answers = lookupSymbols(
-    projectRoot,
+  const answers = lookupSymbolsAcross(
+    lookupFolders,
     refs.map((ref) => ref.name),
   );
-  const mentioned = mentionedPaths(root);
+  let wtLookup = plan.remapTo ? await lookupLinkedWorktrees(plan.sourceRoot) : { ok: true, worktrees: [] };
+  if (plan.remapTo && !wtLookup.ok) wtLookup = await lookupLinkedWorktrees(plan.sourceRoot);
+  const unverifiedMembers = wtLookup.ok ? [] : (useProject.getState().project?.workspace?.projects ?? []);
+  const targetContext = {
+    replyPaths: mentioned.contextPaths,
+    tiers: contextTiers,
+    repoRoots,
+  };
+  let needsRetry = false;
   await Promise.all(
     spans.map(async (code, at) => {
-      if (await fileChecks.get(code)) return;
+      if (await fileChecks.get(code)) {
+        if (pass.isCurrent()) pass.didLookUp(code);
+        return;
+      }
       const ref = refs[at]!;
-      const found = (await answers.get(ref.name)!).map((symbol) => inTaskFolder(symbol, projectRoot, cwd));
-      const targets = symbolTargets(ref, found, mentioned, cwd);
-      if (!code.isConnected || !targets.length) return;
+      const raw = await answers.get(ref.name)!;
+      const found = symbolsForTask(raw, plan, wtLookup.worktrees, unverifiedMembers);
+      const targets = symbolTargets(ref, found, mentioned.files, cwd, targetContext);
+      if (
+        !pass.isCurrent() ||
+        !code.isConnected ||
+        planSignature(buildLookupPlan(cwd, taskProjectRoot, isolation)) !== expectedPlanKey
+      ) {
+        return;
+      }
+      if (targets.length || wtLookup.ok || !raw.length) {
+        pass.didLookUp(code);
+      } else {
+        needsRetry = true;
+      }
+      if (!targets.length) return;
+      symbolLinked.add(code);
       if (targets.length > 1) {
         code.classList.add(styles.fileLink!);
         choices.set(code, targets);
@@ -392,6 +540,7 @@ async function linkSymbols(root: HTMLElement, spans: HTMLElement[], cwd: string)
       markPath(code, { path, line: range.start.line, col: range.start.col }, cwd, false);
     }),
   );
+  if (needsRetry && pass.isCurrent()) pass.retry();
 }
 
 const COPIED_MS = 2000;
@@ -590,6 +739,10 @@ export function Markdown({
   text,
   streaming = false,
   cwd,
+  projectRoot,
+  isolation,
+  sessionKey,
+  entryIndex,
   onDiagramDrawn,
   boardPost,
 }: {
@@ -597,6 +750,14 @@ export function Markdown({
   streaming?: boolean;
   boardPost?: { seq: number; onJump: (seq: number) => void };
   cwd: string;
+  /** Owning project root recorded on the task (`task.projectRoot`), if any. */
+  projectRoot?: string | null;
+  /** Task isolation mode (`task.isolation`), so worktrees inside `projectRoot` remap to `cwd`. */
+  isolation?: AgentTask["isolation"];
+  /** Conversation entries key (`task.id` or `entriesKey(task.id, subagent.id)`) for turn/session context. */
+  sessionKey?: string;
+  /** Index of this entry inside the session's entries list, used to scope context to the current turn first. */
+  entryIndex?: number;
   /** A diagram drew after the message rendered: the conversation may follow the end. */
   onDiagramDrawn?: () => void;
 }) {
@@ -606,7 +767,7 @@ export function Markdown({
   /** The blocks on screen, so a streamed chunk repaints only the blocks it changed. */
   const painted = useRef<PaintedBlock[]>([]);
   const boardSeq = boardPost?.seq ?? 0;
-  const paintedScope = useRef(`${cwd}\0${home ?? ""}\0${boardSeq}`);
+  const paintedScope = useRef(`${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`);
   /** The last drawing of each mermaid block, stood in while a changed one renders. */
   const diagrams = useRef<Node[]>([]);
   // Diagrams are drawn in the active theme's colours: a theme change redraws them.
@@ -617,7 +778,7 @@ export function Markdown({
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const scope = `${cwd}\0${home ?? ""}\0${boardSeq}`;
+    const scope = `${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`;
     if (paintedScope.current !== scope) {
       clearBlocks(painted.current, 0);
       paintedScope.current = scope;
@@ -627,7 +788,7 @@ export function Markdown({
       painted.current.map((b) => b.source),
     );
     paintBlocks(root, painted.current, sources, cwd, home, images.current, boardSeq);
-  }, [text, cwd, home, boardSeq]);
+  }, [text, cwd, home, boardSeq, projectRoot, isolation]);
   useLayoutEffect(() => {
     const blocks = painted.current;
     return () => clearBlocks(blocks, 0);
@@ -651,39 +812,87 @@ export function Markdown({
     }
   });
   useEffect(() => (ref.current ? referenceHover(ref.current) : undefined), []);
-  /** Symbol spans already looked up (or being looked up). */
+  /** Symbol spans resolved using the last set of reply and session hints. */
   const looked = useRef(new WeakSet<Element>());
-  // Symbols: once the text stops changing (a streamed reply changes its last block on every
-  // chunk), resolve its un-looked-up spans when the Markdown block comes into view.
-  useEffect(() => {
+  const project = useProject((s) => s.project);
+  const projectStructure = useProject((s) => s.settings?.projectStructure);
+  const detectedRoots = useProjectRoots((s) => s.detected);
+  const attachedRoots = useProjectRoots((s) => s.attached);
+  const rootsProject = useProjectRoots((s) => s.root);
+  const lastSymbolContext = useRef<string | null>(null);
+  // Resolve symbols once the visible reply settles. A new paint cancels the previous pass,
+  // including lookups for spans whose DOM was reused when a later paragraph changed the context.
+  useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
+    let current = true;
     let unobserve: (() => void) | null = null;
-    const lookUp = (spans: HTMLElement[]) => {
-      spans.forEach((span) => looked.current.add(span));
-      if (spans.length) void linkSymbols(root, spans, cwd);
-    };
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
     const timer = setTimeout(() => {
-      const spans = [...root.querySelectorAll<HTMLElement>("code")].filter(
-        (code) => symbolRefs.has(code) && !looked.current.has(code),
-      );
+      const spans = [...root.querySelectorAll<HTMLElement>("code")].filter((code) => symbolRefs.has(code));
       if (!spans.length) return;
+      const lookUp = () => {
+        const pass: SymbolLinkPass = {
+          isCurrent: () => current,
+          spansForContext(key) {
+            if (lastSymbolContext.current !== key) {
+              lastSymbolContext.current = key;
+              looked.current = new WeakSet<Element>();
+              for (const code of spans) {
+                if (!symbolLinked.delete(code)) continue;
+                choices.delete(code);
+                delete code.dataset.path;
+                delete code.dataset.line;
+                delete code.dataset.col;
+                delete code.dataset.refPath;
+                delete code.dataset.refRel;
+                delete code.dataset.refLines;
+                code.removeAttribute("title");
+                code.classList.remove(styles.fileLink!);
+              }
+            }
+            return spans.filter((code) => !looked.current.has(code));
+          },
+          didLookUp: (span) => looked.current.add(span),
+          retry() {
+            if (retryTimer !== null || retryAttempt >= WORKTREE_RETRY_DELAYS_MS.length) return;
+            const delay = WORKTREE_RETRY_DELAYS_MS[retryAttempt++]!;
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              if (current && root.isConnected) lookUp();
+            }, delay);
+          },
+        };
+        void linkSymbols(root, pass, cwd, home, projectRoot, isolation, sessionKey, entryIndex);
+      };
       if (typeof IntersectionObserver === "undefined") {
-        lookUp(spans);
+        lookUp();
         return;
       }
-      unobserve = observeMarkdownSymbols(root, () => {
-        const pending = [...root.querySelectorAll<HTMLElement>("code")].filter(
-          (code) => symbolRefs.has(code) && !looked.current.has(code),
-        );
-        lookUp(pending);
-      });
+      unobserve = observeMarkdownSymbols(root, lookUp);
     }, SETTLE_MS);
     return () => {
+      current = false;
       clearTimeout(timer);
+      if (retryTimer !== null) clearTimeout(retryTimer);
       unobserve?.();
     };
-  }, [text, cwd]);
+  }, [
+    text,
+    cwd,
+    home,
+    boardSeq,
+    projectRoot,
+    isolation,
+    sessionKey,
+    entryIndex,
+    project,
+    projectStructure,
+    rootsProject,
+    detectedRoots,
+    attachedRoots,
+  ]);
   // Mermaid diagrams: before paint, so cached ones don't flash their source. Only a
   // draw that lands after the render needs the follow — cached ones are in place by
   // the time the conversation's own render pass scrolls.

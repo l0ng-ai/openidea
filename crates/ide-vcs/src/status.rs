@@ -115,22 +115,29 @@ fn line_ending_candidates(r: &Repo, rows: &[FileStatus]) -> HashSet<String> {
             if !matches!(entry.mode, gix::index::entry::Mode::FILE | gix::index::entry::Mode::FILE_EXECUTABLE) {
                 return false;
             }
-            let Ok(bytes) = std::fs::read(r.root().join(&row.rel_path)) else { return false };
+            let Ok(mut bytes) = std::fs::read(r.root().join(&row.rel_path)) else { return false };
             if !bytes.contains(&b'\r') {
                 return false;
             }
-            let mut text = Vec::with_capacity(bytes.len());
-            let mut iter = bytes.iter().peekable();
-            while let Some(&byte) = iter.next() {
-                if byte == b'\r' && iter.peek() == Some(&&b'\n') {
-                    continue;
-                }
-                text.push(byte);
-            }
-            gix::objs::compute_hash(entry.id.kind(), gix::objs::Kind::Blob, &text).is_ok_and(|id| id == entry.id)
+            gix::objs::compute_hash(entry.id.kind(), gix::objs::Kind::Blob, crlf_to_lf(&mut bytes))
+                .is_ok_and(|id| id == entry.id)
         })
         .map(|row| row.rel_path.clone())
         .collect()
+}
+
+// The write cursor never passes the read cursor, so the hash needs no second file-sized buffer.
+fn crlf_to_lf(bytes: &mut [u8]) -> &[u8] {
+    let mut write = 0;
+    for read in 0..bytes.len() {
+        let byte = bytes[read];
+        if byte == b'\r' && bytes.get(read + 1) == Some(&b'\n') {
+            continue;
+        }
+        bytes[write] = byte;
+        write += 1;
+    }
+    &bytes[..write]
 }
 
 /// Git-ignored working-tree entries, with ignored directories reported as one entry each.
@@ -173,9 +180,9 @@ pub(crate) fn ignored_files(r: &Repo) -> IdeResult<Vec<FileStatus>> {
 ///
 /// Answered in process like the full read: starting `git` for a handful of paths costs more
 /// than the status itself (a process is ~180 ms on Windows, where the walk of one path is
-/// under 20 ms). Restricted Mode keeps asking git, which neither runs the repository's
-/// clean/process filters nor rewrites its index; gitoxide answers when the in-process read
-/// cannot, as for the full read.
+/// under 20 ms). Scoped reads leave the index untouched. Restricted Mode keeps asking git
+/// with repository clean/process filters disabled. Git also answers when the in-process
+/// read fails, as for the full read.
 pub(crate) fn status_paths(r: &Repo, paths: &[String]) -> IdeResult<Vec<FileStatus>> {
     r.check_valid()?;
     // Pathspecs always take `/`, and a path that *is* the repository root names everything: both
@@ -310,6 +317,18 @@ fn on_network(r: &Repo) -> bool {
     ide_core::network_path::is_network_path(r.root())
 }
 
+// The path alone cannot distinguish a mounted share from a local volume on macOS.
+#[cfg(target_os = "macos")]
+fn local_volume(root: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(root.as_os_str().as_bytes()) else { return false };
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: path is NUL-terminated and statfs initializes info on success.
+    unsafe {
+        libc::statfs(path.as_ptr(), info.as_mut_ptr()) == 0 && info.assume_init().f_flags & libc::MNT_LOCAL as u32 != 0
+    }
+}
+
 fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
     gix_entries(r, ignored, &[])
 }
@@ -336,7 +355,7 @@ fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResu
     // snapshot to overwrite it. A change between the stamp and the read only skips
     // one stat refresh, which is safe.
     let index_path = repo.index_path();
-    let opened = crate::index_writes::stamp(&index_path);
+    let writeback_stamp = patterns.is_empty().then(|| crate::index_writes::stamp(&index_path));
     let platform = repo
         .status(gix::progress::Discard)
         .map_err(gx)?
@@ -344,6 +363,26 @@ fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResu
         .index_worktree_rewrites(None)
         .index_worktree_submodules(gix::status::Submodule::AsConfigured { check_dirty: true })
         .tree_index_track_renames(staged_renames());
+    // On local macOS volumes, parallel stat calls beyond six workers cost both
+    // CPU and wall time. Leave remote mounts and pathspec reads alone.
+    #[cfg(target_os = "macos")]
+    let platform = if patterns.is_empty()
+        && let Ok(available) = std::thread::available_parallelism()
+        && available.get() > 6
+    {
+        let available = available.get();
+        // One snapshot sizes the cap and feeds the status read.
+        let index = repo.index_or_empty().map_err(gx)?;
+        // With at most min(available, 11) entries gitoxide starts fewer than six workers; a cap could only add some.
+        let cap = index.entries().len() > available.min(11) && local_volume(r.root());
+        platform.index(gix::worktree::IndexPersistedOrInMemory::Persisted(index)).index_worktree_options_mut(|opts| {
+            if cap {
+                opts.thread_limit = Some(6);
+            }
+        })
+    } else {
+        platform
+    };
     // Literal pathspecs, as the Git command line runs these with `--literal-pathspecs`: a `*`
     // or `[` in a file name names that file, not a pattern. A path naming a folder still
     // covers what is below it (gitoxide matches the prefix at a `/`).
@@ -414,9 +453,12 @@ fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResu
             }
         }
     }
+    // A scoped scan cannot detect same-size edits outside its pathspec whose mtimes match the
+    // index's clock tick. Rewriting the index now would make those entries look clean.
     // Gitoxide's index writer omits resolve-undo data. Keep those saved conflicts.
     // Serialize write-back and identity capture with watcher queries.
-    if let Some(mut outcome) = iter.into_outcome()
+    if let Some(opened) = writeback_stamp
+        && let Some(mut outcome) = iter.into_outcome()
         && outcome.has_changes()
         && outcome.worktree_index.resolve_undo().is_none()
     {
@@ -843,6 +885,29 @@ mod tests {
         repo.set_execution_allowed(true);
         repo.status_paths(&paths).unwrap();
         assert!(marker.exists(), "control: git status did not run the filter");
+    }
+
+    #[test]
+    fn crlf_compaction_matches_the_original_byte_filter() {
+        for len in 0..=6 {
+            for mut value in 0..4usize.pow(len) {
+                let mut bytes: Vec<_> = (0..len)
+                    .map(|_| {
+                        let b = [b'\r', b'\n', 0, 0xff][value % 4];
+                        value /= 4;
+                        b
+                    })
+                    .collect();
+                let mut expected = Vec::new();
+                let mut iter = bytes.iter().peekable();
+                while let Some(&byte) = iter.next() {
+                    if byte != b'\r' || iter.peek() != Some(&&b'\n') {
+                        expected.push(byte);
+                    }
+                }
+                assert_eq!(crlf_to_lf(&mut bytes), expected);
+            }
+        }
     }
 
     /// #9342: a worktree file whose text differs from the index only in line endings is listed by

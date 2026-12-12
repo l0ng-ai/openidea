@@ -20,6 +20,9 @@ import {
   Radio,
   SearchField,
   Spinner,
+  SplitGroup,
+  SplitHandle,
+  SplitPanel,
   T,
 } from "@/ui";
 import { sampleFileName } from "@/platform/fileTypes";
@@ -48,7 +51,7 @@ import {
   type InstallJob,
 } from "./store";
 import styles from "./LanguageServersPage.module.css";
-import { tx } from "@/platform/i18n";
+import { LOCALES, resolveLocale, tx, useI18n } from "@/platform/i18n";
 
 const STATUS_TONE: Record<ToolInfo["status"], "success" | "accent" | "warning"> = {
   installed: "success",
@@ -101,7 +104,7 @@ function languageEntry(name: string, tools: ToolInfo[]): LanguageEntry {
   return { name, tools, missing, state };
 }
 
-/** Widely used languages first, most used first; the rest follow by name. */
+/** Search tie order: popular languages first, then the alphabetical order of the list. */
 const POPULAR = [
   "JavaScript",
   "TypeScript",
@@ -139,8 +142,8 @@ function popularity(name: string): number {
   return i < 0 ? POPULAR.length : i + (base === name ? 0 : 0.5);
 }
 
-/** One entry per language the tools serve, popular languages first; tools serving none come last. */
-export function groupByLanguage(tools: readonly ToolInfo[]): LanguageEntry[] {
+/** One entry per language the tools serve, in name order; tools serving none come last. */
+export function groupByLanguage(tools: readonly ToolInfo[], locale?: string): LanguageEntry[] {
   const byName = new Map<string, ToolInfo[]>();
   for (const t of tools)
     for (const lang of t.languages.length ? t.languages : [OTHER]) {
@@ -149,7 +152,7 @@ export function groupByLanguage(tools: readonly ToolInfo[]): LanguageEntry[] {
       byName.set(lang, list);
     }
   return [...byName]
-    .sort(([a], [b]) => (a === OTHER ? 1 : b === OTHER ? -1 : popularity(a) - popularity(b) || a.localeCompare(b)))
+    .sort(([a], [b]) => (a === OTHER ? 1 : b === OTHER ? -1 : a.localeCompare(b, locale)))
     .map(([name, list]) => languageEntry(name, list));
 }
 
@@ -169,7 +172,7 @@ export function filterLanguages(langs: readonly LanguageEntry[], query: string, 
   return langs
     .map((l) => [l, rank(l)] as const)
     .filter(([l, r]) => r >= 0 && (!needsSetup || l.missing.length > 0))
-    .sort((a, b) => a[1] - b[1])
+    .sort((a, b) => a[1] - b[1] || (q ? popularity(a[0].name) - popularity(b[0].name) : 0))
     .map(([l]) => l);
 }
 
@@ -681,7 +684,8 @@ export function LanguageServersPage() {
     return { all: list, pending: added };
   }, [tools, servers, applied, known]);
 
-  const languages = useMemo(() => groupByLanguage(all), [all]);
+  const locale = useI18n((s) => s.locale);
+  const languages = useMemo(() => groupByLanguage(all, LOCALES[resolveLocale(locale)].tag), [all, locale]);
   const shown = useMemo(() => filterLanguages(languages, query, needsSetup), [languages, query, needsSetup]);
   // A tool picked outside the list (a server just added) brings its language along.
   const current = shown.find((l) => l.name === selectedLanguage);
@@ -744,92 +748,97 @@ export function LanguageServersPage() {
           {error}
         </div>
       )}
-      <div className={styles.body}>
-        <div className={styles.side}>
-          <div className={styles.toolbar}>
-            <IconButton icon="plus" size="small" title="Add Language Server…" onClick={() => setAdding(true)} />
-            <IconButton
-              icon="minus"
-              size="small"
-              title="Remove Language Server"
-              disabled={!removable}
-              onClick={() => tool && form.set(serverKey(tool.name), null)}
-            />
-            <span className={styles.toolbarSep} aria-hidden />
-            {loading || checkingUpdates ? (
-              <Spinner size={14} label="Checking tools" />
-            ) : (
+      <SplitGroup className={styles.body}>
+        <SplitPanel id="languages" defaultSize="220px" minSize="168px" groupResizeBehavior="preserve-pixel-size">
+          <div className={styles.side}>
+            <div className={styles.toolbar}>
+              <IconButton icon="plus" size="small" title="Add Language Server…" onClick={() => setAdding(true)} />
               <IconButton
-                icon="refresh"
+                icon="minus"
                 size="small"
-                title="Re-check installed tools"
-                onClick={() => {
-                  void refreshTools();
-                  void checkToolUpdates();
-                }}
+                title="Remove Language Server"
+                disabled={!removable}
+                onClick={() => tool && form.set(serverKey(tool.name), null)}
               />
-            )}
-            <IconButton
-              icon="filter"
-              size="small"
-              title="Show Only Languages Missing Tools"
-              pressed={needsSetup}
-              onClick={() => setNeedsSetup(!needsSetup)}
+              <span className={styles.toolbarSep} aria-hidden />
+              {loading || checkingUpdates ? (
+                <Spinner size={14} label="Checking tools" />
+              ) : (
+                <IconButton
+                  icon="refresh"
+                  size="small"
+                  title="Re-check installed tools"
+                  onClick={() => {
+                    void refreshTools();
+                    void checkToolUpdates();
+                  }}
+                />
+              )}
+              <IconButton
+                icon="filter"
+                size="small"
+                title="Show Only Languages Missing Tools"
+                pressed={needsSetup}
+                onClick={() => setNeedsSetup(!needsSetup)}
+              />
+            </div>
+            <SearchField
+              className={styles.search}
+              value={query}
+              onChange={setQuery}
+              placeholder="Language or tool"
+              aria-label="Filter languages"
             />
+            <ul ref={list} className={styles.list} aria-label={tx("Languages")} onKeyDown={onListKey}>
+              {shown.map((l) => (
+                <li key={l.name} className={clsx(styles.row, l === selected && styles.rowSelected)}>
+                  <button
+                    type="button"
+                    className={styles.rowMain}
+                    aria-current={l === selected || undefined}
+                    data-language={l.name}
+                    onClick={() => selectLanguage(l.name)}
+                  >
+                    <LanguageIcon name={l.name} known={known} />
+                    <span className={styles.rowName}>{l.name === OTHER ? tx(OTHER) : l.name}</span>
+                    {l.missing.length > 0 && (
+                      <span className={styles.rowHint}>
+                        {l.state === "none" ? tx("Not set up") : tx`${l.missing.length} missing`}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+              {loaded && shown.length === 0 && (
+                <li className={styles.listEmpty}>
+                  <T>No languages match.</T>
+                </li>
+              )}
+              {!loaded && !error && (
+                <li className={styles.listEmpty}>
+                  <T>Checking installed tools…</T>
+                </li>
+              )}
+            </ul>
           </div>
-          <SearchField
-            className={styles.search}
-            value={query}
-            onChange={setQuery}
-            placeholder="Language or tool"
-            aria-label="Filter languages"
-          />
-          <ul ref={list} className={styles.list} aria-label={tx("Languages")} onKeyDown={onListKey}>
-            {shown.map((l) => (
-              <li key={l.name} className={clsx(styles.row, l === selected && styles.rowSelected)}>
-                <button
-                  type="button"
-                  className={styles.rowMain}
-                  aria-current={l === selected || undefined}
-                  data-language={l.name}
-                  onClick={() => selectLanguage(l.name)}
-                >
-                  <LanguageIcon name={l.name} known={known} />
-                  <span className={styles.rowName}>{l.name === OTHER ? tx(OTHER) : l.name}</span>
-                  {l.missing.length > 0 && (
-                    <span className={styles.rowHint}>
-                      {l.state === "none" ? tx("Not set up") : tx`${l.missing.length} missing`}
-                    </span>
-                  )}
-                </button>
-              </li>
-            ))}
-            {loaded && shown.length === 0 && (
-              <li className={styles.listEmpty}>
-                <T>No languages match.</T>
-              </li>
-            )}
-            {!loaded && !error && (
-              <li className={styles.listEmpty}>
-                <T>Checking installed tools…</T>
-              </li>
-            )}
-          </ul>
-        </div>
-        {selected ? (
-          <LanguageDetails
-            key={selected.name}
-            language={selected}
-            selectedTool={selectedTool}
-            pending={pending}
-            servers={servers}
-            known={known}
-            onSelectTool={setSelectedTool}
-          />
-        ) : (
-          <EmptyState className={styles.detailsEmpty} title={loaded ? "No language selected" : "Loading…"} />
-        )}
-      </div>
+        </SplitPanel>
+        <SplitHandle aria-label={tx("Resize language server panes")} />
+        <SplitPanel id="details" minSize="240px">
+          {selected ? (
+            <LanguageDetails
+              key={selected.name}
+              language={selected}
+              selectedTool={selectedTool}
+              pending={pending}
+              servers={servers}
+              known={known}
+              onSelectTool={setSelectedTool}
+            />
+          ) : (
+            <EmptyState className={styles.detailsEmpty} title={loaded ? "No language selected" : "Loading…"} />
+          )}
+        </SplitPanel>
+      </SplitGroup>
       {adding && (
         <NewServerDialog
           existing={all.map((t) => t.name)}

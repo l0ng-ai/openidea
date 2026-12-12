@@ -128,18 +128,6 @@ pub async fn doc_autosave(host: &Host, window: &str, doc: DocId) -> IdeResult<bo
 }
 
 #[command(trust = always)]
-pub async fn doc_save_all(host: &Host, window: &str) -> IdeResult<()> {
-    let project = host.project(window)?;
-    host.blocking(move || {
-        let saved = project.documents.save_all();
-        remember_saved_encodings(&project);
-        saved
-    })
-    .await?;
-    host.debugger.refresh_source_mirrors(host.owner_window(window)).await
-}
-
-#[command(trust = always)]
 pub async fn doc_sync_from_disk(host: &Host, window: &str) -> IdeResult<()> {
     // Recovers external changes missed by the project's file watchers.
     let project = host.project(window)?;
@@ -174,7 +162,6 @@ ide_command::domain!(
     doc_reload_from_disk,
     doc_save,
     doc_autosave,
-    doc_save_all,
     doc_save_as,
     doc_snapshot,
     doc_sync_from_disk,

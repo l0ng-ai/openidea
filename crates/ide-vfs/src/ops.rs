@@ -156,10 +156,11 @@ pub(crate) fn remove_permanently(path: &Path) -> IdeResult<()> {
     Ok(())
 }
 
-pub(crate) fn delete(path: &Path, use_trash: bool) -> IdeResult<()> {
+pub(crate) fn delete(path: &Path, #[allow(unused_variables)] use_trash: bool) -> IdeResult<()> {
     if !exists(path) {
         return Err(not_found(path));
     }
+    #[cfg(not(target_os = "android"))]
     if use_trash {
         #[allow(unused_mut)]
         let mut ctx = trash::TrashContext::default();

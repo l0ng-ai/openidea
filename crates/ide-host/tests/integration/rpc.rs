@@ -199,23 +199,23 @@ async fn serves_projects_files_documents_search_and_runs() {
     let rows = invoke(&peer, "fs_compare_directories", compare_args(520)).await.unwrap();
     assert_eq!(rows[0]["status"], "different");
     assert!(client.channels.lock().iter().any(|c| c.id == 520 && c.data["compared"] == 1));
-    let copy_args =
-        |overwrite| json!({"sourceRoot": left, "destinationRoot": right, "path": "中文.bin", "overwrite": overwrite});
-    let error = invoke(&peer, "fs_copy_merge", copy_args(false)).await.unwrap_err();
-    assert_eq!(error.kind, ide_core::error::ErrorKind::AlreadyExists);
-    invoke(&peer, "fs_copy_merge", copy_args(true)).await.unwrap();
+    let copy_args = |path: &str, overwrite, request| {
+        json!({
+            "left": left, "right": right, "request": request, "onProgress": {"$channel": request},
+            "operations": [{"path": path, "action": "copyToRight", "overwrite": overwrite}]
+        })
+    };
+    let failures = invoke(&peer, "fs_synchronize_directories", copy_args("中文.bin", false, 523)).await.unwrap();
+    assert_eq!(failures[0]["path"], "中文.bin");
+    assert_eq!(std::fs::read(right.join("中文.bin")).unwrap(), [0, 254, 1]);
+    let failures = invoke(&peer, "fs_synchronize_directories", copy_args("中文.bin", true, 524)).await.unwrap();
+    assert_eq!(failures, json!([]));
     let rows = invoke(&peer, "fs_compare_directories", compare_args(521)).await.unwrap();
     assert_eq!(rows[0]["status"], "equal");
     invoke(&peer, "cancel_request", json!({"id": 522})).await.unwrap();
     let error = invoke(&peer, "fs_compare_directories", compare_args(522)).await.unwrap_err();
     assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
-    let error = invoke(
-        &peer,
-        "fs_copy_merge",
-        json!({"sourceRoot": left, "destinationRoot": right, "path": "../escape", "overwrite": true}),
-    )
-    .await
-    .unwrap_err();
+    let error = invoke(&peer, "fs_synchronize_directories", copy_args("../escape", true, 525)).await.unwrap_err();
     assert_eq!(error.kind, ide_core::error::ErrorKind::InvalidInput);
 
     // JVM icons use the same read-only protocol as local windows.
@@ -441,14 +441,12 @@ async fn local_deployment_runs_on_the_project_host() {
         "ssh_password_saved",
         "ssh_needs_secret",
         "ssh_trust_host",
-        "ssh_connected",
-        "ssh_disconnect",
     ] {
         assert!(dispatcher.commands().contains(&cmd), "missing host command {cmd}");
     }
     let (client_io, server_io) = tokio::io::duplex(1 << 20);
     let (sr, sw) = tokio::io::split(server_io);
-    tokio::spawn(rpc::serve(host, dispatcher, slot, sr, sw));
+    tokio::spawn(rpc::serve(host.clone(), dispatcher, slot, sr, sw));
     let (cr, cw) = tokio::io::split(client_io);
     let peer = Peer::connect(cr, cw, Arc::new(Client::default()));
     // A remote window's host-key and password remedies reach the server's SSH manager,
@@ -456,7 +454,8 @@ async fn local_deployment_runs_on_the_project_host() {
     let trust = invoke(&peer, "ssh_trust_host", json!({"id": "nothing-pending"})).await.unwrap_err();
     assert!(trust.message.contains("no host key to trust"), "{trust:?}");
     invoke(&peer, "ssh_set_secret", json!({"id": "deploy", "secret": "pw", "save": false})).await.unwrap();
-    assert_eq!(invoke(&peer, "ssh_connected", json!({})).await.unwrap(), json!([]));
+    assert_eq!(host.ssh.password("deploy").as_deref(), Some("pw"));
+    assert!(host.ssh.connected().is_empty());
     invoke(&peer, "project_trust_set", json!({"path": project, "trusted": true, "folder": false})).await.unwrap();
     invoke(&peer, "open_project", json!({"path": project})).await.unwrap();
     let deployment = json!({"servers": [{"id":"local", "kind":"local", "rootPath":target}], "defaultServer":"local"});
