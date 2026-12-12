@@ -30,7 +30,7 @@ function androidUnitTestTask(module: string): string | undefined {
  * module's unit test task) when none does or without a path, and before a sync. `test` wins when
  * it runs the same folder as another task.
  */
-function testTaskFor(module: string, path: string | undefined): string {
+export function unitTestTaskFor(module: string, path: string | undefined): string {
   const named = projectOf(module)?.testTasks?.some((t) => t.name === "test");
   const fallback = named ? "test" : (androidUnitTestTask(module) ?? "test");
   if (path === undefined) return fallback;
@@ -106,7 +106,7 @@ function gradleOwnerFor(module: string, base: RunConfig): { dir: string | null; 
  */
 export function inGradleModule(base: RunConfig, module: string, path?: string): RunConfig {
   if (base.kind !== "gradle") return base;
-  const task = testTaskFor(module, path);
+  const task = unitTestTaskFor(module, path);
   const owner = gradleOwnerFor(module, base);
   if (!owner && task === "test") return base;
   return {
