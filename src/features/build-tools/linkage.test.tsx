@@ -236,6 +236,62 @@ it("unlinks a module of a linked reactor so only the modules in use are imported
   );
 });
 
+function manualReactor() {
+  const app = { ...model.maven!.projects[0]!, pom: "app/pom.xml", dir: "app" };
+  const core = { ...app, pom: "app/core/pom.xml", dir: "app/core", aggregated: true, parent: app.pom };
+  const maven = { autoDiscover: false, linkedProjects: [] as string[], unlinkedProjects: [] as string[] };
+  mocks.get.mockResolvedValue({ languages: { java: { maven } } });
+  mocks.set.mockImplementation(async (_scope: string, key: string, value: string) => {
+    if (key === "languages.java.maven.linkedProjects") maven.linkedProjects = JSON.parse(value);
+    if (key === "languages.java.maven.unlinkedProjects") maven.unlinkedProjects = JSON.parse(value);
+  });
+  const current = (): BuildModel => {
+    const loaded =
+      (maven.autoDiscover || maven.linkedProjects.includes(app.pom)) && !maven.unlinkedProjects.includes(app.pom);
+    if (!loaded) return { ...model, maven: null };
+    const projects = maven.unlinkedProjects.includes(core.pom) ? [app] : [{ ...app, modules: [core.pom] }, core];
+    return { ...model, maven: { ...model.maven!, projects } };
+  };
+  mocks.model.mockImplementation(async () => current());
+  act(() => useBuild.setState({ model: current() }));
+  const add = (pom: string) =>
+    act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/" + pom });
+    });
+  const unlink = (pom: string) =>
+    act(async () => {
+      await executeAction("maven.unlinkProjects", { pom });
+    });
+  const poms = () => useBuild.getState().model?.maven?.projects.map((p) => p.pom) ?? [];
+  return { app: app.pom, core: core.pom, maven, add, unlink, poms };
+}
+
+it("can unlink a restored module of an explicitly linked reactor again with discovery off", async () => {
+  const { app, core, maven, add, unlink, poms } = manualReactor();
+  await add(app);
+  expect(poms()).toEqual([app, core]);
+  await unlink(core);
+  expect(poms()).toEqual([app]);
+  await add(core);
+  expect(poms()).toEqual([app, core]);
+  expect(maven.linkedProjects).toEqual([app]);
+  await unlink(core);
+  expect(poms()).toEqual([app]);
+  expect(maven.linkedProjects).toEqual([app]);
+  expect(maven.unlinkedProjects).toEqual([core]);
+});
+
+it("can unlink a manually added reactor after re-enabling discovery", async () => {
+  const { app, core, maven, add, unlink, poms } = manualReactor();
+  await add(app);
+  maven.autoDiscover = true;
+  expect(poms()).toEqual([app, core]);
+  await unlink(app);
+  expect(poms()).toEqual([]);
+  expect(maven.linkedProjects).toEqual([]);
+  expect(maven.unlinkedProjects).toEqual([app]);
+});
+
 it("ignores a POM that is not in the Maven model", async () => {
   await executeAction("maven.unlinkProjects", { pom: "missing/pom.xml" });
   expect(mocks.confirm).not.toHaveBeenCalled();
@@ -504,6 +560,9 @@ it("links picked POMs that no reactor lists as independent top-level projects", 
   mocks.get.mockResolvedValue({
     languages: { java: { maven: { unlinkedProjects: ["b/pom.xml"], linkedProjects: ["tools/pom.xml"] } } },
   });
+  // Clearing b's exclusion restores it through discovery.
+  const b = { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" };
+  mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects: [...model.maven!.projects, b] } });
   mocks.open.mockResolvedValue(["/p/stub/pom.xml", "/p/b/pom.xml", "/p/a/pom.xml", "/p/tools/pom.xml"]);
   await act(async () => {
     await executeAction("maven.addProjects");
@@ -527,7 +586,6 @@ it("unlinking an external project removes the link and does not delete it from d
     displayName: "project-b",
   };
   const linked: BuildModel = { ...model, maven: { ...model.maven!, projects: [...model.maven!.projects, external] } };
-  mocks.model.mockResolvedValue(linked);
   await act(async () => {
     useBuild.setState({ model: linked });
   });
@@ -539,6 +597,7 @@ it("unlinking an external project removes the link and does not delete it from d
 });
 
 it("unlinking a linked independent project removes the link instead of hiding it", async () => {
+  mocks.model.mockResolvedValue({ ...model, maven: null });
   mocks.get.mockResolvedValue({ languages: { java: { maven: { linkedProjects: ["a/pom.xml"] } } } });
   await act(async () => {
     await executeAction("maven.unlinkProjects", { pom: "a/pom.xml" });
