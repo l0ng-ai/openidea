@@ -9,6 +9,8 @@ import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import type { SymbolMatch } from "@/platform/ipc";
 import { Markdown, markdownBlocks, markdownHtml } from "./Markdown";
+import { useAgents } from "./store";
+import { resetSymbolLinksForTests } from "./symbolLinks";
 
 const { openFile, chooseDeclaration, openExternalUrl } = vi.hoisted(() => ({
   openFile: vi.fn().mockResolvedValue(undefined),
@@ -497,6 +499,8 @@ describe("symbol links", () => {
   afterEach(() => {
     useProject.setState({ project: null });
     useProjectRoots.setState({ root: null, detected: [], attached: [] });
+    useAgents.setState({ entries: new Map() });
+    resetSymbolLinksForTests();
   });
 
   const code = (container: HTMLElement, text: string) =>
@@ -894,6 +898,207 @@ describe("symbol links", () => {
       { timeout: 3000 },
     );
     expect(code(mounted.container, "nested_wt_only_fn").dataset.path).toBeUndefined();
+  });
+
+  it("narrows parent-folder sessions using turn/prior-turn context and vcsRoots without showing sibling worktrees", async () => {
+    const worktreeSymbols: SymbolMatch[] = [
+      {
+        name: "sync_plugin_packages",
+        kind: "function",
+        container: null,
+        path: "/all/.dogfood-worktree/src-tauri/src/remote_dev.rs",
+        relPath: ".dogfood-worktree/src-tauri/src/remote_dev.rs",
+        range: { start: { line: 1242, col: 0 }, end: { line: 1242, col: 20 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+      {
+        name: "sync_plugin_packages",
+        kind: "function",
+        container: null,
+        path: "/all/.local/wt-fix/src-tauri/src/remote_dev.rs",
+        relPath: ".local/wt-fix/src-tauri/src/remote_dev.rs",
+        range: { start: { line: 1245, col: 0 }, end: { line: 1245, col: 20 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+      {
+        name: "sync_plugin_packages",
+        kind: "function",
+        container: null,
+        path: "/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs",
+        relPath: "openidea-iroh-p2p/src-tauri/src/remote_dev.rs",
+        range: { start: { line: 1242, col: 0 }, end: { line: 1242, col: 20 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+      {
+        name: "sync_plugin_packages",
+        kind: "function",
+        container: null,
+        path: "/all/openidea/src-tauri/src/remote_dev.rs",
+        relPath: "openidea/src-tauri/src/remote_dev.rs",
+        range: { start: { line: 973, col: 0 }, end: { line: 973, col: 20 } },
+        definition: true,
+        score: 0,
+        indices: [],
+      },
+    ];
+    const askedWithin: string[] = [];
+    useProject.setState({ project: { root: "/all" } as never });
+    useAgents.setState({
+      entries: new Map([
+        [
+          "task-parent",
+          [
+            { type: "user", text: "Fix P2P deadlock in PR #9679", attachments: [], steered: false },
+            {
+              type: "tool",
+              id: "t1",
+              kind: "edit",
+              title: "Edit",
+              status: "completed",
+              locations: ["/all/openidea-iroh-p2p/src-tauri/src/quinn.rs"],
+              output: null,
+              diffs: [{ path: "/all/openidea-iroh-p2p/src-tauri/src/quinn.rs", added: 3, removed: 1 }],
+            },
+            { type: "agent", text: "Run `sync_plugin_packages` on a separate stream." },
+          ],
+        ],
+        [
+          "task-hidden-wt",
+          [
+            { type: "user", text: "Look at `openidea/src/main.rs`", attachments: [], steered: false },
+            { type: "agent", text: "Checked." },
+            { type: "user", text: "Now work in `.local/wt-fix/`", attachments: [], steered: false },
+            {
+              type: "tool",
+              id: "t2",
+              kind: "execute",
+              title: "test",
+              status: "completed",
+              locations: [],
+              output: null,
+              diffs: [],
+              command: "cd /all/.local/wt-fix && cargo test",
+            },
+            { type: "agent", text: "Run `sync_plugin_packages` on a separate stream." },
+          ],
+        ],
+      ]),
+    });
+    const lookupDelay: { pending?: Promise<void> } = {};
+    mockIPC((cmd, args) => {
+      if (cmd === "fs_probe") throw new Error("missing");
+      if (cmd === "vcs_roots") {
+        return [
+          { root: "/all/openidea", unavailable: false },
+          { root: "/all/openidea-iroh-p2p", unavailable: false },
+        ];
+      }
+      if (cmd !== "find_symbols_named") return null;
+      const { names, within } = args as { names: string[]; within: string };
+      askedWithin.push(within);
+      const found = worktreeSymbols.filter(
+        (item) => names.includes(item.name) && (item.path === within || item.path.startsWith(`${within}/`)),
+      );
+      return lookupDelay.pending ? lookupDelay.pending.then(() => found) : found;
+    });
+
+    const p2p = render(
+      <Markdown
+        text={"Run `sync_plugin_packages` on a separate stream."}
+        cwd="/all"
+        projectRoot="/all"
+        isolation="local"
+        sessionKey="task-parent"
+        entryIndex={2}
+      />,
+    );
+    await waitFor(() =>
+      expect(code(p2p.container, "sync_plugin_packages").dataset.path).toBe(
+        "/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs",
+      ),
+    );
+    expect(askedWithin).toEqual(["/all/openidea-iroh-p2p"]);
+
+    const hidden = render(
+      <Markdown
+        text={"Run `sync_plugin_packages` on a separate stream."}
+        cwd="/all"
+        projectRoot="/all"
+        isolation="local"
+        sessionKey="task-hidden-wt"
+        entryIndex={4}
+      />,
+    );
+    await waitFor(() =>
+      expect(code(hidden.container, "sync_plugin_packages").dataset.path).toBe(
+        "/all/.local/wt-fix/src-tauri/src/remote_dev.rs",
+      ),
+    );
+    expect(askedWithin).toEqual(["/all/openidea-iroh-p2p", "/all"]);
+
+    const qualified = render(
+      <Markdown
+        text={"Compare `openidea/src-tauri/src/remote_dev.rs::sync_plugin_packages`."}
+        cwd="/all"
+        projectRoot="/all"
+        isolation="local"
+        sessionKey="task-parent"
+        entryIndex={2}
+      />,
+    );
+    await waitFor(() =>
+      expect(code(qualified.container, "openidea/src-tauri/src/remote_dev.rs::sync_plugin_packages").dataset.path).toBe(
+        "/all/openidea/src-tauri/src/remote_dev.rs",
+      ),
+    );
+    expect(askedWithin).toEqual(["/all/openidea-iroh-p2p", "/all", "/all/openidea"]);
+
+    const settled = "Run `sync_plugin_packages` on a separate stream.\n\nContinue output.";
+    const amended = settled + "\n\nSee `openidea/src-tauri/src/remote_dev.rs`.";
+    const updated = (text: string) => (
+      <Markdown text={text} cwd="/all" projectRoot="/all" isolation="local" sessionKey="task-parent" entryIndex={2} />
+    );
+    const fresh = render(updated(amended));
+    await waitFor(() =>
+      expect(code(fresh.container, "sync_plugin_packages").dataset.path).toBe(
+        "/all/openidea/src-tauri/src/remote_dev.rs",
+      ),
+    );
+    const streamed = render(updated(settled));
+    await waitFor(() =>
+      expect(code(streamed.container, "sync_plugin_packages").dataset.path).toBe(
+        "/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs",
+      ),
+    );
+    const initialSpan = code(streamed.container, "sync_plugin_packages");
+    streamed.rerender(updated(amended));
+    expect(code(streamed.container, "sync_plugin_packages")).toBe(initialSpan);
+    await waitFor(() =>
+      expect(code(streamed.container, "sync_plugin_packages").dataset.path).toBe(
+        "/all/openidea/src-tauri/src/remote_dev.rs",
+      ),
+    );
+
+    resetSymbolLinksForTests();
+    askedWithin.length = 0;
+    let finishLookup!: () => void;
+    lookupDelay.pending = new Promise<void>((resolve) => {
+      finishLookup = resolve;
+    });
+    const pending = render(updated(settled));
+    await waitFor(() => expect(askedWithin).toEqual(["/all/openidea-iroh-p2p"]));
+    const pendingSpan = code(pending.container, "sync_plugin_packages");
+    pending.rerender(updated(amended));
+    expect(code(pending.container, "sync_plugin_packages")).toBe(pendingSpan);
+    await act(async () => finishLookup());
+    expect(pendingSpan.dataset.path).toBeUndefined();
+    await waitFor(() => expect(pendingSpan.dataset.path).toBe("/all/openidea/src-tauri/src/remote_dev.rs"));
   });
 });
 
