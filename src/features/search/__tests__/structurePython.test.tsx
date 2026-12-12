@@ -36,33 +36,38 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-it("refreshes Python inherited members when indexing completes", async () => {
-  const method = symbol("fit", "method", 12);
-  const base = symbol("Base", "class", 10, [method]);
-  const child = symbol("Child", "class", 3);
-  const classes: ClassInheritance[] = [
-    { path: basePath, name: "Base", line: 10, col: 6, bases: [] },
-    { path: childPath, name: "Child", line: 3, col: 6, bases: ["Base"] },
-  ];
-  ipc.docOutline.mockImplementation(async (doc: number) => ({ status: "ok", data: doc === 22 ? [base] : [child] }));
-  ipc.navInheritance
-    .mockResolvedValueOnce({ status: "ok", data: [] })
-    .mockResolvedValue({ status: "ok", data: classes });
+it.each([false, true])(
+  "refreshes Python inherited members when indexing completes (outline closed: %s)",
+  async (closed) => {
+    const method = symbol("fit", "method", 12);
+    const base = symbol("Base", "class", 10, [method]);
+    const child = symbol("Child", "class", 3);
+    const classes: ClassInheritance[] = [
+      { path: basePath, name: "Base", line: 10, col: 6, bases: [] },
+      { path: childPath, name: "Child", line: 3, col: 6, bases: ["Base"] },
+    ];
+    ipc.docOutline.mockImplementation(async (doc: number) => ({ status: "ok", data: doc === 22 ? [base] : [child] }));
+    ipc.navInheritance
+      .mockResolvedValueOnce({ status: "ok", data: [] })
+      .mockResolvedValue({ status: "ok", data: classes });
 
-  const active = { ctx: { doc: 11, path: childPath, language: "python" } } as TextEditorHandle;
-  const parent = { ctx: { doc: 22, path: basePath, language: "python" } } as TextEditorHandle;
-  useEditorRegistry.setState({ active, editors: new Set([active, parent]) });
-  useStructureOptions.setState({ showInherited: true });
-  setIndexing(true, 0, 0);
-  renderHook(useLiveOutline);
-  await waitFor(() => expect(useOutline.getState().inherited).toEqual(new Map()));
-  expect(ipc.navInheritance).toHaveBeenCalledTimes(1);
+    const active = { ctx: { doc: 11, path: childPath, language: "python" } } as TextEditorHandle;
+    const parent = { ctx: { doc: 22, path: basePath, language: "python" } } as TextEditorHandle;
+    useEditorRegistry.setState({ active, editors: new Set([active, parent]) });
+    useStructureOptions.setState({ showInherited: true });
+    setIndexing(true, 0, 0);
+    const outline = renderHook(useLiveOutline);
+    await waitFor(() => expect(useOutline.getState().inherited).toEqual(new Map()));
+    expect(ipc.navInheritance).toHaveBeenCalledTimes(1);
 
-  act(() => setIndexing(false, 2, 3));
-  await waitFor(() =>
-    expect(useOutline.getState().inherited).toEqual(
-      new Map([["3:6", [{ item: method, path: basePath, owner: "Base" }]]]),
-    ),
-  );
-  expect(ipc.navInheritance).toHaveBeenCalledTimes(2);
-});
+    if (closed) outline.unmount();
+    act(() => setIndexing(false, 2, 3));
+    if (closed) renderHook(useLiveOutline);
+    await waitFor(() =>
+      expect(useOutline.getState().inherited).toEqual(
+        new Map([["3:6", [{ item: method, path: basePath, owner: "Base" }]]]),
+      ),
+    );
+    expect(ipc.navInheritance).toHaveBeenCalledTimes(2);
+  },
+);

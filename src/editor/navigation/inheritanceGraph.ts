@@ -12,6 +12,7 @@ import { lspRequest } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
 import { readManyFileLines } from "@/editor/lsp/files";
 import { openEditorPaths } from "@/editor/api";
+import { useTasks } from "@/workbench/tasks";
 import { baseName } from "./structureNav";
 
 /**
@@ -26,6 +27,11 @@ export function forgetInheritanceGraph() {
   cache = null;
   indexCache = null;
 }
+
+// A partial graph can outlive the editor or Structure popup that requested it.
+useTasks.subscribe((state, previous) => {
+  if (previous.indexing && !state.indexing) forgetInheritanceGraph();
+});
 
 /** A Python source file: the only kind that changes the inheritance graph. */
 const isPythonFile = (path: string) => path.endsWith(".py") || path.endsWith(".pyi");
@@ -76,10 +82,11 @@ export function updateInheritanceGraphForChanged(paths: readonly string[]) {
 export function pythonInheritanceGraph(): Promise<ClassInheritance[]> {
   const root = useProject.getState().project?.root ?? "";
   if (!cache || cache.root !== root) {
-    cache = { root, promise: lspRequest(() => commands.navInheritance()) };
+    const promise = lspRequest(() => commands.navInheritance());
+    cache = { root, promise };
     // A failed request must not stick: the next caller retries it.
-    cache.promise.catch(() => {
-      if (cache?.root === root) cache = null;
+    promise.catch(() => {
+      if (cache?.promise === promise) cache = null;
     });
   }
   return cache.promise;

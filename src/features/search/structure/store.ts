@@ -8,7 +8,6 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { editorsFor, useEditorRegistry } from "@/editor/api";
 import { onLspRefresh } from "@/editor/lsp/availability";
-import { forgetInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
 import { projectPythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
 import { call, commands, IpcError, nextRequestId, type OutlineItem, type Pos } from "@/platform/ipc";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -222,7 +221,6 @@ function start(): () => void {
   const unsubIndex = useTasks.subscribe((state, previous) => {
     const ctx = current();
     if (!previous.indexing || state.indexing || ctx?.language !== "python") return;
-    forgetInheritanceGraph();
     if (useStructureOptions.getState().showInherited || inheritedRequest?.doc === ctx.doc) reloadNow();
   });
   return () => {
