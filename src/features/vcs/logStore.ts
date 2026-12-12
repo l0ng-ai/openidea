@@ -683,13 +683,11 @@ export function installGitLog(): () => void {
   const offMailmap = onIdeEvent("mailmapChanged", (e) => {
     forgetLogUsers(e.root);
     const ofRepo = (repo: string | null | undefined) => (repo ?? e.root) === e.root;
-    const comparisons = new Set(useGitLog.getState().logTabs.flatMap((tab) => (tab.comparison ? [tab.id] : [])));
     for (const [id, view] of parked) {
+      if (!view.commits.length) parked.set(id, { ...freshView(view.filters), options: view.options });
       // A User filter may match commits of this repository now that it listed none before.
-      if (!view.filters.authors.length && view.commits.length && !view.commits.some((c) => ofRepo(commitRepo(c))))
-        continue;
-      if (comparisons.has(id)) void reloadLog({ preserve: true, join: false }, id);
-      else parked.set(id, { ...freshView(view.filters), options: view.options });
+      else if (view.filters.authors.length || view.commits.some((c) => ofRepo(commitRepo(c))))
+        void reloadLog({ preserve: true, join: false }, id);
     }
     const state = useGitLog.getState();
     const { commits, loading, done, error } = state;

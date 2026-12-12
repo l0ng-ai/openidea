@@ -109,8 +109,13 @@ impl MetadataWatch {
             let _ = watcher.unwatch(dir);
         }
         wanted.retain(|dir, scope| {
-            if dirs.contains_key(dir) {
-                return true;
+            // A folder watched for a mailmap may since have become a repository's `refs`.
+            match dirs.get(dir) {
+                Some(old) if (*old == Scope::Refs) == (*scope == Scope::Refs) => return true,
+                Some(_) => {
+                    let _ = watcher.unwatch(dir);
+                }
+                None => {}
             }
             let mode = if *scope == Scope::Refs { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
             watcher.watch(dir, mode).map_err(|e| tracing::debug!("Git metadata watcher {}: {e}", dir.display())).is_ok()

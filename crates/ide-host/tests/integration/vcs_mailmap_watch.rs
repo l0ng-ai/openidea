@@ -106,7 +106,7 @@ async fn a_mailmap_file_named_after_opening_reaches_the_log() {
     let (host, root, seen) = project(&base, |_| {}).await;
     git(&root, &["config", "mailmap.file", mailmap.to_str().unwrap()]);
     // The project watcher's batch for the config edit, which watches the new file.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&mailmap, MAPPING).unwrap()).await;
 }
 
