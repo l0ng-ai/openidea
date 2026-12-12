@@ -78,7 +78,51 @@ test("Git Branch status bar widget is off by default and opens Git Branches abov
   expect(popupBox.y + popupBox.height).toBeLessThanOrEqual(widgetBox.y + 1);
   await expect(widget).toHaveAttribute("aria-expanded", "true");
   await expect(page.locator('[data-branches-widget="toolbar"]')).toHaveAttribute("aria-expanded", "false");
-  await page.screenshot({ path: "test-results/status-bar-git-branch.png", animations: "disabled" });
+  await page.screenshot({
+    path: "test-results/status-bar-git-branch.png",
+    animations: "disabled",
+  });
+});
+
+test("Git Branches opened from the status bar resizes by its top edge and corner", async ({ workbench: page }) => {
+  const bar = page.getByRole("contentinfo", { name: "Status bar" });
+  const barBox = (await bar.boundingBox())!;
+  await page.mouse.click(barBox.x + barBox.width / 2, barBox.y + barBox.height / 2, { button: "right" });
+  await page.getByRole("menu").getByRole("menuitemcheckbox", { name: "Git Branch", checked: false }).click();
+  await page.locator('[data-status-item="vcs.statusBranch"]').getByRole("button").click();
+  const popup = page.getByRole("dialog", { name: "Git Branches" });
+  await expect(popup.getByRole("listbox", { name: "Branches" })).toBeVisible();
+  await popup.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  const before = (await popup.boundingBox())!;
+  const bottom = before.y + before.height;
+  const right = before.x + before.width;
+
+  const drag = async (x: number, y: number, dx: number, dy: number) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 5 });
+    await page.mouse.up();
+  };
+
+  // The top edge: the height only, the bottom edge stays by the status bar.
+  await drag(before.x + before.width / 2, before.y + 2, 0, -80);
+  const taller = (await popup.boundingBox())!;
+  expect(taller.height).toBeCloseTo(before.height + 80, 0);
+  expect(taller.width).toBeCloseTo(before.width, 0);
+  expect(taller.y + taller.height).toBeCloseTo(bottom, 0);
+
+  // The corner away from the anchor: the widget is at the right end, so that is the top left.
+  const corner = (await popup.getByRole("separator", { name: "Resize" }).boundingBox())!;
+  await drag(corner.x + corner.width / 2, corner.y + corner.height / 2, -120, -60);
+  const grown = (await popup.boundingBox())!;
+  expect(grown.width).toBeCloseTo(taller.width + 120, 0);
+  expect(grown.height).toBeCloseTo(taller.height + 60, 0);
+  expect(grown.x + grown.width).toBeCloseTo(right, 0);
+  expect(grown.y + grown.height).toBeCloseTo(bottom, 0);
+  await page.screenshot({
+    path: "test-results/status-bar-git-branch-resized.png",
+    animations: "disabled",
+  });
 });
 
 test("Git Branch status bar widget shows a long branch name whole", async ({ workbench: page }) => {
