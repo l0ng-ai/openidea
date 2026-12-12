@@ -359,7 +359,24 @@ impl Repos {
     /// so a repository without one is not read at all and a nested repository keeps its own
     /// files (the enclosing one's "untracked folder" entry for them is dropped).
     pub fn status_paths(&self, paths: &[PathBuf]) -> IdeResult<Vec<FileStatus>> {
-        self.read_status(self.group(paths), |repo, mine| (repo as &dyn Backend).status_paths(mine))
+        self.read_status(self.status_groups(paths), |repo, mine| (repo as &dyn Backend).status_paths(mine))
+    }
+
+    /// [`group`](Self::group), where a path that is a repository's root reads all of that
+    /// repository: a nested repository's root belongs to the enclosing one (its submodule or
+    /// untracked-folder entry), which reports none of the nested repository's own files, and
+    /// beside other paths the root would no longer name everything.
+    fn status_groups(&self, paths: &[PathBuf]) -> Vec<(Arc<Repo>, Vec<PathBuf>)> {
+        let mut groups = self.group(paths);
+        for p in paths {
+            // Spelled as `vcsRoots` reported it: `at_root`'s canonical fallback would cost every other path a realpath.
+            let Some(own) = self.repos.iter().find(|r| r.root() == p) else { continue };
+            match groups.iter_mut().find(|(r, _)| Arc::ptr_eq(r, own)) {
+                Some((_, list)) => *list = vec![p.clone()],
+                None => groups.push((own.clone(), vec![p.clone()])),
+            }
+        }
+        groups
     }
 
     /// A nested repository reports its own files. When a repository cannot be read,
@@ -656,6 +673,85 @@ mod tests {
             assert_eq!(page.len(), 1, "{status:?}");
             assert_eq!(page[0].rel_path, "page.html", "listed by the nested repository");
         }
+    }
+
+    /// A repository-scoped refresh asks for a repository's root. A nested repository's root is an
+    /// entry of the enclosing one, yet the read must still bring the nested repository's own changes,
+    /// the same rows the full status lists below that root: a submodule, a checkout in an untracked
+    /// folder, and a folder the enclosing repository still tracks (#4990); alone, and together with
+    /// the enclosing repository. The submodule's own entry is the enclosing repository's row.
+    #[test]
+    fn a_nested_repository_root_reads_that_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (root, library) = (base.join("project"), base.join("library"));
+        git_init(&library);
+        std::fs::write(library.join("lib.rs"), "v1").unwrap();
+        git(&library, &["add", "."]);
+        git(&library, &["commit", "-qm", "init"]);
+        git_init(&root);
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::fs::write(root.join("web/page.html"), "v1").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "init"]);
+        let url = library.to_str().unwrap();
+        git(&root, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", url, "modules/library"]);
+        git(&root, &["commit", "-qm", "submodule"]);
+        git_init(&root.join("web"));
+        git_init(&root.join("scratch/checkout"));
+
+        std::fs::write(root.join("README.md"), "x").unwrap();
+        std::fs::write(root.join("modules/library/lib.rs"), "v2").unwrap();
+        std::fs::write(root.join("modules/library/new.rs"), "x").unwrap();
+        std::fs::write(root.join("web/page.html"), "v2").unwrap();
+        std::fs::write(root.join("scratch/checkout/notes.txt"), "x").unwrap();
+
+        let repos = Repos::discover(&root, &|_| false).unwrap();
+        assert_eq!(repos.all().len(), 4, "{:?}", repos.all().iter().map(|r| r.root()).collect::<Vec<_>>());
+        let nested = [root.join("modules/library"), root.join("scratch/checkout"), root.join("web")];
+        // The rows of the repository at `repo`: below its root, outside the other repositories.
+        let own = |status: Vec<FileStatus>, repo: &Path| {
+            let mut rows: Vec<String> = status
+                .iter()
+                .filter(|f| {
+                    f.path.0 != repo
+                        && f.path.0.starts_with(repo)
+                        && !nested.iter().any(|n| n != repo && n.starts_with(repo) && f.path.0.starts_with(n))
+                })
+                .map(|f| format!("{f:?}"))
+                .collect();
+            rows.sort();
+            rows
+        };
+        for n in &nested {
+            let status = repos.status().unwrap();
+            assert!(status.iter().any(|f| f.path.0 != *n && f.path.0.starts_with(n)), "{status:?}");
+            assert_eq!(own(repos.status_paths(std::slice::from_ref(n)).unwrap(), n), own(status, n));
+            // Refreshed together with the enclosing repository, in either order.
+            for both in [[root.clone(), n.clone()], [n.clone(), root.clone()]] {
+                let scoped = repos.status_paths(&both).unwrap();
+                for repo in &both {
+                    assert_eq!(own(scoped.clone(), repo), own(repos.status().unwrap(), repo), "{both:?}");
+                }
+            }
+        }
+    }
+
+    /// The enclosing repository's own refresh still reads that repository alone.
+    #[test]
+    fn a_repository_root_with_nested_repositories_reads_that_repository_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        git_init(&root);
+        git_init(&root.join("nested"));
+        let repos = Repos::discover(&root, &|_| false).unwrap();
+        assert_eq!(repos.all().len(), 2);
+        let read: Vec<(PathBuf, Vec<PathBuf>)> = repos
+            .status_groups(&[root.clone(), root.join("a.txt")])
+            .into_iter()
+            .map(|(r, paths)| (r.root().to_path_buf(), paths))
+            .collect();
+        assert_eq!(read, [(root.clone(), vec![root.clone()])]);
     }
 
     #[test]
