@@ -78,7 +78,7 @@ it("tells the IDE's own saves of a build file apart from changes made outside it
 });
 
 it.each(["stale", "covered", "cancel", "reset"])(
-  "rechecks external edits after a busy Maven sync (%s)",
+  "reloads Maven again when a busy sync left an external edit stale (%s)",
   async (mode) => {
     const roots = ["/ws/one", "/ws/two"];
     useProject.setState({
@@ -104,12 +104,10 @@ it.each(["stale", "covered", "cancel", "reset"])(
     await loadModel();
     if (mode === "cancel") cancelSync("maven");
     if (mode === "reset") resetBuild();
-    if (mode === "covered") mocks.model.mockResolvedValue(builds(false));
     mocks.model.mockClear();
-    finish(builds(true));
+    finish(builds(mode !== "covered"));
     await first;
-    await vi.waitFor(() => expect(useBuild.getState().loading).toBe(false));
-    expect(mocks.model).toHaveBeenCalledTimes(mode === "cancel" || mode === "reset" ? 0 : 1);
+    expect(mocks.model).not.toHaveBeenCalled();
     if (mode === "stale") {
       expect(mocks.sync.mock.calls.map((c) => c[4])).toEqual([roots[0], ...roots]);
     } else {
@@ -177,7 +175,7 @@ it("does not restart a stopped Maven reload from a model load still in flight", 
   expect(mocks.sync).toHaveBeenCalledTimes(1);
 });
 
-it("checks the model once the queued Maven member sync finishes", async () => {
+it("waits for the queued Maven member sync before reloading again", async () => {
   await openWorkspace();
   const one = deferred<BuildModel>();
   const two = deferred<BuildModel>();
@@ -192,11 +190,9 @@ it("checks the model once the queued Maven member sync finishes", async () => {
   await first;
   await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(2));
   expect(mocks.sync.mock.calls[1]?.[4]).toBe(members[1]);
-  expect(mocks.model).not.toHaveBeenCalled();
-  mocks.model.mockResolvedValue(workspaceModel(false));
   two.resolve(workspaceModel(false));
-  await vi.waitFor(() => expect(mocks.model).toHaveBeenCalledTimes(1));
-  await vi.waitFor(() => expect(useBuild.getState().loading).toBe(false));
+  await new Promise((r) => setTimeout(r, 0));
+  expect(mocks.model).not.toHaveBeenCalled();
   expect(mocks.sync).toHaveBeenCalledTimes(2);
 });
 
@@ -221,18 +217,59 @@ it("does not recheck a Maven reload stopped before it finished on its own", asyn
   expect(mocks.sync).toHaveBeenCalledTimes(1);
 });
 
-it("does not carry a failed recheck over to a later load", async () => {
+const cancelled = () =>
+  new IpcError({ kind: "cancelled", message: "cancelled" } as ConstructorParameters<typeof IpcError>[0]);
+
+it("stops the follow-up Maven reload and the member queued behind it", async () => {
   await openWorkspace();
-  const sync = deferred<BuildModel>();
-  mocks.sync.mockReturnValueOnce(sync.promise);
+  const one = deferred<BuildModel>();
+  const again = deferred<BuildModel>();
+  mocks.sync.mockReturnValueOnce(one.promise).mockReturnValueOnce(again.promise);
   const first = syncTool("maven", members[0]);
   mocks.model.mockResolvedValue(workspaceModel(true));
   noteExternalBuildChange();
   await loadModel();
-  mocks.model.mockRejectedValueOnce(new Error("read failed"));
-  sync.resolve(workspaceModel(false));
+  one.resolve(workspaceModel(true));
   await first;
+  requestSync("maven", members[1]);
+  cancelSync("maven");
+  again.reject(cancelled());
   await new Promise((r) => setTimeout(r, 0));
+  expect(mocks.sync).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a Gradle sync result that finishes after a busy Maven sync", async () => {
+  await openWorkspace();
+  const maven = deferred<BuildModel>();
+  const gradle = deferred<BuildModel>();
+  mocks.sync.mockReturnValueOnce(maven.promise).mockReturnValueOnce(gradle.promise);
+  const mavenSync = syncTool("maven", members[0]);
+  mocks.model.mockResolvedValue(workspaceModel(true));
+  noteExternalBuildChange();
   await loadModel();
-  expect(mocks.sync).toHaveBeenCalledTimes(1);
+  const gradleSync = syncTool("gradle");
+  maven.resolve(workspaceModel(false));
+  await mavenSync;
+  gradle.resolve({ ...workspaceModel(false), gradle: [{ syncedAt: 2, syncError: null }] } as unknown as BuildModel);
+  await gradleSync;
+  expect(useBuild.getState().model?.gradle?.[0]?.syncedAt).toBe(2);
+  expect(mocks.sync).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the model read during a sync when a load overtook it", async () => {
+  await openWorkspace();
+  const one = deferred<BuildModel>();
+  mocks.sync
+    .mockReturnValueOnce(one.promise)
+    .mockResolvedValueOnce({ ...workspaceModel(false), maven: { ...workspaceModel(false).maven!, syncedAt: 2 } });
+  const all = syncTool("maven");
+  mocks.model.mockResolvedValue(workspaceModel(true));
+  noteExternalBuildChange();
+  await loadModel();
+  one.resolve(workspaceModel(true));
+  await all;
+  await new Promise((r) => setTimeout(r, 0));
+  expect(mocks.sync).toHaveBeenCalledTimes(2);
+  expect(useBuild.getState().model?.maven?.stale).toBe(true);
+  expect(useBuild.getState().model?.maven?.syncedAt).toBe(1);
 });

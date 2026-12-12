@@ -213,8 +213,8 @@ let handledChanges = 0;
 let pendingMavenCheck = false;
 /** The Maven sync the user stopped: no load still in flight may defer to it. */
 let stoppedMaven: RequestId | null = null;
-/** Generation of the recheck load a drained sync started (0: none); a newer load takes it over. */
-let recheckGen = 0;
+
+const mavenStale = (model: BuildModel | null | undefined) => !!model?.maven?.stale && model.maven.syncedAt !== null;
 
 /**
  * A build file changed outside the editor (VCS update, another tool): the next model load
@@ -278,21 +278,15 @@ export async function loadModel(): Promise<void> {
     useBuild.setState({ model, configs, loading: false, error: null });
     const external = seen > handledChanges;
     handledChanges = seen;
-    const recheck = recheckGen !== 0 && gen >= recheckGen;
-    if (recheck) recheckGen = 0;
-    if (external || recheck) {
-      const maven = model.maven;
-      const stale = !!maven?.stale && maven.syncedAt !== null;
+    if (external) {
+      const stale = mavenStale(model);
       const busy = useBuild.getState().syncing.maven;
       pendingMavenCheck = stale && !!busy && busy.request !== stoppedMaven;
       if (stale && !busy) void syncTool("maven");
     }
     if (external && model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt();
   } catch (e) {
-    if (gen === generation) {
-      recheckGen = 0;
-      useBuild.setState({ loading: false, error: e instanceof Error ? e.message : String(e) });
-    }
+    if (gen === generation) useBuild.setState({ loading: false, error: e instanceof Error ? e.message : String(e) });
   }
 }
 
@@ -766,6 +760,8 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
   const { settings, model } = state;
   const offline = tool === "maven" ? settings.maven.offline : settings.gradle.offline;
   let cancelled = false;
+  /** Only what buildSync returned, never the model the sync started from. */
+  let synced: BuildModel | undefined;
   try {
     const roots =
       tool === "maven" && useProject.getState().project?.workspace
@@ -785,6 +781,7 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
           : [];
       // oxlint-disable-next-line no-await-in-loop -- roots sync in order; cancellation is checked between them and the last model wins
       next = await call(commands.buildSync(tool, request, offline, profiles, dir, channel));
+      synced = next;
     }
     if (!next) return;
     if (useBuild.getState().root !== root || gen !== generation) return;
@@ -833,12 +830,10 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
         queued!.delete(next.value);
         if (!queued!.size) queuedSyncs.delete(tool);
         void syncTool(tool, next.value);
-      } else if (tool === "maven" && pendingMavenCheck && useBuild.getState().root === root) {
-        // A queued sync may already have covered the edit. Check the fresh model
-        // after the queue drains, before starting another Maven process.
+      } else if (tool === "maven" && pendingMavenCheck) {
         pendingMavenCheck = false;
-        void loadModel();
-        recheckGen = generation;
+        // The backend hashes the POMs a sync starts from, so edits made during it read stale here.
+        if (useBuild.getState().root === root && request !== stoppedMaven && mavenStale(synced)) void syncTool("maven");
       }
     }
   }
@@ -907,7 +902,6 @@ export async function syncSbt(): Promise<void> {
 export function resetBuild() {
   generation++;
   handledChanges = externalChanges;
-  recheckGen = 0;
   clearTimeout(profileReload);
   profileReload = undefined;
   profileRoots.clear();
