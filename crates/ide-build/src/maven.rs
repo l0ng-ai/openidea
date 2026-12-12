@@ -896,11 +896,15 @@ impl Resolver {
     fn parent_path(&mut self, dir: &Path, parent: &ParentRef) -> Option<(PathBuf, bool)> {
         let rel = parent.relative_path.clone().unwrap_or_else(|| "../pom.xml".into());
         if !rel.is_empty() {
-            let mut candidate = dir.join(&rel);
-            if candidate.is_dir() {
-                candidate.push("pom.xml");
+            // As Maven: the file must exist as the OS resolves the path, and is then read
+            // with `..` resolved lexically (a module reached through a symlink takes the
+            // parent next to the link).
+            let mut raw = dir.join(&rel);
+            if raw.is_dir() {
+                raw.push("pom.xml");
             }
-            if let Some(p) = self.pom(&candidate) {
+            let candidate = crate::gradle::normalize(&raw);
+            if let Some(p) = raw.is_file().then(|| self.pom(&candidate)).flatten() {
                 let group = p.group_id.clone().or_else(|| p.parent.as_ref().map(|pp| pp.group_id.clone()));
                 if p.artifact_id == parent.artifact_id && group.as_deref() == Some(parent.group_id.as_str()) {
                     let version = p.version.clone().or_else(|| p.parent.as_ref().map(|pp| pp.version.clone()));
@@ -929,7 +933,7 @@ impl Resolver {
                     // Only parents Maven itself reads through relativePath, none above one it
                     // takes from the local repository instead.
                     if relative {
-                        inherited.parent_poms.push(crate::gradle::normalize(&pp));
+                        inherited.parent_poms.push(pp);
                     } else {
                         inherited.parent_poms.clear();
                     }
@@ -1114,7 +1118,8 @@ fn project_inputs(
         if sources {
             out.push(dir.join("src"));
         }
-        let pom = root.join(&project.pom);
+        // A linked POM may be stored with a spelling through a symlink; load reads it canonical.
+        let pom = dunce::canonicalize(root.join(&project.pom)).ok()?;
         resolver.context(&pom, &dir, 0);
         let mut path = pom;
         let mut seen = HashSet::new();
@@ -3567,6 +3572,100 @@ mod tests {
         let root = base.join("reactor");
         let files = build_files(&root, &load_with_repo(&root, None));
         assert!(!files.contains(&base.join("external/pom.xml")), "{files:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_module_takes_the_relative_parent_next_to_the_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let parent = |version: &str, who: &str| {
+            format!(
+                "<project><groupId>g</groupId><artifactId>p</artifactId><version>{version}</version>\
+                <properties><who>{who}</who></properties></project>"
+            )
+        };
+        write(
+            &base,
+            "reactor/pom.xml",
+            "<project><groupId>g</groupId><artifactId>agg</artifactId><version>1</version>\
+            <packaging>pom</packaging><modules><module>module</module></modules></project>",
+        );
+        write(&base, "shared/pom.xml", &parent("1", "lexical"));
+        write(&base, "external/shared/pom.xml", &parent("2", "resolved"));
+        write(
+            &base,
+            "external/deep/child/pom.xml",
+            "<project><parent><groupId>g</groupId><artifactId>p</artifactId><version>1</version>\
+            <relativePath>../../shared/pom.xml</relativePath></parent><artifactId>child</artifactId>\
+            <dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId>\
+            <version>${who}</version></dependency></dependencies></project>",
+        );
+        std::os::unix::fs::symlink(base.join("external/deep/child"), base.join("reactor/module")).unwrap();
+        let root = base.join("reactor");
+        let model = load_with_repo(&root, None);
+        let child = model.projects.iter().find(|p| p.artifact_id == "child").unwrap();
+        assert_eq!(child.dependencies[0].version.as_deref(), Some("lexical"));
+        let files = build_files(&root, &model);
+        assert!(files.contains(&base.join("shared/pom.xml")), "{files:?}");
+        assert!(!files.contains(&base.join("external/shared/pom.xml")), "{files:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_module_skips_a_parent_only_next_to_the_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        write(
+            &base,
+            "reactor/pom.xml",
+            "<project><groupId>g</groupId><artifactId>agg</artifactId><version>1</version>\
+            <packaging>pom</packaging><modules><module>module</module></modules></project>",
+        );
+        write(
+            &base,
+            "shared/pom.xml",
+            "<project><groupId>g</groupId><artifactId>p</artifactId><version>1</version></project>",
+        );
+        write(
+            &base,
+            "external/deep/child/pom.xml",
+            "<project><parent><groupId>g</groupId><artifactId>p</artifactId><version>1</version>\
+            <relativePath>../../shared/pom.xml</relativePath></parent><artifactId>child</artifactId></project>",
+        );
+        std::os::unix::fs::symlink(base.join("external/deep/child"), base.join("reactor/module")).unwrap();
+        let root = base.join("reactor");
+        let files = build_files(&root, &load_with_repo(&root, None));
+        assert!(!files.contains(&base.join("shared/pom.xml")), "{files:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_inputs_of_a_linked_pom_spelled_through_a_symlink_follow_its_real_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        write(
+            &base,
+            "app/pom.xml",
+            "<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version></project>",
+        );
+        write(
+            &base,
+            "src/pom.xml",
+            "<project><groupId>g</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging></project>",
+        );
+        write(
+            &base,
+            "src/lib/pom.xml",
+            "<project><parent><groupId>g</groupId><artifactId>root</artifactId><version>1</version></parent>\
+            <artifactId>lib</artifactId></project>",
+        );
+        std::os::unix::fs::symlink(base.join("src/lib"), base.join("vendored")).unwrap();
+        let root = base.join("app");
+        let model = load_with_activation(&root, None, &ProfileActivation::default(), &["../vendored/pom.xml".into()]);
+        let lib = model.projects.iter().find(|p| p.artifact_id == "lib").unwrap();
+        let inputs = model_inputs(&root, &[lib], None).unwrap();
+        assert!(inputs.contains(&base.join("src/pom.xml")), "{inputs:?}");
     }
 
     #[cfg(unix)]
