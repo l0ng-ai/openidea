@@ -27,7 +27,7 @@ export const useProject = create<ProjectState>(() => ({
 useProject.subscribe((s) => setContext("projectOpening", s.openingPath !== null));
 
 /** `keepUntitled`: the window opens another project in place and keeps its untitled buffers. */
-type LeaveGuard = (keepUntitled: boolean) => Promise<boolean>;
+type LeaveGuard = (keepUntitled: boolean, saveConfirmed: boolean) => Promise<boolean>;
 let leaveGuard: LeaveGuard | null = null;
 let flushDrafts: (() => Promise<void>) | null = null;
 let pendingOpen: Promise<unknown> | null = null;
@@ -82,9 +82,9 @@ export function provideLeaveProjectGuard(guard: LeaveGuard): () => void {
  * follow the window only into another local project (`keepUntitled`); leaving for Welcome or a
  * remote host asks about them too.
  */
-export function confirmLeaveProject(keepUntitled = true): Promise<boolean> {
+export function confirmLeaveProject(keepUntitled = true, saveConfirmed = false): Promise<boolean> {
   const s = useProject.getState();
-  return (s.project || s.lightEdit) && leaveGuard ? leaveGuard(keepUntitled) : Promise.resolve(true);
+  return (s.project || s.lightEdit) && leaveGuard ? leaveGuard(keepUntitled, saveConfirmed) : Promise.resolve(true);
 }
 
 let startupLaunch: Promise<void> | null = null;

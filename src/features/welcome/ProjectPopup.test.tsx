@@ -67,8 +67,14 @@ describe("ProjectPopup", () => {
     );
     try {
       await screen.findByText("local");
+      open = [{ name: "tauri", root: "/srv/tauri", current: false, remote: { kind: "ssh", config: "box" } }];
       recent = [...recent, { ...project("tauri", 2), path: "ssh://box/srv/tauri" }];
       await act(async () => refreshPhoneProjects?.());
+      await screen.findByText("Open Projects");
+      expect(screen.getAllByText("tauri")).toHaveLength(1);
+      open = [];
+      await act(async () => refreshPhoneProjects?.());
+      expect(screen.queryByText("Open Projects")).toBeNull();
       fireEvent.click(await screen.findByText("tauri"));
       expect(openRecent).toHaveBeenCalledWith(recent[1], null);
     } finally {

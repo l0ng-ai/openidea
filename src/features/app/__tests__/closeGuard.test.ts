@@ -282,6 +282,16 @@ it("confirmLeave asks about running processes before closing", async () => {
   expect(asked[0]?.body).toContain("app");
 });
 
+it("confirmLeave does not ask about processes or agent tasks another window keeps running", async () => {
+  const { confirmLeave } = await import("../closeGuard");
+  const { d, asked } = deps([]);
+  d.runningProcesses = vi.fn(async () => ["app"]);
+  d.runningAgentTasks = vi.fn(async () => [{ id: "t1", title: "task" }]);
+  d.projectShared = vi.fn(async () => true);
+  await expect(confirmLeave(d, "openidea")).resolves.toBe(true);
+  expect(asked).toHaveLength(0);
+});
+
 it("counts untitled buffers only when leaving for Welcome, and stays when one isn't saved", async () => {
   const service = await import("@/workbench/contributions");
   const { confirmLeave } = await import("../closeGuard");

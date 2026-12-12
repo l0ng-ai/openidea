@@ -106,6 +106,14 @@ pub fn project_current(host: &Host, window: &str) -> Option<ProjectInfo> {
     host.project(window).ok().filter(|p| !p.light).map(|p| info(&p))
 }
 
+/// Whether another window (a desktop window, a paired phone) shows this window's project too:
+/// leaving it then stops none of its processes or agent tasks.
+#[command(trust = always)]
+pub fn project_shared(host: &Host, window: &str) -> bool {
+    let owner = host.owner_window(window);
+    host.project(window).is_ok_and(|p| p.views.windows().iter().any(|w| w != owner))
+}
+
 #[command(trust = always, desktop_body = spawn)]
 pub fn close_project(host: &Host, window: &str) {
     host.close_project(window);
@@ -738,6 +746,7 @@ ide_command::domain!(
     open_project,
     project_current,
     project_roots,
+    project_shared,
     project_trust_list,
     project_trust_remove_location,
     project_trust_set,

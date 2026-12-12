@@ -2063,6 +2063,11 @@ export const commands = {
 	 *  Off the UI thread: Gradle source roots may walk the project for builds, slow on a share.
 	 */
 	projectRoots: () => typedError<ProjectRoots, IdeError>(__TAURI_INVOKE("project_roots")),
+	/**
+	 *  Whether another window (a desktop window, a paired phone) shows this window's project too:
+	 *  leaving it then stops none of its processes or agent tasks.
+	 */
+	projectShared: () => __TAURI_INVOKE<boolean>("project_shared"),
 	projectTrustAddLocation: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("project_trust_add_location", { path })),
 	projectTrustList: () => typedError<TrustDecisions, IdeError>(__TAURI_INVOKE("project_trust_list")),
 	projectTrustRemoveLocation: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("project_trust_remove_location", { path })),

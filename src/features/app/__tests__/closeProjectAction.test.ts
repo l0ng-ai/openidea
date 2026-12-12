@@ -111,3 +111,30 @@ it.each([1, 2])("keeps the project open when the unsaved-changes prompt is cance
   expect(ipc.commands.closeProject).not.toHaveBeenCalled();
   expect(useProject.getState().project?.root).toBe("/project");
 });
+
+it("ignores a phone close for a project this window no longer shows", async () => {
+  await executeAction("file.closeProject", "/other");
+  expect(deps.saveAll).not.toHaveBeenCalled();
+  expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+});
+
+it("saves on a confirmed phone close and keeps the project open if saving fails", async () => {
+  context(1);
+  dirty = [7];
+  const error = new Error("disk full");
+  vi.mocked(deps.saveAll).mockRejectedValueOnce(error);
+  await executeAction("file.closeProject", "/project");
+  expect(deps.onSaveFailed).toHaveBeenCalledWith(error);
+  expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+  await executeAction("file.closeProject", "/project");
+  expect(deps.ask).not.toHaveBeenCalled();
+  expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+});
+
+it("still checks unsaved documents when a phone keeps the project open", async () => {
+  dirty = [7];
+  deps.projectShared = async () => true;
+  await closeProjectAction();
+  expect(deps.ask).toHaveBeenCalledOnce();
+  expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+});

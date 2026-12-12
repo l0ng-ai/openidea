@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import { PhoneLinkStatus } from "@/phone/PhoneLinkStatus";
+import { groupProjects } from "@/platform/projectList";
+import { phoneServes } from "@/phone/route";
 import { onPhoneProjectsChanged } from "@/phone/project";
 import { executeAction, useActions } from "@/platform/actions";
-import { call, commands, isTauri, type OpenProject, type RecentProject } from "@/platform/ipc";
-import { HighlightedText, Icon, Popup, showContextMenu, type IconName, T } from "@/ui";
+import { call, commands, isTauri, type OpenProject } from "@/platform/ipc";
+import { HighlightedText, Icon, IconButton, Popup, showContextMenu, type IconName, T } from "@/ui";
 import type { ProjectPopupProps } from "@/workbench/contributions";
 import { askRemoveRecent, ProjectBadge, projectAppearanceMenu, recentMenu, unavailableTitle } from "./RecentList";
 import { filterRecent, loadRecent, openRecent, useRecent, type RecentMatch } from "./recent";
 import styles from "./ProjectPopup.module.css";
 import { tx } from "@/platform/i18n";
-import { parseRemoteLocation, remoteLocation } from "@/platform/remote";
+import { parseRemoteLocation } from "@/platform/remote";
 import { projectWindowOverride, type ProjectWindowOverride } from "@/workbench/projectWindow";
 
 type Entry =
@@ -23,18 +25,27 @@ const ACTIONS: { id: string; label: string; icon: IconName }[] = [
   { id: "file.openProject", label: "Open…", icon: "folder" },
   { id: "vcs.clone", label: "Clone Repository…", icon: "branch" },
   { id: "remote.connect", label: "Remote Development…", icon: "remote" },
+  { id: "phone.closeProject", label: "Close Project", icon: "close" },
 ];
 
 function useOpenProjects(): OpenProject[] {
   const [open, setOpen] = useState<OpenProject[]>([]);
   useEffect(() => {
-    if (!isTauri()) return;
-    let live = true;
-    void call(commands.windowOpenProjects())
-      .then((list) => live && setOpen(list))
-      .catch(() => undefined);
+    let request = 0;
+    const load = () => {
+      const id = ++request;
+      void loadRecent();
+      if (!isTauri()) return;
+      void call(commands.windowOpenProjects())
+        .then((list) => id === request && setOpen(list))
+        .catch(() => undefined);
+    };
+    // On the phone the desktop says when a project opens or closes there.
+    const off = import.meta.env.VITE_OPENIDEA_PHONE ? onPhoneProjectsChanged(load) : undefined;
+    load();
     return () => {
-      live = false;
+      request++;
+      off?.();
     };
   }, []);
   return open;
@@ -51,30 +62,16 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const off = import.meta.env.VITE_OPENIDEA_PHONE ? onPhoneProjectsChanged(loadRecent) : undefined;
-    void loadRecent();
-    return off;
-  }, []);
+  const phone = !!import.meta.env.VITE_OPENIDEA_PHONE && phoneServes("mobile_close_project");
 
   const entries = useMemo<Entry[]>(() => {
-    // A remote window's project is keyed like its recent entry (`wsl://…`, `ssh://…`).
-    const location = (p: OpenProject) => (p.remote ? remoteLocation(p.remote, p.root) : p.root);
-    const openPaths = new Set(openProjects.map(location));
-    const asRecent = (p: OpenProject): RecentProject => {
-      const path = location(p);
-      return recent.find((r) => r.path === path) ?? { path, name: p.name, openedAtMs: null, branch: null };
-    };
-    const open = filterRecent(openProjects.map(asRecent), query, home).map((m) => ({
+    const groups = groupProjects(recent, openProjects);
+    const open = filterRecent(groups.open, query, home).map((m) => ({
       kind: "project" as const,
       open: true,
       m,
     }));
-    const rest = filterRecent(
-      recent.filter((r) => !openPaths.has(r.path)),
-      query,
-      home,
-    ).map((m) => ({ kind: "project" as const, open: false, m }));
+    const rest = filterRecent(groups.recent, query, home).map((m) => ({ kind: "project" as const, open: false, m }));
     const acts = query ? [] : ACTIONS.filter((a) => actions.has(a.id)).map((a) => ({ kind: "action" as const, ...a }));
     return [...acts, ...open, ...rest];
   }, [actions, recent, home, openProjects, query]);
@@ -89,14 +86,15 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
     if (!e) return;
     onClose();
     if (e.kind === "action") void executeAction(e.id);
-    // An open project goes to its window.
-    else if (e.open && !parseRemoteLocation(e.m.project.path))
+    // An open project goes to its window; the phone opens it alongside the desktop's.
+    else if (e.open && !import.meta.env.VITE_OPENIDEA_PHONE && !parseRemoteLocation(e.m.project.path))
       void call(commands.windowOpenProject(e.m.project.path, false, [], false)).catch(() => undefined);
     // Opening a remote location focuses the window already connected to it.
     else void openRecent(e.m.project, override);
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.target !== e.currentTarget) return;
     const n = entries.length;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -187,7 +185,21 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
                   <span className={styles.label}>{tx(e.label)}</span>
                 </>
               ) : (
-                <ProjectRow m={e.m} active={i === current} />
+                <>
+                  <ProjectRow m={e.m} active={i === current} closed={phone && !e.open} />
+                  {phone && e.open && (
+                    <IconButton
+                      icon="close"
+                      className={styles.close}
+                      title={tx("Close Project")}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        onClose();
+                        void executeAction("phone.closeProject", e.m.project);
+                      }}
+                    />
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -212,7 +224,7 @@ function Header({ first, children }: { first: boolean; children: ReactNode }) {
   );
 }
 
-function ProjectRow({ m, active }: { m: RecentMatch; active: boolean }) {
+function ProjectRow({ m, active, closed = false }: { m: RecentMatch; active: boolean; closed?: boolean }) {
   return (
     <>
       <ProjectBadge
@@ -223,7 +235,7 @@ function ProjectRow({ m, active }: { m: RecentMatch; active: boolean }) {
       />
       <span className={styles.text} title={unavailableTitle(m.project)}>
         <HighlightedText
-          className={clsx(styles.name, m.project.missing && styles.unavailable)}
+          className={clsx(styles.name, (m.project.missing || closed) && styles.unavailable)}
           text={m.project.name}
           indices={m.nameMatch}
           tone={active ? "accent" : "strong"}
