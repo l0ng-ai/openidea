@@ -327,3 +327,19 @@
 .phonePage .pageHeader:not(:has(> :not(.crumbs, .history, .headerSlot:empty))) {
   display: none;
 }
+
+.phonePage .pageHeader {
+  padding: var(--space-1) var(--space-3);
+  gap: var(--space-1);
+}
+.phonePage .headerSlot:not(:empty) {
+  flex: 1 1 240px;
+  justify-content: flex-start;
+}
+.phonePage .scopeButton,
+.phonePage .reset {
+  min-height: var(--h-list-row);
+}
+.phonePage[data-showing-detail] > :is(.pageHeader, .scopeNote) {
+  display: none;
+}

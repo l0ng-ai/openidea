@@ -118,10 +118,7 @@ class ProjectView {
   private readonly liveOf = new Map<string, PythonClassFacts>();
 
   constructor(private readonly deps: InheritanceInspectionDeps) {
-    const indexed = [...deps.index.byName.values()]
-      .flat()
-      .filter((c) => c.path === deps.path)
-      .sort(byPosition);
+    const indexed = [...(deps.index.byPath.get(deps.path) ?? [])].sort(byPosition);
     const live = [...deps.facts.classes].sort((a, b) => byPosition(a.selection.start, b.selection.start));
     const inOrder = indexed.length === live.length && indexed.every((c, i) => c.name === live[i]!.name);
     for (const [i, facts] of live.entries()) {

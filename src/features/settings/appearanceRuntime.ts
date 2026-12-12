@@ -73,8 +73,8 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
 }
 
 // ---------------------------------------------------------------------------
-// Background image (IDEA: Appearance › Background Image): drawn over the workbench
-// by `Workbench.module.css` from these variables, under dialogs and popups.
+// Background image (IDEA: Appearance › Background Image): editor and tool window
+// surfaces use these variables to paint the image beneath their content.
 
 const FILLS = {
   scale: { size: "cover", repeat: "no-repeat" },

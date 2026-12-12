@@ -125,7 +125,7 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
 
 /// The build model as [`sync_options`] syncs it: a load that differs in the JDK or the linked
 /// projects finds its own last sync out of date.
-fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
+pub(super) fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
     ide_build::load_linked_with_jdk(
         root,
         cache,
@@ -958,9 +958,12 @@ async fn refresh_library_archives(
         .unwrap_or_default()
     };
     for (doc, uri) in changed {
-        match lsp.virtual_document(&uri).await {
-            Ok(vd) => {
-                if let Err(e) = documents.replace_virtual(doc, &vd.text, &vd.encoding, vd.has_bom) {
+        match lsp.refresh_virtual(doc, &uri).await {
+            Ok(content) => {
+                let vd = content.document;
+                if let Err(e) =
+                    documents.replace_virtual_from(doc, &vd.text, &vd.encoding, vd.has_bom, content.provider)
+                {
                     tracing::debug!("refreshing {uri}: {e}");
                 }
             }

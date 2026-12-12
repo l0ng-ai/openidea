@@ -153,6 +153,9 @@ pub struct Server {
     pub id: ServerId,
     pub name: String,
     pub root: PathBuf,
+    /// The Maven workspace folders of a shared java-analyzer route. An ordinary
+    /// analyzer at the same root has no override.
+    pub(crate) java_workspace_folders: Option<Vec<PathBuf>>,
     /// Configuration from the language definition.
     pub config: LanguageServerConfig,
     /// `config` with the settings hook applied, as the current instance was launched.
@@ -232,6 +235,7 @@ impl Server {
             id: ServerId::next(),
             name: config.name.clone(),
             root,
+            java_workspace_folders: None,
             config,
             effective: Mutex::new(None),
             effective_locale: Mutex::new(None),
@@ -483,6 +487,12 @@ impl Server {
         self.running().filter(|r| r.generation == generation)
     }
 
+    /// Publish a result while the generation that produced it is still running.
+    pub(crate) fn with_running_generation<T>(&self, generation: u64, publish: impl FnOnce() -> T) -> Option<T> {
+        let st = self.state.lock();
+        (st.generation == generation && matches!(st.conn, Conn::Ready(_))).then(publish)
+    }
+
     /// Instance `generation` is starting or running: not stopped, crashed or replaced.
     /// Work it reports before it is ready (a Gradle import answers `initialize` late) still counts.
     pub fn is_live(&self, generation: u64) -> bool {
@@ -642,6 +652,13 @@ impl Server {
 
     pub fn status(&self) -> ServerStatus {
         self.status.lock().0
+    }
+
+    /// Whether the last start failed: the server is missing, misconfigured or crashed, also once
+    /// it was stopped after giving up.
+    pub fn cannot_start(&self) -> bool {
+        self.gave_up()
+            || matches!(self.status(), ServerStatus::Missing | ServerStatus::Misconfigured | ServerStatus::Crashed)
     }
 
     pub fn status_message(&self) -> Option<String> {

@@ -18,6 +18,7 @@ import {
   type CompletionSource,
 } from "@codemirror/autocomplete";
 import { Compartment, EditorState, Facet, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { PLSQL, PostgreSQL } from "@codemirror/lang-sql";
 import {
   Decoration,
   EditorView,
@@ -30,11 +31,12 @@ import {
 } from "@codemirror/view";
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
-import type { EditorDocContext } from "@/editor/api";
+import { sqlEditorLanguage, type EditorDocContext } from "@/editor/api";
 import { call, commands, type DbSessionContext, type DbStatementOutcome } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { Icon, IconButton, Select, Toolbar, lazyComponent } from "@/ui";
 import { useProject } from "@/platform/project";
+import { useProjectViewRoots } from "@/workbench/contributions";
 import {
   activeSchema,
   parseSchemaTreeValue,
@@ -99,7 +101,7 @@ import type { ResultTab } from "./store";
 const TEMPLATE_CONTEXT_KEY = "openideaTemplateContexts";
 
 import { confirmUnsafe, executionMarks, runField, setPreview, trackExecution } from "./executionMarks";
-import { SQL_LANGUAGE } from "./sqlLanguage";
+import { configuredSqlFileDialect, DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { jdbcDialect } from "./vendors";
 export { SQL_LANGUAGE };
 const ROW_LIMITS = ["100", "500", "1000", "5000", "50000"];
@@ -1005,28 +1007,45 @@ function editorDriverOf(path: string): SqlDriver {
   return sqlDriverOf(sourceById(consoleSource(path)));
 }
 
-/**
- * Syntax colours of the bound data source's dialect, over the editor's standard SQL mode.
- * Follows the binding: a console moved to another data source is coloured for that one.
- */
+const oracleEditorLanguage = sqlEditorLanguage(PLSQL);
+const postgresEditorLanguage = sqlEditorLanguage(PostgreSQL);
+
+/** Standalone files can override the parser without changing their bound data source. */
 function dialectColours(path: string): Extension {
   const slot = new Compartment();
-  const colours = (driver: SqlDriver): Extension => {
+  const dialect = () => {
+    const driver = editorDriverOf(path);
+    return configuredSqlFileDialect(path) ?? (driver === "duckdb" || driver === "snowflake" ? driver : "generic");
+  };
+  const colours = (driver: ReturnType<typeof dialect>): Extension => {
+    if (driver === "oracle") return Prec.high(oracleEditorLanguage.extension);
+    if (driver === "postgres") return Prec.high(postgresEditorLanguage.extension);
     if (driver === "duckdb") return Prec.high(duckdbLanguage().extension);
     return driver === "snowflake" ? Prec.high(snowflakeLanguage().extension) : [];
   };
-  const initial = editorDriverOf(path);
+  const initial = dialect();
   return [
     slot.of(colours(initial)),
     ViewPlugin.define((view) => {
       let shown = initial;
-      const stop = useDatabase.subscribe(() => {
-        const driver = editorDriverOf(path);
+      const update = () => {
+        const driver = dialect();
         if (driver === shown) return;
         shown = driver;
         view.dispatch({ effects: slot.reconfigure(colours(driver)) });
+      };
+      const stopDatabase = useDatabase.subscribe(update);
+      const stopSettings = useProject.subscribe(update);
+      const stopRoots = useProjectViewRoots.subscribe((state, previous) => {
+        if (state.roots.get(DB_CONSOLES_ROOT)?.path !== previous.roots.get(DB_CONSOLES_ROOT)?.path) update();
       });
-      return { destroy: stop };
+      return {
+        destroy: () => {
+          stopDatabase();
+          stopSettings();
+          stopRoots();
+        },
+      };
     }),
   ];
 }
@@ -1094,7 +1113,8 @@ function valuesInfo(path: string) {
 }
 
 export function consoleExtension(ctx: EditorDocContext): Extension {
-  if (ctx.language !== SQL_LANGUAGE || ctx.virtual || ctx.readOnly) return [];
+  if (ctx.language !== SQL_LANGUAGE || ctx.virtual) return [];
+  if (ctx.readOnly) return dialectColours(ctx.path);
   return [
     consolePath.of(ctx.path),
     executionMarks,

@@ -12,7 +12,7 @@ import { formatArgs } from "./configs";
 import type { RunConfig } from "@/platform/ipc";
 import { applicationConfig, junitRunnerConfig, jvmTestConfig, runsJunitInIde } from "./application";
 import { goTestParts, withoutGoSelection } from "./goArguments";
-import { contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
+import { cargoDirTarget, contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
 import { djangoLabel, djangoTestsOf } from "./djangoTypes";
 import { scanJvmTargets, simpleClassName } from "./jvmTargets";
 import { escapeRegExp } from "./testing/rerun";
@@ -84,9 +84,19 @@ function rustModulePrefix(relPath: string): string[] {
   return parts;
 }
 
-function rustTargets(lines: string[], relPath: string): RunTarget[] {
+function rustTargets(
+  lines: string[],
+  relPath: string,
+  cargoRoots: readonly string[],
+  cargoEntryPoint: boolean | undefined,
+): RunTarget[] {
   const out: RunTarget[] = [];
-  const prefix = rustModulePrefix(relPath);
+  const prefix = cargoEntryPoint ? [] : rustModulePrefix(relPath);
+  const main =
+    cargoEntryPoint === undefined
+      ? /(?:^|\/)(?:src\/main|src\/bin\/[^/]+|examples\/[^/]+)\.rs$/.test(relPath) ||
+        ["bin", "example"].includes(cargoDirTarget(relPath, cargoRoots)?.kind ?? "")
+      : cargoEntryPoint;
   const mods: Array<{ name: string; depth: number }> = [];
   let depth = 0;
   let pendingTest = false;
@@ -103,12 +113,7 @@ function rustTargets(lines: string[], relPath: string): RunTarget[] {
     if (fn) {
       const modPath = [...prefix, ...mods.map((m) => m.name)];
       if (pendingTest) out.push({ line: i, kind: "test", name: fn[1]!, path: [...modPath, fn[1]!] });
-      else if (
-        fn[1] === "main" &&
-        depth === 0 &&
-        /(?:^|\/)(?:src\/main|src\/bin\/[^/]+|examples\/[^/]+)\.rs$/.test(relPath)
-      )
-        out.push({ line: i, kind: "main", name: "main", path: [] });
+      else if (fn[1] === "main" && depth === 0 && main) out.push({ line: i, kind: "main", name: "main", path: [] });
       pendingTest = false;
       pendingCfgTest = false;
     } else if (mod) {
@@ -535,6 +540,8 @@ export function detectRunTargets(
   django = false,
   testDirectory = false,
   specDirectory = false,
+  cargoRoots: readonly string[] = [],
+  cargoEntryPoint?: boolean,
 ): RunTarget[] {
   if (text.length > MAX_SCAN) return [];
   const lines = text.split("\n");
@@ -543,7 +550,7 @@ export function detectRunTargets(
     case "csharp":
       return csharpTargets(text);
     case "rust":
-      return rustTargets(lines, relPath);
+      return rustTargets(lines, relPath, cargoRoots, cargoEntryPoint);
     case "js":
       return /\.(test|spec|cy)\.[cm]?[jt]sx?$|(^|\/)__tests__\//.test(relPath) ||
         (testDirectory && /(^|\/)test\//.test(relPath))

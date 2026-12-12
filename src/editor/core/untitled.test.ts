@@ -15,7 +15,19 @@ const { serializeSession } = await import("./model/session");
 const { useDocMeta } = await import("./model/document");
 const { save } = await import("@/platform/dialog");
 const editorKinds = await import("@/workbench/contributions");
-const { useProject } = await import("@/platform/project");
+const { openProject, useProject } = await import("@/platform/project");
+const { commands } = await import("@/platform/ipc");
+const { decideClose } = await import("@/features/app/closeGuard");
+
+type BackendProject = NonNullable<Awaited<ReturnType<typeof commands.projectCurrent>>>;
+const destination: BackendProject = {
+  root: "/destination",
+  name: "destination",
+  displayName: "destination",
+  trusted: true,
+  isGit: false,
+  settings: {} as BackendProject["settings"],
+};
 
 let ctrl: InstanceType<typeof EditorController> | null = null;
 let backend: MemoryBackend;
@@ -135,6 +147,46 @@ describe("untitled editor input", () => {
     }
   });
 
+  it.each([false, true])("checks edits entered while Save As is open (rejected=%s)", async (rejected) => {
+    await ctrl!.openUntitled({ focus: false });
+    const slot = ctrl!.slotFor(activeTab().id)!;
+    const model = await editActive("draft");
+    const path = "/p/saved.txt";
+    let choose!: (path: string) => void;
+    vi.mocked(save).mockReturnValueOnce(new Promise((resolve) => (choose = resolve)));
+    const notify = vi.fn();
+    const notifications = vi.spyOn(editorKinds, "notifications").mockReturnValue({ notify });
+    const write = vi.spyOn(backend, "saveAs");
+    const saving = model.save("explicit");
+    try {
+      await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+      if (rejected) vi.spyOn(backend, "edit").mockRejectedValue(new Error("edit failed"));
+      slot.dispatchLocal({ changes: { from: 5, insert: " newer" } });
+      choose(path);
+      await saving;
+      expect(slot.currentState().doc.toString()).toBe("draft newer\n");
+      if (rejected) {
+        expect(write).not.toHaveBeenCalled();
+        expect(backend.files.has(path)).toBe(false);
+        expect(activeTab().input.kind).toBe("untitled");
+        expect(model.path).toBe("untitled:Untitled-1");
+        expect(model.sync.idle).toBe(false);
+        expect(notify).toHaveBeenCalledWith({
+          level: "error",
+          title: "Cannot save file",
+          body: "Untitled files were not saved",
+        });
+      } else {
+        expect(backend.files.get(path)).toBe("draft newer\n");
+        expect(activeTab().input.path).toBe(path);
+      }
+    } finally {
+      choose(path);
+      await saving;
+      notifications.mockRestore();
+    }
+  });
+
   it("offers the registered languages as save-as types", async () => {
     await ctrl!.openUntitled({ focus: false });
     const slot = ctrl!.slotFor(activeTab().id)!;
@@ -203,6 +255,234 @@ describe("untitled editor input", () => {
       expect(Object.values(useTabs.getState().panes).flatMap((p) => p.tabs)).toEqual([]);
     } finally {
       useProject.setState({ project: null });
+    }
+  });
+
+  it("sends a pending draft edit before the window leaves its project", async () => {
+    ctrl!.stop();
+    // Keep scheduled edit batches pending until the switch flushes them.
+    ctrl = new EditorController(backend, () => {});
+    ctrl.start();
+    useProject.setState({ lightEdit: true });
+    await ctrl.openUntitled({ focus: false });
+    const slot = ctrl.slotFor(activeTab().id)!;
+    slot.dispatchLocal({ changes: { from: 0, insert: "new draft" } });
+    expect((await backend.snapshot(slot.model.doc)).text).toBe("");
+    const open = vi.spyOn(commands, "openProject").mockImplementation(async () => {
+      expect((await backend.snapshot(slot.model.doc)).text).toBe("new draft");
+      return { status: "ok", data: destination };
+    });
+    try {
+      await openProject(destination.root);
+      expect(open).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+      useProject.setState({ project: null, lightEdit: false });
+    }
+  });
+
+  it("opens a tab for a draft transferred from another view of the previous project", async () => {
+    const draft = await backend.openUntitled(null);
+    await backend.edit(draft.id, draft.version, [{ from: 0, to: 0, insert: "shared draft" }]);
+    try {
+      useProject.setState({
+        project: {
+          root: "/destination",
+          name: "destination",
+          displayName: "destination",
+          trusted: true,
+          isGit: false,
+          settings: {},
+          carriedUntitled: { [draft.path]: draft.path },
+        },
+      });
+      expect(activeTab().input.path).toBe(draft.path);
+      const slot = await ctrl!.ensureSlot(activeTab().id);
+      expect(slot?.currentState().doc.toString()).toBe("shared draft");
+      expect(slot?.model.getMeta().dirty).toBe(true);
+    } finally {
+      useProject.setState({ project: null });
+    }
+  });
+
+  it("binds the carried tab to the destination when its source open is still pending", async () => {
+    const source = await backend.openUntitled(null);
+    const destination = { ...source, id: source.id + 1, text: "carried draft", dirty: true };
+    const project = {
+      root: "/source",
+      name: "source",
+      displayName: "source",
+      trusted: true,
+      isGit: false,
+      settings: {},
+    };
+    useProject.setState({ project, lightEdit: false });
+    let releaseSource!: () => void;
+    const sourceReply = new Promise<void>((resolve) => {
+      releaseSource = resolve;
+    });
+    const open = vi
+      .spyOn(backend, "openUntitled")
+      .mockImplementationOnce(async () => {
+        await sourceReply;
+        return source;
+      })
+      .mockResolvedValueOnce(destination);
+    const openingSource = ctrl!.openInput(untitledInput(source.path), { focus: false });
+    try {
+      await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+      useProject.setState({
+        project: { ...project, root: "/destination", carriedUntitled: { [source.path]: source.path } },
+      });
+      const openingDestination = ctrl!.ensureSlot(activeTab().id);
+      releaseSource();
+      await openingSource;
+      const slot = await openingDestination;
+      expect(slot?.model.doc).toBe(destination.id);
+      expect(slot?.currentState().doc.toString()).toBe("carried draft");
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseSource();
+      await openingSource;
+      useProject.setState({ project: null });
+    }
+  });
+
+  it.each(["untitled:Untitled-1", "untitled:Untitled-2", null])(
+    "binds a carried draft to the destination registry at %s",
+    async (destination) => {
+      const original = "untitled:Untitled-1";
+      const next = "draft from the previous window";
+      const other = "draft in the destination project";
+      const project = {
+        root: "/destination",
+        name: "destination",
+        displayName: "destination",
+        trusted: true,
+        isGit: false,
+        settings: {},
+      };
+      const intoLightEdit = destination === original;
+      useProject.setState({ project: intoLightEdit ? project : null, lightEdit: !intoLightEdit });
+      await ctrl!.openUntitled({ focus: false });
+      const old = await editActive(next);
+      const paths: Record<string, string> = destination ? { [original]: destination } : {};
+      const open = vi.spyOn(backend, "openUntitled").mockImplementation(async (name) => ({
+        ...(await backend.snapshot(old.doc)),
+        id: old.doc + 10,
+        path: name!,
+        uri: name!,
+        text: name === destination ? next : other,
+      }));
+      try {
+        useProject.setState(
+          intoLightEdit
+            ? { project: null, lightEdit: true, lightEditCarriedUntitled: paths }
+            : { project: { ...project, carriedUntitled: paths }, lightEdit: false },
+        );
+        if (destination) {
+          expect(activeTab().input.path).toBe(destination);
+          const slot = await ctrl!.ensureSlot(activeTab().id);
+          expect(slot?.model.doc).toBe(old.doc + 10);
+          expect(slot?.currentState().doc.toString()).toBe(next);
+          expect(open).toHaveBeenCalledWith(destination);
+        } else {
+          expect(Object.values(useTabs.getState().panes).flatMap((p) => p.tabs)).toEqual([]);
+          expect(open).not.toHaveBeenCalled();
+        }
+      } finally {
+        useProject.setState({ project: null, lightEdit: false, lightEditCarriedUntitled: undefined });
+      }
+    },
+  );
+
+  it("keeps the draft open when a project switch cannot flush its edits", async () => {
+    useProject.setState({ lightEdit: true });
+    await ctrl!.openUntitled({ focus: false });
+    const slot = ctrl!.slotFor(activeTab().id)!;
+    vi.spyOn(backend, "edit").mockRejectedValue(new Error("edit failed"));
+    vi.spyOn(backend, "snapshot").mockRejectedValue(new Error("snapshot failed"));
+    slot.dispatchLocal({ changes: { from: 0, insert: "pending draft" } });
+    const open = vi.spyOn(commands, "openProject").mockResolvedValue({ status: "ok", data: destination });
+    try {
+      await expect(openProject(destination.root)).rejects.toThrow("Untitled files were not saved");
+      expect(open).not.toHaveBeenCalled();
+      expect(useProject.getState().lightEdit).toBe(true);
+      expect(slot.currentState().doc.toString()).toBe("pending draft");
+      expect(slot.model.sync.idle).toBe(false);
+    } finally {
+      open.mockRestore();
+      useProject.setState({ project: null, lightEdit: false });
+    }
+  });
+
+  it("retains rejected untitled edits when a recovery snapshot succeeds", async () => {
+    useProject.setState({ lightEdit: true });
+    await ctrl!.openUntitled({ focus: false });
+    const slot = ctrl!.slotFor(activeTab().id)!;
+    vi.spyOn(backend, "edit").mockRejectedValueOnce(new Error("edit failed"));
+    slot.dispatchLocal({ changes: { from: 0, insert: "unsent draft" } });
+    const open = vi.spyOn(commands, "openProject").mockResolvedValue({ status: "ok", data: destination });
+    try {
+      await expect(openProject(destination.root)).rejects.toThrow("Untitled files were not saved");
+      expect(open).not.toHaveBeenCalled();
+      expect(slot.currentState().doc.toString()).toBe("unsent draft");
+      expect(slot.model.sync.idle).toBe(false);
+      await openProject(destination.root);
+      expect(open).toHaveBeenCalledOnce();
+      expect((await backend.snapshot(slot.model.doc)).text).toBe("unsent draft");
+    } finally {
+      open.mockRestore();
+      useProject.setState({ project: null, lightEdit: false });
+    }
+  });
+
+  it("blocks Save As while draft edits remain unconfirmed", async () => {
+    await ctrl!.openUntitled({ focus: false });
+    const slot = ctrl!.slotFor(activeTab().id)!;
+    vi.spyOn(backend, "edit").mockRejectedValue(new Error("edit failed"));
+    slot.dispatchLocal({ changes: { from: 0, insert: "pending draft" } });
+    await expect(slot.model.save("explicit")).rejects.toThrow("Untitled files were not saved");
+    expect(save).not.toHaveBeenCalled();
+    expect(slot.currentState().doc.toString()).toBe("pending draft\n");
+  });
+
+  it.each(["discard", "cancel", "save"] as const)("offers %s even if a draft edit was rejected", async (button) => {
+    await ctrl!.openUntitled({ focus: false });
+    const slot = ctrl!.slotFor(activeTab().id)!;
+    vi.spyOn(backend, "edit").mockRejectedValue(new Error("edit failed"));
+    slot.dispatchLocal({ changes: { from: 0, insert: "pending draft" } });
+    await slot.model.sync.whenIdle();
+    const prompt = vi.fn(async () => ({ button, checked: false }));
+    const onSaveFailed = vi.fn();
+    try {
+      const close = await decideClose(
+        {
+          quitting: false,
+          windows: 1,
+          confirmExit: false,
+          confirmTerminate: false,
+          processes: [],
+          dirty: Number(slot.model.getMeta().dirty),
+          project: "project",
+        },
+        {
+          ask: prompt,
+          prepareClose: () => ctrl!.prepareClose(),
+          saveAll: () => ctrl!.saveAll(),
+          disableConfirmExit: async () => {},
+          disableConfirmTerminate: async () => {},
+          runningProcesses: async () => [],
+          onSaveFailed,
+        },
+      );
+      expect(prompt).toHaveBeenCalledOnce();
+      expect(close).toBe(button === "discard");
+      expect(onSaveFailed).toHaveBeenCalledTimes(button === "save" ? 1 : 0);
+      expect(slot.currentState().doc.toString()).toContain("pending draft");
+      expect(slot.model.sync.idle).toBe(false);
+    } finally {
+      ctrl!.cancelClose();
     }
   });
 

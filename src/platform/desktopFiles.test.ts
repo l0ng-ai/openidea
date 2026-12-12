@@ -33,7 +33,7 @@ it("checks and replaces an existing desktop file on the desktop", async () => {
   await writeDesktopText(path, "é");
   expect(invoke.mock.calls.map((args) => args.slice(0, 2))).toEqual([
     ["fs_entry_kind", { path }],
-    ["fs_delete", { path }],
+    ["fs_delete", { path, permanently: true }],
     ["fs_create_file_bytes", { path, data: "w6k=" }],
   ]);
   expect(remoteInvoke).not.toHaveBeenCalled();

@@ -42,6 +42,23 @@ describe("conversationRows", () => {
     expect([work.edited, work.run, work.read, work.search]).toEqual([1, 2, 1, 1]);
   });
 
+  it("groups plan updates together with adjacent reasoning and tool calls", () => {
+    const entries: AgentEntry[] = [
+      user("a"),
+      tool("r1", "read"),
+      { type: "plan", items: [{ content: "Inspect", status: "in_progress" }] },
+      tool("cmd1", "execute"),
+      agent("done"),
+    ];
+    const rows = conversationRows(entries, 0);
+    expect(rows.map((row) => row.kind)).toEqual(["entry", "process", "entry"]);
+    expect(rows[1]!.kind === "process" ? rows[1]!.entries.map((e) => e.entry.type) : []).toEqual([
+      "tool",
+      "plan",
+      "tool",
+    ]);
+  });
+
   it("keeps direct composer shell commands separate from grouped runs", () => {
     const entries: AgentEntry[] = [
       user("a"),
