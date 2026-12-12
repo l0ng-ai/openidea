@@ -182,6 +182,7 @@ describe("Maven tree", () => {
     const goals = children(plugin);
     expect(labels(goals)).toEqual(["surefire:help", "surefire:test"]);
     expect(isRunnable(goals[1]!)).toBe(true);
+    expect(nodeIcon(goals[1]!)).toBe("maven-plugin-goal");
     const deps = children(kids[2]!);
     expect(labels(deps)).toEqual(["org.junit.jupiter:junit-jupiter:5.10.2"]);
     expect(labels(children(deps[0]!))).toEqual(["org.junit.jupiter:junit-jupiter-api:5.10.2"]);
@@ -201,7 +202,7 @@ describe("Maven tree", () => {
     const runItems = mavenChildren(runs, maven, configs)!;
     expect(labels(runItems)).toEqual(["core [test]"]);
     expect(nodeIcon(runs)).toBe("folder");
-    expect(nodeIcon(runItems[0]!)).toBe("build-task");
+    expect(nodeIcon(runItems[0]!)).toBe("file-maven");
   });
 
   it("expand all opens folders but not dependency subtrees", () => {

@@ -427,8 +427,9 @@ export function nodeIcon(node: BuildNode): string {
       return "file-gradle";
     case "taskGroup":
       return "build-task-group";
-    case "phase":
     case "runConfig":
+      return node.config.kind === "maven" ? "file-maven" : "build-task";
+    case "phase":
     case "task":
       return "build-task";
   }
