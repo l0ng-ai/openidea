@@ -82,6 +82,8 @@
   min-height: 0;
   position: relative;
   margin: 0 var(--island-gap);
+  overflow: clip;
+  border-radius: var(--island-radius);
 }
 .page {
   position: absolute;
@@ -96,6 +98,23 @@
   display: none;
 }
 
+/* Keep inactive tool windows out of layout except for the page revealed during a push/pop. */
+.pages:has(> .page:is([data-swiping="x"], [data-entering])) > .behind[hidden],
+.pages:has(> .page:is([data-swiping="x"], [data-entering])) > .behind[hidden] > [data-toolwindow] {
+  display: flex;
+}
+.page:is([data-swiping="x"], [data-entering]) {
+  z-index: 1;
+  box-shadow: var(--shadow-popup);
+}
+.page[data-entering]:not([data-swiping]) {
+  animation: push var(--dur-slow) var(--ease);
+}
+@keyframes push {
+  from {
+    transform: translateX(100%);
+  }
+}
 .more {
   flex: 1;
   overflow: auto;
@@ -287,9 +306,13 @@
   outline: 1px dashed var(--border-strong, var(--border));
   outline-offset: 3px;
 }
+.tabBarEditing:has(.tabDragged) .tabMovable:not(.tabDragged) {
+  transition: translate var(--dur) var(--ease);
+}
 .tabDragged {
+  z-index: 1;
   transform: translateY(-4px);
-  transition: transform 120ms ease;
+  transition: transform var(--dur-fast) var(--ease);
 }
 .tabDragged .tabIcon {
   outline: 1.5px solid var(--accent);

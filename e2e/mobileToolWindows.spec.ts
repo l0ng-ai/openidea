@@ -8,6 +8,8 @@ test("phone tool window actions have room for a fingertip", async ({ page }) => 
   const checkAction = async (name: string) => {
     const action = button(name);
     await expect(action).toBeInViewport({ ratio: 1 });
+    // A translated edge can round inward by a fraction of a pixel during the page slide.
+    await expect(page.locator("main > [data-entering]")).toHaveCount(0);
     const box = (await action.boundingBox())!;
     expect(Math.min(box.width, box.height), name).toBeGreaterThanOrEqual(36);
   };

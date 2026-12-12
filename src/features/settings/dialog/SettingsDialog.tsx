@@ -6,6 +6,7 @@
  * window (`SettingsWindow`, desktop) or inside `SettingsDialog`, the in-page
  * fallback for the browser build and tests.
  */
+import { PhoneStack } from "@/ui/PhoneStack";
 import { useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
@@ -417,10 +418,11 @@ export function SettingsLayout() {
 
   // A phone shows the page list, then one page; the dialog's header leads back to the list.
   if (phone) {
-    return showPage && current?.page ? (
-      <div className={styles.phonePage}>{page}</div>
-    ) : (
-      <div className={styles.phoneList}>{navigation}</div>
+    const detail = showPage && current?.page ? <div className={styles.phonePage}>{page}</div> : null;
+    return (
+      <PhoneStack detail={detail}>
+        <div className={styles.phoneList}>{navigation}</div>
+      </PhoneStack>
     );
   }
 

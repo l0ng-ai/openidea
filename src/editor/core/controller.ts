@@ -371,6 +371,7 @@ export class EditorController implements SlotHost {
   /** The disk conflict each path's notification reports, until its document is clean again. */
   private diskConflicts = new Map<string, { doc: DocId }>();
   private admitting = false;
+  private readonly reselectListeners = new Set<(input: EditorInput | null) => void>();
   /** Tabs restored from a saved session: not a user's activation, so a pending open still activates its tab. */
   private restoring = false;
   private closeRequests = 0;
@@ -1599,6 +1600,10 @@ export class EditorController implements SlotHost {
       } finally {
         this.admitting = false;
       }
+      // The active editor can be behind a tool window on a phone, even when the tab stays the same.
+      if (activate && this.reselectListeners.size && this.activeTabOf(before)?.input.key === input.key) {
+        for (const listener of this.reselectListeners) listener(input);
+      }
       const replaced = preview && closedDocuments(before, s, kinds);
       if (replaced && replaced.length) await this.releaseDocuments(replaced).catch((e) => this.documentError(e));
       const canFocus = () => this.isCurrentOpening(generation) && this.activeTabOf()?.id === tabId;
@@ -2514,14 +2519,19 @@ export class EditorController implements SlotHost {
     return tab?.input ?? null;
   }
 
-  onActiveInputChange(fn: (input: EditorInput | null) => void): () => void {
+  onActiveInputChange(fn: (input: EditorInput | null) => void, options?: { includeReselect?: boolean }): () => void {
+    if (options?.includeReselect) this.reselectListeners.add(fn);
     let prev = this.activeInput()?.key;
-    return useTabs.subscribe(() => {
+    const unsubscribe = useTabs.subscribe(() => {
       const input = this.activeInput();
       if (input?.key === prev) return;
       prev = input?.key;
       fn(input);
     });
+    return () => {
+      unsubscribe();
+      this.reselectListeners.delete(fn);
+    };
   }
 
   activePath(): string | null {
