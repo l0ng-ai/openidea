@@ -12,8 +12,8 @@ vi.mock("@/platform/ipc", async (original) => {
       ...real.commands,
       fsReadImage: async (path: string) =>
         files.has(path) ? { status: "ok", data: files.get(path)! } : { status: "error", error: { message: "missing" } },
-      fsDelete: async (path: string) => {
-        calls.push(`delete ${path}`);
+      fsDelete: async (path: string, permanently: boolean | null) => {
+        calls.push(`delete ${path}${permanently ? "" : " (to the Trash)"}`);
         files.delete(path);
         return { status: "ok", data: null };
       },

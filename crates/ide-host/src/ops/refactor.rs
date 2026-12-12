@@ -300,12 +300,6 @@ pub async fn refactor_undo_file_move(host: &Host, window: &str, id: u32) -> IdeR
     Ok(outcome)
 }
 
-/// Whether the file move `id` can still be undone.
-#[command(trust = always)]
-pub fn refactor_can_undo_file_move(host: &Host, window: &str, id: u32) -> IdeResult<bool> {
-    Ok(host.project(window)?.moves.can_undo(id))
-}
-
 /// "Search in comments and strings": textual occurrences of the moved files'
 /// names, qualified names and paths (before the move). Cancellable.
 #[command(trust = always)]
@@ -505,7 +499,6 @@ fn python_mention_edits(
 
 ide_command::domain!(
     refactor:
-    refactor_can_undo_file_move,
     refactor_file_move_edits,
     refactor_file_move_text_edits,
     refactor_move_files,

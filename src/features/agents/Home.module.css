@@ -154,3 +154,7 @@
 .docked .notes:empty {
   display: none;
 }
+
+:global(:root[data-form-factor="phone"]) .where button {
+  min-height: var(--h-button);
+}

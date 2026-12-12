@@ -84,7 +84,7 @@ test("LightEdit resets wheel zoom from its font size indicator", async ({ workbe
     const { editorController } = await import(/* @vite-ignore */ editorPath);
     const editor = editorController();
     const file = editor.activePath()!;
-    window.__ipc.handlers.light_edit_open = () => ({ editor: { general: { wheelZoom: true } } });
+    window.__ipc.handlers.light_edit_open = () => ({ settings: { editor: { general: { wheelZoom: true } } } });
     await openLightEdit(file);
     await editor.openFile(file);
   });

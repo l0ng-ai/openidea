@@ -1,11 +1,13 @@
+import { useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PhoneStack } from "@/ui/PhoneStack";
 import { Tabs } from "@/ui";
 import { useI18n } from "@/platform/i18n";
 import { registerToolWindow } from "../contributions";
 import { installToolWindowActions } from "./actions";
 import { isToolWindowVisible, resetToolWindowLayout, showToolWindow, useToolWindowLayout, viewModeOf } from "./store";
-import { ToolWindowLayout } from "./ToolWindows";
+import { ToolWindowAsPage, ToolWindowLayout } from "./ToolWindows";
 
 const Empty = () => null;
 const closeContentTab = vi.fn();
@@ -216,6 +218,59 @@ it("falls back to the tool window body when only hidden focus targets exist", ()
     act(() => vi.runAllTimers());
     const body = document.querySelector<HTMLElement>('[data-toolwindow="only-hidden"] [data-toolwindow-body]')!;
     expect(document.activeElement).toBe(body);
+  } finally {
+    dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("returning to a phone task list does not focus its search field", async () => {
+  vi.useFakeTimers();
+  const dispose = registerToolWindow({
+    id: "phone-tasks",
+    title: "Tasks",
+    icon: "file",
+    anchor: "right",
+    requiresProject: false,
+    component: function Tasks() {
+      const [open, setOpen] = useState(true);
+      return (
+        <PhoneStack
+          detail={
+            open ? (
+              <button type="button" onClick={() => setOpen(false)}>
+                Back
+              </button>
+            ) : null
+          }
+        >
+          <input aria-label="Search tasks" />
+        </PhoneStack>
+      );
+    },
+  });
+  try {
+    render(
+      <ToolWindowAsPage.Provider value={true}>
+        <ToolWindowLayout editor={null} />
+      </ToolWindowAsPage.Provider>,
+    );
+    act(() => showToolWindow("phone-tasks", true));
+    act(() => vi.advanceTimersToNextFrame());
+    const body = document.querySelector<HTMLElement>('[data-toolwindow="phone-tasks"] [data-toolwindow-body]')!;
+    expect(body).toHaveFocus();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    });
+    const search = screen.getByRole("textbox", { name: "Search tasks" });
+    expect(body).toHaveFocus();
+
+    act(() => showToolWindow("phone-tasks", true));
+    act(() => vi.advanceTimersToNextFrame());
+    expect(body).toHaveFocus();
+    search.focus();
+    expect(search).toHaveFocus();
   } finally {
     dispose();
     vi.useRealTimers();

@@ -496,6 +496,7 @@ async fn an_aged_catalog_reuses_its_discovery_session_for_refresh_and_one_new_ta
         title: "Stale listing".into(),
         cwd: Some(tmp.path().to_string_lossy().into_owned()),
         updated_ms: 0.0,
+        created_ms: None,
         in_use: false,
         forkable: false,
     });

@@ -24,9 +24,13 @@ fn terminal_directories_stay_inside_the_project() {
 }
 
 fn api(dir: &Path, pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>) -> PluginApi {
-    let manifest = ide_extension::Manifest::parse(
-        "id = \"acme.lint\"\nname = \"Lint\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.0\"\n",
-    )
+    api_with_version(dir, pins, "1.0")
+}
+
+fn api_with_version(dir: &Path, pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>, version: &str) -> PluginApi {
+    let manifest = ide_extension::Manifest::parse(&format!(
+        "id = \"acme.lint\"\nname = \"Lint\"\nversion = \"1.0.0\"\nengines.openidea = \"^{version}\"\n",
+    ))
     .unwrap();
     let sink: Arc<dyn PluginEventSink> = Arc::new(|_: Option<&str>, _: PluginEvent| {});
     let shared = Shared::new(
@@ -995,6 +999,185 @@ fn fetch_accepts_responses_up_to_16_mib_and_rejects_larger_bodies() {
 }
 
 #[test]
+fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn echo_body_server() -> (u16, std::thread::JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let header_end = loop {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break raw.len();
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+            let content_len: usize = head
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + content_len {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+            }
+            let body = raw[header_end..header_end + content_len].to_vec();
+            let resp_head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = stream.write_all(resp_head.as_bytes());
+            let _ = stream.write_all(&body);
+            body
+        });
+        (port, handle)
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let api = api_with_version(dir.path(), Arc::default(), "1.23");
+    api.shared.secrets.read().set(api.id(), "refresh", Some("xoxe-1+a/b=c&d")).unwrap();
+    api.shared.secrets.read().set(api.id(), "raw_tok", Some("tok-123")).unwrap();
+
+    // 1. application/x-www-form-urlencoded percent-encodes substituted secrets and refreshes Content-Length.
+    let (form_port, form_worker) = echo_body_server();
+    let form_body = b"grant_type=refresh_token&refresh_token={{secret:refresh}}".to_vec();
+    let resp = api
+        .fetch(
+            HttpRequest {
+                method: "POST".into(),
+                url: format!("http://127.0.0.1:{form_port}/oauth/token"),
+                headers: vec![
+                    ("Content-Type".into(), "application/x-www-form-urlencoded; charset=utf-8".into()),
+                    ("Content-Length".into(), "1".into()),
+                ],
+                body: Some(form_body),
+                timeout: Duration::from_secs(5),
+                grants: vec![Capability::Net("127.0.0.1".into())],
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, b"grant_type=refresh_token&refresh_token={{secret:refresh}}");
+    let received_form = String::from_utf8(form_worker.join().unwrap()).unwrap();
+    assert_eq!(received_form, "grant_type=refresh_token&refresh_token=xoxe-1%2Ba%2Fb%3Dc%26d");
+
+    // 2. Non-form UTF-8 bodies (e.g. JSON) perform raw substitution without re-expanding secret contents.
+    let (json_port, json_worker) = echo_body_server();
+    let resp = api
+        .fetch(
+            HttpRequest {
+                method: "POST".into(),
+                url: format!("http://127.0.0.1:{json_port}/api"),
+                headers: vec![("Content-Type".into(), "application/json".into())],
+                body: Some(br#"{"token":"{{secret:raw_tok}}"}"#.to_vec()),
+                timeout: Duration::from_secs(5),
+                grants: vec![Capability::Net("127.0.0.1".into())],
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, br#"{"token":"{{secret:raw_tok}}"}"#);
+    assert_eq!(String::from_utf8(json_worker.join().unwrap()).unwrap(), r#"{"token":"tok-123"}"#);
+
+    // 3. Binary bodies pass through untouched, including marker bytes.
+    let (bin_port, bin_worker) = echo_body_server();
+    let bin = b"\xFF{{secret:refresh}}".to_vec();
+    let resp = api
+        .fetch(
+            HttpRequest {
+                method: "POST".into(),
+                url: format!("http://127.0.0.1:{bin_port}/upload"),
+                headers: vec![("Content-Type".into(), "application/octet-stream".into())],
+                body: Some(bin.clone()),
+                timeout: Duration::from_secs(5),
+                grants: vec![Capability::Net("127.0.0.1".into())],
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, bin);
+    let _ = bin_worker.join().unwrap();
+
+    // 4. Only the calling plugin's secrets are available after a net grant.
+    let forbidden = TcpListener::bind("127.0.0.1:0").unwrap();
+    forbidden.set_nonblocking(true).unwrap();
+    let mut request = HttpRequest {
+        method: "POST".into(),
+        url: format!("http://127.0.0.1:{}/", forbidden.local_addr().unwrap().port()),
+        headers: Vec::new(),
+        body: Some(b"{{secret:refresh}}".to_vec()),
+        timeout: Duration::from_secs(1),
+        grants: Vec::new(),
+    };
+    assert!(matches!(api.fetch(request.clone(), &CancellationToken::new()), Err(HostError::Denied(_))));
+    assert_eq!(forbidden.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    request.grants.push(Capability::Net("127.0.0.1".into()));
+    let legacy = api_with_version(dir.path(), Arc::default(), "1.22");
+    let (builder, _) = legacy.http_request(request).unwrap();
+    let built = builder.build().unwrap();
+    assert_eq!(built.body().unwrap().as_bytes(), Some(b"{{secret:refresh}}".as_slice()));
+
+    api.shared.secrets.read().set("other.plugin", "unset", Some("private-to-other-plugin")).unwrap();
+    let missing = api.fetch(
+        HttpRequest {
+            method: "POST".into(),
+            url: "http://127.0.0.1:9/".into(),
+            headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+            body: Some(b"refresh_token={{secret:unset}}".to_vec()),
+            timeout: Duration::from_secs(1),
+            grants: vec![Capability::Net("127.0.0.1".into())],
+        },
+        &CancellationToken::new(),
+    );
+    assert!(matches!(missing, Err(HostError::NotFound(_))), "{missing:?}");
+
+    // 5. Expanded body exceeding MAX_REQUEST_BODY fails incrementally during substitution.
+    api.shared.secrets.read().set(api.id(), "big", Some(&"a".repeat(4096))).unwrap();
+    let bomb = "{{secret:big}}".repeat((MAX_REQUEST_BODY / 4096) + 2).into_bytes();
+    let too_big = api.fetch(
+        HttpRequest {
+            method: "POST".into(),
+            url: "http://127.0.0.1:9/".into(),
+            headers: vec![("Content-Type".into(), "text/plain".into())],
+            body: Some(bomb),
+            timeout: Duration::from_secs(1),
+            grants: vec![Capability::Net("127.0.0.1".into())],
+        },
+        &CancellationToken::new(),
+    );
+    assert!(matches!(too_big, Err(HostError::Invalid(ref msg)) if msg.contains("8 MiB")), "{too_big:?}");
+
+    // 6. Repeated placeholders look up each secret name only once per expansion.
+    let lookups = std::cell::Cell::new(0usize);
+    let expanded = fill_secrets_with(
+        "a={{secret:k}}&b={{secret:k}}&c={{secret:k}}",
+        Some(MAX_REQUEST_BODY),
+        |name| {
+            lookups.set(lookups.get() + 1);
+            (name == "k").then(|| "x+y=z".into())
+        },
+        percent_encode_form_value,
+    )
+    .unwrap();
+    assert_eq!(expanded, "a=x%2By%3Dz&b=x%2By%3Dz&c=x%2By%3Dz");
+    assert_eq!(lookups.get(), 1);
+}
+
+#[test]
 fn output_ring_keeps_utf8_and_is_withdrawn_on_stop() {
     let dir = tempfile::tempdir().unwrap();
     let api = api(dir.path(), Arc::default());
@@ -1429,4 +1612,127 @@ mod workbench_tests {
         assert!(matches!(new_untrusted.build_sdks(&root, None), Err(HostError::Denied(_))));
         assert!(matches!(new_untrusted.build_artifacts(&root), Err(HostError::Denied(_))));
     }
+}
+
+#[test]
+fn fetch_does_not_redirect_credential_bodies_or_expose_reflected_locations() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let dir = tempfile::tempdir().unwrap();
+    let api = api_with_version(dir.path(), Arc::default(), "1.23");
+    let secret = "synthetic-refresh-token";
+    api.shared.secrets.read().set(api.id(), "refresh", Some(secret)).unwrap();
+
+    for (method, status) in [("POST", 307), ("POST", 308), ("PUT", 301), ("PUT", 302), ("POST", 302)] {
+        let source = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        target.set_nonblocking(true).unwrap();
+        let source_port = source.local_addr().unwrap().port();
+        let target_port = target.local_addr().unwrap().port();
+        let location = if method == "POST" && status == 302 {
+            format!("http://localhost:{source_port}/oauth/{secret}")
+        } else {
+            format!("http://127.0.0.1:{target_port}/")
+        };
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = source.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut request = Vec::new();
+            let mut bytes = [0; 1024];
+            while !request.ends_with(secret.as_bytes()) {
+                let n = stream.read(&mut bytes).unwrap();
+                assert_ne!(n, 0);
+                request.extend_from_slice(&bytes[..n]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let request = HttpRequest {
+            method: method.into(),
+            url: format!("http://localhost:{source_port}/"),
+            headers: Vec::new(),
+            body: Some(b"refresh_token={{secret:refresh}}".to_vec()),
+            timeout: Duration::from_secs(2),
+            grants: vec![Capability::Net("localhost".into()), Capability::Net("127.0.0.1".into())],
+        };
+        let (builder, _) = api.http_request(request.clone()).unwrap();
+        assert!(!format!("{builder:?}").contains(secret));
+        let error = api.fetch(request, &CancellationToken::new()).unwrap_err();
+        assert!(matches!(error, HostError::Denied(_)));
+        assert!(!format!("{error:?}").contains(secret));
+        worker.join().unwrap();
+        assert_eq!(target.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+}
+
+#[test]
+fn fetch_allows_a_granted_follow_up_after_a_redirect_discards_the_secret_body() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn request_head(stream: &mut std::net::TcpStream) -> Vec<u8> {
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            bytes.push(byte[0]);
+        }
+        bytes
+    }
+
+    let source = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let source_port = source.local_addr().unwrap().port();
+    let target_port = target.local_addr().unwrap().port();
+    let worker = std::thread::spawn(move || {
+        let (mut first, _) = source.accept().unwrap();
+        assert!(request_head(&mut first).starts_with(b"POST /start "));
+        let mut body = [0; 14];
+        first.read_exact(&mut body).unwrap();
+        assert_eq!(&body, b"test-refresh-1");
+        first
+            .write_all(b"HTTP/1.1 303 See Other\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let (mut next, _) = source.accept().unwrap();
+        let head = request_head(&mut next);
+        assert!(head.starts_with(b"GET /next "));
+        assert!(String::from_utf8_lossy(&head).lines().all(|line| {
+            line.split_once(':')
+                .is_none_or(|(name, value)| !name.eq_ignore_ascii_case("content-length") || value.trim() == "0")
+        }));
+        write!(
+            next,
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{target_port}/finish\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ).unwrap();
+        let (mut last, _) = target.accept().unwrap();
+        let head = request_head(&mut last);
+        assert!(head.starts_with(b"GET /finish "));
+        assert!(String::from_utf8_lossy(&head).lines().all(|line| {
+            line.split_once(':')
+                .is_none_or(|(name, value)| !name.eq_ignore_ascii_case("content-length") || value.trim() == "0")
+        }));
+        last.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let api = api_with_version(dir.path(), Arc::default(), "1.23");
+    api.shared.secrets.read().set(api.id(), "refresh", Some("test-refresh-1")).unwrap();
+    let response = api
+        .fetch(
+            HttpRequest {
+                method: "POST".into(),
+                url: format!("http://localhost:{source_port}/start"),
+                headers: vec![],
+                body: Some(b"{{secret:refresh}}".to_vec()),
+                timeout: Duration::from_secs(5),
+                grants: vec![Capability::Net("localhost".into()), Capability::Net("127.0.0.1".into())],
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(response.body, b"ok");
+    worker.join().unwrap();
 }
