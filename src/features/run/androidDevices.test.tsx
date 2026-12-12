@@ -363,3 +363,74 @@ describe("waiting for a started AVD", () => {
     }
   });
 });
+
+describe("preparing a run while devices change", () => {
+  const install = config([":app:installDebug"]);
+  const running = (serial = "emulator-5554"): AndroidRunTargets => ({
+    devices: [dev(serial)],
+    avds: [avd("Pixel_9", "Pixel 9", 35, serial)],
+    avdError: null,
+  });
+  const choose = () => selectDevice(provider(), { id: "avd:Pixel_9", name: "Pixel 9" } as never);
+
+  it("starts the AVD again when its emulator was closed since the last listing", async () => {
+    targets = running();
+    await refreshDevices(provider());
+    choose();
+    targets = { devices: [], avds: [avd("Pixel_9", "Pixel 9", 35)], avdError: null };
+    vi.mocked(commands.androidLaunchAvd).mockImplementationOnce(async () => {
+      targets = running("emulator-5556");
+      return { status: "ok", data: null };
+    });
+    expect((await onDevice(install, "run")).env.ANDROID_SERIAL).toBe("emulator-5556");
+    expect(commands.androidLaunchAvd).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for an emulator that is still booting instead of starting a second one", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      targets = { ...running(), devices: [dev("emulator-5554", "offline")] };
+      choose();
+      let serial: string | undefined;
+      const run = onDevice(install, "run").then((c) => (serial = c.env.ANDROID_SERIAL));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(serial).toBeUndefined();
+      targets = running();
+      await vi.advanceTimersByTimeAsync(5000);
+      await run;
+      expect(serial).toBe("emulator-5554");
+      expect(commands.androidLaunchAvd).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the newest listing's serials when an older one answers last", async () => {
+    let answerOld: () => void = () => {};
+    vi.mocked(commands.androidRunTargets).mockImplementationOnce(
+      () => new Promise((r) => (answerOld = () => r({ status: "ok", data: running("emulator-5554") }))),
+    );
+    const old = refreshDevices(provider());
+    targets = running("emulator-5556");
+    await refreshDevices(provider());
+    answerOld();
+    await old;
+    await stopEmulator("avd:Pixel_9");
+    expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5556");
+  });
+
+  it("keeps the stored choice when a listing ends before the choices are restored", async () => {
+    selectDevice(provider(), { id: "1A2B", name: "Pixel 8" } as never);
+    useDevices.setState({ selected: {} }); // a new window: `loadDeviceProviders` has not answered yet
+    targets = { ...running(), devices: [dev("emulator-5554"), dev("1A2B", "offline", "Pixel_8")] };
+    await refreshDevices(provider());
+    expect(useDevices.getState().selected[KEY]?.id).toBe("1A2B");
+  });
+
+  it("applies to Gradle configurations only, not a script that mentions the task", () => {
+    const shell = (command: string) => ({ ...install, kind: "shell", command, args: ["installDebug"] }) as RunConfig;
+    expect(providerFor(shell("echo"))).toBeUndefined();
+    expect(providerFor(shell("./gradlew"))?.id).toBe("android-devices");
+    expect(providerFor(shell("C:\\app\\gradlew.bat"))?.id).toBe("android-devices");
+  });
+});

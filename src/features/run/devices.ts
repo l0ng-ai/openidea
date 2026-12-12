@@ -27,6 +27,8 @@ export interface BuiltinDeviceProvider extends DeviceProvider {
    * Gives up when `signal` aborts (the run was stopped).
    */
   prepare?: (id: string, signal?: AbortSignal) => Promise<string>;
+  /** Which configurations it may apply to at all, before `appliesTo` is matched. */
+  accepts?: (config: RunConfig) => boolean;
   /** Rows after the devices (launch, stop, pair), for the chosen device. */
   menuItems?: (selected: Device | undefined) => MenuItem[];
 }
@@ -116,8 +118,9 @@ export async function refreshDevices(provider: DeviceProvider): Promise<void> {
       const { [key]: _gone, ...errors } = s.errors;
       return { devices: { ...s.devices, [key]: devices }, errors };
     });
-    // Nothing chosen yet: the device that is already running, as Rider does.
-    const chosen = useDevices.getState().selected[key];
+    // Nothing chosen yet: the device that is already running, as Rider does. The stored choice
+    // counts even before `loadDeviceProviders` has restored it.
+    const chosen = useDevices.getState().selected[key] ?? (startRoot ? storedSelection(startRoot)[key] : undefined);
     const still = chosen && devices.find((d) => d.id === chosen.id);
     if (still) selectDevice(provider, still);
     else if (!chosen) {
@@ -137,9 +140,10 @@ export async function refreshDevices(provider: DeviceProvider): Promise<void> {
 
 export function selectDevice(provider: DeviceProvider, device: Device): void {
   const key = providerKey(provider);
-  const selected = { ...useDevices.getState().selected, [key]: device };
-  useDevices.setState({ selected });
   const root = projectRoot();
+  // Before `loadDeviceProviders` restores them, the other providers' stored choices are kept too.
+  const selected = { ...(root ? storedSelection(root) : {}), ...useDevices.getState().selected, [key]: device };
+  useDevices.setState({ selected });
   if (root) storeSelection(root, selected);
 }
 
@@ -157,6 +161,7 @@ export function providerFor(
   if (!config) return undefined;
   const line = commandLine(config);
   return [...providers, ...builtins].find((p) => {
+    if (isBuiltin(p) && p.accepts && !p.accepts(config)) return false;
     try {
       return new RegExp(p.appliesTo).test(line);
     } catch {

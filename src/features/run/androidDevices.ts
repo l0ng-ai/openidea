@@ -91,14 +91,18 @@ let last: { serials: Map<string, string>; avds: Set<string>; avdError: string | 
   avdError: null,
 };
 
+let listSeq = 0;
+
 async function list(): Promise<Device[]> {
+  // `refreshDevices` keeps only the newest listing; so does the serial cache.
+  const seq = ++listSeq;
   const targets = await call(commands.androidRunTargets());
   const serials = new Map<string, string>();
   for (const d of targets.devices) {
     const avd = targets.avds.find((a) => a.serial === d.serial);
     serials.set(avd ? AVD + avd.name : d.serial, d.serial);
   }
-  last = { serials, avds: new Set(targets.avds.map((a) => a.name)), avdError: targets.avdError };
+  if (seq === listSeq) last = { serials, avds: new Set(targets.avds.map((a) => a.name)), avdError: targets.avdError };
   return androidDeviceList(targets);
 }
 
@@ -151,15 +155,17 @@ export async function stopEmulator(id: string): Promise<void> {
   await refreshDevices(androidProvider);
 }
 
-/** The serial runs use: an AVD that is not running is started first. */
+/**
+ * The serial runs use: an AVD that is not running is started first, one that is still booting
+ * is waited for. Lists first: an emulator may have been started or closed outside the IDE.
+ */
 async function prepare(id: string, signal?: AbortSignal): Promise<string> {
-  // The last listing may be missing or stale: list again before starting an AVD that may be running.
-  if (!last.serials.has(id)) await refreshDevices(androidProvider);
+  await refreshDevices(androidProvider);
   const serial = last.serials.get(id);
-  if (serial) return serial;
   const name = avdOf(id);
-  if (name === null) return id;
-  return launchAvd(name, false, signal);
+  if (name === null) return serial ?? id;
+  if (!serial) return launchAvd(name, false, signal);
+  return online(id)?.running ? serial : waitOnline(name, projectRoot(), signal);
 }
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -209,6 +215,9 @@ let androidProvider: BuiltinDeviceProvider = {
   name: "Android",
   // The synced modules' device tasks (`deviceTaskPattern`); the Android run configuration adds its own.
   appliesTo: "(?!)",
+  // Gradle (or the Android run configuration) only: not a shell script that mentions `installDebug`.
+  accepts: (config) =>
+    config.kind === "gradle" || config.kind === "android" || /(^|[\\/])gradlew?(\.bat)?$/.test(config.command),
   runArgs: [],
   // adb, Gradle's install tasks and the Android run configuration all honour ANDROID_SERIAL.
   env: { ANDROID_SERIAL: "${device.id}" },
