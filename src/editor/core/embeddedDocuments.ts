@@ -102,7 +102,7 @@ export function activateEmbeddedDocuments() {
     if (s.settings !== prev.settings) manager.applySettings();
   });
   return {
-    dirty: () => [...manager.byPath.values()].some((model) => model.getMeta().dirty),
+    dirty: () => [...manager.byId.values()].some((model) => model.getMeta().dirty),
     save: () => manager.saveAll("explicit"),
     savePaths: (paths: readonly string[]) =>
       Promise.all(paths.map((path) => manager.get(path)?.save("explicit"))).then(() => {}),
@@ -115,7 +115,7 @@ export function activateEmbeddedDocuments() {
     async saveAndHandOff(parent: string, save: () => Promise<void>) {
       const handed = new Set<DocModel>();
       const handOffNew = async () => {
-        const models = [...manager.byPath.values()];
+        const models = [...manager.byId.values()];
         await Promise.all(models.map((model) => model.sync.whenIdle()));
         const unsaved = models.filter((m) => !handed.has(m) && m.getMeta().readOnly && m.getMeta().dirty);
         if (!unsaved.length) return false;
@@ -127,7 +127,7 @@ export function activateEmbeddedDocuments() {
       // so edits another window made to a shared document don't make this window save them.
       const acked = new Map<DocModel, number>();
       const mark = () => {
-        for (const model of manager.byPath.values()) acked.set(model, model.sync.acked);
+        for (const model of manager.byId.values()) acked.set(model, model.sync.acked);
       };
       mark();
       await save();
@@ -139,7 +139,7 @@ export function activateEmbeddedDocuments() {
           await save();
           continue;
         }
-        const edited = [...manager.byPath.values()].filter(
+        const edited = [...manager.byId.values()].filter(
           (model) => !handed.has(model) && model.sync.acked !== acked.get(model),
         );
         if (!edited.length) return;
@@ -155,7 +155,7 @@ export function activateEmbeddedDocuments() {
       offColor();
       manager.stop();
       const results = await Promise.allSettled(
-        [...manager.byPath.values()].map(async (model) => {
+        [...manager.byId.values()].map(async (model) => {
           await model.sync.whenIdle();
           model.dispose();
           await ipcBackend.close(model.doc);

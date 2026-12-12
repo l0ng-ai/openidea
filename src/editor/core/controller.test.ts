@@ -315,6 +315,37 @@ describe("EditorController", () => {
     expect(ctrl.activePath()).toBe("/p/b.ts");
   });
 
+  it("gives a tab opened under another spelling of a path the same document under its own path", async () => {
+    const backend = createMemoryBackend({ "/p/lib/a.ts": "one\n" });
+    const open = backend.open.bind(backend);
+    // The host resolves the link to the file it opened first.
+    vi.spyOn(backend, "open").mockImplementation((path) => open(path === "/p/app/a.ts" ? "/p/lib/a.ts" : path));
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openFile("/p/lib/a.ts", { focus: false });
+    const real = ctrl.activeSlot!;
+    await ctrl.openFile("/p/app/a.ts", { focus: false });
+    const linked = ctrl.activeSlot!;
+    expect(real).not.toBe(linked);
+    expect(real.model).toBe(linked.model);
+    expect(backend.docs.get(real.model.doc)?.refs).toBe(1);
+    real.dispatchLocal({ changes: { from: 0, insert: "two " }, userEvent: "input.type" });
+    expect(linked.currentState().doc.toString()).toBe("two one\n");
+    expect(useDocMeta.getState()["/p/app/a.ts"]?.dirty).toBe(true);
+    expect(ctrl.activeInput()?.path).toBe("/p/app/a.ts");
+    // Commands on the editor see the document's path, as before.
+    expect(ctrl.activePath()).toBe(linked.ctx.path);
+    // A comparison window hands the document over: the link's tab already shows it.
+    const tabs = () => Object.values(useTabs.getState().panes).flatMap((p) => p.tabs).length;
+    const before = tabs();
+    expect(await ctrl.adoptDocument("/p/lib/a.ts", real.model.doc)).toBe(real.model.doc);
+    await ctrl.closeInput(fileKey("/p/lib/a.ts"));
+    expect(await ctrl.adoptDocument("/p/lib/a.ts", linked.model.doc)).toBe(linked.model.doc);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(tabs()).toBe(before - 1);
+    expect(findTab(useTabs.getState(), fileKey("/p/lib/a.ts"))).toBeNull();
+  });
+
   it("drops a handed-over document when the project changes while it opens", async () => {
     const backend = createMemoryBackend({ "/p/a.ts": "one\n" });
     // The comparison window's reference, with changes.
