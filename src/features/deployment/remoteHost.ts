@@ -145,8 +145,10 @@ export async function readRemoteFile(
   const target = resolveRemoteHostTarget(workflowSettings().deployment, workflowSettings().ssh.configs, serverId);
   if (!target) return null;
   try {
-    const b64 = await withSsh(targetSecretKey(target), () =>
-      call(commands.remoteReadBytes(targetConnection(target), remotePath, maxBytes)),
+    const b64 = await withSsh(
+      targetSecretKey(target),
+      () => call(commands.remoteReadBytes(targetConnection(target), remotePath, maxBytes)),
+      { cancelOnDismiss: true },
     );
     return fromBase64(b64);
   } catch (err) {

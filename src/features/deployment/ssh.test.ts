@@ -28,16 +28,27 @@ beforeEach(() => {
 });
 
 describe("withSsh", () => {
-  it("converts declined host-key trust and secret prompts into cancelled errors while preserving non-interactive errors", async () => {
+  it("rethrows original errors by default and converts dismissed prompts to cancelled only when cancelOnDismiss is set", async () => {
     mocks.confirm.mockResolvedValueOnce(false);
     const hostKeyErr = new IpcError({
       kind: "protocol",
       message: "Unknown SSH host key for prod.example.com",
       data: null,
     });
-    const declinedHostKey = await withSsh("prod", async () => {
+    const defaultHostKey = await withSsh("prod", async () => {
       throw hostKeyErr;
     }).catch((e) => e);
+    expect(defaultHostKey).toBe(hostKeyErr);
+    expect(isCancelled(defaultHostKey)).toBe(false);
+
+    mocks.confirm.mockResolvedValueOnce(false);
+    const declinedHostKey = await withSsh(
+      "prod",
+      async () => {
+        throw hostKeyErr;
+      },
+      { cancelOnDismiss: true },
+    ).catch((e) => e);
     expect(isCancelled(declinedHostKey)).toBe(true);
     expect(declinedHostKey.message).toBe(hostKeyErr.message);
 
@@ -47,15 +58,23 @@ describe("withSsh", () => {
       message: "SSH password required for prod.example.com",
       data: null,
     });
-    const declinedSecret = await withSsh("prod", async () => {
-      throw secretErr;
-    }).catch((e) => e);
+    const declinedSecret = await withSsh(
+      "prod",
+      async () => {
+        throw secretErr;
+      },
+      { cancelOnDismiss: true },
+    ).catch((e) => e);
     expect(isCancelled(declinedSecret)).toBe(true);
 
     const notFound = new IpcError({ kind: "notFound", message: "No such file", data: null });
-    const otherErr = await withSsh("prod", async () => {
-      throw notFound;
-    }).catch((e) => e);
+    const otherErr = await withSsh(
+      "prod",
+      async () => {
+        throw notFound;
+      },
+      { cancelOnDismiss: true },
+    ).catch((e) => e);
     expect(otherErr).toBe(notFound);
     expect(isCancelled(otherErr)).toBe(false);
   });
