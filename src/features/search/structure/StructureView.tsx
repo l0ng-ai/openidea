@@ -41,7 +41,6 @@ import {
   useOutline,
   useOutlineNodes,
   useStructureOptions,
-  useStructureSelection,
 } from "./store";
 import styles from "./StructureView.module.css";
 import { tx } from "@/platform/i18n";
@@ -151,8 +150,6 @@ export function StructureView() {
   const shownLine = useShownLine(path);
   const markdown = useOutline((s) => s.language === "markdown" || s.language === "mdx");
   const expansion = useStructureExpansion();
-  const selectionRequested = useStructureSelection((s) => s.requested);
-  const followSource = autoscroll || selectionRequested;
   const nodes = useOutlineNodes(true);
   const tree = useRef<TreeHandle>(null);
   const revealing = useRef(false);
@@ -165,27 +162,24 @@ export function StructureView() {
   // Autoscroll from source: select the innermost symbol around the caret, or
   // around the line on screen of a Markdown file shown Preview only.
   const caretPath = useMemo(() => {
-    if (!followSource) return [];
+    if (!autoscroll) return [];
     if (shownLine !== null) return symbolPathAt(nodes, { line: shownLine, col: 0 });
     if (!caret || caret.path !== path) return [];
     return symbolPathAt(nodes, { line: caret.line, col: caret.col });
-  }, [followSource, caret, shownLine, path, nodes]);
+  }, [autoscroll, caret, shownLine, path, nodes]);
   const caretKey = caretPath[caretPath.length - 1] ?? null;
 
   useEffect(() => {
-    if (!caretKey) {
-      if (selectionRequested) useStructureSelection.setState({ requested: false });
-      return;
-    }
+    if (!caretKey) return;
     const ancestors = caretPath.slice(0, -1);
     if (ancestors.some((key) => !expanded.has(key))) {
       useStructureExpansion.setState({ path, keys: new Set([...expanded, ...ancestors]) });
       return;
     }
     revealing.current = true;
-    if (tree.current?.reveal(caretKey) && selectionRequested) useStructureSelection.setState({ requested: false });
+    tree.current?.reveal(caretKey);
     revealing.current = false;
-  }, [caretKey, caretPath, expanded, path, selectionRequested]);
+  }, [caretKey, caretPath, expanded, path]);
 
   if (!path)
     return (
@@ -235,22 +229,6 @@ export function StructureView() {
 }
 
 export function StructureHeaderActions() {
-  const path = useOutline((s) => (s.items === null ? null : s.path));
-  if (!path) return null;
-  return (
-    <>
-      <IconButton
-        icon="locate"
-        title="Select Current Symbol"
-        size="small"
-        onClick={() => useStructureSelection.setState({ requested: true })}
-      />
-      <StructureViewOptions key={path} />
-    </>
-  );
-}
-
-function StructureViewOptions() {
   const inheritedSupported = useOutline((s) => s.inheritedSupported);
   const flutter = useOutline((s) => s.flutter);
   const items = useOutline((s) => s.flutter ?? s.items);

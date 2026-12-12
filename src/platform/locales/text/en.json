@@ -1,5 +1,4 @@
 {
-  "Select Current Symbol": "Select Current Symbol",
   "Spring request mappings": "Spring request mappings",
   "The program is no longer paused at the evaluation frame": "The program is no longer paused at the evaluation frame",
   "java-analyzer can assign fields and array elements only in the stopped thread's top frame": "java-analyzer can assign fields and array elements only in the stopped thread's top frame",

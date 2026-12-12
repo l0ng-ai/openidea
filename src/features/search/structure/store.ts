@@ -300,8 +300,6 @@ export const useStructureExpansion = create<{ path: string | null; keys: Readonl
   keys: new Set(),
 }));
 
-export const useStructureSelection = create<{ requested: boolean }>(() => ({ requested: false }));
-
 const outlinePreferences = (s: StructureOptions) => ({
   alphabetical: s.alphabetical,
   sortByVisibility: s.sortByVisibility,

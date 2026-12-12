@@ -86,23 +86,19 @@ describe("Structure outline", () => {
     expect(screen.getByRole("treeitem", { name: "Subsection" }).querySelector("svg")).toBeNull();
   });
 
-  it("selects the symbol at the caret without turning on source tracking", () => {
-    useOutline.setState({ path, doc: 1, language: "markdown", items: [section("Title", 0), section("Section", 10)] });
-    useStructureOptions.setState({ autoscrollFromSource: false });
-    useTracking.setState({ caret: { path, doc: 1, line: 12, col: 0, offset: 0 } });
-    render(
-      <>
-        <StructureHeaderActions />
-        <StructureView />
-      </>,
-    );
+  it("keeps View Options available while switching files", () => {
+    useOutline.setState({ path, doc: 1, language: "markdown", items: [section("Title", 0)], loading: false });
+    render(<StructureHeaderActions />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Select Current Symbol" }));
-    expect(selected()?.textContent).toBe("Section");
-    act(() => useTracking.setState({ caret: { path, doc: 1, line: 1, col: 0, offset: 0 } }));
-    expect(selected()?.textContent).toBe("Section");
-    expect(useStructureOptions.getState().autoscrollFromSource).toBe(false);
-    useTracking.setState({ caret: null });
+    const options = screen.getByRole("button", { name: "View Options" });
+    act(() => useOutline.setState({ path: "/p/main.py", doc: 2, language: "python", items: null, loading: true }));
+    expect(screen.getByRole("button", { name: "View Options" })).toBe(options);
+    fireEvent.click(options);
+    expect(screen.getByRole("menuitemcheckbox", { name: "Sort Alphabetically" })).toBeVisible();
+
+    act(() => useOutline.setState({ items: [], loading: false }));
+    expect(screen.getByRole("button", { name: "View Options" })).toBe(options);
+    expect(screen.queryByRole("button", { name: "Select Current Symbol" })).not.toBeInTheDocument();
   });
 
   it("starts a code outline at its actual symbols and keeps their icons", () => {
