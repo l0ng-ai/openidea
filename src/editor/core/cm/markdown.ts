@@ -4,7 +4,7 @@
  * per-language colours apply inside it as in a file of that language.
  */
 import { syntaxTree, type Language, type LanguageDescription, LanguageSupport } from "@codemirror/language";
-import { markdown } from "@codemirror/lang-markdown";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import type { EditorState, Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 
@@ -74,6 +74,6 @@ function fencedCodeScopePlugin(resolve: FencedCodeResolver) {
 }
 
 export function markdownSupport(resolve: FencedCodeResolver): LanguageSupport {
-  const base = markdown({ codeLanguages: (info) => resolve(info)?.language ?? null });
+  const base = markdown({ base: markdownLanguage, codeLanguages: (info) => resolve(info)?.language ?? null });
   return new LanguageSupport(base.language, [base.support, fencedCodeScopePlugin(resolve)]);
 }

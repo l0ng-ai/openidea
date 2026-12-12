@@ -6749,5 +6749,19 @@
   "The project has no Packages/manifest.json": "The project has no Packages/manifest.json",
   "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json is not a valid package manifest",
   "This is not a Unity project": "This is not a Unity project",
-  "Save Packages/manifest.json first, then try again.": "Save Packages/manifest.json first, then try again."
+  "Save Packages/manifest.json first, then try again.": "Save Packages/manifest.json first, then try again.",
+  "Live Preview": "Live Preview",
+  "Toggle task": "Toggle task",
+  "Edit source": "Edit source",
+  "Rendering diagram…": "Rendering diagram…",
+  "Align left": "Align left",
+  "Align center": "Align center",
+  "Align right": "Align right",
+  "Insert Row": "Insert Row",
+  "Insert Column": "Insert Column",
+  "Delete Column": "Delete Column",
+  "Delete Table": "Delete Table",
+  "Edit table source": "Edit table source",
+  "Done editing source": "Done editing source",
+  "Table cell": "Table cell"
 }
