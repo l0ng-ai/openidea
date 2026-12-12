@@ -91,19 +91,43 @@ let last: { serials: Map<string, string>; avds: Set<string>; avdError: string | 
   avdError: null,
 };
 
+/** The newest listing, maybe still running. */
+let listing: Promise<Device[]> | null = null;
 let listSeq = 0;
 
-async function list(): Promise<Device[]> {
-  // `refreshDevices` keeps only the newest listing; so does the serial cache.
+const list = (): Promise<Device[]> => (listing = listTargets());
+
+async function listTargets(): Promise<Device[]> {
+  // `refreshDevices` keeps only the newest listing, of the project it started in; so does the serial cache.
   const seq = ++listSeq;
+  const root = projectRoot();
   const targets = await call(commands.androidRunTargets());
   const serials = new Map<string, string>();
   for (const d of targets.devices) {
     const avd = targets.avds.find((a) => a.serial === d.serial);
     serials.set(avd ? AVD + avd.name : d.serial, d.serial);
   }
-  if (seq === listSeq) last = { serials, avds: new Set(targets.avds.map((a) => a.name)), avdError: targets.avdError };
+  if (seq === listSeq && projectRoot() === root)
+    last = { serials, avds: new Set(targets.avds.map((a) => a.name)), avdError: targets.avdError };
   return androidDeviceList(targets);
+}
+
+/**
+ * Refreshes the devices and waits until the newest listing is in, also one started meanwhile.
+ * Throws when that one fails (`refreshDevices` only records it and keeps the previous list).
+ */
+async function listNow(): Promise<void> {
+  await refreshDevices(androidProvider);
+  for (;;) {
+    const current = listing;
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- a newer listing replaces the one waited for
+      await current;
+    } catch (e) {
+      if (current === listing) throw e;
+    }
+    if (current === listing) return;
+  }
 }
 
 /** AVD name of a device id, or null for a phone. */
@@ -114,6 +138,12 @@ const online = (id: string) =>
 
 const projectRoot = () => useProject.getState().project?.root ?? null;
 
+/** Gives up when `signal` aborted (the run was stopped) or the project is no longer `root`. */
+function throwIfLeft(name: string, root: string | null, signal?: AbortSignal): void {
+  signal?.throwIfAborted();
+  if (projectRoot() !== root) throw new DOMException(tx`${name}: the project was closed`, "AbortError");
+}
+
 /**
  * Lists until AVD `name` (just started) is online; its serial. Gives up when `signal` aborts
  * (the run was stopped), the project is no longer `root`, the emulator exits, or after `BOOT_TIMEOUT_MS`.
@@ -122,8 +152,7 @@ async function waitOnline(name: string, root: string | null, signal?: AbortSigna
   const id = AVD + name;
   const deadline = Date.now() + BOOT_TIMEOUT_MS;
   for (;;) {
-    signal?.throwIfAborted();
-    if (projectRoot() !== root) throw new DOMException(tx`${name}: the project was closed`, "AbortError");
+    throwIfLeft(name, root, signal);
     // oxlint-disable-next-line no-await-in-loop -- polls one listing at a time until the emulator is online
     const [, exit] = await Promise.all([refreshDevices(androidProvider), call(commands.androidEmulatorExit(name))]);
     const serial = last.serials.get(id);
@@ -160,12 +189,14 @@ export async function stopEmulator(id: string): Promise<void> {
  * is waited for. Lists first: an emulator may have been started or closed outside the IDE.
  */
 async function prepare(id: string, signal?: AbortSignal): Promise<string> {
-  await refreshDevices(androidProvider);
-  const serial = last.serials.get(id);
+  const root = projectRoot();
   const name = avdOf(id);
+  await listNow();
+  throwIfLeft(name ?? id, root, signal);
+  const serial = last.serials.get(id);
   if (name === null) return serial ?? id;
   if (!serial) return launchAvd(name, false, signal);
-  return online(id)?.running ? serial : waitOnline(name, projectRoot(), signal);
+  return online(id)?.running ? serial : waitOnline(name, root, signal);
 }
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

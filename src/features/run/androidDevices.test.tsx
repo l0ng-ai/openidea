@@ -419,6 +419,67 @@ describe("preparing a run while devices change", () => {
     expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5556");
   });
 
+  it("drops the serials of a listing that ends in another project", async () => {
+    targets = running("emulator-5554");
+    await refreshDevices(provider());
+    let answer: () => void = () => {};
+    vi.mocked(commands.androidRunTargets).mockImplementationOnce(
+      () => new Promise((r) => (answer = () => r({ status: "ok", data: running("emulator-5556") }))),
+    );
+    const listing = refreshDevices(provider());
+    useProject.setState({ project: { root: "/other" } as ProjectInfo });
+    answer();
+    await listing;
+    await stopEmulator("avd:Pixel_9");
+    expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5554");
+  });
+
+  it("fails when the devices cannot be listed, instead of using the last serial", async () => {
+    targets = running();
+    await refreshDevices(provider());
+    choose();
+    vi.mocked(commands.androidRunTargets).mockImplementationOnce(async () => {
+      throw new Error("adb was not found");
+    });
+    await expect(onDevice(install, "run")).rejects.toThrow("adb was not found");
+    expect(commands.androidLaunchAvd).not.toHaveBeenCalled();
+  });
+
+  it("waits for a newer listing that started meanwhile, and uses its serial", async () => {
+    targets = running("emulator-5554");
+    await refreshDevices(provider());
+    choose();
+    const answers: ((serial: string) => void)[] = [];
+    const later = () =>
+      new Promise<{ status: "ok"; data: AndroidRunTargets }>((r) =>
+        answers.push((serial) => r({ status: "ok", data: running(serial) })),
+      );
+    vi.mocked(commands.androidRunTargets).mockImplementationOnce(later).mockImplementationOnce(later);
+    let serial: string | undefined;
+    const run = onDevice(install, "run").then((c) => (serial = c.env.ANDROID_SERIAL));
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    const newer = refreshDevices(provider());
+    answers[0]!("emulator-5554");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(serial).toBeUndefined();
+    answers[1]!("emulator-5556");
+    await Promise.all([run, newer]);
+    expect(serial).toBe("emulator-5556");
+  });
+
+  it("starts nothing when the run is stopped or the project changes while listing", async () => {
+    choose();
+    targets = { devices: [], avds: [avd("Pixel_9", "Pixel 9", 35)], avdError: null };
+    const stop = new AbortController();
+    const stopped = onDevice(install, "run", stop.signal);
+    stop.abort();
+    await expect(stopped).rejects.toThrow();
+    const left = onDevice(install, "run");
+    useProject.setState({ project: { root: "/other" } as ProjectInfo });
+    await expect(left).rejects.toThrow("the project was closed");
+    expect(commands.androidLaunchAvd).not.toHaveBeenCalled();
+  });
+
   it("keeps the stored choice when a listing ends before the choices are restored", async () => {
     selectDevice(provider(), { id: "1A2B", name: "Pixel 8" } as never);
     useDevices.setState({ selected: {} }); // a new window: `loadDeviceProviders` has not answered yet
