@@ -12,5 +12,6 @@ pnpm gen:icons
 ```
 
 The generator rebuilds the app icons, docs favicon and logos, and splash/About logo from
-`src/assets/openidea-logo.svg`. It keeps a margin around the mark on macOS and Linux, fills the
-tile on Windows, and renders the dogfood variants in grey.
+`src/assets/openidea-logo.svg`. It keeps a margin around the mark on Linux, fills the tile on
+Windows, places the mark on a dark rounded-square plate on macOS (to match other Dock icons), and
+renders the dogfood variants in grey.

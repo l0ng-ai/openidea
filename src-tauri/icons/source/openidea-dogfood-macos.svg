@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512" role="img" aria-label="OpenIDEA Dogfood">
 <defs><filter id="grey"><feColorMatrix type="saturate" values="0"/></filter></defs>
-<g filter="url(#grey)"><g transform="translate(24 24) scale(0.90625)"><svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="OpenIDEA">
+<g filter="url(#grey)"><defs><linearGradient id="mac-plate" x2="0" y2="1"><stop stop-color="#2D2A45"/><stop offset="1" stop-color="#0D0C15"/></linearGradient></defs><g transform="translate(50 50) scale(0.9279279279279279) translate(-34 -34)"><path fill="url(#mac-plate)" d="M174 34h164c108 0 140 32 140 140v164c0 108-32 140-140 140H174c-108 0-140-32-140-140V174c0-108 32-140 140-140Z"/></g>
+<g transform="translate(68 68) scale(0.734375)"><svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="OpenIDEA">
   <defs>
     <linearGradient id="oi-a" gradientUnits="userSpaceOnUse" x1="256" y1="256" x2="256" y2="30">
       <stop offset="0" stop-color="#6B4DFF"/><stop offset="1" stop-color="#21D0FF"/>
