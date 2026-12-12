@@ -7,14 +7,27 @@ import { codeLensExtension, codeLensPositions, declarationStart, groupLenses, in
 const doc = (text: string) => EditorState.create({ doc: text });
 
 describe("code lens layout", () => {
-  it("places lenses above attributes, annotations and doc comments", () => {
+  it("places lenses above attributes and annotations, below doc comments", () => {
     const s = doc(
       "mod a {\n    /// Docs\n    #[test]\n    #[ignore]\n    fn t() {}\n}\n@Test\nvoid x() {}\n/**\n * doc\n */\nfunction f() {}",
     );
-    expect(s.doc.lineAt(declarationStart(s, 5)).number).toBe(2);
+    expect(s.doc.lineAt(declarationStart(s, 5)).number).toBe(3);
     expect(s.doc.lineAt(declarationStart(s, 8)).number).toBe(7);
-    expect(s.doc.lineAt(declarationStart(s, 12)).number).toBe(9);
+    expect(s.doc.lineAt(declarationStart(s, 12)).number).toBe(12);
     expect(s.doc.lineAt(declarationStart(s, 1)).number).toBe(1);
+  });
+
+  it("anchors lenses to the declaration line, below the documentation comments above it", () => {
+    const s = doc(
+      "/// <summary>\n/// Processes the booking request.\n/// </summary>\npublic void ProcessBooking()\n{\n}\n",
+    );
+    expect(s.doc.lineAt(declarationStart(s, 4)).number).toBe(4);
+  });
+
+  it("stays below regular comments and keeps annotations above the row", () => {
+    const s = doc("/** Docs */\n@Test\nvoid x() {}\n// A regular comment\nprivate int _maxRetries = 3;\n");
+    expect(s.doc.lineAt(declarationStart(s, 3)).number).toBe(2);
+    expect(s.doc.lineAt(declarationStart(s, 5)).number).toBe(5);
   });
 
   it("groups lenses per line in order", () => {
