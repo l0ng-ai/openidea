@@ -1560,7 +1560,8 @@ pub fn load(root: &Path) -> MavenModel {
 /// [`load`] with the POMs `settings` link (Add Maven Projects).
 pub fn load_linked(root: &Path, settings: &ide_core::settings::MavenSettings) -> MavenModel {
     let activation = ProfileActivation::new(root, settings, &[], None);
-    load_with_activation(root, default_local_repo(), &activation, &settings.linked_projects)
+    let poms = project_poms(root, &settings.linked_projects, settings.auto_discover, |_| false);
+    load_from_poms(root, default_local_repo(), &activation, &settings.linked_projects, poms)
 }
 
 pub(crate) fn load_with_repo(root: &Path, local_repo: Option<PathBuf>) -> MavenModel {
@@ -1859,12 +1860,18 @@ pub fn has_projects_skipping(
     settings: &ide_core::settings::MavenSettings,
     skip_dir: impl Fn(&Path) -> bool,
 ) -> bool {
-    !top_level_poms(root, skip_dir).is_empty() || !linked_poms(root, &settings.linked_projects).is_empty()
+    (settings.auto_discover && !top_level_poms(root, skip_dir).is_empty())
+        || !linked_poms(root, &settings.linked_projects).is_empty()
 }
 
 /// Exclusions apply only to the walk. Explicit links and declared modules are read by path.
-pub(crate) fn project_poms(root: &Path, linked: &[String], skip_dir: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    let mut tops = top_level_poms(root, skip_dir);
+pub(crate) fn project_poms(
+    root: &Path,
+    linked: &[String],
+    auto_discover: bool,
+    skip_dir: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let mut tops = if auto_discover { top_level_poms(root, skip_dir) } else { Vec::new() };
     for pom in linked_poms(root, linked) {
         if !tops.contains(&pom) {
             tops.push(pom);
@@ -1909,7 +1916,7 @@ pub fn load_with_activation(
     activation: &ProfileActivation,
     linked: &[String],
 ) -> MavenModel {
-    load_from_poms(root, local_repo, activation, linked, project_poms(root, linked, |_| false))
+    load_from_poms(root, local_repo, activation, linked, project_poms(root, linked, true, |_| false))
 }
 
 pub(crate) fn load_from_poms(

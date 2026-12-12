@@ -30,7 +30,7 @@ pub(crate) fn detect_with_profiles(
     excluded_poms: &[PathBuf],
     profiles: Option<&[ide_core::settings::CMakeProfile]>,
 ) -> Vec<RunConfig> {
-    detect_with_cmake_settings(root, excluded_poms, profiles, None, &|_| false)
+    detect_with_cmake_settings(root, Some(excluded_poms), profiles, None, &|_| false)
 }
 
 /// The root CMake project uses the settings' profiles and its presets; nested CMake projects
@@ -41,12 +41,12 @@ pub(crate) fn detect_with_cmake(
     settings: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
 ) -> Vec<RunConfig> {
-    detect_with_cmake_skipping(root, excluded_poms, settings, toolchains, &|_| false)
+    detect_with_cmake_skipping(root, Some(excluded_poms), settings, toolchains, &|_| false)
 }
 
 pub(crate) fn detect_with_cmake_skipping(
     root: &Path,
-    excluded_poms: &[PathBuf],
+    excluded_poms: Option<&[PathBuf]>,
     settings: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
     skip_dir: &dyn Fn(&Path) -> bool,
@@ -57,7 +57,7 @@ pub(crate) fn detect_with_cmake_skipping(
 
 fn detect_with_cmake_settings(
     root: &Path,
-    excluded_poms: &[PathBuf],
+    excluded_poms: Option<&[PathBuf]>,
     profiles: Option<&[ide_core::settings::CMakeProfile]>,
     cmake_settings: Option<(&ide_core::settings::CMakeSettings, &[ide_core::settings::Toolchain])>,
     skip_dir: &dyn Fn(&Path) -> bool,
@@ -67,7 +67,9 @@ fn detect_with_cmake_settings(
     detect_projects(root, &["deno.json", "deno.jsonc"], detect_deno, skip_dir, &mut out);
     detect_projects(root, &["Cargo.toml"], detect_cargo, skip_dir, &mut out);
     detect_gradle(root, skip_dir, &mut out);
-    detect_maven(root, excluded_poms, skip_dir, &mut out);
+    if let Some(excluded) = excluded_poms {
+        detect_maven(root, excluded, skip_dir, &mut out);
+    }
     detect_go(root, skip_dir, &mut out);
     detect_projects_matching(
         root,
@@ -762,14 +764,14 @@ fn detect_maven(root: &Path, excluded_poms: &[PathBuf], skip_dir: &dyn Fn(&Path)
     }
 }
 
-/// Configurations of the Maven / Gradle builds in `dirs`: the builds a user linked explicitly,
+/// Configurations of the Maven / Gradle builds a user linked explicitly,
 /// however deep below `root` or outside it (ids and working directory then absolute).
-pub(crate) fn detect_builds(root: &Path, dirs: &[PathBuf]) -> Vec<RunConfig> {
+pub(crate) fn detect_builds(root: &Path, maven: &[PathBuf], gradle: &[PathBuf]) -> Vec<RunConfig> {
     let mut out = Vec::new();
-    for dir in dirs {
-        if dir.join("pom.xml").is_file() {
-            detect_maven_build(root, dir, &mut out);
-        }
+    for dir in maven {
+        detect_maven_build(root, dir, &mut out);
+    }
+    for dir in gradle {
         if GRADLE_SETTINGS.iter().chain(GRADLE_BUILDS).any(|name| dir.join(name).is_file()) {
             detect_gradle_build(root, dir, &mut out);
         }
