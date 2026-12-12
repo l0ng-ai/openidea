@@ -24,9 +24,13 @@ fn terminal_directories_stay_inside_the_project() {
 }
 
 fn api(dir: &Path, pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>) -> PluginApi {
-    let manifest = ide_extension::Manifest::parse(
-        "id = \"acme.lint\"\nname = \"Lint\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.0\"\n",
-    )
+    api_with_version(dir, pins, "1.0")
+}
+
+fn api_with_version(dir: &Path, pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>, version: &str) -> PluginApi {
+    let manifest = ide_extension::Manifest::parse(&format!(
+        "id = \"acme.lint\"\nname = \"Lint\"\nversion = \"1.0.0\"\nengines.openidea = \"^{version}\"\n",
+    ))
     .unwrap();
     let sink: Arc<dyn PluginEventSink> = Arc::new(|_: Option<&str>, _: PluginEvent| {});
     let shared = Shared::new(
@@ -1041,7 +1045,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let api = api(dir.path(), Arc::default());
+    let api = api_with_version(dir.path(), Arc::default(), "1.23");
     api.shared.secrets.read().set(api.id(), "refresh", Some("xoxe-1+a/b=c&d")).unwrap();
     api.shared.secrets.read().set(api.id(), "raw_tok", Some("tok-123")).unwrap();
 
@@ -1065,6 +1069,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
         )
         .unwrap();
     assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, b"grant_type=refresh_token&refresh_token={{secret:refresh}}");
     let received_form = String::from_utf8(form_worker.join().unwrap()).unwrap();
     assert_eq!(received_form, "grant_type=refresh_token&refresh_token=xoxe-1%2Ba%2Fb%3Dc%26d");
 
@@ -1084,11 +1089,12 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
         )
         .unwrap();
     assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, br#"{"token":"{{secret:raw_tok}}"}"#);
     assert_eq!(String::from_utf8(json_worker.join().unwrap()).unwrap(), r#"{"token":"tok-123"}"#);
 
-    // 3. Binary bodies without placeholders pass through untouched.
+    // 3. Binary bodies pass through untouched, including marker bytes.
     let (bin_port, bin_worker) = echo_body_server();
-    let bin = vec![0x89, b'P', b'N', b'G', 0xff, 0x00, 0xfe];
+    let bin = b"\xFF{{secret:refresh}}".to_vec();
     let resp = api
         .fetch(
             HttpRequest {
@@ -1106,20 +1112,26 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
     assert_eq!(resp.body, bin);
     let _ = bin_worker.join().unwrap();
 
-    // 4. Non-UTF-8 body containing a placeholder fails explicitly, and missing secrets return NotFound.
-    let bad_utf8 = api.fetch(
-        HttpRequest {
-            method: "POST".into(),
-            url: "http://127.0.0.1:9/".into(),
-            headers: Vec::new(),
-            body: Some(vec![0xff, b'{', b'{', b's', b'e', b'c', b'r', b'e', b't', b':', b'x', b'}', b'}']),
-            timeout: Duration::from_secs(1),
-            grants: vec![Capability::Net("127.0.0.1".into())],
-        },
-        &CancellationToken::new(),
-    );
-    assert!(matches!(bad_utf8, Err(HostError::Invalid(_))), "{bad_utf8:?}");
+    // 4. Only the calling plugin's secrets are available after a net grant.
+    let forbidden = TcpListener::bind("127.0.0.1:0").unwrap();
+    forbidden.set_nonblocking(true).unwrap();
+    let mut request = HttpRequest {
+        method: "POST".into(),
+        url: format!("http://127.0.0.1:{}/", forbidden.local_addr().unwrap().port()),
+        headers: Vec::new(),
+        body: Some(b"{{secret:refresh}}".to_vec()),
+        timeout: Duration::from_secs(1),
+        grants: Vec::new(),
+    };
+    assert!(matches!(api.fetch(request.clone(), &CancellationToken::new()), Err(HostError::Denied(_))));
+    assert_eq!(forbidden.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    request.grants.push(Capability::Net("127.0.0.1".into()));
+    let legacy = api_with_version(dir.path(), Arc::default(), "1.22");
+    let (builder, _) = legacy.http_request(request).unwrap();
+    let built = builder.build().unwrap();
+    assert_eq!(built.body().unwrap().as_bytes(), Some(b"{{secret:refresh}}".as_slice()));
 
+    api.shared.secrets.read().set("other.plugin", "unset", Some("private-to-other-plugin")).unwrap();
     let missing = api.fetch(
         HttpRequest {
             method: "POST".into(),
@@ -1599,5 +1611,59 @@ mod workbench_tests {
         let new_untrusted = PluginApi { pkg: Package::new(manifest21, root.clone()), shared: untrusted.shared.clone() };
         assert!(matches!(new_untrusted.build_sdks(&root, None), Err(HostError::Denied(_))));
         assert!(matches!(new_untrusted.build_artifacts(&root), Err(HostError::Denied(_))));
+    }
+}
+
+#[test]
+fn fetch_does_not_redirect_credential_bodies_or_expose_reflected_locations() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let dir = tempfile::tempdir().unwrap();
+    let api = api_with_version(dir.path(), Arc::default(), "1.23");
+    let secret = "synthetic-refresh-token";
+    api.shared.secrets.read().set(api.id(), "refresh", Some(secret)).unwrap();
+
+    for (method, status) in [("POST", 307), ("POST", 308), ("PUT", 301), ("PUT", 302), ("POST", 302)] {
+        let source = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        target.set_nonblocking(true).unwrap();
+        let source_port = source.local_addr().unwrap().port();
+        let target_port = target.local_addr().unwrap().port();
+        let location = if method == "POST" && status == 302 {
+            format!("http://localhost:{source_port}/oauth/{secret}")
+        } else {
+            format!("http://127.0.0.1:{target_port}/")
+        };
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = source.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut request = Vec::new();
+            let mut bytes = [0; 1024];
+            while !request.ends_with(secret.as_bytes()) {
+                let n = stream.read(&mut bytes).unwrap();
+                assert_ne!(n, 0);
+                request.extend_from_slice(&bytes[..n]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let request = HttpRequest {
+            method: method.into(),
+            url: format!("http://localhost:{source_port}/"),
+            headers: Vec::new(),
+            body: Some(b"refresh_token={{secret:refresh}}".to_vec()),
+            timeout: Duration::from_secs(2),
+            grants: vec![Capability::Net("localhost".into()), Capability::Net("127.0.0.1".into())],
+        };
+        let (builder, _) = api.http_request(request.clone()).unwrap();
+        assert!(!format!("{builder:?}").contains(secret));
+        let error = api.fetch(request, &CancellationToken::new()).unwrap_err();
+        assert!(matches!(error, HostError::Denied(_)));
+        assert!(!format!("{error:?}").contains(secret));
+        worker.join().unwrap();
+        assert_eq!(target.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
 }

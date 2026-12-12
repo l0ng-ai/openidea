@@ -1,6 +1,7 @@
 //! Plugin-owned HTTP response bodies read as they arrive (`net.fetch-stream`),
 //! closed on resource drop and plugin shutdown.
 use super::api::net_runtime;
+use super::http_secrets::ResponseSecrets;
 use ide_core::CancellationToken;
 use ide_plugin::HostError;
 use parking_lot::Mutex;
@@ -14,7 +15,10 @@ const MAX_STREAMS: usize = 8;
 
 struct Body {
     response: reqwest::Response,
-    /// The part of the last chunk the plugin hasn't read yet.
+    echoes: Option<Arc<ResponseSecrets>>,
+    /// Raw bytes held back in case the next chunk completes a secret match.
+    unverified: Vec<u8>,
+    /// Redacted bytes the plugin hasn't read yet.
     pending: Vec<u8>,
     done: bool,
 }
@@ -40,13 +44,18 @@ impl HttpStreams {
         }
     }
 
-    pub fn insert(&self, plugin: &str, response: reqwest::Response) -> Result<u64, HostError> {
+    pub fn insert(
+        &self,
+        plugin: &str,
+        response: reqwest::Response,
+        echoes: Option<Arc<ResponseSecrets>>,
+    ) -> Result<u64, HostError> {
         let mut entries = self.entries.lock();
         if entries.keys().filter(|(p, _)| p == plugin).count() >= MAX_STREAMS {
             return Err(HostError::Invalid("at most eight response streams per plugin".into()));
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let body = Body { response, pending: Vec::new(), done: false };
+        let body = Body { response, echoes, unverified: Vec::new(), pending: Vec::new(), done: false };
         entries.insert(
             (plugin.into(), id),
             Arc::new(Stream { body: tokio::sync::Mutex::new(body), closed: CancellationToken::new() }),
@@ -70,14 +79,34 @@ impl HttpStreams {
             .ok_or_else(|| HostError::NotFound("response stream".into()))?;
         net_runtime().block_on(async {
             let read = async {
-                let mut body = entry.body.lock().await;
-                // `chunk` takes nothing until it is ready, so a timeout that drops
-                // this future in the middle loses no bytes.
-                if body.pending.is_empty() && !body.done {
+                let body = &mut *entry.body.lock().await;
+                while body.pending.is_empty() && !body.done {
                     match body.response.chunk().await {
+                        Ok(Some(chunk)) if body.echoes.is_some() => body.unverified.extend_from_slice(&chunk),
                         Ok(Some(chunk)) => body.pending = chunk.to_vec(),
                         Ok(None) => body.done = true,
-                        Err(e) => return Err(HostError::Failed(ide_http::client::describe(&e))),
+                        Err(error) => {
+                            body.done = true;
+                            body.unverified.clear();
+                            return Err(HostError::Failed(if body.echoes.is_some() {
+                                "HTTP response stream for a request using secrets failed".into()
+                            } else {
+                                ide_http::client::describe(&error)
+                            }));
+                        }
+                    }
+                    if let Some(echoes) = &body.echoes {
+                        match echoes.redact_prefix(&body.unverified, body.done, &mut body.pending) {
+                            Ok(consumed) => {
+                                body.unverified.drain(..consumed);
+                            }
+                            Err(error) => {
+                                body.pending.clear();
+                                body.unverified.clear();
+                                body.done = true;
+                                return Err(error);
+                            }
+                        }
                     }
                 }
                 let count = body.pending.len().min(max);

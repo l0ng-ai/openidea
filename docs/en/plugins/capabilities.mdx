@@ -122,7 +122,7 @@ label = "API key"
 description = "Used only with the OpenAI backend."
 ```
 
-The plugin never reads a secret. It writes `{{secret:api-key}}` in a request header or UTF-8 request body (percent-encoded when `Content-Type` is `application/x-www-form-urlencoded`, for OAuth refresh-token and client-secret form bodies) and the host fills it in on the way out. `host::secret_is_set` says whether the user entered one. API 1.4 adds `secret_set` and `secret_delete` (for example to store an OAuth token), which still never return the value. In remote projects secrets stay in the desktop's keychain.
+The plugin cannot read a stored secret directly. It writes `{{secret:api-key}}` in a request header or, since API 1.23, a UTF-8 request body (percent-encoded when `Content-Type` is `application/x-www-form-urlencoded`, for OAuth refresh-token and client-secret form bodies) and the host fills it in on the way out. Binary request bodies pass through unchanged. The host blocks redirects that would carry an expanded secret to another origin and replaces direct echoes in response headers and bodies with the placeholder. `host::secret_is_set` says whether the user entered one. API 1.4 adds `secret_set` and `secret_delete` (for example to store an OAuth token), which still never return the value. In remote projects secrets stay in the desktop's keychain.
 
 ## Trusted projects
 

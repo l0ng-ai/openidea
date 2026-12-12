@@ -2879,6 +2879,34 @@ pub mod current {
             || name.get(.."sec-websocket-".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("sec-websocket-"))
     }
 
+    fn encode_form_secret(input: &str) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(input.len());
+        for byte in input.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                out.push(byte as char);
+            } else {
+                let _ = write!(&mut out, "%{byte:02X}");
+            }
+        }
+        out
+    }
+
+    fn redact_fetch_echoes(bytes: &[u8], patterns: &[(String, String)]) -> Vec<u8> {
+        let mut rest = bytes;
+        let mut out = Vec::with_capacity(bytes.len());
+        while let Some((first, tail)) = rest.split_first() {
+            if let Some((value, placeholder)) = patterns.iter().find(|(value, _)| rest.starts_with(value.as_bytes())) {
+                out.extend_from_slice(placeholder.as_bytes());
+                rest = &rest[value.len()..];
+            } else {
+                out.push(*first);
+                rest = tail;
+            }
+        }
+        out
+    }
+
     pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
         with(|s| {
             let host = net_host(&req.url).ok_or_else(|| Error::Invalid(format!("{:?} is not a URL", req.url)))?;
@@ -2901,7 +2929,8 @@ pub mod current {
             if sent.body.as_ref().is_some_and(|b| b.len() > MAX_REQUEST_BODY) {
                 return Err(Error::Invalid("request body larger than 8 MiB".into()));
             }
-            let fill = |input: &str, encode_form: bool, max_len: Option<usize>| -> Result<String, Error> {
+            let mut used = BTreeMap::new();
+            let mut fill = |input: &str, encode_form: bool, max_len: Option<usize>| -> Result<String, Error> {
                 let mut out = String::with_capacity(input.len().min(max_len.unwrap_or(usize::MAX)));
                 let push_bounded = |buf: &mut String, piece: &str| -> Result<(), Error> {
                     if let Some(limit) = max_len
@@ -2926,15 +2955,9 @@ pub mod current {
                     {
                         return Err(Error::Invalid("request body larger than 8 MiB after secret expansion".into()));
                     }
+                    used.entry(name.to_owned()).or_insert_with(|| secret.clone());
                     if encode_form {
-                        for byte in secret.bytes() {
-                            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-                                push_bounded(&mut out, std::str::from_utf8(&[byte]).unwrap())?;
-                            } else {
-                                let encoded = format!("%{byte:02X}");
-                                push_bounded(&mut out, &encoded)?;
-                            }
-                        }
+                        push_bounded(&mut out, &encode_form_secret(&secret))?;
                     } else {
                         push_bounded(&mut out, &secret)?;
                     }
@@ -2947,11 +2970,9 @@ pub mod current {
                 *value = fill(value, false, None)?;
             }
             if let Some(body) = sent.body.as_mut()
-                && body.windows(b"{{secret:".len()).any(|w| w == b"{{secret:")
+                && let Ok(text) = std::str::from_utf8(body)
+                && text.contains("{{secret:")
             {
-                require(s, "secrets")?;
-                let text = std::str::from_utf8(body)
-                    .map_err(|_| Error::Invalid("secret placeholders require a UTF-8 request body".into()))?;
                 let is_form = sent.headers.iter().any(|(name, value)| {
                     name.eq_ignore_ascii_case("content-type")
                         && value
@@ -2964,10 +2985,30 @@ pub mod current {
                 sent.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-length"));
             }
             s.requests.push(sent.clone());
-            match &s.net {
-                Some(handler) => handler(&sent),
-                None => Err(Error::Failed("no network in the mock (MockHost::on_fetch)".into())),
+            let handler =
+                s.net.as_ref().ok_or_else(|| Error::Failed("no network in the mock (MockHost::on_fetch)".into()))?;
+            let response = handler(&sent);
+            let mut patterns = Vec::new();
+            for (name, value) in used {
+                if !value.is_empty() {
+                    let placeholder = format!("{{{{secret:{name}}}}}");
+                    let escaped = serde_json::Value::String(value.clone()).to_string();
+                    for pattern in [encode_form_secret(&value), escaped[1..escaped.len() - 1].to_owned(), value] {
+                        patterns.push((pattern, placeholder.clone()));
+                    }
+                }
             }
+            if patterns.is_empty() {
+                return response;
+            }
+            patterns.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
+            let mut response = response.map_err(|_| Error::Failed("HTTP request using secrets failed".into()))?;
+            response.body = redact_fetch_echoes(&response.body, &patterns);
+            for (name, value) in &mut response.headers {
+                *name = String::from_utf8_lossy(&redact_fetch_echoes(name.as_bytes(), &patterns)).into_owned();
+                *value = String::from_utf8_lossy(&redact_fetch_echoes(value.as_bytes(), &patterns)).into_owned();
+            }
+            Ok(response)
         })
     }
 
@@ -4627,7 +4668,7 @@ mod tests {
         mock.on_fetch(|r| Ok(HttpResponse { status: 200, headers: vec![], body: r.headers[0].1.clone().into_bytes() }));
         let r = host::fetch(&HttpRequest::get("https://api.x.io/v1").header("Authorization", "Bearer {{secret:key}}"))
             .unwrap();
-        assert_eq!(r.text(), "Bearer s3cr3t");
+        assert_eq!(r.text(), "Bearer {{secret:key}}");
         assert!(host::secret_is_set("key"));
 
         // Request body secret substitution (form-urlencoded percent-encoding + raw JSON + binary pass-through).
@@ -4641,7 +4682,11 @@ mod tests {
             timeout_ms: None,
         })
         .unwrap();
-        assert_eq!(form.text(), "grant_type=refresh_token&refresh_token=xoxe-1%2Ba%2Fb%3Dc%26d");
+        assert_eq!(form.text(), "grant_type=refresh_token&refresh_token={{secret:refresh}}");
+        assert_eq!(
+            mock.requests().last().unwrap().body.as_deref(),
+            Some(b"grant_type=refresh_token&refresh_token=xoxe-1%2Ba%2Fb%3Dc%26d".as_slice())
+        );
         let json = host::fetch(&HttpRequest {
             method: "POST".into(),
             url: "https://api.x.io/json".into(),
@@ -4650,7 +4695,7 @@ mod tests {
             timeout_ms: None,
         })
         .unwrap();
-        assert_eq!(json.text(), r#"{"key":"s3cr3t"}"#);
+        assert_eq!(json.text(), r#"{"key":"{{secret:key}}"}"#);
         let bin = vec![0x89, b'P', b'N', b'G', 0xff, 0x00];
         let raw = host::fetch(&HttpRequest {
             method: "POST".into(),
@@ -4674,17 +4719,19 @@ mod tests {
             }),
             Err(Error::Denied("secrets".into()))
         );
-        // Capability denial takes precedence over UTF-8 validation when secrets grant is absent.
-        assert_eq!(
-            host::fetch(&HttpRequest {
-                method: "POST".into(),
-                url: "https://api.x.io/oauth/token".into(),
-                headers: vec![],
-                body: Some(vec![0xff, b'{', b'{', b's', b'e', b'c', b'r', b'e', b't', b':', b'r', b'}', b'}']),
-                timeout_ms: None,
-            }),
-            Err(Error::Denied("secrets".into()))
-        );
+        // Binary bodies are never treated as secret templates, even if a marker is present.
+        no_secrets
+            .on_fetch(|request| Ok(HttpResponse { status: 200, headers: vec![], body: request.body.clone().unwrap() }));
+        let binary_template = b"\xFF{{secret:refresh}}".to_vec();
+        let response = host::fetch(&HttpRequest {
+            method: "POST".into(),
+            url: "https://api.x.io/oauth/token".into(),
+            headers: vec![],
+            body: Some(binary_template.clone()),
+            timeout_ms: None,
+        })
+        .unwrap();
+        assert_eq!(response.body, binary_template);
         // Expanded body exceeding 8 MiB is rejected in MockHost just like production.
         let mock = MockHost::install().with_capabilities(&["net:api.x.io", "secrets", "project.read", "process:java"]);
         mock.set_secret("big", &"a".repeat(4096));

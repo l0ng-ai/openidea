@@ -122,7 +122,7 @@ label = "API key"
 description = "Used only with the OpenAI backend."
 ```
 
-插件永远读不到密钥本身。它在请求头或 UTF-8 请求体里写 `{{secret:api-key}}`（当 `Content-Type` 为 `application/x-www-form-urlencoded` 时会自动进行百分号编码，适用于 OAuth 刷新令牌和客户端密钥表单），由宿主在发出请求时填入。`host::secret_is_set` 可以判断用户是否已经填写。API 1.4 新增 `secret_set` 和 `secret_delete`（例如用来保存 OAuth token），它们同样不会返回密钥值。在远程项目中，密钥始终留在桌面端的钥匙串里。
+插件无法直接读取已保存的密钥。它可以在请求头里写占位符，API 1.23 起也可以在 UTF-8 请求体里写 `{{secret:api-key}}`（当 `Content-Type` 为 `application/x-www-form-urlencoded` 时会自动进行百分号编码，适用于 OAuth 刷新令牌和客户端密钥表单），由宿主在发出请求时填入。二进制请求体保持原样。宿主会阻止携带已展开密钥的跨源重定向，并用占位符替换响应头和响应体中直接回显的密钥。`host::secret_is_set` 可以判断用户是否已经填写。API 1.4 新增 `secret_set` 和 `secret_delete`（例如用来保存 OAuth token），它们同样不会返回密钥值。在远程项目中，密钥始终留在桌面端的钥匙串里。
 
 ## 受信任项目
 

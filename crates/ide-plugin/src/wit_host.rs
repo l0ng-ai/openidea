@@ -2310,7 +2310,7 @@ impl diagnostics::Host for StoreData {
 }
 
 fn body_contains_secret_placeholder(body: Option<&[u8]>) -> bool {
-    body.is_some_and(|b| b.windows(b"{{secret:".len()).any(|w| w == b"{{secret:"))
+    body.and_then(|bytes| std::str::from_utf8(bytes).ok()).is_some_and(|text| text.contains("{{secret:"))
 }
 
 impl StoreData {
@@ -2339,7 +2339,8 @@ impl StoreData {
             return Err(wit::Error::Invalid("request body larger than 8 MiB".into()));
         }
         if req.headers.iter().any(|h| h.value.contains("{{secret:"))
-            || body_contains_secret_placeholder(req.body.as_deref())
+            || (self.host.require_api("net.request body secrets", 23).is_ok()
+                && body_contains_secret_placeholder(req.body.as_deref()))
         {
             self.require(Capability::Secrets)?;
         }
@@ -3758,6 +3759,7 @@ mod project_ui_tests {
         assert!(!body_contains_secret_placeholder(None));
         assert!(!body_contains_secret_placeholder(Some(b"grant_type=client_credentials")));
         assert!(body_contains_secret_placeholder(Some(b"refresh_token={{secret:slack_refresh_token}}")));
+        assert!(!body_contains_secret_placeholder(Some(b"\xFF{{secret:refresh_token}}")));
     }
 }
 
