@@ -8874,3 +8874,42 @@ required = ["build.run", "build.read"]
     assert!(build_run.granted);
     assert_eq!(build_run.risk, ide_extension::Risk::High);
 }
+
+#[test]
+fn body_secret_stream_checks_grants_and_masks_the_reflected_value() {
+    use std::io::{Read, Write};
+    let f = fixture(Limits::default());
+    f.host.install_from_dir(&sample("net-secrets"), &Consent::default()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/token", listener.local_addr().unwrap());
+
+    let run = || f.run("net-secrets", "fetch", Some(&url));
+    let err = run().unwrap_err();
+    assert!(err.contains("net:127.0.0.1"), "{err}");
+    f.host.set_capability("net-secrets", "net:127.0.0.1", true).unwrap();
+    let err = run().unwrap_err();
+    assert!(err.contains("secrets"), "{err}");
+    f.host.set_capability("net-secrets", "secrets", true).unwrap();
+    f.host.set_secret("net-secrets", "refresh", Some("token+/")).unwrap();
+
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut request = Vec::new();
+        let mut bytes = [0; 1024];
+        while !request.ends_with(b"refresh_token=token%2B%2F") {
+            let n = stream.read(&mut bytes).unwrap();
+            assert_ne!(n, 0);
+            request.extend_from_slice(&bytes[..n]);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nX-Echo: token+/\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        stream.write_all(b"6\r\ntoken%\r\n").unwrap();
+        stream.write_all(b"5\r\n2B%2F\r\n0\r\n\r\n").unwrap();
+    });
+    assert_eq!(run().unwrap().as_deref(), Some("{{secret:refresh}}|{{secret:refresh}}"));
+    server.join().unwrap();
+    let events = serde_json::to_string(&f.take_events()).unwrap();
+    assert!(!events.contains("token+/") && !events.contains("token%2B%2F"));
+}
