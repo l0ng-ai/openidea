@@ -4321,7 +4321,7 @@ web = "web/index.html"
     .unwrap();
     std::fs::write(linked.join("web/index.html"), "<p>v1</p>").unwrap();
 
-    f.host.link(&linked).unwrap();
+    set_links(&f.host, &[&linked]);
     let linked_info = f.host.grant("linked-web", &Consent::default()).unwrap();
     assert_eq!(linked_info.status, PluginStatus::Static, "{:?}", linked_info.error);
 
