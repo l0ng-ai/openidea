@@ -289,26 +289,38 @@ async function setLinked(root: string, poms: string[], linked: boolean) {
   const settings = await commands.settingsGet();
   if (useProject.getState().project?.root !== root) return;
   const maven = settings.languages.java?.maven;
-  const unlinkedBefore = maven?.unlinkedProjects ?? [];
-  const linkedBefore = maven?.linkedProjects ?? [];
-  const known = new Set(useBuild.getState().model?.maven?.projects.map((p) => p.pom));
-  let unlinked = unlinkedBefore;
-  let extra = linkedBefore;
-  for (const pom of poms) {
-    if (linked && unlinked.includes(pom)) unlinked = unlinked.filter((p) => p !== pom);
-    else if (linked) {
-      if (!known.has(pom) && !extra.includes(pom)) extra = [...extra, pom];
-    } else if (extra.includes(pom)) extra = extra.filter((p) => p !== pom);
-    else if (!unlinked.includes(pom)) unlinked = [...unlinked, pom];
+  const unlinked = maven?.unlinkedProjects ?? [];
+  const extra = maven?.linkedProjects ?? [];
+  const opposite = linked ? unlinked : extra;
+  const remaining = opposite.filter((pom) => !poms.includes(pom));
+  const removed = remaining.length !== opposite.length;
+  let model = useBuild.getState().model;
+  if (removed) {
+    await call(
+      commands.settingsSet("project", linked ? UNLINKED_PROJECTS : LINKED_PROJECTS, JSON.stringify(remaining)),
+    );
+    if (useProject.getState().project?.root !== root) return;
+    // A parent can restore a module, and discovery can retain a project after its explicit link is gone.
+    model = await call(commands.buildModel());
+    if (useProject.getState().project?.root !== root) return;
   }
+  const known = new Set(model?.maven?.projects.map((p) => p.pom));
+  const current = linked ? extra : unlinked;
+  const additions = poms.filter((pom) => known.has(pom) !== linked && !current.includes(pom));
   if (linked) {
     setPomsSkipped(poms, false);
     linkedByUser.add("maven");
   }
-  if (unlinked === unlinkedBefore && extra === linkedBefore) return;
-  if (unlinked !== unlinkedBefore)
-    await call(commands.settingsSet("project", UNLINKED_PROJECTS, JSON.stringify(unlinked)));
-  if (extra !== linkedBefore) await call(commands.settingsSet("project", LINKED_PROJECTS, JSON.stringify(extra)));
+  if (!removed && !additions.length) return;
+  if (additions.length) {
+    await call(
+      commands.settingsSet(
+        "project",
+        linked ? LINKED_PROJECTS : UNLINKED_PROJECTS,
+        JSON.stringify([...current, ...additions]),
+      ),
+    );
+  }
   await loadModel();
 }
 
