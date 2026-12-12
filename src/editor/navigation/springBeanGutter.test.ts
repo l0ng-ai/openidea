@@ -118,56 +118,62 @@ describe("spring bean gutter", () => {
   }
 
   const buttons = () => [...view!.dom.querySelectorAll<HTMLButtonElement>("[data-spring-bean]")];
-  const button = (name: string) => buttons().find((b) => b.title.includes(` ${name}\n`))!;
+  const button = (name: string) => buttons().find((b) => b.title.split("\n")[0]!.endsWith(` ${name}`))!;
 
-  it("puts one icon on each injection point and bean, a line's icons in column order", async () => {
+  it("puts one icon on each injection point and bean, a line's injection points sharing one", async () => {
     ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
     open();
-    await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+    await vi.waitFor(() => expect(buttons()).toHaveLength(4), { timeout: 2000 });
     expect(ipc.lspSpringBeanMarkers).toHaveBeenCalledExactlyOnceWith(7, 1);
     expect(buttons().map((b) => b.title.split("\n")[0])).toEqual([
       "Navigate to the injection points of Checkout",
       "Navigate to the beans injected into channel",
       "Navigate to the beans injected into any",
-      "Navigate to the beans injected into service",
-      "Navigate to the beans injected into clock",
+      "Navigate to the beans injected into service, clock",
     ]);
-    expect(buttons().map((b) => b.dataset.springBean)).toEqual([
-      "toInjectionPoint",
-      "toBean",
-      "toBean",
-      "toBean",
-      "toBean",
-    ]);
-    // Both parameters of the constructor line keep their own icon.
+    expect(buttons().map((b) => b.dataset.springBean)).toEqual(["toInjectionPoint", "toBean", "toBean", "toBean"]);
+    // The constructor's parameters share one icon, in column order, as IDEA merges a line's markers.
     const line4 = view!.dom.querySelectorAll(".cm-openidea-iconArea .cm-gutterElement")[4]!;
-    expect(line4.querySelectorAll("[data-spring-bean]")).toHaveLength(2);
+    expect(line4.querySelectorAll("[data-spring-bean]")).toHaveLength(1);
+    expect(button("service, clock").title).toBe(
+      "Navigate to the beans injected into service, clock\n" +
+        "service: orderService · OrderService\n" +
+        "clock: clock · AppConfig.clock()",
+    );
   });
 
-  it("navigates to a single target, from either parameter on a shared line", async () => {
+  it("navigates to a single target", async () => {
     ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
     open();
-    await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
-    fireEvent.click(button("clock"));
-    await vi.waitFor(() =>
-      expect(nav.navigateTo).toHaveBeenCalledWith({
-        ...MARKERS[0]!.targets[0]!.location,
-        name: "clock · AppConfig.clock()",
-      }),
-    );
-    fireEvent.click(button("service"));
-    await vi.waitFor(() => expect(nav.navigateTo).toHaveBeenCalledTimes(2));
-    expect(nav.navigateTo.mock.calls[1]![0].path).toBe("/p/OrderService.java");
+    await vi.waitFor(() => expect(buttons()).toHaveLength(4), { timeout: 2000 });
+    fireEvent.click(button("channel"));
+    await vi.waitFor(() => expect(nav.navigateTo).toHaveBeenCalledWith({ ...SMS.location, name: SMS.label }));
     fireEvent.click(button("Checkout"));
-    await vi.waitFor(() => expect(nav.navigateTo).toHaveBeenCalledTimes(3));
-    expect(nav.navigateTo.mock.calls[2]![0].path).toBe("/p/Shop.java");
+    await vi.waitFor(() => expect(nav.navigateTo).toHaveBeenCalledTimes(2));
+    expect(nav.navigateTo.mock.calls[1]![0].path).toBe("/p/Shop.java");
     expect(nav.openPopup).not.toHaveBeenCalled();
+  });
+
+  it("lists the beans of every parameter sharing the icon, each row naming its parameter", async () => {
+    ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
+    open();
+    await vi.waitFor(() => expect(buttons()).toHaveLength(4), { timeout: 2000 });
+    fireEvent.click(button("service, clock"));
+    await vi.waitFor(() => expect(nav.openPopup).toHaveBeenCalledOnce());
+    const popup = nav.openPopup.mock.calls[0]![0];
+    expect(popup.title).toBe("Choose Bean for service, clock (2 found)");
+    expect(popup.items).toEqual([
+      { id: "0", label: "orderService · OrderService", detail: "service" },
+      { id: "1", label: "clock · AppConfig.clock()", detail: "clock" },
+    ]);
+    expect(nav.pinToFind).toHaveBeenCalledWith("service, clock", expect.any(Array), undefined);
+    expect(nav.navigateTo).not.toHaveBeenCalled();
   });
 
   it("lists several beans in the chooser, each marked when it is only a candidate", async () => {
     ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
     open();
-    await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+    await vi.waitFor(() => expect(buttons()).toHaveLength(4), { timeout: 2000 });
     expect(button("any").title).toBe(
       "Navigate to the beans injected into any\nemail · EmailNotifier — candidate\nsms · SmsNotifier — candidate",
     );
@@ -185,11 +191,11 @@ describe("spring bean gutter", () => {
   it("clears an icon when the server no longer reports its relation", async () => {
     ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
     open();
-    await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+    await vi.waitFor(() => expect(buttons()).toHaveLength(4), { timeout: 2000 });
     // `@Qualifier("sms")` removed in another file: the server says markers changed.
     ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS.filter((m) => m.name !== "channel")));
     refresh.listeners.forEach((l) => l());
-    await vi.waitFor(() => expect(buttons()).toHaveLength(4), { timeout: 2000 });
+    await vi.waitFor(() => expect(buttons()).toHaveLength(3), { timeout: 2000 });
     expect(buttons().some((b) => b.title.includes("channel"))).toBe(false);
     // No source any more (another server took over): no icons.
     ipc.lspSpringBeanMarkers.mockResolvedValue(answer(null));
@@ -214,7 +220,7 @@ describe("spring bean gutter", () => {
   it("drops an answer already on its way when the server says markers changed", async () => {
     ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
     open();
-    await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+    await vi.waitFor(() => expect(buttons()).toHaveLength(4), { timeout: 2000 });
     let late!: (v: unknown) => void;
     ipc.lspSpringBeanMarkers.mockReturnValueOnce(new Promise((r) => (late = r)));
     refresh.listeners.forEach((l) => l());
@@ -224,14 +230,14 @@ describe("spring bean gutter", () => {
     refresh.listeners.forEach((l) => l());
     late(answer(MARKERS.slice(0, 2)));
     await new Promise((r) => setTimeout(r, 50));
-    expect(buttons()).toHaveLength(5);
+    expect(buttons()).toHaveLength(4);
     await vi.waitFor(() => expect(buttons()).toHaveLength(1), { timeout: 2000 });
   });
 
   it("asks again when the source server stops, clearing its icons", async () => {
     ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
     open();
-    await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+    await vi.waitFor(() => expect(buttons()).toHaveLength(4), { timeout: 2000 });
     ipc.lspSpringBeanMarkers.mockResolvedValue(answer(null));
     for (const { event, fn } of refresh.ide) if (event === "languageServer") fn({ status: "stopped" });
     await vi.waitFor(() => expect(buttons()).toHaveLength(0), { timeout: 2000 });
@@ -248,7 +254,7 @@ describe("spring bean gutter", () => {
       await new Promise((r) => setTimeout(r, 700));
       expect(ipc.lspSpringBeanMarkers).not.toHaveBeenCalled();
       withIcons(true);
-      await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+      await vi.waitFor(() => expect(buttons()).toHaveLength(4), { timeout: 2000 });
     } finally {
       useProject.setState({ settings });
     }
@@ -261,13 +267,13 @@ describe("spring bean gutter", () => {
     await new Promise((r) => setTimeout(r, 700));
     expect(ipc.lspSpringBeanMarkers).not.toHaveBeenCalled();
     done();
-    await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+    await vi.waitFor(() => expect(buttons()).toHaveLength(4), { timeout: 2000 });
   });
 
   it("marks candidates when the chooser's results are pinned to Find", async () => {
     ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
     open();
-    await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+    await vi.waitFor(() => expect(buttons()).toHaveLength(4), { timeout: 2000 });
     fireEvent.click(button("any"));
     await vi.waitFor(() => expect(nav.openPopup).toHaveBeenCalledOnce());
     expect(nav.openPopup.mock.calls[0]![0].pin.label).toBe("Open in Find Tool Window");
@@ -288,7 +294,7 @@ describe("spring bean gutter", () => {
       // Project Structure › the folder is a source root again: settings change.
       library.excluded = false;
       useProject.setState({ settings: { ...(useProject.getState().settings as object) } as never });
-      await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+      await vi.waitFor(() => expect(buttons()).toHaveLength(4), { timeout: 2000 });
       library.excluded = true;
       useProject.setState({ settings: { ...(useProject.getState().settings as object) } as never });
       await vi.waitFor(() => expect(buttons()).toHaveLength(0), { timeout: 2000 });
@@ -305,7 +311,16 @@ describe("spring bean gutter", () => {
 });
 
 describe("beanTooltip", () => {
+  it("names the parameter of each bean when markers share the icon, candidates marked", () => {
+    expect(beanTooltip([MARKERS[3]!, MARKERS[4]!])).toBe(
+      "Navigate to the beans injected into channel, any\n" +
+        "channel: sms · SmsNotifier\n" +
+        "any: email · EmailNotifier — candidate\n" +
+        "any: sms · SmsNotifier — candidate",
+    );
+  });
+
   it("names the injection points of a bean", () => {
-    expect(beanTooltip(MARKERS[2]!)).toBe("Navigate to the injection points of Checkout\nShop.checkout");
+    expect(beanTooltip([MARKERS[2]!])).toBe("Navigate to the injection points of Checkout\nShop.checkout");
   });
 });

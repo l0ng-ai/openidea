@@ -357,16 +357,26 @@ impl LspManager {
             None
         };
         let answered = local.as_ref().is_some_and(|local| !local.locations.is_empty());
-        let (server, run) = match self.jdtls(&snap.path, cancel).await {
-            Ok(found) => found,
-            Err(e) if cancel.is_cancelled() || e.kind == ErrorKind::Cancelled => return Err(IdeError::cancelled()),
-            Err(_) if answered => return Ok(local),
-            Err(e) => return Err(e),
+        let target = if snap.uri.as_str().starts_with("jdt:") {
+            let targets = self
+                .doc_ready_targets(snap, &snap.servers, |caps| caps.commands().iter().any(|command| command == COMMAND))
+                .await;
+            let Some(target) = targets.into_iter().find(|target| target.server.name == SERVER) else {
+                return Ok(local);
+            };
+            target
+        } else {
+            let (server, run) = match self.jdtls(&snap.path, cancel).await {
+                Ok(found) => found,
+                Err(e) if cancel.is_cancelled() || e.kind == ErrorKind::Cancelled => return Err(IdeError::cancelled()),
+                Err(_) if answered => return Ok(local),
+                Err(e) => return Err(e),
+            };
+            Target::new(server, run)
         };
-        if !run.caps.read().commands().iter().any(|command| command == COMMAND) {
+        if !target.caps().commands().iter().any(|command| command == COMMAND) {
             return Ok(if placeholder { local } else { None });
         }
-        let target = Target::new(server.clone(), run);
         let position = snap.text.ide_to_lsp(Encoding::Utf16, pos);
         let response: Response = match self
             .call(
@@ -398,7 +408,7 @@ impl LspManager {
             incomplete: response.incomplete.then_some(ReferencesIncomplete::FilesSkipped),
             ..Default::default()
         };
-        self.note_virtual(&server, result.locations.iter().map(|l| l.uri.as_deref()));
+        self.note_virtual(&target.server, result.locations.iter().map(|l| l.uri.as_deref()));
         if let Some(local) = local {
             result.locations.extend(local.locations);
             result.incomplete = result.incomplete.or(local.incomplete);

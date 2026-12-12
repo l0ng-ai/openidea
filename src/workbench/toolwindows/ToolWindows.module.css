@@ -485,6 +485,9 @@
   border-radius: var(--radius-small);
   transition: background var(--dur-fast) var(--ease);
 }
+:global(:root[data-form-factor="phone"]) .titleButton {
+  height: var(--h-list-row);
+}
 .titleButton:hover,
 .titleButton[aria-expanded="true"] {
   background: var(--bg-toolbar-hover);
@@ -504,6 +507,7 @@
   margin-left: 0;
 }
 .headerActions {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   display: flex;
   align-items: center;
   gap: var(--space-0-5);

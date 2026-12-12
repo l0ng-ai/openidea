@@ -2309,6 +2309,10 @@ impl diagnostics::Host for StoreData {
     }
 }
 
+fn body_contains_secret_placeholder(body: Option<&[u8]>) -> bool {
+    body.and_then(|bytes| std::str::from_utf8(bytes).ok()).is_some_and(|text| text.contains("{{secret:"))
+}
+
 impl StoreData {
     /// The host request for `req` once its grants (asking under `net:ask`),
     /// secrets and body size are checked: shared by `fetch` and `fetch-stream`.
@@ -2331,11 +2335,14 @@ impl StoreData {
             }
             grants.push(capability.clone());
         }
-        if req.headers.iter().any(|h| h.value.contains("{{secret:")) {
-            self.require(Capability::Secrets)?;
-        }
         if req.body.as_ref().is_some_and(|b| b.len() > MAX_REQUEST_BODY) {
             return Err(wit::Error::Invalid("request body larger than 8 MiB".into()));
+        }
+        if req.headers.iter().any(|h| h.value.contains("{{secret:"))
+            || (self.host.require_api("net.request body secrets", 23).is_ok()
+                && body_contains_secret_placeholder(req.body.as_deref()))
+        {
+            self.require(Capability::Secrets)?;
         }
         let wanted = Duration::from_millis(u64::from(req.timeout_ms.unwrap_or(30_000)));
         Ok(HttpRequest {
@@ -3735,7 +3742,7 @@ pub(crate) mod test_results_bindings {
 
 #[cfg(test)]
 mod project_ui_tests {
-    use super::validate_ui_path;
+    use super::{body_contains_secret_placeholder, validate_ui_path};
     #[test]
     fn validates_ui_paths_without_using_the_plugin_hosts_os() {
         for path in ["/work/repo", "C:/work/repo", r"C:\work\repo", r"\\server\share\repo"] {
@@ -3745,6 +3752,14 @@ mod project_ui_tests {
             assert!(validate_ui_path(path).is_err(), "{path:?}");
         }
         assert!(validate_ui_path(&format!("/{}", "x".repeat(8192))).is_err());
+    }
+
+    #[test]
+    fn detects_secret_placeholders_in_request_bodies() {
+        assert!(!body_contains_secret_placeholder(None));
+        assert!(!body_contains_secret_placeholder(Some(b"grant_type=client_credentials")));
+        assert!(body_contains_secret_placeholder(Some(b"refresh_token={{secret:slack_refresh_token}}")));
+        assert!(!body_contains_secret_placeholder(Some(b"\xFF{{secret:refresh_token}}")));
     }
 }
 

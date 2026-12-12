@@ -596,6 +596,145 @@ async fn replay_multi_turn() {
     assert!(r.h.text(&r.session, "agent_message_chunk").contains("PEACH"));
 }
 
+/// A session's ultracode switch, as the recorded CLI reports it: listed because the CLI offers
+/// it, turned on and off with `apply_flag_settings`, and left as it was when the CLI refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ultracode_switch_follows_the_cli() {
+    // The recorded start of a session, then the switch turned on, refused, an effort change,
+    // and the switch turned off.
+    let mut process = load_fixture("simple").remove(0);
+    process.truncate(5);
+    let request = |id: &str, settings: Value| {
+        Frame::Shim(json!({"type": "control_request", "request_id": id,
+            "request": {"subtype": "apply_flag_settings", "settings": settings}}))
+    };
+    let answer = |id: &str| {
+        Frame::Cli(
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {}}}),
+        )
+    };
+    process.extend([
+        request("req_3", json!({ "ultracode": true })),
+        answer("req_3"),
+        request("req_4", json!({ "ultracode": false })),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "error", "request_id": "req_4", "error": "ultracode is not available for this session"}})),
+        request("req_5", json!({ "effortLevel": "high" })),
+        answer("req_5"),
+        request("req_6", json!({ "ultracode": false })),
+        answer("req_6"),
+    ]);
+    let cli = Arc::new(Replay {
+        processes: Mutex::new(VecDeque::from([process])),
+        sent: Arc::default(),
+        launched: Mutex::default(),
+        errors: Arc::default(),
+        kills: Mutex::default(),
+    });
+    let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let h = Harness::connect(cli.clone(), dir.path().into(), dir.path().join("p"), cwd.path().into(), Vec::new()).await;
+    let r = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await.unwrap();
+    let session = r["sessionId"].as_str().unwrap().to_owned();
+    let switch = |r: &Value| {
+        r["configOptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == "ultracode")
+            .map(|o| o["currentValue"].clone())
+    };
+    assert_eq!(switch(&r), Some(json!(false)), "{r}");
+
+    // The IDE sends a boolean option's value as a JSON bool.
+    let set = |config_id: &'static str, value: Value| {
+        let session = session.clone();
+        let h = &h;
+        async move {
+            h.request(
+                "session/set_config_option",
+                json!({ "sessionId": session, "configId": config_id, "value": value }),
+            )
+            .await
+        }
+    };
+    let r = set("ultracode", json!(true)).await.unwrap();
+    assert_eq!(switch(&r), Some(json!(true)));
+
+    // Refused by the CLI: an error, and the switch keeps its state.
+    let refused = set("ultracode", json!(false)).await;
+    assert!(
+        matches!(&refused, Err(RpcError::Server { message, .. }) if message.contains("not available")),
+        "{refused:?}"
+    );
+    let r = set("effort", json!("high")).await.unwrap();
+    assert_eq!(switch(&r), Some(json!(true)));
+
+    let r = set("ultracode", json!(false)).await.unwrap();
+    assert_eq!(switch(&r), Some(json!(false)));
+    assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+    // What reached the CLI, in order: a JSON bool for the switch, as for the effort level.
+    let sent: Vec<(String, Value)> = cli.sent.lock()[0]
+        .iter()
+        .skip(2)
+        .map(|m| (m["request_id"].as_str().unwrap().to_owned(), m["request"]["settings"].clone()))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("req_3".into(), json!({ "ultracode": true })),
+            ("req_4".into(), json!({ "ultracode": false })),
+            ("req_5".into(), json!({ "effortLevel": "high" })),
+            ("req_6".into(), json!({ "ultracode": false })),
+        ]
+    );
+}
+
+/// A Claude Code that doesn't offer ultracode for the session lists no switch and refuses the choice.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_ultracode_the_switch_is_not_listed() {
+    let mut process = load_fixture("simple").remove(0);
+    process.truncate(5);
+    // Claude Code that predates the field, and one that reports it unavailable.
+    for applied in [
+        json!({ "model": "claude-haiku-5-5", "effort": "medium" }),
+        json!({ "model": "claude-haiku-5-5", "ultracode": false, "ultracodeAvailable": false }),
+    ] {
+        if let Some(Frame::Cli(reply)) = process.get_mut(4) {
+            reply["response"]["response"] = json!({ "applied": applied });
+        }
+        let cli = Arc::new(Replay {
+            processes: Mutex::new(VecDeque::from([process.clone()])),
+            sent: Arc::default(),
+            launched: Mutex::default(),
+            errors: Arc::default(),
+            kills: Mutex::default(),
+        });
+        let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let h =
+            Harness::connect(cli.clone(), dir.path().into(), dir.path().join("p"), cwd.path().into(), Vec::new()).await;
+        let r = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await.unwrap();
+        assert!(!r["configOptions"].as_array().unwrap().iter().any(|o| o["id"] == "ultracode"), "{applied}: {r}");
+        // The choice is refused here, before anything reaches the CLI.
+        let refused = h
+            .request(
+                "session/set_config_option",
+                json!({ "sessionId": r["sessionId"].as_str().unwrap(), "configId": "ultracode", "value": true }),
+            )
+            .await;
+        assert!(
+            matches!(&refused, Err(RpcError::Server { message, .. }) if message == "ultracode has no value true"),
+            "{applied}: {refused:?}"
+        );
+        assert!(
+            cli.sent.lock()[0]
+                .iter()
+                .all(|m| m.pointer("/request/subtype").and_then(Value::as_str) != Some("apply_flag_settings")),
+            "{applied}"
+        );
+        assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_tool_approval() {
     let r = replay("tool_approval").await;
@@ -1609,4 +1748,91 @@ fn an_exit_says_what_claude_code_printed_last() {
     assert!(message.starts_with("Claude Code exited:\nline 6\n"), "{message}");
     assert!(message.ends_with("line 24\nInvalid API key · Please run /login"), "{message}");
     assert_eq!(message.lines().count(), OUTPUT_TAIL + 1);
+}
+
+/// Claude Code as root: it refuses `--allow-dangerously-skip-permissions` and exits, and answers
+/// the IDE's control requests once started without it.
+struct AsRoot {
+    launched: Mutex<Vec<Vec<String>>>,
+}
+
+impl Cli for AsRoot {
+    fn launch(&self, launch: &Launch, on_stderr: OnStderr) -> std::io::Result<cli::CliIo> {
+        self.launched.lock().push(launch.args.clone());
+        let (shim_in, cli_in) = tokio::io::duplex(1 << 16);
+        let (mut cli_out, shim_out) = tokio::io::duplex(1 << 16);
+        let kill = CancellationToken::new();
+        if launch.args.iter().any(|a| a == cli::ALLOW_BYPASS) {
+            on_stderr(
+                "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons".into(),
+            );
+            drop(cli_out);
+        } else {
+            let token = kill.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(cli_in).lines();
+                loop {
+                    let line = tokio::select! {
+                        l = lines.next_line() => l,
+                        _ = token.cancelled() => break,
+                    };
+                    let Ok(Some(line)) = line else { break };
+                    let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                    if msg["type"] != "control_request" {
+                        continue;
+                    }
+                    let response = match msg["request"]["subtype"].as_str() {
+                        Some("initialize") => json!({ "commands": [], "models": [] }),
+                        _ => json!({}),
+                    };
+                    let reply = json!({ "type": "control_response",
+                        "response": { "subtype": "success", "request_id": msg["request_id"], "response": response } });
+                    if cli_out.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn as_root_starts_without_bypass_mode() {
+    let cli = Arc::new(AsRoot { launched: Mutex::new(Vec::new()) });
+    let config = tempfile::tempdir().unwrap();
+    let pending = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli.clone(),
+        config.path().to_path_buf(),
+        pending.path().to_path_buf(),
+        std::env::temp_dir(),
+        Vec::new(),
+    )
+    .await;
+    let modes = |reply: &Value| -> Vec<String> {
+        let options = reply["configOptions"].as_array().unwrap();
+        let mode = options.iter().find(|o| o["id"] == "mode").unwrap();
+        mode["options"].as_array().unwrap().iter().map(|o| o["value"].as_str().unwrap().to_owned()).collect()
+    };
+    let first = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await.unwrap();
+    assert_eq!(modes(&first), ["default", "acceptEdits", "plan"]);
+    {
+        let launched = cli.launched.lock();
+        assert_eq!(launched.len(), 2, "refused, then started without the flag");
+        assert!(launched[0].iter().any(|a| a == cli::ALLOW_BYPASS));
+        assert!(!launched[1].iter().any(|a| a == cli::ALLOW_BYPASS));
+    }
+    // Later sessions start without it right away.
+    let second = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await.unwrap();
+    assert_eq!(modes(&second), ["default", "acceptEdits", "plan"]);
+    assert_eq!(cli.launched.lock().len(), 3);
+    let session = second["sessionId"].as_str().unwrap();
+    let refused = h
+        .request(
+            "session/set_config_option",
+            json!({ "sessionId": session, "configId": "mode", "value": "bypassPermissions" }),
+        )
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
 }
