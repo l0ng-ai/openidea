@@ -176,6 +176,25 @@ describe("main menu mnemonics", () => {
     expect(getAction("test.undo")!.run).toHaveBeenCalledOnce();
   });
 
+  it("leaves Alt+letter untouched when menu mnemonics are disabled", async () => {
+    const editor = await mount("toolbar", true);
+    const file = titles().getByRole("menuitem", { name: "File" });
+    fireEvent.keyDown(editor, { key: "Alt", altKey: true });
+    expect(file).toHaveAttribute("aria-keyshortcuts", "Alt+F");
+    act(() => {
+      const settings = useProject.getState().settings!;
+      useProject.setState({ settings: { ...settings, appearance: { ...settings.appearance, menuMnemonics: false } } });
+    });
+    expect(file).not.toHaveAttribute("aria-keyshortcuts");
+    expect(file.querySelector("u")).toBeNull();
+    expect(press("f")).toBe(true);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(editor).toHaveFocus();
+    useKeymap.setState({ overrides: { "test.undo": ["Alt+F"] } });
+    press("f");
+    expect(getAction("test.undo")!.run).toHaveBeenCalledOnce();
+  });
+
   it("leaves consumed keys, shortcut recording, dialogs, IME and other modifiers alone", async () => {
     await mount();
     for (const extra of [
@@ -230,7 +249,7 @@ describe("main menu mnemonics", () => {
       ["refactor", "Refactor", "R"],
       ["build", "Build", "B"],
       ["run", "Run", "U"],
-      ["git", "Git", "G"],
+      ["git", "Git", "S"],
       ["tools", "Tools", "T"],
       ["window", "Window", "W"],
       ["help", "Help", "H"],
@@ -256,9 +275,10 @@ describe("main menu mnemonics", () => {
     try {
       await mount();
       const file = titles().getByRole("menuitem", { name: "文件" });
-      expect(file).toHaveTextContent("文件 (F)");
+      expect(file).toHaveTextContent("文件(F)");
       fireEvent.keyDown(document.activeElement!, { key: "Alt", altKey: true });
       expect(screen.getByRole("menubar")).toHaveAttribute("data-mnemonics");
+      expect(file.querySelector("u")).toHaveTextContent("F");
       fireEvent.blur(window);
       expect(screen.getByRole("menubar")).not.toHaveAttribute("data-mnemonics");
       press("f");

@@ -398,6 +398,7 @@ function ProjectWindowToggles() {
 }
 
 function UiOptionsGrid() {
+  const frameless = usePlatform((s) => s.framelessTitleBar);
   return (
     <Grid
       left={
@@ -425,6 +426,7 @@ function UiOptionsGrid() {
             hint="Project, Structure, Commit and other tool window trees indent less per level"
           />
           <BoundToggle k="appearance.menuIcons" label="Display icons in menu items" />
+          {frameless && <BoundToggle k="appearance.menuMnemonics" label="Enable mnemonics in menu" />}
           <BoundToggle
             k="appearance.mainMenuAlt"
             label="Open main menu with a lone Alt press"
@@ -1068,6 +1070,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Project color strength",
               "Drag-and-drop with Alt pressed only",
               "Display icons in menu items",
+              "Enable mnemonics in menu",
               "Use smaller indents in trees",
               "tree indent",
             ],

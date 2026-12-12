@@ -10,7 +10,7 @@ import { keyboardDispatchSuspended, letterOf } from "@/platform/keymap";
 import { isImeKey } from "@/platform/ime";
 import { hiddenMenuEntries, useWorkflowSettings } from "@/platform/workflowSettings";
 import { useOtherVcsRoots } from "@/platform/gitEnabled";
-import { Icon, MenuList, Mnemonic, Popup, type MenuItem } from "@/ui";
+import { Icon, MenuList, Popup, mnemonicIndex, type MenuItem } from "@/ui";
 import { useChromeIconSize } from "@/ui/density";
 import menuStyles from "@/ui/Menu.module.css";
 import { javaFileNameOf, menuLabelParams } from "./menuLabels";
@@ -34,11 +34,29 @@ const MNEMONICS: Record<string, string> = {
   refactor: "R",
   build: "B",
   run: "U",
-  git: "G",
+  git: "S",
   tools: "T",
   window: "W",
   help: "H",
 };
+
+function titleLabel(text: string, letter: string | undefined) {
+  if (!letter) return text;
+  const index = mnemonicIndex(text, letter);
+  if (index < 0)
+    return (
+      <span>
+        {text}(<u>{letter}</u>)
+      </span>
+    );
+  return (
+    <span>
+      {text.slice(0, index)}
+      <u>{text[index]}</u>
+      {text.slice(index + 1)}
+    </span>
+  );
+}
 
 export function menuItems(nodes: MenuNode[]): MenuItem[] {
   return nodes.map((n): MenuItem => {
@@ -133,7 +151,9 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
   const gitEnabled = useWorkflowSettings((w) => w.vcs.git.enabled);
   const otherVcs = useOtherVcsRoots((s) => s.present);
   const iconSize = useChromeIconSize();
-  const mac = usePlatform((s) => s.os === "macos");
+  const supportsMnemonics = usePlatform((s) => s.os === "windows" || s.os === "linux");
+  const mnemonicsEnabled = useProject((s) => s.settings?.appearance?.menuMnemonics !== false);
+  const mnemonics = supportsMnemonics && mnemonicsEnabled;
   const [altHeld, setAltHeld] = useState(false);
   const [menus, setMenus] = useState<Submenu[]>([]);
   const [expanded, setExpanded] = useState(false);
@@ -265,6 +285,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
   }, [altMenu]);
   const onMnemonic = useEffectEvent((e: globalThis.KeyboardEvent) => {
     if (
+      !mnemonics ||
       e.defaultPrevented ||
       keyboardDispatchSuspended() ||
       isImeKey(e) ||
@@ -286,7 +307,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
     setOpen(index);
   });
   useEffect(() => {
-    if (mac) return;
+    if (!supportsMnemonics) return;
     const held = (e: globalThis.KeyboardEvent) =>
       setAltHeld(e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.getModifierState("AltGraph"));
     const clear = () => setAltHeld(false);
@@ -302,7 +323,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
       window.removeEventListener("keyup", held, true);
       window.removeEventListener("blur", clear);
     };
-  }, [mac]);
+  }, [supportsMnemonics]);
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       if (!menus.length) return;
@@ -346,7 +367,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
       ref={setBar}
       role="menubar"
       className={styles.menuBar}
-      data-mnemonics={altHeld || undefined}
+      data-mnemonics={(mnemonics && altHeld) || undefined}
       onKeyDown={onKeyDown}
     >
       {menus.map((m, i) => (
@@ -358,7 +379,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
           aria-haspopup="menu"
           aria-expanded={open === i}
           aria-label={label(m.id, m.label)}
-          aria-keyshortcuts={!mac && MNEMONICS[m.id] ? `Alt+${MNEMONICS[m.id]}` : undefined}
+          aria-keyshortcuts={mnemonics && MNEMONICS[m.id] ? `Alt+${MNEMONICS[m.id]}` : undefined}
           className={clsx(styles.menuTitle, open === i && styles.menuTitleOpen)}
           onFocus={(event) => {
             rememberFocus(event.relatedTarget);
@@ -382,7 +403,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
             else setOpen(i);
           }}
         >
-          {MNEMONICS[m.id] ? <Mnemonic text={label(m.id, m.label)} char={MNEMONICS[m.id]!} /> : label(m.id, m.label)}
+          {titleLabel(label(m.id, m.label), mnemonics ? MNEMONICS[m.id] : undefined)}
         </button>
       ))}
       {open !== null && menus[open] && bar?.children[open] && (
@@ -413,7 +434,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
       <div ref={measure} className={clsx(styles.menuBar, styles.menuMeasure)} aria-hidden="true" inert>
         {menus.map((m) => (
           <span key={m.id} className={styles.menuTitle}>
-            {MNEMONICS[m.id] ? <Mnemonic text={label(m.id, m.label)} char={MNEMONICS[m.id]!} /> : label(m.id, m.label)}
+            {titleLabel(label(m.id, m.label), mnemonics ? MNEMONICS[m.id] : undefined)}
           </span>
         ))}
       </div>
