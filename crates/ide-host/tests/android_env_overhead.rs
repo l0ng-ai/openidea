@@ -79,7 +79,8 @@ fn projects_without_android_keep_their_environment() {
     runtime.block_on(async {
         let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
         let model = r#"printf '%s\n' "@openidea-model	{\"path\":\":\",\"dir\":\"$PWD\"}""#;
-        let gradlew = format!("{}\n{model}", dump.display());
+        let quoted = dump.to_str().unwrap().replace('\'', r"'\''");
+        let gradlew = format!("'{quoted}'\n{model}");
         let files: [(&str, &[(&str, &str)]); 4] = [
             (
                 "gradle",

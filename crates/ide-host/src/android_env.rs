@@ -594,22 +594,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dunce::canonicalize(dir.path()).unwrap();
         let host = crate::Host::new(crate::HostConfig::for_test(&base));
+        let (global, own) = (base.join("global-sdk"), base.join("own-sdk"));
         for (name, script, expected) in
-            [("jvm", "id 'java'", None), ("app", "id 'com.android.library'", Some("/global"))]
+            [("jvm", "id 'java'", None), ("app", "id 'com.android.library'", Some(global.clone()))]
         {
             let root = base.join(name);
             std::fs::create_dir_all(&root).unwrap();
             std::fs::write(root.join("build.gradle"), script).unwrap();
             host.trust.decide(&root, true, false).unwrap();
             let project = host.open_project("main", &root).unwrap();
-            let home = || ide_core::project_env::android_vars(&root).first().map(|(_, v)| v.clone());
-            project.settings.set(SettingsScope::Global, "languages.android.sdk", serde_json::json!("/global")).unwrap();
+            let home = || ide_core::project_env::android_vars(&root).first().map(|(_, v)| PathBuf::from(v));
+            project.settings.set(SettingsScope::Global, "languages.android.sdk", serde_json::json!(global)).unwrap();
             apply(&project);
-            assert_eq!(home(), expected.map(Into::into), "{name}");
+            assert_eq!(home(), expected, "{name}");
             assert_eq!(status(&project).applied, expected.is_some(), "{name}");
-            project.settings.set(SettingsScope::Project, "languages.android.sdk", serde_json::json!("/own")).unwrap();
+            project.settings.set(SettingsScope::Project, "languages.android.sdk", serde_json::json!(own)).unwrap();
             apply(&project);
-            assert_eq!(home(), Some("/own".into()), "{name}: its own setting");
+            assert_eq!(home(), Some(own.clone()), "{name}: its own setting");
             host.close_project("main");
         }
     }
@@ -647,14 +648,12 @@ mod tests {
         assert!(ide_core::project_env::android_vars(&root).is_empty(), "a JVM project");
         let linked = |paths: Vec<String>| crate::ops::build::gradle_link_projects(&host, "main", paths);
         let model = linked(vec!["../outside".into()]).await.unwrap();
-        let sdk = outside.join("sdk").to_string_lossy().into_owned();
-        assert_eq!(ide_core::project_env::android_vars(&root)[0], ("ANDROID_HOME", sdk.clone().into()));
-        let homes: Vec<_> = model.gradle.iter().map(|g| g.env.get("ANDROID_HOME").cloned()).collect();
-        assert_eq!(
-            homes.iter().flatten().collect::<Vec<_>>(),
-            [&sdk],
-            "only the build outside needs it passed: {homes:?}"
-        );
+        // Compared as paths: the parts may be joined by either separator on Windows.
+        let sdk = outside.join("sdk");
+        let (var, home) = ide_core::project_env::android_vars(&root).swap_remove(0);
+        assert_eq!((var, PathBuf::from(home)), ("ANDROID_HOME", sdk.clone()));
+        let homes: Vec<_> = model.gradle.iter().filter_map(|g| g.env.get("ANDROID_HOME").map(PathBuf::from)).collect();
+        assert_eq!(homes, [sdk], "only the build outside needs it passed");
         assert!(ide_core::project_env::for_dir(&outside).is_empty(), "no environment for the folder itself");
         drop(project);
         host.close_project("main");
