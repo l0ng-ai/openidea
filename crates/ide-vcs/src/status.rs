@@ -115,22 +115,29 @@ fn line_ending_candidates(r: &Repo, rows: &[FileStatus]) -> HashSet<String> {
             if !matches!(entry.mode, gix::index::entry::Mode::FILE | gix::index::entry::Mode::FILE_EXECUTABLE) {
                 return false;
             }
-            let Ok(bytes) = std::fs::read(r.root().join(&row.rel_path)) else { return false };
+            let Ok(mut bytes) = std::fs::read(r.root().join(&row.rel_path)) else { return false };
             if !bytes.contains(&b'\r') {
                 return false;
             }
-            let mut text = Vec::with_capacity(bytes.len());
-            let mut iter = bytes.iter().peekable();
-            while let Some(&byte) = iter.next() {
-                if byte == b'\r' && iter.peek() == Some(&&b'\n') {
-                    continue;
-                }
-                text.push(byte);
-            }
-            gix::objs::compute_hash(entry.id.kind(), gix::objs::Kind::Blob, &text).is_ok_and(|id| id == entry.id)
+            gix::objs::compute_hash(entry.id.kind(), gix::objs::Kind::Blob, crlf_to_lf(&mut bytes))
+                .is_ok_and(|id| id == entry.id)
         })
         .map(|row| row.rel_path.clone())
         .collect()
+}
+
+// The write cursor never passes the read cursor, so the hash needs no second file-sized buffer.
+fn crlf_to_lf(bytes: &mut [u8]) -> &[u8] {
+    let mut write = 0;
+    for read in 0..bytes.len() {
+        let byte = bytes[read];
+        if byte == b'\r' && bytes.get(read + 1) == Some(&b'\n') {
+            continue;
+        }
+        bytes[write] = byte;
+        write += 1;
+    }
+    &bytes[..write]
 }
 
 /// Git-ignored working-tree entries, with ignored directories reported as one entry each.
@@ -846,6 +853,29 @@ mod tests {
         repo.set_execution_allowed(true);
         repo.status_paths(&paths).unwrap();
         assert!(marker.exists(), "control: git status did not run the filter");
+    }
+
+    #[test]
+    fn crlf_compaction_matches_the_original_byte_filter() {
+        for len in 0..=6 {
+            for mut value in 0..4usize.pow(len) {
+                let mut bytes: Vec<_> = (0..len)
+                    .map(|_| {
+                        let b = [b'\r', b'\n', 0, 0xff][value % 4];
+                        value /= 4;
+                        b
+                    })
+                    .collect();
+                let mut expected = Vec::new();
+                let mut iter = bytes.iter().peekable();
+                while let Some(&byte) = iter.next() {
+                    if byte != b'\r' || iter.peek() != Some(&&b'\n') {
+                        expected.push(byte);
+                    }
+                }
+                assert_eq!(crlf_to_lf(&mut bytes), expected);
+            }
+        }
     }
 
     /// #9342: a worktree file whose text differs from the index only in line endings is listed by
