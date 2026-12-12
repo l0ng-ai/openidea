@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   show: vi.fn(),
   sync: vi.fn(),
   kind: vi.fn(),
+  canonical: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
@@ -45,6 +46,7 @@ vi.mock("@/platform/ipc", async (original) => {
       gradleUnlinkProjects: mocks.unlink,
       buildSync: mocks.sync,
       fsEntryKind: mocks.kind,
+      fsCanonicalize: mocks.canonical,
       fsReadDir: (path: string) => mocks.readDir(path),
       cancelRequest: () => Promise.resolve(),
     },
@@ -102,6 +104,7 @@ const model: BuildModel = {
 let dispose: () => void;
 beforeEach(async () => {
   vi.clearAllMocks();
+  mocks.canonical.mockImplementation(async (path: string) => path);
   mocks.get.mockResolvedValue({
     languages: { java: { maven: { unlinkedProjects: [] } } },
   });
@@ -778,7 +781,7 @@ it("links a collapsed folder's own POM like Add as Maven Project, without import
   expect(item).toMatchObject({
     action: "maven.addFileAsProject",
     arg: { path: "/p/b/pom.xml" },
-    label: "Load Maven Project",
+    label: "Add as Maven Project",
   });
   expect(mocks.kind).toHaveBeenCalledWith("/p/b/pom.xml");
   if (item?.kind !== "action") throw new Error("Missing folder action");
@@ -876,4 +879,18 @@ it("does not offer a folder the probe of an earlier right-click found", async ()
   expect(
     menuGroupItems("projectView", later).filter((i) => i.kind === "action" && i.action.startsWith("maven.")),
   ).toEqual([]);
+});
+
+it("checks the target of a folder alias against linked Maven projects", async () => {
+  mocks.kind.mockResolvedValue("file");
+  mocks.canonical.mockResolvedValueOnce("/p/a/pom.xml").mockResolvedValueOnce("/p/b/pom.xml");
+  expect(await folderActions("/p/alias")).toEqual([]);
+  expect(await folderActions("/p/other")).toMatchObject([{ arg: { path: "/p/b/pom.xml" } }]);
+});
+
+it("checks the same linked POM when opening the file menu through an alias", async () => {
+  const ctx = { paths: ["/p/alias/pom.xml"], dirs: [false] };
+  mocks.canonical.mockResolvedValueOnce("/p/a/pom.xml");
+  await prepareMenuGroups("projectView", ctx);
+  expect(mavenItems(ctx)).toEqual([]);
 });
