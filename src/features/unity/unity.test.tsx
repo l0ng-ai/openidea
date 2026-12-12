@@ -29,7 +29,7 @@ vi.mock("@/workbench/contributions", async (original) => ({
 
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { useContributions } from "@/workbench/contributions";
+import { useContributions, useStatusInfo } from "@/workbench/contributions";
 import { activate } from "./index";
 import { UnityTitleItem } from "./UnityTitleItem";
 
@@ -58,8 +58,8 @@ const open = (root: string | null, unity = true) =>
     }),
   );
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
-/** A disabled button's tooltip is on its wrapper. */
-const why = (b: HTMLElement) => b.parentElement!.dataset.tooltip;
+const off = (b: HTMLElement) => b.getAttribute("aria-disabled") === "true";
+const why = (b: HTMLElement) => b.getAttribute("aria-description");
 const play = () => button("Play or Stop in Unity");
 const pause = () => button("Pause or Resume in Unity");
 const step = () => button("Step One Frame in Unity");
@@ -99,9 +99,11 @@ describe("Unity controls", () => {
     open("/Game");
     render(<UnityTitleItem />);
     for (const b of [play(), pause(), step()]) {
-      expect(b.disabled).toBe(true);
+      expect(off(b)).toBe(true);
       expect(why(b)).toContain("Open this project in the Unity Editor");
     }
+    fireEvent.click(play());
+    expect(useStatusInfo.getState().text).toContain("Open this project in the Unity Editor");
     expect(await executeAction("unity.play")).toBe(false);
 
     state({ kind: "notConnected" });
@@ -117,9 +119,9 @@ describe("Unity controls", () => {
     render(<UnityTitleItem />);
     state(connected());
     expect(button("Connected to Unity Editor")).toBeTruthy();
-    expect(play().disabled).toBe(false);
+    expect(off(play())).toBe(false);
     expect(play().getAttribute("aria-pressed")).toBe("false");
-    expect(step().disabled).toBe(true);
+    expect(off(step())).toBe(true);
 
     fireEvent.click(play());
     await waitFor(() => expect(mocks.command).toHaveBeenLastCalledWith("play"));
@@ -141,11 +143,11 @@ describe("Unity controls", () => {
     open("/Game");
     render(<UnityTitleItem />);
     state(connected({ compileErrors: true }));
-    expect(play().disabled).toBe(true);
+    expect(off(play())).toBe(true);
     expect(why(play())).toContain("Fix the compile errors");
-    expect(pause().disabled).toBe(false);
+    expect(off(pause())).toBe(false);
     state(connected({ compileErrors: true, playing: true }));
-    expect(play().disabled).toBe(false);
+    expect(off(play())).toBe(false);
   });
 
   it("save all files before a refresh and report a command Unity missed", async () => {
@@ -171,9 +173,9 @@ describe("Unity controls", () => {
     );
     open("/Game");
     render(<UnityTitleItem />);
-    expect(play().disabled).toBe(true);
+    expect(off(play())).toBe(true);
     mocks.editorState.mockImplementation(() => ok(connected()));
     emit({ type: "projectTrustChanged", root: "/Game", trusted: true } as IdeEvent);
-    await waitFor(() => expect(play().disabled).toBe(false));
+    await waitFor(() => expect(off(play())).toBe(false));
   });
 });

@@ -128,6 +128,8 @@ fn follows_the_editor_and_sends_commands() {
     let fake = FakeEditor::start(me, root.path(), Some(""));
     let opened = Opened::new(root.path());
     opened.wait_for(connected(""));
+    // The event follows the state.
+    eventually(|| !opened.events.0.lock().is_empty(), || "an event".into());
     assert_eq!(*opened.events.0.lock(), [connected("")]);
 
     for command in [
@@ -284,6 +286,8 @@ fn refreshes_for_saved_assets_only_and_stops_with_the_project() {
     opened.wait_for(connected(""));
 
     opened.closed.cancel();
+    assert!(opened.editor.send(UnityCommand::Play).is_err());
+    assert_eq!(fake.commands(), []);
     eventually(|| Arc::strong_count(&opened.editor) == 1, || "the polling thread to stop".into());
     drop(fake);
 }

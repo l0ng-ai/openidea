@@ -59,6 +59,11 @@ test("a disabled control says why, and a narrow window keeps them all in view", 
   const box = (await play.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await expect(page.getByRole("tooltip")).toContainText("Install version 1.1.0 or later");
+  await play.focus();
+  await expect(play).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("contentinfo")).toContainText("Install version 1.1.0 or later");
+  expect(await ipcCalls(page, "unity_editor_command")).toEqual([]);
 
   await page.setViewportSize({ width: 800, height: 600 });
   const header = page.locator("header").first();

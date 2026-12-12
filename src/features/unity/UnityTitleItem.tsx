@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
-import { IconButton, Menu, type MenuItem, tooltipAttrs } from "@/ui";
+import { IconButton, Menu, type MenuItem } from "@/ui";
 import { executeAction, getAction } from "@/platform/actions";
 import { useChromeIconSize } from "@/ui/density";
 import { useTx } from "@/platform/i18n";
+import { showStatusInfo } from "@/workbench/contributions";
 import { disconnectedReason, useUnity } from "./store";
 import styles from "./Unity.module.css";
 
@@ -29,19 +30,26 @@ export function UnityTitleItem() {
 
   const button = (action: string, icon: string, off: string | null, pressed?: boolean) => {
     const title = getAction(action)?.title ?? action;
+    const why = off && `${title} — ${off}`;
     return (
-      // A disabled button gets no pointer events; the wrapper shows why.
-      <span className={styles.slot} {...tooltipAttrs(off ? `${title} — ${off}` : undefined, undefined, true)}>
-        <IconButton
-          icon={icon}
-          action={action}
-          size="large"
-          iconSize={iconSize}
-          className={styles.button}
-          pressed={pressed}
-          disabled={!!off}
-        />
-      </span>
+      <IconButton
+        icon={icon}
+        action={action}
+        size="large"
+        iconSize={iconSize}
+        className={styles.button}
+        aria-label={title}
+        title={why ?? title}
+        pressed={pressed}
+        // Not `disabled`: the keyboard reaches the button, which then says why it is off.
+        aria-disabled={!!off}
+        aria-description={off ?? undefined}
+        onClick={(e) => {
+          if (!why) return;
+          e.preventDefault();
+          showStatusInfo(why);
+        }}
+      />
     );
   };
 

@@ -109,7 +109,11 @@ impl UnityEditor {
 
     /// Blocks until the Editor confirmed its project, for [`ANSWER`] at most.
     pub fn send(&self, command: UnityCommand) -> IdeResult<()> {
-        match look(&self.root) {
+        let found = look(&self.root);
+        if self.closed.is_cancelled() {
+            return Err(IdeError::unavailable("The project was closed"));
+        }
+        match found {
             Found::Connected(socket, _) => {
                 socket.send(&command.message())?;
                 self.inner.lock().hurry_until = Some(Instant::now() + HURRY);
@@ -125,6 +129,10 @@ impl UnityEditor {
         let mut answered: Option<(u32, Instant)> = None;
         while !self.closed.is_cancelled() {
             let found = if self.trusted.load(Ordering::Acquire) { look(&self.root) } else { Found::NotRunning };
+            // Closed while Unity was asked.
+            if self.closed.is_cancelled() {
+                return;
+            }
             let state = match &found {
                 Found::NotRunning => UnityEditorState::NotRunning,
                 Found::Connected(_, (pid, state)) => {

@@ -3,14 +3,13 @@
   align-items: center;
   gap: var(--space-1);
 }
-.slot {
-  display: flex;
-}
 .button {
   width: 30px;
   height: 30px;
   border-radius: 6px;
 }
-.slot > .button:disabled {
-  pointer-events: none;
+.controls .button.button[aria-disabled="true"] {
+  background: none;
+  opacity: 0.4;
+  cursor: default;
 }
