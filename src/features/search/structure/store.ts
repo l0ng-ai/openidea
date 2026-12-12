@@ -27,6 +27,7 @@ import { allKeys, applyViewFilter, keyOutline, onlyWidgets, sortOutline, withInh
 interface OutlineState {
   path: string | null;
   doc: number | null;
+  language: string | null;
   items: OutlineItem[] | null;
   /** The Dart server's widget tree of a Flutter file; the Structure view prefers it over `items`. */
   flutter: OutlineItem[] | null;
@@ -41,6 +42,7 @@ interface OutlineState {
 export const useOutline = create<OutlineState>(() => ({
   path: null,
   doc: null,
+  language: null,
   items: null,
   flutter: null,
   loading: false,
@@ -151,10 +153,11 @@ async function load(doc: number, path: string, language: string) {
   const my = ++seq;
   useOutline.setState((s) =>
     s.path === path
-      ? { loading: true }
+      ? { language, loading: true }
       : {
           path,
           doc,
+          language,
           items: null,
           flutter: null,
           loading: true,
@@ -187,6 +190,7 @@ function start(): () => void {
       useOutline.setState({
         path: null,
         doc: null,
+        language: null,
         items: null,
         flutter: null,
         loading: false,
@@ -291,7 +295,12 @@ useStructureOptions.subscribe((s) =>
   }),
 );
 
-export const useCollapsedStructure = create<{ keys: ReadonlySet<string> }>(() => ({ keys: new Set() }));
+export const useStructureExpansion = create<{ path: string | null; keys: ReadonlySet<string> }>(() => ({
+  path: null,
+  keys: new Set(),
+}));
+
+export const useStructureSelection = create<{ requested: boolean }>(() => ({ requested: false }));
 
 const outlinePreferences = (s: StructureOptions) => ({
   alphabetical: s.alphabetical,
@@ -337,17 +346,6 @@ export function useOutlineNodes(widgets = false, overrides?: Partial<OutlinePref
   return useMemo(() => outlineNodes(items, flutter, inherited, effective), [items, flutter, inherited, effective]);
 }
 
-function collapseStructure() {
-  const { items, flutter, inheritedSupported, inherited } = useOutline.getState();
-  const options = {
-    ...outlinePreferences(useStructureOptions.getState()),
-    alphabetical: false,
-    sortByVisibility: false,
-  };
-  const nodes = outlineNodes(items, flutter, inheritedSupported ? inherited : null, options);
-  useCollapsedStructure.setState({ keys: new Set(allKeys(nodes)) });
-}
-
 export function useStructureHeaderMenu(): MenuItem[] {
   const ready = useOutline((s) => !!s.path && s.items !== null);
   const fromSource = useStructureOptions((s) => s.autoscrollFromSource);
@@ -357,9 +355,17 @@ export function useStructureHeaderMenu(): MenuItem[] {
     {
       label: "Expand All",
       icon: "expand-all",
-      run: () => useCollapsedStructure.setState({ keys: new Set() }),
+      run: () =>
+        useStructureExpansion.setState({
+          path: useOutline.getState().path,
+          keys: new Set(allKeys(getOutlineNodes(true))),
+        }),
     },
-    { label: "Collapse All", icon: "collapse-all", run: collapseStructure },
+    {
+      label: "Collapse All",
+      icon: "collapse-all",
+      run: () => useStructureExpansion.setState({ path: useOutline.getState().path, keys: new Set() }),
+    },
     { kind: "separator" },
     {
       label: "Autoscroll to Source",

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { setShownLine } from "@/editor/api";
 import type { OutlineItem } from "@/platform/ipc";
 
@@ -8,18 +8,18 @@ vi.mock("../structure/store", async (orig) => ({
   useLiveOutline: () => undefined,
 }));
 
-const { StructureView } = await import("../structure/StructureView");
-const { useOutline, useStructureOptions } = await import("../structure/store");
+const { StructureHeaderActions, StructureView } = await import("../structure/StructureView");
+const { useOutline, useStructureExpansion, useStructureOptions } = await import("../structure/store");
 const { useTracking } = await import("../common/tracking");
 
 const path = "/p/README.md";
-const section = (name: string, line: number): OutlineItem => ({
+const section = (name: string, line: number, children: OutlineItem[] = []): OutlineItem => ({
   name,
   detail: null,
-  kind: "heading" as OutlineItem["kind"],
+  kind: "key",
   range: { start: { line, col: 0 }, end: { line: line + 9, col: 0 } },
   selection_range: { start: { line, col: 2 }, end: { line, col: 4 } },
-  children: [],
+  children,
 });
 const selected = () => screen.getAllByRole("treeitem").find((r) => r.getAttribute("aria-selected") === "true");
 
@@ -28,12 +28,14 @@ describe("Structure Autoscroll from Source", () => {
     cleanup();
     act(() => setShownLine(path, null));
     useTracking.setState({ caret: null });
+    useStructureExpansion.setState({ path: null, keys: new Set() });
   });
 
   it("follows the line a view shows instead of the editor, else the caret", () => {
     useOutline.setState({
       path,
       doc: 1,
+      language: "markdown",
       loading: false,
       error: null,
       items: [section("H0", 0), section("H1", 10), section("H2", 20), section("H3", 30)],
@@ -50,5 +52,74 @@ describe("Structure Autoscroll from Source", () => {
 
     act(() => setShownLine(path, null));
     expect(selected()?.textContent).toContain("H1");
+  });
+});
+
+describe("Structure outline", () => {
+  afterEach(() => {
+    cleanup();
+    useStructureExpansion.setState({ path: null, keys: new Set() });
+  });
+
+  it("starts with the first two Markdown heading tiers and allows expanding deeper headings", () => {
+    useOutline.setState({
+      path,
+      doc: 1,
+      language: "markdown",
+      items: [section("Title", 0, [section("Section", 1, [section("Subsection", 2)])])],
+      flutter: null,
+      loading: false,
+      error: null,
+    });
+    useStructureOptions.setState({ autoscrollFromSource: false });
+    render(<StructureView />);
+
+    const rows = () => screen.getAllByRole("treeitem").map((row) => row.textContent);
+    expect(rows()).toEqual(["Title", "Section"]);
+    expect(screen.getByRole("treeitem", { name: "Title" })).toHaveAttribute("aria-level", "1");
+    const chapter = screen.getByRole("treeitem", { name: "Section" });
+    expect(chapter).toHaveAttribute("aria-expanded", "false");
+    expect(chapter.querySelectorAll("svg")).toHaveLength(1);
+
+    fireEvent.mouseDown(chapter.querySelector("[data-tree-toggle]")!, { button: 0 });
+    expect(rows()).toEqual(["Title", "Section", "Subsection"]);
+    expect(screen.getByRole("treeitem", { name: "Subsection" }).querySelector("svg")).toBeNull();
+  });
+
+  it("selects the symbol at the caret without turning on source tracking", () => {
+    useOutline.setState({ path, doc: 1, language: "markdown", items: [section("Title", 0), section("Section", 10)] });
+    useStructureOptions.setState({ autoscrollFromSource: false });
+    useTracking.setState({ caret: { path, doc: 1, line: 12, col: 0, offset: 0 } });
+    render(
+      <>
+        <StructureHeaderActions />
+        <StructureView />
+      </>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Select Current Symbol" }));
+    expect(selected()?.textContent).toBe("Section");
+    act(() => useTracking.setState({ caret: { path, doc: 1, line: 1, col: 0, offset: 0 } }));
+    expect(selected()?.textContent).toBe("Section");
+    expect(useStructureOptions.getState().autoscrollFromSource).toBe(false);
+    useTracking.setState({ caret: null });
+  });
+
+  it("starts a code outline at its actual symbols and keeps their icons", () => {
+    const field = { ...section("value", 1), kind: "field" as const };
+    useOutline.setState({
+      path: "/p/main.ts",
+      doc: 2,
+      language: "typescript",
+      items: [{ ...section("Counter", 0, [field]), kind: "class" }],
+      flutter: null,
+      loading: false,
+      error: null,
+    });
+    render(<StructureView />);
+
+    expect(screen.getAllByRole("treeitem").map((row) => row.textContent)).toEqual(["Counter", "value"]);
+    expect(screen.getByRole("treeitem", { name: "Counter" })).toHaveAttribute("aria-level", "1");
+    expect(screen.getByRole("treeitem", { name: "value" }).querySelector("svg")).toBeInTheDocument();
   });
 });

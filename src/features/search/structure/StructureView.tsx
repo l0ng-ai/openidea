@@ -11,7 +11,6 @@ import {
   Menu,
   SymbolBadge,
   Tree,
-  fileIconName,
   type MenuItem,
   type TreeHandle,
   T,
@@ -37,11 +36,12 @@ import {
   getOutlineNodes,
   releaseInheritedMembers,
   requestInheritedMembers,
-  useCollapsedStructure,
+  useStructureExpansion,
   useLiveOutline,
   useOutline,
   useOutlineNodes,
   useStructureOptions,
+  useStructureSelection,
 } from "./store";
 import styles from "./StructureView.module.css";
 import { tx } from "@/platform/i18n";
@@ -117,9 +117,10 @@ function SymbolRow({
   dim?: boolean;
 }) {
   const path = useOutline((s) => s.path);
+  const markdown = useOutline((s) => s.language === "markdown" || s.language === "mdx");
   return (
     <span className={clsx(styles.node, dim && styles.ancestor, node.inherited && styles.inherited)}>
-      {node.item.kind === "widget" ? (
+      {markdown ? null : node.item.kind === "widget" ? (
         <WidgetBadge name={node.item.name} />
       ) : (
         <SymbolBadge
@@ -139,20 +140,6 @@ function SymbolRow({
   );
 }
 
-/** The file itself, shown as the tree root like IDEA. */
-interface FileRoot {
-  key: string;
-  file: true;
-  name: string;
-  children: OutlineNode[];
-}
-type StructNode = OutlineNode | FileRoot;
-const FILE_KEY = "\u0000file";
-const isFile = (n: StructNode): n is FileRoot => "file" in n;
-
-// ---------------------------------------------------------------------------
-// Tool window
-
 export function StructureView() {
   useLiveOutline();
   const path = useOutline((s) => s.path);
@@ -162,41 +149,43 @@ export function StructureView() {
   const autoscroll = useStructureOptions((s) => s.autoscrollFromSource);
   const caret = useTracking((s) => s.caret);
   const shownLine = useShownLine(path);
-  const collapsed = useCollapsedStructure((s) => s.keys);
+  const markdown = useOutline((s) => s.language === "markdown" || s.language === "mdx");
+  const expansion = useStructureExpansion();
+  const selectionRequested = useStructureSelection((s) => s.requested);
+  const followSource = autoscroll || selectionRequested;
   const nodes = useOutlineNodes(true);
   const tree = useRef<TreeHandle>(null);
   const revealing = useRef(false);
 
-  const expandable = useMemo(() => [FILE_KEY, ...allKeys(nodes)], [nodes]);
-  const expanded = useMemo(() => new Set(expandable.filter((k) => !collapsed.has(k))), [expandable, collapsed]);
-  const roots = useMemo<StructNode[]>(
-    () => [{ key: FILE_KEY, file: true, name: path ? basename(path) : "", children: nodes }],
-    [nodes, path],
-  );
+  const expanded = useMemo(() => {
+    if (expansion.path === path && path) return expansion.keys;
+    return new Set(markdown ? nodes.filter((n) => n.children.length).map((n) => n.key) : allKeys(nodes));
+  }, [expansion, markdown, nodes, path]);
 
   // Autoscroll from source: select the innermost symbol around the caret, or
   // around the line on screen of a Markdown file shown Preview only.
   const caretPath = useMemo(() => {
-    if (!autoscroll) return [];
+    if (!followSource) return [];
     if (shownLine !== null) return symbolPathAt(nodes, { line: shownLine, col: 0 });
     if (!caret || caret.path !== path) return [];
     return symbolPathAt(nodes, { line: caret.line, col: caret.col });
-  }, [autoscroll, caret, shownLine, path, nodes]);
+  }, [followSource, caret, shownLine, path, nodes]);
   const caretKey = caretPath[caretPath.length - 1] ?? null;
 
   useEffect(() => {
-    if (!caretKey) return;
-    const hidden = caretPath.slice(0, -1).filter((k) => collapsed.has(k));
-    if (hidden.length) {
-      const next = new Set(collapsed);
-      hidden.forEach((k) => next.delete(k));
-      useCollapsedStructure.setState({ keys: next });
-      return; // re-runs once the ancestors are expanded
+    if (!caretKey) {
+      if (selectionRequested) useStructureSelection.setState({ requested: false });
+      return;
+    }
+    const ancestors = caretPath.slice(0, -1);
+    if (ancestors.some((key) => !expanded.has(key))) {
+      useStructureExpansion.setState({ path, keys: new Set([...expanded, ...ancestors]) });
+      return;
     }
     revealing.current = true;
-    tree.current?.reveal(caretKey);
+    if (tree.current?.reveal(caretKey) && selectionRequested) useStructureSelection.setState({ requested: false });
     revealing.current = false;
-  }, [caretKey, caretPath, collapsed]);
+  }, [caretKey, caretPath, expanded, path, selectionRequested]);
 
   if (!path)
     return (
@@ -212,45 +201,34 @@ export function StructureView() {
     );
   }
 
+  if (!nodes.length)
+    return (
+      <EmptyState>
+        <T>no symbols</T>
+      </EmptyState>
+    );
+
   return (
     <div className={styles.root}>
-      <Tree<StructNode>
+      <Tree<OutlineNode>
         className={styles.tree}
         aria-label="Structure"
         handleRef={tree}
-        roots={roots}
+        roots={nodes}
         getKey={(n) => n.key}
-        getLabel={(n) =>
-          isFile(n) ? n.name : n.item.kind === "widget" ? `${n.item.name} ${n.item.detail ?? ""}` : n.item.name
-        }
+        getLabel={(n) => (n.item.kind === "widget" ? `${n.item.name} ${n.item.detail ?? ""}` : n.item.name)}
         getChildren={(n) => (n.children.length ? n.children : undefined)}
         isExpandable={(n) => n.children.length > 0}
         expanded={expanded}
-        onExpandedChange={(next) =>
-          useCollapsedStructure.setState({ keys: new Set(expandable.filter((k) => !next.has(k))) })
-        }
+        onExpandedChange={(keys) => useStructureExpansion.setState({ path, keys })}
         onSelectionChange={(_next, lead) => {
-          if (revealing.current || !lead || isFile(lead)) return;
+          if (revealing.current || !lead) return;
           if (useStructureOptions.getState().autoscrollToSource) navigate(path, lead, false);
         }}
         multiSelect={false}
         activateExpandable
-        onActivate={(n) => !isFile(n) && navigate(path, n, true)}
-        renderNode={(n, s) =>
-          isFile(n) ? (
-            <span className={styles.node}>
-              <Icon name={fileIconName(n.name)} size={16} className={styles.badge} />
-              <HighlightedText className={styles.name} text={n.name} indices={s.matches} tone="strong" />
-              {!n.children.length && (
-                <span className={styles.detail}>
-                  <T>no symbols</T>
-                </span>
-              )}
-            </span>
-          ) : (
-            <SymbolRow node={n} indices={s.matches} selected={s.selected} />
-          )
-        }
+        onActivate={(n) => navigate(path, n, true)}
+        renderNode={(n, s) => <SymbolRow node={n} indices={s.matches} selected={s.selected} />}
       />
     </div>
   );
@@ -258,7 +236,18 @@ export function StructureView() {
 
 export function StructureHeaderActions() {
   const path = useOutline((s) => (s.items === null ? null : s.path));
-  return path ? <StructureViewOptions key={path} /> : null;
+  if (!path) return null;
+  return (
+    <>
+      <IconButton
+        icon="locate"
+        title="Select Current Symbol"
+        size="small"
+        onClick={() => useStructureSelection.setState({ requested: true })}
+      />
+      <StructureViewOptions key={path} />
+    </>
+  );
 }
 
 function StructureViewOptions() {

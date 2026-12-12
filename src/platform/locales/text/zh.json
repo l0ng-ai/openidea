@@ -1512,6 +1512,7 @@
   "Auto-detected": "自动检测",
   "Auto-update if push of the current branch was rejected": "当前分支推送被拒绝时自动更新",
   "Autosave": "自动保存",
+  "Select Current Symbol": "选择当前符号",
   "Autoscroll from Source": "从源代码自动滚动",
   "Autoscroll to Source": "自动滚动到源代码",
   "Available": "可用",
