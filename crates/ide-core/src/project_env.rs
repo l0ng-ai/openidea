@@ -122,15 +122,19 @@ pub fn set(root: &Path, changes: Vec<(OsString, Option<OsString>)>) {
 /// The `.envrc` `ANDROID_HOME` / `ANDROID_SDK_ROOT` of the project at `root`.
 fn envrc_android_vars(entries: &[Entry], root: &Path) -> Vec<(OsString, Option<OsString>)> {
     let direnv = entries.iter().find(|e| e.root == root).map(|e| e.direnv.as_slice()).unwrap_or_default();
-    direnv.iter().filter(|(k, _)| ANDROID_VARS.iter().any(|a| k == a)).cloned().collect()
+    direnv.iter().filter(|(k, _)| is_android_var(k)).cloned().collect()
 }
 
-/// Entries following `root`'s `.envrc` Android SDK take its current values.
+/// Entries following `root`'s `.envrc` Android SDK take its current values. Every `PATH` built on
+/// the IDE's own is built again: Reload Environment may have changed that one first.
 fn refresh_followers(entries: &mut [Entry], root: &Path) {
     let vars = envrc_android_vars(entries, root);
-    for entry in entries.iter_mut().filter(|e| e.android_follows.as_deref() == Some(root)) {
-        if entry.android_envrc != vars {
+    for entry in entries.iter_mut() {
+        let follows = entry.android_follows.as_deref() == Some(root);
+        if follows {
             entry.android_envrc = vars.clone();
+        }
+        if follows || entry.android_sdk.is_some() {
             entry.rebuild();
         }
     }
@@ -229,18 +233,21 @@ pub struct AndroidSdk {
 
 const ANDROID_VARS: [&str; 2] = ["ANDROID_HOME", "ANDROID_SDK_ROOT"];
 
+fn is_android_var(key: &std::ffi::OsStr) -> bool {
+    ANDROID_VARS.iter().any(|var| crate::process::same_key(key, var.as_ref()))
+}
+
 /// `ANDROID_HOME` and `ANDROID_SDK_ROOT` set to the SDK, its `platform-tools` first on `PATH`
 /// (the `.envrc` one, else the IDE's).
 fn add_android_sdk(env: &mut Vec<(OsString, Option<OsString>)>, sdk: &AndroidSdk) {
     // Unix tells `path` from `PATH`.
     let is_path = |k: &OsString| crate::process::same_key(k, "PATH".as_ref());
     // An empty value (`export ANDROID_HOME=`) names no SDK: the detected one applies.
-    let from_envrc =
-        env.iter().any(|(k, v)| v.as_ref().is_some_and(|v| !v.is_empty()) && ANDROID_VARS.iter().any(|a| k == a));
+    let from_envrc = env.iter().any(|(k, v)| v.as_ref().is_some_and(|v| !v.is_empty()) && is_android_var(k));
     if from_envrc && !sdk.explicit {
         return;
     }
-    env.retain(|(k, _)| !ANDROID_VARS.iter().any(|a| k == a));
+    env.retain(|(k, _)| !is_android_var(k));
     for var in ANDROID_VARS {
         env.push((var.into(), Some(sdk.dir.clone())));
     }
@@ -310,7 +317,7 @@ pub fn direnv_android_sdk(dir: &Path) -> Option<(&'static str, OsString)> {
     let entries = entries();
     let direnv = &find(&entries, dir)?.direnv;
     ANDROID_VARS.into_iter().find_map(|var| {
-        let value = direnv.iter().find(|(k, _)| k == var)?.1.clone()?;
+        let value = direnv.iter().find(|(k, _)| crate::process::same_key(k, var.as_ref()))?.1.clone()?;
         Some((var, value)).filter(|(_, v)| !v.is_empty())
     })
 }
@@ -418,6 +425,15 @@ mod tests {
         // …and fall back to the detected SDK once it is gone (Reload Environment, no `.envrc`).
         remove(root);
         assert_eq!(get("ANDROID_HOME"), Some("/detected".into()));
+        // Their `PATH` holds the IDE's own, which a reload may have changed: built again each time.
+        let before = for_dir(worktrees);
+        remove(root);
+        assert!(!Arc::ptr_eq(&before, &for_dir(worktrees)));
+        // Names match as the system's do.
+        set(root, vec![change("android_home", Some("/other-sdk"))]);
+        let expected = if cfg!(windows) { None } else { Some("/detected".into()) };
+        assert_eq!(get("ANDROID_HOME"), expected);
+        remove(root);
         // An SDK only the `.envrc` names still reaches the worktrees.
         assert!(set_android_sdk_following(worktrees, None, Some(root)));
         assert_eq!(get("ANDROID_HOME"), None);

@@ -670,7 +670,7 @@ pub(crate) fn linked_dirs(root: &Path, settings: &ide_core::settings::GradleSett
 }
 
 /// [`linked_dirs`] for hot paths (project and index roots): discovered builds are reused for a while.
-pub(crate) fn linked_dirs_cached(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
+pub fn linked_dirs_cached(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
     linked_dirs_from(root, settings, cached_build_dirs)
 }
 

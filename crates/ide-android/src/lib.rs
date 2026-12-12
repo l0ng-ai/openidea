@@ -113,8 +113,9 @@ fn default_sdk_dirs(env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<Pa
 }
 
 /// `sdk.dir` of a `local.properties` text, unescaped (`C\:\\Android\\sdk` → `C:\Android\sdk`).
+/// The last assignment counts, as Java properties do, an empty one too.
 pub fn sdk_dir(properties: &str) -> Option<String> {
-    properties.lines().find_map(|line| {
+    let assigned = properties.lines().rev().find_map(|line| {
         let line = line.trim_start();
         let rest = line.strip_prefix("sdk.dir")?;
         if !rest.starts_with([' ', '\t', '=', ':']) {
@@ -139,8 +140,9 @@ pub fn sdk_dir(properties: &str) -> Option<String> {
                 out.extend(escaped.encode_utf16(&mut [0; 2]).iter());
             }
         }
-        (!out.is_empty()).then(|| String::from_utf16_lossy(&out))
-    })
+        Some(String::from_utf16_lossy(&out))
+    });
+    assigned.filter(|dir| !dir.is_empty())
 }
 
 /// What the Android SDK lacks for `platforms` (`android-36`): the `sdkmanager` packages, with
@@ -405,6 +407,8 @@ mod tests {
         assert_eq!(sdk_dir(r"sdk.dir=/opt/\users/sdk").as_deref(), Some("/opt/users/sdk"), "no hex digits");
         assert_eq!(sdk_dir("  sdk.dir : /opt/sdk ").as_deref(), Some("/opt/sdk"));
         assert_eq!(sdk_dir("ndk.dir=/x\nsdk.dir="), None);
+        assert_eq!(sdk_dir("sdk.dir=/old\n#sdk.dir=/off\nsdk.dir=/new\n").as_deref(), Some("/new"));
+        assert_eq!(sdk_dir("sdk.dir=/old\nsdk.dir=\n"), None);
         assert_eq!(sdk_dir("sdk.dirs=/x"), None, "only the sdk.dir key");
     }
 

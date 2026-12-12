@@ -14,6 +14,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// `sdk.dir` of the `local.properties` beside the project's Gradle build: the root's, or the one in
+/// `android/` of a Flutter or React Native project.
+fn properties_sdk(root: &Path, settings: &Settings) -> Option<PathBuf> {
+    ide_build::gradle::linked_dirs_cached(root, &settings.languages.java.gradle).iter().find_map(|dir| {
+        let build = root.join(dir);
+        let text = std::fs::read_to_string(build.join("local.properties")).ok()?;
+        Some(build.join(ide_android::sdk_dir(&text)?))
+    })
+}
+
 /// Whether `root` is an Android project: the SDK setting, a `local.properties` (Android Studio
 /// writes one into every project), an Android module in the last Gradle sync, or a root or
 /// module build script naming an Android plugin. The scripts count before any sync: AGP needs
@@ -24,7 +34,7 @@ fn is_android(root: &Path, cache: &Path, settings: &Settings) -> bool {
         return true;
     }
     ide_build::gradle::has_build(root, &settings.languages.java.gradle)
-        && (std::fs::read_to_string(root.join("local.properties")).is_ok_and(|t| ide_android::sdk_dir(&t).is_some())
+        && (properties_sdk(root, settings).is_some()
             || !ide_build::android_modules(root, cache, settings).is_empty()
             || scripts_name_android_plugin(root))
 }
@@ -186,6 +196,11 @@ fn detect(trusted: bool, root: &Path, cache: &Path, settings: &Settings) -> Opti
 }
 
 fn resolve(root: &Path, settings: &Settings) -> Option<(PathBuf, SdkSource)> {
+    if settings.languages.android.sdk.trim().is_empty()
+        && let Some(dir) = properties_sdk(root, settings)
+    {
+        return Some((dir, SdkSource::LocalProperties));
+    }
     ide_android::resolve_sdk(&settings.languages.android.sdk, root, |k| ide_core::process::host_var_os(k))
 }
 
@@ -203,9 +218,8 @@ fn effective_sdk(resolved: Option<(PathBuf, SdkSource)>, root: &Path) -> Option<
 
 /// The SDK Gradle builds with: AGP takes `sdk.dir` of `local.properties` over the environment its
 /// children get, so over the setting and the `.envrc` too.
-fn gradle_sdk(root: &Path, effective: Option<PathBuf>) -> Option<PathBuf> {
-    let properties = std::fs::read_to_string(root.join("local.properties")).ok();
-    properties.and_then(|t| ide_android::sdk_dir(&t)).map(|dir| root.join(dir)).or(effective)
+fn gradle_sdk(root: &Path, settings: &Settings, effective: Option<PathBuf>) -> Option<PathBuf> {
+    properties_sdk(root, settings).or(effective)
 }
 
 /// Held while a project's SDK is stored, so that closing the project either waits and clears it
@@ -324,7 +338,7 @@ pub fn status(project: &Project) -> AndroidSdkStatus {
         .filter_map(|m| m.compile_sdk.as_deref())
         .map(ide_build::android::platform_dir)
         .collect();
-    let gradle = gradle_sdk(&project.root, None).filter(|dir| *dir != sdk);
+    let gradle = properties_sdk(&project.root, &settings).filter(|dir| *dir != sdk);
     let used = gradle.as_ref().unwrap_or(&sdk);
     let missing = ide_android::missing_packages(used, &platforms);
     let install_command = (!missing.is_empty()).then(|| ide_android::sdkmanager_command(used, &missing));
@@ -384,7 +398,7 @@ pub async fn after_gradle_sync(project: &Project) {
     let report =
         detect(project.is_trusted() && !project.light, &project.root, &cache, &settings).and_then(|resolved| {
             // The `.envrc` may set an SDK the host resolves none for.
-            let sdk = gradle_sdk(&project.root, effective_sdk(resolved, &project.root).map(|(dir, _)| dir));
+            let sdk = gradle_sdk(&project.root, &settings, effective_sdk(resolved, &project.root).map(|(dir, _)| dir));
             report_after_sync(sdk.as_deref(), !modules.is_empty(), &platforms)
         });
     let mut reported = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -441,10 +455,19 @@ mod tests {
     #[test]
     fn gradle_takes_sdk_dir_over_every_other_sdk() {
         let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut settings = Settings::default();
+        settings.languages.android.sdk = "/chosen".into();
         let chosen = || Some(PathBuf::from("/chosen"));
-        assert_eq!(gradle_sdk(dir.path(), chosen()), chosen());
-        std::fs::write(dir.path().join("local.properties"), "sdk.dir=other-sdk\n").unwrap();
-        assert_eq!(gradle_sdk(dir.path(), chosen()), Some(dir.path().join("other-sdk")));
+        // A Flutter project: its Gradle build and `local.properties` are in `android/`.
+        std::fs::create_dir_all(root.join("android")).unwrap();
+        std::fs::write(root.join("android/build.gradle"), "").unwrap();
+        assert_eq!(gradle_sdk(root, &settings, chosen()), chosen());
+        std::fs::write(root.join("android/local.properties"), "sdk.dir=sdk\n").unwrap();
+        assert_eq!(gradle_sdk(root, &settings, chosen()), Some(root.join("android/sdk")));
+        assert_eq!(resolve(root, &settings).unwrap().1, SdkSource::Setting);
+        let detected = detect(true, root, &root.join("cache"), &Settings::default()).unwrap();
+        assert_eq!(detected, Some((root.join("android/sdk"), SdkSource::LocalProperties)));
     }
 
     /// A trusted Android project open in a host whose notifications are collected.
