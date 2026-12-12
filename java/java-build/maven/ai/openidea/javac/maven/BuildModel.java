@@ -1,5 +1,6 @@
 package ai.openidea.javac.maven;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
@@ -24,6 +25,8 @@ import org.apache.maven.execution.MavenSession;
 import org.apache.maven.lifecycle.LifecycleExecutor;
 import org.apache.maven.lifecycle.MavenExecutionPlan;
 import org.apache.maven.model.Dependency;
+import org.apache.maven.model.Model;
+import org.apache.maven.model.io.xpp3.MavenXpp3Writer;
 import org.apache.maven.model.Resource;
 import org.apache.maven.plugin.BuildPluginManager;
 import org.apache.maven.plugin.MavenPluginManager;
@@ -64,6 +67,11 @@ import org.eclipse.aether.resolution.DependencyResult;
  * configuration (release, encoding, arguments, annotation processor path) and the resources.
  * Executions bound to the compile phases that are not javac (Kotlin, AspectJ, bytecode
  * enhancers) are listed, so the IDE leaves such projects to Maven.
+ *
+ * <p>Next to the model file, {@code poms/<groupId>.<artifactId>.pom} holds each project's
+ * dependencies as this session resolved its model (profiles, properties, inheritance applied).
+ * {@link LinkedWorkspace} resolves those projects of other reactors from that POM and their
+ * output folders, as Maven resolves the projects of one reactor.
  */
 @Named("openidea-build-model")
 @Singleton
@@ -132,6 +140,14 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
         }
         json.append("]}");
         File target = new File(destination);
+        File poms = new File(target.getAbsoluteFile().getParentFile(), "poms");
+        for (MavenProject project : session.getProjects()) {
+            try {
+                writePom(poms, project);
+            } catch (IOException e) {
+                throw new MavenExecutionException("Cannot write the IDE build model: " + e.getMessage(), e);
+            }
+        }
         try {
             File parent = target.getAbsoluteFile().getParentFile();
             parent.mkdirs();
@@ -339,6 +355,33 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
     }
 
     /**
+     * The project as a dependency: its effective dependencies and dependency management, without
+     * the parent and profiles they came from. Written only when it changed: other reactors'
+     * prepare runs depend on it.
+     */
+    private static void writePom(File dir, MavenProject project) throws IOException {
+        Model effective = project.getModel();
+        Model pom = new Model();
+        pom.setModelVersion("4.0.0");
+        pom.setGroupId(project.getGroupId());
+        pom.setArtifactId(project.getArtifactId());
+        pom.setVersion(project.getVersion());
+        pom.setPackaging(project.getPackaging());
+        for (Dependency d : effective.getDependencies()) pom.addDependency(d.clone());
+        if (effective.getDependencyManagement() != null)
+            pom.setDependencyManagement(effective.getDependencyManagement().clone());
+        pom.setRepositories(effective.getRepositories());
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        new MavenXpp3Writer().write(bytes, pom);
+        File file = new File(dir, project.getGroupId() + "." + project.getArtifactId() + ".pom");
+        if (file.isFile() && Arrays.equals(Files.readAllBytes(file.toPath()), bytes.toByteArray())) return;
+        dir.mkdirs();
+        File temp = File.createTempFile("pom", ".xml", dir);
+        Files.write(temp.toPath(), bytes.toByteArray());
+        Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /**
      * A repository session that resolves reactor projects to their output directories, as the
      * IDE compiles against them: before (and without) any packaging, and even before they exist.
      */
@@ -354,7 +397,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
             }
 
             @Override public File findArtifact(Artifact artifact) {
-                MavenProject p = byKey.get(artifact.getGroupId() + ":" + artifact.getArtifactId() + ":" + artifact.getBaseVersion());
+                MavenProject p = byKey.get(LinkedWorkspace.key(artifact));
                 if (p == null) return fallback == null ? null : fallback.findArtifact(artifact);
                 if ("pom".equals(artifact.getExtension())) return p.getFile();
                 boolean tests = "tests".equals(artifact.getClassifier()) || "test-jar".equals(artifact.getProperty("type", ""));
@@ -364,7 +407,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
             }
 
             @Override public List<String> findVersions(Artifact artifact) {
-                MavenProject p = byKey.get(artifact.getGroupId() + ":" + artifact.getArtifactId() + ":" + artifact.getBaseVersion());
+                MavenProject p = byKey.get(LinkedWorkspace.key(artifact));
                 if (p != null) return java.util.Collections.singletonList(p.getVersion());
                 return fallback == null ? java.util.Collections.<String>emptyList() : fallback.findVersions(artifact);
             }

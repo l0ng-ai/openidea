@@ -1480,8 +1480,22 @@ impl PartialEq for Entry {
 
 /// Whether `path` is a link; one that can't be looked at counts as one, so nothing goes through it.
 fn is_link(path: &Path) -> bool {
+    link_where(path, |meta| meta.file_type().is_symlink())
+}
+
+/// Whether `path` could send a path through it elsewhere. On Windows that is every reparse point
+/// (not only a symbolic link or a junction), which is what keeps a write inside the checkout; a
+/// file the system compresses in place is one too, though it is no link to read or save.
+fn redirects(path: &Path) -> bool {
+    #[cfg(windows)]
+    return link_where(path, is_reparse_point);
+    #[cfg(not(windows))]
+    is_link(path)
+}
+
+fn link_where(path: &Path, test: impl Fn(&std::fs::Metadata) -> bool) -> bool {
     match path.symlink_metadata() {
-        Ok(meta) => meta.file_type().is_symlink(),
+        Ok(meta) => test(&meta),
         // Missing, or below a file: nothing there to be a link.
         Err(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
     }
@@ -1491,7 +1505,7 @@ fn is_link(path: &Path) -> bool {
 /// one, nothing at `path` is in the checkout.
 fn links_above<'a>(path: &'a Path, native: &Path) -> impl Iterator<Item = &'a Path> {
     let folders = native.components().count().saturating_sub(1);
-    path.ancestors().skip(1).take(folders).filter(|folder| is_link(folder))
+    path.ancestors().skip(1).take(folders).filter(|folder| redirects(folder))
 }
 
 fn under_link(path: &Path, native: &Path) -> bool {
@@ -1931,23 +1945,113 @@ fn put_in(dir: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, content: Option<En
     Ok(())
 }
 
-/// Puts `content` at `rel`, found at `path`, or removes what is there when there is none.
-/// Never writes or removes through a link.
-///
-/// Folders are checked by path, so a folder swapped for a link between the check and the write
-/// is not caught here (Rust's standard library has no handle-relative file calls on Windows).
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Keep the parent folders open with read sharing only until the write completes.
+#[cfg(windows)]
 fn put_at(root: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
-    let path = &root.join(native);
-    if under_link(path, native) {
-        return match content {
-            None => Ok(()),
-            Some(_) => Err(in_linked_folder(rel)),
-        };
+    let _held = match hold_parent(root, native, content.is_some())? {
+        Held::Folders(folders) => folders,
+        Held::Absent => return Ok(()),
+        Held::Linked => {
+            return match content {
+                None => Ok(()),
+                Some(_) => Err(in_linked_folder(rel)),
+            };
+        }
+    };
+    put_in(&root.join(native), content)
+}
+
+/// The folders of a file, looked up from the checkout without following a link.
+#[cfg(windows)]
+enum Held {
+    /// The folders below the checkout, held until the leaf operation completes.
+    Folders(Vec<std::fs::File>),
+    Absent,
+    /// A link (a symbolic link or a junction) stands in for one of the folders.
+    Linked,
+}
+
+/// Deny delete sharing to prevent renames and write sharing to prevent turning an empty folder
+/// into a reparse point in place. Ask to traverse because attributes alone don't participate in
+/// sharing checks. A reparse point is opened as itself.
+#[cfg(windows)]
+fn hold(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_TRAVERSE: u32 = 0x20;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(flags)
+        .open(path)
+}
+
+#[cfg(windows)]
+fn hold_root(root: &Path) -> IdeResult<std::fs::File> {
+    let handle = hold(root)?;
+    let meta = handle.metadata()?;
+    if is_reparse_point(&meta) || !meta.is_dir() {
+        return Err(IdeError::invalid(format!("{} is not a checkout folder", root.display())));
     }
-    // A link in the way is replaced, not followed, and so is a file where a link was.
+    Ok(handle)
+}
+
+/// Walk from the held checkout, keeping each parent open before looking up its children.
+#[cfg(windows)]
+fn hold_parent(root: &Path, native: &Path, create: bool) -> IdeResult<Held> {
+    use std::io::ErrorKind;
+    let mut folders = Vec::new();
+    let mut at = root.to_path_buf();
+    let names: Vec<_> = native.iter().collect();
+    let Some((_, dirs)) = names.split_last() else {
+        return Err(IdeError::invalid(format!("{} is not a path inside the checkout", native.display())));
+    };
+    for name in dirs {
+        at.push(name);
+        let folder = match hold(&at) {
+            Ok(folder) => folder,
+            Err(e) if e.kind() == ErrorKind::NotFound && !create => return Ok(Held::Absent),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                match std::fs::create_dir(&at) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e.into()),
+                }
+                hold(&at)?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let kind = folder.metadata()?;
+        if is_reparse_point(&kind) {
+            return Ok(Held::Linked);
+        }
+        if !kind.is_dir() {
+            return Err(
+                std::io::Error::new(ErrorKind::NotADirectory, format!("{} is not a folder", at.display())).into()
+            );
+        }
+        folders.push(folder);
+    }
+    Ok(Held::Folders(folders))
+}
+
+/// Puts `content` at `path`, whose folders are held, or removes what is there when there is none.
+/// A link in the way is replaced, not followed, and so is a file where a link was.
+#[cfg(windows)]
+fn put_in(path: &Path, content: Option<Entry>) -> IdeResult<()> {
     if content.as_ref().is_none_or(|entry| entry.link) || is_link(path) {
-        // Windows removes a link to a folder as a folder.
+        // Windows removes a link to a folder as a folder. Removing never follows a link.
         let removed =
             std::fs::remove_file(path).or_else(|e| if is_link(path) { std::fs::remove_dir(path) } else { Err(e) });
         match removed {
@@ -1956,13 +2060,37 @@ fn put_at(root: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeR
         }
     }
     let Some(entry) = content else { return Ok(()) };
-    std::fs::create_dir_all(path.parent().unwrap_or(path))?;
     if entry.link {
+        // Fails when the name is taken again meanwhile, instead of following what took it.
         symlink(entry.bytes, entry.dir, path)?;
     } else {
-        std::fs::write(path, entry.bytes)?;
+        write_file(path, &entry.bytes)?;
     }
     Ok(())
+}
+
+/// Writes `bytes` to the file at `path` (made when missing). A link that took the name since it
+/// was looked at is what gets opened, not what it points at, and is refused.
+#[cfg(windows)]
+fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    // No read access: a file another process shares for writing only is still written.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .access_mode(GENERIC_WRITE | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if is_reparse_point(&file.metadata()?) {
+        return Err(std::io::Error::other(format!("{} became a link while it was being written", path.display())));
+    }
+    file.set_len(0)?;
+    file.write_all(bytes)
 }
 
 /// The copy of `rel` saved in `dir`, if there is one.
@@ -2130,6 +2258,8 @@ pub(crate) fn put_back(
     let root = checkout_root(&planned)?;
     #[cfg(unix)]
     let root = open_dir(None, &root).map_err(io_err)?;
+    #[cfg(windows)]
+    let _anchor = hold_root(&root)?;
     // Removals first so a case-only rename on a case-insensitive disk ends at its old name, and
     // links last: Windows makes a link to a folder a folder link only when the folder is there.
     planned.sort_by_key(|f| (f.content.is_some(), f.content.as_ref().is_some_and(|entry| entry.link)));
@@ -3433,6 +3563,159 @@ mod tests {
             std::fs::create_dir(root.join("zdir")).unwrap();
 
             assert!(std::fs::metadata(root.join("alink")).unwrap().is_dir());
+        }
+
+        fn file(bytes: &[u8]) -> Option<Entry> {
+            Some(Entry { link: false, bytes: bytes.to_vec(), ..Default::default() })
+        }
+
+        /// A junction needs no privilege; `false` when it can't be made anyway.
+        fn junction(target: &Path, link: &Path) -> bool {
+            std::process::Command::new("cmd")
+                .arg("/C")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .output()
+                .is_ok_and(|out| out.status.success())
+        }
+
+        #[test]
+        fn a_new_empty_parent_denies_write_access_only_while_held() {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const ERROR_SHARING_VIOLATION: i32 = 32;
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let anchor = hold_root(&root).unwrap();
+            let Held::Folders(held) = hold_parent(&root, Path::new("new/f.txt"), true).unwrap() else {
+                panic!("new parent not held")
+            };
+            let parent = root.join("new");
+            let open_writer = |path: &Path| {
+                std::fs::OpenOptions::new().write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)
+            };
+            for path in [&root, &parent] {
+                assert_eq!(open_writer(path).unwrap_err().raw_os_error(), Some(ERROR_SHARING_VIOLATION));
+            }
+            drop(held);
+            drop(anchor);
+            for path in [&root, &parent] {
+                open_writer(path).unwrap();
+            }
+        }
+
+        /// The window between looking at a folder and writing into it is closed: a folder that is
+        /// held can't be swapped for a link (or anything) until the write is done, and the write
+        /// lands in it.
+        #[test]
+        fn a_held_folder_cannot_be_swapped_for_a_link() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let (repo, outside) = (root.join("repo"), root.join("outside"));
+            std::fs::create_dir_all(repo.join("sub/deep")).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(repo.join("sub/deep/f.txt"), "old").unwrap();
+            std::fs::write(outside.join("f.txt"), "outside").unwrap();
+            // Making links needs a privilege some machines don't give.
+            let can_link = std::os::windows::fs::symlink_file("x", outside.join("probe")).is_ok();
+            let _ = std::fs::remove_file(outside.join("probe"));
+
+            for content in [file(b"new"), Some(Entry { link: true, bytes: b"x".to_vec(), ..Default::default() }), None]
+            {
+                if content.as_ref().is_some_and(|e| e.link) && !can_link {
+                    continue;
+                }
+                let Held::Folders(held) = hold_parent(&repo, Path::new("sub/deep/f.txt"), false).unwrap() else {
+                    panic!("not held")
+                };
+                // What an attacker does once the folders have been looked at.
+                for folder in ["sub", "sub/deep"] {
+                    assert!(std::fs::rename(repo.join(folder), repo.join("moved")).is_err(), "{folder}");
+                }
+
+                let leaf = repo.join("sub/deep/f.txt");
+                put_in(&leaf, content.clone()).unwrap();
+                assert_eq!(std::fs::read_to_string(outside.join("f.txt")).unwrap(), "outside", "{content:?}");
+                match &content {
+                    Some(Entry { link: false, .. }) => assert_eq!(std::fs::read_to_string(&leaf).unwrap(), "new"),
+                    Some(_) => assert!(leaf.symlink_metadata().unwrap().file_type().is_symlink()),
+                    None => assert!(leaf.symlink_metadata().is_err()),
+                }
+                drop(held);
+                // Nothing holds the folders any more.
+                std::fs::rename(repo.join("sub"), repo.join("moved")).unwrap();
+                std::fs::rename(repo.join("moved"), repo.join("sub")).unwrap();
+                let _ = std::fs::remove_dir(&leaf).or_else(|_| std::fs::remove_file(&leaf));
+                std::fs::write(&leaf, "old").unwrap();
+            }
+        }
+
+        #[test]
+        fn a_folder_that_is_a_link_is_never_held_or_made_through() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let (repo, outside) = (root.join("repo"), root.join("outside"));
+            std::fs::create_dir_all(&repo).unwrap();
+            std::fs::create_dir_all(outside.join("deep")).unwrap();
+            if !junction(&outside, &repo.join("sub")) {
+                assert!(std::env::var_os("CI").is_none(), "CI could not create the junction");
+                return;
+            }
+
+            assert!(hold_root(&repo.join("sub")).is_err());
+            let anchor = hold_root(&repo).unwrap();
+            assert!(std::fs::rename(&repo, root.join("moved")).is_err());
+            drop(anchor);
+            std::fs::rename(&repo, root.join("moved")).unwrap();
+            std::fs::rename(root.join("moved"), &repo).unwrap();
+            assert!(matches!(hold_parent(&repo, Path::new("sub/deep/f.txt"), true).unwrap(), Held::Linked));
+            assert!(matches!(hold_parent(&repo, Path::new("sub/f.txt"), false).unwrap(), Held::Linked));
+            assert!(matches!(hold_parent(&repo, Path::new("gone/f.txt"), false).unwrap(), Held::Absent));
+            assert!(!outside.join("f.txt").exists());
+            // The checkout itself may be reached through a link.
+            if junction(&repo, &root.join("alias")) {
+                let rel = "made/f.txt";
+                put(&root.join("alias").join(rel), Path::new(rel), rel, file(b"new")).unwrap();
+                assert!(repo.join("made").is_dir());
+            }
+
+            // Putting back through the link is refused, and removing through it is nothing to do.
+            put(&repo.join("sub/f.txt"), Path::new("sub/f.txt"), "sub/f.txt", file(b"new")).unwrap_err();
+            put(&repo.join("sub/f.txt"), Path::new("sub/f.txt"), "sub/f.txt", None).unwrap();
+            assert!(!outside.join("f.txt").exists());
+        }
+
+        #[test]
+        fn a_link_in_the_way_of_a_file_is_replaced_not_followed() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let (repo, outside) = (root.join("repo"), root.join("outside"));
+            std::fs::create_dir_all(&repo).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("f.txt"), "outside").unwrap();
+            let leaf = repo.join("f.txt");
+            if std::os::windows::fs::symlink_file(outside.join("f.txt"), &leaf).is_err() {
+                return;
+            }
+
+            // A link that takes the name after it was looked at is refused, not written through.
+            write_file(&leaf, b"new").unwrap_err();
+            assert_eq!(std::fs::read_to_string(outside.join("f.txt")).unwrap(), "outside");
+
+            put(&leaf, Path::new("f.txt"), "f.txt", file(b"new")).unwrap();
+            assert_eq!(std::fs::read_to_string(&leaf).unwrap(), "new");
+            assert!(!leaf.symlink_metadata().unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read_to_string(outside.join("f.txt")).unwrap(), "outside");
+
+            // A link to a folder where a file was goes the same way.
+            std::fs::remove_file(&leaf).unwrap();
+            if junction(&outside, &leaf) {
+                put(&leaf, Path::new("f.txt"), "f.txt", file(b"again")).unwrap();
+                assert_eq!(std::fs::read_to_string(&leaf).unwrap(), "again");
+                assert_eq!(std::fs::read_to_string(outside.join("f.txt")).unwrap(), "outside");
+            }
         }
     }
 
