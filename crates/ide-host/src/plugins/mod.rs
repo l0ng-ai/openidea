@@ -139,7 +139,7 @@ struct ThemeRef {
     frame: Option<String>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Deserialize)]
 struct Links {
     #[serde(default)]
     paths: Vec<PathBuf>,
@@ -897,32 +897,6 @@ impl PluginHost {
                 tracing::info!(plugin = %id, "reload after a file change: {}", e.message);
             }
         }
-    }
-
-    /// Links a development plugin folder (loaded until unlinked; granted by path).
-    pub fn link(&self, dir: &Path) -> IdeResult<PluginInfo> {
-        let dir = dunce::canonicalize(dir)?;
-        Manifest::load(&dir).map_err(IdeError::invalid)?;
-        let mut links = self.links();
-        if !links.paths.contains(&dir) {
-            links.paths.push(dir.clone());
-            self.save_links(&links)?;
-        }
-        self.sync_links();
-        let id = self.plugins.read().values().find(|p| p.dir() == dir).map(|p| p.id().to_owned());
-        self.info_of(&id.ok_or_else(|| IdeError::invalid("the linked plugin's id is already in use"))?)
-    }
-
-    pub fn unlink(&self, id: &str) -> IdeResult<()> {
-        let plugin = self.get(id)?;
-        if plugin.source != PluginSource::Linked {
-            return Err(IdeError::invalid(format!("plugin {id:?} is not linked")));
-        }
-        let mut links = self.links();
-        links.paths.retain(|p| p != plugin.dir());
-        self.save_links(&links)?;
-        self.sync_links();
-        Ok(())
     }
 
     /// Installed and linked plugins plus the project plugins of `project`.
@@ -3690,12 +3664,6 @@ impl PluginHost {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
-    }
-
-    fn save_links(&self, links: &Links) -> IdeResult<()> {
-        let json = serde_json::to_string_pretty(links).map_err(|e| IdeError::internal(e.to_string()))?;
-        std::fs::write(self.plugins_dir.join(LINKS_FILE), json)?;
-        Ok(())
     }
 
     /// The installed package's recorded hash; development plugins are granted by path.

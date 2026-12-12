@@ -2714,13 +2714,22 @@ fn thousands_of_icons_install_and_reload_within_budget() {
     assert_eq!(fourth.info_of("acme.many").unwrap().status, PluginStatus::Failed, "the tampered icon is rejected");
 }
 
+/// Simulate the CLI updating links.json, then let the host pick up the change.
+fn set_links(host: &PluginHost, paths: &[&Path]) {
+    let paths: Vec<_> = paths.iter().map(|path| dunce::canonicalize(path).unwrap()).collect();
+    let links = serde_json::json!({ "paths": paths });
+    std::fs::write(host.plugins_dir().join("links.json"), links.to_string()).unwrap();
+    host.sync_links();
+}
+
 #[test]
 fn linked_development_plugins() {
     let f = fixture(Limits::default());
     let tmp = tempfile::tempdir().unwrap();
     let pkg = tmp.path().join("toy");
     copy_dir(&sample("language-toy"), &pkg);
-    let info = f.host.link(&pkg).unwrap();
+    set_links(&f.host, &[&pkg]);
+    let info = f.host.info_of("language-toy").unwrap();
     assert_eq!(info.source, PluginSource::Linked);
     assert_eq!(info.status, PluginStatus::NeedsConsent);
     f.host.grant("language-toy", &Consent::default()).unwrap();
@@ -2729,7 +2738,7 @@ fn linked_development_plugins() {
     let again = PluginHost::new(f.plugins_dir.clone(), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
     again.load_all();
     assert_eq!(again.info_of("language-toy").unwrap().status, PluginStatus::Static);
-    again.unlink("language-toy").unwrap();
+    set_links(&again, &[]);
     assert!(again.info_of("language-toy").is_err());
 }
 
@@ -2778,7 +2787,7 @@ fn linked_plugins_reload_when_their_files_change() {
     let tmp = tempfile::tempdir().unwrap();
     let pkg = tmp.path().join("pair");
     write_theme_pair(&pkg);
-    f.host.link(&pkg).unwrap();
+    set_links(&f.host, &[&pkg]);
     f.host.grant("theme-pair", &Consent::default()).unwrap();
     f.host.set_theme(Some(("theme-pair", "night"))).unwrap();
     assert_eq!(night_tokens(&f).as_deref(), Some("#111111"));
@@ -2824,7 +2833,7 @@ fn a_change_to_a_linked_plugin_wakes_the_event_pump() {
     let tmp = tempfile::tempdir().unwrap();
     let pkg = tmp.path().join("pair");
     write_theme_pair(&pkg);
-    f.host.link(&pkg).unwrap();
+    set_links(&f.host, &[&pkg]);
     settle(&f);
     let wake = f.host.event_wake();
     assert!(!wake.wait(Duration::from_millis(50)), "idle until something changes");
@@ -2847,7 +2856,7 @@ fn only_linked_plugins_are_watched() {
     let tmp = tempfile::tempdir().unwrap();
     let linked = tmp.path().join("linked");
     write_theme_pair(&linked);
-    f.host.link(&linked).unwrap();
+    set_links(&f.host, &[&linked]);
     let copied = tmp.path().join("copied");
     write_theme_pair(&copied);
     std::fs::write(
@@ -2866,7 +2875,7 @@ fn only_linked_plugins_are_watched() {
     // Unlinking ends the watch (and the plugin): later edits don't bring it back.
     std::fs::write(linked.join("t/day.json"), r##"{"id":"day","name":"Day","kind":"light","tokens":{}}"##).unwrap();
     assert!(flushing(&f.host, || announced_changes(&f) > 0), "a linked plugin is watched");
-    f.host.unlink("theme-pair").unwrap();
+    set_links(&f.host, &[]);
     f.take_events();
     std::fs::write(
         linked.join("t/day.json"),
