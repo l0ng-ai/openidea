@@ -817,6 +817,10 @@ impl Documents {
         if let Some(info) = self.reopen(&key) {
             return Ok(info);
         }
+        self.create_untitled_locked(key)
+    }
+
+    fn create_untitled_locked(&self, key: PathBuf) -> IdeResult<DocumentInfo> {
         let defaults = self.file_defaults();
         let mut doc = Document::new("");
         doc.set_line_ending(defaults.line_ending);
@@ -1640,9 +1644,17 @@ impl Documents {
     }
 
     /// Recreates an untitled buffer carried over from the window's previous
-    /// project: same key, same text, same dirty flag.
+    /// project: same key when free, or the next free `untitled:Untitled-N` key
+    /// when another window in a shared project already owns `key`, so an
+    /// existing draft is never overwritten.
     pub fn restore_untitled_buffer(&self, key: &str, text: &str, dirty: bool) -> IdeResult<()> {
-        let info = self.open_untitled(Some(key))?;
+        let info = {
+            let _operation = self.operations.lock();
+            let preferred = PathBuf::from(key);
+            let actual_key =
+                if self.registry.lock().by_key.contains_key(&preferred) { self.next_untitled_key() } else { preferred };
+            self.create_untitled_locked(actual_key)?
+        };
         if info.text != text {
             self.replace_all(info.id, text)?;
         }

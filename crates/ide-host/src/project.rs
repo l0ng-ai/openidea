@@ -218,8 +218,9 @@ impl Host {
         let opening = self.opening(window);
         let _opening = opening.lock();
         // Untitled buffers belong to the window, not a project: they follow it
-        // into the project's fresh document registry.
-        let carried = self.project(window).ok().map(|prev| prev.documents.untitled_buffers()).unwrap_or_default();
+        // into the next project's document registry when this window is the
+        // sole view of its previous project.
+        let carried = self.carried_untitled(window);
         // Reject a damaged manifest before replacing the currently open project.
         let is_workspace = ide_workspace::workspace::Workspace::load(&root)?.is_some();
         // The window reloaded (or asked again) for the project it already has: keep
@@ -1457,8 +1458,9 @@ impl Host {
     fn open_light_in(&self, window: &str, dir: PathBuf, watch_dir: Option<&Path>) -> IdeResult<Arc<Project>> {
         let opening = self.opening(window);
         let _opening = opening.lock();
-        // Untitled buffers belong to the window: they follow it out of a project.
-        let carried = self.project(window).ok().map(|prev| prev.documents.untitled_buffers()).unwrap_or_default();
+        // Untitled buffers belong to the window: they follow it out of a project
+        // when no other window stays attached to that project.
+        let carried = self.carried_untitled(window);
         if let Ok(current) = self.project(window)
             && current.light
         {
@@ -1578,6 +1580,16 @@ impl Host {
             let _ = project.documents.restore_untitled_buffer(key, text, *dirty);
         }
         Ok(project)
+    }
+
+    fn carried_untitled(&self, window: &str) -> Vec<(String, String, bool)> {
+        let Ok(prev) = self.project(window) else { return Vec::new() };
+        // When another window remains on the previous project, keep its untitled
+        // buffers there instead of duplicating them into the next project.
+        if prev.views.windows().iter().any(|w| w != window) {
+            return Vec::new();
+        }
+        prev.documents.untitled_buffers()
     }
 }
 
