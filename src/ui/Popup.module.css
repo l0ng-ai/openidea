@@ -50,34 +50,66 @@
     animation: none;
   }
 }
-/* `resizable`: the right and bottom edges and their corner, inside the border like IDEA's resize border. */
+/* `resizable`: the edges away from the anchor and their corner, inside the border like IDEA's resize border. */
+.resizeLeft,
 .resizeRight,
+.resizeTop,
 .resizeBottom,
 .resizeCorner {
   position: absolute;
   z-index: 1;
   touch-action: none;
 }
+.resizeLeft,
 .resizeRight {
   top: 0;
-  right: 0;
-  bottom: 8px;
+  bottom: 0;
   width: 4px;
   cursor: ew-resize;
 }
+.resizeTop,
 .resizeBottom {
   left: 0;
-  right: 8px;
-  bottom: 0;
+  right: 0;
   height: 4px;
   cursor: ns-resize;
 }
-.resizeCorner {
+.resizeLeft {
+  left: 0;
+}
+.resizeRight {
   right: 0;
+}
+.resizeTop {
+  top: 0;
+}
+.resizeBottom {
   bottom: 0;
+}
+/* After the edges, so it wins where they cross. */
+.resizeCorner {
   width: 8px;
   height: 8px;
+}
+.resizeCorner[data-x="left"] {
+  left: 0;
+}
+.resizeCorner[data-x="right"] {
+  right: 0;
+}
+.resizeCorner[data-y="top"] {
+  top: 0;
+}
+.resizeCorner[data-y="bottom"] {
+  bottom: 0;
+}
+.resizeCorner[data-x="right"][data-y="bottom"],
+.resizeCorner[data-x="left"][data-y="top"] {
   cursor: nwse-resize;
+}
+.resizeCorner[data-x="left"][data-y="bottom"],
+.resizeCorner[data-x="right"][data-y="top"] {
+  cursor: nesw-resize;
 }
 
 /* A phone: a popover with content (not a menu or list) spans the screen, as a sheet would. */
