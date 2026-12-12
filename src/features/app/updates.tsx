@@ -19,7 +19,9 @@ import {
   type UpdateInfo,
   type UpdateProgress,
   type UpdateSource,
+  type UpdateStatus,
 } from "@/platform/ipc";
+import type { UpdateInstallState } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { recordInstalledUpdate } from "@/platform/releaseNotes";
 import { updateSource } from "@/platform/updateSource";
@@ -62,6 +64,24 @@ function otherSourceAction(version: string, source: UpdateSource, notes: string 
 
 let checking: Promise<void> | null = null;
 let installing: Promise<void> | null = null;
+let observedInstall: UpdateInstallState | null = null;
+let notifiedInstallRequestId: number | null = null;
+let notifiedTerminalRequestId: number | null = null;
+
+function isInstallActive(): boolean {
+  return (
+    installing !== null ||
+    observedInstall?.phase.phase === "downloading" ||
+    observedInstall?.phase.phase === "installing"
+  );
+}
+
+/** Resets observed install state (for unit tests). */
+export function _resetUpdateObserverForTests(): void {
+  observedInstall = null;
+  notifiedInstallRequestId = null;
+  notifiedTerminalRequestId = null;
+}
 
 /** Manual update check. Does nothing over the network unless an endpoint is configured. */
 export function checkForUpdates(): Promise<void> {
@@ -78,7 +98,7 @@ async function runCheck() {
   upsertTask({ id: CHECK_TASK_ID, title, message: null, fraction: null, done: false, cancel: () => abandon() });
   // No status bar (the welcome screen): the balloon is the only place the check can show.
   const { project, lightEdit } = useProject.getState();
-  if (!installing && !project && !lightEdit)
+  if (!isInstallActive() && !project && !lightEdit)
     notifications().notify({
       level: "info",
       title,
@@ -105,7 +125,7 @@ async function runCheck() {
         key: UPDATE_KEY,
         userInitiated: true,
       });
-    } else if (!installing) {
+    } else if (!isInstallActive()) {
       await notifyUpdate(r.update, true);
     }
   } catch (e) {
@@ -124,18 +144,28 @@ async function runCheck() {
 /** Start one backend schedule after this window can receive its notifications. */
 export function installUpdateChecks(): () => void {
   let disposed = false;
-  const off = onIdeEvent("updateAvailable", ({ update }) => {
-    if (!installing) void notifyUpdate(update);
+  const offAvailable = onIdeEvent("updateAvailable", ({ update }) => {
+    if (!isInstallActive()) void notifyUpdate(update);
+  });
+  const offStatus = onIdeEvent("updateStatusChanged", ({ status }) => {
+    if (!disposed) syncUpdateStatus(status);
   });
   void ideEventsReady().then(() => {
-    if (!disposed && isTauri())
+    if (!disposed && isTauri()) {
+      void call(commands.appUpdateStatus())
+        .then((status) => {
+          if (!disposed) syncUpdateStatus(status);
+        })
+        .catch(() => {});
       void call(commands.appUpdateWindowReady(true, navigator.language)).catch((e) =>
         console.warn("cannot start update checks", e),
       );
+    }
   });
   return () => {
     disposed = true;
-    off();
+    offAvailable();
+    offStatus();
     if (isTauri()) void call(commands.appUpdateWindowReady(false, navigator.language)).catch(() => {});
   };
 }
@@ -259,6 +289,7 @@ async function runInstall(version: string, source: UpdateSource, notes: string |
     }
     return;
   } finally {
+    notifiedTerminalRequestId = request;
     upsertTask({ id: INSTALL_TASK_ID, title, message: null, fraction: 1, done: true });
   }
   const restart = () => void commands.appRestart();
@@ -273,4 +304,85 @@ async function runInstall(version: string, source: UpdateSource, notes: string |
     userInitiated: true,
   });
   restart();
+}
+
+/** Applies process-wide install progress and completion broadcast from the backend. */
+export function syncUpdateStatus(status: UpdateStatus): void {
+  const install = status.install ?? null;
+  observedInstall = install;
+  if (!install || installing !== null) return;
+  const { version, source, requestId, phase } = install;
+  const title = t("app.update.downloading", { version });
+  const cancel = () => void commands.cancelRequest(requestId).catch(() => {});
+  if (phase.phase === "downloading") {
+    const { message, fraction } = progressText({
+      type: "downloading",
+      downloaded: phase.downloaded,
+      total: phase.total,
+    });
+    upsertTask({ id: INSTALL_TASK_ID, title, message, fraction, done: false, cancel });
+    if (notifiedInstallRequestId !== requestId) {
+      notifiedInstallRequestId = requestId;
+      const { project, lightEdit } = useProject.getState();
+      if (!project && !lightEdit) {
+        notifications().notify({
+          level: "info",
+          title,
+          body: <UpdateBalloonBody task={INSTALL_TASK_ID} />,
+          sticky: true,
+          key: UPDATE_KEY,
+          actions: [{ label: t("app.update.cancel"), run: cancel }],
+          userInitiated: true,
+        });
+      }
+    }
+    return;
+  }
+  if (phase.phase === "installing") {
+    upsertTask({
+      id: INSTALL_TASK_ID,
+      title,
+      message: t("app.update.installingMessage"),
+      fraction: null,
+      done: false,
+      cancel: undefined,
+      uncancellable: t("app.update.installUncancellable"),
+    });
+    return;
+  }
+  upsertTask({ id: INSTALL_TASK_ID, title, message: null, fraction: 1, done: true });
+  if (notifiedTerminalRequestId === requestId) return;
+  notifiedTerminalRequestId = requestId;
+  if (phase.phase === "installed") {
+    const restart = () => void commands.appRestart();
+    notifications().notify({
+      level: "info",
+      title: t("app.update.installed", { version }),
+      body: t("app.update.installedBody"),
+      sticky: true,
+      key: UPDATE_KEY,
+      actions: [{ label: t("app.update.restart"), run: restart }],
+      userInitiated: true,
+    });
+  } else if (phase.phase === "cancelled") {
+    notifications().notify({
+      level: "info",
+      title: t("app.update.cancelled"),
+      key: UPDATE_KEY,
+      actions: [otherSourceAction(version, source, null)],
+      userInitiated: true,
+    });
+  } else if (phase.phase === "failed") {
+    notifications().notify({
+      level: "error",
+      title: t("app.update.installFailed"),
+      body: phase.message,
+      key: UPDATE_KEY,
+      actions: [
+        { label: t("app.update.retry"), run: () => void installUpdate(version, source, null) },
+        otherSourceAction(version, source, null),
+      ],
+      userInitiated: true,
+    });
+  }
 }

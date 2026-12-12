@@ -789,7 +789,7 @@ mod tests {
             IdeEvent::McpRequestClosed { id: 1 },
             IdeEvent::UpdateAvailable { update: update.clone() },
             IdeEvent::UpdateStatusChanged {
-                status: ide_core::updates::UpdateStatus { last_checked: None, checking: true },
+                status: ide_core::updates::UpdateStatus { last_checked: None, checking: true, install: None },
             },
             IdeEvent::WindowGroupsChanged,
             IdeEvent::WindowFullscreenChanged,
@@ -802,7 +802,7 @@ mod tests {
         for event in [
             IdeEvent::UpdateAvailable { update },
             IdeEvent::UpdateStatusChanged {
-                status: ide_core::updates::UpdateStatus { last_checked: None, checking: true },
+                status: ide_core::updates::UpdateStatus { last_checked: None, checking: true, install: None },
             },
             IdeEvent::WindowGroupsChanged,
             IdeEvent::WindowFullscreenChanged,
