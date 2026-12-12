@@ -17,7 +17,7 @@ export function detectDelimiter(text: string, path: string): string {
   const cut = text.length > SAMPLE ? text.slice(0, text.lastIndexOf("\n", SAMPLE) + 1 || SAMPLE) : text;
   let best = { delimiter: ",", score: 0 };
   for (const delimiter of DELIMITERS) {
-    const rows = parseDelimited(cut, delimiter).filter((r) => r.length > 1 || r[0] !== "");
+    const rows = parseDelimited(cut, delimiter, true);
     if (!rows.length) continue;
     const counts = new Map<number, number>();
     for (const r of rows) counts.set(r.length, (counts.get(r.length) ?? 0) + 1);
@@ -50,7 +50,7 @@ export interface CsvTable {
  */
 export function parseCsv(text: string, path: string, header?: boolean): CsvTable {
   const delimiter = detectDelimiter(text, path);
-  const rows = parseDelimited(text, delimiter).filter((r) => r.length > 1 || r[0] !== "");
+  const rows = parseDelimited(text, delimiter, true);
   const named = header ?? looksLikeHeader(rows);
   const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
   const names = named ? rows.shift()! : [];
@@ -75,7 +75,8 @@ export function csvCellAt(text: string, delimiter: string, at: number): { record
   let col = 0;
   let length = 0;
   let quoted = false;
-  let i = bomOf(text);
+  let recordStart = bomOf(text);
+  let i = recordStart;
   for (; i < text.length && i < at; i++) {
     const ch = text[i]!;
     if (quoted) {
@@ -89,13 +90,14 @@ export function csvCellAt(text: string, delimiter: string, at: number): { record
       col++;
       length = 0;
     } else if (ch === "\n" || ch === "\r") {
+      if (i > recordStart) record++;
       if (ch === "\r" && text[i + 1] === "\n") i++;
-      if (col > 0 || length > 0) record++;
+      recordStart = i + 1;
       col = 0;
       length = 0;
     } else length++;
   }
-  const blank = !quoted && col === 0 && length === 0 && (at >= text.length || text[at] === "\n" || text[at] === "\r");
+  const blank = i === recordStart && (at >= text.length || text[at] === "\n" || text[at] === "\r");
   return blank ? null : { record, col };
 }
 

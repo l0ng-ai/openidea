@@ -45,16 +45,17 @@ export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<read
 }
 
 /** Rows of RFC 4180 text with separator `sep` (quoted fields, `""`, CR LF); a trailing newline adds no row. */
-export function parseDelimited(text: string, sep: string): string[][] {
-  return readDelimited(text, sep, false)!;
+export function parseDelimited(text: string, sep: string, skipBlankLines = false): string[][] {
+  return readDelimited(text, sep, false, skipBlankLines)!;
 }
 
-function readDelimited(text: string, sep: string, clipboardCsv: boolean): string[][] | null {
+function readDelimited(text: string, sep: string, clipboardCsv: boolean, skipBlankLines = false): string[][] | null {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
   let quoted = false;
   let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let recordStart = i;
   for (; i < text.length; i++) {
     const ch = text[i]!;
     if (quoted) {
@@ -73,15 +74,18 @@ function readDelimited(text: string, sep: string, clipboardCsv: boolean): string
       row.push(field);
       field = "";
     } else if (ch === "\n" || ch === "\r") {
+      if (!skipBlankLines || i > recordStart) {
+        row.push(field);
+        rows.push(row);
+      }
       if (ch === "\r" && text[i + 1] === "\n") i++;
-      row.push(field);
-      rows.push(row);
+      recordStart = i + 1;
       row = [];
       field = "";
     } else field += ch;
   }
   if (clipboardCsv && quoted) return null;
-  if (field !== "" || row.length) {
+  if (i > recordStart) {
     row.push(field);
     rows.push(row);
   }

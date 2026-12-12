@@ -25,6 +25,20 @@ describe("csv", () => {
     expect(detectDelimiter("one column\nvalue\n", "x.csv")).toBe(",");
   });
 
+  it.each(["\n", "\r\n"])("keeps quoted empty records aligned with cells using %j", (eol) => {
+    const text = ["name", "", '""', "Bob", '""'].join(eol);
+    const table = parseCsv(text, "people.csv");
+    expect(table.rows).toEqual([[""], ["Bob"], [""]]);
+    const offset = text.indexOf("Bob");
+    expect(csvCellAt(text, table.delimiter, offset)).toEqual({ record: 2, col: 0 });
+    expect(csvCellAt(text, table.delimiter, text.length)).toEqual({ record: 3, col: 0 });
+    const bob = table.rows.findIndex(([name]) => name === "Bob") + 1;
+    const field = csvFieldRange(text, table.delimiter, bob, 0)!;
+    expect(applyCsvChange(text, { ...field, insert: "Bobby" })).toBe(text.replace("Bob", "Bobby"));
+    const added = applyCsvChange(text, csvAddRow(text, table.delimiter, 1));
+    expect(parseCsv(added, "people.csv").rows).toEqual([[""], ["Bob"], [""], [""]]);
+  });
+
   it("takes the first row as the header only when it looks like one", () => {
     expect(
       looksLikeHeader([
