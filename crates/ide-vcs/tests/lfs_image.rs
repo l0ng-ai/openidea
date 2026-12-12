@@ -46,7 +46,14 @@ fn reads_lfs_content_of_a_revision_and_the_index() {
     assert_eq!(repo.file_bytes_at_bounded(icon, ":0", big).unwrap(), Some(staged));
     let too_small = repo.file_bytes_at_bounded(icon, "HEAD", committed.len() - 1).unwrap_err();
     assert_eq!(too_small.kind, ErrorKind::InvalidInput);
+    assert_eq!(too_small.message, "icon.png is too large to preview");
     assert_eq!(repo.file_bytes_at_bounded(Path::new("plain.bin"), "HEAD", big).unwrap(), Some(plain.clone()));
+
+    // Without smudging the filter hands the pointer back, which is not content.
+    unsafe { std::env::set_var("GIT_LFS_SKIP_SMUDGE", "1") };
+    let skipped = repo.file_bytes_at_bounded(icon, "HEAD", big).unwrap_err();
+    assert_eq!(skipped.kind, ErrorKind::Unavailable);
+    unsafe { std::env::remove_var("GIT_LFS_SKIP_SMUDGE") };
 
     let untrusted = Repo::discover(&work).unwrap().unwrap();
     let blocked = untrusted.file_bytes_at_bounded(icon, "HEAD", big).unwrap_err();

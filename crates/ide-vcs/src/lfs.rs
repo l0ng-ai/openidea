@@ -50,17 +50,22 @@ impl Repo {
 
     /// The content of the LFS-tracked blob `id` (a pointer declaring `size` bytes) at `rel`, as the
     /// smudge filter yields it. At most `max` bytes are read.
-    pub(crate) fn lfs_smudged(&self, rel: &str, id: &str, size: u64, max: usize) -> IdeResult<Vec<u8>> {
+    pub(crate) fn lfs_smudged(&self, rel: &str, shown: &Path, id: &str, size: u64, max: usize) -> IdeResult<Vec<u8>> {
         // Filters are programs named by the repository's config.
         if !crate::execution_allowed() {
             return Err(IdeError::unavailable("Git LFS requires a trusted project"));
         }
         if size > max as u64 {
-            return Err(IdeError::invalid(format!("{rel} is too large to preview")));
+            return Err(IdeError::invalid(format!("{} is too large to preview", shown.display())));
         }
         let path = format!("--path={rel}");
         let args = ["cat-file", "--filters", &path, id];
-        Ok(cli::run_bounded(self.root(), &args, &CancellationToken::new(), max)?.stdout)
+        let content = cli::run_bounded(self.root(), &args, &CancellationToken::new(), max)?.stdout;
+        // No filter ran (not configured, or smudging is skipped): the pointer came back.
+        if pointer_size(&content).is_some() {
+            return Err(IdeError::unavailable("Git LFS content is not available"));
+        }
+        Ok(content)
     }
 
     /// Downloads the LFS objects of the checked-out commit and replaces the pointer files,
@@ -102,7 +107,9 @@ pub(crate) fn pointer_size(bytes: &[u8]) -> Option<u64> {
     }
     let text = std::str::from_utf8(bytes).ok()?;
     let rest = text.strip_prefix(POINTER)?;
-    let mut lines = rest.split('\n');
+    let lines = rest.split('\n');
+    // Keys after the version line are sorted, so extensions (`ext-N-name …`) precede the oid.
+    let mut lines = lines.skip_while(|line| line.starts_with("ext-"));
     lines.next()?.strip_prefix("oid sha256:")?;
     lines.find_map(|line| line.strip_prefix("size ")?.parse().ok())
 }
@@ -120,6 +127,12 @@ mod tests {
     #[test]
     fn reads_the_declared_size() {
         assert_eq!(pointer_size(&pointer(&format!("{OID}\nsize 12345\n"))), Some(12345));
+    }
+
+    #[test]
+    fn skips_extension_lines_before_the_oid() {
+        let ext = format!("ext-0-foo sha256:{}\n{OID}\nsize 7\n", "a".repeat(64));
+        assert_eq!(pointer_size(&pointer(&ext)), Some(7));
     }
 
     #[test]
