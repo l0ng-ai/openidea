@@ -95,22 +95,6 @@ function withPythonCommentSpace(settings: Settings | null, addSpace: boolean): S
 }
 
 describe("cell editor focus", () => {
-  it("maps the caret through a reloaded change before the typed line", async () => {
-    const session = makeSession();
-    await session.load();
-    const cell = (source: string) => (
-      <CellEditor session={session} id="cell-a" source={source} type="code" frozen={false} />
-    );
-    const { container, rerender, unmount } = render(cell("a = 1\nb = 2! # tail"));
-    const view = EditorView.findFromDOM(container.querySelector(".cm-editor")!)!;
-    view.dispatch({ selection: { anchor: "a = 1\nb = 2!".length } });
-    rerender(cell("a = 10\nb = 2! # tail"));
-    expect(view.state.selection.main.head).toBe("a = 10\nb = 2!".length);
-    expect(session.isDirty()).toBe(false);
-    unmount();
-    await session.close();
-  });
-
   it("tracks the focused cell so history can restore its caret", async () => {
     const session = makeSession();
     await session.load();

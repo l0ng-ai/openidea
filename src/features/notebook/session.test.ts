@@ -158,14 +158,18 @@ describe("shared notebook mutation session", () => {
     expect(session.getState().snapshot?.cells[0]?.source).toBe("mine");
   });
 
-  async function duringReload(base: string, disk: string | null) {
+  type Cells = NotebookSnapshot["cells"];
+  async function duringReload(base: string, disk: string | ((cells: Cells) => Cells)) {
     const m = model();
-    const cell = m.read().cells[0]!;
-    m.replace({ ...m.read(), cells: [{ ...cell, source: base }] });
+    const cell = { ...m.read().cells[0]!, source: base };
+    const other = { ...cell, id: "cell-b", source: "other" };
+    m.replace({ ...m.read(), cells: [cell, other] });
     const answer = deferred<void>();
     const started = deferred<void>();
     m.backend.reloadExternal = async () => {
-      m.replace({ ...m.read(), version: 2, cells: disk === null ? [] : [{ ...cell, source: disk }] });
+      const cells =
+        typeof disk === "string" ? [{ ...cell, source: disk }, other] : disk(structuredClone(m.read().cells));
+      m.replace({ ...m.read(), version: 2, cells });
       const reloaded = structuredClone(m.read());
       started.resolve();
       await answer.promise;
@@ -179,122 +183,100 @@ describe("shared notebook mutation session", () => {
     const type = (from: number, insert: string, to = from) => {
       const tr = state.update({ changes: { from, to, insert } });
       state = tr.state;
-      session.edit({ type: "setSource", cell: cell.id, source: state.doc.toString() }, [tr]);
+      session.edit({ type: "setSource", cell: cell.id, source: state.doc.toString() });
     };
     return { m, session, type, answer };
   }
 
-  it("applies typing during an external reload on top of the change on disk", async () => {
-    const { m, session, type, answer } = await duringReload("a = 1\nb = 2", "a = 10\nb = 2");
-    type("a = 1\nb = 2".length, "!");
-    answer.resolve();
-    await session.save();
-    expect(session.getState().error).toBeNull();
-    expect(m.read().cells[0]!.source).toBe("a = 10\nb = 2!");
-    await session.close();
-  });
-
-  it("keeps typing visible and holds Save until the external reload answers", async () => {
-    const { m, session, type, answer } = await duringReload("😀\nold", "😀\nnew");
+  it("keeps typing visible and holds Save until a reload of another cell answers", async () => {
+    const { m, session, type, answer } = await duringReload("😀", (cells) => {
+      cells[1]!.source = "on disk";
+      return cells;
+    });
     const edit = vi.spyOn(m.backend, "edit");
     type(2, "a");
     const saved = session.save();
     await Promise.resolve();
     type(3, "b");
-    expect(session.cells()[0]!.source).toBe("😀ab\nold");
+    expect(session.cells()[0]!.source).toBe("😀ab");
     expect(edit).not.toHaveBeenCalled();
     answer.resolve();
     await saved;
-    expect(m.read().cells[0]!.source).toBe("😀ab\nnew");
+    expect(m.read().cells.map((cell) => cell.source)).toEqual(["😀ab", "on disk"]);
     expect(session.isDirty()).toBe(false);
     await session.close();
   });
 
-  it("maps successive edits through a separate change on the same line", async () => {
-    const { m, session, type, answer } = await duringReload("x = 1 + y", "x = 100 + y");
-    type(9, "z");
-    type(10, "!");
-    answer.resolve();
-    await session.save();
-    expect(m.read().cells[0]!.source).toBe("x = 100 + yz!");
-    await session.close();
-  });
-
   it.each([
-    ["insertion", "abXcd", 2],
-    ["deletion start", "ad", 1],
-    ["deletion end", "ad", 3],
-  ])("blocks typing touching a disk %s", async (_, disk, at) => {
-    const { m, session, type, answer } = await duringReload("abcd", disk);
-    type(at, "!");
-    answer.resolve();
-    await expect(session.save()).rejects.toThrow("changed on disk");
-    expect(m.read().cells[0]!.source).toBe(disk);
-    await session.close();
-  });
-
-  it("does not duplicate identical insertions during reload", async () => {
-    const { m, session, type, answer } = await duringReload("x = 1", "x = 11");
-    type(4, "1");
-    answer.resolve();
-    await session.save();
-    expect(m.read().cells[0]!.source).toBe("x = 11");
-    await session.close();
-  });
-
-  it.each([
+    ["separate lines", "a = 1\nb = 2", "a = 10\nb = 2", 11, 11, "!"],
+    ["identical insertions", "x = 1", "x = 11", 4, 4, "1"],
     ["append", "x = 1\nwork()\n", "x = 10\nwork()\nwork()\n", 13, 13, "work()\n"],
     ["delete", "x = 1\nwork()\nwork()\n", "x = 10\nwork()\n", 13, 20, ""],
-    ["delete the first copy", "work()\nwork()\nx = 10", "work()\nx = 1", 0, 6, ""],
     ["delete without newline", "x = 1\nwork()\nwork()\n", "x = 10\nwork()\n", 13, 19, ""],
-    ["replace the remaining copy", "x = 1\nwork()\nwork()\nend()", "x = 10\nwork()\nend()", 13, 19, "read()"],
-    ["insert beside a disk duplication", "x = 1\nwork()\n", "x = 10\nwork()\nwork()\n", 13, 13, "work()"],
-    ["delete an argument", "f(1, 1, 1)", "g(1, 1)", 8, 9, ""],
     ["paste over a selection", "x = 1\nwork()\n", "x = 10\nwork()\nwork()\n", 6, 12, "work()\nwork()"],
-    ["paste before a suffix", "x = 1\nwork()\nnext()", "x = 10\nwork()\nwork()\nnext()", 13, 19, "work()\nnext()"],
-    ["delete before a suffix", "x = 1\nwork()\nwork()\nnext()", "x = 10\nwork()\nnext()", 13, 26, "next()"],
-  ])("keeps the draft for repeated text during reload (%s)", async (_, base, disk, from, to, insert) => {
+  ])("keeps the draft when both sides edit the same cell (%s)", async (_, base, disk, from, to, insert) => {
     const { m, session, type, answer } = await duringReload(base, disk);
     type(from, insert, to);
     const typed = base.slice(0, from) + insert + base.slice(to);
     answer.resolve();
-    await session.settled();
-    expect(m.read().cells[0]!.source).toBe(disk);
     await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(m.read().cells[0]!.source).toBe(disk);
     expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: typed }]);
     expect(session.isDirty()).toBe(true);
     await session.close();
   });
 
-  it("merges a separate edit beyond ambiguous copies during reload", async () => {
-    const base = "x = 1\nwork()\nwork()\nend()";
-    const { m, session, type, answer } = await duringReload(base, "x = 10\nwork()\nend()");
-    type(base.length, "!");
-    answer.resolve();
-    await session.save();
-    expect(m.read().cells[0]!.source).toBe("x = 10\nwork()\nend()!");
-    await session.close();
-  });
-
-  it("retains a repeated paste conflict when more typing follows before the reload answers", async () => {
-    const disk = "x = 10\nwork()\nwork()\n";
-    const { m, session, type, answer } = await duringReload("x = 1\nwork()\n", disk);
-    type(6, "work()\nwork()", 12);
-    type(19, "!");
-    answer.resolve();
-    await expect(session.save()).rejects.toThrow("changed on disk");
-    expect(session.cells()[0]!.source).toBe("x = 1\nwork()\nwork()!\n");
-    expect(m.read().cells[0]!.source).toBe(disk);
-    await session.close();
-  });
-
-  it("keeps the pending source available to copy when the cell disappeared on disk", async () => {
-    const { m, session, type, answer } = await duringReload("original", null);
+  it.each([
+    ["removed", (cells: Cells) => cells.slice(1)],
+    ["replaced", (cells: Cells) => [{ ...cells[0]!, id: "new" }, cells[1]!]],
+    ["moved", (cells: Cells) => cells.reverse()],
+    ["converted", (cells: Cells) => [{ ...cells[0]!, cellType: "markdown" }, cells[1]!]],
+    ["executed", (cells: Cells) => [{ ...cells[0]!, executionCount: 1 }, cells[1]!]],
+  ] as const)("retains the draft when the edited cell was %s on disk", async (_, change) => {
+    const { m, session, type, answer } = await duringReload("original", change);
+    const edit = vi.spyOn(m.backend, "edit");
     type(0, "unsaved", "original".length);
     answer.resolve();
     await expect(session.save()).rejects.toThrow("changed on disk");
     expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: "unsaved" }]);
-    expect(m.read().cells).toEqual([]);
+    expect(edit).not.toHaveBeenCalled();
+    await session.close();
+  });
+
+  it("blocks a pending deletion of a cell edited on disk", async () => {
+    const { m, session, answer } = await duringReload("original", "external");
+    const edit = vi.spyOn(m.backend, "edit");
+    session.edit({ type: "deleteCell", cell: "cell-a" });
+    answer.resolve();
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(edit).not.toHaveBeenCalled();
+    await session.close();
+  });
+
+  it("blocks the entire queue if a later draft conflicts", async () => {
+    const { m, session, type, answer } = await duringReload("original", "external");
+    const edit = vi.spyOn(m.backend, "edit");
+    session.edit({ type: "setSource", cell: "cell-b", source: "first" });
+    type(0, "second");
+    answer.resolve();
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(edit).not.toHaveBeenCalled();
+    expect(session.pendingSources()).toEqual([
+      { cell: "cell-b", source: "first" },
+      { cell: "cell-a", source: "secondoriginal" },
+    ]);
+    await session.close();
+  });
+
+  it("keeps an inserted cell and applies typing to the original cell by id", async () => {
+    const { m, session, type, answer } = await duringReload("original", (cells) => [
+      { ...cells[0]!, id: "new", source: "inserted" },
+      ...cells,
+    ]);
+    type(8, "!");
+    answer.resolve();
+    await session.save();
+    expect(m.read().cells.map((cell) => cell.source)).toEqual(["inserted", "original!", "other"]);
     await session.close();
   });
 
@@ -317,10 +299,13 @@ describe("shared notebook mutation session", () => {
     expect(session.isDirty()).toBe(true);
     await expect(session.save()).rejects.toThrow("changed on disk");
     m.backend.reload = m.backend.get;
-    await session.discard();
+    await session.discard().finally(() => session.cancelClose());
     expect(session.getState().error).toBeNull();
     expect(session.cells()[0]!.source).toBe("g(1, 1, 1)");
     expect(session.isDirty()).toBe(false);
+    session.edit({ type: "setSource", cell: "cell-a", source: "fresh edit" });
+    await session.save();
+    expect(m.read().cells[0]!.source).toBe("fresh edit");
     await session.close();
   });
 

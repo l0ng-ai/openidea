@@ -1,5 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
-import { ChangeSet, type EditorState, Text, type Transaction } from "@codemirror/state";
+import type { EditorState } from "@codemirror/state";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import type {
   JupyterServer,
@@ -10,7 +10,6 @@ import type {
   Sdk,
   RequestId,
 } from "@/bindings";
-import { minimalChanges } from "@/editor/core/sync/diff";
 import { tx } from "@/platform/i18n";
 import { call, commands, IpcError, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { notifyEditorDocumentChanged } from "@/workbench/contributions";
@@ -51,7 +50,7 @@ export const notebookBackend = {
   cancel: (request: RequestId) => commands.cancelRequest(request),
 };
 
-type Pending = { edit: NotebookEdit | { type: "undo" } | { type: "redo" }; committed: boolean; conflict?: boolean };
+type Pending = { edit: NotebookEdit | { type: "undo" } | { type: "redo" }; committed: boolean };
 type ErrorOwner = "load" | "mutation" | "save" | "execution" | "kernel" | "environment" | "reload" | "other";
 
 const PYTHON_KEY = "openidea.notebook.python:";
@@ -134,84 +133,28 @@ export function caretAfterHistory(before: string, after: string, head: number): 
   return positionOf(after, after.length - suffix);
 }
 
-/** The diff may pick either copy of repeated text, even as part of a larger replacement.
- * Match its unchanged spans greedily from both ends. Only keep characters whose earliest
- * and latest positions agree in both versions. Everything else belongs to the disk edit. */
-function diskChanges(base: string, source: string): ChangeSet {
-  const diff = ChangeSet.of(minimalChanges(base, source), base.length, "\n");
-  if (diff.empty) return diff;
-  const gaps: { a: number; b: number; length: number; left: number }[] = [];
-  let i = 0;
-  let j = 0;
-  diff.iterGaps((a, b, length) => {
-    let left = 0;
-    for (let k = 0; k < length; k++) {
-      const ch = base[a + k];
-      while (i < a + k && base[i] !== ch) i++;
-      while (j < b + k && source[j] !== ch) j++;
-      if (i !== a + k || j !== b + k) left = k + 1;
-      i++;
-      j++;
-    }
-    gaps.push({ a, b, length, left });
+/** Cell ids survive insertions and deletions elsewhere. A cell moved if it crossed
+ * another surviving cell, even if its absolute index stayed the same. */
+function conflictsWithReload(before: NotebookSnapshot, after: NotebookSnapshot, pending: Pending[]): boolean {
+  if (!pending.length) return false;
+  const positions = new Map(before.cells.map((cell, index) => [cell.id, index]));
+  const changed = (id: string | null) => {
+    if (id === null) return false;
+    const from = positions.get(id);
+    const to = after.cells.findIndex((cell) => cell.id === id);
+    if (from === undefined || to < 0 || JSON.stringify(before.cells[from]) !== JSON.stringify(after.cells[to]))
+      return true;
+    return after.cells.some((cell, index) => {
+      const previous = positions.get(cell.id);
+      if (previous === undefined) return false;
+      return (previous < from && index > to) || (previous > from && index < to);
+    });
+  };
+  return pending.some(({ edit }) => {
+    if (edit.type === "undo" || edit.type === "redo") return true;
+    if (edit.type === "insertCell") return changed(edit.after);
+    return changed(edit.cell) || (edit.type === "moveCell" && changed(edit.before));
   });
-
-  i = base.length;
-  j = source.length;
-  let endA = i;
-  let endB = j;
-  const edits = [];
-  for (const { a, b, length, left } of gaps.reverse()) {
-    let right = length;
-    for (let k = length - 1; k >= 0; k--) {
-      const ch = base[a + k];
-      i--;
-      j--;
-      while (i > a + k && base[i] !== ch) i--;
-      while (j > b + k && source[j] !== ch) j--;
-      if (i !== a + k || j !== b + k) right = k;
-    }
-    if (right <= left) continue;
-    edits.push({ from: a + right, to: endA, insert: source.slice(b + right, endB) });
-    endA = a + left;
-    endB = b + left;
-  }
-  edits.push({ from: 0, to: endA, insert: source.slice(0, endB) });
-  return ChangeSet.of(edits.reverse(), base.length, "\n");
-}
-
-/** One disk diff per cell. Each transaction is relative to the previous keystroke, including
- * when edits to another cell split the typing into several queue entries. */
-class SourceRebase {
-  private local: ChangeSet;
-  private remote: ChangeSet;
-
-  constructor(
-    private base: string,
-    private source: string,
-  ) {
-    this.remote = diskChanges(base, source);
-    this.local = ChangeSet.empty(base.length);
-  }
-
-  apply(typed: string, changes: readonly ChangeSet[]): string | null {
-    if (this.base === this.source) return typed;
-    if (typed === this.source) return typed;
-    if (!changes.length) return null;
-    for (const change of changes) {
-      if (change.length !== this.remote.length) return null;
-      let overlap = false;
-      change.iterChangedRanges((from, to) => {
-        if (this.remote.touchesRange(from, to)) overlap = true;
-      });
-      if (overlap) return null;
-      this.local = this.local.compose(change);
-      this.remote = this.remote.map(change);
-    }
-    const text = Text.of(typed.split("\n"));
-    if (this.local.apply(Text.of(this.base.split("\n"))).toString() !== typed) return null;
-    return this.remote.apply(text).toString();
-  }
 }
 
 /** One session/queue per file; tabs and mounted React views do not own its lifetime. */
@@ -236,7 +179,7 @@ export class NotebookSession {
   private loading: Promise<void> | null = null;
   private pending: Pending[] = [];
   private reloading = Promise.resolve();
-  private reloadEdits: Map<Pending, ChangeSet[]> | null = null;
+  private reloadConflict = false;
   private pumping: Promise<void> | null = null;
   private blocked = false;
   private disposed = false;
@@ -451,36 +394,14 @@ export class NotebookSession {
   private async reloadExternal() {
     const snapshot = this.state.snapshot;
     if (!snapshot || this.disposed || this.isDirty() || this.pumping || this.state.running || this.state.frozen) return;
-    const edits = new Map<Pending, ChangeSet[]>();
-    this.reloadEdits = edits;
     // A closed or retired notebook has nothing to take; Reload from Disk still works.
     const reloaded = await this.backend.reloadExternal(snapshot.id).catch(() => null);
-    this.reloadEdits = null;
     if (!reloaded || this.disposed || this.state.snapshot?.id !== reloaded.id) return;
-    // The pump waits for this reload, but typing stays visible over the old snapshot.
-    const rebases = new Map<string, SourceRebase>();
-    for (const item of this.pending) {
-      const { edit } = item;
-      if (edit.type !== "setSource") continue;
-      let rebase = rebases.get(edit.cell);
-      if (!rebase) {
-        const before = snapshot.cells.find((cell) => cell.id === edit.cell);
-        const after = reloaded.cells.find((cell) => cell.id === edit.cell);
-        if (!before || !after || before.cellType !== after.cellType) {
-          item.conflict = true;
-          break;
-        }
-        rebase = new SourceRebase(before.source, after.source);
-        rebases.set(edit.cell, rebase);
-      }
-      const source = rebase.apply(edit.source, edits.get(item) ?? []);
-      if (source === null) {
-        item.conflict = true;
-        break;
-      }
-      item.edit = { ...edit, source };
-    }
-    this.editors.clear();
+    // Check the whole queue before sending any edits. Keep local editor state (including
+    // the selection) for the drafts still overlaid on the incoming snapshot.
+    this.reloadConflict = conflictsWithReload(snapshot, reloaded, this.pending);
+    const drafts = new Set(this.pendingSources().map(({ cell }) => cell));
+    for (const id of this.editors.keys()) if (!drafts.has(id)) this.editors.delete(id);
     this.output.reset();
     this.accept(reloaded);
   }
@@ -525,7 +446,7 @@ export class NotebookSession {
       return source === cell.source ? cell : { ...cell, source };
     });
   }
-  edit(edit: NotebookEdit, transactions?: readonly Transaction[]) {
+  edit(edit: NotebookEdit) {
     if (this.disposed || this.state.frozen || !this.state.snapshot) return;
     if (this.state.running && edit.type !== "setSource") {
       this.reportOperation(new Error("Stop execution before changing notebook structure."), "mutation");
@@ -543,12 +464,6 @@ export class NotebookSession {
     )
       last.edit = edit;
     else this.pending.push({ edit, committed: false });
-    if (this.reloadEdits && transactions) {
-      const item = this.pending.at(-1)!;
-      const edits = this.reloadEdits.get(item) ?? [];
-      for (const tr of transactions) if (tr.docChanged) edits.push(tr.changes);
-      this.reloadEdits.set(item, edits);
-    }
     this.publish();
     if (!this.blocked) void this.pump().catch(() => {});
   }
@@ -559,7 +474,7 @@ export class NotebookSession {
       .then(async () => {
         while (this.pending.length && !this.disposed) {
           const item = this.pending[0]!;
-          if (item.conflict)
+          if (this.reloadConflict)
             throw new Error(
               tx("A notebook cell changed on disk. Copy your pending edits, then reload the notebook from disk."),
             );
@@ -802,7 +717,7 @@ export class NotebookSession {
       await this.flush();
     } catch (error) {
       // Keep the draft dirty so closing can still offer Discard. Save will reject it again.
-      if (!this.pending[0]?.conflict) throw error;
+      if (!this.reloadConflict) throw error;
     } finally {
       await this.drain();
     }
@@ -820,6 +735,7 @@ export class NotebookSession {
       if (!snapshot) return;
       const reloaded = await this.backend.reload(snapshot.id);
       this.pending = [];
+      this.reloadConflict = false;
       this.blocked = false;
       this.editors.clear();
       this.output.reset();

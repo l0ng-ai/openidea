@@ -100,7 +100,18 @@ function notebook(path: string, cells: NotebookCell[]) {
   held.sessions.set(path, session);
   return {
     session,
-    backend,
+    async holdReload(change: (cells: NotebookCell[]) => void) {
+      let release!: () => void;
+      backend.reloadExternal = () => {
+        change(document.cells);
+        document.version++;
+        const snapshot = structuredClone(document);
+        return new Promise((resolve) => (release = () => resolve(snapshot)));
+      };
+      held.fileChanged();
+      await Promise.resolve();
+      return release;
+    },
     execute,
     edit,
     ran: () => execute.mock.calls.map(([, ids]) => ids).flat(),
@@ -162,31 +173,29 @@ async function focusText(n: number, scope?: ReturnType<typeof within>) {
   return view;
 }
 
-it("keeps typing in the cell editor through a separate change on disk", async () => {
+it("keeps the typed cell and its caret through a disk change in another cell", async () => {
   const scope = await open();
   const view = editorIn(region(1, scope));
-  const snapshot = await main.backend.get("document:" + PATH);
-  snapshot.version++;
-  snapshot.cells[0]!.source = "value = 1";
-  let release!: () => void;
-  main.backend.reloadExternal = () => new Promise((resolve) => (release = () => resolve(snapshot)));
   await act(async () => {
-    held.fileChanged();
-    await Promise.resolve();
+    const release = await main.holdReload((cells) => {
+      cells[2]!.source = "b = 20";
+    });
     view.dispatch({ changes: { from: 5, insert: "!" }, selection: { anchor: 6 } });
     release();
     await main.session.settled();
   });
-  expect(view.state.doc.toString()).toBe("value = 1!");
-  expect(view.state.selection.main.head).toBe(10);
+  expect(view.state.doc.toString()).toBe("a = 1!");
+  expect(view.state.selection.main.head).toBe(6);
+  expect(editorIn(region(3, scope)).state.doc.toString()).toBe("b = 20");
 });
 
-it("makes a retained source draft selectable in the notebook alert", async () => {
+it("keeps the draft selectable in the alert after its cell disappears on disk", async () => {
   const scope = await open();
-  main.edit.mockRejectedValueOnce(new Error("Save blocked"));
   const view = editorIn(region(1, scope));
   await act(async () => {
+    const release = await main.holdReload((cells) => cells.shift());
     view.dispatch({ changes: { from: 5, insert: "!" } });
+    release();
     await main.session.settled();
   });
   const alert = scope.getByRole("alert");

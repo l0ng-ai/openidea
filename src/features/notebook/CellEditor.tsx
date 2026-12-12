@@ -29,7 +29,6 @@ import { findLanguageDescription, languageInfo, loadSupport } from "@/editor/cor
 import { effectiveIndent, indentExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { lineCommentStyle } from "@/editor/core/cm/comments";
 import { codeSoftWraps } from "@/editor/core/cm/prefs";
-import { minimalChanges } from "@/editor/core/sync/diff";
 import { editorPrefs, lineCommentStyleFor } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import type { EditorSettings } from "@/platform/ipc";
@@ -168,7 +167,7 @@ export function CellEditor({
           setContext("editorTextFocus", update.view.hasFocus);
         }
         if (update.docChanged && update.transactions.some((tr) => !tr.annotation(external))) {
-          session.edit({ type: "setSource", cell: id, source: update.state.doc.toString() }, update.transactions);
+          session.edit({ type: "setSource", cell: id, source: update.state.doc.toString() });
         }
       }),
     ];
@@ -203,10 +202,9 @@ export function CellEditor({
   useLayoutEffect(() => {
     const editor = view.current;
     if (!editor) return;
-    const current = editor.state.doc.toString();
-    if (current !== source)
+    if (editor.state.doc.toString() !== source)
       editor.dispatch({
-        changes: minimalChanges(current, source),
+        changes: { from: 0, to: editor.state.doc.length, insert: source },
         annotations: external.of(true),
       });
     editor.dispatch({ effects: readonly.current.reconfigure(EditorState.readOnly.of(frozen)) });
