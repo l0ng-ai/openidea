@@ -1,7 +1,7 @@
 id = "test.private-dir"
 name = "Private directory fixture"
 version = "0.1.0"
-engines.openidea = "^1.3"
+engines.openidea = "^1.23"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 

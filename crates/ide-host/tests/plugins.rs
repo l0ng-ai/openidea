@@ -925,7 +925,15 @@ fn fs_read_range_reads_large_files_under_the_existing_grants() {
     use std::io::{Seek, SeekFrom, Write};
 
     let f = fixture(Limits { timeout: Duration::from_secs(30), ..Limits::default() });
-    f.host.install_from_dir(&sample("private-dir"), &Consent::default()).unwrap();
+    let shared = f._tmp.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    let pkg = f._tmp.path().join("private-dir");
+    copy_dir(&sample("private-dir"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let path = shared.to_string_lossy().replace('\\', "/");
+    std::fs::write(&manifest, text.replace("required = []", &format!("required = [\"fs.read:{path}\"]"))).unwrap();
+    f.install(&pkg);
     let run = |cmd: &str, arg: Option<&str>| f.host.run_command("test.private-dir", cmd, arg, Invocation::default());
     let dir = PathBuf::from(run("directory", None).unwrap().unwrap());
     let file = dir.join("events.bin");
@@ -959,6 +967,11 @@ fn fs_read_range_reads_large_files_under_the_existing_grants() {
 
     OpenOptions::new().write(true).open(&file).unwrap().set_len(2).unwrap();
     assert_eq!(read(&file, SIZE + 2, 8).unwrap().as_deref(), Some("2 2 0 []"));
+
+    let granted = shared.join("external.bin");
+    std::fs::write(&granted, [1, 2, 3]).unwrap();
+    assert_eq!(read(&granted, 1, 1).unwrap().as_deref(), Some("1 3 1 [2]"));
+    assert_eq!(read(&granted, 1, 0).unwrap().as_deref(), Some("1 3 0 []"));
 
     let outside = f._tmp.path().join("outside.bin");
     std::fs::write(&outside, b"ungranted").unwrap();

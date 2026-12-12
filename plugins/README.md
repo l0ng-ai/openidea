@@ -436,6 +436,10 @@ are always available. Calling a gated function without its capability returns
 API 1.23.0 is in development on `main`. Use `engines.openidea = "^1.23"` and the
 matching SDK. Plugins for 1.22 and earlier keep working. New in 1.23:
 
+- **Byte ranges in large files.** `host::fs::read_range(path, offset, max)` returns up to
+  16 MiB and the file size using the same grants as `read_bytes`. To follow a growing log,
+  resume at `range.offset + range.data.len() as u64` on the next call.
+
 - **Secrets in HTTP request bodies.** Use `{{secret:<name>}}` in UTF-8 bodies
   for OAuth token exchange and refresh. See [Network and secrets](#network-and-secrets).
 
