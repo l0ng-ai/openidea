@@ -260,7 +260,7 @@ impl Default for GitSettings {
             annotate: GitAnnotateSettings::default(),
             inline_blame: false,
             inline_blame_clickable: true,
-            show_branch_in_project_view: false,
+            show_branch_in_project_view: true,
             sync_branch_operations: true,
             executable: String::new(),
             clone_submodules: true,

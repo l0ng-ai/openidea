@@ -1,11 +1,8 @@
-import type { BranchInfo, FileStatus } from "@/bindings";
+import type { BranchInfo } from "@/bindings";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
-import { tx } from "@/platform/i18n";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { setFileDecorations, type DecorationSegment, type FileDecoration } from "@/workbench/contributions";
-import { rootOf } from "./model";
-import { unfetchedBranch, useVcs, type RepoHead } from "./store";
-import { outgoingCount } from "./syncCommits";
+import { useVcs, type RepoHead } from "./store";
 
 const PROVIDER = "vcs-root-sync";
 const GIT_CHANGE_DELAY_MS = 250;
@@ -22,63 +19,17 @@ const styled = (attr: string, extra: Pick<DecorationSegment, "text"> & Decoratio
   ...extra,
 });
 
-/** Tooltip of the working-tree marker. */
-const changedLabel = (count: number) => tx`${count} changed files`;
-
-export function rootSyncSuffix(info: BranchInfo, changed = 0, unfetched = false): DecorationSegment[] | null {
-  const { head, upstream, behind } = info;
-  const ahead = outgoingCount(info);
-  if (!head) return null;
-  const branchAttr = upstream
-    ? defaultBranch(head)
+/** The branch name shown beside a repository root in the Project view. */
+export function rootBranchSuffix(info: BranchInfo): DecorationSegment | null {
+  if (!info.head) return null;
+  const branchAttr = info.upstream
+    ? defaultBranch(info.head)
       ? "master-with-remote"
       : "tracking-branch"
-    : defaultBranch(head)
+    : defaultBranch(info.head)
       ? "master-without-remote"
       : "local-branch";
-  const branchColor = `var(--git-${branchAttr}, var(--accent))`;
-  const branch: DecorationSegment = styled(branchAttr, { text: head, color: branchColor });
-  const counts: DecorationSegment[] = [];
-  if (ahead > 0)
-    counts.push(
-      styled("branch-changed", {
-        text: String(ahead),
-        icon: "vcs-outgoing",
-        label: tx`${ahead} outgoing commits`,
-        color: "var(--git-branch-changed, var(--accent))",
-      }),
-    );
-  if (upstream && (behind > 0 || unfetched))
-    counts.push(
-      styled("branch-changed", {
-        text: behind > 0 ? String(behind) : "",
-        icon: "vcs-incoming",
-        label: behind > 0 ? tx`${behind} incoming commits` : tx("Remote changes available to fetch"),
-        color: "var(--git-branch-changed, var(--accent))",
-      }),
-    );
-  const tagsColor = "var(--git-head-tags, var(--accent))";
-  const separator = styled("head-tags", {
-    text: "/",
-    color: tagsColor,
-    ...(upstream && counts.length === 0 ? { label: tx`Up to date with ${upstream}` } : {}),
-  });
-  const workingTree: DecorationSegment =
-    changed > 0
-      ? { text: `${changed} Δ`, label: changedLabel(changed), color: "var(--vcs-modified)" }
-      : styled("head-tags", { text: "∅", label: tx("No local changes"), color: tagsColor });
-  return [branch, ...counts, separator, workingTree];
-}
-
-/** Changed files per repository root (each file counted once, in its innermost repository). */
-export function changedByRoot(status: readonly FileStatus[], roots: readonly string[]): Map<string, number> {
-  const out = new Map<string, number>();
-  for (const f of status) {
-    if (f.staged === "ignored" || f.unstaged === "ignored") continue;
-    const root = rootOf(f.path, roots);
-    if (root) out.set(root, (out.get(root) ?? 0) + 1);
-  }
-  return out;
+  return styled(branchAttr, { text: info.head, color: `var(--git-${branchAttr}, var(--accent))` });
 }
 
 async function branchInfoOf(root: string): Promise<[string, BranchInfo] | null> {
@@ -120,9 +71,14 @@ export function installRootSync(): () => void {
     setFileDecorations(PROVIDER, new Map(next));
   };
 
+  /** Like IDEA, the branch shows beside repository roots when several exist; one repository's own
+   * branch only repeats the status bar on its project node, so it stays hidden there. */
+  const shownIn = (available: boolean, roots: readonly string[]) =>
+    available && roots.length > 1 && workflowSettings().vcs.git.showBranchInProjectView;
+
   const update = async () => {
     const { available, roots } = useVcs.getState();
-    if (!available || !workflowSettings().vcs.git.showBranchInProjectView) return publish(new Map());
+    if (!shownIn(available, roots)) return publish(new Map());
     const infos = await Promise.all(roots.map(branchInfoOf));
     const next = new Map<string, BranchInfo>();
     roots.forEach((root, i) => {
@@ -134,18 +90,14 @@ export function installRootSync(): () => void {
     render();
   };
 
-  /** The suffixes from the branches last read and the current working tree status (no git query). */
   const render = () => {
-    const { available, roots, status, unfetched } = useVcs.getState();
-    if (!available || !workflowSettings().vcs.git.showBranchInProjectView) return publish(new Map());
-    const changed = changedByRoot(status, roots);
+    const { available, roots } = useVcs.getState();
+    if (!shownIn(available, roots)) return publish(new Map());
     const next = new Map<string, FileDecoration>();
     for (const root of roots) {
       const info = branches.get(root);
-      const suffix = info
-        ? rootSyncSuffix(info, changed.get(root) ?? 0, !!unfetchedBranch(unfetched, root, info.head, info.trackedTip))
-        : null;
-      if (suffix) next.set(root, { suffix, suffixColor: SUFFIX_COLOR });
+      const branch = info ? rootBranchSuffix(info) : null;
+      if (branch) next.set(root, { suffix: [branch], suffixColor: SUFFIX_COLOR });
     }
     publish(next);
   };
@@ -184,8 +136,6 @@ export function installRootSync(): () => void {
       (prev.remoteBusy && !s.remoteBusy)
     )
       schedule();
-    // The changed-file counts follow the working tree as the status refreshes, without asking git.
-    else if (s.status !== prev.status || s.unfetched !== prev.unfetched) render();
   });
   const offGit = onIdeEvent("vcsChanged", scheduleSoon);
   const offSettings = onWorkflowSettingsChange((s) => s.vcs.git.showBranchInProjectView, schedule);
