@@ -1423,6 +1423,8 @@ export class EditorController implements SlotHost {
     if (!path) return false;
     const untitled = model.path;
     try {
+      if (!(await model.sync.flushDraft()) || model.closed || !model.sync.idle)
+        throw new Error(tx("Untitled files were not saved"));
       const info = await this.manager.backend.saveAs(model.doc, path);
       this.manager.retarget(model, info);
       this.swapUntitledTabs(untitled, info.path);
@@ -2601,9 +2603,6 @@ export class EditorController implements SlotHost {
       };
       this.closeSession = session;
       try {
-        await this.flushUntitledDrafts();
-        if (generation !== this.projectGeneration || this.closeSession !== session)
-          throw new Error("The editor close decision is no longer current");
         for (const d of documents) {
           prepared.push(d);
           this.preparedDocuments.set(d.input.key, d);
