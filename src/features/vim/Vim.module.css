@@ -68,3 +68,19 @@
   padding: 2px 8px;
   height: 28px;
 }
+
+@container settings-content (max-width: 480px) {
+  .header {
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+  .mono,
+  .hint,
+  .table {
+    overflow-wrap: anywhere;
+  }
+  .table td,
+  .table th {
+    padding-inline: var(--space-1);
+  }
+}

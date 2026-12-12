@@ -10012,10 +10012,8 @@ fn listed_session(provider: &str, root: &Path, session: &Value) -> Option<Extern
         .and_then(Value::as_str)
         .and_then(|t| automation::parse_iso_timestamp_ms(t).ok())
         .unwrap_or(0.0);
-    let created_ms = session
-        .get("timeCreated")
-        .and_then(Value::as_str)
-        .and_then(|t| automation::parse_iso_timestamp_ms(t).ok());
+    let created_ms =
+        session.get("timeCreated").and_then(Value::as_str).and_then(|t| automation::parse_iso_timestamp_ms(t).ok());
     Some(ExternalSession {
         provider: provider.to_owned(),
         session_id: session_id.to_owned(),

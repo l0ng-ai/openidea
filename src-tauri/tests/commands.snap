@@ -389,6 +389,7 @@ fs_create_file_bytes                         always             project_host bin
 fs_delete                                    always             project_host bindings async
 fs_delete_with_undo                          always             project_host bindings async
 fs_entry_kind                                always             project_host bindings async
+fs_has_trash                                 always             project_host bindings sync
 fs_open_with_system                          always             desktop      bindings async
 fs_probe                                     always             project_host bindings async
 fs_read_dir                                  always             project_host bindings async

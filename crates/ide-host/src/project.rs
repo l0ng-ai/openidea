@@ -188,6 +188,27 @@ fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_ro
     }
 }
 
+pub(crate) type UntitledBuffers = Vec<(String, String, bool)>;
+
+pub struct OpenedProject {
+    pub project: Arc<Project>,
+    /// The previous and new key of each carried draft. Absent when reusing the same project.
+    pub carried_untitled: Option<BTreeMap<String, String>>,
+}
+
+fn restore_untitled(project: &Project, carried: UntitledBuffers) -> BTreeMap<String, String> {
+    carried
+        .into_iter()
+        .filter_map(|(key, text, dirty)| match project.documents.restore_untitled_buffer(&key, &text, dirty) {
+            Ok(actual) => Some((key, actual)),
+            Err(error) => {
+                tracing::error!(%key, %error, "cannot restore carried untitled draft");
+                None
+            }
+        })
+        .collect()
+}
+
 impl Host {
     /// The project of folder `root` when a window has it open (not LightEdit, not the MCP
     /// server's background project, which a window takes over instead).
@@ -207,6 +228,10 @@ impl Host {
     }
 
     pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<Arc<Project>> {
+        self.open_project_with_untitled(window, root).map(|result| result.project)
+    }
+
+    pub fn open_project_with_untitled(&self, window: &str, root: &Path) -> IdeResult<OpenedProject> {
         let started = std::time::Instant::now();
         let mut lap = started;
         let mut laps: Vec<(&str, u128)> = Vec::new();
@@ -217,9 +242,7 @@ impl Host {
         let root = dunce::canonicalize(root)?;
         let opening = self.opening(window);
         let _opening = opening.lock();
-        // Untitled buffers belong to the window, not a project: they follow it
-        // into the project's fresh document registry.
-        let carried = self.project(window).ok().map(|prev| prev.documents.untitled_buffers()).unwrap_or_default();
+        let mut carried = Vec::new();
         // Reject a damaged manifest before replacing the currently open project.
         let is_workspace = ide_workspace::workspace::Workspace::load(&root)?.is_some();
         // The window reloaded (or asked again) for the project it already has: keep
@@ -237,7 +260,7 @@ impl Host {
                     symbols: status.symbols,
                 });
             }
-            return Ok(current);
+            return Ok(OpenedProject { project: current, carried_untitled: None });
         }
         let background = crate::mcp::BackgroundProjects::is_key(window);
         // One open of a folder at a time, whichever windows ask: the second joins the first.
@@ -246,15 +269,11 @@ impl Host {
         // A project whose last window is leaving meanwhile takes no new one: this opens anew.
         if !background
             && let Some(shared) = self.open_elsewhere(&root)
-            && {
-                self.close_project_detached(window);
-                shared.views.attach(window, (self.window_sink_for)(window))
-            }
+            && shared.views.attach(window, (self.window_sink_for)(window))
         {
+            self.close_project_for_switch(window, &mut carried);
             self.insert_project(window, shared.clone());
-            for (key, text, dirty) in &carried {
-                let _ = shared.documents.restore_untitled_buffer(key, text, *dirty);
-            }
+            let carried_untitled = Some(restore_untitled(&shared, carried));
             let status = shared.index.status();
             if status.indexing {
                 (self.window_sink_for)(window).emit(IdeEvent::IndexState {
@@ -265,21 +284,14 @@ impl Host {
                 });
             }
             tracing::info!(window, root = %root.display(), windows = ?shared.views.windows(), "joined an open project");
-            return Ok(shared);
+            return Ok(OpenedProject { project: shared, carried_untitled });
         }
         // A window takes the root over from the MCP server's background project, whose
         // shutdown the wait below sits out; none opens until this open is over.
         let _claim = (!background).then(|| self.mcp_background.claim(self, &root));
-        self.close_project_detached(window);
         self.wait_detached_closes_for(&root);
         let (views, sink) = self.project_sink(window);
-        // Before anything the project starts: its children get the project's environment.
         let trusted = Arc::new(AtomicBool::new(self.trust.window_trusted(&root)?));
-        let post_start =
-            trusted.load(Ordering::Acquire).then(|| self.environment.project_opened(&root, &sink)).flatten();
-        if trusted.load(Ordering::Acquire) {
-            self.environment.direnv_opened(&root, &sink);
-        }
         let settings = SettingsStore::load(&self.config_dir, Some(&root));
         // Builds may have changed while no watcher was looking.
         ide_build::gradle::forget_build_dirs(&root);
@@ -1048,18 +1060,30 @@ impl Host {
             })
             .collect();
         mark("watcher");
+
+        // The source keeps its documents until fallible destination setup finishes.
+        self.close_project_for_switch(window, &mut carried);
+        self.wait_detached_closes_for(&root);
+        // Start the new project environment after the old remote environment was cleared.
+        let post_start =
+            trusted.load(Ordering::Acquire).then(|| self.environment.project_opened(&root, &sink)).flatten();
+        if trusted.load(Ordering::Acquire) {
+            self.environment.direnv_opened(&root, &sink);
+        }
         {
             let (root, repos, settings, sink) = (root.clone(), repos.clone(), settings.clone(), sink.clone());
             let (build_cache, git_metadata) = (build_cache.clone(), git_metadata.clone());
             let (backends, providers, trust) = (backends.clone(), vcs_providers.clone(), trusted.clone());
             let scan = backend_scan.clone();
             let trusted = trusted.load(Ordering::Acquire);
-            std::thread::Builder::new().name("openidea-vcs-roots".into()).spawn(move || {
+            if let Err(error) = std::thread::Builder::new().name("openidea-vcs-roots".into()).spawn(move || {
                 scan_repositories(&root, &repos, git_metadata.as_deref(), &settings, &sink, &build_cache, trusted);
                 let backend_scan =
                     BackendScan { backends: &backends, providers: &providers, lock: &scan, trusted: &trust };
                 backend_scan.run(&root, &settings, &sink, &build_cache);
-            })?;
+            }) {
+                tracing::warn!(%error, "cannot start repository scan");
+            }
         }
         mark("git");
         tracing::info!("opened {} in window {window} in {} ms {laps:?}", root.display(), started.elapsed().as_millis());
@@ -1193,9 +1217,7 @@ impl Host {
         // Before anything starts a language server or a tool in the project; a trusted project only.
         crate::xcode_env::apply(&project);
         self.insert_project(window, project.clone());
-        for (key, text, dirty) in &carried {
-            let _ = project.documents.restore_untitled_buffer(key, text, *dirty);
-        }
+        let carried_untitled = Some(restore_untitled(&project, carried));
         // A module's sources use the encoding of its POM. Reading the build model can take a while in a
         // large reactor, so it doesn't hold up the window: files it restores before then are decoded again.
         if project.is_trusted() {
@@ -1230,7 +1252,7 @@ impl Host {
             });
         }
         crate::ops::sdk::container_python::ensure(self, &project);
-        Ok(project)
+        Ok(OpenedProject { project, carried_untitled })
     }
 
     /// Database connections, HTTP Client history and coding agents of the project at `root`.
@@ -1451,37 +1473,40 @@ impl Host {
     /// without an index, language servers, repositories or project settings. A
     /// window already in LightEdit keeps its session; only its watchers grow.
     pub fn open_light(&self, window: &str, file: &Path) -> IdeResult<Arc<Project>> {
-        let file = dunce::canonicalize(file)?;
-        if file.is_dir() {
-            return Err(IdeError::invalid(format!("{} is a folder", file.display())));
-        }
-        let dir = file.parent().map(Path::to_path_buf).ok_or_else(|| IdeError::invalid("no parent folder"))?;
-        let watch = dir.clone();
-        self.open_light_in(window, dir, Some(&watch))
+        self.open_light_with_untitled(window, Some(file)).map(|result| result.project)
     }
 
     /// LightEdit without a file (a welcome window's File › New File): rooted
     /// at the user's home folder, watching nothing until a buffer is saved
     /// into a real folder ([`Project::watch_light_dir`]).
     pub fn open_light_empty(&self, window: &str) -> IdeResult<Arc<Project>> {
+        self.open_light_with_untitled(window, None).map(|result| result.project)
+    }
+
+    pub fn open_light_with_untitled(&self, window: &str, file: Option<&Path>) -> IdeResult<OpenedProject> {
+        if let Some(file) = file {
+            let file = dunce::canonicalize(file)?;
+            if file.is_dir() {
+                return Err(IdeError::invalid(format!("{} is a folder", file.display())));
+            }
+            let dir = file.parent().ok_or_else(|| IdeError::invalid("no parent folder"))?;
+            return self.open_light_in(window, dir.to_path_buf(), Some(dir));
+        }
         let dir = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
         self.open_light_in(window, dir, None)
     }
 
-    fn open_light_in(&self, window: &str, dir: PathBuf, watch_dir: Option<&Path>) -> IdeResult<Arc<Project>> {
+    fn open_light_in(&self, window: &str, dir: PathBuf, watch_dir: Option<&Path>) -> IdeResult<OpenedProject> {
         let opening = self.opening(window);
         let _opening = opening.lock();
-        // Untitled buffers belong to the window: they follow it out of a project.
-        let carried = self.project(window).ok().map(|prev| prev.documents.untitled_buffers()).unwrap_or_default();
         if let Ok(current) = self.project(window)
             && current.light
         {
             if let Some(dir) = watch_dir {
                 current.watch_light_dir(dir);
             }
-            return Ok(current);
+            return Ok(OpenedProject { project: current, carried_untitled: None });
         }
-        self.close_project_detached(window);
         if let Some(dir) = watch_dir {
             self.wait_detached_closes_for(dir);
         }
@@ -1587,11 +1612,14 @@ impl Host {
             root: dir,
         });
         tracing::info!("window {window} edits {} without a project", project.root.display());
-        self.insert_project(window, project.clone());
-        for (key, text, dirty) in &carried {
-            let _ = project.documents.restore_untitled_buffer(key, text, *dirty);
+        let mut carried = Vec::new();
+        self.close_project_for_switch(window, &mut carried);
+        if let Some(dir) = watch_dir {
+            self.wait_detached_closes_for(dir);
         }
-        Ok(project)
+        self.insert_project(window, project.clone());
+        let carried_untitled = Some(restore_untitled(&project, carried));
+        Ok(OpenedProject { project, carried_untitled })
     }
 }
 

@@ -339,9 +339,15 @@ pub fn same_file(a: &Path, b: &Path) -> IdeResult<bool> {
     ops::reach_same_file(a, b)
 }
 /// Moves to the OS trash (recoverable), like IDEA's safe delete for files.
-/// Deletes permanently when the trash is unavailable.
+/// When the trash is unavailable (or the system has none, see [`has_trash`]) the item
+/// stays in place and the error is `Unavailable` with `ErrorData::TrashUnavailable`,
+/// its message the reason; [`delete_permanently`] is then the caller's choice.
 pub fn delete(path: &Path) -> IdeResult<()> {
     ops::delete(path, !cfg!(test))
+}
+/// Whether this system has a trash [`delete`] can move items to (none on Android).
+pub fn has_trash() -> bool {
+    ops::has_trash()
 }
 /// Deletes without going through the trash.
 pub fn delete_permanently(path: &Path) -> IdeResult<()> {
@@ -537,6 +543,45 @@ mod tests {
         delete(&f).unwrap();
         assert!(!f.exists());
         assert_eq!(delete(&f).unwrap_err().kind, ide_core::error::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_failed_trash_keeps_the_item_and_says_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("x");
+        fs::write(&f, "1").unwrap();
+        let err = ops::delete_with(&f, true, |_| Err("the volume has no Trash".into())).unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+        assert_eq!(err.data, Some(ide_core::error::ErrorData::TrashUnavailable));
+        assert_eq!(err.message, "the volume has no Trash");
+        assert_eq!(fs::read_to_string(&f).unwrap(), "1");
+
+        let dir = tmp.path().join("d");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        ops::delete_with(&dir, true, |_| Err("no".into())).unwrap_err();
+        assert!(dir.join("sub").is_dir());
+
+        let mut trashed = None;
+        ops::delete_with(&f, true, |p| {
+            trashed = Some(p.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(trashed.as_deref(), Some(f.as_path()));
+    }
+
+    #[test]
+    fn deleting_without_the_trash_is_permanent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("x");
+        fs::write(&f, "1").unwrap();
+        ops::delete_with(&f, false, |_| panic!("the trash is not used")).unwrap();
+        assert!(!f.exists());
+        let dir = tmp.path().join("d");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/y"), "2").unwrap();
+        delete_permanently(&dir).unwrap();
+        assert!(!dir.exists());
     }
 }
 
