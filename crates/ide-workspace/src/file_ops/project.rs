@@ -17,6 +17,10 @@ pub(super) fn delete(path: &Path) -> Option<IdeResult<()>> {
     assets::project_root(path).map(|_| assets::delete(path))
 }
 
+pub(super) fn delete_permanently(path: &Path) -> Option<IdeResult<()>> {
+    assets::project_root(path).map(|_| assets::delete_permanently(path))
+}
+
 pub(super) fn deletion_paths(path: &Path) -> Option<IdeResult<Vec<PathBuf>>> {
     assets::project_root(path).map(|_| assets::deletion_paths(path))
 }

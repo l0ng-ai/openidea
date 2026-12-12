@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 
 // Older records include undeclared reactor test outputs even in runtime classpaths, and
-// reactor modules a module only needs as `provided` (#9537).
-const CLASSPATH_CACHE_VERSION: u32 = 2;
+// reactor modules a module only needs as `provided` (#9537), or lack system-scope jars.
+const CLASSPATH_CACHE_VERSION: u32 = 3;
 const GRADLE_COMPILE_CP_INIT_SCRIPT: &str = include_str!("../gradle-compile-cp.init.gradle");
 
 pub(super) fn is_java_file(file: &Path) -> IdeResult<String> {
@@ -390,7 +390,8 @@ fn classpath(
     Ok(with_system_classpath(root, model, &target.module, classpath))
 }
 
-/// The classpath of each of `targets` (modules of one reactor) from one Maven probe.
+/// The classpath of each of `targets` (modules of one reactor) from one Maven probe, or two
+/// when only Maven can tell their system-scope jars.
 fn classpaths(
     root: &Path,
     model: &BuildModel,
@@ -399,6 +400,42 @@ fn classpaths(
     compile_first: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<Vec<String>> {
+    let probe = run_probe(root, targets, scope, compile_first, cancel)?;
+    let mut classpaths: Vec<String> =
+        targets.iter().map(|target| target_classpath(root, model, target, scope, &probe)).collect::<IdeResult<_>>()?;
+    // Maven's runtime scope leaves system-scope dependencies out; its other scopes have them.
+    if scope == "runtime" {
+        let needs_maven = |target: &SingleFileTarget| {
+            model
+                .maven
+                .iter()
+                .flat_map(|m| &m.projects)
+                .any(|p| p.maven_system_paths && root.join(&p.dir) == target.module)
+        };
+        let (indices, system): (Vec<usize>, Vec<&SingleFileTarget>) =
+            targets.iter().copied().enumerate().filter(|(_, target)| needs_maven(target)).unzip();
+        if !system.is_empty() {
+            let probe = run_probe(root, &system, "system", compile_first, cancel)?;
+            for (i, target) in indices.into_iter().zip(system) {
+                let entries = probe_entries(target, &probe)?;
+                classpaths[i] = join_classpath(
+                    std::env::split_paths(&classpaths[i]).map(|p| p.to_string_lossy().into_owned()).chain(entries),
+                );
+            }
+        }
+    }
+    Ok(classpaths)
+}
+
+/// Runs `dependency:build-classpath` for `targets`; returns the file, relative to each
+/// module, it wrote that module's dependencies of `scope` to.
+fn run_probe(
+    root: &Path,
+    targets: &[&SingleFileTarget],
+    scope: &str,
+    compile_first: bool,
+    cancel: &CancellationToken,
+) -> IdeResult<String> {
     let top = &targets[0].top;
     // Each module writes its own result. Concurrent probes for different scopes need distinct files.
     let probe = format!("target/ide-{scope}-cp.txt");
@@ -445,7 +482,7 @@ fn classpaths(
         let tail = tail.iter().rev().take(5).rev().cloned().collect::<Vec<_>>().join("\n");
         return Err(IdeError::internal(format!("cannot resolve the compile classpath:\n{tail}")));
     }
-    targets.iter().map(|target| target_classpath(root, model, target, scope, &probe)).collect()
+    Ok(probe)
 }
 
 /// The classpath of `target` after a probe: its reactor class directories, then
@@ -488,14 +525,19 @@ fn target_classpath(
             }
         }
     }
+    entries.extend(probe_entries(target, probe)?);
+    Ok(join_classpath(entries))
+}
+
+/// The classpath entries a probe wrote for `target`.
+fn probe_entries(target: &SingleFileTarget, probe: &str) -> IdeResult<Vec<String>> {
     // With `-am` every visited module writes its own file; only this module's counts.
     let cp_file = target.module.join(probe);
     let content = fs::read_to_string(&cp_file).map_err(|e| {
         IdeError::internal(format!("cannot resolve the compile classpath: {} ({e})", cp_file.display()))
     })?;
     let separator = if cfg!(windows) { ';' } else { ':' };
-    entries.extend(content.split([separator, '\n', '\r']).map(str::trim).filter(|e| !e.is_empty()).map(str::to_owned));
-    Ok(join_classpath(entries))
+    Ok(content.split([separator, '\n', '\r']).map(str::trim).filter(|e| !e.is_empty()).map(str::to_owned).collect())
 }
 
 /// The `javac` step compiling `file` into `target`'s output directory.
@@ -1278,6 +1320,73 @@ done
         assert!(
             test_step.args.windows(2).any(|w| w == ["-d", &root.join("app/build/classes/java/test").to_string_lossy()])
         );
+    }
+
+    /// Maven's runtime scope leaves system-scope jars out. The POM reader adds those it can
+    /// resolve; Maven is asked for the others, and only then.
+    #[cfg(unix)]
+    #[test]
+    fn launch_runtime_classpath_asks_maven_for_system_jars_the_model_cannot_resolve() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let system = |path: &str| {
+            format!(
+                "<dependencies><dependency><groupId>local</groupId><artifactId>tools</artifactId><version>1</version>\
+                <scope>system</scope><systemPath>{path}</systemPath></dependency></dependencies>"
+            )
+        };
+        let profile = format!(
+            "<profiles><profile><id>jdk</id><activation><jdk>[9,)</jdk></activation>{}</profile></profiles>",
+            system("${project.basedir}/tools.jar")
+        );
+        for (body, probes) in [
+            (system("${java.home}/../lib/tools.jar"), "runtime system"),
+            (profile, "runtime system"),
+            (system("${project.basedir}/local.jar"), "runtime"),
+            (String::new(), "runtime"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(dir.path()).unwrap();
+            write(
+                &root,
+                "pom.xml",
+                &format!(
+                    "<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version>{body}</project>"
+                ),
+            );
+            write(&root, "src/main/java/demo/Main.java", "class Main {}");
+            write(&root, "tools.jar", "");
+            write(
+                &root,
+                "mvnw",
+                &probe_script(
+                    r#"mkdir -p target/classes
+case "$*" in
+    *-DincludeScope=system*) echo system >> scopes.txt; printf "$PWD/tools.jar" > "$probe";;
+    *-DincludeScope=runtime*) echo runtime >> scopes.txt; : > "$probe";;
+esac
+"#,
+                ),
+            );
+            fs::set_permissions(root.join("mvnw"), fs::Permissions::from_mode(0o755)).unwrap();
+            let cache = root.join("cache");
+            let model = crate::load(&root, &cache, None);
+            let cancel = CancellationToken::new();
+            let launch = || module_classpath(&root, &model, &root, false, None, &cache, &cancel).unwrap();
+            let cp = launch();
+            let scopes = || {
+                fs::read_to_string(root.join("scopes.txt")).unwrap().split_whitespace().collect::<Vec<_>>().join(" ")
+            };
+            assert_eq!(scopes(), probes, "{body}");
+            assert_eq!(
+                std::env::split_paths(&cp).any(|p| p == root.join("tools.jar")),
+                probes.ends_with("system"),
+                "{cp}"
+            );
+            // The cached classpath has the jar too.
+            assert_eq!(launch(), cp);
+            assert_eq!(scopes(), probes, "{body}");
+        }
     }
 
     /// A launch runs Maven's runtime classpath, which leaves `provided` out: the container

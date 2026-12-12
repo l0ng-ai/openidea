@@ -966,6 +966,25 @@ pub enum Target<'p> {
     File(&'p Path),
 }
 
+fn module_reactor<'a>(root: &Path, model: &'a BuildModel, module: &Path) -> Option<Reactor<'a>> {
+    let rel = module.strip_prefix(root).unwrap_or(module).to_string_lossy().replace('\\', "/");
+    if let Some(m) = &model.maven
+        && let Some(top) = maven_reactor_dir(m, &rel)
+    {
+        return Some(Reactor::Maven(top));
+    }
+    model.gradle_for_module(root, module).map(Reactor::Gradle)
+}
+
+/// The module's production output in the IDE build, separate from dependency and test outputs.
+pub fn recorded_main_output(root: &Path, cache: &Path, model: &BuildModel, module: &Path) -> Option<PathBuf> {
+    let top = module_reactor(root, model, module)?;
+    let dir = model::reactor_dir(cache, &top.key());
+    let reactor = model::read_model(&dir.join("model.json")).ok()?;
+    let project = reactor.projects.into_iter().find(|p| p.dir == module)?;
+    Some(project.main.output)
+}
+
 impl JavaBuild<'_> {
     /// Builds what the launch of `module` runs (its main or test classes and the reactor
     /// projects they depend on) and returns the classpath to run it with.
@@ -982,18 +1001,11 @@ impl JavaBuild<'_> {
 
     /// The Maven reactor or Gradle build of the module holding `path`, and the module's folder.
     fn reactor_and_module(&self, path: &Path) -> Option<(Reactor<'_>, PathBuf)> {
-        let rel = |dir: &Path| dir.strip_prefix(self.root).unwrap_or(dir).to_string_lossy().replace('\\', "/");
         // The deepest project folder holding it, of either build tool.
         let maven = self.model.maven.iter().flat_map(|m| m.projects.iter().map(|p| subdir(self.root, &p.dir)));
         let gradle = self.model.gradle.iter().flat_map(|g| g.projects.iter().map(|p| subdir(self.root, &p.dir)));
         let dir = maven.chain(gradle).filter(|dir| path.starts_with(dir)).max_by_key(|dir| dir.components().count())?;
-        if let Some(m) = &self.model.maven
-            && let Some(top) = maven_reactor_dir(m, &rel(&dir))
-        {
-            return Some((Reactor::Maven(top), dir));
-        }
-        let g = self.model.gradle_for_module(self.root, &dir)?;
-        Some((Reactor::Gradle(g), dir))
+        Some((module_reactor(self.root, self.model, &dir)?, dir))
     }
 
     fn reactor_of(&self, module: &Path) -> Option<Reactor<'_>> {

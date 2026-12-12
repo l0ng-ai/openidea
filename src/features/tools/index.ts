@@ -18,7 +18,6 @@ import {
 import { installCssModulesHint } from "./cssModules";
 import { installXcodeBspHint } from "./xcodeBsp";
 import { installStyledTemplatesHint } from "./styledTemplates";
-import { activateSettingsPages } from "./settingsPages";
 import {
   installTool,
   loadToolUpdates,
@@ -40,7 +39,6 @@ function lookForToolUpdatesLater(): () => void {
 
 export function activate(): () => void {
   const disposers = [
-    activateSettingsPages(),
     registerActions([
       {
         id: "tools.promptInstall",

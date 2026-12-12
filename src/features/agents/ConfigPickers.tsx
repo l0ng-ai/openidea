@@ -355,7 +355,7 @@ function PhoneConfigPickers({
         onClick={() => setPage("settings")}
       >
         <Icon name={providerIcon(provider ?? "")} size={16} />
-        <span>{name}</span>
+        <span>{access && model?.current === "default" ? tx("Default") : name}</span>
         <Icon name="chevron-down" size={12} />
       </button>
       {access && (

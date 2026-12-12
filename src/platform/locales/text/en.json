@@ -503,6 +503,7 @@
   "Resize font preview": "Resize font preview",
   "Table actions": "Table actions",
   "Table pages": "Table pages",
+  "Enable mnemonics in menu": "Enable mnemonics in menu",
   "Resize language server panes": "Resize language server panes",
   "Resize file type panes": "Resize file type panes",
   "Resize file template panes": "Resize file template panes",
@@ -5704,6 +5705,7 @@
   "Server disconnected": "Server disconnected",
   "Server exited with code {exitCode}": "Server exited with code {exitCode}",
   "Undeploying {name} ({contextPath})…": "Undeploying {name} ({contextPath})…",
+  "Tomcat application reload requested": "Tomcat application reload requested",
   "Redeploying {name} ({contextPath})…": "Redeploying {name} ({contextPath})…",
   "Select Service Item": "Select Service Item",
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat did not confirm the deployment change for {name}.",
@@ -6625,5 +6627,12 @@
   "Tests ({passed}/{total})": "Tests ({passed}/{total})",
   "Passed": "Passed",
   "Empty: uses {autoPath}. Applies to new sessions.": "Empty: uses {autoPath}. Applies to new sessions.",
-  "Installed by OpenIDEA": "Installed by OpenIDEA"
+  "Installed by OpenIDEA": "Installed by OpenIDEA",
+  "Items are deleted permanently.": "Items are deleted permanently.",
+  "Delete Permanently": "Delete Permanently",
+  "Can't move '{name}' to the Trash: {reason}. Delete it permanently?": "Can't move '{name}' to the Trash: {reason}. Delete it permanently?",
+  "Can't move {count} items to the Trash: {reason}. Delete them permanently?": "Can't move {count} items to the Trash: {reason}. Delete them permanently?",
+  "This server's version may delete permanently if the Trash is unavailable. Update the server to be asked first.": "This server's version may delete permanently if the Trash is unavailable. Update the server to be asked first.",
+  "This host has no Trash: the existing file is deleted permanently.": "This host has no Trash: the existing file is deleted permanently.",
+  "Excluded by {source}": "Excluded by {source}"
 }
