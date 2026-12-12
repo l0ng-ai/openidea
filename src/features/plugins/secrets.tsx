@@ -46,36 +46,42 @@ function SecretRow({
     }
   };
   return (
-    <li className={styles.item}>
-      <span className={styles.itemMain} title={decl.description ?? undefined}>
-        {decl.label}
-      </span>
-      {isSet ? <Badge tone="success">{tx("Stored")}</Badge> : <Badge tone="neutral">{tx("Not set")}</Badge>}
-      <Input
-        type="password"
-        value={value}
-        disabled={busy}
-        placeholder={isSet ? "Replace…" : "Value"}
-        aria-label={tx`Value of ${decl.label}`}
-        onChange={(e) => setValue(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && value) void save(value);
-        }}
-      />
-      <Button size="small" variant="ghost" disabled={busy || !value} onClick={() => void save(value)}>
-        <T>Save</T>
-      </Button>
-      {isSet && (
-        <Button
-          size="small"
-          variant="ghost"
+    <li className={styles.secretRow}>
+      <div className={styles.secretInfo}>
+        <span title={decl.description ?? undefined}>{decl.label}</span>
+        <Badge className={styles.secretStatus} tone={isSet ? "success" : "neutral"}>
+          {isSet ? tx("Stored") : tx("Not set")}
+        </Badge>
+      </div>
+      <div className={styles.secretControls}>
+        <Input
+          type="password"
+          value={value}
           disabled={busy}
-          onClick={() => void save(null)}
-          aria-label={tx`Remove ${decl.label}`}
-        >
-          <T>Remove</T>
+          placeholder={isSet ? "Replace…" : "Value"}
+          aria-label={tx`Value of ${decl.label}`}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            if (value && !e.repeat) void save(value);
+          }}
+        />
+        <Button size="small" variant="ghost" disabled={busy || !value} onClick={() => void save(value)}>
+          <T>Save</T>
         </Button>
-      )}
+        {isSet && (
+          <Button
+            size="small"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => void save(null)}
+            aria-label={tx`Remove ${decl.label}`}
+          >
+            <T>Remove</T>
+          </Button>
+        )}
+      </div>
       {error && (
         <span className={styles.error} role="alert">
           {error}

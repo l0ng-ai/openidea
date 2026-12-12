@@ -60,3 +60,39 @@ test("Plugin management keeps the selected details reachable when Settings narro
   await expect(filter).toHaveValue("Harbor");
   await expect(settings.getByRole("heading", { name: "Harbor Night Theme", exact: true })).toBeVisible();
 });
+
+test("plugin secrets keep their labels, status and actions visible in narrow details", async ({ workbench: page }) => {
+  const label = "Personal access token for merge requests";
+  await page.evaluate(async (label) => {
+    const path = "/src/features/plugins/backend.ts";
+    const { createMemoryPluginsBackend, setPluginsBackend } = await import(/* @vite-ignore */ path);
+    const backend = createMemoryPluginsBackend();
+    const { plugins } = await backend.list();
+    const pluginId = "review";
+    const plugin = { ...plugins[0], id: pluginId, name: "Review", contributions: [{ point: "secrets", label }] };
+    const ui = [{ pluginId, point: "secrets", key: "token", decl: { name: "token", label } }];
+    setPluginsBackend({ ...backend, list: async () => ({ plugins: [plugin], activeTheme: null, ui }) });
+  }, label);
+  await page.setViewportSize({ width: 960, height: 760 });
+  await page.keyboard.press("Meta+,");
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("treeitem", { name: "Plugins", exact: true }).click();
+  await settings.getByRole("tab", { name: "Installed", exact: true }).click();
+  const secrets = settings.getByRole("list", { name: "Secrets" });
+  const input = secrets.getByLabel(`Value of ${label}`);
+  await input.fill("fixture");
+  await input.press("Enter");
+  await expect(secrets.getByText("Stored")).toBeVisible();
+  await expect(secrets.getByRole("button", { name: "Save" })).toBeVisible();
+  await expect(secrets.getByRole("button", { name: `Remove ${label}` })).toBeVisible();
+  await expect(input).toHaveValue("");
+  const fields = [secrets, secrets.getByText(label, { exact: true }), secrets.getByText("Stored")];
+  await Promise.all(
+    fields.map(async (item) => {
+      await expect(item).toBeVisible();
+      expect(await item.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(
+        true,
+      );
+    }),
+  );
+});
