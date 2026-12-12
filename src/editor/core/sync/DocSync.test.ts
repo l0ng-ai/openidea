@@ -31,6 +31,7 @@ class FakeServer {
   /** Snapshots still to reject (a transient IPC or remote-host failure). */
   failSnapshots = 0;
   failNext: unknown = null;
+  loseNextAck = false;
   constructor(public text: string) {}
 
   transport = {
@@ -49,7 +50,11 @@ class FakeServer {
             return;
           }
           this.text = apply(this.text, changes);
-          resolve(++this.version);
+          this.version++;
+          if (this.loseNextAck) {
+            this.loseNextAck = false;
+            reject(new Error("edit acknowledgement lost"));
+          } else resolve(this.version);
         });
       }),
     snapshot: async () => {
@@ -93,7 +98,7 @@ async function flushMicrotasks() {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 }
 
-function setup(initial: string) {
+function setup(initial: string, keepLocalOnResync = false) {
   const server = new FakeServer(initial);
   const view = { text: Text.of(initial.split("\n")) };
   const scheduled: Array<() => void> = [];
@@ -103,6 +108,7 @@ function setup(initial: string) {
     }),
     onDiscarded: vi.fn(),
     onError: vi.fn(),
+    keepLocalOnResync: () => keepLocalOnResync,
   };
   const sync = new DocSync(0, initial, server.transport, host, (fn) => scheduled.push(fn));
   const type = (from: number, to: number, insert: string) => {
@@ -115,6 +121,70 @@ function setup(initial: string) {
 }
 
 describe("DocSync", () => {
+  it.each([0, 1])(
+    "resends only the buffered edit after a lost acknowledgement and %s failed snapshots",
+    async (fail) => {
+      const { server, view, sync, type, frame, host } = setup("base", true);
+      server.loseNextAck = true;
+      server.failSnapshots = fail;
+      type(0, 0, "local ");
+      frame();
+      type(10, 10, " draft");
+      const attempt = sync.whenIdle();
+      await server.processAll();
+      await attempt;
+      const retry = sync.whenIdle();
+      await flushMicrotasks();
+      await server.processAll();
+      await retry;
+      expect(view.text.toString()).toBe("local base draft");
+      expect(server.text).toBe("local base draft");
+      expect(server.edits).toEqual([
+        { base: 0, changes: [{ from: 0, to: 0, insert: "local " }] },
+        { base: 1, changes: [{ from: 10, to: 10, insert: " draft" }] },
+      ]);
+      expect(sync.acked).toBe(2);
+      expect(sync.idle).toBe(true);
+      expect(host.onDiscarded).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the draft pending when later snapshot revisions cannot confirm the first edit", async () => {
+    const { server, view, sync, type, frame } = setup("base", true);
+    server.loseNextAck = true;
+    type(0, 0, "local ");
+    frame();
+    type(10, 10, " draft");
+    const attempt = sync.flushDraft();
+    server.step();
+    server.patch([{ from: 0, to: 0, insert: "remote " }]);
+    expect(await attempt).toBe(false);
+    expect(await sync.flushDraft()).toBe(false);
+    expect(view.text.toString()).toBe("local base draft");
+    expect(server.text).toBe("remote local base");
+    expect(server.edits).toHaveLength(1);
+  });
+
+  it("keeps both rejected draft edits and changes from another view in the recovery snapshot", async () => {
+    const { server, view, sync, type, frame, host } = setup("base", true);
+    type(0, 0, "local ");
+    frame();
+    type(10, 10, " draft");
+    server.patch([{ from: 0, to: 0, insert: "remote " }]);
+    server.failNext = new Error("edit request failed");
+    const attempt = sync.whenIdle();
+    server.step();
+    await attempt;
+    expect(view.text.toString()).toBe("local remote base draft");
+    expect(sync.idle).toBe(false);
+    expect(host.onDiscarded).not.toHaveBeenCalled();
+    const retry = sync.whenIdle();
+    await server.processAll();
+    await retry;
+    expect(server.text).toBe(view.text.toString());
+    expect(sync.idle).toBe(true);
+  });
+
   it("coalesces a burst of keystrokes into one ordered edit per frame", async () => {
     const { server, view, sync, type, frame } = setup("hello");
     type(5, 5, " ");

@@ -184,7 +184,7 @@ jobs:
 
   ios:
     needs: version
-    # Xcode 26: App Store Connect takes only builds made with the iOS 26 SDK.
+    # Select Xcode 27 or later before April 2027 for App Store Connect (see mobile/README.md).
     runs-on: macos-26
     timeout-minutes: 90
     steps:

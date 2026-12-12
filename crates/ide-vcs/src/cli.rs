@@ -302,6 +302,59 @@ fn restrict_repository_programs(cmd: &mut Command) {
 /// writes HEAD's subject into its own message in that encoding.
 pub(crate) const UTF8_LOG_OUTPUT: [&str; 2] = ["-c", "i18n.logOutputEncoding=UTF-8"];
 
+/// Adds git arguments. On Windows an MSYS2 or Cygwin `git.exe` (`msys64\usr\bin\git.exe`) expands
+/// unquoted wildcards, braces and quotes itself, turning `main^{commit}` into `main^commit`,
+/// `*.rs` into file names and `don't` into `dont`, so those arguments are always quoted; any
+/// other `git.exe` reads them the same.
+fn add_args<I, S>(cmd: &mut Command, args: I) -> &mut Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    for arg in args {
+        let arg = arg.as_ref();
+        #[cfg(windows)]
+        if let Some(quoted) = arg.to_str().and_then(quoted_against_globbing) {
+            use std::os::windows::process::CommandExt;
+            cmd.raw_arg(quoted);
+            continue;
+        }
+        cmd.arg(arg);
+    }
+    cmd
+}
+
+/// `arg` in double quotes (the Windows command-line rules) when Cygwin would glob it unquoted.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn quoted_against_globbing(arg: &str) -> Option<String> {
+    // The characters that make Cygwin's `globify` rewrite a word.
+    if !arg.starts_with('~') && !arg.contains(['?', '*', '[', '"', '\'', '(', ')', '{', '}']) {
+        return None;
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                backslashes = 0;
+            }
+        }
+        if c != '\\' {
+            out.push(c);
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    Some(out)
+}
+
 /// Builds a `git` command with the environment every invocation needs.
 pub(crate) fn command(root: &Path) -> IdeResult<Command> {
     command_with_transport(root, false)
@@ -440,7 +493,7 @@ fn run_raw_env_once(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.args(args)
+    add_args(&mut cmd, args)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -679,7 +732,7 @@ fn run_capture(
         Credentials::Interactive | Credentials::SettingsSync { prompts: true } => {}
         Credentials::Saved | Credentials::SettingsSync { prompts: false } => suppress_credential_prompts(&mut cmd),
     }
-    cmd.args(args).envs(env.iter().copied());
+    add_args(&mut cmd, args).envs(env.iter().copied());
     let refresh = IndexRefresh::before(root, args, env);
     let mut session = CommandSession::start(&mut cmd);
     let out = capture_command(cmd, stdin, cancel, max, "git")?;
@@ -871,7 +924,7 @@ pub(crate) fn run_cancellable_lines(
         return Err(IdeError::cancelled());
     }
     let mut cmd = command(root)?;
-    cmd.args(args);
+    add_args(&mut cmd, args);
     let mut session = CommandSession::start(&mut cmd);
     let out = capture_with_stdout(cmd, None, cancel, StdoutSink::Lines(on_line), STDERR_MAX, false, "git")?;
     session.finish(out.code == Some(0), &String::from_utf8_lossy(&out.stderr));
@@ -1033,7 +1086,7 @@ fn run_streaming_command(
     if silent {
         suppress_credential_prompts(&mut cmd);
     }
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    add_args(&mut cmd, args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     own_group(&mut cmd);
     tracing::debug!(?args, "git (streaming)");
     let mut session = CommandSession::start(&mut cmd);
@@ -1171,6 +1224,50 @@ fn spawn_reader(
         flush(&mut pending);
         let _ = tx.send(Event::Closed);
     })
+}
+
+#[cfg(test)]
+mod glob_quoting_tests {
+    use super::quoted_against_globbing as quoted;
+
+    #[test]
+    fn arguments_cygwin_would_glob_are_quoted() {
+        assert_eq!(quoted("refs/heads/main^{commit}").as_deref(), Some(r#""refs/heads/main^{commit}""#));
+        assert_eq!(quoted("@{u}..HEAD").as_deref(), Some(r#""@{u}..HEAD""#));
+        assert_eq!(quoted("*.rs").as_deref(), Some(r#""*.rs""#));
+        assert_eq!(quoted("a[1]?").as_deref(), Some(r#""a[1]?""#));
+        assert_eq!(quoted("don't (yet)").as_deref(), Some(r#""don't (yet)""#));
+        assert_eq!(quoted("~/notes").as_deref(), Some(r#""~/notes""#));
+        // Backslashes stay literal except before a quote and at the end (Windows rules).
+        assert_eq!(quoted(r"C:\src\*.rs").as_deref(), Some(r#""C:\src\*.rs""#));
+        assert_eq!(quoted(r"x{1}\").as_deref(), Some(r#""x{1}\\""#));
+        assert_eq!(quoted(r#"say "{hi}""#).as_deref(), Some(r#""say \"{hi}\"""#));
+        assert_eq!(quoted(r#"a\"{b}"#).as_deref(), Some(r#""a\\\"{b}""#));
+        // Nothing to expand: left to the standard quoting.
+        for plain in ["rev-parse", "--verify", "HEAD~2", "refs/heads/feature/x", r"C:\a b\c", "a~b", ""] {
+            assert_eq!(quoted(plain), None, "{plain}");
+        }
+    }
+
+    /// The quoted form reaches a program as the original argument.
+    #[cfg(windows)]
+    #[test]
+    fn quoted_arguments_reach_git_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = |args: &[&str]| {
+            let mut cmd = std::process::Command::new("git");
+            cmd.current_dir(dir.path());
+            super::add_args(&mut cmd, args);
+            let out = cmd.output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        ok(&["init", "-q"]);
+        ok(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "{x} * don't"]);
+        let head = ok(&["rev-parse", "HEAD"]);
+        assert_eq!(ok(&["rev-parse", "--verify", "HEAD^{commit}"]), head);
+        assert_eq!(ok(&["log", "-1", "--format=%s"]), "{x} * don't");
+    }
 }
 
 #[cfg(test)]
