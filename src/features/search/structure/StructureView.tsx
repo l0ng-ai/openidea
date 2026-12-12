@@ -34,6 +34,7 @@ import {
 } from "./outline";
 import {
   getOutlineNodes,
+  isMarkdownOutline,
   releaseInheritedMembers,
   requestInheritedMembers,
   useStructureExpansion,
@@ -116,7 +117,7 @@ function SymbolRow({
   dim?: boolean;
 }) {
   const path = useOutline((s) => s.path);
-  const markdown = useOutline((s) => s.language === "markdown" || s.language === "mdx");
+  const markdown = useOutline(isMarkdownOutline);
   return (
     <span className={clsx(styles.node, dim && styles.ancestor, node.inherited && styles.inherited)}>
       {markdown ? null : node.item.kind === "widget" ? (
@@ -148,7 +149,7 @@ export function StructureView() {
   const autoscroll = useStructureOptions((s) => s.autoscrollFromSource);
   const caret = useTracking((s) => s.caret);
   const shownLine = useShownLine(path);
-  const markdown = useOutline((s) => s.language === "markdown" || s.language === "mdx");
+  const markdown = useOutline(isMarkdownOutline);
   const expansion = useStructureExpansion();
   const nodes = useOutlineNodes(true);
   const tree = useRef<TreeHandle>(null);
@@ -229,11 +230,13 @@ export function StructureView() {
 }
 
 export function StructureHeaderActions() {
+  const markdown = useOutline(isMarkdownOutline);
   const inheritedSupported = useOutline((s) => s.inheritedSupported);
   const flutter = useOutline((s) => s.flutter);
   const items = useOutline((s) => s.flutter ?? s.items);
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  const showMenu = open && !markdown;
   const narrowed = useStructureOptions(
     (s) =>
       s.alphabetical ||
@@ -251,15 +254,16 @@ export function StructureHeaderActions() {
         title="View Options"
         size="small"
         iconSize={16}
-        pressed={narrowed}
+        disabled={markdown}
+        pressed={!markdown && narrowed}
         aria-haspopup="menu"
-        aria-expanded={open}
+        aria-expanded={showMenu}
         onClick={() => setOpen((value) => !value)}
       />
       <Menu
-        open={open}
+        open={showMenu}
         anchor={anchor}
-        items={open ? viewOptionItems(items ?? [], !!flutter, inheritedSupported) : []}
+        items={showMenu ? viewOptionItems(items ?? [], !!flutter, inheritedSupported) : []}
         onClose={() => setOpen(false)}
         placement="bottom-end"
         aria-label="View Options"
@@ -309,6 +313,7 @@ function FileStructureDialog() {
   const path = useOutline((s) => s.path);
   const items = useOutline((s) => s.items);
   const loading = useOutline((s) => s.loading);
+  const markdown = useOutline(isMarkdownOutline);
   const alphabetical = useStructureOptions((s) => s.alphabetical);
   const narrowDown = useStructureOptions((s) => s.narrowDown);
   const showFields = useStructureOptions((s) => s.showFields);
@@ -531,12 +536,16 @@ function FileStructureDialog() {
           placement="bottom-end"
           aria-label={tx("View Options")}
           items={[
-            {
-              label: "Sort Alphabetically",
-              checked: alphabetical,
-              run: () => useStructureOptions.setState({ alphabetical: !alphabetical }),
-            },
-            { kind: "separator" },
+            ...(!markdown
+              ? ([
+                  {
+                    label: "Sort Alphabetically",
+                    checked: alphabetical,
+                    run: () => useStructureOptions.setState({ alphabetical: !alphabetical }),
+                  },
+                  { kind: "separator" },
+                ] satisfies MenuItem[])
+              : []),
             {
               label: "Narrow down on typing",
               checked: narrowDown,

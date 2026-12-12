@@ -59,6 +59,35 @@ describe("Structure outline", () => {
   afterEach(() => {
     cleanup();
     useStructureExpansion.setState({ path: null, keys: new Set() });
+    useStructureOptions.setState({ alphabetical: false });
+  });
+
+  it.each(["markdown", "mdx"])("keeps %s headings in document order with sorting enabled", (language) => {
+    useOutline.setState({
+      path,
+      doc: 1,
+      language,
+      items: [section("Zebra", 0, [section("Zebra section", 1), section("Apple section", 2)]), section("Apple", 10)],
+      flutter: null,
+      loading: false,
+      error: null,
+    });
+    useStructureOptions.setState({ alphabetical: true, autoscrollFromSource: false });
+    render(
+      <>
+        <StructureHeaderActions />
+        <StructureView />
+      </>,
+    );
+
+    expect(screen.getAllByRole("treeitem").map((row) => row.textContent)).toEqual([
+      "Zebra",
+      "Zebra section",
+      "Apple section",
+      "Apple",
+    ]);
+    expect(screen.getByRole("button", { name: "View Options" })).toBeDisabled();
+    expect(useStructureOptions.getState().alphabetical).toBe(true);
   });
 
   it("starts with the first two Markdown heading tiers and allows expanding deeper headings", () => {

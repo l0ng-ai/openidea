@@ -51,6 +51,9 @@ export const useOutline = create<OutlineState>(() => ({
   inherited: null,
 }));
 
+export const isMarkdownOutline = (state: Pick<OutlineState, "language">) =>
+  state.language === "markdown" || state.language === "mdx";
+
 const IDLE_MS = 500;
 let consumers = 0;
 let stop: (() => void) | null = null;
@@ -316,32 +319,44 @@ function outlineNodes(
   flutter: OutlineState["flutter"],
   inherited: OutlineState["inherited"],
   options: ReturnType<typeof outlinePreferences>,
+  markdown: boolean,
 ) {
   const nodes = sortOutline(
     applyViewFilter(withInherited(keyOutline(flutter ?? items ?? []), options.showInherited ? inherited : null), {
       fields: options.showFields,
       nonPublic: options.showNonPublic,
     }),
-    options.alphabetical,
-    options.sortByVisibility,
+    !markdown && options.alphabetical,
+    !markdown && options.sortByVisibility,
   );
   return flutter && options.showOnlyWidgets ? onlyWidgets(nodes) : nodes;
 }
 
 /** Snapshot builder for query-event transitions, which cannot call hooks. */
 export function getOutlineNodes(widgets = false, overrides?: Partial<OutlinePreferences>) {
-  const { items, flutter, inheritedSupported, inherited } = useOutline.getState();
+  const state = useOutline.getState();
+  const { items, flutter, inheritedSupported, inherited } = state;
   const options = { ...outlinePreferences(useStructureOptions.getState()), ...overrides };
-  return outlineNodes(items, widgets ? flutter : null, inheritedSupported ? inherited : null, options);
+  return outlineNodes(
+    items,
+    widgets ? flutter : null,
+    inheritedSupported ? inherited : null,
+    options,
+    isMarkdownOutline(state),
+  );
 }
 
 export function useOutlineNodes(widgets = false, overrides?: Partial<OutlinePreferences>) {
   const items = useOutline((s) => s.items);
   const flutter = useOutline((s) => (widgets ? s.flutter : null));
   const inherited = useOutline((s) => (s.inheritedSupported ? s.inherited : null));
+  const markdown = useOutline(isMarkdownOutline);
   const options = useStructureOptions(useShallow(outlinePreferences));
   const effective = useMemo(() => (overrides ? { ...options, ...overrides } : options), [options, overrides]);
-  return useMemo(() => outlineNodes(items, flutter, inherited, effective), [items, flutter, inherited, effective]);
+  return useMemo(
+    () => outlineNodes(items, flutter, inherited, effective, markdown),
+    [items, flutter, inherited, effective, markdown],
+  );
 }
 
 export function useStructureHeaderMenu(): MenuItem[] {
