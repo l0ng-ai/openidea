@@ -47,3 +47,37 @@ test("the scrollbar thumb shows over a mark the height of the lane (#1014)", asy
   await scroller.evaluate((s) => (s.scrollTop = s.scrollHeight));
   await expect.poll(top).toBeGreaterThan(before + 100);
 });
+
+test("overview marks and vertical scrollbar thumb stay in separate lanes in narrow split panes (#9729)", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 600 });
+  const editor = await openFromTree(page, "build.gradle.kts");
+  await editor.locator(".cm-content").click();
+  await page.keyboard.press("Meta+a");
+  await page.keyboard.insertText(
+    Array.from({ length: 200 }, (_, i) => `val longDiagnosticLine${i} = "${"x".repeat(80)}"`).join("\n"),
+  );
+  await page.getByRole("button", { name: "Split Right", exact: true }).click();
+  await editor.locator(".cm-content").click();
+  await page.keyboard.press("Meta+f");
+  await page.getByRole("textbox", { name: "Find" }).fill("longDiagnosticLine");
+
+  const mark = editor.locator(".cm-openidea-overviewMark").first();
+  const thumb = editor.locator(".cm-openidea-overviewThumb");
+  await expect(mark).toBeVisible();
+  await expect(thumb).toBeVisible();
+
+  const [markBox, thumbBox] = await Promise.all([mark.boundingBox(), thumb.boundingBox()]);
+  expect(markBox!.x + markBox!.width).toBeLessThanOrEqual(thumbBox!.x);
+
+  const scroller = editor.locator(".cm-scroller");
+  await scroller.evaluate((s) => (s.scrollTop = 0));
+  const dragX = thumbBox!.x + thumbBox!.width / 2;
+  const dragY = thumbBox!.y + 6;
+  await page.mouse.move(dragX, dragY);
+  await page.mouse.down();
+  await page.mouse.move(dragX, dragY + 120, { steps: 8 });
+  await page.mouse.up();
+  expect(await scroller.evaluate((s) => s.scrollTop)).toBeGreaterThan(0);
+});
