@@ -1,3 +1,4 @@
+import { inheritanceIndex } from "./inheritanceGraph";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
@@ -264,6 +265,8 @@ function server(
     "/p/Circle.java": CIRCLE_OUTLINE,
     "/p/Base.java": BASE_OUTLINE,
   };
+  const readFiles: MarkerDeps["readFiles"] = async (paths) => new Map(paths.map((p) => [p, FILES[p] ?? null]));
+  const index = inheritance && inheritanceIndex(inheritance, { readFiles });
   const deps = (path: string): MarkerDeps => ({
     implementations: async (positions) => {
       calls.implementations.push(positions);
@@ -282,11 +285,11 @@ function server(
       },
       outline: async (p) => outlines[p] ?? [],
     },
-    readFiles: async (paths) => new Map(paths.map((p) => [p, FILES[p] ?? null])),
-    inheritance: inheritance
+    readFiles,
+    inheritance: index
       ? async () => {
           calls.inheritance++;
-          return inheritance;
+          return index;
         }
       : undefined,
   });
@@ -301,6 +304,14 @@ function pythonServer(
   modules: Record<string, string> = {},
 ) {
   const calls = { implementations: 0, inheritance: 0, modules: [] as string[] };
+  const readFiles: MarkerDeps["readFiles"] = async (paths) => new Map(paths.map((p) => [p, files[p] ?? null]));
+  const index = inheritanceIndex(inheritance, {
+    readFiles,
+    moduleFile: async (module, from) => {
+      calls.modules.push(`${module}@${from}`);
+      return modules[`${module}@${from}`] ?? null;
+    },
+  });
   const deps = (): MarkerDeps => ({
     implementations: async () => {
       calls.implementations++;
@@ -312,14 +323,10 @@ function pythonServer(
       },
       outline: async (p) => outlines[p] ?? [],
     },
-    readFiles: async (paths) => new Map(paths.map((p) => [p, files[p] ?? null])),
-    moduleFile: async (module, from) => {
-      calls.modules.push(`${module}@${from}`);
-      return modules[`${module}@${from}`] ?? null;
-    },
+    readFiles,
     inheritance: async () => {
       calls.inheritance++;
-      return inheritance;
+      return index;
     },
   });
   return { calls, deps };
@@ -1240,7 +1247,7 @@ describe("python inheritance fallback", () => {
       [1, "overridden", ["/p/a.py"]],
       [4, "overriding", ["/p/a.py"]],
     ]);
-    // The graph is asked once per cache, not once per candidate.
+    // The pass gets the shared index once for all candidates.
     expect(calls.inheritance).toBe(1);
   });
 
@@ -1395,6 +1402,36 @@ describe("python inheritance fallback", () => {
     expect(cachedMarkers(candidates, ALL, cache).map((m) => [m.line, m.kind, m.targets.map((t) => t.path)])).toEqual([
       [4, "overriding", ["/p/b.py"]],
     ]);
+  });
+
+  it("keeps unrelated inheritance out of repeated marker passes for an edited Python file", async () => {
+    const path = "/p/focus.py";
+    const outline = [item("Focus", "class", 0, 1, [], 6)];
+    const unrelatedBases = vi.fn(() => ["Shared"]);
+    const graph: ClassInheritance[] = [
+      { path, line: 0, col: 6, name: "Focus", bases: [] },
+      { path: "/attached/child.py", line: 0, col: 6, name: "Child", bases: ["Focus"] },
+      ...Array.from({ length: 512 }, (_, i) => ({
+        path: `/p/packages/package_${i}/model.py`,
+        line: 0,
+        col: 6,
+        name: "Model",
+        get bases() {
+          return unrelatedBases();
+        },
+      })),
+    ];
+    const { deps } = pythonServer(graph, { [path]: outline });
+    const candidates = markerCandidates(outline, () => "");
+    const edit = async () => {
+      const cache = emptyCache();
+      await fillMarkers(path, candidates, ALL, deps(), cache);
+      return cachedMarkers(candidates, ALL, cache).flatMap((m) => m.targets.map((t) => t.path));
+    };
+    expect(await edit()).toEqual(["/attached/child.py"]);
+    unrelatedBases.mockClear();
+    expect(await edit()).toEqual(["/attached/child.py"]);
+    expect(unrelatedBases).not.toHaveBeenCalled();
   });
 
   it("reads no other file's imports for a shared base this file does not declare", async () => {
