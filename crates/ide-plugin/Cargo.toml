@@ -10,6 +10,7 @@ ide-core.workspace = true
 dunce.workspace = true
 ide-extension.workspace = true
 blake3.workspace = true
+flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true

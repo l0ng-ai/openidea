@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { PluginInfo, ViewEvent } from "@/bindings";
+import { Tabs, type TabItem } from "@/ui";
 import {
   provideEditorService,
   ToolWindowShownProvider,
@@ -22,6 +23,7 @@ import {
   deliverWebTabMessage,
   useWebTabs,
   webTabInputKey,
+  webTabSvgIconName,
 } from "../views/webTab";
 import {
   PluginWebTabEditor,
@@ -31,6 +33,13 @@ import {
   pluginWebTabIcon,
   pluginWebTabTitle,
 } from "../views/webTabEditor";
+
+const VALID_1X1_PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+const BRAND_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="3" fill="#4A154B"/></svg>';
+const ALT_BRAND_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#5E6AD2"/></svg>';
 
 function makePlugin(id = "dengliu.slack", overrides: Partial<PluginInfo> = {}): PluginInfo {
   return {
@@ -156,12 +165,14 @@ describe("plugin webTabs (API 1.23)", () => {
         key: "ch:C123",
         title: "#backend-alerts",
         icon: "bell",
+        iconData: null,
         params: JSON.stringify({ kind: "channel", id: "C123" }),
         badge: "accent",
         badgeTooltip: "2 mentions",
         focus: true,
         placement: "active",
       },
+      iconSvg: null,
     });
     expect(handledOpen).toBe(true);
     const key = webTabInputKey(plugin.id, "conversation", "ch:C123");
@@ -175,6 +186,8 @@ describe("plugin webTabs (API 1.23)", () => {
           key: "ch:C123",
           title: "#backend-alerts",
           icon: "bell",
+          iconSvg: null,
+          iconData: null,
           params: JSON.stringify({ kind: "channel", id: "C123" }),
           badge: "accent",
           badgeTooltip: "2 mentions",
@@ -192,12 +205,14 @@ describe("plugin webTabs (API 1.23)", () => {
         key: "th:C123:1700.1",
         title: "Thread: NPE",
         icon: null,
+        iconData: null,
         params: null,
         badge: null,
         badgeTooltip: null,
         focus: false,
         placement: "splitRight",
       },
+      iconSvg: null,
     });
     expect(openInput).toHaveBeenLastCalledWith(
       expect.objectContaining({ key: webTabInputKey(plugin.id, "conversation", "th:C123:1700.1") }),
@@ -208,7 +223,7 @@ describe("plugin webTabs (API 1.23)", () => {
     const input: EditorInput = {
       kind: PLUGIN_WEB_TAB_EDITOR_KIND,
       key,
-      data: { pluginId: plugin.id, tabId: "conversation", key: "ch:C123", title: "#backend-alerts" },
+      data: { pluginId: plugin.id, tabId: "conversation", key: "ch:C123", title: "#backend-alerts", icon: "bell" },
     };
     expect(pluginWebTabTitle(input)).toBe("#backend-alerts");
     expect(pluginWebTabIcon(input)).toBe("bell");
@@ -226,10 +241,12 @@ describe("plugin webTabs (API 1.23)", () => {
         patch: {
           title: "#backend-alerts (read)",
           icon: "",
+          iconData: null,
           params: null,
           badge: "none",
           badgeTooltip: "",
         },
+        iconSvg: null,
       });
     });
     expect(useEditorTabTitles.getState().revision).toBeGreaterThan(revBefore);
@@ -485,12 +502,14 @@ describe("plugin webTabs (API 1.23)", () => {
         key: "ch:1",
         title: "#one",
         icon: null,
+        iconData: null,
         params: null,
         badge: null,
         badgeTooltip: null,
         focus: true,
         placement: "active",
       },
+      iconSvg: null,
     });
     handleRuntimeEvent({
       type: "openWebTab",
@@ -500,15 +519,303 @@ describe("plugin webTabs (API 1.23)", () => {
         key: "th:1:2",
         title: "Thread",
         icon: null,
+        iconData: null,
         params: null,
         badge: null,
         badgeTooltip: null,
         focus: true,
         placement: "active",
       },
+      iconSvg: null,
     });
     clearWebTabs(plugin.id, "conversation");
     expect(useWebTabs.getState().tabs[webTabInputKey(plugin.id, "conversation", "ch:1")]).toBeUndefined();
     expect(useWebTabs.getState().tabs[webTabInputKey(plugin.id, "thread", "th:1:2")]).toBeDefined();
+  });
+
+  it("supports runtime package SVG icons and leading raster iconData with precedence and clearing", () => {
+    const { plugin } = setupWebTabPlugin();
+    const key = webTabInputKey(plugin.id, "conversation", "ch:brand");
+
+    // 1. Open with both a package SVG and a leading raster iconData -> iconData takes precedence.
+    handleRuntimeEvent({
+      type: "openWebTab",
+      pluginId: plugin.id,
+      tab: {
+        tabId: "conversation",
+        key: "ch:brand",
+        title: "Engineering Team",
+        icon: "web/icons/brand.svg",
+        iconData: VALID_1X1_PNG,
+        params: null,
+        badge: null,
+        badgeTooltip: null,
+        focus: true,
+        placement: "active",
+      },
+      iconSvg: BRAND_SVG,
+    });
+    const input: EditorInput = {
+      kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+      key,
+      data: {
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:brand",
+        title: "Engineering Team",
+        icon: "web/icons/brand.svg",
+        iconSvg: BRAND_SVG,
+        iconData: VALID_1X1_PNG,
+      },
+    };
+    expect(pluginWebTabTitle(input)).toBe("Engineering Team");
+    expect(pluginWebTabIcon(input)).toBe(VALID_1X1_PNG);
+
+    // 2. Clearing iconData via "" falls back to the runtime package SVG (not stale input.data.iconData).
+    act(() => {
+      handleRuntimeEvent({
+        type: "updateWebTab",
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:brand",
+        patch: { title: null, icon: null, iconData: "", params: null, badge: null, badgeTooltip: null },
+        iconSvg: null,
+      });
+    });
+    expect(pluginWebTabIcon(input)).toBe(webTabSvgIconName(plugin.id, BRAND_SVG));
+
+    // 3. Updating icon to a different package SVG registers and activates the new SVG.
+    act(() => {
+      handleRuntimeEvent({
+        type: "updateWebTab",
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:brand",
+        patch: {
+          title: null,
+          icon: "web/icons/linear.svg",
+          iconData: null,
+          params: null,
+          badge: null,
+          badgeTooltip: null,
+        },
+        iconSvg: ALT_BRAND_SVG,
+      });
+    });
+    expect(pluginWebTabIcon(input)).toBe(webTabSvgIconName(plugin.id, ALT_BRAND_SVG));
+
+    // 4. Switching icon to a built-in name clears the previous package SVG.
+    act(() => {
+      handleRuntimeEvent({
+        type: "updateWebTab",
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:brand",
+        patch: { title: null, icon: "bell", iconData: null, params: null, badge: null, badgeTooltip: null },
+        iconSvg: null,
+      });
+    });
+    expect(pluginWebTabIcon(input)).toBe("bell");
+
+    // 5. Clearing icon via "" falls back to the declared template icon.
+    act(() => {
+      handleRuntimeEvent({
+        type: "updateWebTab",
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:brand",
+        patch: { title: null, icon: "", iconData: null, params: null, badge: null, badgeTooltip: null },
+        iconSvg: null,
+      });
+    });
+    expect(pluginWebTabIcon(input)).toBe("review-comment");
+
+    // 6. Client-side defence-in-depth ignores non-raster / SVG data URIs and non-string persisted fields.
+    const unsafeRestored: EditorInput = {
+      kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+      key: webTabInputKey(plugin.id, "conversation", "ch:restored"),
+      data: {
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:restored",
+        title: "Restored",
+        iconData: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+      },
+    };
+    expect(pluginWebTabIcon(unsafeRestored)).toBe("review-comment");
+
+    // Malformed persisted session fields (e.g. `iconSvg: {}`) must not throw during icon lookup or hydration.
+    const corruptedKey = webTabInputKey(plugin.id, "conversation", "ch:corrupted");
+    const corruptedRestored: EditorInput = {
+      kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+      key: corruptedKey,
+      data: {
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:corrupted",
+        title: "Corrupted",
+        icon: [] as unknown as string,
+        iconSvg: {} as unknown as string,
+        iconData: 42 as unknown as string,
+        badge: 99 as unknown as "accent",
+        badgeTooltip: {} as unknown as string,
+      },
+    };
+    expect(pluginWebTabIcon(corruptedRestored)).toBe("review-comment");
+    render(
+      <ToolWindowShownProvider value={true}>
+        <PluginWebTabEditor input={corruptedRestored} />
+      </ToolWindowShownProvider>,
+    );
+    expect(useWebTabs.getState().tabs[corruptedKey]).toMatchObject({
+      icon: null,
+      iconSvg: null,
+      iconData: null,
+      badge: null,
+      badgeTooltip: null,
+    });
+  });
+
+  it("keeps plain-text accessible names, tooltips, and icons across Tabs, HiddenTabsPopup, and overflow menu", () => {
+    const { plugin } = setupWebTabPlugin();
+    const makeTab = (
+      tabKey: string,
+      title: string,
+      opts: { icon?: string | null; iconSvg?: string | null; iconData?: string | null },
+    ): TabItem => {
+      handleRuntimeEvent({
+        type: "openWebTab",
+        pluginId: plugin.id,
+        tab: {
+          tabId: "conversation",
+          key: tabKey,
+          title,
+          icon: opts.icon ?? null,
+          iconData: opts.iconData ?? null,
+          params: null,
+          badge: null,
+          badgeTooltip: null,
+          focus: true,
+          placement: "active",
+        },
+        iconSvg: opts.iconSvg ?? null,
+      });
+      const inputKey = webTabInputKey(plugin.id, "conversation", tabKey);
+      const input: EditorInput = {
+        kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+        key: inputKey,
+        data: {
+          pluginId: plugin.id,
+          tabId: "conversation",
+          key: tabKey,
+          title,
+          icon: opts.icon ?? null,
+          iconSvg: opts.iconSvg ?? null,
+          iconData: opts.iconData ?? null,
+        },
+      };
+      const resolvedTitle = pluginWebTabTitle(input);
+      return {
+        id: inputKey,
+        label: resolvedTitle,
+        text: resolvedTitle,
+        verbatim: true,
+        icon: pluginWebTabIcon(input),
+        tooltip: resolvedTitle,
+      };
+    };
+
+    const items: TabItem[] = [
+      makeTab("ch:builtin", "#general", { icon: "bell" }),
+      makeTab("ch:svg", "#slack-brand", { icon: "web/icons/brand.svg", iconSvg: BRAND_SVG }),
+      makeTab("dm:avatar", "@alex", { icon: "web/icons/brand.svg", iconSvg: BRAND_SVG, iconData: VALID_1X1_PNG }),
+    ];
+
+    // Simulate an overflowing horizontal strip where the 3rd tab is clipped off the right edge.
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.getAttribute("role") === "tablist") return new DOMRect(0, 0, 260, 30);
+      if (this.parentElement?.getAttribute("role") === "tablist") {
+        const idx = [...this.parentElement.children].indexOf(this);
+        return new DOMRect(idx * 150, 0, 150, 30);
+      }
+      return new DOMRect(0, 0, 1000, 600);
+    });
+    const scrollWidthDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollWidth");
+    const clientWidthDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.getAttribute("role") === "tablist" ? 450 : 100;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.getAttribute("role") === "tablist" ? 260 : 100;
+      },
+    });
+
+    try {
+      const onSelect = vi.fn();
+      const { unmount } = render(
+        <Tabs items={items} activeId={items[0]!.id} onSelect={onSelect} hiddenTabsOnly aria-label="Editor tabs" />,
+      );
+
+      // 1. Every tab's accessible name and tooltip stay exact plain text.
+      const builtinTab = screen.getByRole("tab", { name: "#general" });
+      const svgTab = screen.getByRole("tab", { name: "#slack-brand" });
+      const rasterTab = screen.getByRole("tab", { name: "@alex" });
+      expect(builtinTab).toHaveAttribute("data-tooltip", "#general");
+      expect(svgTab).toHaveAttribute("data-tooltip", "#slack-brand");
+      expect(rasterTab).toHaveAttribute("data-tooltip", "@alex");
+
+      // 2. Package SVG tab renders decorative 14×14 <svg> containing the sanitized SVG markup.
+      const svgEl = svgTab.querySelector("svg");
+      expect(svgEl).not.toBeNull();
+      expect(svgEl).toHaveAttribute("width", "14");
+      expect(svgEl).toHaveAttribute("height", "14");
+      expect(svgEl).toHaveAttribute("aria-hidden", "true");
+      expect(svgEl!.innerHTML).toContain("#4A154B");
+
+      // 3. Leading raster tab renders decorative 14×14 <img> with alt="" and aria-hidden="true".
+      const imgEl = rasterTab.querySelector("img");
+      expect(imgEl).not.toBeNull();
+      expect(imgEl).toHaveAttribute("src", VALID_1X1_PNG);
+      expect(imgEl).toHaveAttribute("width", "14");
+      expect(imgEl).toHaveAttribute("height", "14");
+      expect(imgEl).toHaveAttribute("alt", "");
+      expect(imgEl).toHaveAttribute("aria-hidden", "true");
+
+      // 4. HiddenTabsPopup shows clipped tabs with their leading icons and plain-text labels/tooltips.
+      fireEvent.click(screen.getByRole("button", { name: "Show Hidden Tabs" }));
+      const hiddenGrid = screen.getByRole("grid", { name: "Hidden Editor Tabs" });
+      expect(within(hiddenGrid).getByText("#slack-brand")).toHaveAttribute("title", "#slack-brand");
+      expect(within(hiddenGrid).getByText("@alex")).toHaveAttribute("title", "@alex");
+      const hiddenImg = hiddenGrid.querySelector("img");
+      expect(hiddenImg).not.toBeNull();
+      expect(hiddenImg).toHaveAttribute("src", VALID_1X1_PNG);
+      expect(hiddenImg).toHaveAttribute("alt", "");
+      expect(hiddenImg).toHaveAttribute("aria-hidden", "true");
+      unmount();
+
+      // 5. Non-editor overflow Menu also renders plain-text labels and the leading raster icon.
+      render(
+        <Tabs items={items} activeId={items[0]!.id} onSelect={onSelect} hiddenTabsOnly={false} aria-label="Tabs" />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Show Hidden Tabs" }));
+      const menu = screen.getByRole("menu", { name: "Tabs" });
+      expect(within(menu).getByRole("menuitemcheckbox", { name: "#general" })).toBeInTheDocument();
+      expect(within(menu).getByRole("menuitem", { name: "#slack-brand" })).toBeInTheDocument();
+      const avatarMenuItem = within(menu).getByRole("menuitem", { name: "@alex" });
+      expect(avatarMenuItem.querySelector("img")).toHaveAttribute("src", VALID_1X1_PNG);
+    } finally {
+      rectSpy.mockRestore();
+      if (scrollWidthDesc) Object.defineProperty(HTMLElement.prototype, "scrollWidth", scrollWidthDesc);
+      else delete (HTMLElement.prototype as { scrollWidth?: unknown }).scrollWidth;
+      if (clientWidthDesc) Object.defineProperty(HTMLElement.prototype, "clientWidth", clientWidthDesc);
+      else delete (HTMLElement.prototype as { clientWidth?: unknown }).clientWidth;
+    }
   });
 });

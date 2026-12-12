@@ -541,10 +541,11 @@ impl Handler for ClientHandler {
             // Plugin code of this window's project runs on the server.
             ide_host::plugins::remote_host::EVENT_NOTIFICATION if self.trusted() => {
                 match serde_json::from_value::<ide_host::plugins::remote_host::PluginEventMessage>(params) {
-                    Ok(m) if ide_host::plugins::remote_host::forwarded(&m.event) => {
-                        crate::commands::plugin::deliver_to(&self.window, m.event)
+                    Ok(m) => {
+                        if let Some(event) = ide_host::plugins::remote_host::sanitize_forwarded(m.event) {
+                            crate::commands::plugin::deliver_to(&self.window, event);
+                        }
                     }
-                    Ok(_) => {}
                     Err(e) => tracing::warn!("remote plugin event: {e}"),
                 }
             }

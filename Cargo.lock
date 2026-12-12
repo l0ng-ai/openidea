@@ -5022,6 +5022,7 @@ version = "0.1.59"
 dependencies = [
  "blake3",
  "dunce",
+ "flate2",
  "ide-core",
  "ide-extension",
  "parking_lot 0.12.5",
