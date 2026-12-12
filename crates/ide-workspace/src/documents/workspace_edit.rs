@@ -839,7 +839,7 @@ impl Documents {
         // snapshot first, so recreating the other one is not deleted again.
         let (absent, kept): (Vec<_>, Vec<_>) =
             record.paths.iter().enumerate().partition(|(_, saved)| saved.backup.is_none());
-        let skipped: Vec<PathBuf> = left.iter().map(|left| left.path.clone()).collect();
+        let skipped: Vec<PathBuf> = left.iter().filter(|left| !left.repair).map(|left| left.path.clone()).collect();
         let replace = |saved: &SavedPath| -> IdeResult<()> {
             match fs::symlink_metadata(&saved.path) {
                 Ok(_) => ide_vfs::delete_permanently(&saved.path)?,
@@ -865,6 +865,9 @@ impl Documents {
                 }
                 _ => Ok(false),
             };
+            if matches!(in_place, Ok(true)) {
+                left.retain(|left| !(left.repair && left.path == saved.path));
+            }
             let result = match in_place {
                 Ok(true) => {
                     in_place_paths.push(saved);
@@ -874,10 +877,12 @@ impl Documents {
                     match (saved.file, untouched || replaced || last) {
                         // The opened file holds part of this restore's write, and its bytes are in
                         // the copy: the rollback after it may write it in place again.
-                        (Some(file), false) if written.contains_key(&file) => {}
+                        (Some(file), false) if written.contains_key(&file) => {
+                            left.push(Left { path: saved.path.clone(), repair: true, replaced, damaged: true });
+                        }
                         // A file found at the path is never replaced, and one the rollback could not
                         // put back keeps the copy, which recover keeps and names.
-                        _ => left.push(Left { path: saved.path.clone(), replaced, damaged: !untouched }),
+                        _ => left.push(Left { path: saved.path.clone(), repair: false, replaced, damaged: !untouched }),
                     }
                     Err(error)
                 }
@@ -1127,6 +1132,8 @@ fn links(meta: &fs::Metadata) -> u64 {
 /// A path a restore left alone, so the rollback after it does too.
 struct Left {
     path: PathBuf,
+    /// The rollback may write it in place again; it stays damaged unless that succeeds.
+    repair: bool,
     /// Another file was found at the path.
     replaced: bool,
     /// The opened file could not be put back; its bytes are in the snapshot folder.
@@ -1963,7 +1970,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_file_cut_short_by_undo_is_put_back_in_place_by_its_rollback() {
-        for (failures, external) in [(2, false), (usize::MAX, false), (2, true)] {
+        // `locked`: the rollback can't open the file for writing, so it is replaced, not repaired.
+        for (failures, external, locked) in
+            [(2, false, false), (usize::MAX, false, false), (2, true, false), (2, false, true)]
+        {
             let tmp = tempfile::tempdir().unwrap();
             let file = tmp.path().join("a.txt");
             let link = tmp.path().join("b.txt");
@@ -1981,12 +1991,16 @@ mod tests {
                 if external && n == 1 {
                     fs::write(&other, "external\n")?;
                 }
+                if locked && n == 1 {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&other, fs::Permissions::from_mode(0o444))?;
+                }
                 if n < failures { Err(std::io::Error::other("injected write failure")) } else { Ok(()) }
             });
             let error = docs.undo_workspace_edit(id).unwrap_err();
             set_in_place_hook(|_, _| Ok(()));
             let recovery = error.message.split("Recovery files: ").nth(1);
-            if failures == 2 && !external {
+            if failures == 2 && !external && !locked {
                 assert!(recovery.is_none(), "{}", error.message);
                 assert_eq!(fs::read_to_string(&file).unwrap(), "new\n");
                 assert_eq!(fs::read_to_string(&link).unwrap(), "new\n", "the link is whole again");
