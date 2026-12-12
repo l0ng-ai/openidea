@@ -159,9 +159,9 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         let s = s.clone();
         async move {
             let path: PathBuf = c.arg("path")?;
-            let project = crate::ops::project::open(&c.host, &c.window, &path).await?;
-            s.record_project(&project);
-            Ok(crate::ops::project::info(&project))
+            let opened = crate::ops::project::open_with_untitled(&c.host, &c.window, &path).await?;
+            s.record_project(&opened.project);
+            Ok(crate::ops::project::opened_info(opened))
         }
     });
 

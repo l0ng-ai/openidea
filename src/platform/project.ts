@@ -13,6 +13,7 @@ interface ProjectState {
   openingPath: string | null;
   /** LightEdit: this window edits loose files without a project (`project` stays null). */
   lightEdit: boolean;
+  lightEditCarriedUntitled?: ProjectInfo["carriedUntitled"];
 }
 
 export const useProject = create<ProjectState>(() => ({
@@ -81,14 +82,14 @@ export async function openProject(path: string): Promise<ProjectInfo> {
 
 /** Switches this window to LightEdit for the loose file `path` (kept when already in LightEdit). */
 export async function openLightEdit(path: string): Promise<void> {
-  const settings = await call(commands.lightEditOpen(path));
-  useProject.setState({ project: null, settings, lightEdit: true });
+  const { settings, carriedUntitled } = await call(commands.lightEditOpen(path));
+  useProject.setState({ project: null, settings, lightEdit: true, lightEditCarriedUntitled: carriedUntitled });
 }
 
 /** Switches this window to LightEdit without a file (File › New File from the welcome screen). */
 export async function openLightEditUntitled(): Promise<void> {
-  const settings = await call(commands.lightEditOpenUntitled());
-  useProject.setState({ project: null, settings, lightEdit: true });
+  const { settings, carriedUntitled } = await call(commands.lightEditOpenUntitled());
+  useProject.setState({ project: null, settings, lightEdit: true, lightEditCarriedUntitled: carriedUntitled });
 }
 
 export async function closeProject() {

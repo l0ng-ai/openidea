@@ -1100,10 +1100,11 @@ export class DocumentManager {
   /**
    * The project closed or another one replaced it: its backend documents are gone, including
    * those kept open without a tab for their unsaved changes (the leave guard already saved or
-   * discarded them). Untitled buffers follow the window and stay.
+   * discarded them). Keep untitled models only when the backend supplies no
+   * carried draft identities, as in older or in-memory backends.
    */
-  releaseProjectDocuments() {
-    for (const model of [...this.byPath.values()]) if (!isUntitledUri(model.path)) this.forget(model);
+  releaseProjectDocuments(keepUntitled = true) {
+    for (const model of [...this.byPath.values()]) if (!keepUntitled || !isUntitledUri(model.path)) this.forget(model);
   }
 
   private forget(model: DocModel) {

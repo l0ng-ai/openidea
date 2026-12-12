@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import { executeAction, getAction } from "@/platform/actions";
 import {
+  call,
   commands,
   IpcError,
   isCancelled,
@@ -203,9 +204,13 @@ async function openRecentNow(
   }
   useRecent.setState({ opening: project.path });
   try {
+    const outcome = await call(commands.windowOpenProject(project.path, false, [], false));
+    if (outcome.kind !== "current") return true;
+    if (!(await confirmLeaveProject())) return false;
     await openProject(project.path);
     return true;
   } catch (e) {
+    maybeEditorService()?.cancelClose?.();
     if (isCancelled(e)) return false;
     const error = failure(e);
     const { message } = error;

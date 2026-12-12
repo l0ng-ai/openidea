@@ -1250,12 +1250,12 @@ export const commands = {
 	 *  Edits the loose file `path` in this window without a project (LightEdit);
 	 *  a window already in LightEdit keeps its files. Returns the effective (global) settings.
 	 */
-	lightEditOpen: (path: string) => typedError<Settings_Serialize, IdeError>(__TAURI_INVOKE("light_edit_open", { path })),
+	lightEditOpen: (path: string) => typedError<LightEditInfo_Serialize, IdeError>(__TAURI_INVOKE("light_edit_open", { path })),
 	/**
 	 *  LightEdit without a file (File › New File from a welcome window); returns
 	 *  the effective (global) settings.
 	 */
-	lightEditOpenUntitled: () => typedError<Settings_Serialize, IdeError>(__TAURI_INVOKE("light_edit_open_untitled")),
+	lightEditOpenUntitled: () => typedError<LightEditInfo_Serialize, IdeError>(__TAURI_INVOKE("light_edit_open_untitled")),
 	/**  Routes frontend logs into the backend `tracing` pipeline. */
 	logFrontend: (level: LogLevel, message: string) => __TAURI_INVOKE<void>("log_frontend", { level, message }),
 	/**  Resolves (if needed), applies the edit, then runs the command of a code action. */
@@ -2049,6 +2049,8 @@ export const commands = {
 	workspace?: Workspace_Serialize | null,
 	unity?: UnityProjectInfo | null,
 	unreal?: UnrealProjectInfo | null,
+	/**  Previous and new keys of the drafts carried by this open request. */
+	carriedUntitled?: { [key in string]: string } | null,
 } | null>("project_current"),
 	/**
 	 *  File › Rename Project…: the project's display name (title bar, recent
@@ -13657,6 +13659,18 @@ export type LibrarySourceOrigin = {
 	decompiled: boolean,
 };
 
+export type LightEditInfo = LightEditInfo_Serialize | LightEditInfo_Deserialize;
+
+export type LightEditInfo_Deserialize = {
+	settings: Settings_Deserialize,
+	carriedUntitled: { [key in string]: string } | null,
+};
+
+export type LightEditInfo_Serialize = {
+	settings: Settings_Serialize,
+	carriedUntitled?: { [key in string]: string } | null,
+};
+
 /**  Coverage of one source line. */
 export type LineCoverage = {
 	/**  0-based. */
@@ -16384,6 +16398,8 @@ export type ProjectInfo_Deserialize = {
 	workspace?: Workspace_Deserialize | null,
 	unity?: UnityProjectInfo | null,
 	unreal?: UnrealProjectInfo | null,
+	/**  Previous and new keys of the drafts carried by this open request. */
+	carriedUntitled?: { [key in string]: string } | null,
 };
 
 export type ProjectInfo_Serialize = {
@@ -16396,6 +16412,8 @@ export type ProjectInfo_Serialize = {
 	workspace?: Workspace_Serialize | null,
 	unity?: UnityProjectInfo | null,
 	unreal?: UnrealProjectInfo | null,
+	/**  Previous and new keys of the drafts carried by this open request. */
+	carriedUntitled?: { [key in string]: string } | null,
 };
 
 /**  An interpreter another project uses: the project root and the SDK itself. */

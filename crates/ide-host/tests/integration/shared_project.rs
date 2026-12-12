@@ -285,7 +285,10 @@ async fn a_light_edit_window_joining_an_open_project_keeps_its_untitled_buffer()
     let b_doc = b.documents.open_untitled(None).unwrap();
     b.documents.edit(b_doc.id, b_doc.version, draft("draft of B")).unwrap();
 
-    assert!(Arc::ptr_eq(&host.open_project("w1", &root_b).unwrap(), &b));
+    let opened = ops::project::open_project(&host, "w1", root_b.clone()).await.unwrap();
+    assert!(Arc::ptr_eq(&host.project("w1").unwrap(), &b));
+    let renamed = opened.carried_untitled.unwrap();
+    assert_eq!(renamed["untitled:Untitled-1"], "untitled:Untitled-2");
     assert_eq!(b.documents.snapshot(b_doc.id).unwrap().text, "draft of B");
     let mut buffers = b.documents.untitled_buffers();
     buffers.sort_by(|x, y| x.0.cmp(&y.0));
@@ -296,6 +299,15 @@ async fn a_light_edit_window_joining_an_open_project_keeps_its_untitled_buffer()
             ("untitled:Untitled-2".to_owned(), "draft of the LightEdit window".to_owned(), true),
         ]
     );
+    let carried = ops::doc::doc_open_untitled(&host, "w1", Some(renamed["untitled:Untitled-1"].clone())).await.unwrap();
+    assert_ne!(carried.id, light_doc.id);
+    assert_ne!(carried.id, b_doc.id);
+    assert_eq!(carried.text, "draft of the LightEdit window");
+    assert!(carried.dirty);
+    assert!(ops::project::open_project(&host, "w1", root_b).await.unwrap().carried_untitled.is_none());
+    ops::doc::doc_close(&host, "w1", carried.id).await.unwrap();
+    assert!(b.documents.snapshot(carried.id).is_err(), "the carried tab owns the only reference");
+    assert_eq!(b.documents.snapshot(b_doc.id).unwrap().text, "draft of B");
     host.close_project("w1");
     host.close_project("w2");
 }

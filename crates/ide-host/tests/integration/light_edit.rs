@@ -52,6 +52,29 @@ async fn edits_loose_files_without_project_services() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_last_window_leaving_a_project_carries_its_drafts_into_light_edit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir(&root).unwrap();
+    let host = host(&base.join("app"));
+    let project = host.open_project("w1", &root).unwrap();
+    let original = project.documents.open_untitled(None).unwrap();
+    let draft = ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "shared draft".into() }] };
+    project.documents.edit(original.id, original.version, draft).unwrap();
+    assert!(Arc::ptr_eq(&host.open_project("w2", &root).unwrap(), &project));
+
+    let first = host.open_light_empty("w1").unwrap();
+    assert!(first.documents.untitled_buffers().is_empty());
+    assert_eq!(project.documents.snapshot(original.id).unwrap().text, "shared draft");
+
+    let last = host.open_light_empty("w2").unwrap();
+    assert_eq!(last.documents.untitled_buffers(), vec![("untitled:Untitled-1".into(), "shared draft".into(), true)]);
+    host.close_project("w1");
+    host.close_project("w2");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn large_markdown_has_structure_after_embedded_images() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("paper.md");

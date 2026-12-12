@@ -206,6 +206,71 @@ describe("untitled editor input", () => {
     }
   });
 
+  it("sends a pending draft edit before the window leaves its project", async () => {
+    ctrl!.stop();
+    // Keep scheduled edit batches pending until the leave guard flushes them.
+    ctrl = new EditorController(backend, () => {});
+    ctrl.start();
+    await ctrl.openUntitled({ focus: false });
+    const slot = ctrl.slotFor(activeTab().id)!;
+    slot.dispatchLocal({ changes: { from: 0, insert: "new draft" } });
+    expect((await backend.snapshot(slot.model.doc)).text).toBe("");
+    const session = await ctrl.prepareClose();
+    try {
+      expect((await backend.snapshot(slot.model.doc)).text).toBe("new draft");
+    } finally {
+      session.cancel();
+    }
+  });
+
+  it.each(["untitled:Untitled-1", "untitled:Untitled-2", null])(
+    "binds a carried draft to the destination registry at %s",
+    async (destination) => {
+      const original = "untitled:Untitled-1";
+      const next = "draft from the previous window";
+      const other = "draft in the destination project";
+      const project = {
+        root: "/destination",
+        name: "destination",
+        displayName: "destination",
+        trusted: true,
+        isGit: false,
+        settings: {},
+      };
+      const intoLightEdit = destination === original;
+      useProject.setState({ project: intoLightEdit ? project : null, lightEdit: !intoLightEdit });
+      await ctrl!.openUntitled({ focus: false });
+      const old = await editActive(next);
+      const paths: Record<string, string> = destination ? { [original]: destination } : {};
+      const open = vi.spyOn(backend, "openUntitled").mockImplementation(async (name) => ({
+        ...(await backend.snapshot(old.doc)),
+        id: old.doc + 10,
+        path: name!,
+        uri: name!,
+        text: name === destination ? next : other,
+      }));
+      try {
+        useProject.setState(
+          intoLightEdit
+            ? { project: null, lightEdit: true, lightEditCarriedUntitled: paths }
+            : { project: { ...project, carriedUntitled: paths }, lightEdit: false },
+        );
+        if (destination) {
+          expect(activeTab().input.path).toBe(destination);
+          const slot = await ctrl!.ensureSlot(activeTab().id);
+          expect(slot?.model.doc).toBe(old.doc + 10);
+          expect(slot?.currentState().doc.toString()).toBe(next);
+          expect(open).toHaveBeenCalledWith(destination);
+        } else {
+          expect(Object.values(useTabs.getState().panes).flatMap((p) => p.tabs)).toEqual([]);
+          expect(open).not.toHaveBeenCalled();
+        }
+      } finally {
+        useProject.setState({ project: null, lightEdit: false, lightEditCarriedUntitled: undefined });
+      }
+    },
+  );
+
   it("reuses the buffer for a re-opened untitled name and shares it across tabs", async () => {
     const info = await backend.openUntitled(null);
     const twice = await backend.openUntitled("untitled:Untitled-1");
