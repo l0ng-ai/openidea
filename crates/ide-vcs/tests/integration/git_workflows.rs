@@ -4073,3 +4073,489 @@ fn deleting_an_added_file_drops_it_from_the_index() {
     // Only the added file that is gone leaves the index; committed files stay deletions.
     assert_eq!(porcelain(&fx), "A  dir/kept.txt\nMD staged.txt\n D tracked.txt");
 }
+
+/// What the project tree does for Rename/Move: the disk first, then `file_moved`.
+fn move_in_ide(fx: &Fixture, from: &str, to: &str) {
+    std::fs::create_dir_all(fx.path(to).parent().unwrap()).unwrap();
+    std::fs::rename(fx.path(from), fx.path(to)).unwrap();
+    Backend::file_moved(&fx.repo(), &fx.path(from), &fx.path(to)).unwrap();
+}
+
+fn status_all(fx: &Fixture) -> String {
+    fx.git(&["status", "--porcelain", "-uall"])
+}
+
+/// #9582: a move in the IDE takes the index entries along, as `git mv` does: an added file stays
+/// added, a committed one shows as renamed, and staged content stays staged.
+#[test]
+fn moving_a_file_in_the_ide_moves_its_index_entry() {
+    let fx = Fixture::new();
+    fx.write(".gitignore", "*.log\n");
+    fx.write(
+        "committed.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.write(
+        "edited.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.commit_all("base");
+    fx.write("added.txt", "added\n");
+    fx.write("intent.txt", "intent\n");
+    fx.write("untracked.txt", "untracked\n");
+    fx.write("ignored.log", "ignored\n");
+    fx.git(&["add", "added.txt"]);
+    fx.git(&["add", "--intent-to-add", "intent.txt"]);
+    fx.write(
+        "edited.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nstaged\n",
+    );
+    fx.git(&["add", "edited.txt"]);
+    fx.write("edited.txt", "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nstaged\nunstaged\n");
+    move_in_ide(&fx, "committed.txt", "dir/committed.txt");
+    move_in_ide(&fx, "edited.txt", "edited2.txt");
+    move_in_ide(&fx, "added.txt", "added2.txt");
+    move_in_ide(&fx, "intent.txt", "intent2.txt");
+    move_in_ide(&fx, "untracked.txt", "untracked2.txt");
+    move_in_ide(&fx, "ignored.log", "ignored2.log");
+    assert_eq!(
+        status_all(&fx),
+        "A  added2.txt\nR  committed.txt -> dir/committed.txt\nRM edited.txt -> edited2.txt\n A intent2.txt\n?? untracked2.txt"
+    );
+    // The staged edit stays staged, the later one unstaged; the intent-to-add stays without content.
+    assert_eq!(
+        fx.git(&["show", ":edited2.txt"]),
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nstaged"
+    );
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only", "--", "intent2.txt"]), "");
+
+    // Moving back (Undo) leaves the index as it was.
+    move_in_ide(&fx, "dir/committed.txt", "committed.txt");
+    move_in_ide(&fx, "added2.txt", "added.txt");
+    assert_eq!(fx.git(&["status", "--porcelain", "--", "committed.txt", "added.txt", "dir"]), "A  added.txt");
+}
+
+#[test]
+fn moving_a_folder_in_the_ide_moves_the_index_entries_below_it() {
+    let fx = Fixture::new();
+    fx.write(
+        "src/a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.write(
+        "src2/kept.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nkept\n",
+    );
+    fx.write(
+        "src/deleted.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\ndeleted\n",
+    );
+    fx.commit_all("base");
+    // Deleted before the move, without staging it: it stays a deletion at its old path.
+    std::fs::remove_file(fx.path("src/deleted.txt")).unwrap();
+    fx.write("src/new.txt", "new\n");
+    fx.write("src/untracked.txt", "untracked\n");
+    fx.git(&["add", "src/new.txt"]);
+    move_in_ide(&fx, "src", "lib/src");
+    // `src2` shares a prefix with `src` but is another folder.
+    assert_eq!(
+        status_all(&fx),
+        "R  src/a.txt -> lib/src/a.txt\nA  lib/src/new.txt\n D src/deleted.txt\n?? lib/src/untracked.txt"
+    ); // Undo: moving back restores the index, the deletion left where it was.
+    move_in_ide(&fx, "lib/src", "src");
+    // (The output's leading space is trimmed.)
+    assert_eq!(status_all(&fx), "D src/deleted.txt\nA  src/new.txt\n?? src/untracked.txt");
+}
+
+/// On a worktree that ignores case, a name the index has in another case is taken.
+#[test]
+fn moving_onto_an_indexed_name_in_another_case_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write(
+        "a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.write(
+        "Target.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\ntarget\n",
+    );
+    fx.commit_all("base");
+    fx.git(&["config", "core.ignorecase", "true"]);
+    std::fs::remove_file(fx.path("Target.txt")).unwrap();
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "a.txt", "target.txt");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before);
+}
+
+/// A folder replaced by a symlink and then renamed: only the symlink moved, not the files the
+/// index has below the old folder.
+#[cfg(unix)]
+#[test]
+fn renaming_a_symlink_in_the_ide_moves_no_entry_behind_it() {
+    let fx = Fixture::new();
+    fx.write(
+        "dir/a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.write(
+        "other/a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.commit_all("base");
+    std::fs::remove_dir_all(fx.path("dir")).unwrap();
+    std::os::unix::fs::symlink("other", fx.path("dir")).unwrap();
+    move_in_ide(&fx, "dir", "newdir");
+    assert_eq!(fx.git(&["ls-files"]), "dir/a.txt\nother/a.txt");
+}
+
+/// Below a moved folder: a tracked folder since replaced by a symlink, a repository of its own
+/// that the enclosing one still tracks, and a destination folder whose staged files are only in
+/// the index. None of their entries move.
+#[cfg(unix)]
+#[test]
+fn moving_a_folder_in_the_ide_leaves_entries_behind_symlinks_and_nested_repositories() {
+    let fx = Fixture::new();
+    fx.write(
+        "top/kept.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.write(
+        "top/dir/a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\na\n",
+    );
+    fx.write(
+        "top/other/a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\na\n",
+    );
+    fx.write(
+        "top/nested/n.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nn\n",
+    );
+    fx.write(
+        "a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nsingle\n",
+    );
+    fx.write(
+        "b/staged.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nb\n",
+    );
+    fx.commit_all("base");
+    std::fs::remove_dir_all(fx.path("top/dir")).unwrap();
+    std::os::unix::fs::symlink("other", fx.path("top/dir")).unwrap();
+    git_in(&fx.path("top/nested"), &["init", "-q"]);
+    fx.write(
+        "b/staged.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nb staged\n",
+    );
+    fx.git(&["add", "b/staged.txt"]);
+    std::fs::remove_dir_all(fx.path("b")).unwrap();
+    move_in_ide(&fx, "top", "moved");
+    move_in_ide(&fx, "a.txt", "b");
+    assert_eq!(
+        fx.git(&["ls-files"]),
+        "a.txt\nb/staged.txt\nmoved/kept.txt\nmoved/other/a.txt\ntop/dir/a.txt\ntop/nested/n.txt"
+    );
+}
+
+/// The index already has the destination (staged, then deleted from disk) or a submodule is
+/// moved: the index stays as it was rather than losing an entry or a `.gitmodules` mapping.
+#[test]
+fn moving_onto_an_indexed_path_or_a_submodule_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write(
+        "a.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.write(
+        "b.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nb\n",
+    );
+    let head = fx.commit_all("base");
+    fx.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{head},sub")]);
+    std::fs::create_dir(fx.path("sub")).unwrap();
+    fx.write(
+        "b.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nstaged\n",
+    );
+    fx.git(&["add", "b.txt"]);
+    std::fs::remove_file(fx.path("b.txt")).unwrap();
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "a.txt", "b.txt");
+    move_in_ide(&fx, "sub", "sub2");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before);
+}
+
+/// A case-only rename on a worktree that ignores case: the index takes the new spelling.
+#[test]
+fn a_case_only_rename_in_the_ide_renames_the_index_entry() {
+    let fx = Fixture::new();
+    fx.write(
+        "Name.txt",
+        "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n",
+    );
+    fx.commit_all("base");
+    fx.git(&["config", "core.ignorecase", "true"]);
+    move_in_ide(&fx, "Name.txt", "name.txt");
+    assert_eq!(fx.git(&["ls-files"]), "name.txt");
+}
+
+/// A conflicted file keeps its stages: `git mv` refuses it too.
+#[test]
+fn moving_a_conflicted_file_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write("c.txt", "base\n");
+    fx.commit_all("base");
+    fx.git(&["switch", "-qc", "other"]);
+    fx.write("c.txt", "other\n");
+    fx.commit_all("other");
+    fx.git(&["switch", "-q", "-"]);
+    fx.write("c.txt", "main\n");
+    fx.commit_all("main");
+    let _ = Command::new("git").current_dir(&fx.dir).args(["merge", "-q", "other"]).output().unwrap();
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "c.txt", "d.txt");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before);
+}
+
+/// An undo takes back the entries its move carried even when another file in the folder is conflicted.
+#[test]
+fn undoing_a_move_in_the_ide_takes_back_its_entries_beside_a_conflicted_file() {
+    let fx = Fixture::new();
+    fx.write("dir/a.txt", MOVE_TEXT);
+    fx.write("dir/c.txt", "base\n");
+    fx.commit_all("base");
+    fx.git(&["switch", "-qc", "other"]);
+    fx.write("dir/c.txt", "other\n");
+    fx.commit_all("other");
+    fx.git(&["switch", "-q", "-"]);
+    fx.write("dir/c.txt", "main\n");
+    fx.commit_all("main");
+    let _ = Command::new("git").current_dir(&fx.dir).args(["merge", "-q", "other"]).output().unwrap();
+    // The undo of a move that carried only dir/a.txt, with dir/c.txt conflicted since.
+    std::fs::rename(fx.path("dir"), fx.path("src")).unwrap();
+    let only = std::collections::HashSet::from([fx.path("dir/a.txt")]);
+    fx.repo().move_index_entries(&fx.path("dir"), &fx.path("src"), Some(&only)).unwrap();
+    assert!(fx.git(&["ls-files", "-s", "src/a.txt"]).ends_with(" 0\tsrc/a.txt"), "{}", fx.git(&["ls-files", "-s"]));
+    assert_eq!(fx.git(&["ls-files", "-s", "dir/c.txt"]).lines().count(), 3, "the conflict stays where it was");
+}
+
+const MOVE_TEXT: &str =
+    "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n";
+
+/// A destination behind a symlink Git does not track: Git refuses paths beyond a symlink.
+#[cfg(unix)]
+#[test]
+fn moving_behind_an_untracked_symlink_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write("a.txt", MOVE_TEXT);
+    fx.write("real/keep.txt", "keep\n");
+    fx.commit_all("base");
+    std::os::unix::fs::symlink("real", fx.path("link")).unwrap();
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "a.txt", "link/a.txt");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before, "status: {}", status_all(&fx));
+}
+
+/// A tracked file whose folder was replaced by a symlink: the rename moves the symlink target's file.
+#[cfg(unix)]
+#[test]
+fn moving_from_behind_a_symlinked_folder_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write("dir/a.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    fx.write("real/a.txt", "other\n");
+    std::fs::remove_dir_all(fx.path("dir")).unwrap();
+    std::os::unix::fs::symlink("real", fx.path("dir")).unwrap();
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "dir/a.txt", "b.txt");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before, "status: {}", status_all(&fx));
+}
+
+/// An intent-to-add entry keeps its own executable bit when the worktree's differs or is ignored.
+#[cfg(unix)]
+#[test]
+fn moving_an_intent_to_add_file_in_the_ide_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    fx.git(&["config", "core.fileMode", "false"]);
+    fx.write("run.sh", "echo\n");
+    fx.git(&["add", "--intent-to-add", "--chmod=+x", "run.sh"]);
+    fx.git(&["config", "core.fileMode", "true"]);
+    fx.write("plain.txt", "plain\n");
+    fx.git(&["add", "--intent-to-add", "plain.txt"]);
+    std::fs::set_permissions(fx.path("plain.txt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    fx.git(&["config", "core.fileMode", "false"]);
+    move_in_ide(&fx, "run.sh", "bin/run.sh");
+    fx.git(&["config", "core.fileMode", "true"]);
+    move_in_ide(&fx, "plain.txt", "docs/plain.txt");
+    let staged = fx.git(&["ls-files", "-s", "bin/run.sh", "docs/plain.txt"]);
+    assert!(staged.starts_with("100755 ") && staged.contains("\n100644 "), "{staged}");
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "");
+}
+
+/// An intent-to-add file that became a symlink: re-adding it would change its kind.
+#[cfg(unix)]
+#[test]
+fn moving_an_intent_to_add_file_that_became_a_symlink_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    fx.write("a.txt", "intent\n");
+    fx.git(&["add", "--intent-to-add", "a.txt"]);
+    std::fs::remove_file(fx.path("a.txt")).unwrap();
+    std::os::unix::fs::symlink("base.txt", fx.path("a.txt")).unwrap();
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "a.txt", "b.txt");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before, "status: {}", status_all(&fx));
+}
+
+/// A moved folder that is itself another repository's root (its files still in the outer index).
+#[test]
+fn moving_a_folder_that_is_another_repository_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write("nested/n.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    git_in(&fx.path("nested"), &["init", "-q"]);
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "nested", "moved");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before);
+}
+
+/// Folder move and move back with an intent-to-add file inside; then a case-only folder rename.
+#[test]
+fn moving_a_folder_with_an_intent_to_add_file_in_the_ide_and_back() {
+    let fx = Fixture::new();
+    fx.write("Dir/a.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    fx.write("Dir/i.txt", "intent\n");
+    fx.git(&["add", "--intent-to-add", "Dir/i.txt"]);
+    let before = status_all(&fx);
+    move_in_ide(&fx, "Dir", "lib/Dir");
+    assert_eq!(status_all(&fx), "R  Dir/a.txt -> lib/Dir/a.txt\n A lib/Dir/i.txt");
+    move_in_ide(&fx, "lib/Dir", "Dir");
+    assert_eq!(status_all(&fx), before);
+    fx.git(&["config", "core.ignorecase", "true"]);
+    move_in_ide(&fx, "Dir", "dir");
+    assert_eq!(fx.git(&["ls-files"]), "dir/a.txt\ndir/i.txt");
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only", "--", "dir/i.txt"]), "");
+}
+
+#[test]
+fn moving_a_file_in_the_ide_preserves_detection_of_an_unrelated_racy_edit() {
+    use std::time::{Duration, SystemTime};
+
+    let fx = Fixture::new();
+    fx.git(&["config", "core.trustctime", "false"]);
+    fx.git(&["config", "core.checkStat", "minimal"]);
+    fx.write("old.txt", "move me\n");
+    fx.write("outside.txt", "old\n");
+    let set_mtime = |path: &str| {
+        std::fs::File::options()
+            .write(true)
+            .open(fx.path(path))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+            .unwrap();
+    };
+    set_mtime("outside.txt");
+    fx.commit_all("base");
+    set_mtime(".git/index");
+    fx.write("outside.txt", "new\n");
+    set_mtime("outside.txt");
+
+    let diff = || {
+        fx.git(&[
+            "--no-optional-locks",
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "diff",
+            "--name-only",
+            "--",
+            "outside.txt",
+        ])
+    };
+    assert_eq!(diff(), "outside.txt");
+    move_in_ide(&fx, "old.txt", "new.txt");
+    assert_eq!(diff(), "outside.txt");
+}
+
+#[test]
+fn moving_with_a_held_index_lock_in_the_ide_leaves_the_index_unchanged() {
+    let fx = Fixture::new();
+    fx.write("old/committed.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    fx.write("old/intent.txt", "intent\n");
+    fx.git(&["add", "-N", "old/intent.txt"]);
+    let index = fx.path(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    let index_lock = fx.path(".git/index.lock");
+    std::fs::write(&index_lock, b"another writer").unwrap();
+    std::fs::rename(fx.path("old"), fx.path("new")).unwrap();
+    assert!(Backend::file_moved(&fx.repo(), &fx.path("old"), &fx.path("new")).is_err());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+    assert_eq!(std::fs::read(&index_lock).unwrap(), b"another writer");
+}
+
+#[test]
+fn moving_with_a_split_index_in_the_ide_leaves_the_index_unchanged() {
+    let fx = Fixture::new();
+    fx.write("old.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    fx.git(&["update-index", "--split-index"]);
+    let index = fx.path(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    std::fs::rename(fx.path("old.txt"), fx.path("new.txt")).unwrap();
+    assert!(Backend::file_moved(&fx.repo(), &fx.path("old.txt"), &fx.path("new.txt")).is_err());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+}
+
+#[test]
+fn moving_with_a_sparse_index_in_the_ide_leaves_the_index_unchanged() {
+    let fx = Fixture::new();
+    fx.write("kept/old.txt", MOVE_TEXT);
+    fx.write("elsewhere/file.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    fx.git(&["sparse-checkout", "set", "--cone", "--sparse-index", "kept"]);
+    assert_eq!(fx.git(&["ls-files", "--sparse"]), "elsewhere/\nkept/old.txt");
+    let index = fx.path(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    std::fs::rename(fx.path("kept/old.txt"), fx.path("kept/new.txt")).unwrap();
+    assert!(Backend::file_moved(&fx.repo(), &fx.path("kept/old.txt"), &fx.path("kept/new.txt")).is_err());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+}
+
+#[test]
+fn moving_with_an_unknown_index_extension_in_the_ide_leaves_the_index_unchanged() {
+    let fx = Fixture::new();
+    fx.write("old.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    let index = fx.path(".git/index");
+    let mut before = std::fs::read(&index).unwrap();
+    let hash_bytes = fx.git(&["rev-parse", "HEAD"]).len() / 2;
+    before.truncate(before.len() - hash_bytes);
+    before.extend_from_slice(b"ZZZZ\0\0\0\x01x");
+    before.resize(before.len() + hash_bytes, 0);
+    std::fs::write(&index, &before).unwrap();
+    assert_eq!(fx.git(&["ls-files"]), "old.txt");
+    std::fs::rename(fx.path("old.txt"), fx.path("new.txt")).unwrap();
+    assert!(Backend::file_moved(&fx.repo(), &fx.path("old.txt"), &fx.path("new.txt")).is_err());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+}
+
+/// Entries hidden with skip-worktree or assume-unchanged stay where they are, as on main;
+/// re-adding them under the new name would drop the flag and stage the hidden edits.
+#[test]
+fn moving_a_skip_worktree_file_in_the_ide_leaves_the_index_alone() {
+    let fx = Fixture::new();
+    fx.write("cfg.txt", MOVE_TEXT);
+    fx.write("cfg2.txt", MOVE_TEXT);
+    fx.commit_all("base");
+    fx.git(&["update-index", "--skip-worktree", "cfg.txt"]);
+    fx.git(&["update-index", "--assume-unchanged", "cfg2.txt"]);
+    let before = fx.git(&["ls-files", "-s"]);
+    move_in_ide(&fx, "cfg.txt", "moved.txt");
+    move_in_ide(&fx, "cfg2.txt", "moved2.txt");
+    assert_eq!(fx.git(&["ls-files", "-s"]), before);
+}

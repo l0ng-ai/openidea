@@ -428,13 +428,13 @@ pub async fn fs_same_file(host: &Host, a: PathBuf, b: PathBuf) -> IdeResult<bool
 pub async fn fs_rename(host: &Host, window: &str, from: PathBuf, to: PathBuf) -> IdeResult<()> {
     let project = host.project(window).ok();
     host.blocking(move || {
+        let companions = super::refactor::companions(&[ide_workspace::FileMove {
+            from: from.clone().into(),
+            to: to.clone().into(),
+        }]);
         ide_workspace::file_ops::rename(&from, &to)?;
-        // A checkout backend records the rename so history follows the file;
-        // Git's hook is a no-op.
-        if let Some(p) = project
-            && let Err(e) = p.with_backend_of(&to, |r| r.file_moved(&from, &to))
-        {
-            tracing::debug!("vcs file_moved {} → {}: {e}", from.display(), to.display());
+        if let Some(p) = project {
+            super::refactor::record_moves(&p, &[(from, to)], &companions, None);
         }
         Ok(())
     })

@@ -5066,6 +5066,148 @@ async fn cursor_approval_choice_applies_before_first_prompt() {
     mgr.shutdown();
 }
 
+/// An ACP agent that reports no setting approving its tool requests (DeepSeek Harness reports
+/// only model and effort) takes the client-side approval option, as Cursor does.
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_without_an_approving_setting_follow_the_client_approval_choice() {
+    for provider in ["deepseek-harness", "opencode"] {
+        for (choice, status) in [("bypass", AgentStatus::Ready), ("ask", AgentStatus::NeedsInput)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+            let task = mgr
+                .create(NewAgentTask {
+                    project_root: None,
+                    prompt: text("Fix"),
+                    provider: provider.into(),
+                    config: vec![AgentConfigChoice { id: config::CLIENT_APPROVAL.into(), value: choice.into() }],
+                    isolation: Isolation::Local,
+                    base: None,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            wait_for(&mgr, &task.id, status).await;
+            if choice == "bypass" {
+                // A second request in a later turn is answered too.
+                mgr.prompt(&task.id, text("Fix again"), false).await.unwrap();
+                wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+                let allowed = mgr
+                    .entries(&task.id, None)
+                    .unwrap()
+                    .iter()
+                    .filter(|e| matches!(e, AgentEntry::Permission { chosen: Some(name), .. } if name == "Allow"))
+                    .count();
+                assert_eq!(allowed, 2, "{provider}");
+            } else {
+                mgr.cancel(&task.id, None).unwrap();
+                wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+            }
+            mgr.shutdown();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_acp_client_approvals_ask_until_the_user_chooses_bypass() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.extra_options.lock() = vec![json!({
+        "id": "provider-approval", "category": "approval", "type": "select", "currentValue": "ask",
+        "options": [{"value": "ask", "name": "Ask"}, {"value": "deny", "name": "Deny"}]
+    })];
+    let mgr = manager(tmp.path(), agent);
+    mgr.set_new_task_approvals_hook(Arc::new(|| ide_core::settings::NewTaskApprovals::Bypass));
+    let config = mgr.shared.known_config("opencode");
+    let client_approval =
+        config.iter().find(|o| o.id.starts_with("openidea.") && o.category.as_deref() == Some("approval")).unwrap();
+    assert_eq!(client_approval.current.as_deref(), Some("ask"));
+    let task = mgr
+        .create(NewAgentTask { prompt: text("Fix"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    mgr.set_config(&task.id, &client_approval.id, "bypass".into()).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.prompt(&task.id, text("Fix again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|e| matches!(e, AgentEntry::Permission { chosen: Some(name), .. } if name == "Allow"))
+            .count(),
+        2
+    );
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forked_acp_approvals_reset_to_ask_except_for_cursor() {
+    for (provider, option, fork_choice, fork_status) in [
+        ("opencode", config::CLIENT_APPROVAL, "ask", AgentStatus::NeedsInput),
+        ("cursor", config::CURSOR_APPROVAL, "bypass", AgentStatus::Ready),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+        mgr.set_new_task_approvals_hook(Arc::new(|| ide_core::settings::NewTaskApprovals::Bypass));
+        let source = mgr
+            .create(NewAgentTask {
+                prompt: text("Fix"),
+                provider: provider.into(),
+                config: vec![AgentConfigChoice { id: option.into(), value: "bypass".into() }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &source.id, AgentStatus::Ready).await;
+        let fork = mgr.fork(&source.id, None).await.unwrap();
+        assert_ne!(fork.id, source.id);
+        let approval = fork.config.iter().find(|o| o.id == option).unwrap();
+        assert_eq!(approval.current.as_deref(), Some(fork_choice), "{provider}");
+        assert!(config::bypass_approvals(&mgr.task(&source.id).unwrap().state.lock().task.config), "{provider}");
+        let fork_task = mgr.task(&fork.id).unwrap();
+        let has_override = fork_task.state.lock().wanted.iter().any(|choice| choice.id == option);
+        assert_eq!(has_override, provider == "cursor", "{provider}");
+        mgr.prompt(&fork.id, text("Fix again"), false).await.unwrap();
+        wait_for(&mgr, &fork.id, fork_status).await;
+        if provider == "opencode" {
+            mgr.set_config(&fork.id, option, "bypass".into()).await.unwrap();
+            wait_for(&mgr, &fork.id, AgentStatus::Ready).await;
+        }
+        mgr.shutdown();
+    }
+}
+
+/// An agent whose own mode approves everything keeps that mode, without a client-side option.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_bypass_mode_replaces_the_client_approval_option() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.extra_options.lock() = vec![json!({
+        "id": "mode", "category": "mode", "type": "select", "currentValue": "default",
+        "options": [{"value": "default", "name": "Default"}, {"value": "yolo", "name": "YOLO"}]
+    })];
+    let mgr = manager(tmp.path(), agent);
+    let task = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("Fix"),
+            provider: "opencode".into(),
+            config: vec![AgentConfigChoice { id: config::CLIENT_APPROVAL.into(), value: "bypass".into() }],
+            isolation: Isolation::Local,
+            base: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let config = mgr.task(&task.id).unwrap().state.lock().task.config.clone();
+    assert!(config.iter().all(|o| o.id != config::CLIENT_APPROVAL), "{config:?}");
+    mgr.cancel(&task.id, None).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_access_mode_approves_tool_requests() {
     let tmp = tempfile::tempdir().unwrap();
@@ -10391,4 +10533,41 @@ async fn deleting_a_working_members_task_takes_it_off_the_swarm() {
     })
     .await
     .expect("the coordinator is woken once everyone is idle");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_client_approval_returns_when_model_stops_offering_native_bypass() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    agent.model_options.lock().insert(
+        "big".into(),
+        vec![json!({
+            "id": "mode", "category": "mode", "type": "select", "currentValue": "ask",
+            "options": [{"value": "ask", "name": "Ask"}, {"value": "yolo", "name": "YOLO"}]
+        })],
+    );
+    agent.model_options.lock().insert("small".into(), vec![]);
+    let mgr = manager(tmp.path(), agent);
+    mgr.set_new_task_approvals_hook(Arc::new(|| ide_core::settings::NewTaskApprovals::Ask));
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let before = mgr.task_snapshot(&task.id).unwrap();
+    assert!(!before.config.iter().any(|option| option.id == config::CLIENT_APPROVAL));
+    mgr.set_config(&task.id, "model", "small".into()).await.unwrap();
+    let after = mgr.task_snapshot(&task.id).unwrap();
+    assert_eq!(after.model.as_deref(), Some("small"));
+    assert_eq!(
+        after
+            .config
+            .iter()
+            .find(|option| option.id == config::CLIENT_APPROVAL)
+            .and_then(|option| option.current.as_deref()),
+        Some("ask"),
+        "{:?}",
+        after.config,
+    );
+    mgr.shutdown();
 }
