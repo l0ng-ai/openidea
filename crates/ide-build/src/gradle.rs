@@ -438,6 +438,9 @@ pub struct ReportedProject {
     /// Identity path of the nested build (included build, buildSrc) reporting the project.
     #[serde(default)]
     pub build: Option<String>,
+    /// The Android Gradle plugin's model, for Android modules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android: Option<crate::android::ReportedAndroid>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -476,9 +479,22 @@ pub fn parse_reported_projects(output: &str) -> Vec<ReportedProject> {
 }
 
 /// Source roots of the reported source sets: `(absolute folder, role, absolute folder of its project)`.
-pub fn reported_source_roots(reported: &[ReportedProject]) -> Vec<(PathBuf, ReportedRoot, PathBuf)> {
+/// Android modules contribute the folders of the variant `variants` maps their Gradle path to.
+pub fn reported_source_roots(
+    reported: &[ReportedProject],
+    variants: &std::collections::BTreeMap<String, String>,
+) -> Vec<(PathBuf, ReportedRoot, PathBuf)> {
     let mut out: Vec<(PathBuf, ReportedRoot, PathBuf)> = Vec::new();
     for p in reported {
+        if let Some(a) = &p.android
+            && let Some(variant) = a.select(variants.get(&p.path).map(String::as_str))
+        {
+            for (dir, kind) in a.roots(&variant, p.build_dir.as_deref().map(Path::new)) {
+                if !out.iter().any(|(d, _, _)| *d == dir) {
+                    out.push((dir, kind, PathBuf::from(&p.dir)));
+                }
+            }
+        }
         for set in &p.source_sets {
             let (src, res) = if set.test {
                 (ReportedRoot::Test, ReportedRoot::TestResources)
@@ -509,6 +525,8 @@ pub enum ReportedRoot {
     Resources,
     TestResources,
     Excluded,
+    /// Not a root, and not one static detection may guess either: another build variant's folder.
+    Hidden,
 }
 
 /// Replaces the statically read projects with the ones Gradle reported (root first):

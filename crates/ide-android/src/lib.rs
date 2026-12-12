@@ -10,6 +10,7 @@
 mod ios;
 mod model;
 mod process;
+mod processes;
 
 pub use ios::{BootedSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};
 pub use model::*;
@@ -25,6 +26,8 @@ use std::time::{Duration, Instant};
 const DEVICES: Duration = Duration::from_secs(20);
 /// `adb logcat -c` only truncates the buffers.
 const CLEAR: Duration = Duration::from_secs(15);
+/// `adb shell ps` lists a few hundred processes.
+const PS: Duration = Duration::from_secs(10);
 /// How much of the buffer to show before following, so opening the window is not empty.
 const TAIL_LINES: u32 = 200;
 /// Logcat can print thousands of lines a second: batches keep the IPC channel sane,
@@ -56,6 +59,111 @@ fn sdk_roots() -> Vec<PathBuf> {
         roots.push(local.join("Android/Sdk"));
     }
     roots
+}
+
+/// Where a project's Android SDK was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SdkSource {
+    /// Settings › Languages & Frameworks › Android.
+    Setting,
+    /// `sdk.dir` of the project's `local.properties`, which Gradle reads too.
+    LocalProperties,
+    /// `ANDROID_HOME` / `ANDROID_SDK_ROOT`.
+    Environment,
+    /// The folder Android Studio installs to.
+    Default,
+}
+
+/// The project's Android SDK: `setting` (relative to `project`), then `sdk.dir` of
+/// `<project>/local.properties`, then the environment, then the default folder. Only an
+/// existing folder counts, except an explicit setting or `sdk.dir`, which are kept so a
+/// missing SDK can be reported where it was configured.
+pub fn resolve_sdk(
+    setting: &str,
+    project: &Path,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<(PathBuf, SdkSource)> {
+    let setting = setting.trim();
+    if !setting.is_empty() {
+        return Some((project.join(expand_home(setting, &env)), SdkSource::Setting));
+    }
+    if let Some(dir) = std::fs::read_to_string(project.join("local.properties")).ok().and_then(|t| sdk_dir(&t)) {
+        return Some((project.join(dir), SdkSource::LocalProperties));
+    }
+    let from_env = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+        .iter()
+        .filter_map(|k| env(k).filter(|v| !v.is_empty()).map(PathBuf::from))
+        .find(|p| p.is_dir());
+    if let Some(dir) = from_env {
+        return Some((dir, SdkSource::Environment));
+    }
+    default_sdk_dirs(&env).into_iter().find(|p| p.is_dir()).map(|p| (p, SdkSource::Default))
+}
+
+fn expand_home(path: &str, env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    match (path.strip_prefix("~/"), env(if cfg!(windows) { "USERPROFILE" } else { "HOME" })) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
+fn default_sdk_dirs(env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        return env("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Android/Sdk")).into_iter().collect();
+    }
+    let Some(home) = env("HOME").map(PathBuf::from) else { return Vec::new() };
+    if cfg!(target_os = "macos") { vec![home.join("Library/Android/sdk")] } else { vec![home.join("Android/Sdk")] }
+}
+
+/// `sdk.dir` of a `local.properties` text, unescaped (`C\:\\Android\\sdk` → `C:\Android\sdk`).
+pub fn sdk_dir(properties: &str) -> Option<String> {
+    properties.lines().find_map(|line| {
+        let line = line.trim_start();
+        let rest = line.strip_prefix("sdk.dir")?;
+        if !rest.starts_with([' ', '\t', '=', ':']) {
+            return None;
+        }
+        let rest = rest.trim_start();
+        let value = rest.strip_prefix(['=', ':']).unwrap_or(rest).trim();
+        let mut out = String::new();
+        let mut chars = value.chars();
+        while let Some(c) = chars.next() {
+            out.push(if c == '\\' { chars.next()? } else { c });
+        }
+        (!out.is_empty()).then_some(out)
+    })
+}
+
+/// What the Android SDK lacks for `platforms` (`android-36`): the `sdkmanager` packages, with
+/// `platform-tools` first. Empty when everything is installed.
+pub fn missing_packages(sdk: &Path, platforms: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    if !sdk.join("platform-tools").join(exe("adb")).is_file() {
+        out.push("platform-tools".to_owned());
+    }
+    for p in platforms {
+        let package = format!("platforms;{p}");
+        if !sdk.join("platforms").join(p).join("android.jar").is_file() && !out.contains(&package) {
+            out.push(package);
+        }
+    }
+    out
+}
+
+/// The command that installs `packages` into `sdk`: the SDK's own `sdkmanager` when it has one.
+pub fn sdkmanager_command(sdk: &Path, packages: &[String]) -> String {
+    let bin = sdk.join("cmdline-tools/latest/bin").join(if cfg!(windows) { "sdkmanager.bat" } else { "sdkmanager" });
+    let program = if bin.is_file() { bin.to_string_lossy().into_owned() } else { "sdkmanager".to_owned() };
+    let quote = |s: &str| if s.contains([' ', ';']) { format!("\"{s}\"") } else { s.to_owned() };
+    let mut cmd = quote(&program);
+    if !bin.is_file() {
+        cmd.push_str(&format!(" --sdk_root={}", quote(&sdk.to_string_lossy())));
+    }
+    for p in packages {
+        cmd.push(' ');
+        cmd.push_str(&quote(p));
+    }
+    cmd
 }
 
 /// Locates the adb executable once per process; `OPENIDEA_ADB` overrides.
@@ -193,7 +301,23 @@ pub fn logcat(
     if clear {
         clear_log(serial, cancel)?;
     }
-    let mut parse = |line: &str| Some(parse_line(line));
+    // Per stream, so a switched device starts with its own processes. `ps` runs on the
+    // poller's thread: the reader only looks names up, and asks for a read when it misses.
+    let names = processes::SharedNames::default();
+    let poller = {
+        let (adb, serial, cancel) = (adb.clone(), serial.to_owned(), cancel.clone());
+        processes::spawn_poller(names.clone(), move || process_list(&adb, &serial, &cancel))
+    };
+    let mut parse = |text: &str| {
+        let mut line = parse_line(text);
+        let mut map = processes::lock(&names);
+        map.observe(&line);
+        line.process_name = map.get(line.pid);
+        if line.process_name.is_none() && line.pid > 0 {
+            processes::request(&poller);
+        }
+        Some(line)
+    };
     let (ok, stderr) = match process::stream_batched(
         command(&adb, serial, Some(TAIL_LINES)),
         cancel,
@@ -236,6 +360,26 @@ pub fn logcat(
     Err(failure(serial, &stderr))
 }
 
+/// The device's running processes by PID; `None` when `ps` could not be read.
+fn process_list(
+    adb: &Path,
+    serial: &str,
+    cancel: &CancellationToken,
+) -> Option<std::collections::HashMap<i32, String>> {
+    // Toybox `ps` (Android 8+) lists only the shell's own processes without `-A`;
+    // the older toolbox `ps` lists everything and takes no such options.
+    for args in [&["ps", "-A", "-o", "PID,NAME"][..], &["ps"][..]] {
+        let mut cmd = Command::new(adb);
+        cmd.args(["-s", serial, "shell"]).args(args);
+        let out = process::run(cmd, PS, Some(cancel)).ok()?;
+        let names = processes::parse_ps(&out.stdout);
+        if names.len() > 1 {
+            return Some(names);
+        }
+    }
+    None
+}
+
 fn failure(serial: &str, stderr: &[String]) -> IdeError {
     let message = stderr.join("\n");
     IdeError::unavailable(if message.trim().is_empty() {
@@ -248,6 +392,80 @@ fn failure(serial: &str, stderr: &[String]) -> IdeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_env(_: &str) -> Option<std::ffi::OsString> {
+        None
+    }
+
+    #[test]
+    fn sdk_dir_unescapes_properties() {
+        assert_eq!(
+            sdk_dir("# comment\nsdk.dir=/Users/me/Library/Android/sdk\n").as_deref(),
+            Some("/Users/me/Library/Android/sdk")
+        );
+        assert_eq!(sdk_dir("sdk.dir=C\\:\\\\Android\\\\Sdk").as_deref(), Some("C:\\Android\\Sdk"));
+        assert_eq!(sdk_dir("  sdk.dir : /opt/sdk ").as_deref(), Some("/opt/sdk"));
+        assert_eq!(sdk_dir("ndk.dir=/x\nsdk.dir="), None);
+        assert_eq!(sdk_dir("sdk.dirs=/x"), None, "only the sdk.dir key");
+    }
+
+    #[test]
+    fn sdk_resolution_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, env_sdk, home) = (dir.path().join("p"), dir.path().join("env-sdk"), dir.path().join("home"));
+        let default = home.join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" });
+        for d in [&project, &env_sdk, &default] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let env = |k: &str| match k {
+            "ANDROID_HOME" => Some(env_sdk.clone().into_os_string()),
+            "HOME" | "USERPROFILE" => Some(home.clone().into_os_string()),
+            "LOCALAPPDATA" => Some(home.join("AppData/Local").into_os_string()),
+            _ => None,
+        };
+        // No setting, no local.properties: the environment.
+        assert_eq!(resolve_sdk("", &project, env), Some((env_sdk.clone(), SdkSource::Environment)));
+        // A missing environment folder falls through to the default install.
+        let stale = |k: &str| if k == "ANDROID_HOME" { Some("/nonexistent/sdk".into()) } else { env(k) };
+        if !cfg!(windows) {
+            assert_eq!(resolve_sdk("", &project, stale), Some((default.clone(), SdkSource::Default)));
+        }
+        // No SDK anywhere.
+        assert_eq!(resolve_sdk("", &project, no_env), None);
+        // sdk.dir only in local.properties, kept even when it does not exist (reported as missing).
+        let missing = dir.path().join("nonexistent").join("from-properties");
+        // Escaped as Android Studio writes it (`C\:\\Users\\…` on Windows).
+        let escaped = missing.display().to_string().replace('\\', "\\\\").replace(':', "\\:");
+        std::fs::write(project.join("local.properties"), format!("sdk.dir={escaped}\n")).unwrap();
+        assert_eq!(resolve_sdk("", &project, env), Some((missing.clone(), SdkSource::LocalProperties)));
+        // The setting wins, relative to the project, `~` expanded.
+        assert_eq!(resolve_sdk(" sdk ", &project, env), Some((project.join("sdk"), SdkSource::Setting)));
+        assert_eq!(resolve_sdk("~/x", &project, env), Some((home.join("x"), SdkSource::Setting)));
+    }
+
+    #[test]
+    fn missing_packages_and_sdkmanager_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = dir.path().join("my sdk");
+        let platforms = vec!["android-36".to_owned(), "android-36".to_owned(), "android-35".to_owned()];
+        assert_eq!(
+            missing_packages(&sdk, &platforms),
+            ["platform-tools", "platforms;android-36", "platforms;android-35"]
+        );
+        std::fs::create_dir_all(sdk.join("platform-tools")).unwrap();
+        std::fs::write(sdk.join("platform-tools").join(exe("adb")), "").unwrap();
+        std::fs::create_dir_all(sdk.join("platforms/android-36")).unwrap();
+        std::fs::write(sdk.join("platforms/android-36/android.jar"), "").unwrap();
+        assert_eq!(missing_packages(&sdk, &platforms), ["platforms;android-35"]);
+        let cmd = sdkmanager_command(&sdk, &["platforms;android-35".to_owned()]);
+        assert_eq!(cmd, format!("sdkmanager --sdk_root=\"{}\" \"platforms;android-35\"", sdk.display()));
+        let bin = sdk.join("cmdline-tools/latest/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let name = if cfg!(windows) { "sdkmanager.bat" } else { "sdkmanager" };
+        std::fs::write(bin.join(name), "").unwrap();
+        let cmd = sdkmanager_command(&sdk, &["platform-tools".to_owned()]);
+        assert_eq!(cmd, format!("\"{}\" platform-tools", bin.join(name).display()));
+    }
 
     #[test]
     fn adb_candidates_are_absolute() {

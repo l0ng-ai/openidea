@@ -2,7 +2,9 @@
  * Logcat filter expressions in the shape Android Studio accepts:
  *
  *   tag:glide            the tag contains "glide"
- *   process:MyApp        the tag before " (": an iOS Simulator line's process
+ *   package:com.example  the writing app's package, every process of it (`com.example:remote` too)
+ *   package:mine         the applicationIds of the project's Android app modules
+ *   process:MyApp        the process name on Android; on iOS Simulator lines the tag before " ("
  *   subsystem:com.apple  the tag's "(subsystem:category)" part on iOS Simulator lines
  *   message:boom         the message contains "boom"
  *   pid:4242             the process (or thread) id is 4242
@@ -14,11 +16,11 @@
  *   message~:^Tile.*     a case-insensitive regular expression
  *   message:"two words"  quoted values, single or double
  *
- * A bare word matches the tag, the message, or `#pid`, as before.
+ * A bare word matches the tag, the message, the process name, or `#pid`.
  */
 import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
 
-export type QueryField = "tag" | "process" | "subsystem" | "message" | "pid" | "level" | "text";
+export type QueryField = "tag" | "package" | "process" | "subsystem" | "message" | "pid" | "level" | "text";
 
 export interface QueryTerm {
   field: QueryField;
@@ -45,6 +47,7 @@ const MESSAGE_FIELD: QueryField = "message";
 
 const FIELD_ALIASES: Record<string, QueryField> = {
   tag: "tag",
+  package: "package",
   process: "process",
   subsystem: "subsystem",
   message: MESSAGE_FIELD,
@@ -191,7 +194,15 @@ function tagParts(tag: string): [string, string] {
   return open < 0 || !tag.endsWith(")") ? [tag, ""] : [tag.slice(0, open), tag.slice(open + 2, -1)];
 }
 
-function termMatcher(term: QueryTerm): (line: LogcatLine) => boolean {
+/** "com.example.app:remote" → "com.example.app": an app's processes share its package. */
+function packageOf(line: LogcatLine): string | null {
+  const name = line.processName;
+  if (!name) return null;
+  const colon = name.indexOf(":");
+  return colon < 0 ? name : name.slice(0, colon);
+}
+
+function termMatcher(term: QueryTerm, mine: readonly string[]): (line: LogcatLine) => boolean {
   const value = term.value.toLowerCase();
   const named = term.field === "level" ? levels(term.value) : null;
   const pattern = term.regex && term.field !== "level" ? new RegExp(term.value, "i") : null;
@@ -204,9 +215,19 @@ function termMatcher(term: QueryTerm): (line: LogcatLine) => boolean {
   switch (term.field) {
     case "tag":
       return (line) => hit(line.tag);
+    case "package": {
+      if (!term.regex && value === "mine") {
+        const ids = new Set(mine);
+        return (line) => ids.has(packageOf(line) ?? "");
+      }
+      return (line) => {
+        const name = packageOf(line);
+        return name !== null && hit(name);
+      };
+    }
     // iOS Simulator tags read "process (subsystem:category)".
     case "process":
-      return (line) => hit(tagParts(line.tag)[0]);
+      return (line) => hit(line.processName ?? tagParts(line.tag)[0]);
     case "subsystem":
       return (line) => hit(tagParts(line.tag)[1]);
     case "message":
@@ -220,25 +241,26 @@ function termMatcher(term: QueryTerm): (line: LogcatLine) => boolean {
       return (line) =>
         hit(line.message) ||
         hit(line.tag) ||
+        (line.processName != null && hit(line.processName)) ||
         (hash !== null && (String(line.pid) === hash || String(line.tid) === hash));
     }
   }
 }
 
-function compile(node: QueryNode): (line: LogcatLine) => boolean {
+function compile(node: QueryNode, mine: readonly string[]): (line: LogcatLine) => boolean {
   switch (node.kind) {
     case "term":
-      return termMatcher(node.term);
+      return termMatcher(node.term, mine);
     case "not": {
-      const inner = compile(node.node);
+      const inner = compile(node.node, mine);
       return (line) => !inner(line);
     }
     case "and": {
-      const parts = node.nodes.map(compile);
+      const parts = node.nodes.map((n) => compile(n, mine));
       return (line) => parts.every((part) => part(line));
     }
     case "or": {
-      const parts = node.nodes.map(compile);
+      const parts = node.nodes.map((n) => compile(n, mine));
       return (line) => parts.some((part) => part(line));
     }
   }
@@ -246,23 +268,74 @@ function compile(node: QueryNode): (line: LogcatLine) => boolean {
 
 const cache = new Map<string, LogFilter>();
 
-/** Parses and compiles a query. Compiling is cached: the filter runs per line. */
-export function compileQuery(query: string): LogFilter {
+/**
+ * How the query uses `package:mine` (which needs the project's applicationIds): as a filter
+ * every line must pass (`"filter"`), elsewhere such as negated or in an OR (`"other"`), or not.
+ */
+export function mineUse(query: string): "filter" | "other" | "none" {
+  let node: QueryNode | null;
+  try {
+    node = new Parser(query.trim()).parse();
+  } catch {
+    return "none";
+  }
+  const isMine = (n: QueryNode) =>
+    n.kind === "term" && n.term.field === "package" && !n.term.regex && n.term.value.toLowerCase() === "mine";
+  const anyMine = (n: QueryNode): boolean =>
+    isMine(n) ||
+    (n.kind === "not" ? anyMine(n.node) : n.kind === "and" || n.kind === "or" ? n.nodes.some(anyMine) : false);
+  // Every line must pass a term reached through ANDs only.
+  const required = (n: QueryNode): boolean => isMine(n) || (n.kind === "and" && n.nodes.some(required));
+  if (!node) return "none";
+  // A query that does not compile passes every line, whatever it names.
+  if (required(node)) return compileQuery(query).error ? "other" : "filter";
+  return anyMine(node) ? "other" : "none";
+}
+
+/**
+ * The query restricted to the project's app: the rest of it in parentheses, unless it already
+ * uses `package:mine` some other way (negated, in an OR), which the app filter replaces.
+ */
+export function withMine(query: string): string {
+  const use = mineUse(query);
+  if (use === "filter") return query;
+  const rest = query.trim();
+  const grouped = `package:mine (${closeQuote(rest)})`;
+  return rest && use === "none" && !compileQuery(grouped).error ? grouped : "package:mine";
+}
+
+/** Closes a quote left open at the end, which would otherwise swallow the closing parenthesis. */
+function closeQuote(query: string): string {
+  let open: string | null = null;
+  for (const c of query) {
+    if (open) {
+      if (c === open) open = null;
+    } else if (c === '"' || c === "'") open = c;
+  }
+  return open ? query + open : query;
+}
+
+/**
+ * Parses and compiles a query; `mine` is what `package:mine` stands for. Compiling is
+ * cached: the filter runs per line.
+ */
+export function compileQuery(query: string, mine: readonly string[] = []): LogFilter {
   const source = query.trim();
   if (!source) return { test: () => true, error: null };
-  const hit = cache.get(source);
+  const key = `${mine.join(",")}\n${source}`;
+  const hit = cache.get(key);
   if (hit) return hit;
 
   let filter: LogFilter;
   try {
     const node = new Parser(source).parse();
-    filter = node ? { test: compile(node), error: null } : { test: () => true, error: null };
+    filter = node ? { test: compile(node, mine), error: null } : { test: () => true, error: null };
   } catch (e) {
     filter = { test: () => true, error: e instanceof Error ? e.message : String(e) };
   }
 
   // A handful of entries is enough: there is one query per keystroke at most.
   if (cache.size >= 32) cache.delete(cache.keys().next().value!);
-  cache.set(source, filter);
+  cache.set(key, filter);
   return filter;
 }

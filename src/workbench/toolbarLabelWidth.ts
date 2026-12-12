@@ -25,9 +25,11 @@ function measureLabelWidth(toolbar: HTMLElement) {
   const gaps = Math.max(0, children.length - 1) * pixels(style.columnGap);
   const occupied = children.reduce((sum, child) => {
     const childStyle = getComputedStyle(child);
+    // An item the bar has squeezed (flex-shrink) still needs its content's width, or the labels
+    // take that space and the item's button overflows onto its neighbour.
     const width = child.hasAttribute("data-toolbar-spacer")
       ? pixels(childStyle.minWidth)
-      : child.getBoundingClientRect().width;
+      : Math.max(child.getBoundingClientRect().width, child.scrollWidth);
     return sum + width + pixels(childStyle.marginLeft) + pixels(childStyle.marginRight);
   }, 0);
   const labelWidth = labels.reduce((sum, label) => sum + label.getBoundingClientRect().width, 0);

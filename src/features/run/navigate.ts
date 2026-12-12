@@ -30,7 +30,11 @@ const packageOf = (className: string) =>
 /** Whether a JVM source file declares `pkg` (Kotlin files needn't sit in their package's directory). */
 async function declaresPackage(path: string, pkg: string): Promise<boolean> {
   try {
-    const text = (await call(commands.fsReadText(path))).slice(0, 20_000);
+    // Comments first: a commented-out `package` line is not the file's package.
+    const text = (await call(commands.fsReadText(path)))
+      .slice(0, 20_000)
+      // One pass, so a `/*` inside a line comment does not start a block comment.
+      .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
     const declared = /^\s*package\s+([\w.`]+)/m.exec(text)?.[1]?.replace(/`/g, "") ?? "";
     return declared === pkg;
   } catch {
@@ -53,23 +57,33 @@ async function indexedNamedPaths(name: string, module?: string | null): Promise<
   return scopeToRunModule(found, build.root, module, build.model);
 }
 
-async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
+/**
+ * The project files a bare-name target can be, best first: those under the printed path (a JVM
+ * frame's package directory), then the others declaring the frame's package; without a class, the
+ * files under the printed path, else every same-named file.
+ */
+export async function nameCandidates(target: FileTarget, module?: string | null): Promise<string[]> {
   const name = target.path.split("/").pop() ?? target.path;
   try {
     const hits = await indexedNamedPaths(name, module);
     const tail = target.path.replace(/^\.?\//, "");
-    const exact = hits.find((path) => path === tail || path.endsWith(`/${tail}`));
-    if (exact) return exact;
-    // A stack frame names its class: a same-named file of another package is not it.
+    const exact = hits.filter((path) => path === tail || path.endsWith(`/${tail}`));
+    // A stack frame names its class: a same-named file of another package is not it, but one of
+    // the same package outside its package directory (another source set) still is.
     if (target.className) {
       const pkg = packageOf(target.className);
-      for (const path of hits) if (await declaresPackage(path, pkg)) return path;
-      return null;
+      const rest = hits.filter((path) => !exact.includes(path));
+      const declaring = await Promise.all(rest.map((path) => declaresPackage(path, pkg)));
+      return [...exact, ...rest.filter((_, i) => declaring[i])];
     }
-    return hits[0] ?? null;
+    return exact.length ? exact : hits;
   } catch {
-    return null;
+    return [];
   }
+}
+
+async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
+  return (await nameCandidates(target, module))[0] ?? null;
 }
 
 /** Resolve the full module in the run's import roots, never an arbitrary tests.py of another package. */
