@@ -17,6 +17,7 @@ struct Entry {
     direnv: Vec<(OsString, Option<OsString>)>,
     github_token: Option<OsString>,
     developer_dir: Option<OsString>,
+    android_sdk: Option<AndroidSdk>,
     changes: Changes,
     loading: bool,
 }
@@ -28,6 +29,7 @@ impl Entry {
             direnv: Vec::new(),
             github_token: None,
             developer_dir: None,
+            android_sdk: None,
             changes: Changes::default(),
             loading: false,
         }
@@ -46,11 +48,18 @@ impl Entry {
             combined.retain(|(k, _)| k != DEVELOPER_DIR);
             combined.push((DEVELOPER_DIR.into(), Some(dir.clone())));
         }
+        if let Some(sdk) = &self.android_sdk {
+            add_android_sdk(&mut combined, sdk);
+        }
         self.changes = Arc::new(combined);
     }
 
     fn is_idle_empty(&self) -> bool {
-        !self.loading && self.direnv.is_empty() && self.github_token.is_none() && self.developer_dir.is_none()
+        !self.loading
+            && self.direnv.is_empty()
+            && self.github_token.is_none()
+            && self.developer_dir.is_none()
+            && self.android_sdk.is_none()
     }
 }
 
@@ -182,6 +191,63 @@ pub fn set_developer_dir(root: &Path, dir: Option<OsString>) -> bool {
     true
 }
 
+/// A project's Android SDK folder; `explicit` when the project's settings name it, which wins
+/// over a `.envrc`. A detected one yields to an `.envrc` that sets `ANDROID_HOME` / `ANDROID_SDK_ROOT`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AndroidSdk {
+    pub dir: OsString,
+    pub explicit: bool,
+}
+
+const ANDROID_VARS: [&str; 2] = ["ANDROID_HOME", "ANDROID_SDK_ROOT"];
+
+/// `ANDROID_HOME` and `ANDROID_SDK_ROOT` set to the SDK, its `platform-tools` first on `PATH`
+/// (the `.envrc` one, else the IDE's).
+fn add_android_sdk(env: &mut Vec<(OsString, Option<OsString>)>, sdk: &AndroidSdk) {
+    let is_path = |k: &OsString| k.to_string_lossy().eq_ignore_ascii_case("PATH");
+    let from_envrc = env.iter().any(|(k, v)| v.is_some() && ANDROID_VARS.iter().any(|a| k == a));
+    if from_envrc && !sdk.explicit {
+        return;
+    }
+    env.retain(|(k, _)| !ANDROID_VARS.iter().any(|a| k == a));
+    for var in ANDROID_VARS {
+        env.push((var.into(), Some(sdk.dir.clone())));
+    }
+    let base = env
+        .iter()
+        .find(|(k, _)| is_path(k))
+        .and_then(|(_, v)| v.clone())
+        .or_else(|| crate::process::host_var_os("PATH"));
+    let tools = Path::new(&sdk.dir).join("platform-tools");
+    let rest = base.iter().flat_map(std::env::split_paths).filter(|p| *p != tools);
+    if let Ok(path) = std::env::join_paths(std::iter::once(tools.clone()).chain(rest)) {
+        env.retain(|(k, _)| !is_path(k));
+        env.push(("PATH".into(), Some(path)));
+    }
+}
+
+/// Sets or clears the Android SDK of children started in `root`. Returns whether it changed.
+pub fn set_android_sdk(root: &Path, sdk: Option<AndroidSdk>) -> bool {
+    let sdk = sdk.filter(|s| !s.dir.is_empty());
+    let mut entries = entries();
+    let idx = match entries.iter().position(|e| e.root == root) {
+        Some(idx) if entries[idx].android_sdk == sdk => return false,
+        Some(idx) => idx,
+        None if sdk.is_none() => return false,
+        None => {
+            entries.push(Entry::new(root.to_path_buf()));
+            entries.len() - 1
+        }
+    };
+    let entry = &mut entries[idx];
+    entry.android_sdk = sdk;
+    entry.rebuild();
+    if entry.is_idle_empty() {
+        entries.remove(idx);
+    }
+    true
+}
+
 /// The project-scoped `GH_TOKEN` configured for the innermost project holding `dir`, if any.
 pub fn github_token(dir: &Path) -> Option<OsString> {
     find(&entries(), dir).and_then(|e| e.github_token.clone())
@@ -238,6 +304,36 @@ mod tests {
         assert_eq!(*for_dir(inner), [change("A", Some("outer"))]);
         remove(outer);
         assert!(for_dir(inner).is_empty());
+    }
+
+    #[test]
+    fn the_android_sdk_sets_home_and_platform_tools_on_path() {
+        let root = Path::new("/openidea-test-env/android");
+        let sdk = |dir: &str, explicit| Some(AndroidSdk { dir: dir.into(), explicit });
+        let get = |k: &str| for_dir(root).iter().find(|(n, _)| n == k).and_then(|(_, v)| v.clone());
+        let first_path = || get("PATH").and_then(|p| std::env::split_paths(&p).next());
+        assert!(set_android_sdk(root, sdk("/sdk", false)));
+        assert!(!set_android_sdk(root, sdk("/sdk", false)));
+        assert_eq!(get("ANDROID_HOME"), Some("/sdk".into()));
+        assert_eq!(get("ANDROID_SDK_ROOT"), Some("/sdk".into()));
+        assert_eq!(first_path(), Some(Path::new("/sdk").join("platform-tools")));
+        // An `.envrc` SDK wins over a detected one, not over the project's setting.
+        let joined = std::env::join_paths(["/envrc/bin", "/usr/bin"]).unwrap();
+        set(root, vec![change("ANDROID_HOME", Some("/envrc-sdk")), (OsString::from("PATH"), Some(joined))]);
+        assert_eq!(get("ANDROID_HOME"), Some("/envrc-sdk".into()));
+        assert_eq!(get("ANDROID_SDK_ROOT"), None);
+        assert!(set_android_sdk(root, sdk("/sdk", true)));
+        assert_eq!(get("ANDROID_HOME"), Some("/sdk".into()));
+        let path: Vec<_> = std::env::split_paths(&get("PATH").unwrap()).collect();
+        assert_eq!(
+            path,
+            [Path::new("/sdk").join("platform-tools"), "/envrc/bin".into(), "/usr/bin".into()],
+            "the .envrc PATH, once"
+        );
+        assert!(set_android_sdk(root, None));
+        assert_eq!(get("ANDROID_HOME"), Some("/envrc-sdk".into()));
+        remove(root);
+        assert!(for_dir(root).is_empty(), "nothing left: the entry is dropped");
     }
 
     #[test]

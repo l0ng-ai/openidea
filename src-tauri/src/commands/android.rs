@@ -1,7 +1,7 @@
 //! Logcat tool window: Android devices, iOS Simulators and their logs (`ide-android`).
 
 use crate::state::AppState;
-use ide_android::{AndroidDevice, BootedSimulator, LogcatLine};
+use ide_android::{AndroidDevice, AndroidRunTargets, BootedSimulator, LogcatLine};
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, RequestId};
 use tauri::State;
@@ -42,6 +42,67 @@ pub async fn android_logcat(
     result
 }
 
+/// Devices and AVDs for the run device chooser; running AVDs carry their emulator's serial.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_run_targets() -> IdeResult<AndroidRunTargets> {
+    blocking(ide_android::run_targets).await
+}
+
+/// Starts AVD `avd`; `cold_boot` ignores its saved snapshot. Returns once the emulator process
+/// is running, not when the device is online.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_launch_avd(avd: String, cold_boot: bool) -> IdeResult<()> {
+    blocking(move || ide_android::launch_avd(&avd, cold_boot)).await
+}
+
+/// Why the emulator this IDE last started for `avd` has ended (its last output); `None` while it runs.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_emulator_exit(avd: String) -> IdeResult<Option<String>> {
+    Ok(ide_android::emulator_exit(&avd))
+}
+
+/// Asks emulator `serial` (`emulator-5554`) to quit.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_stop_emulator(serial: String) -> IdeResult<()> {
+    blocking(move || ide_android::stop_emulator(&serial)).await
+}
+
+/// Wi-Fi debugging: `adb pair` with the pairing code (skipped when `code` is empty), then
+/// `adb connect` to `address` (skipped when empty). Returns what adb answered.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_pair_wifi(pairing_address: String, code: String, address: String) -> IdeResult<Vec<String>> {
+    blocking(move || {
+        let mut answers = Vec::new();
+        if !code.trim().is_empty() {
+            answers.push(ide_android::pair(&pairing_address, &code)?);
+        }
+        if !address.trim().is_empty() {
+            answers.push(ide_android::connect(&address)?);
+        }
+        Ok(answers)
+    })
+    .await
+}
+
+/// Uninstalls `application_id` from `serial`: what an Android App run offers, after the user
+/// confirmed, when the installed app's signature or version blocks the install.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_uninstall(serial: String, application_id: String) -> IdeResult<()> {
+    blocking(move || ide_android::run::uninstall(&serial, &application_id)).await
+}
+
 /// Booted iOS Simulators; always empty off macOS.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -71,4 +132,15 @@ pub async fn ios_simulator_log(
     result
 }
 
-ide_command::desktop_domain!(android_devices, android_logcat, ios_booted_simulators, ios_simulator_log);
+ide_command::desktop_domain!(
+    android_devices,
+    android_logcat,
+    android_run_targets,
+    android_launch_avd,
+    android_emulator_exit,
+    android_stop_emulator,
+    android_pair_wifi,
+    android_uninstall,
+    ios_booted_simulators,
+    ios_simulator_log
+);

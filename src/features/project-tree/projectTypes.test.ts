@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { emitLocalIdeEvent } from "@/platform/ipc";
+import { useAndroidModules } from "@/platform/android";
+import type { AndroidModule } from "@/platform/ipc";
 import { initProjectTypes } from "./projectTypes";
 import { currentModel, initProjectTree, setViewOption, useProjectTree } from "./store";
 
-const backend = vi.hoisted(() => ({ fsReadDir: vi.fn(), fsReadText: vi.fn() }));
+const backend = vi.hoisted(() => ({ fsReadDir: vi.fn(), fsReadText: vi.fn(), androidModules: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   isTauri: () => true,
@@ -17,6 +19,8 @@ let dispose: () => void;
 beforeEach(() => {
   backend.fsReadDir.mockReset().mockResolvedValue(ok([entry("package.json")]));
   backend.fsReadText.mockReset();
+  backend.androidModules.mockReset().mockResolvedValue(ok([]));
+  useAndroidModules.setState({ modules: [] });
   initProjectTree(null);
   setViewOption("sortBy", "name");
   dispose = initProjectTypes();
@@ -110,6 +114,15 @@ describe("automatic project types", () => {
     expect(currentModel().roots.map((n) => n.path)).toEqual(["/go2", "/go10", "/web", "/unknown"]);
     setViewOption("sortBy", "name");
     expect(currentModel().roots.map((n) => n.path)).toEqual(["/go10", "/go2", "/unknown", "/web"]);
+  });
+  it("shows a Gradle project with an Android module in its last sync as Android", async () => {
+    backend.fsReadDir.mockResolvedValue(ok([entry("settings.gradle.kts"), entry("app", "dir")]));
+    initProjectTree("/ws", "Workspace", ["/ws/android", "/ws/server"]);
+    await waitFor(() => expect(useProjectTree.getState().projectTypes.get("/ws/server")).toBe("gradle"));
+    expect(useProjectTree.getState().projectTypes.get("/ws/android")).toBe("gradle");
+    useAndroidModules.setState({ modules: [{ path: ":app", dir: "/ws/android/app" } as AndroidModule] });
+    await waitFor(() => expect(useProjectTree.getState().projectTypes.get("/ws/android")).toBe("android"));
+    expect(useProjectTree.getState().projectTypes.get("/ws/server")).toBe("gradle");
   });
   it("ignores marker-named directories and accepts a symlink to a marker file", async () => {
     backend.fsReadDir.mockResolvedValue(
