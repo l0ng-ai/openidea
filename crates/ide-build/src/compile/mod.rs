@@ -976,7 +976,8 @@ pub fn run(
                 tracing::debug!(dir = %dir.display(), %e, "cannot create the build output folder");
             }
         }
-        let mut parser = OutputParser::new(step.format);
+        // One for each stream of an Android build, whose tools use both.
+        let mut parsers = [OutputParser::new(step.format), OutputParser::new(step.format)];
         let mut emit = |raws: Vec<RawMessage>, messages: &mut Vec<BuildMessage>| {
             for mut raw in raws {
                 if let Some(android) = &step.android {
@@ -991,7 +992,7 @@ pub fn run(
             }
         };
         let out = process::run_bounded(&step.program, &step.args, &step.cwd, &step.env, cancel, |stream, line| {
-            let parsed = parser.feed(line);
+            let parsed = parsers[usize::from(stream == Stream::Stderr && step.android.is_some())].feed(line);
             match parsed.console {
                 Some(text) if text.is_empty() => {}
                 Some(text) => on_event(BuildEvent::Output { text, stderr: stream == Stream::Stderr }),
@@ -1026,7 +1027,9 @@ pub fn run(
                 break;
             }
         };
-        emit(parser.finish(), &mut messages);
+        for parser in &mut parsers {
+            emit(parser.finish(), &mut messages);
+        }
         let code = if out.success { "0" } else { "non-zero" };
         on_event(BuildEvent::Output { text: format!("\nProcess finished with exit code {code}\n"), stderr: false });
         if !out.success {
@@ -1056,14 +1059,17 @@ pub fn run(
 /// Messages of a build whose output arrives line by line (an Xcode or Gradle run configuration),
 /// each reported once: xcodebuild prints a message for every architecture and again on retries.
 pub struct OutputMessages {
-    parser: OutputParser,
+    /// One for each stream: their lines arrive in any order. `xcodebuild`'s share the first.
+    parsers: [OutputParser; 2],
     cwd: PathBuf,
     paths: PathMap,
     lines: Lines,
     seen: HashSet<(Option<PathBuf>, Option<Range>, String)>,
     /// The Android modules, for a Gradle build of them.
     android: Option<AndroidSources>,
-    /// The build printed its result (`** BUILD SUCCEEDED **`); what follows is the app's console.
+    /// Gradle printed `BUILD SUCCESSFUL`; its other stream may still bring messages.
+    succeeded: bool,
+    /// The build is over; what follows is the app's console.
     done: bool,
 }
 
@@ -1081,38 +1087,47 @@ impl OutputMessages {
     /// Relative paths resolve against `cwd`; paths under `root`'s canonical form map back to `root`.
     fn new(root: &Path, cwd: &Path, format: Format) -> Self {
         OutputMessages {
-            parser: OutputParser::new(format),
+            parsers: [OutputParser::new(format), OutputParser::new(format)],
             cwd: cwd.to_path_buf(),
             paths: PathMap::new(root),
             lines: Lines::default(),
             seen: HashSet::new(),
             android: None,
+            succeeded: false,
             done: false,
         }
     }
 
-    /// Messages completed by `line` (without its line break).
-    pub fn feed(&mut self, line: &str) -> Vec<BuildMessage> {
+    /// Messages completed by `line` (without its line break) of stdout or `stderr`.
+    pub fn feed(&mut self, stderr: bool, line: &str) -> Vec<BuildMessage> {
         if self.done {
             return Vec::new();
         }
         let result = parse::strip_ansi(line);
         let result = result.trim();
-        let finished = match self.android {
-            Some(_) => result.starts_with("BUILD SUCCESSFUL in ") || result.starts_with("BUILD FAILED in "),
-            None => result.len() > 6 && result.starts_with("** ") && result.ends_with(" **"),
-        };
-        if finished {
+        if self.android.is_some() {
+            self.succeeded |= result.starts_with("BUILD SUCCESSFUL in ");
+        } else if result.len() > 6 && result.starts_with("** ") && result.ends_with(" **") {
             self.done = true;
             return self.finish();
         }
-        let raws = self.parser.feed(line).messages;
+        let raws = self.parsers[usize::from(stderr && self.android.is_some())].feed(line).messages;
         self.resolve(raws)
     }
 
-    /// The message still waiting for detail lines.
+    /// The run's next step begins: after a successful Gradle build, both of its streams have ended
+    /// and the app is next. Before the result it means nothing (the command echoed as it starts).
+    pub fn step(&mut self) -> Vec<BuildMessage> {
+        if !self.succeeded || self.done {
+            return Vec::new();
+        }
+        self.done = true;
+        self.finish()
+    }
+
+    /// The messages still waiting for detail lines.
     pub fn finish(&mut self) -> Vec<BuildMessage> {
-        let raws = self.parser.finish();
+        let raws = self.parsers.iter_mut().flat_map(OutputParser::finish).collect();
         self.resolve(raws)
     }
 
@@ -1727,7 +1742,7 @@ mod tests {
             "Undefined symbols for architecture arm64:",
             "  \"_sym\", referenced from:",
         ] {
-            out.extend(x.feed(line));
+            out.extend(x.feed(false, line));
         }
         out.extend(x.finish());
         assert_eq!(out.len(), 2, "{out:?}");
@@ -1753,7 +1768,7 @@ mod tests {
             "warning: low memory",
             "Demo/ContentView.swift:12: Fatal error: Unexpectedly found nil while unwrapping an Optional value",
         ] {
-            out.extend(x.feed(line));
+            out.extend(x.feed(false, line));
         }
         out.extend(x.finish());
         let texts: Vec<_> = out.iter().map(|m| m.text.as_str()).collect();
@@ -1770,7 +1785,7 @@ mod tests {
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
         let mut x = OutputMessages::xcodebuild(&root, &root);
-        x.feed(&format!("{}/A.swift:1:9: error: cannot find 'y' in scope", link.display()));
+        x.feed(false, &format!("{}/A.swift:1:9: error: cannot find 'y' in scope", link.display()));
         let out = x.finish();
         assert_eq!(out[0].path.clone().map(PathBuf::from), Some(root.join("A.swift")));
     }

@@ -53,7 +53,7 @@ fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
 fn messages(root: &Path, output: &str) -> Vec<BuildMessage> {
     let android = AndroidSources::new(root, &[module(root, ":app"), module(root, ":core")]).unwrap();
     let mut parser = OutputMessages::android_gradle(root, root, android);
-    let mut out: Vec<BuildMessage> = output.lines().flat_map(|l| parser.feed(l)).collect();
+    let mut out: Vec<BuildMessage> = output.lines().flat_map(|l| parser.feed(true, l)).collect();
     out.extend(parser.finish());
     out
 }
@@ -434,8 +434,21 @@ fn a_successful_build_with_warnings_reports_only_warnings() {
 #[test]
 fn the_app_s_own_output_after_the_build_is_not_read() {
     let (_tmp, root) = project(&[]);
-    let out = messages(&root, "BUILD SUCCESSFUL in 4s\nERROR: R8: Missing class a.B\ne: file:///p/A.kt:1:1 no\n");
-    assert!(out.is_empty(), "{out:?}");
+    for lines in orders("streams-warnings", &root) {
+        let android = AndroidSources::new(&root, &[module(&root, ":app"), module(&root, ":core")]).unwrap();
+        let mut parser = OutputMessages::android_gradle(&root, &root, android);
+        // The command is echoed before the build.
+        let mut found = parser.step().len();
+        found += lines.iter().map(|(stderr, l)| parser.feed(*stderr, l).len()).sum::<usize>();
+        // `Installing …`, then the app.
+        found += parser.step().len();
+        assert_eq!(found, 3);
+        for stderr in [false, true] {
+            assert!(parser.feed(stderr, "ERROR: R8: Missing class a.B").is_empty());
+            assert!(parser.feed(stderr, "e: file:///p/A.kt:1:1 no").is_empty());
+        }
+        assert!(parser.finish().is_empty());
+    }
 }
 
 #[test]
@@ -642,4 +655,50 @@ fn only_gradle_commands_get_the_android_modules() {
     plan.add_android(&[ReportedBuild { dir: String::new(), projects: vec![module(&root, ":app")].into() }]);
     assert_eq!(plan.steps.iter().map(|s| s.format).collect::<Vec<_>>(), [Format::Gradle, Format::AndroidGradle]);
     assert!(plan.is_android());
+}
+
+/// The lines of a build's stdout and stderr in the orders two pipes may deliver them: one stream
+/// before the other, or by turns.
+fn orders(name: &str, root: &Path) -> [Vec<(bool, String)>; 4] {
+    let stream = |stderr: bool| -> Vec<(bool, String)> {
+        let file = format!("testdata/android/build-output/{name}.{}.txt", if stderr { "err" } else { "out" });
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+        text.replace("/p/", &format!("{}/", root.display())).lines().map(|l| (stderr, l.to_owned())).collect()
+    };
+    let turns = |a: Vec<_>, b: Vec<_>| {
+        let (mut a, mut b) = (a.into_iter(), b.into_iter());
+        let mut all = Vec::new();
+        while a.len() + b.len() > 0 {
+            all.extend(a.next());
+            all.extend(b.next());
+        }
+        all
+    };
+    let (out, err) = (stream(false), stream(true));
+    [
+        [out.clone(), err.clone()].concat(),
+        [err.clone(), out.clone()].concat(),
+        turns(out.clone(), err.clone()),
+        turns(err, out),
+    ]
+}
+
+#[test]
+fn messages_do_not_depend_on_which_stream_arrives_first() {
+    let (_tmp, root) = project(&[]);
+    // A KSP error on stdout and a javac one on stderr, before `BUILD FAILED` on stderr; a Kotlin
+    // warning on stdout, before `BUILD SUCCESSFUL` there, and javac ones on stderr.
+    for (name, expected) in [("streams-failed", 3), ("streams-warnings", 3)] {
+        let found = orders(name, &root).map(|lines| {
+            let android = AndroidSources::new(&root, &[module(&root, ":app"), module(&root, ":core")]).unwrap();
+            let mut parser = OutputMessages::android_gradle(&root, &root, android);
+            let mut out: Vec<BuildMessage> = lines.iter().flat_map(|(stderr, l)| parser.feed(*stderr, l)).collect();
+            out.extend(parser.finish());
+            let mut found: Vec<_> = out.iter().map(|m| format!("{:?} {:?} {}", m.path, m.range, m.text)).collect();
+            found.sort();
+            found
+        });
+        assert_eq!(found[0].len(), expected, "{:#?}", found[0]);
+        assert!(found.iter().all(|f| *f == found[0]), "{found:#?}");
+    }
 }

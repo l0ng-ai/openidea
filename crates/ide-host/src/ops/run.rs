@@ -953,8 +953,13 @@ fn build_problems(
                 let mut messages = Vec::new();
                 while let Some(end) = s.partial[i].find('\n') {
                     let line: String = s.partial[i].drain(..=end).collect();
-                    messages.extend(s.parser.feed(line.trim_end_matches(['\n', '\r'])));
+                    messages.extend(s.parser.feed(i == 1, line.trim_end_matches(['\n', '\r'])));
                 }
+                publish(s, messages);
+            } else {
+                let mut guard = state.lock();
+                let s = &mut *guard;
+                let messages = s.parser.step();
                 publish(s, messages);
             }
             on_output(chunk);
@@ -968,7 +973,7 @@ fn build_problems(
             for i in 0..2 {
                 let rest = std::mem::take(&mut s.partial[i]);
                 if !rest.is_empty() {
-                    messages.extend(s.parser.feed(rest.trim_end_matches('\r')));
+                    messages.extend(s.parser.feed(i == 1, rest.trim_end_matches('\r')));
                 }
             }
             messages.extend(s.parser.finish());

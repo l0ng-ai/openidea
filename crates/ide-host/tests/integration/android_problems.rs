@@ -40,7 +40,8 @@ impl Project {
         std::fs::write(root.join("build.gradle.kts"), "").unwrap();
         std::fs::write(root.join("model.txt"), model.replace("\"/p", &format!("\"{}", root.display()))).unwrap();
         let script = "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ncase \"$*\" in *--init-script*) cat model.txt; exit 0;; esac\n\
-                      cat output.txt >&2\ngrep -q 'BUILD SUCCESSFUL' output.txt\n";
+                      cat output.txt >&2\nif [ -f stdout.txt ]; then sleep 1; cat stdout.txt; fi\n\
+                      grep -q 'BUILD SUCCESSFUL' output.txt\n";
         let gradlew = root.join("gradlew");
         std::fs::write(&gradlew, script).unwrap();
         std::fs::set_permissions(&gradlew, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -235,5 +236,23 @@ async fn building_another_workspace_member_keeps_the_android_problems() {
         ops::build::build_run(&p.host, WINDOW, BuildKind::Artifacts, Some(plain), None, request, vec![], channel).await;
     assert!(built.unwrap().success);
     assert_eq!(p.problems(), manifest_problems());
+    p.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn errors_on_stdout_after_build_failed_on_stderr_are_reported() {
+    let p = Project::open(ANDROID).await;
+    p.prints(include_str!("../../../ide-build/testdata/android/build-output/streams-failed.err.txt"));
+    let stdout = include_str!("../../../ide-build/testdata/android/build-output/streams-failed.out.txt");
+    std::fs::write(p.root.join("stdout.txt"), stdout.replace("/p/", &format!("{}/", p.root.display()))).unwrap();
+    p.run("gradle:a").await;
+    let files = || p.problems().into_iter().map(|(file, items)| (file, items.len())).collect::<Vec<_>>();
+    let expected = [
+        ("app/src/main/kotlin/com/example/notes/Db.kt".to_owned(), 2),
+        ("core/src/test/java/com/example/core/Legacy.java".to_owned(), 1),
+    ];
+    assert_eq!(files(), expected);
+    p.build().await;
+    assert_eq!(files(), expected);
     p.host.shutdown().await;
 }
