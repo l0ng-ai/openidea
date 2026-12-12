@@ -9,10 +9,6 @@ fn git(root: &Path, args: &[&str]) {
 
 #[test]
 fn reads_lfs_content_of_a_revision_and_the_index() {
-    if Command::new("git").args(["lfs", "version"]).output().is_ok_and(|out| !out.status.success()) {
-        eprintln!("git-lfs is not installed; skipping");
-        return;
-    }
     let temp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(temp.path()).unwrap();
     let global = root.join("gitconfig");
@@ -24,6 +20,16 @@ fn reads_lfs_content_of_a_revision_and_the_index() {
     }
     let work = root.join("work");
     git(&root, &["init", "-q", "-b", "main", "work"]);
+    if !Command::new("git").args(["lfs", "version"]).output().unwrap().status.success() {
+        let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 42\n", "a".repeat(64));
+        fs::write(work.join("icon.png"), pointer).unwrap();
+        git(&work, &["add", "icon.png"]);
+        let repo = Repo::discover(&work).unwrap().unwrap();
+        repo.set_execution_allowed(true);
+        let error = repo.file_bytes_at_bounded(Path::new("icon.png"), ":0", 1024).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unavailable);
+        return;
+    }
     git(&work, &["lfs", "install", "--local"]);
     git(&work, &["lfs", "track", "*.png"]);
     git(&work, &["add", ".gitattributes"]);
@@ -43,7 +49,7 @@ fn reads_lfs_content_of_a_revision_and_the_index() {
     let icon = Path::new("icon.png");
     let big = 1 << 20;
     assert_eq!(repo.file_bytes_at_bounded(icon, "HEAD", big).unwrap(), Some(committed.clone()));
-    assert_eq!(repo.file_bytes_at_bounded(icon, ":0", big).unwrap(), Some(staged));
+    assert_eq!(repo.file_bytes_at_bounded(icon, ":0", big).unwrap(), Some(staged.clone()));
     let too_small = repo.file_bytes_at_bounded(icon, "HEAD", committed.len() - 1).unwrap_err();
     assert_eq!(too_small.kind, ErrorKind::InvalidInput);
     assert_eq!(too_small.message, "icon.png is too large to preview");
@@ -60,9 +66,15 @@ fn reads_lfs_content_of_a_revision_and_the_index() {
     assert_eq!(blocked.message, "Git LFS content is not loaded in an untrusted repository");
     assert_eq!(untrusted.file_bytes_at_bounded(Path::new("plain.bin"), "HEAD", big).unwrap(), Some(plain));
 
-    // Without an LFS filter the pointer comes back, which is not content.
+    // Both revisions should still render after the current checkout stops tracking PNGs.
+    git(&work, &["commit", "--no-gpg-sign", "-qm", "new icon"]);
+    fs::write(work.join(".gitattributes"), "").unwrap();
     git(&work, &["lfs", "uninstall", "--local"]);
-    let unfiltered = repo.file_bytes_at_bounded(icon, "HEAD", big).unwrap_err();
-    assert_eq!(unfiltered.kind, ErrorKind::Unavailable);
-    assert_eq!(unfiltered.message, "Git LFS content is not available");
+    assert_eq!(repo.file_bytes_at_bounded(icon, "HEAD~1", big).unwrap(), Some(committed));
+    assert_eq!(repo.file_bytes_at_bounded(icon, "HEAD", big).unwrap(), Some(staged));
+
+    // No local object and no remote. Never return the pointer as image bytes.
+    fs::rename(work.join(".git/lfs/objects"), root.join("objects")).unwrap();
+    let missing = repo.file_bytes_at_bounded(icon, "HEAD", big).unwrap_err();
+    assert_eq!(missing.kind, ErrorKind::Unavailable);
 }

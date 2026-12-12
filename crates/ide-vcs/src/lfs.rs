@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::Path;
 
-const POINTER: &str = "version https://git-lfs.github.com/spec/v1\n";
+const POINTER: &str = "version https://git-lfs.github.com/spec/v1";
 /// LFS pointer files are a few hundred bytes at most.
 const MAX_POINTER: u64 = 1024;
 
@@ -48,27 +48,22 @@ impl Repo {
         Ok(LfsStatus { installed, pointers })
     }
 
-    /// The content of the LFS-tracked blob `id` (a pointer declaring `size` bytes) at `rel`, as the
-    /// smudge filter yields it. At most `max` bytes are read.
-    pub(crate) fn lfs_smudged(&self, rel: &str, shown: &Path, id: &str, size: u64, max: usize) -> IdeResult<Vec<u8>> {
-        // Filters are programs named by the repository's config.
-        // Untrusted projects and external logs never run them.
+    /// Resolve the pointer itself, independent of the current checkout's attributes.
+    pub(crate) fn resolve_lfs(&self, blob: Vec<u8>, shown: &Path, max: usize) -> IdeResult<Vec<u8>> {
+        let Some(size) = pointer_size(&blob) else { return Ok(blob) };
         if !crate::execution_allowed() {
             return Err(IdeError::unavailable("Git LFS content is not loaded in an untrusted repository"));
         }
         if size > max as u64 {
             return Err(IdeError::invalid(format!("{} is too large to preview", shown.display())));
         }
-        let path = format!("--path={rel}");
-        let args = ["cat-file", "--filters", &path, id];
-        // The content is asked for explicitly, so a skip inherited from the environment doesn't apply.
+        // An explicit preview may fetch a missing object, but must not prompt for credentials.
         let env = [("GIT_LFS_SKIP_SMUDGE", OsStr::new("0"))];
-        let content = cli::run_bounded_env(self.root(), &args, &CancellationToken::new(), max, &env)?.stdout;
-        // No filter ran (not configured or not installed): the pointer came back.
-        if pointer_size(&content).is_some() {
+        let out = cli::run_bounded_with_input(self.root(), &["lfs", "smudge"], &blob, max, &env)?;
+        if out.code != Some(0) || pointer_size(&out.stdout).is_some() {
             return Err(IdeError::unavailable("Git LFS content is not available"));
         }
-        Ok(content)
+        Ok(out.stdout)
     }
 
     /// Downloads the LFS objects of the checked-out commit and replaces the pointer files,
@@ -104,16 +99,21 @@ fn is_pointer(path: &Path) -> bool {
 }
 
 /// The content size an LFS pointer declares, `None` when `bytes` is not a pointer.
-pub(crate) fn pointer_size(bytes: &[u8]) -> Option<u64> {
+fn pointer_size(bytes: &[u8]) -> Option<u64> {
     if bytes.len() as u64 > MAX_POINTER {
         return None;
     }
     let text = std::str::from_utf8(bytes).ok()?;
-    let rest = text.strip_prefix(POINTER)?;
-    let lines = rest.split('\n');
+    let mut lines = text.lines();
+    if !matches!(lines.next()?, POINTER | "version https://hawser.github.com/spec/v1") {
+        return None;
+    }
     // Keys after the version line are sorted, so extensions (`ext-N-name …`) precede the oid.
     let mut lines = lines.skip_while(|line| line.starts_with("ext-"));
-    lines.next()?.strip_prefix("oid sha256:")?;
+    let oid = lines.next()?.strip_prefix("oid sha256:")?;
+    if oid.len() != 64 || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     lines.find_map(|line| line.strip_prefix("size ")?.parse().ok())
 }
 
@@ -124,12 +124,21 @@ mod tests {
     const OID: &str = "oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393";
 
     fn pointer(body: &str) -> Vec<u8> {
-        format!("{POINTER}{body}").into_bytes()
+        format!("{POINTER}\n{body}").into_bytes()
     }
 
     #[test]
     fn reads_the_declared_size() {
         assert_eq!(pointer_size(&pointer(&format!("{OID}\nsize 12345\n"))), Some(12345));
+    }
+
+    #[test]
+    fn accepts_legacy_and_crlf_pointers() {
+        assert_eq!(
+            pointer_size(format!("version https://hawser.github.com/spec/v1\r\n{OID}\r\nsize 8\r\n").as_bytes()),
+            Some(8)
+        );
+        assert_eq!(pointer_size(&pointer("oid sha256:bad\nsize 8\n")), None);
     }
 
     #[test]

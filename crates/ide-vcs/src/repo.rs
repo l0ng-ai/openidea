@@ -339,21 +339,13 @@ impl Repo {
                 return Err(IdeError::invalid(format!("{} is too large to preview", path.display())));
             }
             let data = repo.find_object(id).map_err(gx)?.detach().data;
-            return self.resolve_lfs(data, path, &given, id, max).map(Some);
+            return self.resolve_lfs(data, path, max).map(Some);
         }
         // A partial clone may only have the tree. Keep Git's on-demand fetch under
         // the repository's execution policy and cap the bytes captured from it.
         let args = ["cat-file", "blob", &id.to_string()];
         let out = crate::cli::run_bounded(self.root(), &args, &ide_core::CancellationToken::new(), max)?;
-        self.resolve_lfs(out.stdout, path, &given, id, max).map(Some)
-    }
-
-    /// `blob` itself, or the content it points to when it is an LFS pointer.
-    fn resolve_lfs(&self, blob: Vec<u8>, path: &Path, rel: &str, id: gix::ObjectId, max: usize) -> IdeResult<Vec<u8>> {
-        match crate::lfs::pointer_size(&blob) {
-            Some(size) => self.lfs_smudged(rel, path, &id.to_string(), size, max),
-            None => Ok(blob),
-        }
+        self.resolve_lfs(out.stdout, path, max).map(Some)
     }
 
     pub fn diff_entry_at(&self, path: &Path, rev: &str) -> IdeResult<Option<DiffEntry>> {
