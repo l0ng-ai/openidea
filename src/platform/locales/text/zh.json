@@ -12609,6 +12609,7 @@
   "Server disconnected": "服务器已断开连接",
   "Server exited with code {exitCode}": "服务器已退出，退出代码为 {exitCode}",
   "Undeploying {name} ({contextPath})…": "正在取消部署 {name} ({contextPath})…",
+  "Tomcat application reload requested": "已请求 Tomcat 重新加载应用",
   "Redeploying {name} ({contextPath})…": "正在重新部署 {name} ({contextPath})…",
   "Select Service Item": "选择服务项",
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat 未确认 {name} 的部署变更。",

@@ -1451,18 +1451,28 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
 }
 
 pub fn update(root: &Path, cache: &Path, config: &RunConfig, mode: &str) -> IdeResult<()> {
-    if !matches!(mode, "resources" | "classes" | "redeploy") {
+    if !matches!(mode, "resources" | "classes" | "redeploy" | "reloadSynced") {
         return Err(invalid("Unknown Tomcat update operation"));
     }
     let base = effective_base_dir(root, cache, config)?;
     for d in deployment_configs(config)? {
-        let doc = deployment(root, &state_dir(&base, &d), &d, mode == "resources")?;
+        let state = state_dir(&base, &d);
+        let doc = if mode == "reloadSynced" {
+            // HotSwap declined a structural change. Re-exploding the older WAR would undo the sync.
+            let dest = state.join("deployment");
+            if !state.join("synced-files.json").is_file() || !dest.join("WEB-INF").is_dir() {
+                return Err(invalid("No synced Tomcat deployment to reload"));
+            }
+            dest
+        } else {
+            deployment(root, &state, &d, mode == "resources")?
+        };
         let context = context_name(&effective_context(&d, &doc))?;
         let file = base.join("conf/Catalina/localhost").join(format!("{context}.xml"));
         if !file.is_file() {
             return Err(invalid("Start this Tomcat configuration before updating it"));
         }
-        if mode == "redeploy" {
+        if matches!(mode, "redeploy" | "reloadSynced") {
             let content = fs::read(&file)?;
             fs::write(file, content)?;
         }
@@ -2458,6 +2468,13 @@ mod tests {
                 }
                 assert!(base.join("conf/Catalina/localhost/app.xml").is_file());
                 assert!(base.join("deployment/WEB-INF/web.xml").is_file());
+                assert!(update(root, &cache, &c, "reloadSynced").is_err());
+                let synced = base.join("deployment/WEB-INF/classes/Added.class");
+                fs::create_dir_all(synced.parent().unwrap()).unwrap();
+                fs::write(&synced, b"new bytecode").unwrap();
+                fs::write(base.join("synced-files.json"), "[]").unwrap();
+                update(root, &cache, &c, "reloadSynced").unwrap();
+                assert_eq!(fs::read(&synced).unwrap(), b"new bytecode");
                 update(root, &cache, &c, "redeploy").unwrap();
                 assert_eq!(tree_hash(&home), before_home);
                 assert_eq!(tree_hash(&source), before_source);
