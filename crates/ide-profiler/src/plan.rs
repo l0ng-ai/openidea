@@ -63,6 +63,9 @@ pub fn prepare(
             None => unsupported("Allocation profiling is available for JVM and Python programs."),
         };
     }
+    if config.kind == "dotnet" {
+        return dotnet(config, out);
+    }
     match program.as_str() {
         "node" | "npx" | "tsx" | "ts-node" | "npm" | "pnpm" | "yarn" => node(root, config, out),
         "java" => jvm(root, config, &dir, out, mode),
@@ -74,6 +77,51 @@ pub fn prepare(
             None => unsupported(format!("No profiler is known for '{}'.", config.name)),
         },
     }
+}
+
+/// Runs a .NET project's built program under `dotnet-trace collect`, which writes a speedscope
+/// file when the program exits or is stopped. The caller resolves the configuration
+/// (`ide_run::dotnet::resolve`) and puts the program into `targetPath` and dotnet-trace into
+/// `dotnetTrace`: `dotnet run` would leave the traced process the SDK, not the program.
+/// The first dotnet-trace with the `dotnet-common` and `dotnet-sampled-thread-time` profiles.
+pub const DOTNET_TRACE_MIN: &str = "9.0.661903";
+
+/// Whether a `dotnet-trace --version` (`10.0.750501+<commit>`) is at least [`DOTNET_TRACE_MIN`].
+pub fn dotnet_trace_supported(version: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> {
+        v.split(['+', '-']).next().unwrap_or("").split('.').map(|n| n.parse().unwrap_or(0)).collect()
+    };
+    parts(version) >= parts(DOTNET_TRACE_MIN)
+}
+
+fn dotnet(config: &RunConfig, out: &Path) -> ProfilePrepared {
+    let params = &config.extras.params;
+    let (Some(target), Some(trace)) = (params.get("targetPath"), params.get("dotnetTrace")) else {
+        return unsupported("The .NET program to profile was not resolved.");
+    };
+    let program_args = params.get("programArgs").filter(|a| !a.trim().is_empty()).or(params.get("profileArgs"));
+    let mut args = vec![
+        s("collect"),
+        s("--format"),
+        s("Speedscope"),
+        s("--profile"),
+        s("dotnet-common,dotnet-sampled-thread-time"),
+        // Method loads at the verbose level name the methods as they are compiled. Without them
+        // the names come from the rundown at the end, which a program ended by Stop never sends.
+        s("--providers"),
+        s("Microsoft-Windows-DotNETRuntime:0x100003801D:5"),
+        s("-o"),
+        path(&out.join("trace.nettrace")),
+        s("--show-child-io"),
+        s("--"),
+        config.command.clone(),
+        target.clone(),
+    ];
+    args.extend(program_args.map(|a| ide_run::import::split_args(a)).unwrap_or_default());
+    // `shell`: the `.NET Project` type would rebuild these arguments into `dotnet run`.
+    let launch = RunConfig { command: trace.clone(), args, kind: s("shell"), ..config.clone() };
+    let spec = ProfileSpec::Speedscope { file: out.join("trace.speedscope.json").into(), tracer: Some(trace.clone()) };
+    ready("dotnet-trace", launch, spec)
 }
 
 fn node(root: &Path, config: &RunConfig, out: &Path) -> ProfilePrepared {
@@ -444,6 +492,19 @@ fn cargo(config: &RunConfig, dir: &Path, out: &Path) -> ProfilePrepared {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn dotnet_trace_needs_the_profiles_of_9_0_661903() {
+        for (version, ok) in [
+            ("10.0.750501+ad724c4b85e7ae775e42f393c6e95a7557a57954", true),
+            ("9.0.661903", true),
+            ("9.0.652701", false),
+            ("8.0.547301+abc", false),
+            ("10.0.0-preview.1", true),
+        ] {
+            assert_eq!(dotnet_trace_supported(version), ok, "{version}");
+        }
+    }
 
     fn cfg(kind: &str, command: &str, args: &[&str]) -> RunConfig {
         RunConfig {

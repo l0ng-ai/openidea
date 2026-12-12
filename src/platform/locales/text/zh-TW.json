@@ -6773,7 +6773,6 @@
   "Invalid .NET project path": ".NET 專案路徑無效",
   ".NET launch profile '{profile_name}' is missing or is not a Project profile": ".NET 啟動設定「{profile_name}」不存在或不是 Project 型別",
   ".NET output resolution timed out": ".NET 建置產物路徑查詢逾時",
-  ".NET build output is missing; run dotnet build before debugging": ".NET 建置產物不存在，請在偵錯前執行 dotnet build",
   "Cannot paste clipboard media": "無法貼上剪貼簿媒體",
   "Cannot paste this path safely in cmd.exe. Use PowerShell or a POSIX shell.": "無法在 cmd.exe 中安全貼上此路徑。請使用 PowerShell 或 POSIX Shell。",
   "Remote server does not support image paste.": "遠端伺服器不支援貼上圖片。",

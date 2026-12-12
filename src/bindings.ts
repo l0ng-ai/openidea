@@ -16296,6 +16296,12 @@ export type ProfileSpec =
  *  allocation modes the last frame of a JVM stack is the allocated type.
  */
 { kind: "folded"; profiler: string; dir: IpcPath; ext: string; base: IpcPath; jvmRoot: IpcPath | null; mode: ProfileMode } | 
+/**
+ *  The speedscope JSON `dotnet-trace` wrote: CPU samples of every thread. When the tracer
+ *  was ended before it converted (Stop on Windows ends the process tree at once), `tracer`
+ *  converts the `.nettrace` beside `file` first.
+ */
+{ kind: "speedscope"; file: IpcPath; tracer: string | null } | 
 /**  `perf script -i <data>` output. */
 { kind: "perf"; perf: string; data: IpcPath; cwd: IpcPath; env: { [key in string]: string } };
 

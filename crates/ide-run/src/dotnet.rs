@@ -336,7 +336,9 @@ pub async fn target_path(root: &Path, config: &RunConfig) -> IdeResult<String> {
     }
     let target = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if target.is_empty() || !Path::new(&target).is_file() {
-        return Err(IdeError::invalid(".NET build output is missing; run dotnet build before debugging"));
+        return Err(IdeError::invalid(
+            ".NET build output is missing; run dotnet build before running, debugging or profiling",
+        ));
     }
     Ok(target)
 }

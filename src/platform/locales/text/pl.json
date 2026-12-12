@@ -5549,7 +5549,6 @@
   "Invalid .NET project path": "Nieprawidłowa ścieżka projektu .NET",
   ".NET launch profile '{profile_name}' is missing or is not a Project profile": "Profil uruchamiania .NET '{profile_name}' nie istnieje lub nie jest profilem typu Projekt",
   ".NET output resolution timed out": "Ustalanie wyników wyjściowych .NET przekroczyło limit czasu",
-  ".NET build output is missing; run dotnet build before debugging": "Brak plików wynikowych kompilacji .NET; uruchom 'dotnet build' przed debugowaniem",
   "Cannot paste clipboard media": "Nie można wkleić mediów ze schowka",
   "Cannot paste this path safely in cmd.exe. Use PowerShell or a POSIX shell.": "Nie można bezpiecznie wkleić tej ścieżki w wierszu poleceń cmd.exe. Użyj programu PowerShell lub powłoki zgodnej z POSIX.",
   "Remote server does not support image paste.": "Serwer zdalny nie obsługuje wklejania obrazów.",
