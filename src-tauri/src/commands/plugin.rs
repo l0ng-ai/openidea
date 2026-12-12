@@ -304,23 +304,6 @@ pub async fn plugin_forget_net_setting(
     blocking(move || plugins.forget_net_setting(&id, &setting, http)).await
 }
 
-/// Links a development plugin folder (`openidea-plugin link` does the same from a terminal).
-#[desktop_command(trust = trusted)]
-#[tauri::command]
-#[specta::specta]
-pub async fn plugin_link(state: State<'_, AppState>, path: PathBuf) -> IdeResult<PluginInfo> {
-    let host = state.plugins.clone();
-    blocking(move || host.link(&path)).await
-}
-
-#[desktop_command(trust = trusted)]
-#[tauri::command]
-#[specta::specta]
-pub async fn plugin_unlink(state: State<'_, AppState>, id: String) -> IdeResult<()> {
-    let host = state.plugins.clone();
-    blocking(move || host.unlink(&id)).await
-}
-
 /// Validated assets of a plugin whose id starts with `prefix` (icon theme mapping and SVGs).
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -719,7 +702,6 @@ ide_command::desktop_domain!(
     plugin_grant,
     plugin_install_dir,
     plugin_installed_intellij_themes,
-    plugin_link,
     plugin_list,
     plugin_log_tab_spawn,
     plugin_market,
@@ -742,7 +724,6 @@ ide_command::desktop_domain!(
     plugin_stage_package,
     plugin_subscribe,
     plugin_uninstall,
-    plugin_unlink,
     plugin_unpack_package,
     plugin_web_page,
     plugin_web_pty_spawn,
