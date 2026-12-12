@@ -813,14 +813,14 @@ impl Documents {
     /// are skipped, and a failure that left a file as it was adds its path (with whether another
     /// file replaced it), so a rollback after it leaves that file alone too. Only the `last` pass
     /// marks the buffers of replaced files as conflicting.
-    fn restore(&self, record: &Record, scratch: &Path, left: &mut Vec<(PathBuf, bool)>, last: bool) -> IdeResult<()> {
+    fn restore(&self, record: &Record, scratch: &Path, left: &mut Vec<Left>, last: bool) -> IdeResult<()> {
         let mut errors = Vec::new();
         let mut failed_paths = Vec::new();
         // Two roots may name one entry (`spelled_elsewhere`): clear the spelling without a
         // snapshot first, so recreating the other one is not deleted again.
         let (absent, kept): (Vec<_>, Vec<_>) =
             record.paths.iter().enumerate().partition(|(_, saved)| saved.backup.is_none());
-        let skipped: Vec<PathBuf> = left.iter().map(|(path, _)| path.clone()).collect();
+        let skipped: Vec<PathBuf> = left.iter().map(|left| left.path.clone()).collect();
         for (index, saved) in absent.into_iter().chain(kept) {
             if skipped.contains(&saved.path) {
                 continue;
@@ -836,8 +836,10 @@ impl Documents {
             let result = match in_place {
                 Ok(true) => Ok(()),
                 Err(InPlaceError { error, untouched, replaced }) => {
-                    if untouched {
-                        left.push((saved.path.clone(), replaced));
+                    // A file found at the path is never replaced, even when the opened one could not
+                    // be put back: its bytes are then only in the copy, which recover keeps.
+                    if untouched || replaced {
+                        left.push(Left { path: saved.path.clone(), replaced, damaged: !untouched });
                     }
                     Err(error)
                 }
@@ -875,7 +877,7 @@ impl Documents {
                 // A restore that a rollback follows leaves the buffers of files it left alone to it.
                 // The path as stored is matched too: another file at it may be a symlink.
                 let replaced = last
-                    && left.iter().any(|(left, replaced)| {
+                    && left.iter().any(|Left { path: left, replaced, .. }| {
                         *replaced
                             && (state.path.starts_with(left)
                                 || text_path(&state.path).is_ok_and(|path| path.starts_with(left)))
@@ -944,17 +946,14 @@ impl Documents {
         Ok(())
     }
 
-    fn recover(&self, record: Record, error: IdeError, mut left: Vec<(PathBuf, bool)>) -> IdeError {
-        match self.restore(&record, record.directory.path(), &mut left, true) {
-            Ok(()) => error,
-            Err(rollback) => {
-                let directory = record.directory.keep();
-                IdeError::new(
-                    error.kind,
-                    format!("{error}; rollback failed: {rollback}. Recovery files: {}", directory.display()),
-                )
-            }
+    fn recover(&self, record: Record, error: IdeError, mut left: Vec<Left>) -> IdeError {
+        let rollback = self.restore(&record, record.directory.path(), &mut left, true);
+        if rollback.is_ok() && !left.iter().any(|left| left.damaged) {
+            return error;
         }
+        let directory = record.directory.keep();
+        let rollback = rollback.err().map(|rollback| format!("; rollback failed: {rollback}")).unwrap_or_default();
+        IdeError::new(error.kind, format!("{error}{rollback}. Recovery files: {}", directory.display()))
     }
 
     /// Explicitly release disposable snapshots before an exit that bypasses Drop.
@@ -1067,6 +1066,15 @@ fn links(meta: &fs::Metadata) -> u64 {
         let _ = meta;
         1
     }
+}
+
+/// A path a restore left alone, so the rollback after it does too.
+struct Left {
+    path: PathBuf,
+    /// Another file was found at the path.
+    replaced: bool,
+    /// The opened file could not be put back; its bytes are in the snapshot folder.
+    damaged: bool,
 }
 
 struct InPlaceError {
@@ -1811,5 +1819,38 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "new\n");
         assert_eq!(fs::read_to_string(&link).unwrap(), "new\n");
         assert_eq!(fs::read_to_string(&other).unwrap(), "other\n");
+    }
+
+    /// A file moved onto the path during the write is left alone even when putting the opened
+    /// file's bytes back fails too; those bytes stay in a kept folder that the error names.
+    #[cfg(unix)]
+    #[test]
+    fn a_replacement_is_kept_when_the_opened_file_cannot_be_put_back() {
+        let (tmp, docs, id, file, link, _) = linked_edit(false);
+        let other = tmp.path().join("other.txt");
+        fs::write(&other, "other\n").unwrap();
+        let (moved, mut truncations) = ((other.clone(), file.clone()), 0);
+        set_in_place_hook(move |at, _| match at {
+            "written" => fs::rename(&moved.0, &moved.1),
+            "truncated" => {
+                truncations += 1;
+                if truncations == 2 { Err(std::io::Error::other("injected put-back failure")) } else { Ok(()) }
+            }
+            _ => Ok(()),
+        });
+        let error = docs.undo_workspace_edit(id).unwrap_err();
+        set_in_place_hook(|_, _| Ok(()));
+        assert!(error.message.contains("was replaced while it was being restored"), "{}", error.message);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "other\n", "the replacement is not deleted");
+        let recovery = PathBuf::from(error.message.split("Recovery files: ").nth(1).expect("the folder is named"));
+        let copies: Vec<_> = fs::read_dir(&recovery)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("in-place-"))
+            .map(|entry| fs::read(entry.path()).unwrap())
+            .collect();
+        assert_eq!(copies, [b"new\n".to_vec()], "the opened file's bytes are kept");
+        assert!(fs::read(&link).unwrap().is_empty(), "the opened file is left truncated");
+        fs::remove_dir_all(recovery).unwrap();
     }
 }
