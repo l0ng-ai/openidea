@@ -2072,6 +2072,7 @@
   "Disabled": "已禁用",
   "Dismiss": "关闭",
   "Display balloon notifications": "显示气球通知",
+  "Enable mnemonics in menu": "启用菜单助记键",
   "Display icons in menu items": "在菜单项中显示图标",
   "Distinguish projects with different colors in the main toolbar": "在主工具栏中用不同颜色区分项目",
   "Distraction free mode text width:": "无干扰模式文本宽度：",
@@ -12609,6 +12610,7 @@
   "Server disconnected": "服务器已断开连接",
   "Server exited with code {exitCode}": "服务器已退出，退出代码为 {exitCode}",
   "Undeploying {name} ({contextPath})…": "正在取消部署 {name} ({contextPath})…",
+  "Tomcat application reload requested": "已请求 Tomcat 重新加载应用",
   "Redeploying {name} ({contextPath})…": "正在重新部署 {name} ({contextPath})…",
   "Select Service Item": "选择服务项",
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat 未确认 {name} 的部署变更。",
@@ -13504,5 +13506,12 @@
   "Project tabs of a window group no longer share the row equally": "窗口组的项目标签不再平分整行宽度",
   "Tests ({passed}/{total})": "测试 ({passed}/{total})",
   "Empty: uses {autoPath}. Applies to new sessions.": "留空则使用 {autoPath}。对新会话生效。",
-  "Installed by OpenIDEA": "由 OpenIDEA 安装"
+  "Installed by OpenIDEA": "由 OpenIDEA 安装",
+  "Items are deleted permanently.": "项目将被永久删除。",
+  "Delete Permanently": "永久删除",
+  "Can't move '{name}' to the Trash: {reason}. Delete it permanently?": "无法将 '{name}' 移到回收站：{reason}。要永久删除它吗？",
+  "Can't move {count} items to the Trash: {reason}. Delete them permanently?": "无法将 {count} 个项目移到回收站：{reason}。要永久删除它们吗？",
+  "This server's version may delete permanently if the Trash is unavailable. Update the server to be asked first.": "此版本的服务器在回收站不可用时可能会直接永久删除。更新服务器后会先询问。",
+  "This host has no Trash: the existing file is deleted permanently.": "此主机没有回收站：现有文件将被永久删除。",
+  "Excluded by {source}": "由 {source} 排除"
 }

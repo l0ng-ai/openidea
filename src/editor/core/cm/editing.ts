@@ -262,9 +262,16 @@ export const occurrenceSearch = StateField.define<OccurrenceSearch | null>({
   },
 });
 
-const IDENT = /[\p{L}\p{N}_$]/u;
-const identAt = (state: EditorState, pos: number) =>
-  pos >= 0 && pos < state.doc.length && IDENT.test(state.sliceDoc(pos, pos + 1));
+const IDENT = /^[\p{L}\p{N}_$]$/u;
+
+/** Both UTF-16 offsets of a supplementary character have the same word membership. */
+function identAt(state: EditorState, pos: number): boolean {
+  if (pos < 0 || pos >= state.doc.length) return false;
+  const ch = state.sliceDoc(pos, pos + 1);
+  if (!/[\ud800-\udfff]/.test(ch)) return IDENT.test(ch);
+  const from = ch.charCodeAt(0) < 0xdc00 ? pos : pos - 1;
+  return from >= 0 && from + 2 <= state.doc.length && IDENT.test(state.sliceDoc(from, from + 2));
+}
 
 /** The identifier at or right before `pos`. */
 export function identifierAt(state: EditorState, pos: number): { from: number; to: number } | null {

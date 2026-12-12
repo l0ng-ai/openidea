@@ -348,6 +348,23 @@ describe("EditorController", () => {
     expect(useProjectViewLead.getState().lead).toBeNull();
   });
 
+  it("only reports reopening the active tab to listeners that ask for it", async () => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one" }));
+    ctrl.start();
+    const change = vi.fn();
+    const reveal = vi.fn();
+    const off = ctrl.onActiveInputChange(change);
+    const stop = ctrl.onActiveInputChange(reveal, { includeReselect: true });
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    expect(change).toHaveBeenCalledOnce();
+    expect(reveal).toHaveBeenCalledTimes(2);
+    stop();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    expect(reveal).toHaveBeenCalledTimes(2);
+    off();
+  });
+
   it("copies an open file's unsaved buffer without saving or retargeting its source", async () => {
     const backend = createMemoryBackend({ "/p/source.txt": "saved\n" });
     ctrl = new EditorController(backend);

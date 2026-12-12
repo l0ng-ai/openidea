@@ -189,9 +189,8 @@ function tokenStyle(attr: AttributeDef | undefined): CSSProperties {
   const bold = attr.defaultBold ? "var(--fw-code-bold, 700)" : "inherit";
   const effect = attr.defaultEffect === "underline" ? "underline" : "none";
   // An inheriting token shows its parent's values while its own are unset, and so on up the chain.
-  const chain = inheritChain(attr);
   const v = (suffix: string, fallback?: string) =>
-    chain.reduceRight<string | undefined>(
+    inheritChain(attr, suffix).reduceRight<string | undefined>(
       (inner, name) => `var(--syn-${name}${suffix}${inner ? `, ${inner}` : ""})`,
       fallback,
     )!;

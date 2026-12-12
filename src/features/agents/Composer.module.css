@@ -782,7 +782,14 @@
   color: var(--fg-secondary);
   font-size: var(--fs-small);
   flex-shrink: 0;
-  max-width: 45%;
+  max-width: 55%;
+}
+.phoneAccess > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .phoneSettings {
   padding: 0 var(--space-4) var(--space-2);
@@ -822,6 +829,9 @@
   width: 14px;
   height: 14px;
   color: var(--fg-muted);
+}
+:global(:root[data-form-factor="phone"]) .field :global(.cm-editor) {
+  font-size: max(var(--fs-input-large), var(--agent-fs-ui, var(--fs-ui)));
 }
 :global(:root[data-form-factor="phone"]) .bar {
   padding: 0 var(--space-1) var(--space-1);

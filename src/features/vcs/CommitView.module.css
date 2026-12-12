@@ -33,6 +33,7 @@
   padding: 0 6px;
 }
 .changesToolbar {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   height: auto;
   min-height: 32px;
   flex-wrap: wrap;
@@ -45,6 +46,15 @@
   align-items: center;
   gap: var(--space-0-5);
   max-width: 100%;
+}
+:global(:root[data-form-factor="phone"]) .changesToolbar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+:global(:root[data-form-factor="phone"]) .changesTools {
+  flex: none;
+  max-width: none;
+  flex-wrap: nowrap;
 }
 .sep {
   width: 1px;
@@ -142,6 +152,7 @@
   background: none;
 }
 .commitBar {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   flex: none;
   /* The legend shortens with the row's width (IDEA's compact CommitStatusPanel). */
   container-type: inline-size;
@@ -248,6 +259,7 @@
 }
 /* IDEA: Commit and Commit and Push… on one row under the message, the gear at its end. */
 .commitActions {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   flex: none;
   display: flex;
   align-items: center;
