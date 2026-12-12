@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 import { defaultRangeExtractor, type Range } from "@tanstack/react-virtual";
+import { rowElement } from "./consoleCaret";
 import { PopupDocument } from "./popupDocument";
 
 /**
@@ -24,9 +25,8 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
     if (!el) return;
     let dragging = false;
     const indexOf = (node: Node | null) => {
-      const element = node instanceof Element ? node : node?.parentElement;
-      const row = element?.closest<HTMLElement>("[data-index]");
-      return row && el.contains(row) ? Number(row.dataset.index) : null;
+      const row = rowElement(el, node);
+      return row ? Number(row.dataset.index) : null;
     };
     const update = () => {
       const selection = doc.getSelection();
@@ -70,6 +70,8 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
     el.addEventListener("mousedown", down);
     doc.addEventListener("mouseup", up);
     doc.addEventListener("selectionchange", update);
+    // The panel moved to another document (a tool window detached or docked): take its selection now.
+    update();
     return () => {
       el.removeEventListener("mousedown", down);
       doc.removeEventListener("mouseup", up);

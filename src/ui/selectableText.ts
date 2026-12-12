@@ -165,7 +165,9 @@ export function copySelectionOnKeyDown(
   const copy =
     (e.key.toLowerCase() === "c" && (e.ctrlKey || hasPrimaryModifier(e))) ||
     (e.key === "Insert" && e.ctrlKey && !e.metaKey);
-  if (!copy || (e.target instanceof Element && e.target.closest(EDITABLE))) return false;
+  const target = e.target as Node | null;
+  // Not `instanceof Element`: a detached tool window's nodes come from its own window's globals.
+  if (!copy || (target?.nodeType === Node.ELEMENT_NODE && (target as Element).closest(EDITABLE))) return false;
   // The pane's own document: a detached tool window has a selection of its own.
   const selection = e.currentTarget.ownerDocument.getSelection();
   if (

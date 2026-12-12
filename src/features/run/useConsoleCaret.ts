@@ -132,6 +132,8 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
   useEffect(() => {
     const listener = () => onSelectionChange();
     doc.addEventListener("selectionchange", listener);
+    // The console moved to another document (a tool window detached or docked): take its selection now.
+    listener();
     return () => doc.removeEventListener("selectionchange", listener);
   }, [doc]);
 

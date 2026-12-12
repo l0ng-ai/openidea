@@ -394,7 +394,9 @@ describe("Menu action enablement", () => {
       const p = doc.body.appendChild(doc.createElement("p"));
       p.textContent = "Selected text";
       doc.getSelection()!.setBaseAndExtent(p.firstChild!, 0, p.firstChild!, 8);
-      act(() => showContextMenu({ clientX: 0, clientY: 0, target: p }, [{ label: "Copy", run: () => undefined }]));
+      const press = new MouseEvent("contextmenu", { bubbles: true });
+      p.dispatchEvent(press);
+      act(() => showContextMenu(press, [{ label: "Copy", run: () => undefined }]));
       expect(doc.getSelection()!.toString()).toBe("Selected");
       act(() => hideContextMenu());
       await act(async () => {});

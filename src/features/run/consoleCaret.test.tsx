@@ -111,6 +111,50 @@ describe("the Run console's caret", () => {
     }
   });
 
+  it("moves through rows the console mounts after it moved into a detached window's document", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      const model = new ConsoleModel();
+      model.append({ kind: "stdout", text: "first\nsecond\n" });
+      model.flush();
+      const view = (owner: Document, version: number) => (
+        <PopupDocument.Provider value={owner}>
+          <ConsoleView
+            model={model}
+            version={version}
+            softWrap={false}
+            follow={false}
+            onFollowChange={() => {}}
+            cwd="/"
+          />
+        </PopupDocument.Provider>
+      );
+      const { container, rerender } = render(view(document, 1));
+      doc.body.append(container);
+      rerender(view(doc, 1));
+      // Rows mounted now are created by the detached window's document.
+      model.append({ kind: "stdout", text: "\nfourth" });
+      model.flush();
+      rerender(view(doc, 2));
+      const log = container.querySelector<HTMLElement>("[role=log]")!;
+      act(() => {
+        doc.getSelection()!.collapse(log.querySelector('[data-index="1"] span')!.firstChild!, 2);
+        doc.dispatchEvent(new Event("selectionchange"));
+      });
+      act(() => {
+        fireEvent.keyDown(log, { key: "ArrowDown" });
+      });
+      act(() => {
+        fireEvent.keyDown(log, { key: "ArrowDown" });
+      });
+      const s = doc.getSelection()!;
+      expect(caretFromDom(log, s.focusNode, s.focusOffset)?.row).toBe(3);
+    } finally {
+      frame.remove();
+    }
+  });
+
   it("puts Home / End on the line's start / end instead of scrolling the output", () => {
     const { click, press, caret } = setup(OUTPUT);
     click(1, 2);

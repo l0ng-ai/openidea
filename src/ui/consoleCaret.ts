@@ -125,7 +125,8 @@ function textNodes(row: Element): Text[] {
 
 /** The row element (`data-index`) under `host` that holds `node`. */
 export function rowElement(host: Element, node: Node | null): HTMLElement | null {
-  const element = node instanceof Element ? node : node?.parentElement;
+  // Not `instanceof Element`: a detached tool window's nodes come from its own window's globals.
+  const element = node?.nodeType === Node.ELEMENT_NODE ? (node as Element) : node?.parentElement;
   const row = element?.closest<HTMLElement>("[data-index]");
   return row && host.contains(row) ? row : null;
 }
