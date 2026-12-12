@@ -1,4 +1,4 @@
-import { commands, IpcError } from "@/platform/ipc";
+import { commands, IpcError, isTauri } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
 
 /**
@@ -17,6 +17,8 @@ useRemote.subscribe((state, previous) => {
 
 /** The Trash of the host that runs this window's file commands (the server in a remote window). */
 export function hostTrash(): Promise<TrashSupport> {
+  // Plain-browser development keeps its files in memory (`projectFs`), where Undo brings them back.
+  if (!isTauri()) return Promise.resolve("trash");
   const pending = (known ??= Promise.resolve()
     .then(() => commands.fsHasTrash())
     .then((has): TrashSupport => (has ? "trash" : "none"))

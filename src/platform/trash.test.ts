@@ -8,6 +8,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   const m = await importOriginal<typeof import("@/platform/ipc")>();
   return {
     ...m,
+    isTauri: () => true,
     commands: { ...m.commands, fsHasTrash },
   };
 });

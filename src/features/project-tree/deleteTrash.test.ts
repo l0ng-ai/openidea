@@ -203,6 +203,19 @@ describe("Overwriting a file on import", () => {
     expect(sizeOf("/p/target/local.txt")).toBe(6);
   });
 
+  it("warns that an older server may delete the existing file permanently", async () => {
+    mocks.trash.mockResolvedValue("unknown");
+    mocks.ask.mockResolvedValueOnce({ button: "skip", checked: false });
+    await importExternal(["/p/local.txt"], "/p/target");
+
+    const body = (mocks.ask.mock.calls[0]![0] as { body: { props: { children: unknown[] } } }).body;
+    expect(body.props.children.filter((c) => typeof c === "string")).toEqual([
+      "local.txt already exists in target.",
+      "This server's version may delete permanently if the Trash is unavailable. Update the server to be asked first.",
+    ]);
+    expect(sizeOf("/p/target/local.txt")).toBe(3);
+  });
+
   it("keeps the existing file when the user cancels the permanent delete the Trash forced", async () => {
     mocks.trash.mockResolvedValue("trash");
     fs.refused = new Set(["/p/target/local.txt"]);

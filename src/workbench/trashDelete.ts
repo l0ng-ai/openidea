@@ -2,21 +2,21 @@ import { tx } from "@/platform/i18n";
 import { isTrashUnavailable, type TrashSupport } from "@/platform/trash";
 import { ask } from "@/workbench/messages";
 
+const olderServer = () =>
+  tx("This server's version may delete permanently if the Trash is unavailable. Update the server to be asked first.");
+
 /** What a Delete confirmation says happens to the items, one line each. */
 export function deleteNotice(support: TrashSupport): string[] {
   if (support === "none") return [tx("Items are deleted permanently.")];
   if (support === "trash") return [tx("Items are moved to the Trash.")];
-  return [
-    tx("Items are moved to the Trash."),
-    tx(
-      "This server's version may delete permanently if the Trash is unavailable. Update the server to be asked first.",
-    ),
-  ];
+  return [tx("Items are moved to the Trash."), olderServer()];
 }
 
-/** The extra line of an Overwrite question on a host without a Trash. */
+/** The extra line of an Overwrite question on a host without a Trash, or one that can't say. */
 export function overwriteNotice(support: TrashSupport): string | null {
-  return support === "none" ? tx("This host has no Trash: the existing file is deleted permanently.") : null;
+  if (support === "none") return tx("This host has no Trash: the existing file is deleted permanently.");
+  if (support === "unknown") return olderServer();
+  return null;
 }
 
 export interface TrashDeleteResult<T> {
