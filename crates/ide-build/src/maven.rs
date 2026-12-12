@@ -966,11 +966,14 @@ impl Resolver {
     }
 
     /// The parent POMs Maven reads through `relativePath` above `pom`, up to the first one
-    /// it takes from the local repository.
+    /// it takes from the local repository. Unlike the model, this has no depth limit: the cached
+    /// Maven output it guards reads the whole chain.
     fn maven_parents(&mut self, pom: &Path) -> Vec<PathBuf> {
+        // Only guards against a directory symlink that keeps lengthening a cyclic path.
+        const MAX_CHAIN: usize = 64;
         let mut chain = Vec::new();
         let mut path = pom.to_path_buf();
-        while chain.len() < MAX_PARENT_DEPTH {
+        while chain.len() < MAX_CHAIN {
             let next = match self.maven_parents.get(&path) {
                 Some(next) => next.clone(),
                 None => {
@@ -982,6 +985,10 @@ impl Resolver {
                 }
             };
             let Some(next) = next else { break };
+            // Chains are short, so a scan is cheaper than a set per project.
+            if next == pom || chain.contains(&next) {
+                break;
+            }
             chain.push(next.clone());
             path = next;
         }
@@ -3585,6 +3592,62 @@ mod tests {
         model.projects.clear();
         model.refresh_parent_files();
         assert!(build_files(&root, &model).is_empty());
+    }
+
+    #[test]
+    fn cache_inputs_follow_a_relative_parent_chain_past_the_model_depth() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        // p0 at the top, p11 under it, and the module inheriting p11.
+        let mut dir = base.clone();
+        for level in 0..12 {
+            let parent = if level == 0 {
+                String::new()
+            } else {
+                format!(
+                    "<parent><groupId>g</groupId><artifactId>p{}</artifactId><version>1</version></parent>",
+                    level - 1
+                )
+            };
+            write(
+                &dir,
+                "pom.xml",
+                &format!(
+                    "<project>{parent}<groupId>g</groupId><artifactId>p{level}</artifactId><version>1</version></project>"
+                ),
+            );
+            dir.push(format!("l{level}"));
+        }
+        write(
+            &dir,
+            "pom.xml",
+            "<project><parent><groupId>g</groupId><artifactId>p11</artifactId><version>1</version></parent>\
+            <artifactId>m</artifactId></project>",
+        );
+        let files = build_files(&dir, &load_with_repo(&dir, None));
+        assert_eq!(files.len(), 13, "{files:?}");
+        assert!(files.contains(&base.join("pom.xml")), "{files:?}");
+    }
+
+    #[test]
+    fn cache_inputs_stop_at_a_relative_parent_cycle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("r");
+        write(
+            &root,
+            "pom.xml",
+            "<project><parent><groupId>g</groupId><artifactId>b</artifactId><version>1</version>\
+            <relativePath>b/pom.xml</relativePath></parent><artifactId>a</artifactId></project>",
+        );
+        write(
+            &root,
+            "b/pom.xml",
+            "<project><parent><groupId>g</groupId><artifactId>a</artifactId><version>1</version>\
+            <relativePath>../pom.xml</relativePath></parent><artifactId>b</artifactId></project>",
+        );
+        let model = load_with_repo(&root, None);
+        assert_eq!(model.parent_poms["pom.xml"], [(root.join("b/pom.xml"), None)]);
+        assert_eq!(build_files(&root, &model), [root.join("pom.xml"), root.join("b/pom.xml")]);
     }
 
     #[test]
