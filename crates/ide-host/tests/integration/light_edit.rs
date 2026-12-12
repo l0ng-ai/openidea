@@ -81,6 +81,28 @@ async fn only_the_last_window_leaving_a_project_carries_its_drafts_into_light_ed
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_light_edit_open_failure_keeps_the_source_draft() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let source = base.join("project");
+    std::fs::create_dir(&source).unwrap();
+    let app = base.join("app");
+    let host = host(&app);
+    let active = host.open_project("main", &source).unwrap();
+    let doc = active.documents.open_untitled(None).unwrap();
+    let edit = ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "source draft".into() }] };
+    active.documents.edit(doc.id, doc.version, edit).unwrap();
+
+    std::fs::write(app.join("data/light-edit"), "blocks the idle watcher").unwrap();
+    assert!(host.open_light_empty("main").is_err());
+    let remaining = host.project("main").expect("the source project remains attached");
+    assert!(Arc::ptr_eq(&active, &remaining));
+    let draft = remaining.documents.snapshot(doc.id).unwrap();
+    assert_eq!((draft.text.as_str(), draft.dirty), ("source draft", true));
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn large_markdown_has_structure_after_embedded_images() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("paper.md");

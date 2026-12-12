@@ -30,6 +30,16 @@ useProject.subscribe((s) => setContext("projectOpening", s.openingPath !== null)
 type LeaveGuard = (keepUntitled: boolean) => Promise<boolean>;
 let leaveGuard: LeaveGuard | null = null;
 let flushDrafts: (() => Promise<void>) | null = null;
+let pendingOpen: Promise<unknown> | null = null;
+
+/** The window has one document registry and one input freeze at a time. */
+function queueOpen<T>(open: () => Promise<T>): Promise<T> {
+  const next = (pendingOpen ? pendingOpen.then(open, open) : open()).finally(() => {
+    if (pendingOpen === next) pendingOpen = null;
+  });
+  pendingOpen = next;
+  return next;
+}
 
 export function provideProjectDraftFlush(flush: () => Promise<void>): () => void {
   flushDrafts = flush;
@@ -89,42 +99,51 @@ export function startupLaunchHandled(): Promise<void> {
   return (startupLaunch ?? Promise.resolve()).catch(() => {});
 }
 
-export async function openProject(path: string): Promise<ProjectInfo> {
-  await confirmProjectTrust(path, "local");
-  useProject.setState({ opening: true, openingPath: path });
-  try {
-    return await withSyncedDrafts(async () => {
-      const project = await call(commands.openProject(path));
-      useProject.setState({ project, settings: project.settings, lightEdit: false });
-      return project;
-    });
-  } catch (error) {
-    // Opening may fail after the backend has already closed the old project.
-    if (useProject.getState().project) {
-      const project = await commands.projectCurrent().catch(() => null);
-      if (project?.root !== useProject.getState().project?.root)
-        useProject.setState({ project, ...(project ? { settings: project.settings } : {}), lightEdit: false });
+export function openProject(path: string): Promise<ProjectInfo> {
+  return queueOpen(async () => {
+    await confirmProjectTrust(path, "local");
+    useProject.setState({ opening: true, openingPath: path });
+    try {
+      return await withSyncedDrafts(async () => {
+        try {
+          const project = await call(commands.openProject(path));
+          useProject.setState({ project, settings: project.settings, lightEdit: false });
+          return project;
+        } catch (error) {
+          // The open command may fail after replacing the previous project.
+          const current = useProject.getState().project;
+          if (current) {
+            const project = await commands.projectCurrent().catch(() => undefined);
+            if (project !== undefined && project?.root !== current.root)
+              useProject.setState({ project, ...(project ? { settings: project.settings } : {}), lightEdit: false });
+          }
+          throw error;
+        }
+      });
+    } finally {
+      useProject.setState({ opening: false, openingPath: null });
     }
-    throw error;
-  } finally {
-    useProject.setState({ opening: false, openingPath: null });
-  }
+  });
 }
 
 /** Switches this window to LightEdit for the loose file `path` (kept when already in LightEdit). */
-export async function openLightEdit(path: string): Promise<void> {
-  await withSyncedDrafts(async () => {
-    const { settings, carriedUntitled } = await call(commands.lightEditOpen(path));
-    useProject.setState({ project: null, settings, lightEdit: true, lightEditCarriedUntitled: carriedUntitled });
-  });
+export function openLightEdit(path: string): Promise<void> {
+  return queueOpen(() =>
+    withSyncedDrafts(async () => {
+      const { settings, carriedUntitled } = await call(commands.lightEditOpen(path));
+      useProject.setState({ project: null, settings, lightEdit: true, lightEditCarriedUntitled: carriedUntitled });
+    }),
+  );
 }
 
 /** Switches this window to LightEdit without a file (File › New File from the welcome screen). */
-export async function openLightEditUntitled(): Promise<void> {
-  await withSyncedDrafts(async () => {
-    const { settings, carriedUntitled } = await call(commands.lightEditOpenUntitled());
-    useProject.setState({ project: null, settings, lightEdit: true, lightEditCarriedUntitled: carriedUntitled });
-  });
+export function openLightEditUntitled(): Promise<void> {
+  return queueOpen(() =>
+    withSyncedDrafts(async () => {
+      const { settings, carriedUntitled } = await call(commands.lightEditOpenUntitled());
+      useProject.setState({ project: null, settings, lightEdit: true, lightEditCarriedUntitled: carriedUntitled });
+    }),
+  );
 }
 
 export async function closeProject() {

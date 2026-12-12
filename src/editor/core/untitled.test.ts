@@ -234,6 +234,22 @@ describe("untitled editor input", () => {
     expect(slot.model.sync.idle).toBe(false);
   });
 
+  it("retains rejected untitled edits when a recovery snapshot succeeds", async () => {
+    await ctrl!.openUntitled({ focus: false });
+    const slot = ctrl!.slotFor(activeTab().id)!;
+    vi.spyOn(backend, "edit").mockRejectedValueOnce(new Error("edit failed"));
+    slot.dispatchLocal({ changes: { from: 0, insert: "unsent draft" } });
+    await expect(ctrl!.prepareClose()).rejects.toThrow("Untitled files were not saved");
+    expect(slot.currentState().doc.toString()).toBe("unsent draft");
+    expect(slot.model.sync.idle).toBe(false);
+    const retry = await ctrl!.prepareClose();
+    try {
+      expect((await backend.snapshot(slot.model.doc)).text).toBe("unsent draft");
+    } finally {
+      retry.cancel();
+    }
+  });
+
   it("opens a tab for a draft transferred from another view of the previous project", async () => {
     const draft = await backend.openUntitled(null);
     await backend.edit(draft.id, draft.version, [{ from: 0, to: 0, insert: "shared draft" }]);

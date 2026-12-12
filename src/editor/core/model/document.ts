@@ -375,6 +375,7 @@ export class DocModel {
           });
         },
         onSynced: () => this.applyBackendClean(),
+        keepLocalOnResync: () => isUntitledUri(this.path),
         onDiscarded: (reason) => {
           logError(`document ${this.path}: unsaved edits replaced by the file's content`, reason);
           manager.notify({

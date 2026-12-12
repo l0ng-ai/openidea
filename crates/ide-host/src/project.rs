@@ -269,11 +269,9 @@ impl Host {
         // A project whose last window is leaving meanwhile takes no new one: this opens anew.
         if !background
             && let Some(shared) = self.open_elsewhere(&root)
-            && {
-                self.close_project_for_switch(window, &mut carried);
-                shared.views.attach(window, (self.window_sink_for)(window))
-            }
+            && shared.views.attach(window, (self.window_sink_for)(window))
         {
+            self.close_project_for_switch(window, &mut carried);
             self.insert_project(window, shared.clone());
             let carried_untitled = Some(restore_untitled(&shared, carried));
             let status = shared.index.status();
@@ -291,16 +289,9 @@ impl Host {
         // A window takes the root over from the MCP server's background project, whose
         // shutdown the wait below sits out; none opens until this open is over.
         let _claim = (!background).then(|| self.mcp_background.claim(self, &root));
-        self.close_project_for_switch(window, &mut carried);
         self.wait_detached_closes_for(&root);
         let (views, sink) = self.project_sink(window);
-        // Before anything the project starts: its children get the project's environment.
         let trusted = Arc::new(AtomicBool::new(self.trust.window_trusted(&root)?));
-        let post_start =
-            trusted.load(Ordering::Acquire).then(|| self.environment.project_opened(&root, &sink)).flatten();
-        if trusted.load(Ordering::Acquire) {
-            self.environment.direnv_opened(&root, &sink);
-        }
         let settings = SettingsStore::load(&self.config_dir, Some(&root));
         // Builds may have changed while no watcher was looking.
         ide_build::gradle::forget_build_dirs(&root);
@@ -1055,18 +1046,30 @@ impl Host {
             })
             .collect();
         mark("watcher");
+
+        // The source keeps its documents until fallible destination setup finishes.
+        self.close_project_for_switch(window, &mut carried);
+        self.wait_detached_closes_for(&root);
+        // Start the new project environment after the old remote environment was cleared.
+        let post_start =
+            trusted.load(Ordering::Acquire).then(|| self.environment.project_opened(&root, &sink)).flatten();
+        if trusted.load(Ordering::Acquire) {
+            self.environment.direnv_opened(&root, &sink);
+        }
         {
             let (root, repos, settings, sink) = (root.clone(), repos.clone(), settings.clone(), sink.clone());
             let (build_cache, git_metadata) = (build_cache.clone(), git_metadata.clone());
             let (backends, providers, trust) = (backends.clone(), vcs_providers.clone(), trusted.clone());
             let scan = backend_scan.clone();
             let trusted = trusted.load(Ordering::Acquire);
-            std::thread::Builder::new().name("openidea-vcs-roots".into()).spawn(move || {
+            if let Err(error) = std::thread::Builder::new().name("openidea-vcs-roots".into()).spawn(move || {
                 scan_repositories(&root, &repos, git_metadata.as_deref(), &settings, &sink, &build_cache, trusted);
                 let backend_scan =
                     BackendScan { backends: &backends, providers: &providers, lock: &scan, trusted: &trust };
                 backend_scan.run(&root, &settings, &sink, &build_cache);
-            })?;
+            }) {
+                tracing::warn!(%error, "cannot start repository scan");
+            }
         }
         mark("git");
         tracing::info!("opened {} in window {window} in {} ms {laps:?}", root.display(), started.elapsed().as_millis());
@@ -1490,8 +1493,6 @@ impl Host {
             }
             return Ok(OpenedProject { project: current, carried_untitled: None });
         }
-        let mut carried = Vec::new();
-        self.close_project_for_switch(window, &mut carried);
         if let Some(dir) = watch_dir {
             self.wait_detached_closes_for(dir);
         }
@@ -1597,6 +1598,11 @@ impl Host {
             root: dir,
         });
         tracing::info!("window {window} edits {} without a project", project.root.display());
+        let mut carried = Vec::new();
+        self.close_project_for_switch(window, &mut carried);
+        if let Some(dir) = watch_dir {
+            self.wait_detached_closes_for(dir);
+        }
         self.insert_project(window, project.clone());
         let carried_untitled = Some(restore_untitled(&project, carried));
         Ok(OpenedProject { project, carried_untitled })

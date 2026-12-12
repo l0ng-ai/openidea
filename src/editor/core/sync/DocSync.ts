@@ -21,8 +21,8 @@
  * on rejection. If a rejection arrives without the corresponding patch (lost
  * or delayed event), we fetch a snapshot, derive the missing patch by diffing
  * it against `confirmed`, and rebase the same way — local typing survives.
- * Anything unexpected falls back to a hard resync (local content replaced by
- * the snapshot, selections mapped).
+ * Unexpected failures use a hard resync. Drafts can retain unacknowledged
+ * changes against the new snapshot and leave them pending for retry.
  */
 import { ChangeSet, Text } from "@codemirror/state";
 import { isErrorKind, type TextChange } from "@/platform/ipc";
@@ -42,6 +42,8 @@ export interface SyncHost {
   onSynced?(): void;
   /** Called after a hard resync discarded local changes the backend never saw. */
   onDiscarded?(reason: unknown): void;
+  /** Retain edits after a hard resync when the buffer has no file to recover from. */
+  keepLocalOnResync?(): boolean;
   /** Non-recoverable transport errors (logged by default). */
   onError?(error: unknown): void;
 }
@@ -143,7 +145,7 @@ export class DocSync {
     this.send();
   }
 
-  /** Resolves once every local change has been acked by the backend. */
+  /** Resolves once syncing settles. Check `idle` for edits that still need a retry. */
   whenIdle(): Promise<void> {
     this.flush();
     if (this.idle || this.disposed) return Promise.resolve();
@@ -308,7 +310,7 @@ export class DocSync {
     this.host.applyRemote(p, patch.workspaceEdit);
   }
 
-  /** Last resort: adopt the backend text, dropping unacknowledged local changes. */
+  /** Last resort: recover the confirmed version from the backend. */
   private async hardResync(reason: unknown) {
     const gen = ++this.generation;
     this.resyncing = true;
@@ -333,6 +335,27 @@ export class DocSync {
     if (gen !== this.generation || this.disposed) return;
     const hadLocal = !!this.inflight || !!this.buffer;
     const local = this.localText.toString();
+    if (hadLocal && this.host.keepLocalOnResync?.()) {
+      const before = this.confirmed.toString();
+      if (snap.version < this.serverVersion) snap = { text: before, version: this.serverVersion };
+      if (local !== snap.text) {
+        if (this.inflight) this.buffer = this.buffer ? this.inflight.compose(this.buffer) : this.inflight;
+        this.inflight = null;
+        this.inflightStale = false;
+        this.rebases = 0;
+        this.applyRemoteNow({
+          baseVersion: this.serverVersion,
+          version: snap.version,
+          changes: minimalChanges(before, snap.text),
+        });
+        this.drainRemote();
+        if (this.buffer?.empty) this.buffer = null;
+        this.resyncing = false;
+        // A rejected edit stays pending. Let callers detect it and retry without a retry loop.
+        this.resolveIdle(true);
+        return;
+      }
+    }
     this.inflight = null;
     this.buffer = null;
     this.inflightStale = false;
@@ -347,7 +370,7 @@ export class DocSync {
       this.host.applyRemote(cs);
     }
     this.resyncing = false;
-    if (hadLocal) this.host.onDiscarded?.(reason);
+    if (hadLocal && changes.length) this.host.onDiscarded?.(reason);
     this.drainRemote();
     this.flush();
     this.resolveIdle();

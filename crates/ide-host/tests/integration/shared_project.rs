@@ -311,3 +311,27 @@ async fn a_light_edit_window_joining_an_open_project_keeps_its_untitled_buffer()
     host.close_project("w1");
     host.close_project("w2");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_open_failure_keeps_the_source_draft() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let source = project_root(&tmp);
+    let destination = base.join("destination");
+    std::fs::create_dir(&destination).unwrap();
+    let app = base.join("app");
+    let (host, _) = host(&app);
+    let active = host.open_project(DESKTOP, &source).unwrap();
+    let doc = active.documents.open_untitled(None).unwrap();
+    let edit = ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "source draft".into() }] };
+    active.documents.edit(doc.id, doc.version, edit).unwrap();
+
+    let hash = blake3::hash(destination.to_string_lossy().as_bytes()).to_hex();
+    std::fs::write(app.join("data/history").join(&hash.as_str()[..16]), "blocks Local History").unwrap();
+    assert!(ops::project::open_project(&host, DESKTOP, destination).await.is_err());
+    let remaining = host.project(DESKTOP).expect("the source project remains attached");
+    assert!(Arc::ptr_eq(&active, &remaining));
+    let draft = remaining.documents.snapshot(doc.id).unwrap();
+    assert_eq!((draft.text.as_str(), draft.dirty), ("source draft", true));
+    host.close_project(DESKTOP);
+}
