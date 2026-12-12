@@ -85,6 +85,8 @@ When a build script changes, the tool window shows **Build files changed since t
 
 In build scripts, **Navigate › Declaration or Usages** on a version catalog alias (`libs.spring.boot.starter`) opens its entry in `gradle/libs.versions.toml`, and hover shows its coordinates, resolved version and declaration. It also works for `libs.versions.*`, `libs.bundles.*`, `libs.plugins.*` and catalogs declared in the settings file. In the catalog, `version.ref` and bundle members link to their entries.
 
+OpenIDEA reads unsaved catalog edits without running Gradle. Gradle automatically imports only `gradle/libs.versions.toml`. Declare other catalogs in `settings.gradle` or `settings.gradle.kts`. If the settings script computes the import path for a catalog named `tools`, OpenIDEA looks for `gradle/tools.versions.toml`. References in the catalog are case-sensitive and treat `-`, `_` and `.` as equivalent separators.
+
 ### Gradle settings
 
 **Settings › Build, Execution, Deployment › Gradle**:

@@ -11,12 +11,12 @@ import {
   CONTRIBUTED_DEFINITION,
   CONTRIBUTED_HOVER,
   onEditorEvent,
-  whenAllSynced,
   type ContributedDefinition,
   type ContributedHover,
   type EditorDocContext,
 } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
+import { ipcPath, isAbsolutePath, isSameOrInside, onOtherShare } from "@/platform/paths";
 import { basename, dirname, useProject } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
 
@@ -33,6 +33,7 @@ export interface CatalogEntry {
   /** 0-based line and UTF-16 column of the alias. */
   line: number;
   col: number;
+  endCol: number;
   /** The declaration as written. */
   source: string;
   /** Null when the value can't be read (a syntax error). */
@@ -53,6 +54,7 @@ export interface Catalog {
   path: string;
   entries: CatalogEntry[];
   references: CatalogReference[];
+  byAlias: Map<string, CatalogEntry>;
 }
 
 const SECTIONS: ReadonlySet<string> = new Set(["versions", "libraries", "bundles", "plugins"]);
@@ -60,7 +62,27 @@ const MAX_DEPTH = 32;
 
 interface KeyPart {
   text: string;
+  width: number;
   from: number;
+}
+
+const ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", '"': '"', "\\": "\\" };
+
+/** Decode values separately from their source spans, which include escapes. */
+function stringValue(raw: string, multiline = false): string {
+  const value = multiline
+    ? raw
+        .slice(3, -3)
+        .replace(/^\r?\n/, "")
+        .replace(/\r\n/g, "\n")
+    : raw.slice(1, -1);
+  if (raw[0] === "'") return value;
+  return value.replace(/\\(u[\da-fA-F]{4}|U[\da-fA-F]{8}|[ \t]*\n\s*|.)/g, (whole, escape: string) => {
+    if (escape.includes("\n")) return "";
+    if (escape.length === 1) return ESCAPES[escape] ?? whole;
+    const code = Number.parseInt(escape.slice(1), 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
 }
 
 /**
@@ -69,6 +91,7 @@ interface KeyPart {
  */
 export function parseCatalog(name: string, path: string, text: string): Catalog {
   const entries: CatalogEntry[] = [];
+  const byAlias = new Map<string, CatalogEntry>();
   const lineStarts = [0];
   for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) lineStarts.push(i + 1);
   let pos = 0;
@@ -102,9 +125,13 @@ export function parseCatalog(name: string, path: string, text: string): Catalog 
       blank(false);
       const from = pos;
       const str = quoted();
-      const part = str?.slice(1, -1) ?? match(/[A-Za-z0-9_-]+/y);
+      const part = str === null ? match(/[A-Za-z0-9_-]+/y) : stringValue(str);
       if (part === null) return null;
-      parts.push({ text: part, from: str === null ? from : from + 1 });
+      parts.push({
+        text: part,
+        from: str === null ? from : from + 1,
+        width: str === null ? part.length : str.length - 2,
+      });
     } while (eat("."));
     return parts;
   };
@@ -139,8 +166,9 @@ export function parseCatalog(name: string, path: string, text: string): Catalog 
         if (!eat(",") && text[pos] !== "}") return null;
       }
     }
-    const str = quoted();
-    const scalar = str?.slice(1, -1) ?? match(/[^\s,\]}#"']+/y);
+    const multiline = text.startsWith('"""', pos) || text.startsWith("'''", pos);
+    const str = multiline ? match(/"""(?:[^"\\]|\\[\s\S]|"(?!""))*"{3,5}|'''[\s\S]*?'{3,5}/y) : quoted();
+    const scalar = str === null ? match(/[^\s,\]}#"']+/y) : stringValue(str, multiline);
     return scalar === null ? null : { kind: "scalar", text: scalar, from, to: pos };
   };
 
@@ -148,7 +176,8 @@ export function parseCatalog(name: string, path: string, text: string): Catalog 
   const declare = (key: readonly KeyPart[], value: Value | null | undefined, source: string) => {
     const [section, alias, ...rest] = key;
     if (!alias || !SECTIONS.has(section!.text)) return;
-    let entry = entries.find((e) => e.section === section!.text && e.alias === alias.text);
+    const id = aliasKey(section!.text, alias.text);
+    let entry = byAlias.get(id);
     if (!entry) {
       while (lineStarts[line + 1] !== undefined && lineStarts[line + 1]! <= alias.from) line++;
       entry = {
@@ -156,10 +185,12 @@ export function parseCatalog(name: string, path: string, text: string): Catalog 
         alias: alias.text,
         line,
         col: alias.from - lineStarts[line]!,
+        endCol: alias.from - lineStarts[line]! + alias.width,
         source,
         value: rest.length || value === undefined ? { kind: "table", fields: new Map() } : value,
       };
       entries.push(entry);
+      byAlias.set(id, entry);
     } else if (rest.length) entry.source += `\n${source}`;
     if (rest.length && value && entry.value?.kind === "table") assign(entry.value, rest, value);
   };
@@ -187,7 +218,7 @@ export function parseCatalog(name: string, path: string, text: string): Catalog 
     }
     pos = lineEnd(text, ok ? pos : from);
   }
-  return { name, path, entries, references: references(entries) };
+  return { name, path, entries, byAlias, references: references(entries) };
 }
 
 function lineEnd(text: string, pos: number): number {
@@ -242,6 +273,11 @@ function findEntry(catalog: Catalog, section: Section, segments: readonly string
   return catalog.entries.find((e) => e.section === section && accessorSegments(e.alias).join(".") === want) ?? null;
 }
 
+/** TOML references use alias identity, without getter capitalization. */
+function aliasKey(section: string, alias: string): string {
+  return section + "." + alias.replace(/[-_]/g, ".");
+}
+
 /** What may follow an alias in a chain: members of the `Provider` an accessor returns. */
 const PROVIDER_MEMBERS: ReadonlySet<string> = new Set([
   "asProvider",
@@ -288,8 +324,24 @@ export function chainAt(line: string, pos: number): { from: number; to: number; 
 
 export type DeclaredCatalog = { name: string; file: string } | { name: string; artifact: string };
 
-const withoutComments = (text: string) =>
-  text.replace(/("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|\/\/.*|\/\*[\s\S]*?\*\//g, (_, str?: string) => str ?? " ");
+// Keep strings out of the block and declaration scanners. A quoted index refers to
+// the literal's contents, even when the contents include braces or comment markers.
+function scanSettings(settings: string) {
+  const literals: string[] = [];
+  const tokens =
+    /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?/g;
+  const code = settings.replace(tokens, (token) => {
+    if (token[0] === "/") return " ";
+    const width = token.startsWith('"""') || token.startsWith("'''") ? 3 : 1;
+    if (token.length < 2 * width || !token.endsWith(token.slice(0, width))) return " ";
+    const value = token.slice(width, -width);
+    literals.push(width === 3 ? value : value.replace(/\\(["'\\])/g, "$1"));
+    return '"' + (literals.length - 1) + '"';
+  });
+  return { code, literals };
+}
+
+type Settings = ReturnType<typeof scanSettings>;
 
 /** The text between the brace at `open` and the one closing it (or the end). */
 function block(text: string, open: number): string {
@@ -317,42 +369,55 @@ const SETTINGS_PATH: ReadonlySet<string> = new Set([
   "resolve",
 ]);
 
-/** What `from(…)` imports: a file, a published catalog, or null when it isn't a literal. */
-function importedCatalog(body: string): { file: string } | { artifact: string } | null {
-  const m = /\bfrom\b\s*\(?([^"']*)["']([^"'\n]+)["']/.exec(body);
-  if (!m) return null;
-  const [, head, literal] = m;
-  if (!head!.trim()) return /^[^:]+:[^:]+:[^:]+$/.test(literal!) ? { artifact: literal! } : null;
-  if (!(head!.match(/\w+/g) ?? []).every((w) => SETTINGS_PATH.has(w))) return null;
-  const file = literal!.replace(/^\$\{?(?:rootDir|settingsDir|rootProject\.projectDir)\}?\//, "");
-  return file.includes("$") ? null : { file };
+function literalPath(head: string, literal: string): string | null {
+  if (!(head.match(/\w+/g) ?? []).every((w) => SETTINGS_PATH.has(w))) return null;
+  const file = literal.replace(
+    /^\$(?:\{(rootDir|settingsDir|rootProject\.projectDir)\}|rootDir|settingsDir|rootProject\.projectDir)\//,
+    "",
+  );
+  return file && !file.includes("$") ? file : null;
 }
 
-/**
- * Catalogs declared in settings, in the Kotlin (`create("name") { … }`) or Groovy (`name { … }`)
- * form: `from(files("path"))`, relative to the build root, or `from("group:artifact:version")`,
- * a published catalog. Declarations that compute the file are left out.
- */
-export function declaredCatalogs(settings: string): DeclaredCatalog[] {
-  const out: DeclaredCatalog[] = [];
-  const text = withoutComments(settings);
-  for (const outer of text.matchAll(/\bversionCatalogs\s*\{/g)) {
-    const catalogs = block(text, outer.index + outer[0].length - 1);
-    const child = /(?:\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*["'](\w+)["']\s*\)|\b(\w+))\s*\{/g;
+/** Keep computed imports separate so only an explicit declaration can use the filename convention. */
+function catalogDeclarations({ code, literals }: Settings) {
+  const declared: DeclaredCatalog[] = [];
+  const computed = new Set<string>();
+  for (const outer of code.matchAll(/\bversionCatalogs\s*\{/g)) {
+    const catalogs = block(code, outer.index + outer[0].length - 1);
+    const child = /(?:\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*"(\d+)"\s*\)|\b(\w+))\s*\{/g;
     for (let m = child.exec(catalogs); m; m = child.exec(catalogs)) {
       const body = block(catalogs, child.lastIndex - 1);
       child.lastIndex += body.length;
-      const imported = importedCatalog(body);
-      if (imported) out.push({ name: (m[1] ?? m[2])!, ...imported });
+      const name = m[2] ?? literals[Number(m[1])];
+      if (!name || !/^\w+$/.test(name) || !/\bfrom\b/.test(body)) continue;
+      const source = /\bfrom\b([^"{};]*)"(\d+)"(?!\s*[+,])/.exec(body);
+      if (source) {
+        const head = source[1]!.trim().replace(/^\(\s*/, "");
+        const literal = literals[Number(source[2])]!;
+        if (!head && /^[^:$]+:[^:$]+:[^:$]+$/.test(literal)) {
+          declared.push({ name, artifact: literal });
+          continue;
+        }
+        const file = head && literalPath(head, literal);
+        if (file) {
+          declared.push({ name, file });
+          continue;
+        }
+      }
+      computed.add(name);
     }
   }
-  return out;
+  const rename = /\bdefaultLibrariesExtensionName\s*(?:=|\.set\s*\()\s*"(\d+)"/.exec(code);
+  const defaultName = rename && literals[Number(rename[1])];
+  return { declared, computed, defaultName: defaultName && /^\w+$/.test(defaultName) ? defaultName : "libs" };
 }
 
-/** The accessor name of `gradle/libs.versions.toml`, which settings may change. */
+export function declaredCatalogs(settings: string): DeclaredCatalog[] {
+  return catalogDeclarations(scanSettings(settings)).declared;
+}
+
 export function defaultCatalogName(settings: string): string {
-  const m = /\bdefaultLibrariesExtensionName\s*(?:=|\.set\s*\()\s*["'](\w+)["']/.exec(withoutComments(settings));
-  return m?.[1] ?? "libs";
+  return catalogDeclarations(scanSettings(settings)).defaultName;
 }
 
 const CATALOG_SUFFIX = ".versions.toml";
@@ -360,7 +425,7 @@ const readText = (path: string) => call(commands.fsReadText(path)).catch(() => n
 
 /** `rel` from `dir`, without `.` and `..` segments: the path an open document is known by. */
 function join(dir: string, rel: string): string {
-  if (rel.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rel)) return rel;
+  if (isAbsolutePath(rel)) return ipcPath(rel);
   let at = dir;
   for (const part of rel.split("/")) {
     if (part === "..") at = dirname(at);
@@ -369,72 +434,94 @@ function join(dir: string, rel: string): string {
   return at;
 }
 
-/** The build `script` belongs to: the nearest folder with a settings file, or its `buildSrc`. */
-async function enclosingBuild(script: string, root: string): Promise<{ dir: string; settings: string }> {
+const readSettings = async (dir: string) =>
+  (await readText(join(dir, "settings.gradle.kts"))) ?? readText(join(dir, "settings.gradle"));
+
+/** Static external project directories belong to this build, unlike included builds. */
+function mapsSubproject({ code, literals }: Settings, root: string, script: string): boolean {
+  for (const flat of code.matchAll(/\bincludeFlat\b\s*(?:\(\s*)?("\d+"(?:\s*,\s*"\d+")*)/g)) {
+    for (const arg of flat[1]!.matchAll(/"(\d+)"/g)) {
+      const name = literals[Number(arg[1])]!;
+      if (/^[\w.-]+$/.test(name) && isSameOrInside(script, join(dirname(root), name))) return true;
+    }
+  }
+  for (const m of code.matchAll(/\bproject\s*\(\s*"\d+"\s*\)\s*\.\s*projectDir\s*=\s*([^"{};]+)"(\d+)"(?!\s*\+)/g)) {
+    const dir = literalPath(m[1]!, literals[Number(m[2])]!);
+    if (dir && isSameOrInside(script, join(root, dir))) return true;
+  }
+  return false;
+}
+
+async function enclosingBuild(script: string, root: string): Promise<{ dir: string; settings: Settings }> {
   let dir = dirname(script);
   for (;;) {
-    // oxlint-disable-next-line no-await-in-loop -- walk up one directory at a time; the .gradle fallback depends on the .kts read
-    const settings = (await readText(`${dir}/settings.gradle.kts`)) ?? (await readText(`${dir}/settings.gradle`));
-    if (settings !== null) return { dir, settings };
-    // `buildSrc` is a build of its own and doesn't get the main build's catalogs.
-    if (basename(dir) === "buildSrc") return { dir, settings: "" };
+    // oxlint-disable-next-line no-await-in-loop -- search nearest settings first
+    const settings = await readSettings(dir);
+    if (settings !== null) return { dir, settings: scanSettings(settings) };
+    if (dir === root || basename(dir) === "buildSrc") return { dir, settings: scanSettings("") };
     const parent = dirname(dir);
-    if (dir === root) return { dir, settings: "" };
-    // Outside the project folder, a build without a settings file is its own root.
-    if (parent.length >= dir.length) return { dir: dirname(script), settings: "" };
+    if (parent.length >= dir.length) break;
     dir = parent;
   }
+  const settings = scanSettings((await readSettings(root)) ?? "");
+  return mapsSubproject(settings, root, script)
+    ? { dir: root, settings }
+    : { dir: dirname(script), settings: scanSettings("") };
 }
 
 /**
  * The catalogs a build script sees: those of the nearest enclosing build (its settings file).
  * `complete` is false while a published catalog isn't downloaded yet.
  */
-export async function readCatalogs(script: string, root: string): Promise<{ catalogs: Catalog[]; complete: boolean }> {
+export async function readCatalogs(
+  script: string,
+  root: string,
+): Promise<{ catalogs: Catalog[]; complete: boolean; sources: Set<string> }> {
   const { dir, settings } = await enclosingBuild(script, root);
-  const declared = declaredCatalogs(settings);
+  const { declared, computed, defaultName } = catalogDeclarations(settings);
   const add = (name: string, file: string) => {
     if (!declared.some((d) => d.name === name)) declared.push({ name, file });
   };
-  add(defaultCatalogName(settings), "gradle/libs.versions.toml");
-  // Gradle imports only the default file by itself. Another one here is declared in a way that
-  // can't be read from settings; by convention it has its catalog's name.
-  const files = await call(commands.fsReadDir(`${dir}/gradle`)).catch(() => []);
-  for (const { name } of files) {
-    const catalog = name.endsWith(CATALOG_SUFFIX) ? name.slice(0, -CATALOG_SUFFIX.length) : "";
-    if (catalog !== "libs" && /^\w+$/.test(catalog)) add(catalog, `gradle/${name}`);
-  }
+  add(defaultName, "gradle/libs.versions.toml");
+  for (const name of computed) add(name, "gradle/" + name + CATALOG_SUFFIX);
+  const sources = new Set<string>();
   const catalogs = await Promise.all(
     declared.map(async (d) => {
       const path =
         "file" in d ? join(dir, d.file) : await call(commands.gradlePublishedCatalog(d.artifact)).catch(() => null);
-      const text = path ? await readText(path) : null;
-      return text === null ? null : parseCatalog(d.name, path!, text);
+      if (!path || onOtherShare(path, dir)) return null;
+      sources.add(path);
+      const text = await readText(path);
+      return text === null ? null : parseCatalog(d.name, path, text);
     }),
   );
   const complete = declared.every((d, i) => "file" in d || catalogs[i] !== null);
-  return { catalogs: catalogs.filter((c): c is Catalog => c !== null), complete };
+  return { catalogs: catalogs.filter((c): c is Catalog => c !== null), complete, sources };
 }
 
-const loaded = new Map<string, Catalog[]>();
+const loaded = new Map<string, Awaited<ReturnType<typeof readCatalogs>>>();
 const pending = new Map<string, Promise<void>>();
 let watching = false;
 let reload: ReturnType<typeof setTimeout> | undefined;
+
+function importedSource(path: string): boolean {
+  for (const build of loaded.values()) if (build.sources.has(path)) return true;
+  return false;
+}
 
 /** Re-read for the open scripts when a catalog or settings file changes, on disk or in an editor. */
 function watch(): void {
   if (watching) return;
   watching = true;
-  const isSource = (path: string) => /(?:\.versions\.toml|[\\/]settings\.gradle(?:\.kts)?)$/.test(path);
+  const isSource = (path: string) =>
+    /(?:\.versions\.toml|[\\/]settings\.gradle(?:\.kts)?)$/.test(path) || importedSource(path);
   const refresh = () => {
     clearTimeout(reload);
     reload = setTimeout(() => {
-      // Reads return the text of open documents, once their edits have reached the backend.
-      void whenAllSynced().then(() => {
-        const scripts = new Set([...loaded.keys(), ...pending.keys()]);
-        pending.clear();
-        scripts.forEach(load);
-      });
+      // docChanged follows backend acknowledgment of the edited document.
+      const scripts = new Set([...loaded.keys(), ...pending.keys()]);
+      pending.clear();
+      scripts.forEach(load);
     }, 150);
   };
   onIdeEvent("fsChanged", (e) => {
@@ -454,18 +541,18 @@ function load(script: string): void {
   const root = useProject.getState().project?.root;
   if (!root || pending.has(script)) return;
   watch();
-  const p = readCatalogs(script, root).then(({ catalogs, complete }) => {
+  const p = readCatalogs(script, root).then((build) => {
     if (pending.get(script) !== p) return;
-    loaded.set(script, catalogs);
+    loaded.set(script, build);
     // Read again when the script is next opened, once a build has downloaded the catalog.
-    if (!complete) pending.delete(script);
+    if (!build.complete) pending.delete(script);
   });
   pending.set(script, p);
 }
 
 function open(entry: CatalogEntry, path: string) {
   void editorService().openFile(path, {
-    selection: { line: entry.line, col: entry.col, endLine: entry.line, endCol: entry.col + entry.alias.length },
+    selection: { line: entry.line, col: entry.col, endLine: entry.line, endCol: entry.endCol },
   });
 }
 
@@ -474,7 +561,7 @@ function versionText(catalog: Catalog, value: Value | null | undefined): string 
   if (value?.kind !== "table") return scalar(value);
   const ref = scalar(value.fields.get("ref"));
   if (ref !== undefined) {
-    const version = findEntry(catalog, "versions", accessorSegments(ref))?.value;
+    const version = catalog.byAlias.get(aliasKey("versions", ref))?.value;
     // `[versions]` entries can't refer to each other.
     return field(version, "ref") ? undefined : versionText(catalog, version);
   }
@@ -514,7 +601,7 @@ export function hoverText(catalog: Catalog, entry: CatalogEntry): string {
   const { section, value } = entry;
   const members = section === "bundles" && value?.kind === "array" ? value.items.flatMap((v) => scalar(v) ?? []) : [];
   const list = members.map((name) => {
-    const library = findEntry(catalog, "libraries", accessorSegments(name));
+    const library = catalog.byAlias.get(aliasKey("libraries", name));
     return `- ${(library && summary(library)) || `\`${name}\``}`;
   });
   return [
@@ -533,7 +620,7 @@ function scriptSupport(ctx: EditorDocContext): Extension {
     const line = state.doc.lineAt(pos);
     const chain = chainAt(line.text, pos - line.from);
     if (!chain) return null;
-    const catalog = loaded.get(ctx.path)?.find((c) => c.name === chain.segments[0]);
+    const catalog = loaded.get(ctx.path)?.catalogs.find((c) => c.name === chain.segments[0]);
     const hit = catalog && catalogEntry(catalog, chain.segments.slice(1));
     if (!hit) return null;
     const from = line.from + chain.from;
@@ -560,11 +647,12 @@ function scriptSupport(ctx: EditorDocContext): Extension {
 function catalogSupport(ctx: EditorDocContext): Extension {
   let parsed: { doc: Text; catalog: Catalog } | null = null;
   const at = (state: EditorState, pos: number) => {
+    if (!ctx.path.endsWith(CATALOG_SUFFIX) && !importedSource(ctx.path)) return null;
     if (parsed?.doc !== state.doc)
       parsed = { doc: state.doc, catalog: parseCatalog("", ctx.path, state.doc.toString()) };
     const { catalog } = parsed;
     const ref = catalog.references.find((r) => r.from < pos && pos < r.to);
-    const entry = ref && findEntry(catalog, ref.section, accessorSegments(ref.name));
+    const entry = ref && catalog.byAlias.get(aliasKey(ref.section, ref.name));
     return entry ? { catalog, entry, from: ref.from, to: ref.to } : null;
   };
   const definition: ContributedDefinition = (view: EditorView, pos) => {
@@ -572,7 +660,7 @@ function catalogSupport(ctx: EditorDocContext): Extension {
     if (!hit) return false;
     const line = view.state.doc.line(hit.entry.line + 1);
     view.dispatch({
-      selection: { anchor: line.from + hit.entry.col, head: line.from + hit.entry.col + hit.entry.alias.length },
+      selection: { anchor: line.from + hit.entry.col, head: line.from + hit.entry.endCol },
       scrollIntoView: true,
     });
     return true;
@@ -589,6 +677,7 @@ function catalogSupport(ctx: EditorDocContext): Extension {
 export function versionCatalogExtension(ctx: EditorDocContext): Extension {
   if (ctx.virtual) return [];
   if (/\.gradle(\.kts)?$/.test(ctx.path)) return scriptSupport(ctx);
-  if (ctx.path.endsWith(CATALOG_SUFFIX)) return catalogSupport(ctx);
+  // A settings import can identify a TOML document that is already open.
+  if (ctx.path.endsWith(".toml")) return catalogSupport(ctx);
   return [];
 }

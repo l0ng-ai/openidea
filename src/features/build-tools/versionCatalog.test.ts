@@ -19,6 +19,7 @@ vi.mock("@/platform/ipc", async (original) => ({
 
 import {
   _emitEditorEvent,
+  registerPendingEdits,
   CONTRIBUTED_DEFINITION,
   CONTRIBUTED_HOVER,
   type ContributedDefinition,
@@ -63,7 +64,7 @@ const parse = (text: string) => parseCatalog("libs", "/p/gradle/libs.versions.to
 const aliasOf = (catalog: ReturnType<typeof parse>, accessor: string) =>
   catalogEntry(catalog, accessor.split("."))?.entry.alias;
 
-/** Files the mocked backend serves; a folder's listing comes from their paths. */
+/** Files the mocked backend serves. */
 let files: Record<string, string> = {};
 
 beforeEach(() => {
@@ -72,12 +73,6 @@ beforeEach(() => {
   ipc.commands.fsReadText.mockImplementation(async (path: string) =>
     path in files ? { status: "ok", data: files[path] } : { status: "error", error: { kind: "notFound" } },
   );
-  ipc.commands.fsReadDir.mockImplementation(async (dir: string) => ({
-    status: "ok",
-    data: Object.keys(files)
-      .filter((p) => p.slice(0, p.lastIndexOf("/")) === dir)
-      .map((p) => ({ name: p.slice(p.lastIndexOf("/") + 1) })),
-  }));
   ipc.commands.gradlePublishedCatalog.mockResolvedValue({ status: "ok", data: null });
 });
 
@@ -215,6 +210,51 @@ short = "org.example.plugin:1.2"
     expect(hover("plugins.kotlin.jvm")).toContain("`org.jetbrains.kotlin.jvm` `2.2.0`");
   });
 
+  it("normalizes reference separators but keeps case distinct from generated getter names", () => {
+    const c = parse(
+      [
+        "[versions]",
+        'core-Version = "2"',
+        "[libraries]",
+        'core-Api = { module="g:api", version.ref="core_Version" }',
+        'wrong = { module="g:other", version.ref="core.version" }',
+        "[plugins]",
+        'app = { id="g.app", version.ref="core.Version" }',
+        "[bundles]",
+        'all = ["core_api", "core.Api"]',
+      ].join("\n"),
+    );
+    expect(describeEntry(c, c.entries[1]!)).toEqual({ id: "g:api", version: "2" });
+    expect(describeEntry(c, c.entries[2]!).version).toBeUndefined();
+    expect(describeEntry(c, c.entries[3]!).version).toBe("2");
+    expect(hoverText(c, c.entries[4]!)).toContain("- `core_api`");
+  });
+
+  it("decodes basic strings and multiline continuations while retaining source positions", () => {
+    const source = [
+      "[versions]",
+      'core-version = """',
+      "2.\\",
+      '  1"""',
+      "[libraries]",
+      'dep = {module="g:dep", version.ref="core\\u002dversion"}',
+      "literal = 'g:a:\\u0031'",
+      "other = '''\ng:other:2'''",
+      "[bundles]",
+      'all = ["d\\U00000065p"]',
+    ].join("\r\n");
+    const c = parse(source);
+    expect(describeEntry(c, c.entries[1]!)).toEqual({ id: "g:dep", version: "2.1" });
+    expect(c.entries[1]!.line).toBe(5);
+    expect(c.entries[1]!.source).toContain("core\\u002dversion");
+    expect(describeEntry(c, c.entries[2]!).version).toBe("\\u0031");
+    expect(describeEntry(c, c.entries[3]!)).toEqual({ id: "g:other", version: "2" });
+    expect(c.references.map((r) => [r.name, source.slice(r.from, r.to)])).toEqual([
+      ["core-version", '"core\\u002dversion"'],
+      ["dep", '"d\\U00000065p"'],
+    ]);
+  });
+
   it("names a bundle member that isn't declared", () => {
     const c = parse('[bundles]\nweb = ["gone"]\n');
     expect(hoverText(c, c.entries[0]!)).toContain("- `gone`");
@@ -309,6 +349,17 @@ describe("catalogs declared in settings", () => {
     expect(declaredCatalogs('tools { from(files("a.versions.toml")) }')).toEqual([]);
   });
 
+  it("skips quoted declarations and comments without counting literal braces", () => {
+    const settings = [
+      'println("""versionCatalogs { fake { from(files("bad.toml")) } }""")',
+      "println('defaultLibrariesExtensionName = \"wrong\"')",
+      'versionCatalogs { tools { from(files("gradle/deps}.toml")) } }',
+      '/* unclosed /* versionCatalogs { fake { from(files("bad.toml")) } }',
+    ].join("\n");
+    expect(declaredCatalogs(settings)).toEqual([{ name: "tools", file: "gradle/deps}.toml" }]);
+    expect(defaultCatalogName(settings)).toBe("libs");
+  });
+
   it("reads the default catalog's name", () => {
     expect(defaultCatalogName("")).toBe("libs");
     expect(defaultCatalogName('defaultLibrariesExtensionName = "projectLibs"')).toBe("projectLibs");
@@ -343,24 +394,50 @@ describe("the catalogs of a build script", () => {
 
   it("finds none in a build without catalogs", async () => {
     files = { "/p/settings.gradle": "" };
-    ipc.commands.fsReadDir.mockResolvedValue({ status: "error", error: { kind: "notFound" } });
     expect(await found("/p/build.gradle")).toEqual([]);
   });
 
-  it("gives modules the build's catalogs, including undeclared ones by their file name", async () => {
+  it("uses the filename fallback only for named catalogs with a computed import", async () => {
     files = {
       "/p/settings.gradle.kts":
-        'versionCatalogs { create("tools") { from(files("gradle/build-tools.versions.toml")) } }',
+        'versionCatalogs { create("tools") { from(files("gradle/build-tools.versions.toml")) } testLibs { from(files(path)) } inline { library("abc","g:a:1") } }',
       "/p/gradle/libs.versions.toml": library("g:libs:1"),
       "/p/gradle/build-tools.versions.toml": library("g:tools:1"),
       "/p/gradle/testLibs.versions.toml": library("g:test:1"),
-      "/p/gradle/other.toml": "",
+      "/p/gradle/spare.versions.toml": library("g:spare:1"),
+      "/p/gradle/inline.versions.toml": library("g:inline:1"),
     };
     expect(await found("/p/feature/home/build.gradle.kts")).toEqual([
       ["tools", "/p/gradle/build-tools.versions.toml"],
       ["libs", "/p/gradle/libs.versions.toml"],
       ["testLibs", "/p/gradle/testLibs.versions.toml"],
     ]);
+    expect(ipc.commands.fsReadDir).not.toHaveBeenCalled();
+    expect(ipc.commands.fsReadText).not.toHaveBeenCalledWith("/p/gradle/spare.versions.toml");
+  });
+
+  it("never reads catalog paths on another share", async () => {
+    files = { "/p/settings.gradle": 'versionCatalogs { tools { from(files("//other/share/deps.toml")) } }' };
+    await found("/p/build.gradle");
+    expect(ipc.commands.fsReadText).not.toHaveBeenCalledWith("//other/share/deps.toml");
+    files = {
+      "//host/share/p/settings.gradle": 'versionCatalogs { create("tools") { from(files("//host/share/deps.toml")) } }',
+      "//host/share/deps.toml": library("g:dep:1"),
+    };
+    expect(await found("//host/share/p/build.gradle", "//host/share/p")).toEqual([["tools", "//host/share/deps.toml"]]);
+  });
+
+  it.each([
+    "includeFlat 'other', 'svc'",
+    'includeFlat("svc")',
+    'project(":app").projectDir = file("../svc")',
+    "project(':app').projectDir = new File(rootDir, '../svc')",
+  ])("follows external subprojects mapped by %s", async (settings) => {
+    files = { "/p/settings.gradle": settings, "/p/gradle/libs.versions.toml": library("g:lib:1") };
+    expect(await found("/svc/build.gradle")).toEqual([["libs", "/p/gradle/libs.versions.toml"]]);
+    expect(await found("/svc-other/build.gradle")).toEqual([]);
+    files["/svc/settings.gradle"] = "";
+    expect(await found("/svc/build.gradle")).toEqual([]);
   });
 
   it("uses a renamed default catalog", async () => {
@@ -435,8 +512,11 @@ describe("in the editor", () => {
 
   it("does nothing for files that aren't Gradle's", () => {
     const ctx = (path: string) => ({ path, virtual: false }) as unknown as EditorDocContext;
-    for (const path of ["/p/src/App.kt", "/p/Cargo.toml", "/p/pom.xml", "/p/index.ts", "/p/gradle.properties"])
+    for (const path of ["/p/src/App.kt", "/p/pom.xml", "/p/index.ts", "/p/gradle.properties"])
       expect(versionCatalogExtension(ctx(path))).toEqual([]);
+    const unrelated = editor("/p/Cargo.toml", toml);
+    expect(hoverAt(unrelated, toml.indexOf('"springBoot"') + 2)).toBeNull();
+    expect(goto(unrelated, toml.indexOf('"springBoot"') + 2)).toBe(false);
     expect(versionCatalogExtension(ctx("/p/gradle/libs.versions.toml"))).not.toEqual([]);
     expect(ipc.onIdeEvent).not.toHaveBeenCalled();
     expect(ipc.commands.fsReadText).not.toHaveBeenCalled();
@@ -493,6 +573,35 @@ describe("in the editor", () => {
     );
   });
 
+  it("tracks custom TOML imports including unsaved edits without waiting for unrelated queues", async () => {
+    const path = "/p/gradle/deps.toml";
+    files["/p/settings.gradle.kts"] = 'versionCatalogs { create("tools") { from(files("gradle/deps.toml")) } }';
+    files[path] = toml;
+    const cat = editor(path, toml);
+    const script = editor("/p/build.gradle.kts", "tools.spring.boot.starter");
+    await vi.waitFor(() => expect(hoverAt(script, 8)?.markdown).toContain("3.5.16"));
+    expect(goto(cat, toml.indexOf('"springBoot"') + 2)).toBe(true);
+    const unregister = registerPendingEdits(() => new Promise<void>(() => {}));
+    try {
+      files[path] = toml.replace("3.5.16", "4.0.1");
+      _emitEditorEvent({ type: "docChanged", doc: 2, path, baseVersion: 1, version: 2, changes: [] });
+      await vi.waitFor(() => expect(hoverAt(script, 8)?.markdown).toContain("4.0.1"));
+      files["/p/settings.gradle.kts"] = "";
+      _emitEditorEvent({
+        type: "docChanged",
+        doc: 3,
+        path: "/p/settings.gradle.kts",
+        baseVersion: 1,
+        version: 2,
+        changes: [],
+      });
+      await vi.waitFor(() => expect(hoverAt(script, 8)).toBeNull());
+      expect(goto(cat, toml.indexOf('"springBoot"') + 2)).toBe(false);
+    } finally {
+      unregister();
+    }
+  });
+
   it("reads a burst of edits once, and nothing for other documents", async () => {
     const view = editor("/p/build.gradle.kts", "libs.spring.boot.starter");
     await vi.waitFor(() => expect(hoverAt(view, 8)).not.toBeNull());
@@ -507,6 +616,16 @@ describe("in the editor", () => {
     await vi.advanceTimersByTimeAsync(1000);
     const reads = ipc.commands.fsReadText.mock.calls.filter(([p]) => p === "/p/gradle/libs.versions.toml");
     expect(reads).toHaveLength(1);
+  });
+
+  it("selects the raw spelling of an escaped key and ignores a wrong-case reference", () => {
+    const text =
+      '[versions]\n"lib\\u002dApi" = "2"\n[libraries]\nlib.version.ref = "lib\\u005fApi"\nwrong.version.ref = "lib_api"';
+    const cat = editor("/p/gradle/libs.versions.toml", text);
+    expect(goto(cat, text.indexOf("005f"))).toBe(true);
+    const { from, to } = cat.state.selection.main;
+    expect(cat.state.sliceDoc(from, to)).toBe("lib\\u002dApi");
+    expect(goto(cat, text.indexOf("lib_api"))).toBe(false);
   });
 
   it("follows version references and bundle members inside a catalog", () => {
