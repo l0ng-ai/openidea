@@ -1,6 +1,9 @@
 //! Maven / Gradle tool windows (the build model and its background sync) and
 //! Build › Build Project (compiling with the project's build system).
 mod source_encoding;
+mod starters;
+pub use starters::SpringStarters;
+pub(crate) use starters::StarterSession;
 pub(super) mod workspace;
 
 use super::dependencies::{MavenCentralArtifacts, MavenCentralGroups, MavenCentralVersions};
@@ -1301,6 +1304,34 @@ pub async fn maven_dependency_completion(
     result
 }
 
+/// Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked.
+#[command(trust = trusted)]
+pub async fn maven_spring_starters(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    request: RequestId,
+) -> IdeResult<SpringStarters> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || starters::load(&project, &path, &cancel, ide_scaffold::spring_starters)).await;
+    host.end_request(request);
+    result
+}
+
+/// Update direct dependencies in one undoable edit against the POM the picker displayed.
+#[command(trust = trusted)]
+pub async fn maven_edit_starters(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    stamp: String,
+    selected: Vec<String>,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    blocking(move || starters::apply(&project, &path, &stamp, &selected)).await
+}
+
 /// Adds an `<exclusion>` of `exclusion` to the declaration of the direct dependency
 /// `dependency` of the Maven module `pom`, through the open document when there is one
 /// (saved). Returns the declaration; nothing changes when it already excludes it.
@@ -2589,10 +2620,12 @@ ide_command::domain!(
     gradle_unlink_projects,
     maven_dependency_completion,
     maven_dependency_declaration,
+    maven_edit_starters,
     maven_exclude_dependency,
     maven_goto_declaration,
     maven_local_repository,
     maven_managed_declarations,
+    maven_spring_starters,
     sbt_sync,
     toolchain_check,
     toolchains_detect,

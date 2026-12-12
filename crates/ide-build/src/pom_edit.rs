@@ -2,6 +2,9 @@
 //! dependency is declared and adding an `<exclusion>` to it, in the style
 //! (indentation, line endings, one-line elements) of the surrounding POM.
 
+mod starters;
+pub use starters::StarterPom;
+
 use crate::maven::{self, MavenModel};
 use crate::xml::{self, Element};
 use ide_core::{Pos, Range, TextEdit};

@@ -98,6 +98,7 @@ pub struct Project {
     pub(crate) xcodebuild_problems: Arc<Mutex<HashMap<String, Vec<PathBuf>>>>,
     /// The completion only some plugins asked to complete again ([`crate::ops::lsp::lsp_completion`]).
     pub(crate) completion_session: Mutex<Option<crate::ops::lsp::CompletionSession>>,
+    pub(crate) starter_session: Mutex<Option<crate::ops::build::StarterSession>>,
     /// Database tool window: data sources and their connections.
     pub db: Arc<ide_db::DbManager>,
     /// HTTP Client responses (IDEA's `.idea/httpRequests`), in the app data dir.
@@ -1160,6 +1161,7 @@ impl Host {
             kotlin_debug_notices: Mutex::default(),
             xcodebuild_problems: Arc::default(),
             completion_session: Mutex::default(),
+            starter_session: Mutex::default(),
             db,
             http_history,
             http_globals: Arc::default(),
@@ -1605,6 +1607,7 @@ impl Host {
             kotlin_debug_notices: Mutex::default(),
             xcodebuild_problems: Arc::default(),
             completion_session: Mutex::default(),
+            starter_session: Mutex::default(),
             db,
             http_history,
             http_globals: Arc::default(),

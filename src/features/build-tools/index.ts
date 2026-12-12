@@ -11,6 +11,8 @@ import { registerBuildToolLaunch } from "@/platform/buildModel";
 import { onIdeEvent, type BuildModel, type BuildTool } from "@/platform/ipc";
 import { validateLanguages } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
+import { projectSession } from "@/platform/projectSession";
+import { useRemote } from "@/platform/remote";
 import {
   registerEditorKind,
   registerMenuGroup,
@@ -23,6 +25,7 @@ import {
 import { lazyComponent } from "@/ui";
 import { GradleView, MavenView } from "./BuildToolView";
 import { SbtView, sbtExpandableKeys, useSbtTree } from "./SbtView";
+import { EditStartersHost, springPom } from "./EditStarters";
 import { ExecutePopupHost } from "./ExecutePopup";
 import { pomCompletionExtension } from "./pomCompletion";
 import { pomNavigationExtension } from "./pomNavigation";
@@ -267,6 +270,10 @@ export function activate(): () => void {
     timer = setTimeout(() => void loadModel(), 300);
   };
   const disposers: Array<() => void> = [
+    registerOverlay({ id: "spring.editStarters", component: EditStartersHost }),
+    useRemote.subscribe((s, prev) => {
+      if (s.session !== prev.session && useBuild.getState().starters) useBuild.setState({ starters: null });
+    }),
     registerOverlay({ id: "build-tools.execute", component: ExecutePopupHost }),
     registerEditorContribution({ id: "build-tools.versionCatalog", extensions: versionCatalogExtension }),
     registerEditorContribution({ id: "build-tools.pomNavigation", extensions: pomNavigationExtension }),
@@ -307,6 +314,16 @@ export function activate(): () => void {
         const pom = mavenPomAtPath(model?.maven?.projects ?? [], root, path);
         if (!pom) return [];
         return [{ kind: "action", action: "maven.analyzeDependencies", arg: { pom }, label: "Analyze Dependencies…" }];
+      },
+    }),
+    registerMenuGroup({
+      id: "spring.editStarters",
+      menus: ["editor", "editorTab", "projectView"],
+      order: 31,
+      items: (_menu, { paths, dirs }) => {
+        if (paths.length !== 1 || dirs?.[0]) return [];
+        const path = springPom({ path: paths[0] });
+        return path ? [{ kind: "action", action: "spring.editStarters", arg: { path }, label: "Edit Starters…" }] : [];
       },
     }),
     useBuild.subscribe((s, prev) => {
@@ -496,6 +513,18 @@ export function activate(): () => void {
         when: MAVEN_WHEN,
         keywords: ["maven", "dependency", "dependencies", "conflict", "tree", "exclude", "analyzer"],
         run: ({ arg }) => openAnalyzer(analyzerPom(arg)),
+      },
+      {
+        id: "spring.editStarters",
+        title: "Edit Starters…",
+        category: "Maven",
+        when: MAVEN_WHEN,
+        keywords: ["spring", "boot", "dependencies"],
+        enabled: ({ arg }) => !useBuild.getState().starters && !!springPom(arg),
+        run: ({ arg }) => {
+          const path = springPom(arg);
+          if (path) useBuild.setState({ starters: { path, session: projectSession() } });
+        },
       },
       {
         id: "maven.toggleOffline",
