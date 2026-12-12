@@ -203,9 +203,14 @@ function dirNodes(trie: Trie, prefix: string, root: string, group: GroupId, scop
 }
 
 function collect(t: Trie): FileStatus[] {
-  const out = [...t.files];
-  // One push per file: a folder can hold more changed files than fit in call arguments.
-  for (const s of t.dirs.values()) for (const f of collect(s)) out.push(f);
+  const out: FileStatus[] = [];
+  // A stack and one push per file: a folder can nest deeper, or hold more changed files, than the call stack allows.
+  const stack = [t];
+  for (let node = stack.pop(); node; node = stack.pop()) {
+    for (const f of node.files) out.push(f);
+    const dirs = [...node.dirs.values()];
+    for (let i = dirs.length - 1; i >= 0; i--) stack.push(dirs[i]!);
+  }
   return out;
 }
 
