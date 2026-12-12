@@ -93,7 +93,7 @@ async function flushMicrotasks() {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 }
 
-function setup(initial: string, keepLocalOnResync = false) {
+function setup(initial: string) {
   const server = new FakeServer(initial);
   const view = { text: Text.of(initial.split("\n")) };
   const scheduled: Array<() => void> = [];
@@ -103,7 +103,6 @@ function setup(initial: string, keepLocalOnResync = false) {
     }),
     onDiscarded: vi.fn(),
     onError: vi.fn(),
-    keepLocalOnResync: () => keepLocalOnResync,
   };
   const sync = new DocSync(0, initial, server.transport, host, (fn) => scheduled.push(fn));
   const type = (from: number, to: number, insert: string) => {
@@ -116,26 +115,6 @@ function setup(initial: string, keepLocalOnResync = false) {
 }
 
 describe("DocSync", () => {
-  it("keeps both rejected draft edits and changes from another view in the recovery snapshot", async () => {
-    const { server, view, sync, type, frame, host } = setup("base", true);
-    type(0, 0, "local ");
-    frame();
-    type(10, 10, " draft");
-    server.patch([{ from: 0, to: 0, insert: "remote " }]);
-    server.failNext = new Error("edit request failed");
-    const attempt = sync.whenIdle();
-    server.step();
-    await attempt;
-    expect(view.text.toString()).toBe("local remote base draft");
-    expect(sync.idle).toBe(false);
-    expect(host.onDiscarded).not.toHaveBeenCalled();
-    const retry = sync.whenIdle();
-    await server.processAll();
-    await retry;
-    expect(server.text).toBe(view.text.toString());
-    expect(sync.idle).toBe(true);
-  });
-
   it("coalesces a burst of keystrokes into one ordered edit per frame", async () => {
     const { server, view, sync, type, frame } = setup("hello");
     type(5, 5, " ");

@@ -375,7 +375,6 @@ export class DocModel {
           });
         },
         onSynced: () => this.applyBackendClean(),
-        keepLocalOnResync: () => isUntitledUri(this.path),
         onDiscarded: (reason) => {
           logError(`document ${this.path}: unsaved edits replaced by the file's content`, reason);
           manager.notify({
@@ -1047,7 +1046,6 @@ export class DocumentManager {
               : this.backend.open(path),
           catalog,
         ]);
-        if (this.opening.get(path) !== p) throw new Error("The project changed while opening the document");
         const raced = this.byPath.get(path);
         if (raced) {
           void this.backend.close(info.id);
@@ -1056,17 +1054,11 @@ export class DocumentManager {
         const model = this.withChosenIndent(new DocModel(this, info));
         // The first slot must include the lazy mode, not briefly render plain text.
         await model.loadLanguage();
-        if (this.opening.get(path) !== p) {
-          model.dispose();
-          throw new Error("The project changed while opening the document");
-        }
         this.byPath.set(path, model);
         this.remember(model);
         _emitEditorEvent({ type: "docOpened", doc: model.doc, path, language: info.language });
         return model;
-      })().finally(() => {
-        if (this.opening.get(path) === p) this.opening.delete(path);
-      });
+      })().finally(() => this.opening.delete(path));
       this.opening.set(path, p);
     }
     return p;
@@ -1112,9 +1104,6 @@ export class DocumentManager {
    * carried draft identities, as in older or in-memory backends.
    */
   releaseProjectDocuments(keepUntitled = true) {
-    if (!keepUntitled) {
-      for (const path of this.opening.keys()) if (isUntitledUri(path)) this.opening.delete(path);
-    }
     for (const model of [...this.byPath.values()]) if (!keepUntitled || !isUntitledUri(model.path)) this.forget(model);
   }
 
