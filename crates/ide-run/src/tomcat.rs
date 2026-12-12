@@ -636,60 +636,18 @@ pub fn patch_server_xml(xml: &str, http: u16, shutdown: u16, secret: &str) -> Id
     patch_server_xml_with_ports(xml, TomcatPorts { http, https: None, ajp: None, shutdown }, secret)
 }
 
-enum InlineContexts<'a> {
-    KeepAll,
-    StripAll,
-    StripConflicting(&'a std::collections::HashSet<String>),
-}
-
-/// The URL path Tomcat gives an inline `<Context>`. `/ROOT` is a path of its own there.
-fn inline_context_path(path: Option<&str>) -> String {
-    let trimmed = path.unwrap_or_default().trim().trim_matches('/');
-    if trimmed.is_empty() { String::new() } else { format!("/{trimmed}") }
-}
-
-/// The URL path Tomcat gives the descriptor `<name>.xml`, where `ROOT` is the root context.
-fn descriptor_context_path(name: &str) -> String {
-    if name == "ROOT" { String::new() } else { format!("/{}", name.replace('#', "/")) }
-}
-
 pub fn patch_server_xml_with_ports(xml: &str, ports: TomcatPorts, secret: &str) -> IdeResult<String> {
-    patch_server_xml_inner(xml, ports, secret, InlineContexts::KeepAll)
-}
-
-fn patch_server_xml_inner(
-    xml: &str,
-    ports: TomcatPorts,
-    secret: &str,
-    inline_contexts: InlineContexts<'_>,
-) -> IdeResult<String> {
     let mut reader = Reader::from_str(xml);
     let mut writer = Writer::new(Vec::new());
     let mut http_found = false;
     let mut https_found = false;
     let mut ajp_found = false;
-    let mut host_depth: usize = 0;
-    let mut skip_context_depth: usize = 0;
     loop {
         let event = reader.read_event().map_err(invalid)?;
         if matches!(event, Event::Eof) {
             break;
         }
-        if skip_context_depth > 0 {
-            match event {
-                Event::Start(_) => skip_context_depth += 1,
-                Event::End(_) => skip_context_depth -= 1,
-                _ => {}
-            }
-            continue;
-        }
         let event = match event {
-            Event::End(ref tag) => {
-                if tag.name().as_ref() == "Host" {
-                    host_depth = host_depth.saturating_sub(1);
-                }
-                event.into_owned()
-            }
             Event::Start(ref tag) | Event::Empty(ref tag) => {
                 let name = tag.name().as_ref().to_owned();
                 let mut attrs: Vec<(String, String)> = tag
@@ -702,23 +660,6 @@ fn patch_server_xml_inner(
                         ))
                     })
                     .collect::<IdeResult<_>>()?;
-                if name == "Context" && host_depth > 0 {
-                    let strip = match inline_contexts {
-                        InlineContexts::KeepAll => false,
-                        InlineContexts::StripAll => true,
-                        InlineContexts::StripConflicting(deployed) => {
-                            let path =
-                                attrs.iter().find(|(key, _)| key.eq_ignore_ascii_case("path")).map(|(_, v)| v.as_str());
-                            deployed.contains(&inline_context_path(path))
-                        }
-                    };
-                    if strip {
-                        if matches!(event, Event::Start(_)) {
-                            skip_context_depth = 1;
-                        }
-                        continue;
-                    }
-                }
                 let (protocol, ssl, ajp) = {
                     let attr_val =
                         |k: &str| attrs.iter().find(|(key, _)| key.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str());
@@ -768,9 +709,6 @@ fn patch_server_xml_inner(
                         set("appBase", "webapps".into());
                         set("autoDeploy", "true".into());
                         set("deployOnStartup", "true".into());
-                        if matches!(event, Event::Start(_)) {
-                            host_depth += 1;
-                        }
                     }
                     _ => {}
                 }
@@ -792,6 +730,68 @@ fn patch_server_xml_inner(
     }
     if ports.ajp.is_some() && !ajp_found {
         return Err(invalid("Tomcat server.xml has no AJP connector"));
+    }
+    String::from_utf8(writer.into_inner()).map_err(invalid)
+}
+
+enum InlineContexts<'a> {
+    StripAll,
+    StripConflicting(&'a std::collections::HashSet<String>),
+}
+
+/// Match the normalization performed by Tomcat's StandardContext.setPath.
+fn inline_context_path(path: &str) -> String {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    if path.is_empty() || path.starts_with('/') { path.into() } else { format!("/{path}") }
+}
+
+/// The URL path Tomcat gives the descriptor `<name>.xml`, where `ROOT` is the root context.
+fn descriptor_context_path(name: &str) -> String {
+    if name == "ROOT" { String::new() } else { format!("/{}", name.replace('#', "/")) }
+}
+
+fn strip_inline_contexts(xml: &str, contexts: InlineContexts<'_>) -> IdeResult<String> {
+    let mut reader = Reader::from_str(xml);
+    let mut writer = Writer::new(Vec::new());
+    let mut host_elements = Vec::new();
+    loop {
+        let event = reader.read_event().map_err(invalid)?;
+        if let Event::Start(tag) | Event::Empty(tag) = &event
+            && host_elements.last() == Some(&true)
+            && tag.name().as_ref() == "Context"
+        {
+            let strip = match contexts {
+                InlineContexts::StripAll => true,
+                InlineContexts::StripConflicting(deployed) => {
+                    let path = tag
+                        .try_get_attribute("path")
+                        .map_err(invalid)?
+                        .map(|attr| {
+                            attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                .map(|value| inline_context_path(&value))
+                        })
+                        .transpose()
+                        .map_err(invalid)?
+                        .unwrap_or_default();
+                    deployed.contains(&path)
+                }
+            };
+            if strip {
+                if matches!(event, Event::Start(_)) {
+                    reader.read_to_end(tag.name()).map_err(invalid)?;
+                }
+                continue;
+            }
+        }
+        match &event {
+            Event::Eof => break,
+            Event::Start(tag) => host_elements.push(tag.name().as_ref() == "Host"),
+            Event::End(_) => {
+                host_elements.pop();
+            }
+            _ => {}
+        }
+        writer.write_event(event).map_err(invalid)?;
     }
     String::from_utf8(writer.into_inner()).map_err(invalid)
 }
@@ -1284,8 +1284,11 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
         std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(invalid)?.as_nanos()
     );
-    let raw_server_xml = fs::read_to_string(source.join("conf/server.xml"))?;
-    let ports = TomcatPorts { http: port, https, ajp, shutdown };
+    let server = patch_server_xml_with_ports(
+        &fs::read_to_string(source.join("conf/server.xml"))?,
+        TomcatPorts { http: port, https, ajp, shutdown },
+        &secret,
+    )?;
     // Build runs before prepare; retain each deployment's archive identity while recreating the runtime.
     let deployments = deployment_configs(config)?;
     let metadata: Vec<_> = deployments
@@ -1344,7 +1347,7 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
     let deployed_paths = deployed.iter().map(|name| descriptor_context_path(name)).collect();
     let inline_contexts =
         if deploy_apps { InlineContexts::StripConflicting(&deployed_paths) } else { InlineContexts::StripAll };
-    let server = patch_server_xml_inner(&raw_server_xml, ports, &secret, inline_contexts)?;
+    let server = strip_inline_contexts(&server, inline_contexts)?;
     fs::write(base.join("conf/server.xml"), server)?;
     if let Some(jre) = config.extras.params.get("jre").filter(|s| !s.trim().is_empty()) {
         let jre = dunce::canonicalize(root.join(jre))?;
@@ -2841,6 +2844,9 @@ mod tests {
   </Service>
 </Server>"#;
         fs::write(home.join("conf/server.xml"), server).unwrap();
+        let installed_descriptor = home.join("conf/Catalina/localhost/installed.xml");
+        fs::create_dir_all(installed_descriptor.parent().unwrap()).unwrap();
+        fs::write(&installed_descriptor, "<Context/>").unwrap();
         fs::create_dir_all(root.join("WebRoot/WEB-INF")).unwrap();
         fs::write(root.join("WebRoot/WEB-INF/web.xml"), "<web-app/>").unwrap();
 
@@ -2861,6 +2867,9 @@ mod tests {
         assert!(!patched.contains("C:/tomcat/other"), "default mode should strip all inline Contexts: {patched}");
         assert!(base.join("conf/Catalina/localhost/ROOT.xml").is_file());
 
+        assert!(!base.join("conf/Catalina/localhost/installed.xml").exists());
+        assert!(installed_descriptor.is_file());
+
         // When deployTomcatApps is enabled, keep non-conflicting inline Contexts but still strip conflicting ones.
         c.extras.params.insert("deployTomcatApps".into(), "true".into());
         prepare(root, &cache, &mut c).unwrap();
@@ -2875,11 +2884,52 @@ mod tests {
         );
         assert!(patched_keep.contains("C:/tomcat/named-root"), "/ROOT is not the root context: {patched_keep}");
 
-        // Nested paths conflict too, while `/ROOT` still does not.
-        let nested = r#"<Server port="8005"><Connector port="8080"/><Host><Context path="/a/b/" docBase="nested"/><Context path="/ROOT" docBase="named-root"/></Host></Server>"#;
+        assert!(base.join("conf/Catalina/localhost/installed.xml").is_file());
+        assert_eq!(fs::read_to_string(home.join("conf/server.xml")).unwrap(), server);
+    }
+
+    #[test]
+    fn strips_only_host_context_elements_matching_the_deployment_mode() {
+        let xml = r#"<Server>
+  <Context docBase="outside-before"/>
+  <Host name="first">
+    <Context docBase='nested-app' path='a&#x2f;b/'>
+      <![CDATA[</Context><Host>]]>
+      <Extension><Context docBase="nested-element"/></Extension>
+    </Context>
+    <!-- <Context path="" docBase="comment"/> -->
+    <Context docBase='whitespace-app' path='/a/b '/>
+    <Context path="/ROOT" docBase="named-root"/>
+    <Extension><Context docBase="custom-extension"/></Extension>
+  </Host>
+  <Host name='second'><Context docBase='root-app' path=''/></Host>
+  <Host name="empty"/>
+  <Context docBase="outside-after"/>
+  <![CDATA[<Context path="" docBase="cdata"/>]]>
+</Server>"#;
         let paths = ["a#b", "ROOT"].map(descriptor_context_path).into();
-        let ports = TomcatPorts { http: 1, https: None, ajp: None, shutdown: 2 };
-        let patched = patch_server_xml_inner(nested, ports, "s", InlineContexts::StripConflicting(&paths)).unwrap();
-        assert!(!patched.contains("nested") && patched.contains("named-root"), "{patched}");
+        let filtered = strip_inline_contexts(xml, InlineContexts::StripConflicting(&paths)).unwrap();
+        for removed in ["nested-app", "nested-element", "root-app"] {
+            assert!(!filtered.contains(removed), "{filtered}");
+        }
+        for kept in ["whitespace-app", "named-root"] {
+            assert!(filtered.contains(kept), "{filtered}");
+        }
+
+        let stripped = strip_inline_contexts(xml, InlineContexts::StripAll).unwrap();
+        for removed in ["nested-app", "root-app", "whitespace-app", "named-root"] {
+            assert!(!stripped.contains(removed), "{stripped}");
+        }
+        for result in [filtered, stripped] {
+            for kept in [
+                r#"<!-- <Context path="" docBase="comment"/> -->"#,
+                r#"<![CDATA[<Context path="" docBase="cdata"/>]]>"#,
+                "custom-extension",
+                "outside-before",
+                "outside-after",
+            ] {
+                assert!(result.contains(kept), "{result}");
+            }
+        }
     }
 }
