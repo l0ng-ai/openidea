@@ -104,6 +104,7 @@ export interface BuildBackend {
     clear: string[],
     onEvent: (e: BuildEvent) => void,
   ): Promise<BuildResult>;
+  dotnetT4(file: string, request: RequestId, clear: string[], onEvent: (e: BuildEvent) => void): Promise<BuildResult>;
   dotnetCommand(
     file: string,
     command: DotnetCommand,
@@ -141,6 +142,11 @@ const tauriBackend: BuildBackend = {
     channel.onmessage = onEvent;
     return call(commands.buildDotnetEf(file, startup, framework, args, request, clear, channel));
   },
+  dotnetT4(file, request, clear, onEvent) {
+    const channel = new Channel<BuildEvent>();
+    channel.onmessage = onEvent;
+    return call(commands.buildDotnetT4(file, request, clear, channel));
+  },
   dotnetCommand(file, command, options, request, clear, onEvent) {
     const channel = new Channel<BuildEvent>();
     channel.onmessage = onEvent;
@@ -171,7 +177,7 @@ export interface BuildState {
   /** Set when the window shows `dotnet build` / `clean` / `restore` of `file`, for Rerun. */
   dotnetCommand: { command: DotnetCommand; options: string[] } | null;
   /** The EF Core action a rerun invokes again, so it asks again before changing anything. */
-  efAction: string | null;
+  rerunAction: string | null;
   title: string;
   system: BuildSystem | null;
   status: BuildStatus | null;
@@ -197,7 +203,7 @@ const INITIAL: BuildState = {
   formatVerify: null,
   publishOptions: null,
   dotnetCommand: null,
-  efAction: null,
+  rerunAction: null,
   title: "",
   system: null,
   status: null,
@@ -311,7 +317,7 @@ async function startDotnetTask(
   kind: DotnetTask,
   taskTitle: string,
   file: string,
-  state: Pick<Partial<BuildState>, "formatVerify" | "publishOptions" | "dotnetCommand" | "efAction">,
+  state: Pick<Partial<BuildState>, "formatVerify" | "publishOptions" | "dotnetCommand" | "rerunAction">,
   invoke: (request: RequestId, previous: string[], onEvent: (e: BuildEvent) => void) => Promise<BuildResult>,
 ): Promise<BuildResult | null> {
   if (isBuilding() || !useProject.getState().project) return null;
@@ -358,8 +364,15 @@ export function startDotnetEf(
   args: string[],
   rerun: string,
 ): Promise<BuildResult | null> {
-  return startDotnetTask("dotnetEf", "dotnet ef", file, { efAction: rerun }, (request, files, onEvent) =>
+  return startDotnetTask("dotnetEf", "dotnet ef", file, { rerunAction: rerun }, (request, files, onEvent) =>
     backend.dotnetEf(file, startup, framework, args, request, files, onEvent),
+  );
+}
+
+/** Render the T4 template `file` with `t4`; `rerun` is the action the Build window's rerun button runs. */
+export function startDotnetT4(file: string, rerun: string): Promise<BuildResult | null> {
+  return startDotnetTask("dotnetT4", "t4", file, { rerunAction: rerun }, (request, files, onEvent) =>
+    backend.dotnetT4(file, request, files, onEvent),
   );
 }
 
@@ -386,6 +399,7 @@ const DOTNET_SUMMARIES = {
   dotnetClean: ["dotnet clean completed", "dotnet clean failed"],
   dotnetRestore: ["dotnet restore completed", "dotnet restore failed"],
   dotnetEf: ["dotnet ef completed", "dotnet ef failed"],
+  dotnetT4: ["t4 completed", "t4 failed"],
 } as const;
 type DotnetTask = keyof typeof DOTNET_SUMMARIES;
 const isDotnetTask = (kind: string): kind is DotnetTask => kind in DOTNET_SUMMARIES;
@@ -624,9 +638,9 @@ export function stopBuild() {
 
 /** Runs the last build again (the tool window's rerun button). */
 export function rerunBuild() {
-  const { kind, file, cmake, formatVerify, publishOptions, dotnetCommand, efAction } = useBuildRun.getState();
-  if (efAction && file) {
-    void executeAction(efAction, file);
+  const { kind, file, cmake, formatVerify, publishOptions, dotnetCommand, rerunAction } = useBuildRun.getState();
+  if (rerunAction && file) {
+    void executeAction(rerunAction, file);
     return Promise.resolve(null);
   }
   if (formatVerify !== null && file) return startDotnetFormat(file, formatVerify);

@@ -174,6 +174,14 @@ class FakeBackend implements BuildBackend {
       this.fail = reject;
     });
   }
+  dotnetT4(file: string, _request: number, clear: string[], onEvent: (e: BuildEvent) => void) {
+    this.calls.push({ kind: "t4", file, clear });
+    this.emit = onEvent;
+    return new Promise<BuildResult>((resolve, reject) => {
+      this.finish = resolve;
+      this.fail = reject;
+    });
+  }
   cancel(request: number) {
     this.cancelled.push(request);
   }
@@ -365,6 +373,22 @@ describe("build feature", () => {
     expect(asked).toEqual(["/p/Data/Data.csproj"]);
     expect(fake.calls).toHaveLength(calls);
     dispose();
+  });
+
+  it("runs a T4 template in the Build window and tells onDone how it ended", async () => {
+    const done: boolean[] = [];
+    void executeAction("build.dotnetT4", {
+      file: "/p/Model.tt",
+      rerun: "dotnet.t4.run",
+      onDone: (success: boolean) => done.push(success),
+    });
+    await act(async () => {});
+    expect(fake.calls.at(-1)).toMatchObject({ kind: "t4", file: "/p/Model.tt" });
+    await act(async () => {
+      fake.resolve(result([], true));
+    });
+    expect(done).toEqual([true]);
+    expect(notes.at(-1)).toMatchObject({ title: "t4 completed" });
   });
 
   it("titles dotnet clean and restore after the command", async () => {
