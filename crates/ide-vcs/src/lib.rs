@@ -1581,7 +1581,7 @@ impl Repo {
     /// Reference names and peeled commit ids, including tags and detached HEAD.
     pub fn log_refs(&self) -> IdeResult<std::collections::BTreeMap<String, String>> {
         let repo = self.gix()?;
-        let (decorations, _) = self.ref_decorations(&repo)?;
+        let (decorations, _, _) = self.ref_decorations(&repo)?;
         let mut refs = std::collections::BTreeMap::new();
         for (id, names) in decorations.iter() {
             let id = id.to_string();
