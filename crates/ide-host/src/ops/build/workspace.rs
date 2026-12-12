@@ -91,6 +91,15 @@ fn absolute(root: &Path, path: &str) -> String {
     ide_core::ipc_path::to_ipc(&path)
 }
 
+/// The hashed build files changed since the last sync.
+fn maven_changed(maven: &ide_build::MavenModel) -> bool {
+    maven.stale
+}
+
+fn needs_maven_reload(maven: &ide_build::MavenModel) -> bool {
+    maven.stale || maven.sync_error.is_some() || maven.untracked_inputs
+}
+
 pub(super) fn load_scopes(root: &Path, scopes: &[Scope]) -> BuildModel {
     let mut combined = BuildModel::default();
     for scope in scopes {
@@ -115,6 +124,8 @@ pub(super) fn load_scopes(root: &Path, scopes: &[Scope]) -> BuildModel {
             }
         }
         if let Some(maven) = model.maven {
+            let reload = maven.synced_at.is_some() && needs_maven_reload(&maven);
+            let changed = maven.synced_at.is_some() && maven_changed(&maven);
             match &mut combined.maven {
                 None => combined.maven = Some(maven),
                 Some(all) => {
@@ -131,6 +142,15 @@ pub(super) fn load_scopes(root: &Path, scopes: &[Scope]) -> BuildModel {
                             None => error,
                         });
                     }
+                }
+            }
+            if let Some(all) = &mut combined.maven {
+                let owner = ide_core::ipc_path::to_ipc(&scope.root);
+                if changed {
+                    all.changed_roots.get_or_insert_default().push(owner.clone());
+                }
+                if reload {
+                    all.stale_roots.get_or_insert_default().push(owner);
                 }
             }
         }
@@ -230,6 +250,115 @@ pub(super) fn update_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_reload_uses_the_actual_parent_even_with_matching_local_coordinates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let parent = "<project><groupId>g</groupId><artifactId>parent</artifactId><packaging>pom</packaging>";
+        std::fs::write(
+            root.join("pom.xml"),
+            format!("{parent}<version>2</version><modules><module>child</module></modules></project>"),
+        )
+        .unwrap();
+        std::fs::write(other.join("pom.xml"), format!("{parent}<version>1</version></project>")).unwrap();
+        std::fs::write(
+            root.join("child/pom.xml"),
+            "<project><parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version>\
+             <relativePath>../../other/pom.xml</relativePath></parent><artifactId>child</artifactId></project>",
+        )
+        .unwrap();
+        let maven = ide_build::maven::load(&root);
+        assert_eq!(maven.projects.len(), 2);
+        // Maven reads that parent, so the sync hash covers it.
+        assert!(!needs_maven_reload(&maven));
+        // Of another version, Maven takes the parent from the repository instead.
+        std::fs::write(
+            root.join("child/pom.xml"),
+            "<project><parent><groupId>g</groupId><artifactId>parent</artifactId><version>3</version>\
+             <relativePath>../../other/pom.xml</relativePath></parent><artifactId>child</artifactId></project>",
+        )
+        .unwrap();
+        assert!(needs_maven_reload(&ide_build::maven::load(&root)));
+    }
+
+    #[test]
+    fn external_reload_keeps_a_member_whose_parent_comes_from_the_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        // The reactor root has the parent's coordinates but another version, so Maven reads the
+        // declared parent from the local repository.
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><groupId>g</groupId><artifactId>parent</artifactId><version>2</version>\
+             <packaging>pom</packaging><modules><module>child</module></modules></project>",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("child/pom.xml"),
+            "<project><parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version></parent>\
+             <artifactId>child</artifactId></project>",
+        )
+        .unwrap();
+        let maven = ide_build::maven::load(&root);
+        assert!(needs_maven_reload(&maven));
+        // Listed for an input the hash can't see: a follow-up reload doesn't repeat it.
+        assert!(!maven_changed(&maven));
+        // Without the mismatch, every input is a hashed reactor POM.
+        std::fs::write(
+            root.join("child/pom.xml"),
+            "<project><parent><groupId>g</groupId><artifactId>parent</artifactId><version>2</version></parent>\
+             <artifactId>child</artifactId></project>",
+        )
+        .unwrap();
+        assert!(!needs_maven_reload(&ide_build::maven::load(&root)));
+    }
+
+    #[test]
+    fn external_reload_skips_a_reactor_made_only_of_its_own_poms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><groupId>g</groupId><artifactId>parent</artifactId><version>1</version>\
+             <packaging>pom</packaging><modules><module>child</module></modules></project>",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("child/pom.xml"),
+            "<project><parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version></parent>\
+             <artifactId>child</artifactId></project>",
+        )
+        .unwrap();
+        let maven = ide_build::maven::load(&root);
+        assert_eq!(maven.projects.len(), 2);
+        assert!(!needs_maven_reload(&maven));
+    }
+
+    #[test]
+    fn external_reload_keeps_stale_and_failed_members() {
+        let mut model = ide_build::MavenModel::default();
+        assert!(!needs_maven_reload(&model));
+        model.stale = true;
+        assert!(needs_maven_reload(&model) && maven_changed(&model));
+        model.stale = false;
+        model.sync_error = Some("failed".into());
+        assert!(needs_maven_reload(&model) && !maven_changed(&model));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_member_is_selected_by_its_ipc_path() {
+        for path in [r"C:\ws\app", r"\\server\share\ws\app"] {
+            let member = Path::new(path);
+            assert!(maven_selected(member, &ide_core::ipc_path::to_ipc(member)), "{path}");
+        }
+    }
 
     #[test]
     fn attached_primary_keeps_its_cache_and_combines_build_models() {

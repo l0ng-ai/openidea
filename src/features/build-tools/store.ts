@@ -207,6 +207,11 @@ export function pushHistory(tool: BuildTool, line: string) {
 
 let generation = 0;
 let externalChange = false;
+/** The automatic reload limited to stale members, and whether an external change came while it ran. */
+let scopedSync: RequestId | null = null;
+let scopedMissed = false;
+/** The next model load is that follow-up. */
+let followUp = false;
 
 /**
  * A build file changed outside the editor (VCS update, another tool): the next model load
@@ -266,14 +271,24 @@ export async function loadModel(): Promise<void> {
     ]);
     if (gen !== generation) return;
     useBuild.setState({ model, configs, loading: false, error: null });
-    if (externalChange) {
+    const external = externalChange;
+    if (external || followUp) {
       externalChange = false;
       const maven = model.maven;
-      if (maven?.stale && maven.syncedAt !== null && !useBuild.getState().syncing.maven) void syncTool("maven");
-      if (model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt();
+      const running = useBuild.getState().syncing.maven;
+      // A follow-up skips members listed only for inputs the hash can't see: the reload just read them.
+      // An external change since the reload ended is an ordinary one.
+      const roots = followUp && !external && maven?.staleRoots ? (maven.changedRoots ?? []) : maven?.staleRoots;
+      followUp = false;
+      if (maven?.stale && maven.syncedAt !== null && !running && roots?.length !== 0)
+        void syncTool("maven", null, roots);
+      // The running reload skips members outside its list: pick them up once it ends.
+      else if (maven?.stale && running && running.request === scopedSync) scopedMissed = true;
+      if (external && model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt();
     }
   } catch (e) {
-    if (gen === generation) useBuild.setState({ loading: false, error: e instanceof Error ? e.message : String(e) });
+    if (gen !== generation) return;
+    useBuild.setState({ loading: false, error: e instanceof Error ? e.message : String(e) });
   }
 }
 
@@ -733,14 +748,23 @@ export function requestSync(tool: BuildTool, buildDir: string | null = null) {
 }
 
 /** Reloads one Maven workspace member / linked Gradle build, or all builds when `buildDir` is null. */
-export async function syncTool(tool: BuildTool, buildDir: string | null = null): Promise<void> {
+export async function syncTool(
+  tool: BuildTool,
+  buildDir: string | null = null,
+  staleRoots?: readonly string[] | null,
+): Promise<void> {
   const state = useBuild.getState();
   const gen = generation;
   const root = state.root;
   if (!root || useProject.getState().project?.trusted === false || !isTauri() || state.syncing[tool]) return;
   const request = nextRequestId();
+  if (tool === "maven" && staleRoots) [scopedSync, scopedMissed] = [request, false];
+  let ended = false;
   const taskId = `build-sync:${tool}`;
-  const cancel = () => void commands.cancelRequest(request);
+  const cancel = () => {
+    if (scopedSync === request) [scopedSync, scopedMissed] = [null, false];
+    void commands.cancelRequest(request);
+  };
   const setSync = (s: SyncState | undefined) => useBuild.setState((st) => ({ syncing: { ...st.syncing, [tool]: s } }));
   setSync({ request, message: TITLES[tool], fraction: null });
   upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: null, done: false, cancel });
@@ -760,12 +784,16 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
           )
         : [buildDir];
     let next = model;
-    for (const dir of roots) {
+    for (const member of roots) {
+      // An attached primary has a null owner for profile lookup. Passing
+      // null to buildSync would instead reload every workspace member.
+      const dir = staleRoots ? (member ?? root) : member;
+      if (staleRoots && !staleRoots.includes(member ?? root)) continue;
       if (useBuild.getState().root !== root || useBuild.getState().syncing[tool]?.request !== request) return;
       const profiles =
         tool === "maven" && model?.maven
           ? profilesList(
-              model.maven.profiles.filter((p) => (p.projectRoot ?? null) === dir),
+              model.maven.profiles.filter((p) => (p.projectRoot ?? null) === member),
               settings.maven.profiles,
             )
           : [];
@@ -796,6 +824,7 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
     else notifications().expire?.(`build-sync-${tool}`);
     notifyBuildSynced(tool, !error);
   } catch (e) {
+    ended = true;
     if (!isCancelled(e)) {
       notifications().notify({
         group: "run",
@@ -816,13 +845,21 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
         queued!.delete(next.value);
         if (!queued!.size) queuedSyncs.delete(tool);
         void syncTool(tool, next.value);
+        // A member queued by hand runs first; the follow-up waits for it.
+        if (scopedSync === request && scopedMissed) scopedSync = useBuild.getState().syncing.maven?.request ?? null;
+      } else if (scopedSync === request && scopedMissed && !ended && useBuild.getState().root === root) {
+        // Let the backend choose again from the hashes as they are now.
+        followUp = true;
+        void loadModel();
       }
     }
+    if (scopedSync === request) [scopedSync, scopedMissed] = [null, false];
   }
 }
 
 export function cancelSync(tool: BuildTool) {
   queuedSyncs.delete(tool);
+  if (tool === "maven") [scopedSync, scopedMissed, followUp] = [null, false, false];
   const s = useBuild.getState().syncing[tool];
   if (!s) return;
   const taskId = `build-sync:${tool}`;
