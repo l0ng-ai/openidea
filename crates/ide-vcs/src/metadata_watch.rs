@@ -105,7 +105,9 @@ impl MetadataWatch {
                 } else if watched_by_project(&covered, &file) {
                     continue;
                 }
-                if cfg!(target_os = "macos") {
+                // FSEvents resolves a watched symlink to its target. Watch the link's
+                // directory for replacements and the target itself for content edits.
+                if cfg!(target_os = "macos") && !file.is_symlink() {
                     wanted.entry(file).or_insert(Scope::File);
                 } else if let (Some(dir), Some(name)) = (file.parent(), file.file_name())
                     && let Scope::Files(names) =

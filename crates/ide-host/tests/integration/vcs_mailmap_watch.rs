@@ -172,6 +172,51 @@ async fn an_edit_of_a_configured_mailmap_symlink_target_reaches_the_log() {
     assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&target, MAPPING).unwrap()).await;
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn retargeting_a_mailmap_link_watches_the_new_target() {
+    check_retarget(None).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn retargeting_a_mailmap_link_above_the_project_watches_the_new_target() {
+    check_retarget(Some("sub")).await;
+}
+
+#[cfg(unix)]
+async fn check_retarget(folder: Option<&str>) {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    // Separate folders so even a directory watch on the first target cannot see the second.
+    let (old, new) = (base.join("a/authors.map"), base.join("b/authors.map"));
+    std::fs::create_dir(base.join("a")).unwrap();
+    std::fs::create_dir(base.join("b")).unwrap();
+    std::fs::write(&old, MAPPING).unwrap();
+    std::fs::write(&new, "# none yet\n").unwrap();
+    let (host, root, seen) = project_in(
+        &base,
+        |root| {
+            let link = root.join("authors.link");
+            std::os::unix::fs::symlink(&old, &link).unwrap();
+            git(root, &["config", "mailmap.file", link.to_str().unwrap()]);
+        },
+        folder,
+        true,
+    )
+    .await;
+    assert_eq!(vcs::vcs_log_users(&host, "main", Some(root.clone())).await.unwrap().len(), 1);
+    until_told(&seen, || {
+        let replacement = root.join("replacement.link");
+        std::os::unix::fs::symlink(&new, &replacement).unwrap();
+        std::fs::rename(replacement, root.join("authors.link")).unwrap();
+    })
+    .await;
+    assert!(!seen.lock().unwrap().is_empty(), "the Log was not told about the replacement");
+    seen.lock().unwrap().clear();
+    assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&new, MAPPING).unwrap()).await;
+}
+
 /// `mailmap.file` pointed from one existing map to another: no map was edited.
 #[tokio::test(flavor = "multi_thread")]
 async fn naming_another_mailmap_file_reaches_the_log() {
