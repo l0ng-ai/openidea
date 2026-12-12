@@ -1446,7 +1446,7 @@
   "Environment variables:": "Ortam değişkenleri:",
   "HTTP headers:": "HTTP üstbilgileri:",
   "Agents:": "Ajanlar:",
-  "Show branch and incoming/outgoing commits in the Project view": "Proje görünümünde dalı ve gelen/giden commit'leri göster",
+  "Show the current branch beside repository roots in the Project view": "Proje görünümünde depo köklerinin yanında geçerli dalı göster",
   "Execute branch operations on all repositories": "Dal işlemlerini tüm depolarda uygula",
   "Only applies to projects with several Git repositories.": "Yalnızca birden fazla Git deposu bulunan projelere uygulanır.",
   "Up to date with {upstream}": "{upstream} ile güncel",

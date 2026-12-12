@@ -1544,27 +1544,18 @@ const GIT_EDITOR_LINES: { segs: Seg[]; blame?: boolean }[] = [
   { segs: [["}"]] },
 ];
 
-/** A project tree root in the Git preview; its suffix mirrors rootSyncSuffix. */
+/** A project tree root in the Git preview; its suffix mirrors rootBranchSuffix. */
 interface GitPreviewRoot {
   name: string;
   branch: string;
   branchAttr: string;
-  upstream?: string;
-  ahead?: number;
-  behind?: number;
 }
 const GIT_PREVIEW_ROOTS: GitPreviewRoot[] = [
-  { name: "openidea", branch: "main", branchAttr: "gitMasterWithRemote", upstream: "origin/main", ahead: 2, behind: 1 },
+  { name: "openidea", branch: "main", branchAttr: "gitMasterWithRemote" },
   { name: "legacy-app", branch: "master", branchAttr: "gitMasterWithoutRemote" },
   { name: "web-client", branch: "feature/login", branchAttr: "gitLocalBranch" },
-  { name: "api-server", branch: "release/2.0", branchAttr: "gitTrackingBranch", upstream: "origin/release/2.0" },
+  { name: "api-server", branch: "release/2.0", branchAttr: "gitTrackingBranch" },
 ];
-interface GitPreviewSuffixSeg {
-  text: string;
-  attr: string;
-  icon?: "vcs-outgoing" | "vcs-incoming";
-  label?: string;
-}
 
 /** The Git page shows the two real surfaces instead of a code sample: the editor
  *  inline blame widget and the project tree root branch suffix. Each coloured
@@ -1584,36 +1575,6 @@ function GitPreview({
       {text}
     </span>
   );
-  // Mirrors rootSyncSuffix for clean repositories
-  const suffixOf = (root: GitPreviewRoot): GitPreviewSuffixSeg[] => {
-    const { branch, branchAttr, upstream, ahead, behind } = root;
-    const head: GitPreviewSuffixSeg = { text: branch, attr: branchAttr };
-    const counts: GitPreviewSuffixSeg[] = [];
-    if (upstream && ahead)
-      counts.push({
-        text: String(ahead),
-        attr: "gitBranchChanged",
-        icon: "vcs-outgoing",
-        label: tx`${ahead} outgoing commits`,
-      });
-    if (upstream && behind)
-      counts.push({
-        text: String(behind),
-        attr: "gitBranchChanged",
-        icon: "vcs-incoming",
-        label: tx`${behind} incoming commits`,
-      });
-    return [
-      head,
-      ...counts,
-      {
-        text: "/",
-        attr: "gitHeadTags",
-        label: upstream && !counts.length ? tx`Up to date with ${upstream}` : undefined,
-      },
-      { text: "∅", attr: "gitHeadTags", label: tx("No local changes") },
-    ];
-  };
   return (
     <div className={styles.gitPreview} style={vars} aria-label={tx("Color scheme preview")}>
       <div className={styles.gitSection}>
@@ -1665,21 +1626,13 @@ function GitPreview({
                 </span>
                 <span className={styles.gitRootLabel}>{root.name}</span>
                 <span className={styles.gitSuffix}>
-                  {suffixOf(root).map((s, j) => (
-                    <span
-                      // oxlint-disable-next-line react/no-array-index-key -- suffix segments repeat; position is the identity
-                      key={j}
-                      className={`${styles.gitSuffixSegment} ${styles.clickable}`}
-                      style={tokenStyle(A(s.attr))}
-                      role={s.label ? "img" : undefined}
-                      aria-label={s.label}
-                      title={s.label}
-                      onClick={() => click(s.attr)}
-                    >
-                      {s.text}
-                      {s.icon && <Icon name={s.icon} size={12} />}
-                    </span>
-                  ))}
+                  <span
+                    className={`${styles.gitSuffixSegment} ${styles.clickable}`}
+                    style={tokenStyle(A(root.branchAttr))}
+                    onClick={() => click(root.branchAttr)}
+                  >
+                    {root.branch}
+                  </span>
                 </span>
               </span>
             </div>
