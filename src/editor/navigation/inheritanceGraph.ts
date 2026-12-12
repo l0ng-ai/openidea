@@ -198,6 +198,31 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
     }
     return pending;
   };
+  // Follow only explicit re-exports. Bound the chain and avoid awaiting a cached
+  // resolution that may itself depend on this one through a circular import.
+  const resolveImport = async (
+    { module, name }: ImportBinding,
+    from: string,
+    remaining: number,
+  ): Promise<ClassInheritance[]> => {
+    if (!remaining || !deps.moduleFile) return [];
+    // `from . import X` names the package itself: resolve its `__init__`.
+    const named = /^\.+$/.test(module) ? `${module}__init__` : module;
+    const file = await deps.moduleFile(named, from).catch(() => null);
+    if (file) {
+      const declared = (byPath.get(file) ?? []).filter((decl) => decl.name === name);
+      if (declared.length) return declared;
+      const next = (await bindingsOf(file))?.get(name);
+      return next ? resolveImport(next, file, remaining - 1) : [];
+    }
+    if (!module || module.startsWith(".")) return [];
+    // A nested Python project can be indexed without being a module search root.
+    const suffix = `/${module.replaceAll(".", "/")}`;
+    const matches = (byName.get(name) ?? []).filter((decl) =>
+      [".py", ".pyi", "/__init__.py", "/__init__.pyi"].some((ending) => decl.path.endsWith(suffix + ending)),
+    );
+    return matches.length === 1 ? matches : [];
+  };
   const index: InheritanceIndex = {
     byName,
     byPath,
@@ -220,7 +245,8 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
     },
     invalidateImports: (path) => {
       if (!imports.delete(path)) return;
-      answers.delete(path);
+      // Any importer may have followed a re-export through this file.
+      answers.clear();
       subclasses.clear();
       projectSubclasses = undefined;
     },
@@ -247,7 +273,6 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       const global = byName.get(name) ?? [];
       const fallback = global.length === 1 ? global : [];
       if (!deps.moduleFile) return Promise.resolve(fallback);
-      const moduleFile = deps.moduleFile;
       let resolved = answers.get(from);
       if (!resolved) answers.set(from, (resolved = new Map()));
       let pending = resolved.get(name);
@@ -255,20 +280,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
         pending = (async () => {
           const binding = (await bindingsOf(from))?.get(name);
           if (!binding) return fallback;
-          const candidates = byName.get(binding.name);
-          if (!candidates?.length) return [];
-          // `from . import X` names the package itself: resolve its `__init__`.
-          const module = binding.module;
-          const named = /^\.+$/.test(module) ? `${module}__init__` : module;
-          const file = await moduleFile(named, from).catch(() => null);
-          if (file) return candidates.filter((decl) => decl.path === file);
-          if (!module || module.startsWith(".")) return [];
-          // A nested Python project can be indexed without being a module search root.
-          const suffix = `/${module.replaceAll(".", "/")}`;
-          const matches = candidates.filter((decl) =>
-            [".py", ".pyi", "/__init__.py", "/__init__.pyi"].some((ending) => decl.path.endsWith(suffix + ending)),
-          );
-          return matches.length === 1 ? matches : [];
+          return resolveImport(binding, from, 4);
         })();
         resolved.set(name, pending);
       }

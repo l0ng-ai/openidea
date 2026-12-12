@@ -204,3 +204,49 @@ it("never substitutes a unique global class for a missing relative import and ba
   expect(await index.resolve("Base", missing.path)).toEqual([]);
   expect(read).toHaveBeenCalledExactlyOnceWith([missing.path, implicit.path]);
 });
+
+it("follows package re-exports and invalidates answers when an intermediate module changes", async () => {
+  const base = cls("/p/pkg/model.py", "Base");
+  const other = cls("/p/other.py", "Base");
+  const source = "/p/child.py";
+  const init = "/p/pkg/__init__.py";
+  const facade = "/p/pkg/api.py";
+  const files = new Map([
+    [source, ["from pkg import Base, Public as Parent"]],
+    [init, ["from .model import Base", "from .api import Alias as Public"]],
+    [facade, ["from pkg.model import Base as Alias"]],
+  ]);
+  const modules = new Map([
+    ["pkg", init],
+    [".api", facade],
+    [".model", base.path],
+    ["pkg.model", base.path],
+    ["other", other.path],
+  ]);
+  const index = inheritanceIndex([base, other], {
+    readFiles: async (paths) => new Map(paths.map((path) => [path, files.get(path) ?? null])),
+    moduleFile: async (name, from) => (name.startsWith(".") && from !== init ? null : (modules.get(name) ?? null)),
+  });
+  expect(await index.resolve("Base", source)).toEqual([base]);
+  expect(await index.resolve("Parent", source)).toEqual([base]);
+  files.set(facade, ["from other import Base as Alias"]);
+  index.invalidateImports(facade);
+  expect(await index.resolve("Parent", source)).toEqual([other]);
+});
+
+it("stops at cyclic re-exports and never guesses through star imports", async () => {
+  const base = cls("/p/other.py", "Base");
+  const source = "/p/child.py";
+  const init = "/p/pkg/__init__.py";
+  const files = new Map([
+    [source, ["from pkg import Base"]],
+    [init, ["from pkg import Base"]],
+  ]);
+  const lookup = vi.fn(async () => init);
+  const index = inheritanceIndex([base], { readFiles: async () => files, moduleFile: lookup });
+  expect(await index.resolve("Base", source)).toEqual([]);
+  expect(lookup.mock.calls.length).toBeLessThanOrEqual(5);
+  files.set(init, ["from other import *"]);
+  index.invalidateImports(init);
+  expect(await index.resolve("Base", source)).toEqual([]);
+});
