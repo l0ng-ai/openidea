@@ -190,6 +190,23 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      # The raw desktop binary is useful on Linux systems that install tools
+      # with mise. Keep the archive separate from the Tauri installers and
+      # stage it for the isolated packslip signing job in release.yml.
+      - name: Portable Linux archive
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${ matrix.target }
+        run: scripts/package-linux-desktop.sh "$TARGET" "target/$TARGET/release/openidea" .
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: openidea-linux-${ matrix.target }
+          path: |
+            openidea-linux-*.tar.gz
+            openidea-linux-*.tar.gz.sha256
+          if-no-files-found: error
+
   # The remote development server, per host platform it can run on. The desktop
   # app downloads the one for the host (ide-tools `server`) and installs it over SSH.
   # Linux builds are static (musl), so they run whatever the host's glibc.
