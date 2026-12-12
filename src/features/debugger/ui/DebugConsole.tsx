@@ -85,7 +85,7 @@ const DebugLine = memo(
     const segments = segmentLine(spans, links, marks);
     const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
-      if (window.getSelection()?.toString()) return;
+      if (e.currentTarget.ownerDocument.getSelection()?.toString()) return;
       if (link.kind === "plugin") {
         const text = line.text.slice(link.start, link.end);
         void executeAction(
@@ -400,11 +400,11 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
 
   /** Rows are virtualized, so "everything" is a selection of the container, not of the mounted rows. */
   const selectAll = () => {
-    if (inner.current) window.getSelection()?.selectAllChildren(inner.current);
+    if (inner.current) inner.current.ownerDocument.getSelection()?.selectAllChildren(inner.current);
   };
   const allSelected = () => {
     const el = inner.current;
-    const s = window.getSelection();
+    const s = el?.ownerDocument.getSelection();
     return (
       !!el &&
       !!s &&
@@ -419,14 +419,14 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   /** The selected text; after Select All the whole buffer, including rows that are not mounted. */
   const selectedOutput = () => {
     if (allSelected()) return bufferText();
-    const s = window.getSelection();
     const el = scroller.current;
+    const s = el?.ownerDocument.getSelection();
     if (!s || !el || !s.anchorNode || !el.contains(s.anchorNode)) return "";
     return s.toString();
   };
   const selectedText = () => {
     const el = scroller.current;
-    const selection = window.getSelection();
+    const selection = el?.ownerDocument.getSelection();
     if (!el || !selection || !selection.anchorNode || !el.contains(selection.anchorNode)) return "";
     const text = selection.toString();
     return text && !text.includes("\n") ? text.trim() : "";
@@ -459,10 +459,10 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
         icon: "copy",
         shortcut: formatBinding(hostBinding("Meta+C")),
         disabled: !selection,
-        run: () => void copyText(selection),
+        run: () => void copyText(selection, scroller.current?.ownerDocument),
       },
       { label: "Select All", shortcut: formatBinding(hostBinding("Meta+A")), run: selectAll },
-      { label: "Copy All", run: () => void copyText(bufferText()) },
+      { label: "Copy All", run: () => void copyText(bufferText(), scroller.current?.ownerDocument) },
       { label: "Find…", icon: "search", shortcut: formatBinding(hostBinding("Meta+F")), run: openFind },
       { kind: "separator" },
       { label: "Clear All", icon: "trash", run: () => clearConsole(session.id) },

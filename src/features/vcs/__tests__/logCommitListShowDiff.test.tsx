@@ -128,3 +128,24 @@ describe("Show Diff with focus in the Git Log commit list", () => {
     expect(mocks.notify).not.toHaveBeenCalled();
   });
 });
+
+describe("Copy in the Git Log commit list", () => {
+  it("leaves copying selected text to the browser after the list moves into a detached window's document", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      useGitLog.setState({ commits: [commit], selection: ["c0ffee01"] });
+      const { container } = render(<CommitList />);
+      const list = screen.getByRole("listbox", { name: "Commits" });
+      // ToolWindowSurface moves the mounted panel into the child window's document.
+      doc.body.append(container);
+      doc.getSelection()!.selectAllChildren(list);
+      const copy = new Event("copy", { bubbles: true, cancelable: true });
+      Object.defineProperty(copy, "clipboardData", { value: { setData: vi.fn() } });
+      list.dispatchEvent(copy);
+      expect(copy.defaultPrevented).toBe(false);
+    } finally {
+      frame.remove();
+    }
+  });
+});

@@ -678,11 +678,11 @@ function isEditable(el: Element | null): boolean {
  * focuses its first row and when it gives focus back: put the selection the menu was opened on
  * back, so it stays highlighted while its Copy / Quote apply to it.
  */
-function restoreSelection(ranges: readonly Range[]) {
-  const sel = document.getSelection();
+function restoreSelection(doc: Document, ranges: readonly Range[]) {
+  const sel = doc.getSelection();
   if (!sel || !sel.isCollapsed) return;
   // The chosen item moved focus into a field (Quote focuses the composer): its caret wins.
-  if (isEditable(document.activeElement)) return;
+  if (isEditable(doc.activeElement)) return;
   if (!ranges.every((r) => r.startContainer.isConnected && r.endContainer.isConnected)) return;
   sel.removeAllRanges();
   for (const r of ranges) sel.addRange(r);
@@ -696,6 +696,8 @@ export function hideContextMenu() {
 export function ContextMenuHost() {
   const menu = useContextMenuStore((s) => s.menu);
   const selection = menu?.selection ?? null;
+  // The document the menu opened in: a detached tool window has a selection of its own.
+  const menuDocument = menu?.document ?? document;
   const owner = menu?.owner ?? null;
   useLayoutEffect(() => {
     if (!owner) return;
@@ -705,10 +707,10 @@ export function ContextMenuHost() {
   // After the rows' layout effects: the first row has taken focus.
   useLayoutEffect(() => {
     if (!selection) return;
-    restoreSelection(selection);
+    restoreSelection(menuDocument, selection);
     // After the popup has given focus back; a click elsewhere selects afresh after this.
-    return () => queueMicrotask(() => restoreSelection(selection));
-  }, [selection]);
+    return () => queueMicrotask(() => restoreSelection(menuDocument, selection));
+  }, [selection, menuDocument]);
   const press = menu?.press ?? null;
   useEffect(() => {
     if (!press) return;

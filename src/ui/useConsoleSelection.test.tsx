@@ -1,5 +1,7 @@
 import { act, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { PopupDocument } from "./popupDocument";
 import { useConsoleSelection } from "./useConsoleSelection";
 
 const viewport = { startIndex: 100, endIndex: 110, overscan: 2, count: 500 };
@@ -33,6 +35,101 @@ function setup() {
 }
 
 describe("console selection retention", () => {
+  it("follows the selection of a detached window's document", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const doc = frame.contentDocument!;
+    const host = doc.body.appendChild(doc.createElement("div"));
+    const rows = [5, 6, 7].map((index) => {
+      const row = host.appendChild(doc.createElement("div"));
+      row.dataset.index = String(index);
+      row.textContent = `output ${index}`;
+      return row;
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <PopupDocument.Provider value={doc}>{children}</PopupDocument.Provider>
+    );
+    const { result } = renderHook(() => useConsoleSelection({ current: host }, () => {}), { wrapper });
+    act(() => {
+      doc.getSelection()!.setBaseAndExtent(rows[0]!.firstChild!, 1, rows[2]!.firstChild!, 3);
+      doc.dispatchEvent(new Event("selectionchange"));
+    });
+    expect(result.current.rangeExtractor(viewport).slice(0, 3)).toEqual([5, 6, 7]);
+  });
+
+  it("drops the rows a selection pinned when the console moves into a detached window's document", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const doc = frame.contentDocument!;
+    const host = document.body.appendChild(document.createElement("div"));
+    const rows = [5, 6, 7].map((index) => {
+      const row = host.appendChild(document.createElement("div"));
+      row.dataset.index = String(index);
+      row.textContent = `output ${index}`;
+      return row;
+    });
+    let owner: Document = document;
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <PopupDocument.Provider value={owner}>{children}</PopupDocument.Provider>
+    );
+    const { result, rerender } = renderHook(() => useConsoleSelection({ current: host }, () => {}), { wrapper });
+    act(() => {
+      window.getSelection()!.setBaseAndExtent(rows[0]!.firstChild!, 1, rows[2]!.firstChild!, 3);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    expect(result.current.rangeExtractor(viewport)).toContain(5);
+    doc.body.append(host);
+    owner = doc;
+    rerender();
+    expect(result.current.rangeExtractor(viewport)).not.toContain(5);
+  });
+
+  it("forgets a keyboard selection when the console moves into a detached window's document", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const host = document.body.appendChild(document.createElement("div"));
+    let owner: Document = document;
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <PopupDocument.Provider value={owner}>{children}</PopupDocument.Provider>
+    );
+    const { result, rerender } = renderHook(() => useConsoleSelection({ current: host }, () => {}), { wrapper });
+    result.current.markKeyboardSelection();
+    expect(result.current.keyboardSelection()).toBe(true);
+    owner = frame.contentDocument!;
+    owner.body.append(host);
+    rerender();
+    expect(result.current.keyboardSelection()).toBe(false);
+  });
+
+  it("does not bring back an earlier selection when the console docks again", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const host = document.body.appendChild(document.createElement("div"));
+    const rows = [5, 6, 7].map((index) => {
+      const row = host.appendChild(document.createElement("div"));
+      row.dataset.index = String(index);
+      row.textContent = `output ${index}`;
+      return row;
+    });
+    let owner: Document = document;
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <PopupDocument.Provider value={owner}>{children}</PopupDocument.Provider>
+    );
+    const { result, rerender } = renderHook(() => useConsoleSelection({ current: host }, () => {}), { wrapper });
+    act(() => {
+      result.current.markKeyboardSelection();
+      window.getSelection()!.setBaseAndExtent(rows[0]!.firstChild!, 1, rows[2]!.firstChild!, 3);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    expect(result.current.selecting).toBe(true);
+    // Detach, select nothing there, dock again.
+    owner = frame.contentDocument!;
+    owner.body.append(host);
+    rerender();
+    owner = document;
+    document.body.append(host);
+    rerender();
+    expect(result.current.selecting).toBe(false);
+    expect(result.current.keyboardSelection()).toBe(false);
+    expect(result.current.rangeExtractor(viewport)).not.toContain(5);
+  });
+
   it.each([false, true])("keeps the full selected interval mounted (backward=%s)", (backward) => {
     const { result, select, pause } = setup();
     select(backward);
