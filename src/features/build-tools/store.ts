@@ -748,7 +748,9 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
           )
         : [buildDir];
     let next = model;
-    for (const dir of roots) {
+    // An attached primary project (`null`) reloads every member: its reply is kept.
+    const replies = roots.includes(null) ? -1 : roots.length - 1;
+    for (const [i, dir] of roots.entries()) {
       if (useBuild.getState().root !== root || useBuild.getState().syncing[tool]?.request !== request) return;
       const profiles =
         tool === "maven" && model?.maven
@@ -757,8 +759,11 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
               settings.maven.profiles,
             )
           : [];
+      // Only the last model is kept: the members before it skip building theirs.
+      const skipModel = replies >= 0 && i < replies;
       // oxlint-disable-next-line no-await-in-loop -- roots sync in order; cancellation is checked between them and the last model wins
-      next = await call(commands.buildSync(tool, request, offline, profiles, dir, channel));
+      const reply = await call(commands.buildSync(tool, request, offline, profiles, dir, channel, skipModel));
+      if (!skipModel) next = reply;
     }
     if (!next) return;
     if (useBuild.getState().root !== root || gen !== generation) return;

@@ -55,9 +55,14 @@ fn absolute(root: &Path, path: &str) -> String {
 }
 
 pub(super) fn load_scopes(root: &Path, scopes: &[Scope]) -> BuildModel {
+    load_scopes_with(root, scopes, |scope| load(&scope.root, &scope.cache, &scope.settings))
+}
+
+/// [`load_scopes`] with each member's model from `load`.
+pub(super) fn load_scopes_with(root: &Path, scopes: &[Scope], load: impl Fn(&Scope) -> BuildModel) -> BuildModel {
     let mut combined = BuildModel::default();
     for scope in scopes {
-        let mut model = load(&scope.root, &scope.cache, &scope.settings);
+        let mut model = load(scope);
         if scopes.len() == 1 && scope.root == root {
             return model;
         }
