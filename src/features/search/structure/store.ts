@@ -56,7 +56,7 @@ export const isMarkdownOutline = (state: Pick<OutlineState, "language">) =>
   state.language === "markdown" || state.language === "mdx";
 
 const IDLE_MS = 500;
-let consumers = 0;
+const consumers = { docked: 0, popup: 0 };
 let stop: (() => void) | null = null;
 let seq = 0;
 let flutterSeq = 0;
@@ -102,6 +102,11 @@ async function probeHierarchy(doc: number, types: readonly OutlineItem[]): Promi
   }
 }
 
+// Both surfaces share the outline, but only the docked Python view defaults to showing inherited members.
+function wantsInherited(language: OutlineState["language"], options = useStructureOptions.getState()) {
+  return (consumers.docked > 0 && options[inheritedOption(language)]) || (consumers.popup > 0 && options.showInherited);
+}
+
 async function loadInherited(doc: number, path: string, items: readonly OutlineItem[], my: number, language: string) {
   const types = typesIn(items);
   // Probed once per file; a reload after edits keeps the answer. Python needs no probe: the
@@ -115,7 +120,7 @@ async function loadInherited(doc: number, path: string, items: readonly OutlineI
         : await probeHierarchy(doc, types);
   if (my !== seq) return;
   const requested = inheritedRequest?.doc === doc && inheritedRequest.path === path;
-  if (!supported || !(useStructureOptions.getState()[inheritedOption(language)] || requested)) {
+  if (!supported || !(wantsInherited(language) || requested)) {
     if (requested) inheritedRequest = null;
     useOutline.setState({ inheritedSupported: supported, inherited: null });
     return;
@@ -218,8 +223,8 @@ function start(): () => void {
     void load(doc, ctx.path, language);
   });
   const unsubInherited = useStructureOptions.subscribe((s, prev) => {
-    const option = inheritedOption(useOutline.getState().language);
-    if (s[option] !== prev[option]) reloadNow();
+    const { language } = useOutline.getState();
+    if (wantsInherited(language, s) !== wantsInherited(language, prev)) reloadNow();
   });
   const unsubEdits = useTracking.subscribe((s, prev) => {
     const ctx = current();
@@ -235,7 +240,7 @@ function start(): () => void {
   const unsubIndex = useTasks.subscribe((state, previous) => {
     const ctx = current();
     if (!previous.indexing || state.indexing || ctx?.language !== "python") return;
-    if (useStructureOptions.getState()[inheritedOption(ctx.language)] || inheritedRequest?.doc === ctx.doc) reloadNow();
+    if (wantsInherited(ctx.language) || inheritedRequest?.doc === ctx.doc) reloadNow();
   });
   return () => {
     clearTimeout(timer);
@@ -252,16 +257,21 @@ function start(): () => void {
 }
 
 /** Keeps the outline live while the calling component is mounted. */
-export function useLiveOutline() {
+export function useLiveOutline(surface: keyof typeof consumers = "docked") {
   useEffect(() => {
-    if (consumers++ === 0) stop = start();
+    const { language } = useOutline.getState();
+    const wasRequested = wantsInherited(language);
+    consumers[surface]++;
+    if (!stop) stop = start();
+    else if (!wasRequested && wantsInherited(language)) reloadOutline?.();
     return () => {
-      if (--consumers === 0) {
+      consumers[surface]--;
+      if (!consumers.docked && !consumers.popup) {
         stop?.();
         stop = null;
       }
     };
-  }, []);
+  }, [surface]);
 }
 
 // ---------------------------------------------------------------------------
@@ -286,7 +296,7 @@ interface StructureOptions {
   showOnlyWidgets: boolean;
 }
 
-const savedOptions = loadJson<Partial<StructureOptions>>(OPTIONS_KEY, {});
+const savedOptions = loadJson<Partial<StructureOptions> | null>(OPTIONS_KEY, null) ?? {};
 
 export const useStructureOptions = create<StructureOptions>(() => ({
   alphabetical: false,

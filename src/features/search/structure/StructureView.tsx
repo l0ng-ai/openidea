@@ -323,7 +323,7 @@ function effectivePopupFilters(options: PopupFilters, autoFilters: readonly Auto
 }
 
 function FileStructureDialog() {
-  useLiveOutline();
+  useLiveOutline("popup");
   useEffect(() => () => releaseInheritedMembers(), []);
   const rowHeight = useRowHeight(POPUP_ROW);
   const path = useOutline((s) => s.path);
@@ -332,12 +332,11 @@ function FileStructureDialog() {
   const language = useOutline((s) => s.language);
   const markdown = isMarkdownOutline({ language });
   const python = language === "python";
-  const inherited = inheritedOption(language);
   const alphabetical = useStructureOptions((s) => s.alphabetical);
   const narrowDown = useStructureOptions((s) => s.narrowDown);
   const showFields = useStructureOptions((s) => s.showFields);
   const showNonPublic = useStructureOptions((s) => s.showNonPublic);
-  const showInherited = useStructureOptions((s) => s[inherited]);
+  const showInherited = useStructureOptions((s) => s.showInherited);
   const inheritedSupported = useOutline((s) => s.inheritedSupported);
   const [query, setQuery] = useState("");
   const [autoFilters, setAutoFilters] = useState<AutoFilter[]>([]);
@@ -425,8 +424,7 @@ function FileStructureDialog() {
       setAutoFilters(nextAuto);
       return;
     }
-    const preferences = useStructureOptions.getState();
-    const persisted = { ...preferences, showInherited: preferences[inherited] };
+    const persisted = useStructureOptions.getState();
     let options = effectivePopupFilters(persisted, nextAuto);
     const hasMatch = () => filterOutline(getOutlineNodes(false, options), nextQuery, narrowDown).best !== null;
     if (!hasMatch()) {
@@ -444,7 +442,7 @@ function FileStructureDialog() {
     // A manual edit takes ownership of the checkbox; later backspaces must not undo it.
     setAutoFilters((entries) => entries.filter((entry) => entry.key !== key));
     if (key === "showInherited") releaseInheritedMembers();
-    useStructureOptions.setState({ [key === "showInherited" ? inherited : key]: value });
+    useStructureOptions.setState({ [key]: value });
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
