@@ -40,15 +40,18 @@ function testTaskFor(module: string, path: string | undefined): string {
 
 /**
  * Whether no Gradle task can run the test at `path` of an Android module: it needs a device
- * (`src/androidTest`), only variants without unit tests hold it (`src/testRelease` with AGP 9), or
- * the module has no unit tests at all.
+ * (`src/androidTest`), only variants without unit tests hold it (`src/testRelease` with AGP 9), the
+ * module keeps its tests elsewhere, or has none at all. Other unreported folders may still be shared
+ * with the unit tests (`src/commonTest` of a multiplatform module).
  */
 export function androidTestUnavailable(module: string, path: string): boolean {
-  if (!projectOf(module)?.android || tasksHolding(module, path).length) return false;
-  return (
-    androidUnitTestTask(module) === undefined ||
-    /(^|\/)src\/(android(Instrumented)?Test|test[A-Z])[^/]*(\/|$)/.test(slashes(path))
-  );
+  const project = projectOf(module);
+  if (!project?.android || tasksHolding(module, path).length) return false;
+  if (androidUnitTestTask(module) === undefined) return true;
+  const target = slashes(path);
+  // `src/test` itself holds the reported `src/test/java`.
+  const inside = project.testTasks?.some((t) => t.sourceFolders.some((f) => slashes(f).startsWith(`${target}/`)));
+  return !inside && /(^|\/)src\/(android(Instrumented)?Test|test)[^/]*(\/|$)/.test(target);
 }
 
 /**

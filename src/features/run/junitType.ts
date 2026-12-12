@@ -50,8 +50,12 @@ export function junitCommandLine(
     case "method": {
       if (!cls) break;
       const method = kindOf(p) === "method" ? p.methodName?.trim() || undefined : undefined;
-      const file = testConfigFor(inModule(p, `src/test/java/${cls.replace(/\./g, "/")}.java`), configs, detected);
-      const narrowed = file && jvmTestConfig(file, cls, method);
+      // The path is a guess: a module with its tests elsewhere has no configuration for it.
+      const file = testConfigFor(inModule(p, `src/test/java/${cls.replace(/\./g, "/")}.java`), configs, detected) ?? {
+        ...base,
+        args: [...base.args, "--tests", cls],
+      };
+      const narrowed = jvmTestConfig(file, cls, method);
       if (narrowed) args = narrowed.args;
       break;
     }

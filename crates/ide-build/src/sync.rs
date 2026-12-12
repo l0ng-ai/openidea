@@ -940,6 +940,11 @@ mod tests {
         assert!(!resync(&format!("{lib}\n{app_tasks}")));
         assert!(resync(&fail), "the first failure after a success");
         assert!(resync(&fail));
+        // Moved by the scripts since: the old report says nothing about the new folder.
+        std::fs::write(root.join("settings.gradle"), "include 'app'\nproject(':app').projectDir = file('moved')")
+            .unwrap();
+        let moved = load().projects.into_iter().find(|p| p.path == ":app").unwrap();
+        assert_eq!((moved.dir.as_str(), moved.android, moved.test_tasks), ("moved", false, None));
         assert!(sync(lib).is_empty(), "a successful sync confirms the removal");
         assert!(sync(fail).is_empty());
     }

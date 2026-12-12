@@ -197,10 +197,15 @@ impl ReportedAndroid {
             .cloned()
     }
 
-    /// `testFreeDebugUnitTest`: the `Test` task running `variant`'s local unit tests, when Gradle has it.
+    /// `testFreeDebugUnitTest`: the `Test` task running `variant`'s local unit tests, when Gradle has
+    /// it. Before a sync read the tasks, only those of the test build type count: AGP always has them.
     fn unit_test_task(&self, variant: &AndroidVariant) -> Option<String> {
         let name = format!("test{}UnitTest", cap(&variant.name));
-        self.unit_test_tasks.as_ref().is_none_or(|tasks| tasks.contains(&name)).then_some(name)
+        let exists = match &self.unit_test_tasks {
+            Some(tasks) => tasks.contains(&name),
+            None => variant.build_type == self.test_build_type(),
+        };
+        exists.then_some(name)
     }
 
     fn test_build_type(&self) -> &str {
@@ -537,7 +542,12 @@ pub fn add_unit_test_tasks(
 ) {
     for p in reported {
         let Some(a) = p.android.as_ref() else { continue };
-        let Some(project) = model.projects.iter_mut().find(|project| project.path == p.path) else { continue };
+        // After a failed sync, a module the scripts have moved since is not the one reported.
+        let dir = rel(root, Path::new(&p.dir));
+        let Some(project) = model.projects.iter_mut().find(|project| project.path == p.path && project.dir == dir)
+        else {
+            continue;
+        };
         project.android = true;
         let Some(selected) = a.select(chosen.get(&p.path).map(String::as_str)).filter(|_| a.kind != "test") else {
             continue;
@@ -842,6 +852,7 @@ mod tests {
         .unwrap();
         let mut a = app();
         a.source_sets = vec![set(&app_dir.to_string_lossy(), "main")];
+        a.unit_test_tasks = Some(vec!["testPaidReleaseUnitTest".into()]);
         let lib = ReportedAndroid {
             kind: "library".into(),
             build_types: vec![bt("debug", None), bt("release", None)],
@@ -896,22 +907,31 @@ mod tests {
             }],
             ..project(":jvm", None)
         };
-        let reported = [
+        let mut reported = [
             project(":app", Some(app())),
             project(":bench", Some(ReportedAndroid { kind: "test".into(), ..app() })),
             project(":core", Some(lib)),
             jvm,
         ];
-        let tasks = |chosen: &[(&str, &str)]| {
+        let tasks = |reported: &[ReportedProject], chosen: &[(&str, &str)]| {
             let chosen = chosen.iter().map(|(m, v)| ((*m).to_owned(), (*v).to_owned())).collect();
             let mut model = GradleModel::default();
-            crate::gradle::merge_reported_projects(Path::new("/p"), &mut model, &reported);
-            add_unit_test_tasks(Path::new("/p"), &mut model, &reported, &chosen);
+            crate::gradle::merge_reported_projects(Path::new("/p"), &mut model, reported);
+            add_unit_test_tasks(Path::new("/p"), &mut model, reported, &chosen);
             model.projects.into_iter().map(|p| (p.path, p.test_tasks.unwrap())).collect::<BTreeMap<_, _>>()
         };
         let names = |tasks: &[GradleTestTask]| tasks.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
 
-        let default = tasks(&[]);
+        let default = tasks(&reported, &[]);
+        assert_eq!(names(&default[":app"]), ["testFreeDebugUnitTest", "testPaidDebugUnitTest"], "not read yet");
+        assert_eq!(names(&tasks(&reported, &[(":app", "paidRelease")])[":app"])[0], "testPaidDebugUnitTest");
+        for p in &mut reported {
+            if let Some(a) = &mut p.android {
+                a.unit_test_tasks =
+                    Some(a.variants().iter().map(|v| format!("test{}UnitTest", cap(&v.name))).collect());
+            }
+        }
+        let default = tasks(&reported, &[]);
         assert_eq!(
             names(&default[":app"]),
             ["testFreeDebugUnitTest", "testFreeReleaseUnitTest", "testPaidDebugUnitTest", "testPaidReleaseUnitTest"]
@@ -920,7 +940,7 @@ mod tests {
         assert!(default[":bench"].is_empty(), "a com.android.test module has no unit tests");
         assert_eq!(names(&default[":jvm"]), ["test"], "a JVM module keeps Gradle's own tasks");
 
-        let chosen = tasks(&[(":app", "paidRelease"), (":core", "gone")]);
+        let chosen = tasks(&reported, &[(":app", "paidRelease"), (":core", "gone")]);
         let app = &chosen[":app"];
         assert_eq!(
             names(app),

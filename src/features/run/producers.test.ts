@@ -3,6 +3,7 @@ import swiftTesting from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallySw
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as projectRoots from "@/platform/projectRoots";
 import { useBuildModel } from "@/platform/buildModel";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import type { HierarchyItem, RunConfig } from "@/platform/ipc";
 import {
   innermostTarget,
@@ -1376,7 +1377,10 @@ describe("Android local unit tests", () => {
     ];
     useBuildModel.setState({ model: { maven: null, sbt: [], gradle: [{ dir: "", projects }] } } as never);
   };
-  afterEach(() => useBuildModel.setState({ model: null } as never));
+  afterEach(() => {
+    useBuildModel.setState({ model: null } as never);
+    useBuildPresentation.setState({ modules: new Map() });
+  });
 
   const CONTENT =
     "package demo\n\nimport org.junit.Test\n\nclass TierTest {\n  @Test\n  fun known() {\n  }\n\n" +
@@ -1449,6 +1453,28 @@ describe("Android local unit tests", () => {
     expect(file(TIER)!.args[0]).toBe(":app:testPaidDebugUnitTest");
     expect(at("app/src/testPaidRelease/kotlin/demo/TierTest.kt", 6)).toBeUndefined();
     expect(at("app/src/testRelease/kotlin/demo/TierTest.kt", 4)).toBeUndefined();
+  });
+
+  it("follow test folders the module moved, and leave a file outside them alone", () => {
+    const task = { name: "testDebugUnitTest", sourceFolders: ["app/tests/java", "app/tests/kotlin"] };
+    const project = { path: ":app", name: "app", dir: "app", testTasks: [task], android: true };
+    useBuildModel.setState({ model: { maven: null, sbt: [], gradle: [{ dir: "", projects: [project] }] } } as never);
+    expect(at(TIER, 6)).toBeUndefined();
+    useBuildPresentation.setState({ modules: new Map([["app", "gradle"]]) });
+    expect(folder("app/src/test")).toBeUndefined();
+    expect(folder("app/tests/kotlin/demo")!.args).toEqual([":app:testDebugUnitTest", "--tests", "demo.*"]);
+    expect(junitCommandLine({ module: "app", testKind: "class", className: "demo.TierTest" }, configs()).args).toEqual([
+      ":app:testDebugUnitTest",
+      "--tests",
+      "demo.TierTest",
+    ]);
+  });
+
+  it("run the folder holding the reported ones, and tests shared with them", () => {
+    sync();
+    useBuildPresentation.setState({ modules: new Map([["app", "gradle"]]) });
+    expect(folder("app/src/test")!.args).toEqual([":app:testFreeDebugUnitTest"]);
+    expect(file("app/src/commonTest/kotlin/demo/TierTest.kt")!.args[0]).toBe(":app:testFreeDebugUnitTest");
   });
 
   it("offer no run in an Android module without unit tests", () => {
