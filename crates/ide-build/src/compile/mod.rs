@@ -86,7 +86,9 @@ pub struct BuildStep {
     mkdirs: Vec<PathBuf>,
     /// Work done in the IDE instead of a command, with its console title.
     action: Option<(structure::Action, String)>,
-    /// The Android modules a Gradle command builds.
+    /// The linked Gradle build ([`crate::GradleModel::dir`]) a Gradle command runs.
+    gradle_build: Option<String>,
+    /// The Android modules it builds.
     android: Option<AndroidSources>,
 }
 
@@ -100,6 +102,7 @@ impl BuildStep {
             format,
             mkdirs: Vec::new(),
             action: None,
+            gradle_build: None,
             android: None,
         }
     }
@@ -136,11 +139,14 @@ pub struct BuildPlan {
 }
 
 impl BuildPlan {
-    /// Tells the Gradle commands which of `reported` are Android modules, whose builds print more
-    /// than compiler messages (resources, manifests, R8).
-    pub fn add_android(&mut self, reported: &[crate::gradle::ReportedProject]) {
-        for step in self.steps.iter_mut().filter(|s| s.format == Format::Gradle) {
-            step.android = AndroidSources::new(&step.cwd, reported);
+    /// Tells the Gradle commands which Android modules their build has: those print more than
+    /// compiler messages (resources, manifests, R8).
+    pub fn add_android(&mut self, builds: &[crate::ReportedBuild]) {
+        for step in &mut self.steps {
+            let Some(build) = step.gradle_build.as_ref().and_then(|dir| builds.iter().find(|b| b.dir == *dir)) else {
+                continue;
+            };
+            step.android = AndroidSources::new(&step.cwd, &build.projects);
             if step.android.is_some() {
                 step.format = Format::AndroidGradle;
             }
@@ -445,6 +451,7 @@ fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Opt
     let mut s = BuildStep::new(&g.command, &["--console=plain"], &subdir(root, &g.dir), Format::Gradle);
     s.args.extend(tasks);
     s.env = g.env.clone();
+    s.gradle_build = Some(g.dir.clone());
     vec![s]
 }
 
@@ -976,7 +983,8 @@ pub fn run(
                     android.place(&mut raw);
                 }
                 let m = resolve(raw, &step.cwd, &paths, &mut lines);
-                if seen.insert((m.path.clone().map(Into::into), m.range, m.text.clone())) {
+                let text = step.android.as_ref().map_or_else(|| m.text.clone(), |a| a.without_variants(&m.text));
+                if seen.insert((m.path.clone().map(Into::into), m.range, text)) {
                     on_event(BuildEvent::Message { message: m.clone() });
                     messages.push(m);
                 }
@@ -1128,7 +1136,10 @@ impl OutputMessages {
                 }
                 m
             })
-            .filter(|m| self.seen.insert((m.path.clone().map(Into::into), m.range, m.text.clone())))
+            .filter(|m| {
+                let text = self.android.as_ref().map_or_else(|| m.text.clone(), |a| a.without_variants(&m.text));
+                self.seen.insert((m.path.clone().map(Into::into), m.range, text))
+            })
             .collect()
     }
 }

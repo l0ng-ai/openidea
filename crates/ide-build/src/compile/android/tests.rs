@@ -3,7 +3,8 @@
 //! at `/p` and the stack traces and finished tasks left out.
 
 use super::*;
-use crate::android::{AndroidSourceSet, ReportedAndroid};
+use crate::ReportedBuild;
+use crate::android::{AndroidSourceSet, BuildType, Flavor, ReportedAndroid};
 use crate::compile::{BuildMessage, OutputMessages};
 use ide_core::Severity::{Error, Warning};
 
@@ -24,6 +25,11 @@ fn module(root: &Path, path: &str) -> ReportedProject {
         build_dir: Some(s(dir.join("build"))),
         android: Some(ReportedAndroid {
             kind: "application".into(),
+            build_types: ["debug", "release"].map(|n| BuildType { name: n.into(), ..Default::default() }).into(),
+            flavor_dimensions: vec!["tier".into()],
+            product_flavors: ["free", "paid"]
+                .map(|n| Flavor { name: n.into(), dimension: Some("tier".into()), ..Default::default() })
+                .into(),
             source_sets: ["debug", "free", "main"].map(set).into(),
             ..Default::default()
         }),
@@ -211,13 +217,21 @@ fn resource_merger_errors() {
             "<resources>\n    <string name=\"greeting\">Again</string>\n</resources>\n",
         ),
     ]);
+    // The second file is only in Gradle's failure report.
     check(
         &read(&root, "compile-xml"),
-        &[(
-            Error,
-            "app/src/main/res/layout/activity_main.xml:7:19",
-            "Element type \"TextView\" must be followed by either attribute specifications, \">\" or \"/>\".",
-        )],
+        &[
+            (
+                Error,
+                "app/src/main/res/layout/activity_main.xml:7:19",
+                "Element type \"TextView\" must be followed by either attribute specifications, \">\" or \"/>\".",
+            ),
+            (
+                Error,
+                "app/src/main/res/drawable/broken.xml:3:11",
+                "Element type \"path\" must be followed by either attribute specifications, \">\" or \"/>\".",
+            ),
+        ],
     );
     check(
         &read(&root, "values-name"),
@@ -425,6 +439,73 @@ fn the_app_s_own_output_after_the_build_is_not_read() {
 }
 
 #[test]
+fn an_overlay_nothing_names_stays_unresolved() {
+    let (_tmp, root) = project(&[
+        ("app/src/main/res/layout/activity_main.xml", LAYOUT),
+        ("app/src/free/res/layout/activity_main.xml", LAYOUT),
+    ]);
+    let found = read(&root, "agp9-link");
+    assert_eq!((found.len(), found[0].1.as_str()), (1, "app/build.gradle.kts"), "{found:?}");
+}
+
+#[test]
+fn an_android_message_right_after_a_javac_one_is_kept() {
+    let (_tmp, root) = project(&[]);
+    let at = |p: &str| root.join(p).display().to_string();
+    let out = messages(
+        &root,
+        &format!(
+            "{}:4: error: x\nERROR: {}:2: AAPT: error: y\n{}:5:1-2 Error:\n\tz\n",
+            at("A.java"),
+            at("b.xml"),
+            at("AndroidManifest.xml")
+        ),
+    );
+    let mut texts: Vec<_> = out.iter().map(|m| m.text.as_str()).collect();
+    texts.sort_unstable();
+    assert_eq!(texts, ["x", "y", "z"]);
+}
+
+#[test]
+fn a_dex_error_after_missing_classes_is_not_put_in_their_module() {
+    let (_tmp, root) = project(&[]);
+    let rules = root.join("app/build/outputs/mapping/freeRelease/missing_rules.txt");
+    let out = messages(
+        &root,
+        &format!(
+            "ERROR: Missing classes detected while running R8. Please add them, generated in {}.\n\
+             ERROR: R8: Missing class a.B\nERROR: D8: Cannot fit requested classes in a single dex file\n",
+            rules.display()
+        ),
+    );
+    let files: Vec<_> = out.iter().map(|m| m.path.clone().unwrap().to_path_buf()).collect();
+    assert_eq!(files, [root.join("app/build.gradle.kts"), root.join("build.gradle.kts")]);
+}
+
+#[test]
+fn a_duplicate_class_in_two_variants_is_one_problem() {
+    let (_tmp, root) = project(&[]);
+    for log in ["d8-dupclass", "r8-dupclass"] {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("testdata/android/build-output/{log}.txt"));
+        let free = std::fs::read_to_string(file).unwrap().replace("/p/", &format!("{}/", root.display()));
+        let free = free.split("\nFAILURE: ").next().unwrap().to_owned();
+        let paid = free.replace("freeRelease", "paidRelease").replace("FreeRelease", "PaidRelease");
+        assert_eq!(messages(&root, &format!("{free}\n{paid}\n")).len(), 1, "{log}");
+    }
+    // A resource named like a variant is no build folder.
+    let error =
+        |name: &str| format!("ERROR: {}/a.xml:2: AAPT: error: resource string/{name} not found.\n", root.display());
+    assert_eq!(messages(&root, &(error("debug") + &error("release"))).len(), 2);
+}
+
+#[test]
+fn a_line_that_is_blank_now_is_marked_by_a_point() {
+    let (_tmp, root) = project(&[("a.xml", "<a>\n    \n</a>\n")]);
+    let range = messages(&root, &format!("ERROR: {}/a.xml:2: AAPT: error: x", root.display()))[0].range.unwrap();
+    assert_eq!(range.start, range.end);
+}
+
+#[test]
 fn windows_paths() {
     let read = |line: &str| {
         let m = tool_message(Error, line).remove(0);
@@ -459,7 +540,36 @@ fn builds_without_android_modules_have_no_android_sources() {
     let mut plain = module(&root, ":app");
     plain.android = None;
     assert!(AndroidSources::new(&root, &[plain]).is_none());
-    // Another linked build's modules.
-    assert!(AndroidSources::new(&root.join("app"), &[module(&root, ":core")]).is_none());
-    assert!(AndroidSources::new(&root.join("app"), &[module(&root, ":app")]).is_some());
+}
+
+#[test]
+fn a_run_takes_the_modules_of_its_own_linked_build() {
+    let (_tmp, root) = project(&[("phone/settings.gradle.kts", ""), ("server/settings.gradle.kts", "")]);
+    let plain = |dir: &str| ReportedProject {
+        path: ":".into(),
+        dir: root.join(dir).to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    // `:app` of the build in `phone` is in a folder outside it.
+    let builds = [
+        ReportedBuild { dir: "phone".into(), projects: vec![plain("phone"), module(&root, ":app")].into() },
+        ReportedBuild { dir: "server".into(), projects: vec![plain("server")].into() },
+    ];
+    let of = |dir: &str, any| AndroidSources::of_run(&root, &root.join(dir), &builds, any).map(|a| a.modules.len());
+    assert_eq!([of("phone", false), of("app", false), of("server", false)], [Some(1), Some(1), None]);
+    // Above the builds, or an Android App configuration.
+    assert_eq!([of("", false), of("server", true)], [Some(1), Some(1)]);
+}
+
+#[test]
+fn only_gradle_commands_get_the_android_modules() {
+    use crate::compile::{BuildPlan, BuildStep, BuildSystem, Format};
+    let (_tmp, root) = project(&[]);
+    let mut gradle = BuildStep::new("gradle", &[], &root, Format::Gradle);
+    gradle.gradle_build = Some(String::new());
+    let sbt = BuildStep::new("sbt", &[], &root, Format::Gradle);
+    let mut plan = BuildPlan { system: BuildSystem::Gradle, title: String::new(), steps: vec![sbt, gradle] };
+    plan.add_android(&[ReportedBuild { dir: String::new(), projects: vec![module(&root, ":app")].into() }]);
+    assert_eq!(plan.steps.iter().map(|s| s.format).collect::<Vec<_>>(), [Format::Gradle, Format::AndroidGradle]);
+    assert!(plan.is_android());
 }

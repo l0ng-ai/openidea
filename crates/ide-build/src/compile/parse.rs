@@ -461,6 +461,10 @@ impl OutputParser {
         if format == Format::AndroidGradle && line.starts_with("> Task ") {
             return true;
         }
+        // So may another tool's message, where javac's source line is expected.
+        if format == Format::AndroidGradle && super::android::starts_message(line) {
+            return false;
+        }
         if p.source_lines > 0 {
             let t = line.trim_end();
             if t.trim_start() == "^" {

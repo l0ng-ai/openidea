@@ -68,20 +68,17 @@ impl Project {
         let host = Arc::new(host);
         host.trust.decide(&root, true, false).unwrap();
         ops::project::open(&host, WINDOW, &root).await.unwrap();
-        let model = ops::build::build_sync(
-            &host,
-            WINDOW,
-            ide_build::BuildTool::Gradle,
-            RequestId(1),
-            false,
-            vec![],
-            None,
-            ops::Channel::new(|_| {}),
-        )
-        .await
-        .unwrap();
+        let project = Project { host, root, problems, exits, _tmp: tmp };
+        project.sync().await;
+        project
+    }
+
+    async fn sync(&self) {
+        let (request, channel) = (RequestId(1), ops::Channel::new(|_| {}));
+        let tool = ide_build::BuildTool::Gradle;
+        let model =
+            ops::build::build_sync(&self.host, WINDOW, tool, request, false, vec![], None, channel).await.unwrap();
         assert_eq!(model.gradle[0].sync_error, None);
-        Project { host, root, problems, exits, _tmp: tmp }
     }
 
     fn prints(&self, log: &str) {
@@ -132,6 +129,7 @@ const ANDROID: &str = include_str!("../../../ide-build/testdata/android/agp-8.13
 const MANIFEST: &str = include_str!("../../../ide-build/testdata/android/build-output/manifest-attr.txt");
 const R8: &str = include_str!("../../../ide-build/testdata/android/build-output/r8-missing2.txt");
 const JAVA: &str = include_str!("../../../ide-build/testdata/android/build-output/agp9-java.txt");
+const PLAIN: &str = r#"@openidea-model	{"path":":","dir":"/p","buildDir":"/p/build"}"#;
 const OK: &str = "BUILD SUCCESSFUL in 4s\n";
 
 fn manifest_problems() -> Vec<(String, Vec<String>)> {
@@ -180,10 +178,29 @@ async fn runs_and_the_build_window_replace_each_others_android_problems() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gradle_run_without_android_modules_reports_nothing_as_before() {
-    let plain = r#"@openidea-model	{"path":":","dir":"/p","buildDir":"/p/build"}"#;
-    let p = Project::open(plain).await;
+    let p = Project::open(PLAIN).await;
     p.prints(JAVA);
     p.run("gradle:a").await;
     assert_eq!(p.problems(), []);
     p.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn problems_go_when_the_project_is_no_longer_android() {
+    for build_window in [false, true] {
+        let p = Project::open(ANDROID).await;
+        p.prints(MANIFEST);
+        p.run("gradle:a").await;
+        assert_eq!(p.problems(), manifest_problems());
+        std::fs::write(p.root.join("model.txt"), PLAIN.replace("\"/p", &format!("\"{}", p.root.display()))).unwrap();
+        p.sync().await;
+        p.prints(OK);
+        if build_window {
+            p.build().await;
+        } else {
+            p.run("gradle:a").await;
+        }
+        assert_eq!(p.problems(), []);
+        p.host.shutdown().await;
+    }
 }

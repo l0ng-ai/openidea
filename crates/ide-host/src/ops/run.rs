@@ -664,8 +664,10 @@ async fn start_inner(
     // An Android App configuration builds with Gradle before its process starts: this reads the
     // console from here on, so whatever runs Gradle below reports its errors.
     let on_output = if matches!(config.kind.as_str(), "gradle" | "android") {
-        let (p, dir) = (project.clone(), run_dir.clone());
-        let android = host.blocking(move || Ok(android_build(&p, &dir))).await?;
+        let (p, dir, problems) = (project.clone(), run_dir.clone(), sink.clone());
+        // The configuration's module may be in any of the linked builds.
+        let any = config.kind == "android";
+        let android = host.blocking(move || Ok(android_build(&p, &dir, any, &problems))).await?;
         match android {
             Some((parser, build_file)) => {
                 let (output, problems) = build_problems(
@@ -871,21 +873,24 @@ fn split_build_log(
 }
 
 /// The parser for a Gradle run in `dir` and the build script its errors without a file go to;
-/// `None` when the build there has no Android modules.
+/// `None` when the build there (or with `any`, every linked one) has no Android modules.
 fn android_build(
     project: &crate::project::Project,
     dir: &Path,
+    any: bool,
+    sink: &ide_core::SharedSink,
 ) -> Option<(ide_build::compile::OutputMessages, PathBuf)> {
     let scope = super::build::workspace::scope_for(project, dir).ok()?;
-    let reported =
-        ide_build::reported_gradle_projects(&scope.root, &scope.cache, &scope.settings.languages.java.gradle);
-    let android = ide_build::compile::AndroidSources::new(dir, &reported)?;
+    let builds = ide_build::reported_gradle_builds(&scope.root, &scope.cache, &scope.settings.languages.java.gradle);
+    super::build::clear_stale_android_problems(project, &scope.root, &builds, sink);
+    let android = ide_build::compile::AndroidSources::of_run(&scope.root, dir, &builds, any)?;
     let build_file = android.root_build_file();
     Some((ide_build::compile::OutputMessages::android_gradle(&project.root, dir, android), build_file))
 }
 
 /// Sends the compiler messages `parser` finds in a run's output to Problems as they arrive, after
-/// clearing the ones the previous run with the same `key` reported. Messages without a location
+/// clearing the ones the previous run with the same `key` reported; once a later one has started,
+/// this one reports nothing more. Messages without a location
 /// (linker errors) are listed on `project_file`.
 fn build_problems(
     project: &crate::project::Project,
@@ -901,10 +906,7 @@ fn build_problems(
     use std::collections::BTreeMap;
 
     let reported = project.build_problems.clone();
-    let previous = reported.lock().insert(key.to_owned(), Vec::new()).unwrap_or_default();
-    for path in previous {
-        sink.emit(IdeEvent::Diagnostics { path: path.into(), source: diagnostics_source.into(), items: Vec::new() });
-    }
+    let generation = reported.begin(key, diagnostics_source, &sink);
     struct State {
         parser: OutputMessages,
         /// Unfinished lines of stdout and stderr.
@@ -924,9 +926,6 @@ fn build_problems(
                 }
                 m.range.get_or_insert_default();
                 let Some(path) = m.path.clone().map(PathBuf::from) else { continue };
-                if !state.files.contains_key(&path) {
-                    reported.lock().entry(key.clone()).or_default().push(path.clone());
-                }
                 state.files.entry(path.clone()).or_default().push(m);
                 if !changed.contains(&path) {
                     changed.push(path);
@@ -934,7 +933,7 @@ fn build_problems(
             }
             for path in changed {
                 let items = diagnostics_from(&state.files[&path], diagnostics_source).remove(&path).unwrap_or_default();
-                sink.emit(IdeEvent::Diagnostics { path: path.into(), source: diagnostics_source.into(), items });
+                reported.publish(&key, generation, diagnostics_source, &sink, &path, items);
             }
         }
     };

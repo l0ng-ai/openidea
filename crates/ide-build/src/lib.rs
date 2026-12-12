@@ -196,9 +196,26 @@ pub fn reported_gradle_projects(
     cache_dir: &Path,
     settings: &ide_core::settings::GradleSettings,
 ) -> Vec<gradle::ReportedProject> {
+    reported_gradle_builds(root, cache_dir, settings).iter().flat_map(|b| b.projects.iter().cloned()).collect()
+}
+
+/// A linked Gradle build and the projects it reported at its last sync.
+pub struct ReportedBuild {
+    /// [`GradleModel::dir`].
+    pub dir: String,
+    pub projects: std::sync::Arc<Vec<gradle::ReportedProject>>,
+}
+
+/// [`reported_gradle_projects`] by linked build: two builds may each have an `:app`, and a
+/// project's folder may lie outside its build's.
+pub fn reported_gradle_builds(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<ReportedBuild> {
     gradle::linked_dirs_cached(root, settings)
-        .iter()
-        .flat_map(|dir| sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, dir)).as_ref().clone())
+        .into_iter()
+        .map(|dir| ReportedBuild { projects: sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, &dir)), dir })
         .collect()
 }
 

@@ -287,11 +287,24 @@ fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) 
 /// from Gradle runs: each replaces the problems of the one before.
 pub(crate) const GRADLE_PROBLEMS: &str = "gradle";
 
+/// Clears what builds of Android modules under `root` reported, once its last sync has none: later
+/// builds there don't report to [`GRADLE_PROBLEMS`], so they would not replace it.
+pub(crate) fn clear_stale_android_problems(
+    project: &Project,
+    root: &Path,
+    builds: &[ide_build::ReportedBuild],
+    sink: &ide_core::SharedSink,
+) {
+    if !builds.iter().any(|b| b.projects.iter().any(|p| p.android.is_some())) {
+        project.build_problems.clear_under(root, GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, sink);
+    }
+}
+
 /// `plan` with the Android modules of the last Gradle sync, whose builds print more than
 /// compiler messages (resources, manifests, R8).
 fn with_android(mut plan: compile::BuildPlan, root: &Path, cache: &Path, settings: &Settings) -> compile::BuildPlan {
     if plan.system == compile::BuildSystem::Gradle {
-        plan.add_android(&ide_build::reported_gradle_projects(root, cache, &settings.languages.java.gradle));
+        plan.add_android(&ide_build::reported_gradle_builds(root, cache, &settings.languages.java.gradle));
     }
     plan
 }
@@ -1645,14 +1658,12 @@ pub async fn build_run(
                 Err(e) => return Err(e),
             }
         };
-        let android = plan.is_android();
-        if android {
-            // What a Gradle run of these modules reported since the last build in this window.
-            let previous = launch_project.build_problems.lock().remove(GRADLE_PROBLEMS).unwrap_or_default();
-            for path in previous {
-                let source = compile::DIAGNOSTICS_SOURCE.into();
-                sink.emit(IdeEvent::Diagnostics { path: path.into(), source, items: Vec::new() });
-            }
+        let problems = &launch_project.build_problems;
+        // Replaces what a Gradle run of these modules reported, too.
+        let android = plan.is_android().then(|| problems.begin(GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, &sink));
+        if android.is_none() {
+            let builds = ide_build::reported_gradle_builds(&root, &cache, &settings.languages.java.gradle);
+            clear_stale_android_problems(&launch_project, &root, &builds, &sink);
         }
         let result = compile::run(&root, &plan, &token, &|e| {
             let _ = on_event.send(e);
@@ -1673,19 +1684,18 @@ pub async fn build_run(
                 compile::record_module_build(&cache, &root, &model, &token);
             }
         }
-        let mut messages = result.messages.clone();
-        if android {
+        if let Some(generation) = android {
+            let mut messages = result.messages.clone();
             // A missing class or a failed merge names a build script, but no line in it.
             for m in &mut messages {
                 m.range.get_or_insert_default();
             }
+            for (path, items) in compile::diagnostics(&messages) {
+                problems.publish(GRADLE_PROBLEMS, generation, compile::DIAGNOSTICS_SOURCE, &sink, &path, items);
+            }
+            return Ok(result);
         }
-        let diagnostics = compile::diagnostics(&messages);
-        if android {
-            let files = diagnostics.keys().cloned().collect();
-            launch_project.build_problems.lock().insert(GRADLE_PROBLEMS.into(), files);
-        }
-        for (path, items) in diagnostics {
+        for (path, items) in compile::diagnostics(&result.messages) {
             sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
         }
         Ok::<_, IdeError>(result)

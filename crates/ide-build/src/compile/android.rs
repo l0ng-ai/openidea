@@ -18,11 +18,33 @@ pub(super) struct Output {
     failed: Option<Option<String>>,
     /// The file R8's `Missing classes detected` names; the classes follow, one per line.
     missing_rules: Option<String>,
+    /// A resource file that could not be compiled; the reason is on the next line.
+    broken_resource: Option<RawMessage>,
+}
+
+/// Where a resource file's compilation failed, as Gradle prints it under `* What went wrong:`:
+/// `Failed to compile resource file: /p/a.xml: . Cause: …ParseError at [row,col]:[3,11]`.
+fn broken_resource(line: &str) -> Option<RawMessage> {
+    let (_, rest) = line.split_once("Failed to compile resource file: ")?;
+    let (path, cause) = rest.split_once(": . Cause: ")?;
+    let (_, at) = cause.split_once("ParseError at [row,col]:[")?;
+    let (line, col) = at.split_once(']')?.0.split_once(',')?;
+    let text = "The resource file cannot be compiled";
+    Some(RawMessage::new(Severity::Error, text, ColUnit::Char).at(path, line.parse().ok()?, col.parse().ok()))
 }
 
 impl Output {
     /// The complete messages of `line`; `None` leaves it to [`compiler_line`].
     pub(super) fn feed(&mut self, line: &str) -> Option<Vec<RawMessage>> {
+        if let Some(mut broken) = self.broken_resource.take() {
+            if let Some(reason) = line.trim_start().strip_prefix("Message: ") {
+                broken.text = reason.strip_suffix("). Check logs for more details.").unwrap_or(reason).to_owned();
+                return Some(vec![broken]);
+            }
+            let mut messages = vec![broken];
+            messages.extend(self.feed(line).unwrap_or_default());
+            return Some(messages);
+        }
         if line == "* What went wrong:" {
             self.failed = Some(None);
             return Some(Vec::new());
@@ -34,6 +56,11 @@ impl Output {
         if let Some(task) = &mut self.failed {
             if let Some(rest) = line.strip_prefix("Execution failed for task '") {
                 *task = rest.split('\'').next().map(str::to_owned);
+                return Some(Vec::new());
+            }
+            if let Some(mut broken) = broken_resource(line) {
+                broken.origin.clone_from(task);
+                self.broken_resource = Some(broken);
                 return Some(Vec::new());
             }
             // `   > Android resource linking failed`, then its messages indented below.
@@ -50,8 +77,12 @@ impl Output {
             return Some(Vec::new());
         }
         let mut messages = tool_message(severity, rest);
-        for m in messages.iter_mut().filter(|m| m.path.is_none() && m.origin.is_none()) {
-            m.origin.clone_from(&self.missing_rules);
+        if rest.starts_with("R8: Missing class ") {
+            for m in &mut messages {
+                m.origin.clone_from(&self.missing_rules);
+            }
+        } else {
+            self.missing_rules = None;
         }
         Some(messages)
     }
@@ -62,6 +93,14 @@ fn severity_prefix(line: &str) -> Option<(Severity, &str)> {
     line.strip_prefix("ERROR: ")
         .map(|r| (Severity::Error, r))
         .or_else(|| line.strip_prefix("WARNING: ").map(|r| (Severity::Warning, r)))
+}
+
+/// Whether `line` begins a message or Gradle's failure report, rather than continuing a message.
+pub(super) fn starts_message(line: &str) -> bool {
+    severity_prefix(line).is_some()
+        || line.starts_with("FAILURE: ")
+        || line.starts_with("* What went wrong:")
+        || compiler_line(line).is_some()
 }
 
 /// `/p` or `C:\p`.
@@ -216,8 +255,10 @@ struct Module {
     path: String,
     dir: PathBuf,
     build_dir: PathBuf,
-    /// Source sets and their resource folders, `main` first.
+    /// Source sets and their resource folders.
     res: Vec<(String, Vec<PathBuf>)>,
+    /// Build variants, as folders (`freeDebug`) and tasks (`mergeFreeDebugResources`) name them.
+    variants: Vec<String>,
 }
 
 /// The Android modules a Gradle build compiles, from the last sync.
@@ -267,13 +308,14 @@ fn logged<'a>(entries: &'a [Value], key: &str, rel: &str) -> Option<&'a Value> {
 }
 
 impl Module {
-    /// The file `rel` of a source set (`main`), or of the first one that has it.
-    fn source(&self, set: Option<&str>, rel: &str) -> Option<PathBuf> {
+    /// The files `rel` of a source set (`main`), or of all of them.
+    fn sources(&self, set: Option<&str>, rel: &str) -> Vec<PathBuf> {
         self.res
             .iter()
             .filter(|(name, _)| set.is_none_or(|s| s == name))
             .flat_map(|(_, dirs)| dirs.iter().map(|d| d.join(rel)))
-            .find(|p| p.is_file())
+            .filter(|p| p.is_file())
+            .collect()
     }
 
     /// The log the resource merger keeps of where each merged resource came from.
@@ -335,30 +377,64 @@ impl Module {
 }
 
 impl AndroidSources {
-    /// The modules of `reported` that Gradle builds when it runs in `dir` (the build's folder or a
-    /// module's); `None` without any.
-    pub fn new(dir: &Path, reported: &[ReportedProject]) -> Option<Self> {
+    /// The Android modules among `reported`, the projects of the Gradle build in `dir`; `None`
+    /// without any.
+    pub fn new<'a>(dir: &Path, reported: impl IntoIterator<Item = &'a ReportedProject>) -> Option<Self> {
         // The sync reports canonical folders.
         let canonical = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let modules: Vec<Module> = reported
-            .iter()
+            .into_iter()
             .filter_map(|p| {
                 let android = p.android.as_ref()?;
                 let folder = PathBuf::from(&p.dir);
-                if !folder.starts_with(&canonical) && !canonical.starts_with(&folder) {
-                    return None;
-                }
-                let mut sets: Vec<_> = android.source_sets.iter().collect();
-                sets.sort_by_key(|s| s.name != "main");
+                let sets = &android.source_sets;
                 Some(Module {
                     path: p.path.clone(),
                     build_dir: p.build_dir.as_ref().map_or_else(|| folder.join("build"), PathBuf::from),
                     res: sets.iter().map(|s| (s.name.clone(), s.res.iter().map(PathBuf::from).collect())).collect(),
+                    variants: android.variants().into_iter().map(|v| v.name).collect(),
                     dir: folder,
                 })
             })
             .collect();
         (!modules.is_empty()).then_some(AndroidSources { dir: canonical, modules })
+    }
+
+    /// The Android modules a Gradle command in `dir` builds, of the linked `builds` of `root`: those
+    /// of the build `dir` belongs to. `dir` may also be above the builds, or `any` of them may be
+    /// meant (an Android App configuration names its module, not its folder).
+    pub fn of_run(root: &Path, dir: &Path, builds: &[crate::ReportedBuild], any: bool) -> Option<Self> {
+        let canonical = |p: PathBuf| dunce::canonicalize(&p).unwrap_or(p);
+        let run_dir = canonical(dir.to_path_buf());
+        let depth = |folder: &Path| run_dir.starts_with(folder).then(|| folder.components().count());
+        let owner = builds
+            .iter()
+            .filter_map(|b| {
+                let projects = b.projects.iter().filter_map(|p| depth(Path::new(&p.dir)));
+                Some((projects.chain(depth(&canonical(root.join(&b.dir)))).max()?, b))
+            })
+            .max_by_key(|(depth, _)| *depth);
+        match owner {
+            Some((_, b)) if !any => Self::new(&root.join(&b.dir), b.projects.iter()),
+            _ => Self::new(dir, builds.iter().flat_map(|b| b.projects.iter())),
+        }
+    }
+
+    /// `text` to compare messages by: variants that fail alike differ in the build folders named.
+    pub(super) fn without_variants(&self, text: &str) -> String {
+        let mut variants: Vec<&String> = self.modules.iter().flat_map(|m| &m.variants).collect();
+        variants.retain(|v| !v.is_empty());
+        variants.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        text.split_inclusive([' ', ','])
+            .map(|word| {
+                if !word.contains("/build/") && !word.contains("\\build\\") {
+                    return word.to_owned();
+                }
+                variants.iter().fold(word.to_owned(), |word, v| {
+                    word.replace(v.as_str(), "*").replace(&crate::android::cap(v), "*")
+                })
+            })
+            .collect()
     }
 
     /// The build script for a message no module can be named for.
@@ -415,6 +491,7 @@ impl AndroidSources {
             && let (Some(path), Some(line)) = (&raw.path, raw.line)
             && let Some(text) =
                 std::fs::read_to_string(path).ok().and_then(|t| t.lines().nth(line as usize - 1).map(str::to_owned))
+            && !text.trim().is_empty()
         {
             let col = |text: &str| u32::try_from(text.chars().count() + 1).ok();
             raw.unit = ColUnit::Char;
@@ -487,11 +564,17 @@ impl AndroidSources {
         if in_values && set.is_none() {
             return;
         }
-        // Files besides values are copied as they are: the same line in the source.
-        let source =
-            module.source(set.as_deref(), &rel).or_else(|| (!in_values).then(|| module.source(None, &rel))?).or_else(
-                || (!in_values && set.is_some()).then(|| self.modules.iter().find_map(|m| m.source(None, &rel)))?,
-            );
+        // Files besides values are copied as they are: the same line in the source. Of several
+        // source sets or modules that have the file, only the named one is certain.
+        let only = |found: Vec<PathBuf>| if found.len() == 1 { found.into_iter().next() } else { None };
+        let source = module.sources(set.as_deref(), &rel).into_iter().next().filter(|_| set.is_some()).or_else(|| {
+            let own = if in_values { return None } else { module.sources(None, &rel) };
+            if own.is_empty() {
+                only(self.modules.iter().flat_map(|m| m.sources(None, &rel)).collect())
+            } else {
+                only(own)
+            }
+        });
         if let Some(source) = source {
             raw.path = Some(source.to_string_lossy().into_owned());
         }
