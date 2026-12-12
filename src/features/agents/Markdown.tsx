@@ -253,6 +253,8 @@ const choices = new WeakMap<Element, DeclarationChoice[]>();
 const symbolLinked = new WeakSet<Element>();
 /** How long a reply's text stays unchanged before its symbols are looked up. */
 const SETTLE_MS = 400;
+/** Backoff delays (ms) when retrying symbol links after transient worktree enumeration failures. */
+const WORKTREE_RETRY_DELAYS_MS = [1000, 3000, 8000] as const;
 
 /**
  * Shared IntersectionObserver for Markdown symbol resolution: observes each `<Markdown>`
@@ -734,10 +736,25 @@ export function Markdown({
     }
     lastPlanKey.current = planKey;
     let unobserve: (() => void) | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+    let cancelled = false;
+    const scheduleRetry = (span: HTMLElement) => {
+      looked.current.delete(span);
+      if (cancelled || retryTimer !== null || retryAttempt >= WORKTREE_RETRY_DELAYS_MS.length) return;
+      const delay = WORKTREE_RETRY_DELAYS_MS[retryAttempt++]!;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (cancelled || !root.isConnected) return;
+        const pending = [...root.querySelectorAll<HTMLElement>("code")].filter(
+          (code) => symbolRefs.has(code) && !looked.current.has(code),
+        );
+        if (pending.length) lookUp(pending);
+      }, delay);
+    };
     const lookUp = (spans: HTMLElement[]) => {
       spans.forEach((span) => looked.current.add(span));
-      if (spans.length)
-        void linkSymbols(root, spans, cwd, projectRoot, isolation, (span) => looked.current.delete(span));
+      if (spans.length) void linkSymbols(root, spans, cwd, projectRoot, isolation, scheduleRetry);
     };
     const timer = setTimeout(() => {
       const spans = [...root.querySelectorAll<HTMLElement>("code")].filter(
@@ -756,7 +773,9 @@ export function Markdown({
       });
     }, SETTLE_MS);
     return () => {
+      cancelled = true;
       clearTimeout(timer);
+      if (retryTimer !== null) clearTimeout(retryTimer);
       unobserve?.();
     };
   }, [text, cwd, projectRoot, isolation, project, projectStructure, rootsProject, detectedRoots, attachedRoots]);

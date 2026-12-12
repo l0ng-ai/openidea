@@ -873,20 +873,9 @@ describe("symbol links", () => {
       );
     });
 
-    // Persistent failure (first two calls throw): nested member hit is NOT fabricated into the task worktree.
-    const failed = render(
-      <Markdown
-        text={"Inspect `nested_wt_only_fn`."}
-        cwd="/external/api.worktrees/fix"
-        projectRoot="/external/api"
-        isolation="worktree"
-      />,
-    );
-    await waitFor(() => expect(wtCalls).toBe(2));
-    expect(code(failed.container, "nested_wt_only_fn").dataset.path).toBeUndefined();
-
-    // Once enumeration succeeds, ordinary nested member `/external/api/lib` remaps cleanly while linked worktree stays excluded.
-    const recovered = render(
+    // Persistent failure (first two calls throw): nested member hits are withheld, then the
+    // scheduled backoff retry resolves the original mounted reply once vcsWorktrees recovers.
+    const mounted = render(
       <Markdown
         text={"Inspect `retry_ok_fn` and `nested_wt_only_fn`."}
         cwd="/external/api.worktrees/fix"
@@ -894,10 +883,17 @@ describe("symbol links", () => {
         isolation="worktree"
       />,
     );
-    await waitFor(() =>
-      expect(code(recovered.container, "retry_ok_fn").dataset.path).toBe("/external/api.worktrees/fix/lib/b.ts"),
+    await waitFor(() => expect(wtCalls).toBe(2));
+    expect(code(mounted.container, "retry_ok_fn").dataset.path).toBeUndefined();
+    expect(code(mounted.container, "nested_wt_only_fn").dataset.path).toBeUndefined();
+
+    // Scheduled retry recovers the original mounted reply: ordinary nested member `/external/api/lib`
+    // remaps cleanly while the sibling linked worktree stays excluded.
+    await waitFor(
+      () => expect(code(mounted.container, "retry_ok_fn").dataset.path).toBe("/external/api.worktrees/fix/lib/b.ts"),
+      { timeout: 3000 },
     );
-    expect(code(recovered.container, "nested_wt_only_fn").dataset.path).toBeUndefined();
+    expect(code(mounted.container, "nested_wt_only_fn").dataset.path).toBeUndefined();
   });
 });
 
