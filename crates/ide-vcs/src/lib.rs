@@ -1224,6 +1224,10 @@ pub struct Repo {
     amend_recovery: std::sync::Mutex<Option<commit_rewrite::PendingAmend>>,
     incoming_observations: std::sync::Mutex<incoming::IncomingObservations>,
     blames: blame::BlameCache,
+    /// [`Repo::mailmap_files`], until a config file changes.
+    mailmaps: std::sync::Mutex<Option<Vec<PathBuf>>>,
+    /// A watcher saw an edit, even if size and mtime are unchanged. Never block it on a Log walk.
+    mailmap_dirty: std::sync::atomic::AtomicBool,
 }
 
 impl Repo {
@@ -1438,6 +1442,53 @@ impl Repo {
         if !self.blames.is_empty() && write::blame_inputs_changed(self, changed) {
             self.blames.forget();
         }
+    }
+    /// The mailmaps Git reads for this worktree (`.mailmap` at its root and, outside Restricted
+    /// Mode, the file `mailmap.file` names), with their folders resolved as watchers report paths.
+    /// Either may not exist.
+    pub fn mailmap_files(&self) -> Vec<PathBuf> {
+        let mut cached = self.mailmaps.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(files) = &*cached {
+            return files.clone();
+        }
+        let Ok(repo) = self.gix() else { return Vec::new() };
+        let canonical =
+            |file: PathBuf| match (file.parent().and_then(|dir| dunce::canonicalize(dir).ok()), file.file_name()) {
+                (Some(dir), Some(name)) => dir.join(name),
+                _ => file,
+            };
+        let mut files = write::mailmap_files(self, &repo);
+        if !self.execution_allowed.load(std::sync::atomic::Ordering::Acquire) {
+            files.truncate(1);
+        }
+        let mut files: Vec<_> = files.into_iter().map(canonical).collect();
+        // Git follows symlinks for mailmap.file only. Watch both a replaced link and its target.
+        if let Some(file) = files.get(1)
+            && let Ok(target) = dunce::canonicalize(file)
+            && target != *file
+        {
+            files.push(target);
+        }
+        *cached = Some(files.clone());
+        files
+    }
+    /// Whether `changed` touches a mailmap of [`Self::mailmap_files`]: commits already listed then
+    /// show other authors, and the User filter matches other commits. A changed config file
+    /// makes the next call read `mailmap.file` again.
+    pub fn mailmap_changed(&self, changed: &[PathBuf]) -> bool {
+        // A config that names another `mailmap.file` changes the authors as an edit would.
+        let config = changed.iter().any(|p| p.file_name().is_some_and(|n| n == "config" || n == "config.worktree"));
+        let before = if config { self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()).take() } else { None };
+        let renamed = before.is_some_and(|before| before != self.mailmap_files());
+        let files = self.mailmap_files();
+        if !renamed && !files.iter().any(|file| changed.contains(file)) {
+            return false;
+        }
+        if files.get(1).is_some_and(|file| changed.contains(file)) {
+            *self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        self.mailmap_dirty.store(true, std::sync::atomic::Ordering::Release);
+        true
     }
     /// Adds `commit` to the list `blame.ignoreRevsFile` names, so annotate skips it; with none
     /// configured, to `.git-blame-ignore-revs` at the worktree root, which the local config then names.
@@ -2811,7 +2862,9 @@ impl Repo {
     /// starts without it: only a caller that knows the project is trusted grants it.
     pub fn set_execution_allowed(&self, allowed: bool) {
         let _scope = self.execution_scope();
-        self.execution_allowed.store(allowed, std::sync::atomic::Ordering::Release);
+        if self.execution_allowed.swap(allowed, std::sync::atomic::Ordering::AcqRel) != allowed {
+            *self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
     }
     /// The git executable from this repository's project settings (`None` or empty: the default,
     /// see [`set_default_git_executable`]). A relative path resolves against the worktree root.
