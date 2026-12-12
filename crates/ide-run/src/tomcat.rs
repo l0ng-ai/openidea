@@ -642,9 +642,15 @@ enum InlineContexts<'a> {
     StripConflicting(&'a std::collections::HashSet<String>),
 }
 
-fn inline_context_name(path: Option<&str>) -> String {
+/// The URL path Tomcat gives an inline `<Context>`. `/ROOT` is a path of its own there.
+fn inline_context_path(path: Option<&str>) -> String {
     let trimmed = path.unwrap_or_default().trim().trim_matches('/');
-    if trimmed.is_empty() { "ROOT".into() } else { trimmed.replace('/', "#") }
+    if trimmed.is_empty() { String::new() } else { format!("/{trimmed}") }
+}
+
+/// The URL path Tomcat gives the descriptor `<name>.xml`, where `ROOT` is the root context.
+fn descriptor_context_path(name: &str) -> String {
+    if name == "ROOT" { String::new() } else { format!("/{}", name.replace('#', "/")) }
 }
 
 pub fn patch_server_xml_with_ports(xml: &str, ports: TomcatPorts, secret: &str) -> IdeResult<String> {
@@ -703,7 +709,7 @@ fn patch_server_xml_inner(
                         InlineContexts::StripConflicting(deployed) => {
                             let path =
                                 attrs.iter().find(|(key, _)| key.eq_ignore_ascii_case("path")).map(|(_, v)| v.as_str());
-                            deployed.contains(&inline_context_name(path))
+                            deployed.contains(&inline_context_path(path))
                         }
                     };
                     if strip {
@@ -1335,8 +1341,9 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
         let context_xml_content = deployed_context_xml_with_descriptor(&doc, custom_descriptor.as_deref(), !debug)?;
         fs::write(contexts.join(format!("{context}.xml")), context_xml_content)?;
     }
+    let deployed_paths = deployed.iter().map(|name| descriptor_context_path(name)).collect();
     let inline_contexts =
-        if deploy_apps { InlineContexts::StripConflicting(&deployed) } else { InlineContexts::StripAll };
+        if deploy_apps { InlineContexts::StripConflicting(&deployed_paths) } else { InlineContexts::StripAll };
     let server = patch_server_xml_inner(&raw_server_xml, ports, &secret, inline_contexts)?;
     fs::write(base.join("conf/server.xml"), server)?;
     if let Some(jre) = config.extras.params.get("jre").filter(|s| !s.trim().is_empty()) {
@@ -2828,6 +2835,7 @@ mod tests {
           <Resource name="jdbc/test" auth="Container"/>
         </Context>
         <Context path="/other" docBase="C:/tomcat/other" />
+        <Context path="/ROOT" docBase="C:/tomcat/named-root" />
       </Host>
     </Engine>
   </Service>
@@ -2865,5 +2873,13 @@ mod tests {
             patched_keep.contains("C:/tomcat/other"),
             "non-conflicting inline Context should remain when deployTomcatApps=true: {patched_keep}"
         );
+        assert!(patched_keep.contains("C:/tomcat/named-root"), "/ROOT is not the root context: {patched_keep}");
+
+        // Nested paths conflict too, while `/ROOT` still does not.
+        let nested = r#"<Server port="8005"><Connector port="8080"/><Host><Context path="/a/b/" docBase="nested"/><Context path="/ROOT" docBase="named-root"/></Host></Server>"#;
+        let paths = ["a#b", "ROOT"].map(descriptor_context_path).into();
+        let ports = TomcatPorts { http: 1, https: None, ajp: None, shutdown: 2 };
+        let patched = patch_server_xml_inner(nested, ports, "s", InlineContexts::StripConflicting(&paths)).unwrap();
+        assert!(!patched.contains("nested") && patched.contains("named-root"), "{patched}");
     }
 }
