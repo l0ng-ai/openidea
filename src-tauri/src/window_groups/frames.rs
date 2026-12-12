@@ -121,25 +121,28 @@ fn transfer_native_fullscreen(from: &WebviewWindow, to: &WebviewWindow) -> IdeRe
         from.set_fullscreen(false).map_err(err)?;
     }
     // Windows can hide `from` in full screen without flashing its restored frame and taskbar.
-    // Moving `to` now would clear its maximized flag before tao saves its placement.
     #[cfg(windows)]
-    if !same_monitor(from, to)? {
-        place_on_monitor(from, to)?;
+    if let Some(monitor) = from.current_monitor().map_err(err)? {
+        return enter_fullscreen_on_monitor(
+            *monitor.position(),
+            |point| to.set_fullscreen_on_monitor(point),
+            |position| to.set_position(position),
+        )
+        .map_err(err);
     }
-    to.set_fullscreen(true).map_err(err)?;
-    // Clear the flag after saving the placement so tao won't maximize over the full-screen frame.
-    #[cfg(windows)]
-    place_on_monitor(from, to)?;
-    Ok(())
+    to.set_fullscreen(true).map_err(err)
 }
 
 #[cfg(windows)]
-fn same_monitor(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<bool> {
-    let err = |e: tauri::Error| IdeError::internal(e.to_string());
-    Ok(match (from.current_monitor().map_err(err)?, to.current_monitor().map_err(err)?) {
-        (Some(a), Some(b)) => a.position() == b.position() && a.size() == b.size(),
-        _ => false,
-    })
+fn enter_fullscreen_on_monitor(
+    origin: tauri::PhysicalPosition<i32>,
+    enter: impl FnOnce(tauri::PhysicalPosition<f64>) -> tauri::Result<()>,
+    position: impl FnOnce(tauri::PhysicalPosition<i32>) -> tauri::Result<()>,
+) -> tauri::Result<()> {
+    // Enter directly on the requested display so tao saves the maximized placement first.
+    // Moving afterwards clears the live flag that would maximize over the full-screen frame on show.
+    enter(origin.cast())?;
+    position(origin)
 }
 
 fn assign_outer_frame(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
@@ -302,6 +305,30 @@ mod tests {
     fn matching_outer_rects_are_left_alone() {
         let frame = frame(100, 80, 1200, 800);
         assert_eq!(frame_write(FrameHost::Desktop, frame, frame), FrameWrite::Leave);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn switching_monitors_saves_maximized_placement_before_moving_the_tab() {
+        let maximized = std::cell::Cell::new(true);
+        let mut saved_maximized = None;
+        let second = tauri::PhysicalPosition::new(-2560, -120);
+        super::enter_fullscreen_on_monitor(
+            second,
+            |point| {
+                assert_eq!(point, tauri::PhysicalPosition::new(-2560.0, -120.0));
+                saved_maximized = Some(maximized.get());
+                Ok(())
+            },
+            |position| {
+                assert_eq!(position, second);
+                maximized.set(false);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(saved_maximized, Some(true));
+        assert!(!maximized.get());
     }
 
     #[cfg(windows)]
