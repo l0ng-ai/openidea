@@ -14,6 +14,20 @@
   line-height: 1.5;
   border-bottom: 1px solid var(--border);
 }
+.unityNoticeActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin-top: var(--space-1);
+}
+.unityNoticeActions button {
+  color: var(--link);
+  cursor: pointer;
+  text-align: start;
+}
+.unityNoticeActions button:hover {
+  color: var(--link-hover);
+}
 
 .content {
   flex: 1;

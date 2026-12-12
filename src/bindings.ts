@@ -2918,6 +2918,11 @@ export const commands = {
 	 */
 	toolsUpdates: (request: RequestId) => typedError<ToolUpdate[], IdeError>(__TAURI_INVOKE("tools_updates", { request })),
 	undoWorkspaceEdit: (id: number) => typedError<null, IdeError>(__TAURI_INVOKE("undo_workspace_edit", { id })),
+	/**
+	 *  Adds the OpenIDEA package to the Unity project's manifest, or raises its version. Unity installs
+	 *  it when it next has the focus. Returns the status before the edit, or `installed` for a no-op.
+	 */
+	unityAddPackage: () => typedError<UnityPackage, IdeError>(__TAURI_INVOKE("unity_add_package")),
 	/**  Sends `command` once the Editor confirmed that it has this project open. */
 	unityEditorCommand: (command: UnityCommand) => typedError<null, IdeError>(__TAURI_INVOKE("unity_editor_command", { command })),
 	/**  Follows the Unity Editor while the project is open and trusted. Changes arrive as `IdeEvent::UnityEditor`. */
@@ -20364,11 +20369,20 @@ export type UnityEditorState =
 /**  The scripts don't compile, so Unity refuses to enter Play mode. */
 compileErrors: boolean };
 
+export type UnityPackage = 
+/**  Also when the project takes it from a folder, a fork or an untagged revision. */
+"installed" | "missing" | 
+/**  Added from a tag older than the version the IDE needs. */
+"outdated" | 
+/**  The manifest is missing or invalid. */
+"unreadable";
+
 export type UnityProjectInfo = {
 	editorVersion: string | null,
 	/**  File names relative to the Unity root, in stable order. */
 	solutions: string[],
 	projects: string[],
+	package: UnityPackage,
 };
 
 export type UnitySettings = {

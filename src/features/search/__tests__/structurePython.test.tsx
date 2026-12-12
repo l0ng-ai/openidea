@@ -1,9 +1,13 @@
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { EditorState } from "@codemirror/state";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { forgetInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
+import { executeAction } from "@/platform/actions";
 import type { ClassInheritance, OutlineItem } from "@/platform/ipc";
 import { setIndexing } from "@/workbench/tasks";
+import { activate } from "../index";
+import { FileStructureOverlay } from "../structure/StructureView";
 import { useLiveOutline, useOutline, useStructureOptions } from "../structure/store";
 
 const ipc = vi.hoisted(() => ({
@@ -30,10 +34,45 @@ afterEach(() => {
   cleanup();
   useEditorRegistry.setState({ active: null, editors: new Set() });
   useOutline.setState({ doc: null, path: null, items: null, inherited: null, inheritedSupported: false });
-  useStructureOptions.setState({ showInherited: false });
+  useStructureOptions.setState(useStructureOptions.getInitialState());
   setIndexing(false, 0, 0);
   forgetInheritanceGraph();
   vi.resetAllMocks();
+});
+
+it("keeps Python File Structure and its repeat shortcut independent of docked Inherited", async () => {
+  const child = symbol("Child", "class", 3);
+  ipc.docOutline.mockResolvedValue({ status: "ok", data: [child] });
+  ipc.navInheritance.mockResolvedValue({ status: "ok", data: [] });
+  const active = {
+    view: { state: EditorState.create() },
+    ctx: { doc: 11, path: childPath, language: "python" },
+  } as TextEditorHandle;
+  useEditorRegistry.setState({ active, editors: new Set([active]) });
+  const dispose = activate();
+  const toggle = () =>
+    act(async () => {
+      await executeAction("navigate.fileStructure");
+    });
+  try {
+    render(<FileStructureOverlay />);
+    await toggle();
+    const checkbox = await screen.findByRole("checkbox", { name: "Show inherited members" });
+    expect(checkbox).not.toBeChecked();
+    expect(ipc.navInheritance).not.toHaveBeenCalled();
+    await toggle();
+    expect(checkbox).toBeChecked();
+    await waitFor(() => expect(useOutline.getState().inherited).toEqual(new Map()));
+    await toggle();
+    expect(checkbox).not.toBeChecked();
+    expect(useStructureOptions.getState()).toMatchObject({ showInherited: false, showPythonInherited: true });
+    const docked = renderHook(useLiveOutline);
+    await waitFor(() => expect(useOutline.getState().inherited).toEqual(new Map()));
+    expect(checkbox).not.toBeChecked();
+    docked.unmount();
+  } finally {
+    act(() => dispose?.());
+  }
 });
 
 it.each([false, true])(
@@ -54,7 +93,7 @@ it.each([false, true])(
     const active = { ctx: { doc: 11, path: childPath, language: "python" } } as TextEditorHandle;
     const parent = { ctx: { doc: 22, path: basePath, language: "python" } } as TextEditorHandle;
     useEditorRegistry.setState({ active, editors: new Set([active, parent]) });
-    useStructureOptions.setState({ showInherited: true });
+    useStructureOptions.setState({ showPythonInherited: true });
     setIndexing(true, 0, 0);
     const outline = renderHook(useLiveOutline);
     await waitFor(() => expect(useOutline.getState().inherited).toEqual(new Map()));

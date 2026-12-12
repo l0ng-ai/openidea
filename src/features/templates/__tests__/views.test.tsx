@@ -28,7 +28,10 @@ function FocusedPage({ focus, consume }: SettingsPageFocus) {
 describe("settings pages", () => {
   it("groups and filters live templates", () => {
     const groups = groupTemplates(BUILTIN_TEMPLATES, "psvm");
-    expect(groups.map(([g]) => g)).toEqual(["Java"]);
+    expect(groups.map(([group, templates]) => [group, templates.map((t) => t.abbrev)])).toEqual([
+      ["Java", ["psvm"]],
+      ["Kotlin", ["psvma", "psvmo"]],
+    ]);
   });
 
   it("opens a live template for editing with the keyboard", async () => {

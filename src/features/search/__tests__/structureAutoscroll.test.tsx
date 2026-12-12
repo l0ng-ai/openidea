@@ -123,11 +123,65 @@ describe("Structure outline", () => {
     act(() => useOutline.setState({ path: "/p/main.py", doc: 2, language: "python", items: null, loading: true }));
     expect(screen.getByRole("button", { name: "View Options" })).toBe(options);
     fireEvent.click(options);
-    expect(screen.getByRole("menuitemcheckbox", { name: "Sort Alphabetically" })).toBeVisible();
+    expect(screen.getByRole("menuitemcheckbox", { name: "Alphabetically" })).toBeVisible();
 
     act(() => useOutline.setState({ items: [], loading: false }));
     expect(screen.getByRole("button", { name: "View Options" })).toBe(options);
     expect(screen.queryByRole("button", { name: "Select Current Symbol" })).not.toBeInTheDocument();
+  });
+
+  it("shows the Python Sort and Show groups without marking the toolbar button pressed", () => {
+    const field = { ...section("zebra", 1), kind: "field" as const, visibility: "private" as const };
+    const method = { ...section("apple", 2), kind: "method" as const, visibility: "public" as const };
+    useOutline.setState({
+      path: "/p/report.py",
+      doc: 3,
+      language: "python",
+      items: [{ ...section("Report", 0, [field, method]), kind: "class" }],
+      flutter: null,
+      inheritedSupported: false,
+      inherited: null,
+      loading: false,
+      error: null,
+    });
+    const preferences = useStructureOptions.getState();
+    useStructureOptions.setState({
+      alphabetical: false,
+      sortByVisibility: true,
+      showNonPublic: false,
+      showInherited: false,
+      showPythonInherited: true,
+    });
+    try {
+      render(
+        <>
+          <StructureHeaderActions />
+          <StructureView />
+        </>,
+      );
+      expect(screen.getAllByRole("treeitem").map((row) => row.textContent)).toEqual(["Report", "zebra", "apple"]);
+      const button = screen.getByRole("button", { name: "View Options" });
+      fireEvent.click(button);
+      const menu = screen.getByRole("menu", { name: "View Options" });
+      expect(menu.textContent).toBe("SortAlphabeticallyShowFieldsInherited");
+      expect(screen.getByRole("menuitemcheckbox", { name: "Inherited", checked: true })).toBeVisible();
+      expect(button).not.toHaveAttribute("aria-pressed");
+      fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Inherited" }));
+      expect(useStructureOptions.getState().showPythonInherited).toBe(false);
+      expect(useStructureOptions.getState().showInherited).toBe(false);
+    } finally {
+      act(() => useStructureOptions.setState(preferences));
+    }
+  });
+
+  it("starts with IntelliJ's Python Structure defaults", () => {
+    const { alphabetical, showFields, showInherited, showPythonInherited } = useStructureOptions.getInitialState();
+    expect({ alphabetical, showFields, showInherited, showPythonInherited }).toEqual({
+      alphabetical: false,
+      showFields: true,
+      showInherited: false,
+      showPythonInherited: true,
+    });
   });
 
   it("closes View Options on a document change without reopening it on return", () => {

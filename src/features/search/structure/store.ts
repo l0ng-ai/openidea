@@ -56,7 +56,7 @@ export const isMarkdownOutline = (state: Pick<OutlineState, "language">) =>
   state.language === "markdown" || state.language === "mdx";
 
 const IDLE_MS = 500;
-let consumers = 0;
+const consumers = { docked: 0, popup: 0 };
 let stop: (() => void) | null = null;
 let seq = 0;
 let flutterSeq = 0;
@@ -102,6 +102,11 @@ async function probeHierarchy(doc: number, types: readonly OutlineItem[]): Promi
   }
 }
 
+// Both surfaces share the outline, but only the docked Python view defaults to showing inherited members.
+function wantsInherited(language: OutlineState["language"], options = useStructureOptions.getState()) {
+  return (consumers.docked > 0 && options[inheritedOption(language)]) || (consumers.popup > 0 && options.showInherited);
+}
+
 async function loadInherited(doc: number, path: string, items: readonly OutlineItem[], my: number, language: string) {
   const types = typesIn(items);
   // Probed once per file; a reload after edits keeps the answer. Python needs no probe: the
@@ -115,7 +120,7 @@ async function loadInherited(doc: number, path: string, items: readonly OutlineI
         : await probeHierarchy(doc, types);
   if (my !== seq) return;
   const requested = inheritedRequest?.doc === doc && inheritedRequest.path === path;
-  if (!supported || !(useStructureOptions.getState().showInherited || requested)) {
+  if (!supported || !(wantsInherited(language) || requested)) {
     if (requested) inheritedRequest = null;
     useOutline.setState({ inheritedSupported: supported, inherited: null });
     return;
@@ -218,7 +223,8 @@ function start(): () => void {
     void load(doc, ctx.path, language);
   });
   const unsubInherited = useStructureOptions.subscribe((s, prev) => {
-    if (s.showInherited !== prev.showInherited) reloadNow();
+    const { language } = useOutline.getState();
+    if (wantsInherited(language, s) !== wantsInherited(language, prev)) reloadNow();
   });
   const unsubEdits = useTracking.subscribe((s, prev) => {
     const ctx = current();
@@ -234,7 +240,7 @@ function start(): () => void {
   const unsubIndex = useTasks.subscribe((state, previous) => {
     const ctx = current();
     if (!previous.indexing || state.indexing || ctx?.language !== "python") return;
-    if (useStructureOptions.getState().showInherited || inheritedRequest?.doc === ctx.doc) reloadNow();
+    if (wantsInherited(ctx.language) || inheritedRequest?.doc === ctx.doc) reloadNow();
   });
   return () => {
     clearTimeout(timer);
@@ -251,16 +257,21 @@ function start(): () => void {
 }
 
 /** Keeps the outline live while the calling component is mounted. */
-export function useLiveOutline() {
+export function useLiveOutline(surface: keyof typeof consumers = "docked") {
   useEffect(() => {
-    if (consumers++ === 0) stop = start();
+    const { language } = useOutline.getState();
+    const wasRequested = wantsInherited(language);
+    consumers[surface]++;
+    if (!stop) stop = start();
+    else if (!wasRequested && wantsInherited(language)) reloadOutline?.();
     return () => {
-      if (--consumers === 0) {
+      consumers[surface]--;
+      if (!consumers.docked && !consumers.popup) {
         stop?.();
         stop = null;
       }
     };
-  }, []);
+  }, [surface]);
 }
 
 // ---------------------------------------------------------------------------
@@ -279,11 +290,13 @@ interface StructureOptions {
   showFields: boolean;
   showNonPublic: boolean;
   sortByVisibility: boolean;
-  /** Members inherited from supertypes, greyed (IDEA: off). */
   showInherited: boolean;
+  showPythonInherited: boolean;
   /** Flutter outline: hide declarations without widgets (Flutter plugin: off). */
   showOnlyWidgets: boolean;
 }
+
+const savedOptions = loadJson<Partial<StructureOptions> | null>(OPTIONS_KEY, null) ?? {};
 
 export const useStructureOptions = create<StructureOptions>(() => ({
   alphabetical: false,
@@ -294,8 +307,9 @@ export const useStructureOptions = create<StructureOptions>(() => ({
   showNonPublic: true,
   sortByVisibility: false,
   showInherited: false,
+  showPythonInherited: savedOptions.showInherited ?? true,
   showOnlyWidgets: false,
-  ...loadJson<Partial<StructureOptions>>(OPTIONS_KEY, {}),
+  ...savedOptions,
 }));
 
 useStructureOptions.subscribe((s) =>
@@ -308,6 +322,7 @@ useStructureOptions.subscribe((s) =>
     showNonPublic: s.showNonPublic,
     sortByVisibility: s.sortByVisibility,
     showInherited: s.showInherited,
+    showPythonInherited: s.showPythonInherited,
     showOnlyWidgets: s.showOnlyWidgets,
   }),
 );
@@ -336,12 +351,15 @@ onEditorEvent((event) => {
   useStructureExpansion.setState({ byDoc: next });
 });
 
-const outlinePreferences = (s: StructureOptions) => ({
+export const inheritedOption = (language: OutlineState["language"]) =>
+  language === "python" ? "showPythonInherited" : "showInherited";
+
+const outlinePreferences = (s: StructureOptions, language: OutlineState["language"]) => ({
   alphabetical: s.alphabetical,
   sortByVisibility: s.sortByVisibility,
   showFields: s.showFields,
   showNonPublic: s.showNonPublic,
-  showInherited: s.showInherited,
+  showInherited: s[inheritedOption(language)],
   showOnlyWidgets: s.showOnlyWidgets,
 });
 
@@ -352,43 +370,38 @@ function outlineNodes(
   flutter: OutlineState["flutter"],
   inherited: OutlineState["inherited"],
   options: ReturnType<typeof outlinePreferences>,
-  markdown: boolean,
+  language: OutlineState["language"],
 ) {
+  const markdown = isMarkdownOutline({ language });
+  const python = language === "python";
   const nodes = sortOutline(
     applyViewFilter(withInherited(keyOutline(flutter ?? items ?? []), options.showInherited ? inherited : null), {
       fields: options.showFields,
-      nonPublic: options.showNonPublic,
+      nonPublic: python || options.showNonPublic,
     }),
     !markdown && options.alphabetical,
-    !markdown && options.sortByVisibility,
+    !markdown && !python && options.sortByVisibility,
   );
   return flutter && options.showOnlyWidgets ? onlyWidgets(nodes) : nodes;
 }
 
 /** Snapshot builder for query-event transitions, which cannot call hooks. */
 export function getOutlineNodes(widgets = false, overrides?: Partial<OutlinePreferences>) {
-  const state = useOutline.getState();
-  const { items, flutter, inheritedSupported, inherited } = state;
-  const options = { ...outlinePreferences(useStructureOptions.getState()), ...overrides };
-  return outlineNodes(
-    items,
-    widgets ? flutter : null,
-    inheritedSupported ? inherited : null,
-    options,
-    isMarkdownOutline(state),
-  );
+  const { items, flutter, inheritedSupported, inherited, language } = useOutline.getState();
+  const options = { ...outlinePreferences(useStructureOptions.getState(), language), ...overrides };
+  return outlineNodes(items, widgets ? flutter : null, inheritedSupported ? inherited : null, options, language);
 }
 
 export function useOutlineNodes(widgets = false, overrides?: Partial<OutlinePreferences>) {
   const items = useOutline((s) => s.items);
   const flutter = useOutline((s) => (widgets ? s.flutter : null));
   const inherited = useOutline((s) => (s.inheritedSupported ? s.inherited : null));
-  const markdown = useOutline(isMarkdownOutline);
-  const options = useStructureOptions(useShallow(outlinePreferences));
+  const language = useOutline((s) => s.language);
+  const options = useStructureOptions(useShallow((s) => outlinePreferences(s, language)));
   const effective = useMemo(() => (overrides ? { ...options, ...overrides } : options), [options, overrides]);
   return useMemo(
-    () => outlineNodes(items, flutter, inherited, effective, markdown),
-    [items, flutter, inherited, effective, markdown],
+    () => outlineNodes(items, flutter, inherited, effective, language),
+    [items, flutter, inherited, effective, language],
   );
 }
 
