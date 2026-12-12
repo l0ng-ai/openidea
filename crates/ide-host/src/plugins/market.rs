@@ -526,8 +526,14 @@ impl PluginHost {
 
     fn retain_preview(&self, dir: tempfile::TempDir) -> PathBuf {
         let path = dir.path().to_path_buf();
-        self.unpacked_packages.lock().push(dir);
+        self.unpacked_packages.lock().insert(path.clone(), std::sync::Arc::new(dir));
         path
+    }
+
+    /// Releases a preview returned by this host. An in-flight preview or install keeps it alive.
+    pub fn release_package_preview(&self, path: &Path) {
+        let owned = self.unpacked_packages.lock().remove(path);
+        drop(owned);
     }
 
     /// Writes a package the UI generated (an imported IntelliJ theme) into a
@@ -775,6 +781,17 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(std::fs::read_to_string(first.join(MANIFEST_FILE)).unwrap(), "first copy");
         assert_eq!(std::fs::read_to_string(second.join(MANIFEST_FILE)).unwrap(), "second copy");
+
+        let reading = host.unpacked_packages.lock().get(&first).cloned().unwrap();
+        host.release_package_preview(&first);
+        host.release_package_preview(tmp.path());
+        assert!(first.is_dir(), "an in-flight reader keeps its package");
+        drop(reading);
+        assert!(!first.exists(), "release cleans up when the reader finishes");
+        assert!(second.is_dir(), "releasing one preview leaves the other available");
+        assert!(package.is_file(), "the selected archive is not owned by the host");
+        host.release_package_preview(&second);
+        assert!(!second.exists());
     }
 
     #[test]

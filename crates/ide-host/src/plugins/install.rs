@@ -1,10 +1,10 @@
 //! Copying a package into the plugins directory without ever leaving the
 //! plugin missing. Installed plugins are versioned:
 //! `<plugins>/<id>/<version>/` plus an `active` pointer file (and `previous`,
-//! the version to roll back to). A new version is written to a staging
-//! directory, renamed into place, and only then made active by replacing the
-//! pointer; a swap interrupted by a crash is undone on the next start
-//! ([`recover`]). Older installs used `<plugins>/<id>/` directly; they are
+//! the package to roll back to). A new package is staged and renamed to an
+//! unused directory, then made active by replacing the pointer. Reinstalls
+//! use a fresh directory with a suffix after the version. [`recover`] also
+//! handles swaps interrupted by an older app. Older installs used `<plugins>/<id>/` directly; they are
 //! moved into the versioned layout on their next update.
 
 use std::io;
@@ -30,6 +30,8 @@ pub(super) struct PendingUninstall {
     pub name: String,
     pub version: String,
     pub flat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
     pub secrets: Vec<String>,
     #[serde(default)]
     pub error: Option<String>,
@@ -45,12 +47,17 @@ impl PendingUninstall {
             return Err(io::ErrorKind::InvalidData.into());
         }
         version_dir(&self.version)?;
+        if let Some(directory) = self.directory.as_deref()
+            && (self.flat || stored_version(directory)? != self.version)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         Ok(())
     }
 
     pub(super) fn package_dir(&self, root: &Path) -> PathBuf {
         let dir = root.join(&self.id);
-        if self.flat { dir } else { dir.join(&self.version) }
+        if self.flat { dir } else { dir.join(self.directory.as_deref().unwrap_or(&self.version)) }
     }
 }
 
@@ -223,7 +230,13 @@ fn copy_file(src: &Path, dest: &Path) -> io::Result<()> {
 
 /// Copies `files` (plus manifest and licence files) from `src` into `target`
 /// atomically, recording `hash`.
-pub fn install_package(src: &Path, target: &Path, files: &[PathBuf], hash: &str) -> io::Result<()> {
+fn install_package(
+    src: &Path,
+    target: &Path,
+    files: &[PathBuf],
+    hash: &str,
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let parent = target.parent().ok_or_else(|| io::Error::other("plugin target has no parent"))?;
     let name = target.file_name().and_then(|n| n.to_str()).ok_or_else(|| io::Error::other("bad target"))?;
     std::fs::create_dir_all(parent)?;
@@ -244,7 +257,7 @@ pub fn install_package(src: &Path, target: &Path, files: &[PathBuf], hash: &str)
             }
         }
         std::fs::write(staging.join(HASH_FILE), hash)?;
-        swap(&staging, target, rename)
+        publish(&staging, target)
     })();
     if result.is_err() {
         let _ = remove_package_dir(&staging);
@@ -261,10 +274,36 @@ fn version_dir(version: &str) -> io::Result<&str> {
     if ok { Ok(version) } else { Err(io::Error::other(format!("version {version:?} cannot name a directory"))) }
 }
 
+/// Reinstalling a version gives its new contents a fresh directory. The part after
+/// `~` is a storage suffix, not part of the plugin's manifest version.
+fn stored_version(directory: &str) -> io::Result<&str> {
+    let Some((version, suffix)) = directory.split_once('~') else { return version_dir(directory) };
+    let valid_suffix = suffix.split_once('-').is_some_and(|(time, pid)| {
+        !time.is_empty()
+            && time.len() <= 32
+            && time.bytes().all(|b| b.is_ascii_hexdigit())
+            && pid.parse::<u32>().is_ok()
+    });
+    if !valid_suffix {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    version_dir(version)
+}
+
 fn read_pointer(root: &Path, name: &str) -> Option<String> {
-    let v = std::fs::read_to_string(root.join(name)).ok()?;
-    let v = v.trim();
-    (!v.is_empty() && version_dir(v).is_ok()).then(|| v.to_owned())
+    read_install_pointer(root, name).ok().flatten()
+}
+
+fn read_install_pointer(root: &Path, name: &str) -> io::Result<Option<String>> {
+    match retry_file_operation(|| std::fs::read_to_string(root.join(name))) {
+        Ok(value) => {
+            let value = value.trim();
+            stored_version(value)?;
+            Ok(Some(value.to_owned()))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Replaces the pointer file `name` atomically.
@@ -287,14 +326,36 @@ pub fn active_dir(root: &Path) -> Option<PathBuf> {
     root.join(ide_extension::MANIFEST_FILE).is_file().then(|| root.to_path_buf())
 }
 
-/// The version an update replaced, if it is still there.
+/// The exact package an update replaced. Several packages can share a manifest version.
+#[derive(Debug)]
+pub(super) struct PreviousPackage {
+    directory: String,
+    pub version: String,
+}
+
+impl PreviousPackage {
+    fn new(directory: String) -> io::Result<Self> {
+        let version = stored_version(&directory)?.to_owned();
+        Ok(Self { directory, version })
+    }
+}
+
+pub(super) fn previous_package(root: &Path) -> Option<PreviousPackage> {
+    let previous = read_pointer(root, PREVIOUS_FILE)?;
+    let path = root.join(&previous);
+    if active_dir(root).as_deref() == Some(path.as_path()) || !path.join(ide_extension::MANIFEST_FILE).is_file() {
+        return None;
+    }
+    PreviousPackage::new(previous).ok()
+}
+
 pub fn previous_version(root: &Path) -> Option<String> {
-    read_pointer(root, PREVIOUS_FILE).filter(|v| root.join(v).join(ide_extension::MANIFEST_FILE).is_file())
+    previous_package(root).map(|package| package.version)
 }
 
 /// Moves a flat install (`<root>/plugin.toml`) to `<root>/<version>/`.
 fn migrate_flat(root: &Path, version_of: impl Fn(&Path) -> Option<String>) -> io::Result<()> {
-    if read_pointer(root, ACTIVE_FILE).is_some() || !root.join(ide_extension::MANIFEST_FILE).is_file() {
+    if read_install_pointer(root, ACTIVE_FILE)?.is_some() || !root.join(ide_extension::MANIFEST_FILE).is_file() {
         return Ok(());
     }
     let version = version_of(root).unwrap_or_else(|| "0.0.0".into());
@@ -317,34 +378,49 @@ fn migrate_flat(root: &Path, version_of: impl Fn(&Path) -> Option<String>) -> io
     Ok(())
 }
 
-/// Installs `files` of `src` as `<root>/<version>` and makes it the active
-/// version. Returns the version it replaced (now `previous`).
-pub fn install_version(
+/// Installs `files` of `src` and makes the new directory active.
+/// Returns the version it replaced (now `previous`).
+pub(super) fn install_version(
     src: &Path,
     root: &Path,
     version: &str,
     files: &[PathBuf],
     hash: &str,
     version_of: impl Fn(&Path) -> Option<String>,
-) -> io::Result<Option<String>> {
+) -> io::Result<Option<PreviousPackage>> {
+    install_version_with(src, root, version, files, hash, version_of, rename)
+}
+
+fn install_version_with(
+    src: &Path,
+    root: &Path,
+    version: &str,
+    files: &[PathBuf],
+    hash: &str,
+    version_of: impl Fn(&Path) -> Option<String>,
+    publish: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<Option<PreviousPackage>> {
     let version = version_dir(version)?;
     std::fs::create_dir_all(root)?;
     migrate_flat(root, version_of)?;
-    let target = root.join(version);
-    let already_installed = target.try_exists()?;
-    install_package(src, &target, files, hash)?;
-    let active = read_pointer(root, ACTIVE_FILE);
-    if active.as_deref() == Some(version) {
-        return Ok(None);
+    let mut directory = version.to_owned();
+    if root.join(&directory).try_exists()? {
+        directory = format!("{version}~{}", nonce());
     }
-    let previous = read_pointer(root, PREVIOUS_FILE);
+    let target = root.join(&directory);
+    let replaced = read_install_pointer(root, ACTIVE_FILE)?
+        .map(PreviousPackage::new)
+        .transpose()?
+        .filter(|package| package.version != version);
+    let previous = read_install_pointer(root, PREVIOUS_FILE)?;
+    install_package(src, &target, files, hash, publish)?;
     let mut previous_written = false;
     let activate = (|| {
-        if let Some(v) = &active {
-            write_pointer(root, PREVIOUS_FILE, v)?;
+        if let Some(package) = &replaced {
+            write_pointer(root, PREVIOUS_FILE, &package.directory)?;
             previous_written = true;
         }
-        write_pointer(root, ACTIVE_FILE, version)
+        write_pointer(root, ACTIVE_FILE, &directory)
     })();
     if let Err(error) = activate {
         if previous_written {
@@ -356,58 +432,37 @@ pub fn install_version(
                 tracing::warn!(path = %root.display(), "cannot restore previous plugin version pointer: {e}");
             }
         }
-        if !already_installed {
-            let _ = remove_package_dir(&target);
-        }
+        let _ = remove_package_dir(&target);
         return Err(error);
     }
-    Ok(active)
+    Ok(replaced)
 }
 
-/// Makes `version` active again (rollback). The replaced version stays until [`prune`].
-pub fn activate_version(root: &Path, version: &str) -> io::Result<()> {
-    let version = version_dir(version)?;
-    if !root.join(version).join(ide_extension::MANIFEST_FILE).is_file() {
-        return Err(io::Error::other(format!("version {version} is not installed")));
+/// Makes the exact previous package active again.
+pub(super) fn activate_previous(root: &Path, previous: &PreviousPackage) -> io::Result<()> {
+    if read_install_pointer(root, PREVIOUS_FILE)?.as_deref() != Some(previous.directory.as_str())
+        || !root.join(&previous.directory).join(ide_extension::MANIFEST_FILE).is_file()
+    {
+        return Err(io::Error::other("the previous plugin package is no longer installed"));
     }
+    write_pointer(root, ACTIVE_FILE, &previous.directory)?;
     let _ = std::fs::remove_file(root.join(PREVIOUS_FILE));
-    write_pointer(root, ACTIVE_FILE, version)
+    Ok(())
 }
 
 /// Removes versions other than the active and the previous one.
 pub fn prune(root: &Path) {
-    let keep: Vec<String> = [ACTIVE_FILE, PREVIOUS_FILE].iter().filter_map(|f| read_pointer(root, f)).collect();
-    if keep.is_empty() {
-        return;
-    }
+    // An unreadable pointer might name an installed package. Do not prune in that case.
+    let Ok(Some(active)) = read_install_pointer(root, ACTIVE_FILE) else { return };
+    let Ok(previous) = read_install_pointer(root, PREVIOUS_FILE) else { return };
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for e in entries.flatten() {
         let path = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        if path.is_dir() && !keep.contains(&name) {
+        if path.is_dir() && name != active && previous.as_deref() != Some(name.as_str()) {
             let _ = remove_package_dir(&path);
         }
     }
-}
-
-/// Moves `staging` to `target`, keeping the old `target` until the new one is in place.
-fn swap(staging: &Path, target: &Path, rename: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
-    if !target.exists() {
-        return rename(staging, target);
-    }
-    let parent = target.parent().unwrap_or(Path::new("."));
-    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("plugin");
-    let old = parent.join(format!("{OLD}{name}-{}", nonce()));
-    rename(target, &old)?;
-    if let Err(e) = rename(staging, target) {
-        // Put the previous version back.
-        rename(&old, target)?;
-        return Err(e);
-    }
-    if let Err(e) = remove_package_dir(&old) {
-        tracing::warn!("removing the previous version {}: {e}", old.display());
-    }
-    Ok(())
 }
 
 /// Undoes interrupted installs in `dir`: restores `.old-<name>-*` when
@@ -460,6 +515,7 @@ mod tests {
             name: "Plugin".into(),
             version: "1.0.0".into(),
             flat: false,
+            directory: None,
             secrets: vec!["key".into()],
             error: None,
         };
@@ -495,6 +551,7 @@ mod tests {
             name: "Plugin".into(),
             version: "1.0.0".into(),
             flat: false,
+            directory: None,
             secrets: Vec::new(),
             error: None,
         };
@@ -536,6 +593,7 @@ mod tests {
             name: "Plugin".into(),
             version: "1.0.0".into(),
             flat: false,
+            directory: None,
             secrets: Vec::new(),
             error: None,
         };
@@ -546,29 +604,44 @@ mod tests {
     }
 
     #[test]
-    fn failed_swap_keeps_the_old_version() {
+    fn sharing_denial_cannot_move_the_active_package_even_if_restore_would_fail() {
         let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("p");
-        let staging = tmp.path().join(".staging-p-1");
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(target.join("v"), "1").unwrap();
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::write(staging.join("v"), "2").unwrap();
-        let calls = std::cell::Cell::new(0);
-        let err = swap(&staging, &target, |a, b| {
-            calls.set(calls.get() + 1);
-            if calls.get() == 2 { Err(io::Error::other("disk full")) } else { std::fs::rename(a, b) }
-        });
-        assert!(err.is_err());
-        assert_eq!(std::fs::read_to_string(target.join("v")).unwrap(), "1");
-        swap(&staging, &target, |a, b| std::fs::rename(a, b)).unwrap();
-        assert_eq!(std::fs::read_to_string(target.join("v")).unwrap(), "2");
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1, "old version removed");
+        let src = tmp.path().join("src");
+        let root = tmp.path().join("installed");
+        let manifest = ide_extension::MANIFEST_FILE;
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join(manifest), "old").unwrap();
+        install_version(&src, &root, "1.0.0", &[], "old", |_| None).unwrap();
+        let old = active_dir(&root).unwrap();
+        std::fs::write(src.join(manifest), "new").unwrap();
+
+        let attempts = std::cell::Cell::new(0);
+        let result = install_version_with(
+            &src,
+            &root,
+            "1.0.0",
+            &[],
+            "new",
+            |_| None,
+            |from, to| {
+                attempts.set(attempts.get() + 1);
+                // The old algorithm could move the package away, then fail both to publish
+                // staging and to restore the backup. Neither rename is needed for recovery now.
+                if from == old {
+                    return std::fs::rename(from, to);
+                }
+                Err(io::ErrorKind::PermissionDenied.into())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(active_dir(&root).as_deref(), Some(old.as_path()));
+        assert_eq!(std::fs::read_to_string(old.join(manifest)).unwrap(), "old");
+        assert_eq!(attempts.get(), 1);
     }
 
     #[cfg(windows)]
     #[test]
-    fn reinstall_waits_for_old_package_file_and_cleans_readonly_files() {
+    fn reinstall_keeps_locked_old_files_and_retries_the_active_pointer() {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
@@ -593,18 +666,51 @@ mod tests {
         std::fs::write(src.join(&component), "new bytes").unwrap();
         std::fs::set_permissions(src.join(&component), permissions).unwrap();
 
+        let pointer =
+            std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(root.join(ACTIVE_FILE)).unwrap();
         let release = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(150));
-            drop(held);
+            drop(pointer);
         });
         let result = install_version(&src, &root, "1.0.0", files, "new", |_| None);
         release.join().unwrap();
-        result.unwrap();
-        assert_eq!(active_dir(&root), Some(version.clone()));
-        assert_eq!(std::fs::read_to_string(version.join(&component)).unwrap(), "new bytes");
-        assert!(!std::fs::metadata(version.join(&component)).unwrap().permissions().readonly());
-        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "old package cleaned up");
+        let result = result.unwrap();
+        assert!(result.is_none());
+        let active = active_dir(&root).unwrap();
+        assert_ne!(active, version);
+        assert_eq!(std::fs::read_to_string(active.join(&component)).unwrap(), "new bytes");
+        assert!(!std::fs::metadata(active.join(&component)).unwrap().permissions().readonly());
+        drop(held);
+        install_version(&src, &root, "2.0.0", files, "newer", |_| None).unwrap();
+        prune(&root);
+        assert!(!version.exists(), "obsolete readonly package cleaned up");
         clear_readonly_tree(&src).unwrap();
+    }
+
+    #[test]
+    fn rollback_returns_to_the_reinstalled_copy_of_a_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let root = tmp.path().join("installed");
+        let manifest = ide_extension::MANIFEST_FILE;
+        std::fs::create_dir(&src).unwrap();
+
+        std::fs::write(src.join(manifest), "old").unwrap();
+        install_version(&src, &root, "1.0.0", &[], "old", |_| None).unwrap();
+        let old = active_dir(&root).unwrap();
+        std::fs::write(src.join(manifest), "new").unwrap();
+        assert!(install_version(&src, &root, "1.0.0", &[], "new", |_| None).unwrap().is_none());
+        let replacement = active_dir(&root).unwrap();
+        assert_ne!(replacement, old);
+
+        std::fs::write(src.join(manifest), "updated").unwrap();
+        install_version(&src, &root, "2.0.0", &[], "updated", |_| None).unwrap();
+        prune(&root);
+        assert!(!old.exists());
+        assert_eq!(previous_version(&root).as_deref(), Some("1.0.0"));
+        activate_previous(&root, &previous_package(&root).unwrap()).unwrap();
+        assert_eq!(active_dir(&root), Some(replacement.clone()));
+        assert_eq!(std::fs::read_to_string(replacement.join(manifest)).unwrap(), "new");
     }
 
     #[test]
@@ -620,15 +726,21 @@ mod tests {
         assert_eq!(active_dir(&root), Some(root.clone()));
 
         std::fs::write(src.join(ide_extension::MANIFEST_FILE), "v1").unwrap();
-        assert_eq!(install_version(&src, &root, "1.0.0", &[], "h1", version_of).unwrap().as_deref(), Some("0.9.0"));
+        assert_eq!(
+            install_version(&src, &root, "1.0.0", &[], "h1", version_of).unwrap().map(|p| p.version).as_deref(),
+            Some("0.9.0")
+        );
         assert_eq!(active_dir(&root), Some(root.join("1.0.0")));
         std::fs::write(src.join(ide_extension::MANIFEST_FILE), "v2").unwrap();
-        assert_eq!(install_version(&src, &root, "2.0.0", &[], "h2", version_of).unwrap().as_deref(), Some("1.0.0"));
+        assert_eq!(
+            install_version(&src, &root, "2.0.0", &[], "h2", version_of).unwrap().map(|p| p.version).as_deref(),
+            Some("1.0.0")
+        );
         assert_eq!(previous_version(&root).as_deref(), Some("1.0.0"));
         prune(&root);
         assert!(!root.join("0.9.0").exists(), "older than previous: pruned");
 
-        activate_version(&root, "1.0.0").unwrap();
+        activate_previous(&root, &previous_package(&root).unwrap()).unwrap();
         assert_eq!(
             std::fs::read_to_string(active_dir(&root).unwrap().join(ide_extension::MANIFEST_FILE)).unwrap(),
             "v1"

@@ -396,7 +396,7 @@ pub struct PluginHost {
     project_policy: RwLock<ProjectPolicy>,
     engine: PluginEngine,
     plugins_dir: PathBuf,
-    unpacked_packages: Mutex<Vec<tempfile::TempDir>>,
+    unpacked_packages: Mutex<HashMap<PathBuf, Arc<tempfile::TempDir>>>,
     sink: Arc<dyn PluginEventSink>,
     limits: Limits,
     registry: Arc<ExtensionRegistry>,
@@ -466,7 +466,7 @@ pub struct PluginHost {
 }
 
 struct PendingUpdate {
-    previous: String,
+    previous: install::PreviousPackage,
     grant: Option<ledger::Grant>,
 }
 
@@ -1017,6 +1017,7 @@ impl PluginHost {
 
     /// Validates a package for the install page: nothing is copied or run.
     pub fn preview_install(&self, src: &Path) -> IdeResult<InstallPreview> {
+        let _preview = self.unpacked_packages.lock().get(src).cloned();
         let (pkg, set) = self.validate_package(src)?;
         if let Some(problem) = self.signature_problem(src) {
             return Err(IdeError::invalid(format!("refusing {}: {problem}", pkg.id())));
@@ -1066,6 +1067,7 @@ impl PluginHost {
     /// reference) with the user's `consent`, replacing an installed version
     /// with the same id atomically.
     pub fn install_from_dir(&self, src: &Path, consent: &Consent) -> IdeResult<PluginInfo> {
+        let _preview = self.unpacked_packages.lock().get(src).cloned();
         let _guard = self.lifecycle.lock();
         let (pkg, set) = self.validate_package(src)?;
         let id = pkg.id().to_owned();
@@ -1137,12 +1139,12 @@ impl PluginHost {
                 .filter(|p| p.status() == PluginStatus::Failed)
                 .map(|p| p.meta.lock().error.clone().unwrap_or_else(|| "it failed to load".into()));
             if let Some(reason) = failed {
-                self.roll_back(&id, &previous, &version, old_grant);
+                self.roll_back(&id, &previous, old_grant);
                 self.settle_dependents(&id);
                 self.changed();
                 return Err(IdeError::invalid(format!(
-                    "{} {version} could not start ({reason}); version {previous} was restored",
-                    pkg.manifest.name
+                    "{} {version} could not start ({reason}); version {} was restored",
+                    pkg.manifest.name, previous.version
                 )));
             }
             // Confirmed once the new version's code has started (or right away without code).
@@ -1158,7 +1160,7 @@ impl PluginHost {
 
     /// Makes `previous` the active version of `id` again and drops `failed`
     /// (its directory, its consent). Called with the plugin unloaded or not.
-    fn roll_back(&self, id: &str, previous: &str, failed: &str, grant: Option<ledger::Grant>) {
+    fn roll_back(&self, id: &str, previous: &install::PreviousPackage, grant: Option<ledger::Grant>) {
         let ready = match self.get(id) {
             Ok(plugin) => self.check_not_uninstalling(&plugin),
             Err(_) => self.check_uninstall_pending(id),
@@ -1168,13 +1170,14 @@ impl PluginHost {
         }
         let root = self.plugins_dir.join(id);
         self.unload(id);
-        if let Err(e) = install::activate_version(&root, previous) {
-            tracing::warn!("plugin {id}: rolling back to {previous}: {e}");
+        if let Err(e) = install::activate_previous(&root, previous) {
+            tracing::warn!("plugin {id}: rolling back to {}: {e}", previous.version);
+            if let Some(dir) = install::active_dir(&root) {
+                self.load_dir(&dir, PluginSource::Installed, None);
+            }
             return;
         }
-        if failed != previous {
-            let _ = std::fs::remove_dir_all(root.join(failed));
-        }
+        install::prune(&root);
         {
             let mut ledger = self.ledger.lock();
             ledger.restore(&Subject::Installed(id.to_owned()), grant);
@@ -1200,8 +1203,9 @@ impl PluginHost {
         let name = plugin.manifest().name.clone();
         // The caller may hold the lifecycle lock (activation during start-up): don't wait for it forever.
         let _guard = self.lifecycle.try_lock_for(Duration::from_secs(5));
-        self.roll_back(&id, &pending.previous, &version, pending.grant);
-        let message = format!("{name} {version} failed to start ({reason}); version {} was restored", pending.previous);
+        self.roll_back(&id, &pending.previous, pending.grant);
+        let message =
+            format!("{name} {version} failed to start ({reason}); version {} was restored", pending.previous.version);
         self.emit(
             client,
             PluginEvent::Notification {
@@ -1225,12 +1229,11 @@ impl PluginHost {
             return Err(IdeError::invalid("only installed plugins have versions to roll back to"));
         }
         let root = self.plugins_dir.join(id);
-        let previous = install::previous_version(&root)
+        let previous = install::previous_package(&root)
             .ok_or_else(|| IdeError::not_found(format!("{id} has no earlier version to roll back to")))?;
-        let current = plugin.manifest().version.clone();
         // The earlier version's consent: what it declared, as granted now where it overlaps.
         let grant = self.ledger.lock().get(&Subject::Installed(id.to_owned())).cloned();
-        self.roll_back(id, &previous, &current, grant);
+        self.roll_back(id, &previous, grant);
         self.changed();
         self.info_of(id)
     }
@@ -1515,6 +1518,12 @@ impl PluginHost {
             name: plugin.manifest().name.clone(),
             version: plugin.manifest().version.clone(),
             flat: plugin.dir() == self.plugins_dir.join(id),
+            directory: plugin
+                .dir()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| name.contains('~'))
+                .map(str::to_owned),
             secrets: secrets.clone(),
             error: None,
         };
