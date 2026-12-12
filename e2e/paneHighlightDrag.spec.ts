@@ -49,6 +49,18 @@ async function dragSelection(page: Page) {
   });
 }
 
+async function measureDrag(page: Page) {
+  const first = await dragSelection(page);
+  expect(first.range).toEqual(first.expected);
+  const samples = [first.medianMs];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const drag = await dragSelection(page);
+    expect(drag.range).toEqual(first.range);
+    samples.push(drag.medianMs);
+  }
+  return { range: first.range, samples, medianMs: samples.toSorted((a, b) => a - b)[1]! };
+}
+
 test("dragging in a large file after visiting Markdown and hiding an Agent search", async ({ page }, info) => {
   test.slow();
   await page.goto("/");
@@ -67,8 +79,7 @@ test("dragging in a large file after visiting Markdown and hiding an Agent searc
       );
     await (await import(contribPath)).editorService().openFile(path, { selection: { line: 304, col: 4 }, focus: true });
   }, source);
-  const baseline = await dragSelection(page);
-  expect(baseline.range).toEqual(baseline.expected);
+  const baseline = await measureDrag(page);
 
   await page.getByRole("treeitem", { name: "README.md", exact: true }).dblclick();
   await expect(page.getByRole("document", { name: "Markdown preview" })).toBeVisible();
@@ -89,7 +100,7 @@ test("dragging in a large file after visiting Markdown and hiding an Agent searc
   const hits = () => page.evaluate(() => CSS.highlights.get("agent-find")?.size ?? 0);
   await expect.poll(hits).toBeGreaterThan(0);
   const count = await hits();
-  const visible = await dragSelection(page);
+  const visible = await measureDrag(page);
   expect(visible.range).toEqual(baseline.range);
   expect(await hits()).toBe(count);
 
@@ -98,13 +109,13 @@ test("dragging in a large file after visiting Markdown and hiding an Agent searc
     (await import(module)).toolWindowService().hide("agents");
   });
   await expect.poll(() => page.evaluate(() => CSS.highlights.size)).toBe(0);
-  const hidden = await dragSelection(page);
+  const hidden = await measureDrag(page);
   expect(hidden.range).toEqual(baseline.range);
   await info.attach("drag-frame-medians.json", {
-    body: JSON.stringify({ fresh: baseline.medianMs, visible: visible.medianMs, hidden: hidden.medianMs }),
+    body: JSON.stringify({ fresh: baseline, visible, hidden }),
     contentType: "application/json",
   });
-  // Compare on the same runner. Allow scheduling noise while catching a return of the 2–3x slowdown.
+  // Compare repeated drags on the same runner so a scheduling burst cannot determine an entire scenario.
   expect(visible.medianMs).toBeLessThan(baseline.medianMs * 1.75 + 5);
   expect(hidden.medianMs).toBeLessThan(baseline.medianMs * 1.6 + 4);
   await page.evaluate(async () => {
