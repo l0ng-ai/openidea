@@ -46,8 +46,13 @@ describe("Main menu appearance setting", () => {
     expect(validateAppearanceExtras({ mainMenuStyle: "toolbar" }).mainMenuStyle).toBe("toolbar");
   });
 
-  it.each(["windows", "linux"])("allows turning off the default-on mnemonics on %s", (os) => {
-    usePlatform.setState({ os, framelessTitleBar: true });
+  it.each([
+    ["windows", true],
+    ["linux", true],
+    ["windows", false],
+    ["linux", false],
+  ] as const)("allows turning off the default-on mnemonics on %s (frameless %s)", (os, framelessTitleBar) => {
+    usePlatform.setState({ os, framelessTitleBar });
     render(<UiOptionsGrid />);
     const toggle = screen.getByRole("checkbox", { name: "Enable mnemonics in menu" });
     expect(toggle).toBeChecked();
