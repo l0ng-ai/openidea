@@ -1476,6 +1476,12 @@ impl PluginApi {
         };
         let svg =
             super::icons::read_icon(&self.pkg, Path::new(icon), super::icons::MAX_SVG).map_err(HostError::Invalid)?;
+        if svg.len() > super::icons::MAX_SVG {
+            return Err(HostError::Invalid(format!(
+                "{icon}: sanitized icon larger than {} KiB",
+                super::icons::MAX_SVG >> 10
+            )));
+        }
         Ok(Some(svg))
     }
 
