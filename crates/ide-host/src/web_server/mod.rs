@@ -528,7 +528,8 @@ struct LoginAttempts {
 const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_MAX_FAILURES: u32 = 5;
 /// Upper bound on tracked clients so a flood of spoofed addresses cannot grow
-/// the map without limit; the least recently started windows are dropped.
+/// the map without limit; on overflow the entry whose window started first is
+/// evicted, so every client stays throttled.
 const LOGIN_MAX_TRACKED_CLIENTS: usize = 1024;
 
 impl LoginAttempts {
@@ -546,7 +547,16 @@ impl LoginAttempts {
         // dropped while we are here, which also keeps the map bounded in practice.
         map.retain(|_, (start, _)| start.is_none_or(|s| s.elapsed() < LOGIN_FAILURE_WINDOW));
         if map.len() >= LOGIN_MAX_TRACKED_CLIENTS && !map.contains_key(&client) {
-            return; // Untracked clients fail open rather than evicting a real one.
+            // Full map: evict the client whose window started longest ago (or the
+            // first never-failed entry) rather than dropping the new client, whose
+            // failures must still count towards the lockout.
+            let victim = map
+                .iter()
+                .min_by_key(|(_, (start, _))| start.map(|s| s.elapsed()).unwrap_or(LOGIN_FAILURE_WINDOW))
+                .map(|(ip, _)| *ip);
+            if let Some(victim) = victim {
+                map.remove(&victim);
+            }
         }
         let entry = map.entry(client).or_insert((None, 0));
         if entry.0.is_none_or(|s| s.elapsed() >= LOGIN_FAILURE_WINDOW) {
