@@ -433,6 +433,16 @@ pub fn detach(app: &AppHandle, caller: &str) -> IdeResult<()> {
         if state.groups.lock().group(next.label()).is_some() {
             select(app, next.label(), next.label())?;
         }
+        // Background sync skips hidden full-screen tabs on Windows. Detach reveals one
+        // without going through select, so align it before showing the remaining group.
+        #[cfg(windows)]
+        if let Some(from) = &window
+            && !next.is_visible().unwrap_or(true)
+            && next.is_fullscreen().unwrap_or(false)
+            && let Err(error) = frames::copy_frame(from, &next)
+        {
+            tracing::warn!("cannot align window {} with {caller}: {}", next.label(), error.message);
+        }
         #[cfg(not(target_os = "macos"))]
         next.show().map_err(err)?;
     }
