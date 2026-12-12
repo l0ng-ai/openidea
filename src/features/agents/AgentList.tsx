@@ -39,7 +39,7 @@ import { useSettingsForm } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
 import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
-import { approvalDefaults, cursorModelDefaults, isPerModelOption } from "./composerModel";
+import { approvalDefaults, cursorModelDefaults, isPerModelOption, TASK_ONLY_APPROVAL } from "./composerModel";
 import { providerIcon, slugifyId } from "./model";
 import { useAgents } from "./store";
 import {
@@ -1565,7 +1565,9 @@ export function defaultOptions(
   chosen: Record<string, string>,
   newTaskApprovals: "bypass" | "ask" = "bypass",
 ): AgentConfigOption[] {
-  const baseRaw = agent.config.filter((o) => !isPerModelOption(o) && o.values.length > 1);
+  const baseRaw = agent.config.filter(
+    (o) => o.id !== TASK_ONLY_APPROVAL && !isPerModelOption(o) && o.values.length > 1,
+  );
   const approvals = approvalDefaults(baseRaw, newTaskApprovals);
   const base = baseRaw.map((o) => {
     const policy = approvals[o.id];

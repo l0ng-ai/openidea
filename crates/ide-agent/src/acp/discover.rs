@@ -104,7 +104,7 @@ async fn run_once(
             session_to_close = session_id.map(str::to_owned);
         }
         let mut options = config::options_of(&new);
-        config::add_client_options(launch.base_id(), &mut options);
+        config::add_client_options(spec, &mut options);
         let model_option = options.iter().find(|o| o.category.as_deref() == Some("model"));
         let mut levels = BTreeMap::new();
         let has_config = new.get("configOptions").is_some_and(Value::is_array);
