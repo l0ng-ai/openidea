@@ -330,3 +330,18 @@
   -webkit-user-select: text;
   user-select: text;
 }
+
+:global(:root[data-form-factor="phone"]) {
+  .body {
+    min-width: 0;
+  }
+  .languageHeader,
+  .detailsHeader {
+    flex-wrap: wrap;
+  }
+  .rowMain,
+  .tableMain,
+  .toolbar > button {
+    min-height: var(--h-list-row);
+  }
+}

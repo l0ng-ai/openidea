@@ -429,7 +429,8 @@ export function MobileShell() {
         if (!canGoBack()) return null;
         const layer = isPopupOpen() ? topPopupElement() : active.current;
         if (!layer) return null;
-        const detail = layer.querySelector<HTMLElement>("[data-phone-detail]");
+        const details = layer.querySelectorAll<HTMLElement>("[data-phone-detail]");
+        const detail = details[details.length - 1];
         if (detail) return detail;
         if (layer === active.current) return layer;
         return layer.matches("[data-phone-sheet='page']") ? layer.closest<HTMLElement>("[data-dialog-backdrop]") : null;

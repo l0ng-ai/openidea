@@ -25,6 +25,8 @@ import {
   EmptyState,
   Icon,
   useSheetNav,
+  SheetNavContext,
+  type SheetNav,
   IconButton,
   SearchField,
   showContextMenu,
@@ -302,7 +304,9 @@ export function SettingsLayout() {
         : null,
     [phone, showPage, pageTitle],
   );
-  useSheetNav(sheetNav);
+  // A list inside a page can temporarily own the same Back button and edge swipe.
+  const [detailNav, setDetailNav] = useState<SheetNav | null>(null);
+  useSheetNav(detailNav ?? sheetNav);
   const dirtyPages = useMemo(() => {
     const pages = new Set(Object.values(staged).map((c) => c.page));
     if (Object.keys(stagedSecrets).length) pages.add(SSH_SETTINGS_PAGE);
@@ -418,7 +422,14 @@ export function SettingsLayout() {
 
   // A phone shows the page list, then one page; the dialog's header leads back to the list.
   if (phone) {
-    const detail = showPage && current?.page ? <div className={styles.phonePage}>{page}</div> : null;
+    const detail =
+      showPage && current?.page ? (
+        <SheetNavContext.Provider value={setDetailNav}>
+          <div className={styles.phonePage} data-showing-detail={detailNav ? "" : undefined}>
+            {page}
+          </div>
+        </SheetNavContext.Provider>
+      ) : null;
     return (
       <PhoneStack detail={detail}>
         <div className={styles.phoneList}>{navigation}</div>

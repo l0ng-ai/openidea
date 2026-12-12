@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { expect, stubDesktop, test } from "./fixtures";
 
 test.use({
   hasTouch: true,
@@ -140,4 +140,44 @@ test("reduced motion still tracks the finger without playing a slide on release"
   await touch.up();
   await expect(dialog).toHaveCount(0);
   await expect(page.locator("[data-swiping]")).toHaveCount(0);
+});
+
+test("the edge swipe moves only the innermost Settings detail and restores the skill row", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings", exact: true }).tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("treeitem", { name: "Appearance", exact: true }).tap();
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    window.__ipc.handlers.agent_skills_list = () => [
+      {
+        skill: {
+          name: "verify",
+          description: "Check the app",
+          path: "/skills/verify",
+          source: "workspace",
+          valid: true,
+          warnings: [],
+          alsoIn: [],
+          paths: [],
+        },
+        mode: "auto",
+        origin: "none",
+      },
+    ];
+    const path = "/src/features/settings/model/staging.ts";
+    (await import(/* @vite-ignore */ path)).selectPage("agents.skills");
+  });
+  const row = dialog.getByRole("button", { name: /verify/ });
+  await row.tap();
+  const path = dialog.getByText("/skills/verify", { exact: true });
+  await expect(path).toBeInViewport({ ratio: 0.95 });
+  const touch = await finger(page);
+  await touch.down(5);
+  await touch.move(225);
+  await expect.poll(async () => (await path.boundingBox())!.x).toBeGreaterThan(190);
+  expect((await dialog.locator("[data-phone-detail]").first().boundingBox())!.x).toBe(0);
+  await touch.up();
+  await expect(row).toBeFocused();
+  await expect(path).toHaveCount(0);
 });

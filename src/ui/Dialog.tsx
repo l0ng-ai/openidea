@@ -125,7 +125,7 @@ export interface SheetNav {
   title?: ReactNode;
 }
 
-const SheetNavContext = createContext<(nav: SheetNav | null) => void>(() => {});
+export const SheetNavContext = createContext<(nav: SheetNav | null) => void>(() => {});
 
 /** A dialog's content at a sub-page: on a phone the header's Cancel becomes `‹ backLabel`. */
 export function useSheetNav(nav: SheetNav | null) {
