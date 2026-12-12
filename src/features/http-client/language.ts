@@ -16,7 +16,7 @@ interface State {
   json: boolean | null;
   string: "propertyName" | "string" | null;
   /** Position within the current line's structure. */
-  part: "start" | "url" | "headerValue" | "rest";
+  part: "start" | "url" | "directive" | "headerValue" | "rest";
   /** The request target so far ends in `?` or `&`: an indented line continues it (as `ide-http::parse` reads it). */
   urlOpen: boolean;
 }
@@ -115,6 +115,13 @@ export const httpParser: StreamParser<State> = {
           state.part = "rest";
           return "variableName.definition";
         }
+        // `import` / `run` are keywords; the path or `#name` that follows is an address.
+        // Not matched inside `< {% … %}`: that state returns before the preamble.
+        if (stream.match(/^(?:import|run)(?=\s)/)) {
+          // Not "url": the next line stays the preamble, so a following `run` is still a keyword.
+          state.part = "directive";
+          return "keyword";
+        }
         const method =
           stream.match(new RegExp(`^(${METHODS.join("|")})(?=\\s)`)) ||
           stream.match(/^[A-Z][A-Z0-9_-]*(?=\s+(?:[\w+.-]+:\/\/|[\w.-]+:\d+(?:[/?#]|\s|$)|\/|\{\{))/);
@@ -128,7 +135,7 @@ export const httpParser: StreamParser<State> = {
           return null;
         }
       }
-      if (state.part === "url") return urlToken(stream, state);
+      if (state.part === "url" || state.part === "directive") return urlToken(stream, state);
       // `@name` / `@var` remainder.
       if (stream.match(/^\s*=\s*/)) return "operator";
       if (!stream.match(/^[^{]+/)) stream.next();

@@ -14,6 +14,7 @@ pub mod curl;
 pub mod env;
 pub mod exec;
 pub mod history;
+mod import_run;
 #[cfg(target_os = "macos")]
 mod pac;
 #[cfg(target_os = "macos")]
@@ -26,6 +27,7 @@ pub use body::RequestBody;
 pub use env::Environments;
 pub use exec::{HttpResponse, PreparedRequest};
 pub use history::{History, HistoryEntry, HttpExchange};
+pub use import_run::{RunStep, resolve_run, resolve_run_cancellable};
 pub use parse::HttpRequestBlock;
 pub use script::{GlobalsDelta, HttpPreScriptResult, HttpScriptResult, HttpScriptTest};
 
@@ -44,6 +46,23 @@ pub struct RunInput<'a> {
     pub file: Option<&'a Path>,
     pub root: Option<&'a Path>,
     pub env: Option<&'a str>,
+    /// `(@name=value)` from `run`, closest to the user first. Looked up before every other layer.
+    pub overrides: &'a [(String, String)],
+    /// Folder whose environment files apply. `None` means [`Self::file`].
+    pub env_file: Option<&'a Path>,
+}
+
+impl<'a> RunInput<'a> {
+    /// No `run` overrides; environments load from `file`.
+    pub fn new(
+        text: &'a str,
+        index: u32,
+        file: Option<&'a Path>,
+        root: Option<&'a Path>,
+        env: Option<&'a str>,
+    ) -> Self {
+        Self { text, index, file, root, env, overrides: &[], env_file: None }
+    }
 }
 
 /// Prepared request plus response-handler sources to run after the exchange.
@@ -74,11 +93,21 @@ pub async fn run(
     let file = input.file.map(Path::to_path_buf);
     let root = input.root.map(Path::to_path_buf);
     let env = input.env.map(str::to_owned);
+    let overrides = input.overrides.to_vec();
+    let env_file = input.env_file.map(Path::to_path_buf);
     let globals_prepare = globals.clone();
     let cancel_prepare = cancel.clone();
     let prepared = tokio::task::spawn_blocking(move || {
         prepare_run(
-            &RunInput { text: &text, index, file: file.as_deref(), root: root.as_deref(), env: env.as_deref() },
+            &RunInput {
+                text: &text,
+                index,
+                file: file.as_deref(),
+                root: root.as_deref(),
+                env: env.as_deref(),
+                overrides: &overrides,
+                env_file: env_file.as_deref(),
+            },
             &globals_prepare,
             &cancel_prepare,
         )
@@ -97,7 +126,8 @@ pub async fn execute_prepared(
     globals: &HashMap<String, String>,
     cancel: &CancellationToken,
 ) -> IdeResult<(HttpExchange, GlobalsDelta)> {
-    // A build failure leaves no history entry and applies no pre-request globals.
+    // A request that cannot be built is a preparation error: it stops a `run`, leaves no history
+    // entry and applies nothing its pre-request script set.
     exec::check_sendable(&prepared.request)?;
     let mut exchange = send(prepared.request, file, cancel).await?;
     let mut after = globals.clone();
@@ -205,11 +235,17 @@ fn prepare_unchecked(
     let budget = Rc::new(budget::Budget::unlimited(cancel));
     budget.check()?;
     let parsed = parse::parse_cancellable(input.text, cancel)?;
-    let raw = parsed
-        .requests
+    let entry = parsed
+        .entries
         .get(input.index as usize)
         .ok_or_else(|| IdeError::not_found(format!("no request #{}", input.index + 1)))?;
-    let envs = Environments::load_with_budget(input.file, input.root, &budget)?;
+    let raw = match entry {
+        parse::Entry::Run(run) => {
+            return Err(IdeError::invalid(format!("line {} is a run directive, not a request", run.block.line + 1)));
+        }
+        parse::Entry::Request(raw) => raw,
+    };
+    let envs = Environments::load_with_budget(input.env_file.or(input.file), input.root, &budget)?;
     let file_dir = input.file.and_then(Path::parent);
     // An unsaved buffer has no folder of its own: its handler files are the project's.
     let base_dir = file_dir.or(input.root).map(Path::to_path_buf);
@@ -233,6 +269,7 @@ fn prepare_unchecked(
             globals,
             dynamic: &dynamic,
             base_dir: base_dir.as_deref(),
+            overrides: input.overrides,
             budget: Rc::clone(&budget),
         })
         .map_err(|error| match error {
@@ -254,6 +291,7 @@ fn prepare_unchecked(
             base_dir: file_dir,
             request_vars: &request_vars,
             dynamic: &dynamic,
+            overrides: input.overrides,
         },
     )?;
     budget.check()?;
@@ -331,8 +369,8 @@ fn load_pre_scripts(
 /// Raw `< file` include paths of request `index` of `text`, as written (unsubstituted).
 pub fn body_files(text: &str, index: u32) -> Vec<String> {
     let Ok(parsed) = parse::parse(text) else { return Vec::new() };
-    match parsed.requests.get(index as usize) {
-        Some(request) => request
+    match parsed.entries.get(index as usize) {
+        Some(parse::Entry::Request(request)) => request
             .body
             .iter()
             .filter_map(|part| match part {
@@ -340,7 +378,7 @@ pub fn body_files(text: &str, index: u32) -> Vec<String> {
                 parse::BodyPart::Text(_) => None,
             })
             .collect(),
-        None => Vec::new(),
+        _ => Vec::new(),
     }
 }
 

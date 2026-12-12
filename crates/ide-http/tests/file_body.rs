@@ -59,7 +59,7 @@ async fn run(dir: &Path, text: &str, responses: Vec<&'static str>) -> (HttpExcha
     let text = format!("@url = http://{}\n{text}", listener.local_addr().unwrap());
     let server = tokio::spawn(serve(listener, responses));
     let file = dir.join("requests.http");
-    let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(dir), env: None };
+    let input = RunInput::new(&text, 0, Some(&file), Some(dir), None);
     let cancel = CancellationToken::new();
     tokio::time::timeout(Duration::from_secs(10), async {
         let exchange = ide_http::run(input, &Default::default(), &cancel).await.unwrap().0;
@@ -146,8 +146,7 @@ fn a_saved_text_body_still_loads() {
 
 fn to_curl(dir: &Path, text: &str) -> String {
     let file = dir.join("requests.http");
-    ide_http::curl(&RunInput { text, index: 0, file: Some(&file), root: Some(dir), env: None }, &Default::default())
-        .unwrap()
+    ide_http::curl(&RunInput::new(text, 0, Some(&file), Some(dir), None), &Default::default()).unwrap()
 }
 
 #[test]
@@ -178,9 +177,7 @@ client.global.set("nonce", "new");
 GET https://example.com/q?signature={{sig}}
 "#;
     let file = dir.path().join("requests.http");
-    let command =
-        ide_http::curl(&RunInput { text, index: 0, file: Some(&file), root: Some(dir.path()), env: None }, &globals)
-            .unwrap();
+    let command = ide_http::curl(&RunInput::new(text, 0, Some(&file), Some(dir.path()), None), &globals).unwrap();
     assert!(command.contains("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"), "{command}");
     assert_eq!(globals.get("nonce").map(String::as_str), Some("old"));
 }
@@ -197,7 +194,7 @@ fn curl_rejects_a_script_outside_the_project_without_running_it() {
     let text = "< {%\nclient.log(\"ran\");\n%}\n< ../../x.js\nGET https://example.com/\n";
     let file = root.join("requests.http");
     let err = match ide_http::curl(
-        &RunInput { text, index: 0, file: Some(&file), root: Some(&root), env: None },
+        &RunInput::new(text, 0, Some(&file), Some(&root), None),
         &std::collections::HashMap::new(),
     ) {
         Err(error) => error,

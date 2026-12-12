@@ -30,6 +30,8 @@ pub(crate) struct PreRequestInput<'a> {
     pub globals: &'a HashMap<String, String>,
     pub dynamic: &'a Rc<RefCell<HashMap<String, String>>>,
     pub base_dir: Option<&'a Path>,
+    /// `run` overrides. Visible to `tryGetSubstituted`, not to `request.environment.get`.
+    pub overrides: &'a [(String, String)],
     pub budget: Rc<Budget>,
 }
 
@@ -84,6 +86,7 @@ struct Snap {
     file_vars: Vec<(String, String)>,
     env: Rc<HashMap<String, String>>,
     env_first: bool,
+    overrides: Vec<(String, String)>,
     dynamic: Rc<RefCell<HashMap<String, String>>>,
     base_dir: Option<PathBuf>,
     method: String,
@@ -94,7 +97,13 @@ struct Snap {
 
 pub(crate) fn run_pre_request(input: &PreRequestInput<'_>) -> Result<PreRequestOutcome, PreRequestError> {
     let variables = input.globals.iter().chain(input.env).map(|entry| entry_size(Some(entry))).sum::<usize>();
-    let pairs = input.file_vars.iter().chain(input.headers).map(|(k, v)| entry_size(Some((k, v)))).sum::<usize>();
+    let pairs = input
+        .file_vars
+        .iter()
+        .chain(input.headers)
+        .chain(input.overrides)
+        .map(|(k, v)| entry_size(Some((k, v))))
+        .sum::<usize>();
     let body = input
         .body
         .iter()
@@ -119,6 +128,7 @@ pub(crate) fn run_pre_request(input: &PreRequestInput<'_>) -> Result<PreRequestO
         file_vars: input.file_vars.to_vec(),
         env: Rc::new(input.env.clone()),
         env_first: input.env_first,
+        overrides: input.overrides.to_vec(),
         dynamic: Rc::clone(input.dynamic),
         base_dir: input.base_dir.map(Path::to_path_buf),
         method: input.method.to_owned(),
@@ -154,8 +164,14 @@ pub(crate) fn run_http_pre_request(
     cancel: &CancellationToken,
 ) -> Result<PreRequestOutcome, PreRequestError> {
     let parsed = crate::parse::parse(text).map_err(|error| PreRequestError::Failed(error.message))?;
-    let raw =
-        parsed.requests.first().ok_or_else(|| PreRequestError::Failed("pre-request script: no request".into()))?;
+    let raw = parsed
+        .entries
+        .iter()
+        .find_map(|entry| match entry {
+            crate::parse::Entry::Request(request) => Some(request),
+            crate::parse::Entry::Run(_) => None,
+        })
+        .ok_or_else(|| PreRequestError::Failed("pre-request script: no request".into()))?;
     let dynamic = Rc::new(RefCell::new(HashMap::new()));
     let scripts: Vec<_> = raw
         .pre_scripts
@@ -179,6 +195,7 @@ pub(crate) fn run_http_pre_request(
         globals,
         dynamic: &dynamic,
         base_dir,
+        overrides: &[],
         budget: Rc::new(Budget::new(cancel)),
     })
 }
@@ -407,6 +424,7 @@ fn with_resolver<T>(
         request_vars: &live.request_vars,
         env_first: snap.env_first,
         dynamic: Rc::clone(&snap.dynamic),
+        overrides: &snap.overrides,
         budget: Rc::clone(&live.budget),
     };
     let out = live.budget.temporary(|| f(&resolver));
@@ -734,6 +752,7 @@ fn previews_and_digests_release_temporary_space() {
         globals: &HashMap::new(),
         dynamic: &Default::default(),
         base_dir: None,
+        overrides: &[],
         budget,
     })
     .unwrap();

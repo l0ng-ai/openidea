@@ -33,8 +33,8 @@ fn http_list_requests() -> Tool {
     Tool::new(
         "http_list_requests",
         "Lists the HTTP requests in a project `.http` or `.rest` file (IntelliJ-style HTTP Client).
-Returns each request's 0-based `index`, optional `name`, `method`, URL as written (variables not substituted), and `line`.
-Use `http_run_request` with the same `path` and an `index` to send one.",
+Returns each entry's 0-based `index`, optional `name`, `method`, URL as written (variables not substituted), `line`, and `kind` (`request` or `run`).
+Use `http_run_request` with the same `path` and an `index` to send one request. A `run` entry is not sent by this tool.",
         |call| async move {
             let path = resolve_http_file(&call, &call.str("path")?).await?;
             let text = crate::ops::fs::fs_read_text(&call.host(), call.window(), path).await?;
@@ -47,6 +47,7 @@ Use `http_run_request` with the same `path` and an `index` to send one.",
                         "method": b.method,
                         "url": b.url,
                         "line": b.line,
+                        "kind": b.kind,
                     })
                 })
                 .collect();
@@ -71,8 +72,9 @@ Use `http_run_request` with the same `path` and an `index` to send one.",
                         "method": { "type": "string" },
                         "url": { "type": "string" },
                         "line": { "type": "integer" },
+                        "kind": { "type": "string", "enum": ["request", "run"], "description": "request or run" },
                     },
-                    "required": ["index", "method", "url", "line"],
+                    "required": ["index", "method", "url", "line", "kind"],
                 },
             },
         },
@@ -153,6 +155,11 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             let blocks = ide_http::parse::requests(&text)?;
             let block =
                 blocks.get(index as usize).ok_or_else(|| IdeError::not_found(format!("no request #{}", index + 1)))?;
+            if block.kind == "run" {
+                return Err(IdeError::invalid(
+                    "run is not supported in the HTTP client tool; run the requests it points to one by one",
+                ));
+            }
 
             // An include is read and sent as the request body: keep it inside the project.
             let includes = ide_http::body_files(&text, index);
@@ -173,7 +180,13 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                 .host()
                 .blocking(move || {
                     ide_http::prepare_run(
-                        &ide_http::RunInput { text: &text_prepare, index, file: Some(&path_prepare), root: Some(&root), env: env_prepare.as_deref() },
+                        &ide_http::RunInput::new(
+                            &text_prepare,
+                            index,
+                            Some(&path_prepare),
+                            Some(&root),
+                            env_prepare.as_deref(),
+                        ),
                         &globals_prepare,
                         &cancel_prepare,
                     )

@@ -22,6 +22,7 @@ pub async fn http_environments(host: &Host, window: &str, path: Option<IpcPath>)
 
 /// Sends request `index` of `text` (the editor buffer of `path`) and records
 /// the exchange in the response history. Cancel with `cancel_request(request)`.
+#[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn http_execute(
     host: &Host,
@@ -31,12 +32,16 @@ pub async fn http_execute(
     text: String,
     index: u32,
     env: Option<String>,
+    env_path: Option<IpcPath>,
+    overrides: Vec<(String, String)>,
 ) -> IdeResult<HttpExchange> {
     let project = host.project(window)?;
     let cancel = host.begin_request(request);
     let root = project.root.clone();
     let globals = project.http_globals.lock().clone();
     let path_prepare = path.clone();
+    let env_path_prepare = env_path;
+    let overrides_prepare = overrides;
     let globals_prepare = globals.clone();
     let cancel_prepare = cancel.clone();
     // Scripts run on the blocking pool. The globals lock is not held across the send.
@@ -49,6 +54,8 @@ pub async fn http_execute(
                     file: path_prepare.as_deref(),
                     root: Some(&root),
                     env: env.as_deref(),
+                    overrides: &overrides_prepare,
+                    env_file: env_path_prepare.as_deref(),
                 },
                 &globals_prepare,
                 &cancel_prepare,
@@ -101,13 +108,7 @@ pub async fn http_curl(
     let globals = host.project(window).map(|p| p.http_globals.lock().clone()).unwrap_or_default();
     blocking(move || {
         ide_http::curl(
-            &ide_http::RunInput {
-                text: &text,
-                index,
-                file: path.as_deref(),
-                root: root.as_deref(),
-                env: env.as_deref(),
-            },
+            &ide_http::RunInput::new(&text, index, path.as_deref(), root.as_deref(), env.as_deref()),
             &globals,
         )
     })
@@ -151,7 +152,9 @@ mod tests {
         let host = Host::new(HostConfig::for_test(tmp.path()));
         host.open_project("main", &root).unwrap();
         let exchange =
-            http_execute(&host, "main", RequestId::next(), Some(file.as_path().into()), text, 0, None).await.unwrap();
+            http_execute(&host, "main", RequestId::next(), Some(file.as_path().into()), text, 0, None, None, vec![])
+                .await
+                .unwrap();
         assert_eq!(exchange.response.as_ref().map(|response| response.status), Some(200));
         let globals = host.project("main").unwrap().http_globals.lock().clone();
         assert_eq!(globals.get("fromPre").map(String::as_str), Some("1"));
@@ -170,11 +173,101 @@ mod tests {
         let host = Host::new(HostConfig::for_test(tmp.path()));
         host.open_project("main", &root).unwrap();
         let path = Some(file.as_path().into());
-        let error = http_execute(&host, "main", RequestId::next(), path, text, 0, None).await.unwrap_err();
+        let error =
+            http_execute(&host, "main", RequestId::next(), path, text, 0, None, None, vec![]).await.unwrap_err();
         assert!(error.message.contains("no key"), "{}", error.message);
         let project = host.project("main").unwrap();
         assert!(project.http_history.list().is_empty());
         assert!(project.http_globals.lock().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_run_steps_returns_steps_without_sending() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("auth.http"), "### login\nGET http://127.0.0.1:9/login\n").unwrap();
+        let text = "import ./auth.http\nrun #login\n".to_owned();
+        let orders = root.join("orders.http");
+        std::fs::write(&orders, &text).unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        host.open_project("main", &root).unwrap();
+        let steps =
+            http_run_steps(&host, "main", RequestId::next(), Some(orders.as_path().into()), text, 0).await.unwrap();
+        assert_eq!(steps.len(), 1);
+        assert!(steps[0].text.contains("/login"), "{}", steps[0].text);
+        assert!(steps[0].file.ends_with("auth.http"));
+        assert!(steps[0].overrides.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_run_steps_honours_stop_before_dispatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let request = RequestId::next();
+        host.cancel_request(request);
+        let error = http_run_steps(&host, "main", request, None, "run missing.http".into(), 0).await.unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_execute_resolves_environment_from_env_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let caller = root.join("caller");
+        let leaf = root.join("leaf");
+        std::fs::create_dir_all(&caller).unwrap();
+        std::fs::create_dir_all(&leaf).unwrap();
+        std::fs::write(caller.join("http-client.env.json"), r#"{"dev":{"host":"from-caller"}}"#).unwrap();
+        std::fs::write(leaf.join("http-client.env.json"), r#"{"dev":{"host":"from-leaf"}}"#).unwrap();
+        let env_file = caller.join("orders.http");
+        std::fs::write(&env_file, "GET https://example.test/\n").unwrap();
+        let file = leaf.join("leaf.http");
+        let text = "GET https://{{host}}.invalid/leaf\n".to_owned();
+        std::fs::write(&file, &text).unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        host.open_project("main", &root).unwrap();
+        let exchange = http_execute(
+            &host,
+            "main",
+            RequestId::next(),
+            Some(file.as_path().into()),
+            text,
+            0,
+            Some("dev".into()),
+            Some(env_file.as_path().into()),
+            vec![],
+        )
+        .await
+        .unwrap();
+        assert!(exchange.request.url.contains("from-caller"), "{}", exchange.request.url);
+        assert!(!exchange.request.url.contains("from-leaf"), "{}", exchange.request.url);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_execute_with_overrides_substitutes_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.http");
+        let text = "GET https://{{host}}.invalid/x\n".to_owned();
+        std::fs::write(&file, &text).unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        host.open_project("main", &root).unwrap();
+        let exchange = http_execute(
+            &host,
+            "main",
+            RequestId::next(),
+            Some(file.as_path().into()),
+            text,
+            0,
+            None,
+            None,
+            vec![("host".into(), "override.test".into())],
+        )
+        .await
+        .unwrap();
+        assert_eq!(exchange.request.url, "https://override.test.invalid/x");
     }
 }
 
@@ -193,6 +286,26 @@ pub async fn http_variable_definitions(
     blocking(move || Ok(ide_http::env::variable_definitions(&path, root.as_deref(), &name, env.as_deref()))).await
 }
 
+/// Expands the `run` directive at `index` into the requests it sends. Does not send them.
+/// File reads happen on the blocking pool.
+#[command(trust = trusted)]
+pub async fn http_run_steps(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    path: Option<IpcPath>,
+    text: String,
+    index: u32,
+) -> IdeResult<Vec<ide_http::RunStep>> {
+    let root = root(host, window);
+    let cancel = host.begin_request(request);
+    let result =
+        blocking(move || ide_http::resolve_run_cancellable(path.as_deref(), &text, index, root.as_deref(), &cancel))
+            .await;
+    host.end_request(request);
+    result
+}
+
 ide_command::domain!(
     http: http_curl,
     http_environment_file,
@@ -201,5 +314,6 @@ ide_command::domain!(
     http_history,
     http_history_clear,
     http_history_get,
+    http_run_steps,
     http_variable_definitions,
 );

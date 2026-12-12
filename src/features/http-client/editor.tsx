@@ -8,13 +8,16 @@ import { EditorView, GutterMarker, ViewPlugin, gutter, showPanel, type Panel, ty
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { CONTRIBUTED_FORMAT, mapLineStart, type EditorDocContext } from "@/editor/api";
+import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { HttpRequestBlock } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
+import { notifications } from "@/workbench/contributions";
 import { IconButton, Select, gutterIconMarkup, showContextMenu, T } from "@/ui";
 import {
   cancelRunning,
+  copyAsCurl,
   loadEnvironments,
   notifySendFailed,
   parseRequests,
@@ -25,6 +28,7 @@ import {
   useHttpClient,
 } from "./store";
 import { httpBodyFormatter } from "./bodyFormat";
+import { isDirectivePosition } from "./scriptScan";
 import styles from "./HttpClient.module.css";
 
 export const HTTP_LANGUAGE = "http";
@@ -75,7 +79,7 @@ export async function refreshRequests(view: EditorView): Promise<void> {
 }
 
 /** [`refreshRequests`] for something the user asked for: a file that does not parse says why. */
-export async function refreshForAction(view: EditorView): Promise<boolean> {
+async function refreshForAction(view: EditorView): Promise<boolean> {
   try {
     await refreshRequests(view);
     return true;
@@ -97,15 +101,67 @@ class RequestMarker extends GutterMarker {
     );
   }
   override toDOM(): Node {
-    const el = document.createElement("div");
-    el.className = styles.runMarker ?? "";
-    const label = this.request.name ?? `${this.request.method} ${this.request.url}`;
-    el.title = `Run '${label}'`;
-    el.setAttribute("role", "button");
-    el.setAttribute("aria-label", el.title);
-    el.innerHTML = gutterIconMarkup("gutter-run") ?? "";
-    return el;
+    return runGutterButton(this.request);
   }
+}
+
+/** `import path.http` / `import path.rest` on its own line. A JavaScript `import` is not one. */
+export function isImportDirectiveLine(line: string): boolean {
+  const path = /^\s*import\s+(\S+)\s*$/.exec(line)?.[1];
+  return !!path && /\.(?:http|rest)$/i.test(path);
+}
+
+/** Gutter button for a request or a `run` line. The label is `name`, or `METHOD url`. */
+export function runGutterButton(request: { name: string | null; method: string; url: string }): HTMLElement {
+  const el = document.createElement("button");
+  el.type = "button";
+  // ⌘Enter runs from the keyboard; a tab stop per request would sit between the gutter and the text.
+  el.tabIndex = -1;
+  el.className = styles.runMarker ?? "";
+  const name = request.name ?? `${request.method} ${request.url}`;
+  el.title = tx`Run '${name}'`;
+  el.setAttribute("aria-label", el.title);
+  el.innerHTML = gutterIconMarkup("gutter-run") ?? "";
+  return el;
+}
+
+/** ⌘Enter. An `import` line runs nothing; a `run` line runs that directive. */
+export async function runAtCaret(view: EditorView, path: string | null): Promise<void> {
+  if (!(await refreshForAction(view))) return;
+  const line = view.state.doc.lineAt(view.state.selection.main.head);
+  if (isImportDirectiveLine(line.text) && isDirectivePosition(view.state.doc.iterLines(), line.number)) {
+    notifications().notify({
+      level: "info",
+      title: tx("Place the caret on a request or a run line"),
+      key: "http-run",
+    });
+    return;
+  }
+  const request = requestAtCaret(view);
+  if (!request) {
+    notifications().notify({
+      level: "info",
+      title: "No HTTP request at the caret",
+      key: "http-run",
+    });
+    return;
+  }
+  await runRequest(path, view.state.doc.toString(), request.index);
+}
+
+/** Convert to cURL and Copy at the caret. A `run` line reports the prepare error and copies nothing. */
+export async function copyAtCaret(view: EditorView, path: string | null): Promise<void> {
+  if (!(await refreshForAction(view))) return;
+  const request = requestAtCaret(view);
+  if (!request) {
+    notifications().notify({
+      level: "info",
+      title: "No HTTP request at the caret",
+      key: "http-run",
+    });
+    return;
+  }
+  await copyAsCurl(path, view.state.doc.toString(), request.index);
 }
 
 function markers(state: EditorState): RangeSet<GutterMarker> {
@@ -181,7 +237,11 @@ function toolbarPanel(path: string | null) {
     const dom = document.createElement("div");
     const root = createRoot(dom);
     root.render(<Toolbar path={path} view={view} />);
-    return { dom, top: true, destroy: () => queueMicrotask(() => root.unmount()) };
+    return {
+      dom,
+      top: true,
+      destroy: () => queueMicrotask(() => root.unmount()),
+    };
   };
 }
 
@@ -200,7 +260,10 @@ const curlPaste = EditorView.domEventHandlers({
       .catch(() => null)
       .then((request) => {
         if (view.state.doc !== doc) return;
-        view.dispatch(view.state.replaceSelection(request ?? text), { scrollIntoView: true, userEvent: "input.paste" });
+        view.dispatch(view.state.replaceSelection(request ?? text), {
+          scrollIntoView: true,
+          userEvent: "input.paste",
+        });
       });
     return true;
   },
@@ -241,7 +304,17 @@ export function httpEditorExtension(ctx: EditorDocContext): Extension {
       class: `${styles.runGutter} cm-openidea-gutter-http`,
       markers: (view) => markers(view.state),
       initialSpacer: () =>
-        new RequestMarker({ index: 0, name: null, method: "", url: "", line: 0, startLine: 0, endLine: 0, pos: 0 }),
+        new RequestMarker({
+          index: 0,
+          name: null,
+          method: "",
+          url: "",
+          line: 0,
+          startLine: 0,
+          endLine: 0,
+          kind: "request",
+          pos: 0,
+        }),
       domEventHandlers: {
         mousedown: (view, block, event) => {
           const r = view.state.field(requestsField).find((x) => x.pos === block.from);

@@ -10,6 +10,7 @@ import {
   type HttpRequestBlock,
   type HttpScriptResult,
   type RequestId,
+  type RunStep,
 } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { writeClipboardText } from "@/platform/clipboard";
@@ -186,7 +187,7 @@ export function notifySendFailed(e: unknown) {
   });
 }
 
-/** Stop or a newer launch cancels preparation and any remaining requests. */
+/** The latest launch. Stop, or a newer one, marks it so a `run` sends nothing further. */
 let launch = { stopped: false };
 
 function startLaunch(path: string | null, index: number) {
@@ -197,23 +198,28 @@ function startLaunch(path: string | null, index: number) {
   return mine;
 }
 
+/** One request. `envPath` is the file whose environment applies (`null`: this file). */
 async function sendRequest(
   path: string | null,
   text: string,
   index: number,
   env: string | null,
-  pending: HttpRequestBlock,
+  envPath: string | null,
+  overrides: [string, string][],
+  running: { path: string | null; index: number },
+  pending?: { method: string; url: string },
 ): Promise<boolean> {
   const request = nextRequestId();
   useHttpClient.setState({
-    running: { path, index, request, method: pending.method, url: pending.url },
+    running: { path: running.path, index: running.index, request, method: pending?.method, url: pending?.url },
   });
   showServiceView(SERVICE_VIEW, false);
   try {
     const generation = projectGeneration;
-    const ex = await call(commands.httpExecute(request, path, text, index, env));
+    const ex = await call(commands.httpExecute(request, path, text, index, env, envPath, overrides));
     if (generation !== projectGeneration) return false;
     rememberSent(ex);
+    // A transport error is recorded on the exchange and does not stop a `run`.
     return true;
   } catch (e) {
     notifySendFailed(e);
@@ -230,7 +236,49 @@ async function environmentFor(
   return batchEnvironment === undefined ? effectiveEnvironment(path) : batchEnvironment;
 }
 
-/** One launch covers preparation and every send until Run All finishes. */
+/** Expands a `run` and sends each step. `running` stays on the caller's file and line. */
+async function runDirective(
+  path: string | null,
+  text: string,
+  index: number,
+  batchEnvironment: string | null | undefined,
+  mine: { stopped: boolean },
+): Promise<boolean> {
+  const request = nextRequestId();
+  useHttpClient.setState({ running: { path, index, request } });
+  let steps: RunStep[];
+  try {
+    steps = await call(commands.httpRunSteps(request, path, text, index));
+  } catch (e) {
+    if (!mine.stopped) notifySendFailed(e);
+    return false;
+  }
+  if (mine.stopped) return false;
+  const env = await environmentFor(path, batchEnvironment);
+  for (const step of steps) {
+    if (mine.stopped) return false;
+    // oxlint-disable-next-line no-await-in-loop -- the pending line needs this step's method before it is sent
+    const blocks = await parseRequests(step.text).catch(() => []);
+    if (mine.stopped) return false;
+    const block = blocks.find((item) => item.index === step.index);
+    // oxlint-disable-next-line no-await-in-loop -- steps run in order; a failure stops the rest
+    const sent = await sendRequest(
+      step.file,
+      step.text,
+      step.index,
+      env,
+      path,
+      step.overrides,
+      { path, index },
+      block ? { method: block.method, url: block.url } : undefined,
+    );
+    // A step that answered as Stop was pressed still ends the run.
+    if (!sent || mine.stopped) return false;
+  }
+  return !mine.stopped;
+}
+
+/** The same launch owns preparation, expansion and every send until the batch ends. */
 async function runSelection(
   path: string | null,
   text: string,
@@ -250,11 +298,17 @@ async function runSelection(
     for (const block of blocks) {
       if (index !== undefined && index !== block.index) continue;
       if (mine.stopped) return false;
-      // oxlint-disable-next-line no-await-in-loop -- load only for an individual request
-      const env = await environmentFor(path, batchEnvironment);
-      if (mine.stopped) return false;
-      // oxlint-disable-next-line no-await-in-loop -- preserve request order
-      if (!(await sendRequest(path, text, block.index, env, block))) return false;
+      if (block.kind === "run") {
+        // oxlint-disable-next-line no-await-in-loop -- entries run sequentially
+        if (!(await runDirective(path, text, block.index, batchEnvironment, mine))) return false;
+      } else {
+        // oxlint-disable-next-line no-await-in-loop -- load only for an individual request
+        const env = await environmentFor(path, batchEnvironment);
+        if (mine.stopped) return false;
+        // oxlint-disable-next-line no-await-in-loop -- preserve request order
+        if (!(await sendRequest(path, text, block.index, env, null, [], { path, index: block.index }, block)))
+          return false;
+      }
     }
     return !mine.stopped && (index === undefined || blocks.some((b) => b.index === index));
   } catch (e) {

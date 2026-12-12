@@ -27,3 +27,27 @@ describe("fileReferenceAt", () => {
     expect(at(1, 6)).toBeNull();
   });
 });
+
+const directives = Text.of(["import ./auth.http", "run ./orders.http", "run ./leaf.http (@host=x)", "run #login"]);
+const directiveAt = (line: number, col: number) => fileReferenceAt(directives, directives.line(line).from + col);
+
+describe("import and run paths", () => {
+  it("path after import", () => {
+    expect(directiveAt(1, 10)).toMatchObject({ value: "./auth.http", response: false });
+  });
+
+  it("path after run", () => {
+    expect(directiveAt(2, 6)).toMatchObject({ value: "./orders.http", response: false });
+  });
+
+  it("path before (@…)", () => {
+    const hit = directiveAt(3, 6);
+    expect(hit).toMatchObject({ value: "./leaf.http", response: false });
+    expect(hit?.value).not.toContain("@host");
+    expect(directiveAt(3, "run ./leaf.http ".length)).toBeNull();
+  });
+
+  it("#name is not a path", () => {
+    expect(directiveAt(4, 5)).toBeNull();
+  });
+});

@@ -50,17 +50,18 @@ Content-Type: application/json
 
 在 URL、请求头或请求体中写 `{{name}}`。选择了环境时，按以下顺序查找：
 
-1. `http-client.private.env.json` 中所选环境。
-2. `http-client.env.json` 中所选环境。
-3. 私有文件中的 `$shared`，然后是公共文件中的 `$shared`。
-4. `client.global`，由请求前脚本或响应处理脚本设置。
-5. 文件变量：`@name = value` 行。对整个文件生效，后定义的覆盖先定义的。
-6. `request.variables`，由请求前脚本设置，只对这一次请求有效。
-7. 动态变量（`{{$uuid}}`、`{{$timestamp}}` 以及下面列出的其他变量）。
+1. 通过 `run` 启动时，启动这次运行的 `run` 行上的 `(@name=value)` 覆盖。
+2. `http-client.private.env.json` 中所选环境。
+3. `http-client.env.json` 中所选环境。
+4. 私有文件中的 `$shared`，然后是公共文件中的 `$shared`。
+5. `client.global`，由请求前脚本或响应处理脚本设置。
+6. 文件变量：`@name = value` 行。对整个文件生效，后定义的覆盖先定义的。
+7. `request.variables`，由请求前脚本设置，只对这一次请求有效。
+8. 动态变量（`{{$uuid}}`、`{{$timestamp}}` 以及下面列出的其他变量）。
 
-未选择环境时，顺序是 `client.global`、文件变量、私有文件中的 `$shared`、公共文件中的 `$shared`、`request.variables`，然后是动态变量。
+未选择环境时，顺序是 `run` 覆盖、`client.global`、文件变量、私有文件中的 `$shared`、公共文件中的 `$shared`、`request.variables`，然后是动态变量。
 
-先找到的来源生效，因此 所选环境中的值会覆盖同名的文件变量，与 JetBrains HTTP Client 一致。请求前脚本能读到私有环境变量；用 `request.variables` 设置同名变量不会替换 环境变量、`$shared`、`client.global` 或文件变量。
+先找到的来源生效，因此 `run` 覆盖优先于环境，所选环境中的值会覆盖同名的文件变量，与 JetBrains HTTP Client 一致。请求前脚本能读到私有环境变量；用 `request.variables` 设置同名变量不会替换 `run` 覆盖、环境变量、`$shared`、`client.global` 或文件变量。
 
 变量可以引用其他变量。有未解析变量的请求不会发送，错误信息会列出缺少的变量名。用 `<` 插入的文件中的变量不会替换。
 
@@ -87,7 +88,8 @@ Content-Type: application/json
 }
 ```
 
-OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根目录，每种文件取离得最近的那个，不同层级的文件不会合并。只使用字符串、数字和布尔值。
+OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根目录，每种文件取离得最近的那个，不同层级的文件不会合并。
+通过 `run` 启动的请求，包括嵌套的 `run`，改为从你启动 `run` 或运行全部的那个文件所在目录向上查找。只使用字符串、数字和布尔值。
 
 在编辑器工具栏的 **运行环境：** 中选择环境（**无环境** 或某个环境名），选择按文件记住。修改环境文件后点击 **重新加载环境**。
 
@@ -205,7 +207,7 @@ GET https://example.test/items?timestamp={{ts}}&signature={{sig}}
 
 第一个 `%}` 即结束请求前脚本块。在请求行下方，请将结束标记单独放在一行。为避免将脚本内容作为请求体发送，注释中的结束标记可能导致文件解析失败。该行 `%}` 之后不能再有内容，脚本中也不能有以 `###` 开头的行，否则整个文件会报错。如果后面的行再次出现结束标记，却没有新的开始标记，脚本内容可能会被当成请求，整个文件也会报错。含有分隔符字面量的脚本请放到单独的文件中。
 
-即使 URL 以 `?` 或 `&` 结尾，下一行缩进的脚本也不会拼入 URL。请求行下方的 `< {% … %}` 块会被跳过，`> {% … %}` 块会作为响应处理脚本。请求行上方的响应处理脚本会被整个忽略。
+即使 URL 以 `?` 或 `&` 结尾，下一行缩进的脚本也不会拼入 URL。请求行下方的 `< {% … %}` 块会被跳过，`> {% … %}` 块会作为响应处理脚本。请求行上方的响应处理脚本会被整个忽略，其中形似 `run` 或 `import` 的行也不会执行。
 
 `< scripts/sign.js` 则运行该文件。多个脚本按顺序执行。`client.exit()` 只停止调用它的那个脚本，同一请求后面的脚本仍会运行。
 
@@ -249,9 +251,62 @@ Authorization: Bearer {{access_token}}
 
 脚本中支持：`client.global.set` / `get` / `clear` / `clearAll` / `isEmpty`、`client.test`、`client.assert`、`client.log`、`client.exit`、`console.log`，以及 `response.status`、`response.body`（JSON 内容类型时解析为对象）、`response.headers.valueOf` / `valuesOf`、`response.contentType.mimeType` / `charset`。内联 `> {% … %}` 和 `> file.js` 都可以。全局变量在项目会话内有效（关闭项目或重启 IDE 后清空），查找顺序见上面的「变量」。
 
+## 导入与 run
+
+`import` 让另一个 `.http` 或 `.rest` 文件里的命名请求可以在当前文件使用。`run` 发送这些请求，或发送一个文件里的全部请求，而不必离开正在编辑的文件。
+
+`import` 写在文件开头、第一个 `###` 之前，一行一个路径。路径相对于写这行的文件，不加引号，并以 `.http` 或 `.rest` 结尾。JavaScript 的 `import { sign } from "sign"` 不是这条指令。第一个 `###` 之后的 `import` 会让这个文件里的任何 `run` 在发送前失败。
+
+```http orders.http
+import ./auth.http
+
+run #login (@host=localhost:8080)
+
+###
+GET {{host}}/orders
+Authorization: Bearer {{token}}
+```
+
+```http auth.http
+### login
+POST {{host}}/login
+Content-Type: application/json
+
+{
+  "user": "demo"
+}
+
+> {%
+client.global.set("token", response.body.token);
+%}
+```
+
+`run #login` 只发送名为 `login` 的那一个请求。名字来自 `# @name`、`// @name`，或 `###` 后面的标题，并且区分大小写，所以 `# @name Login` 不是 `login`。OpenIDEA 在当前文件和当前文件直接 `import` 的文件里查找，不会再到那些文件的 `import` 里找：请直接导入定义这个名字的文件。`run ./auth.http` 按顺序发送该文件里的每个请求，并继续展开其中的 `run`。
+
+展开后如果请求和 `run` 行合计超过 1000 条，或文本超过 64 MB，发送前就会报错。只统计同时保留的文本，包括启动文件、中间文件、导入的文件、各步骤保留的文件副本和变量覆盖值。准备 Run All 和展开文件时也可以按 Stop 取消。
+
+同一个名字出现多次（包括同一文件里两次，或当前文件和导入文件各一次）会报错，并列出每一处 `file:line`。此时不会发送任何请求。
+
+`run` 行上的 `(@name=value, @other=value)` 只对这一次运行有效，并且高于其他所有变量来源，包括环境。嵌套的 `run` 上，外层的值优先。值里的 `{{var}}` 会替换，但不会用覆盖层自己的值。请求前脚本的 `request.environment.get` 仍然读取所选环境和 `$shared`，不读取这些覆盖；`tryGetSubstituted` 能读到覆盖。
+
+通过 `run` 启动的请求，包括嵌套的 `run`，使用你启动 `run` 或运行全部的那个文件所选的环境。环境文件从那个文件所在目录向上查找。`@name` 留在定义它的文件里：`auth.http` 里的请求看到的是 `auth.http` 的 `@host`，写着 `run` 的文件看不到它。
+
+被导入的文件，以及嵌套 `run` 到达的文件，都从磁盘读取。这些文件在编辑器里尚未保存的修改会被忽略。只有你启动 `run` 或运行全部的那个文件使用编辑器中的文本。`client.global` 在整个项目会话里共享，因此登录请求的处理脚本设置的 token 对之后任何文件里的请求都可见。
+
+路径必须留在项目内。`import` 或 `run` 的路径里有 `{{…}}` 会报错。目标不是 `.http` 或 `.rest` 文件也会报错。文件不存在、路径在项目外、`run` 循环，或 `run` 嵌套超过 8 层，都会在发出第一个请求之前失败。消息会写出文件和指令所在行；循环或嵌套过深还会写出文件链。两个文件互相 `import` 本身不是错误，直到 `run` 形成循环。未保存的文件要先保存，`run` 才能读取其他文件。
+
+`run` 行的边栏按钮，以及光标在该行时的 `⌘Enter`（`Ctrl+Enter`），会运行它。光标在 `import` 行上按 `⌘Enter` 不会发送，并提示把光标放在请求或 `run` 行上。在 `run` 行上使用 **转换为 cURL 并复制** 会提示这不是请求，剪贴板不变。`⌘`-点击（`Ctrl`-点击）`import` 或 `run` 里的路径会打开那个文件；`#name` 和 `(@…)` 尾部不是路径。
+
+请求行之后、同一块里的 `run` 是请求体文本。连续几行 `run` 是各自独立的条目。块里的请求前脚本属于这个块的请求，不属于它上面的 `run`。`run` 发出的每个请求在历史里单独占一行，并记下它被写在哪个文件里。运行全部会在 `run` 所在的位置展开它，然后继续下一条。准备某一步失败时，后面的步骤不再运行；网络错误会被记录，然后继续下一步。停止会取消正在进行的步骤，并且不再运行它后面的步骤。
+
+给智能体用的 HTTP 客户端工具会列出每条记录的 `kind`（`request` 或 `run`）。它不会运行 `run` 记录：请把 `run` 指向的请求逐个运行。
+
 ## 暂不支持
 
 - 用 `>>` / `>>!` 保存响应，以及 `<>` 引用之前的响应（会跳过）。
+- 引用另一个请求的响应，例如 `{{login.response.body.token}}`。请在响应处理脚本里通过 `client.global` 传递这个值。
+- `$auth` 和 `Security` 块。
+- 在被导入文件的 `import` 里查找 `run #name`。请直接导入定义这个名字的文件。
 - 在 `.http` 文件中发送 WebSocket、gRPC 和 GraphQL 请求。GraphQL 在 `.graphql` 文件中有单独的支持。
 - 按请求配置 SSL、客户端证书、关闭重定向和 Cookie 存储。
 - XML 的 DOM API、响应处理脚本中的 Crypto API、shell `exec`，以及 ES 模块 `import`。

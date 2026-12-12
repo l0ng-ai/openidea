@@ -1451,6 +1451,45 @@ async fn http_run_request_script_error_is_a_tool_error_without_logs_or_confirmat
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn mcp_list_includes_kind_run() {
+    let h = Harness::new();
+    // A `run` after the request line is body text. A new `###` starts the directive.
+    std::fs::write(h.root.join("api.http"), "### Health\nGET https://example.test/health\n\n###\nrun #login\n")
+        .unwrap();
+    let listed = h.json("http_list_requests", json!({"path": "api.http"})).await;
+    let requests = listed["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 2, "{listed}");
+    assert_eq!(requests[0]["kind"], "request");
+    assert_eq!(requests[1]["kind"], "run");
+    assert_eq!(requests[1]["method"], "RUN");
+    assert_eq!(requests[1]["url"], "#login");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_run_rejected_without_approval_opens_no_connections() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::fs::write(h.root.join("api.http"), format!("run ./auth.http\nGET http://{addr}/should-not-run\n")).unwrap();
+    h.events.lock().unwrap().clear();
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        h.error("http_run_request", json!({"path": "api.http", "index": 0})),
+    )
+    .await
+    .expect("run waited for confirmation");
+    assert!(
+        error.contains("run is not supported in the HTTP client tool; run the requests it points to one by one"),
+        "{error}"
+    );
+    assert!(h.shown("main").is_empty(), "{:?}", h.shown("main"));
+    let accepted = tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
+    assert!(accepted.is_err(), "run entry opened a connection");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn http_run_request_rejected_does_not_apply_pre_globals() {
     let h = Harness::new();
     h.trust().await;
