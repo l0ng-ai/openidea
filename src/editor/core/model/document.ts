@@ -375,6 +375,7 @@ export class DocModel {
           });
         },
         onSynced: () => this.applyBackendClean(),
+        keepLocalOnResync: () => isUntitledUri(this.path),
         onDiscarded: (reason) => {
           logError(`document ${this.path}: unsaved edits replaced by the file's content`, reason);
           manager.notify({
@@ -823,13 +824,15 @@ export class DocModel {
         });
         if (changes.length) slot.dispatchLocal({ changes, userEvent: "input.save" });
       }
-      await this.sync.whenIdle();
+      const draft = isUntitledUri(this.path);
+      const synced = draft ? await this.sync.flushDraft() : await this.sync.whenIdle();
       if (this.closed) return;
-      if (isUntitledUri(this.path)) {
+      if (draft) {
         // An untitled buffer has no path to write to: autosave is a no-op and
         // an explicit save asks for one (Save As re-points the buffer, or stays
         // dirty on Cancel).
         if (reason === "auto") return;
+        if (!synced) throw new Error(tx("Untitled files were not saved"));
         await this.manager.saveAs(this);
         return;
       }
@@ -1046,6 +1049,7 @@ export class DocumentManager {
               : this.backend.open(path),
           catalog,
         ]);
+        if (this.opening.get(path) !== p) throw new Error("The project changed while opening the document");
         const raced = this.byPath.get(path);
         if (raced) {
           void this.backend.close(info.id);
@@ -1054,11 +1058,17 @@ export class DocumentManager {
         const model = this.withChosenIndent(new DocModel(this, info));
         // The first slot must include the lazy mode, not briefly render plain text.
         await model.loadLanguage();
+        if (this.opening.get(path) !== p) {
+          model.dispose();
+          throw new Error("The project changed while opening the document");
+        }
         this.byPath.set(path, model);
         this.remember(model);
         _emitEditorEvent({ type: "docOpened", doc: model.doc, path, language: info.language });
         return model;
-      })().finally(() => this.opening.delete(path));
+      })().finally(() => {
+        if (this.opening.get(path) === p) this.opening.delete(path);
+      });
       this.opening.set(path, p);
     }
     return p;
@@ -1100,10 +1110,14 @@ export class DocumentManager {
   /**
    * The project closed or another one replaced it: its backend documents are gone, including
    * those kept open without a tab for their unsaved changes (the leave guard already saved or
-   * discarded them). Untitled buffers follow the window and stay.
+   * discarded them). Keep untitled models only when the backend supplies no
+   * carried draft identities, as in older or in-memory backends.
    */
-  releaseProjectDocuments() {
-    for (const model of [...this.byPath.values()]) if (!isUntitledUri(model.path)) this.forget(model);
+  releaseProjectDocuments(keepUntitled = true) {
+    if (!keepUntitled) {
+      for (const path of this.opening.keys()) if (isUntitledUri(path)) this.opening.delete(path);
+    }
+    for (const model of [...this.byPath.values()]) if (!keepUntitled || !isUntitledUri(model.path)) this.forget(model);
   }
 
   private forget(model: DocModel) {

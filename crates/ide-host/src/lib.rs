@@ -47,7 +47,7 @@ mod views;
 pub mod web_server;
 mod xcode_env;
 
-pub use project::{Project, history_retention};
+pub use project::{OpenedProject, Project, history_retention};
 pub use views::ProjectViews;
 
 use ide_core::{CancellationToken, IdeError, IdeResult, RequestId, SharedSink};
@@ -501,7 +501,7 @@ impl Host {
     /// waiting for the event loop (IPC responses, window queries). Use
     /// [`Self::close_project_detached`] there.
     pub fn close_project(&self, window: &str) {
-        if let Some(shutdown) = self.begin_close(window, ide_agent::AgentShutdownReason::WindowClose) {
+        if let Some(shutdown) = self.begin_close(window, ide_agent::AgentShutdownReason::WindowClose, None) {
             self.wait_blocking(shutdown.handle);
         }
     }
@@ -515,7 +515,20 @@ impl Host {
 
     /// Like [`Self::close_project_detached`], recording `reason` on any interrupted agent turn.
     pub fn close_project_detached_with(&self, window: &str, reason: ide_agent::AgentShutdownReason) {
-        if let Some(shutdown) = self.begin_close(window, reason) {
+        self.close_project_in_background(window, reason, None);
+    }
+
+    fn close_project_for_switch(&self, window: &str, carried: &mut project::UntitledBuffers) {
+        self.close_project_in_background(window, ide_agent::AgentShutdownReason::WindowClose, Some(carried));
+    }
+
+    fn close_project_in_background(
+        &self,
+        window: &str,
+        reason: ide_agent::AgentShutdownReason,
+        carried: Option<&mut project::UntitledBuffers>,
+    ) {
+        if let Some(shutdown) = self.begin_close(window, reason, carried) {
             let mut closing = self.closing.lock();
             closing.retain(|entry| !entry.handle.is_finished());
             closing.push(shutdown);
@@ -525,7 +538,12 @@ impl Host {
     /// Detaches the project from `window` synchronously so the caller (including the UI
     /// event-loop thread) never blocks on disk I/O or process shutdown, and returns the
     /// background handle that stops its workers, agents, terminals and processes.
-    fn begin_close(&self, window: &str, agent_reason: ide_agent::AgentShutdownReason) -> Option<DetachedClose> {
+    fn begin_close(
+        &self,
+        window: &str,
+        agent_reason: ide_agent::AgentShutdownReason,
+        carried: Option<&mut project::UntitledBuffers>,
+    ) -> Option<DetachedClose> {
         self.mcp_reports.forget_window(window);
         self.mcp_requests.forget_window(window);
         self.mcp_agent_runs.forget_window(window);
@@ -547,6 +565,11 @@ impl Host {
         if project.views.detach(window) {
             self.leave_project(window, &project);
             return None;
+        }
+        // Only the last view carries drafts out of this registry. Determine that
+        // at detach, so simultaneous departures cannot both skip the transfer.
+        if let Some(carried) = carried {
+            *carried = project.documents.untitled_buffers();
         }
         project.closed.cancel();
         if let Some(plugins) = self.plugin_host() {

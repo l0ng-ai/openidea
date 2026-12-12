@@ -23,7 +23,7 @@ flate2.workspace = true
 tar.workspace = true
 rayon.workspace = true
 
-# Android has no system trash: deletes there are permanent.
+# Android has no system trash: deletes that must be recoverable fail there.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 trash.workspace = true
 
