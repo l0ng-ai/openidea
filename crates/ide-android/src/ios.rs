@@ -121,6 +121,7 @@ pub fn parse_ndjson(line: &str) -> Option<LogcatLine> {
         level: level(&e.message_type),
         tag,
         message: e.event_message,
+        process_name: None,
     })
 }
 
