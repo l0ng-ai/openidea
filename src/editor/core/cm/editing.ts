@@ -263,21 +263,38 @@ export const occurrenceSearch = StateField.define<OccurrenceSearch | null>({
 });
 
 const IDENT = /[\p{L}\p{N}_$]/u;
+const highSurrogate = (unit: number) => unit >= 0xd800 && unit <= 0xdbff;
+const lowSurrogate = (unit: number) => unit >= 0xdc00 && unit <= 0xdfff;
+
+/** UTF-16 offset just past the code point starting at `pos`. */
+const nextCodePoint = (state: EditorState, pos: number) =>
+  pos + (highSurrogate(state.sliceDoc(pos, pos + 1).charCodeAt(0)) ? 2 : 1);
+
+/** UTF-16 offset of the code point before `pos`, or -1 at the document start. */
+const prevCodePoint = (state: EditorState, pos: number) => {
+  if (pos <= 0) return -1;
+  return lowSurrogate(state.sliceDoc(pos - 1, pos).charCodeAt(0)) && pos > 1 ? pos - 2 : pos - 1;
+};
+
+/** Whether the code point starting at `pos` is an identifier character. */
 const identAt = (state: EditorState, pos: number) =>
-  pos >= 0 && pos < state.doc.length && IDENT.test(state.sliceDoc(pos, pos + 1));
+  pos >= 0 && pos < state.doc.length && IDENT.test(state.sliceDoc(pos, nextCodePoint(state, pos)));
 
 /** The identifier at or right before `pos`. */
 export function identifierAt(state: EditorState, pos: number): { from: number; to: number } | null {
+  // A caller may pass an offset inside a surrogate pair; treat it as that code point's start.
+  if (pos > 0 && pos < state.doc.length && lowSurrogate(state.sliceDoc(pos, pos + 1).charCodeAt(0))) pos--;
   let from = pos;
   let to = pos;
-  while (from > 0 && identAt(state, from - 1)) from--;
-  while (to < state.doc.length && identAt(state, to)) to++;
+  for (let p = prevCodePoint(state, from); p >= 0 && identAt(state, p); p = prevCodePoint(state, from)) from = p;
+  while (to < state.doc.length && identAt(state, to)) to = nextCodePoint(state, to);
   return from < to ? { from, to } : null;
 }
 
 function isWholeWord(state: EditorState, from: number, to: number): boolean {
-  if (identAt(state, from - 1) && identAt(state, from)) return false;
-  return !(identAt(state, to) && identAt(state, to - 1));
+  const before = prevCodePoint(state, from);
+  if (before >= 0 && identAt(state, before) && identAt(state, from)) return false;
+  return !(identAt(state, to) && to > 0 && identAt(state, prevCodePoint(state, to)));
 }
 
 /** Case-sensitive matches of `text` from `from` on (whole words only when asked). */

@@ -336,6 +336,45 @@ describe("occurrences", () => {
     nextOccurrence(v);
     expect(show(v)).toBe("[ab] abc [ab] [ab]");
   });
+
+  it("⌃⌘G keeps a supplementary-plane letter inside the word", () => {
+    // U+20BB7 is a surrogate pair; the caret sits between it and 田.
+    const v = make("𠮷|田 田 𠮷田");
+    expect(selectAllOccurrences(v)).toBe(true);
+    expect(show(v)).toBe("[𠮷田] 田 [𠮷田]");
+  });
+
+  it("⌃G selects the whole word from inside a surrogate pair", () => {
+    const v = make("𠮷|田 田 𠮷田");
+    expect(nextOccurrence(v)).toBe("selected");
+    expect(show(v)).toBe("[𠮷田] 田 𠮷田");
+    expect(nextOccurrence(v)).toBe("added");
+    expect(show(v)).toBe("[𠮷田] 田 [𠮷田]");
+  });
+
+  it("does not treat a supplementary-plane letter as a word boundary", () => {
+    const v = make("𠮷a|bc abc 𠮷abc");
+    expect(selectAllOccurrences(v)).toBe(true);
+    expect(show(v)).toBe("[𠮷abc] abc [𠮷abc]");
+  });
+
+  it("keeps BMP names unchanged", () => {
+    const v = make("吉|田 田 吉田");
+    expect(selectAllOccurrences(v)).toBe(true);
+    expect(show(v)).toBe("[吉田] 田 [吉田]");
+  });
+
+  it("keeps a supplementary letter at the start of a word", () => {
+    const v = make("𠮷a|bc abc𠮷 x𠮷abc");
+    expect(selectAllOccurrences(v)).toBe(true);
+    expect(show(v)).toBe("[𠮷abc] abc𠮷 x𠮷abc");
+  });
+
+  it("keeps a supplementary letter at the end of a word", () => {
+    const v = make("ab|c𠮷 𠮷abc abc𠮷");
+    expect(selectAllOccurrences(v)).toBe(true);
+    expect(show(v)).toBe("[abc𠮷] 𠮷abc [abc𠮷]");
+  });
 });
 
 describe("folded lines", () => {
