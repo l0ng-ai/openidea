@@ -64,13 +64,11 @@ function ServerControl() {
       : executeAction("webServer.start").then((ran) => {
           if (!ran) throw new Error("Start Web Server is unavailable");
         });
-    void op
-      .then(done)
-      .catch((e: unknown) => {
-        setError(e instanceof Error ? e.message : String(e));
-        setPending(false);
-        reload();
-      });
+    void op.then(done).catch((e: unknown) => {
+      setError(e instanceof Error ? e.message : String(e));
+      setPending(false);
+      reload();
+    });
   };
   return (
     <>
