@@ -19759,7 +19759,7 @@ export type SyntaxNodeSnapshot = {
 export type TabBadge = "none" | "neutral" | "accent" | "warning" | "danger" | "success";
 
 /**  Where to open a plugin web tab relative to the active editor group (API 1.23). */
-export type TabPlacement = "active" | "splitRight" | "splitBottom";
+export type TabPlacement = "active" | "splitLeft" | "splitRight" | "splitBottom" | "besideLeft" | "besideRight" | "besideBottom";
 
 /**  A sortable table's order: the column and the direction. */
 export type TableSort = {

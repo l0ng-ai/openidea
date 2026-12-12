@@ -121,7 +121,7 @@ function PluginWebTabBody({ inputKey, data }: { inputKey: string; data: PluginWe
   }, [inputKey, data]);
 
   const title = live?.title ?? data.title;
-  const params = live?.params ?? data.params ?? null;
+  const params = live ? live.params : (data.params ?? null);
   const hasCode = plugin?.hasCode ?? false;
   const enabled = plugin?.enabled ?? false;
 

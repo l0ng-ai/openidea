@@ -466,7 +466,8 @@ matching SDK. Plugins for 1.22 and earlier keep working. New in 1.23:
   optional `icon`/`iconDark`, `web`, optional `frames`, `keepAlive`, `restorable`)
   and open any number of keyed editor tabs via `host::open_web_tab(&WebTab)`
   (`views.open-web-tab`) with focus control, split placement (`active`,
-  `split-right`, `split-bottom`), optional JSON `params`, and trailing status
+  `split-left`, `split-right`, `split-bottom`, and adjacent-group `beside-left`,
+  `beside-right`, `beside-bottom`), optional JSON `params`, and trailing status
   dots (`TabBadge`). `host::update_web_tab` updates live tabs (including from
   background timers/WebSockets), `host::close_web_tab` closes a tab by key, and
   `host::post_tab_message` routes messages to one specific tab instance. Inside
@@ -3267,7 +3268,12 @@ restorable = true    # default true: restore open tabs across IDE restarts
 Open, update, message, and close keyed tabs with `host::open_web_tab`,
 `host::update_web_tab`, `host::post_tab_message`, and `host::close_web_tab`:
 reopening the same `(tab_id, key)` focuses the existing tab instead of opening
-a duplicate. `TabPlacement` supports `Active`, `SplitRight`, and `SplitBottom`;
+a duplicate. `TabPlacement` supports `Active`, forced-split `SplitLeft`,
+`SplitRight`, and `SplitBottom` (which always create a new split group even
+when a neighbouring group already exists), and opt-in `BesideLeft`,
+`BesideRight`, and `BesideBottom` (which reuse the spatially adjacent group on
+that side, relocate an already-open copy of the tab into that group instead of
+duplicating it, and split only when no neighbour exists).
 `focus = false` previews a tab while keeping keyboard focus in the sidebar; and
 `TabBadge` renders a trailing status dot (`Neutral`, `Accent`, `Warning`,
 `Danger`, `Success`, or `None`) in the tab strip. Inside the tab page

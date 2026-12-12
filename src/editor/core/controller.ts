@@ -87,6 +87,7 @@ import {
   reopenClosed,
   rotateSplit,
   setActivePane,
+  spatialAdjacentPane,
   splitAtEdge,
   sortTabs,
   splitPane,
@@ -129,7 +130,13 @@ import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import type { DocId, VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
 import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
-import { equalizeSplits, maximizeSplitAxis, resizeSplit, toggleMaximizedInSplit } from "./splitSizes";
+import {
+  equalizeSplits,
+  maximizeSplitAxis,
+  resizeSplit,
+  snapshotSplitLayouts,
+  toggleMaximizedInSplit,
+} from "./splitSizes";
 import { buildTabContextMenu, showEditorContextMenu } from "./contextMenus";
 
 export const fileKey = (path: string) => `file:${path}`;
@@ -1505,7 +1512,7 @@ export class EditorController implements SlotHost {
       const kind = kinds.get(input.kind);
       let paneId = s.panes[generation.pane] ? generation.pane : activate ? s.activePane : null;
       if (!paneId) return;
-      const existingSingleton = kind?.singleton ? findTab(s, input.key, paneId) : null;
+      const existingSingleton = o.singleton || kind?.singleton ? findTab(s, input.key, paneId) : null;
       let tabId: string;
       if (existingSingleton) {
         tabId = existingSingleton.tab.id;
@@ -1518,6 +1525,43 @@ export class EditorController implements SlotHost {
             paneId = existingSingleton.paneId;
             if (activate) s = activateTab(setActivePane(s, paneId), paneId, tabId);
           }
+        } else if (o.beside) {
+          if (!activate) {
+            paneId = existingSingleton.paneId;
+          } else {
+            const target = spatialAdjacentPane(s.layout, paneId, o.beside, snapshotSplitLayouts(s.layout));
+            if (target) {
+              if (
+                existingSingleton.paneId === target ||
+                (existingSingleton.paneId === paneId && s.panes[paneId]!.tabs.length === 1)
+              ) {
+                paneId = existingSingleton.paneId;
+                s = activateTab(setActivePane(s, paneId), paneId, tabId);
+              } else {
+                s = moveTab(
+                  s,
+                  existingSingleton.paneId,
+                  tabId,
+                  target,
+                  o.index ?? s.panes[target]?.tabs.length ?? 0,
+                  o.pinned ?? existingSingleton.tab.pinned,
+                );
+                paneId = target;
+                // If a restored session held a duplicate copy in `target`, `moveTab` keeps
+                // the destination tab's id; resolve the surviving id before metadata/focus updates.
+                tabId = s.panes[paneId]?.tabs.find((t) => t.input.key === input.key)?.id ?? tabId;
+              }
+            } else {
+              const moved = moveTabToNewSplit(s, existingSingleton.paneId, tabId, paneId, o.beside);
+              if (moved) {
+                s = moved.state;
+                paneId = moved.paneId;
+              } else {
+                paneId = existingSingleton.paneId;
+                s = activateTab(setActivePane(s, paneId), paneId, tabId);
+              }
+            }
+          }
         } else if ((o.pane || o.side) && existingSingleton.paneId !== paneId) {
           const target = o.side ? (neighbourPane(s, paneId) ?? paneId) : paneId;
           if (target !== existingSingleton.paneId) {
@@ -1527,9 +1571,10 @@ export class EditorController implements SlotHost {
               tabId,
               target,
               o.index ?? s.panes[target]?.tabs.length ?? 0,
-              o.pinned,
+              o.pinned ?? existingSingleton.tab.pinned,
             );
             paneId = target;
+            tabId = s.panes[paneId]?.tabs.find((t) => t.input.key === input.key)?.id ?? tabId;
           } else if (o.side) {
             const moved = moveTabToNewSplit(s, existingSingleton.paneId, tabId, paneId, "right");
             if (moved) {
@@ -1541,6 +1586,20 @@ export class EditorController implements SlotHost {
           paneId = existingSingleton.paneId;
           if (activate) s = activateTab(setActivePane(s, paneId), paneId, tabId);
         }
+        const survivingTab = s.panes[paneId]?.tabs.find((t) => t.id === tabId);
+        if (o.refreshData && input.data !== undefined && survivingTab && survivingTab.input.data !== input.data) {
+          const pane = paneOf(s, paneId);
+          s = {
+            ...s,
+            panes: {
+              ...s.panes,
+              [paneId]: {
+                ...pane,
+                tabs: pane.tabs.map((t) => (t.id === tabId ? { ...t, input: { ...t.input, ...input } } : t)),
+              },
+            },
+          };
+        }
         if (!o.preview || !canPreview) s = promoteTab(s, paneId, tabId);
       } else {
         if (o.edge) {
@@ -1548,6 +1607,15 @@ export class EditorController implements SlotHost {
           s = split.state;
           paneId = split.paneId;
           if (!activate) s = { ...s, activePane: useTabs.getState().activePane };
+        } else if (o.beside) {
+          const target = spatialAdjacentPane(s.layout, paneId, o.beside, snapshotSplitLayouts(s.layout));
+          if (target) paneId = target;
+          else {
+            const split = splitAtEdge(s, paneId, o.beside);
+            s = split.state;
+            paneId = split.paneId;
+            if (!activate) s = { ...s, activePane: useTabs.getState().activePane };
+          }
         } else if (o.side) {
           const right = neighbourPane(s, paneId);
           if (right) paneId = right;
@@ -1562,7 +1630,7 @@ export class EditorController implements SlotHost {
           }
         }
         const found = findTab(s, input.key, paneId);
-        if (found && (!(o.side || o.pane || o.edge) || found.paneId === paneId)) {
+        if (found && (!(o.side || o.pane || o.edge || o.beside) || found.paneId === paneId)) {
           paneId = found.paneId;
           if (activate) s = activateTab(setActivePane(s, paneId), paneId, found.tab.id);
           if (!o.preview || !canPreview) s = promoteTab(s, paneId, found.tab.id);

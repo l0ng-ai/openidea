@@ -22,6 +22,14 @@ id = "open-split"
 title = "Open Split Conversation"
 
 [[contributes.commands]]
+id = "open-split-left"
+title = "Open Split Left Conversation"
+
+[[contributes.commands]]
+id = "open-beside-right"
+title = "Open Beside Right Conversation"
+
+[[contributes.commands]]
 id = "open-undeclared"
 title = "Open Undeclared Tab"
 
