@@ -139,6 +139,7 @@ import {
   type Editing,
 } from "./store";
 import { ancestorsInTree } from "./projectViewProjection";
+import { UnityNotice } from "./UnityNotice";
 import styles from "./ProjectView.module.css";
 import { webResourceRoots } from "@/platform/projectFacets";
 
@@ -1337,11 +1338,7 @@ export function ProjectView() {
       onCut={(e) => onClipboard(e, "project.cut")}
       onPaste={(e) => onClipboard(e, "project.paste")}
     >
-      {mode === "unity" && unity && !unity.projects.length && (
-        <div className={styles.unityNotice} role="status">
-          {tx`C# project files are missing. In Unity, select an external script editor in Preferences > External Tools, then regenerate project files.`}
-        </div>
-      )}
+      {mode === "unity" && unity && <UnityNotice key={root} root={root} unity={unity} onDone={focusTree} />}
       {!model.roots.length && (
         <div className={styles.empty}>
           {txTemplate(`Nothing to show in ${VIEW_MODES.find(([id]) => id === mode)?.[1] ?? "this view"}`)}

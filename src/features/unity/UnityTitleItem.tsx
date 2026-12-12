@@ -10,6 +10,7 @@ import styles from "./Unity.module.css";
 const MENU: MenuItem[] = [
   { kind: "action", action: "unity.refresh" },
   { kind: "action", action: "debug.attachUnity" },
+  { kind: "action", action: "unity.addPackage" },
   { kind: "separator" },
   { label: "Unity Settings…", run: () => void executeAction("file.settings", "languages.unity") },
 ];

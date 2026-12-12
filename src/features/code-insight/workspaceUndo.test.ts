@@ -65,6 +65,20 @@ it("does not apply an old notification's id to a different project", async () =>
   }
 });
 
+it("still undoes after the project's metadata was read again", async () => {
+  const previous = useProject.getState().project;
+  const project = { root: "/game", name: "Game" } as NonNullable<typeof previous>;
+  useProject.setState({ project });
+  emitLocalIdeEvent({ type: "workspaceEditApplied", id: 21, paths: [], moves: [], byAgent: false });
+  useProject.setState({ project: { ...project } });
+  try {
+    await notices[0]!.actions![0]!.run();
+    expect(mocks.undo).toHaveBeenCalledExactlyOnceWith(21);
+  } finally {
+    useProject.setState({ project: previous });
+  }
+});
+
 it("does not announce an agent's edit as a refactoring", () => {
   emitLocalIdeEvent({ type: "workspaceEditApplied", id: 20, paths: [], moves: [], byAgent: true });
   expect(notices).toEqual([]);

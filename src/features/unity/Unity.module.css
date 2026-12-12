@@ -3,6 +3,10 @@
   align-items: center;
   gap: var(--space-1);
 }
+/* A narrow window shortens the run configuration's name, not the buttons. */
+:global([data-title-item="unity.controls"]) {
+  flex: none;
+}
 .button {
   width: 30px;
   height: 30px;

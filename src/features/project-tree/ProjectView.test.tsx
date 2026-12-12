@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { installRepeatedDoubleClick } from "@/platform/doubleClick";
 import { getContext, setContext } from "@/platform/context";
@@ -23,13 +23,13 @@ import { ProjectView, formatFileDetails } from "./ProjectView";
 import styles from "./ProjectView.module.css";
 import { beginNew, beginRename, canPaste, dropPaths } from "./operations";
 import { initProjectTree, revealPath, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
-import type { OutlineItem } from "@/bindings";
+import type { OutlineItem, ProjectInfo, UnityProjectInfo } from "@/bindings";
 import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
 import { LspPopups } from "@/editor/lsp/Popups";
 import { closePopup, useLspPopup } from "@/editor/lsp/popupStore";
 import { clearLineTokens } from "@/editor/lineTokens";
 import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
-import { executeAction, getAction } from "@/platform/actions";
+import { executeAction, getAction, registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { iconResolver } from "@/features/plugins/iconThemeResolver";
@@ -298,7 +298,12 @@ describe("ProjectView", () => {
       ROOT,
     );
     setProjectFsForTests(fs, ROOT);
-    initProjectTree(ROOT, "Game", null, { editorVersion: "6000.0.62f1", projects: [], solutions: [] });
+    initProjectTree(ROOT, "Game", null, {
+      editorVersion: "6000.0.62f1",
+      projects: [],
+      solutions: [],
+      package: "installed",
+    });
     const { rows } = setup();
     act(() => useProjectTree.setState({ expanded: new Set([ROOT, `${ROOT}/Assets`]) }));
     await waitFor(() => expect(rows()).toContain("Player.cs"));
@@ -316,16 +321,64 @@ describe("ProjectView", () => {
   });
 
   it("shows Unity version and generation guidance, then updates when project files arrive", async () => {
-    initProjectTree(ROOT, "Game", null, { editorVersion: "6000.0.62f1", projects: [], solutions: [] });
+    initProjectTree(ROOT, "Game", null, {
+      editorVersion: "6000.0.62f1",
+      projects: [],
+      solutions: [],
+      package: "installed",
+    });
     const { row } = setup();
     expect(screen.getByText(/C# project files are missing/)).toHaveAttribute("role", "status");
     await waitFor(() => expect(row("Game")).toHaveTextContent("Unity 6000.0.62f1"));
     act(() => {
       useProjectTree.setState({
-        unity: { editorVersion: "6000.0.62f1", projects: ["Assembly-CSharp.csproj"], solutions: ["Game.sln"] },
+        unity: {
+          editorVersion: "6000.0.62f1",
+          projects: ["Assembly-CSharp.csproj"],
+          solutions: ["Game.sln"],
+          package: "installed",
+        },
       });
     });
     expect(screen.queryByText(/C# project files are missing/)).not.toBeInTheDocument();
+  });
+
+  it("offers the Unity package to trusted projects until it is there or dismissed", async () => {
+    const unity = { editorVersion: "6000.0.62f1", projects: [], solutions: [], package: "missing" as const };
+    const open = (over: Partial<UnityProjectInfo> = {}, trusted = true) =>
+      act(() => {
+        useProject.setState({ project: { root: ROOT, name: "Game", trusted } as ProjectInfo });
+        initProjectTree(ROOT, "Game", null, { ...unity, ...over });
+      });
+    const run = vi.fn();
+    const dispose = registerAction({ id: "unity.addPackage", title: "Add", run });
+    localStorage.clear();
+    open({}, false);
+    const { tree } = setup();
+    expect(screen.queryByRole("button", { name: "Add Package" })).toBeNull();
+    open();
+    expect(screen.getByText(/does not have the OpenIDEA package/)).toHaveAttribute("role", "status");
+    expect(screen.queryByText(/C# project files are missing/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add Package" }));
+    expect(run).toHaveBeenCalledTimes(1);
+
+    open({ package: "outdated" });
+    expect(screen.getByRole("button", { name: "Update Package" })).toBeInTheDocument();
+    open({ package: "installed", projects: ["Assembly-CSharp.csproj"] });
+    expect(screen.queryByRole("status")).toBeNull();
+    open({ package: "unreadable" });
+    expect(screen.getByText(/C# project files are missing/)).toBeInTheDocument();
+
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "Don't Show Again" }));
+    expect(screen.getByText(/C# project files are missing/)).toBeInTheDocument();
+    await waitFor(() => expect(tree).toHaveFocus());
+    cleanup();
+    setup();
+    expect(screen.queryByRole("button", { name: "Add Package" })).toBeNull();
+    localStorage.clear();
+    dispose();
+    useProject.setState({ project: null });
   });
 
   it("shows the root with its path and loads children lazily", async () => {

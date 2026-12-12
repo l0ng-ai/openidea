@@ -1,6 +1,6 @@
 import { onWorkspaceEditHistory, whenAllSynced, workspaceEditHistory } from "@/editor/api";
 import { onIdeEvent } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { projectSession } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 
 /**
@@ -8,8 +8,7 @@ import { notifications } from "@/workbench/contributions";
  * server's tools) stay undoable from the editor but are not announced: an agent makes many.
  */
 export function installWorkspaceEditUndo(): () => void {
-  let current: { id: number; project: ReturnType<typeof useProject.getState>["project"]; undone: boolean } | null =
-    null;
+  let current: { id: number; project: number; undone: boolean } | null = null;
   const show = () => {
     if (!current) return;
     const entry = current;
@@ -24,8 +23,7 @@ export function installWorkspaceEditUndo(): () => void {
           run: async () => {
             try {
               await whenAllSynced();
-              if (project !== useProject.getState().project)
-                throw new Error("The project for this refactoring is no longer open");
+              if (project !== projectSession()) throw new Error("The project for this refactoring is no longer open");
               if (current !== entry || current.undone !== undone) return;
               if (undone) await workspaceEditHistory(id, true);
               else await workspaceEditHistory(id);
@@ -43,11 +41,11 @@ export function installWorkspaceEditUndo(): () => void {
   };
   const stopApplied = onIdeEvent("workspaceEditApplied", ({ id, byAgent }) => {
     if (byAgent) return;
-    current = { id, project: useProject.getState().project, undone: false };
+    current = { id, project: projectSession(), undone: false };
     show();
   });
   const stopHistory = onWorkspaceEditHistory(({ id, undone }) => {
-    if (!current || current.id !== id || current.project !== useProject.getState().project) return;
+    if (!current || current.id !== id || current.project !== projectSession()) return;
     current = { ...current, undone };
     show();
   });

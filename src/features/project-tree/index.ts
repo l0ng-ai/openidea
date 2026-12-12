@@ -96,7 +96,7 @@ export function activate(): () => void {
     }
     if (s.project !== prev.project) sync();
   });
-  // Unity regenerates these files while the IDE stays open. Refresh only metadata,
+  // Unity regenerates these files, and its packages change, while the IDE stays open. Refresh only metadata,
   // retaining the current settings and ignoring replies from a previous project.
   const unsubUnity = onIdeEvent("fsChanged", (e) => {
     const project = useProject.getState().project;
@@ -106,6 +106,7 @@ export function activate(): () => void {
       const rel = p.slice(project.root.length + 1);
       return (
         /^(Assets|Packages|ProjectSettings)(\/ProjectVersion\.txt)?$/.test(rel) ||
+        /^Packages\/[^/]+(\/package\.json)?$/.test(rel) ||
         /^[^/]+\.(csproj|sln|slnx)$/i.test(rel)
       );
     });

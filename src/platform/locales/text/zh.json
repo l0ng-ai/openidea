@@ -13538,5 +13538,19 @@
   "Unity Settings…": "Unity 设置…",
   "Refresh Unity assets after saving a file": "保存文件后刷新 Unity 资源",
   "The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences.": "已连接的 Unity 编辑器会导入 Assets 和 Packages 下的更改并编译；如果其偏好设置关闭了 Auto Refresh，则不会刷新。",
-  "Unity controls are disabled in Restricted Mode.": "受限模式下无法使用 Unity 控件。"
+  "Unity controls are disabled in Restricted Mode.": "受限模式下无法使用 Unity 控件。",
+  "Add or Update OpenIDEA Package": "添加或更新 OpenIDEA 包",
+  "Adds the OpenIDEA package to the Unity project's manifest, or raises its version": "将 OpenIDEA 包添加到 Unity 项目的清单中，或提高其版本",
+  "This project has an older version of the OpenIDEA package for Unity. The IDE needs a newer one to refresh, play, pause and step the Unity Editor.": "此项目中 OpenIDEA 的 Unity 包版本较旧。IDE 需要更新的版本才能让 Unity 编辑器刷新、播放、暂停和单步。",
+  "This project does not have the OpenIDEA package for Unity. The package generates the C# project files and lets the IDE refresh, play, pause and step the Unity Editor.": "此项目没有安装 OpenIDEA 的 Unity 包。这个包会生成 C# 项目文件，并让 IDE 可以控制 Unity 编辑器刷新、播放、暂停和单步。",
+  "Add Package": "添加包",
+  "Update Package": "更新包",
+  "Learn More": "了解更多",
+  "OpenIDEA package added": "已添加 OpenIDEA 包",
+  "OpenIDEA package updated": "已更新 OpenIDEA 包",
+  "Switch to Unity to install the new version.": "切换到 Unity 后会安装新版本。",
+  "Switch to Unity to install it. Then select OpenIDEA as the external script editor in Preferences > External Tools and regenerate the project files.": "切换到 Unity 后会自动安装。然后在 Preferences > External Tools 中将 OpenIDEA 选为外部脚本编辑器，并重新生成项目文件。",
+  "Packages/manifest.json was not changed": "未更改 Packages/manifest.json",
+  "The project has no Packages/manifest.json": "此项目没有 Packages/manifest.json",
+  "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json 不是有效的包清单"
 }

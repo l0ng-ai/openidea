@@ -170,3 +170,59 @@ async fn controls_the_running_editor_and_refreshes_it_after_a_save() {
     assert!(received.try_recv().is_err());
     host.close_project("main");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adds_the_package_to_the_manifest_and_undoes_it() {
+    use ide_core::IdeEvent;
+    use ide_workspace::unity::package::UnityPackage;
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets", "ProjectSettings", "Packages"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    let manifest = root.join("Packages/manifest.json");
+    let read = || std::fs::read_to_string(&manifest).unwrap();
+
+    let applied = Arc::new(std::sync::Mutex::new(None));
+    let sink: ide_core::SharedSink = {
+        let applied = applied.clone();
+        Arc::new(move |event| {
+            if let IdeEvent::WorkspaceEditApplied { id, .. } = event {
+                *applied.lock().unwrap() = Some(id);
+            }
+        })
+    };
+    let host =
+        Host::new(ide_host::HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) });
+    let project = host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let package = || ops::project::info(&project).unity.unwrap().package;
+
+    let error = ops::unity::unity_add_package(&host, "main").await.unwrap_err();
+    assert_eq!(error.message, "The project has no Packages/manifest.json");
+    assert!(!manifest.exists());
+    std::fs::write(&manifest, "{ \"dependencies\": ").unwrap();
+    assert_eq!(package(), UnityPackage::Unreadable);
+    assert!(ops::unity::unity_add_package(&host, "main").await.is_err());
+    assert_eq!(read(), "{ \"dependencies\": ");
+
+    let before = "{\r\n  \"dependencies\": {\r\n    \"com.unity.ugui\": \"2.0.0\"\r\n  }\r\n}\r\n";
+    let url = "https://github.com/l0ng-ai/openidea-unity.git#v1.1.0";
+    std::fs::write(&manifest, before).unwrap();
+    assert_eq!(package(), UnityPackage::Missing);
+    ops::unity::unity_add_package(&host, "main").await.unwrap();
+    let added = before.replace("    \"com.unity", &format!("    \"com.openidea.ide\": \"{url}\",\r\n    \"com.unity"));
+    assert_eq!(read(), added);
+    assert_eq!(package(), UnityPackage::Installed);
+
+    let id = applied.lock().unwrap().take().unwrap();
+    ops::unity::unity_add_package(&host, "main").await.unwrap();
+    assert_eq!(read(), added);
+    assert_eq!(*applied.lock().unwrap(), None);
+    ops::lsp::undo_workspace_edit(&host, "main", id).await.unwrap();
+    assert_eq!(read(), before);
+    host.close_project("main");
+}
