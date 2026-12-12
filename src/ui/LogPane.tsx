@@ -1,6 +1,5 @@
 import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTx } from "@/platform/i18n";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import { useWorkflowSettings, type LogLevelColorsValid } from "@/platform/workflowSettings";
@@ -11,6 +10,7 @@ import { Toggle } from "./Checkbox";
 import { PopupDocument } from "./popupDocument";
 import { copySelectionOnKeyDown } from "./selectableText";
 import { useConsoleSelection } from "./useConsoleSelection";
+import { useConsoleVirtualizer } from "./useConsoleVirtualizer";
 import styles from "./LogPane.module.css";
 
 export interface LogLine {
@@ -156,7 +156,8 @@ function LogStream(
   }, []);
 
   const { rangeExtractor, selecting } = useConsoleSelection(scroller, () => setFollow(false));
-  const virtualizer = useVirtualizer({
+  const virtualizer = useConsoleVirtualizer({
+    following: () => follow,
     rangeExtractor,
     count: lines.length,
     getScrollElement: () => scroller.current,
