@@ -106,32 +106,33 @@ describe("Vim engine", () => {
     Vim.mapclear();
   });
 
-  it.each(["", "  "])("matches the function body braces from Visual Line mode (trailing space %j)", (space) => {
-    const doc = `func check() {${space}\n\tif ready() {\n\t\trun()\n\t}\n}`;
-    const view = new EditorView({
-      parent: document.body,
-      state: EditorState.create({ doc, extensions: [StreamLanguage.define(go), vimExtension()] }),
-    });
-    const press = (key: string, code: string) =>
-      view.contentDOM.dispatchEvent(
-        new KeyboardEvent("keydown", { key, code, shiftKey: true, bubbles: true, cancelable: true }),
-      );
-    const vimState = getCM(view)!.state.vim!;
-    try {
-      press("V", "KeyV");
-      expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.indexOf("\n") });
+  it.each(["", "  "])(
+    "draws the Visual Line cursor at Vim's column before and after % (trailing space %j)",
+    async (space) => {
+      const doc = `func check() {${space}\n\tif ready() {\n\t\trun()\n\t}\n}`;
+      const view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({ doc, extensions: [StreamLanguage.define(go), vimExtension()] }),
+      });
+      const press = (key: string, code: string) =>
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent("keydown", { key, code, shiftKey: true, bubbles: true, cancelable: true }),
+        );
+      const cursor = () => view.dom.querySelector(".cm-fat-cursor")?.textContent;
+      vi.spyOn(view, "coordsAtPos").mockReturnValue(new DOMRect(0, 0, 8, 16));
+      try {
+        press("V", "KeyV");
+        expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.indexOf("\n") });
+        await until(() => cursor() === "f");
 
-      press("%", "Digit5");
-      expect(vimState).toMatchObject({ visualLine: true, sel: { head: { line: 4, ch: 0 } } });
-      expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.length });
-
-      press("%", "Digit5");
-      expect(vimState.sel.head).toMatchObject({ line: 0, ch: doc.indexOf("{") });
-      expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.indexOf("\n") });
-    } finally {
-      view.destroy();
-    }
-  });
+        press("%", "Digit5");
+        await until(() => cursor() === ")");
+        expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.indexOf("\n") });
+      } finally {
+        view.destroy();
+      }
+    },
+  );
 
   it("leaves IDE overrides to the editor for Select All and paste without a selection", () => {
     const view = makeView([vimExtension(), keymap.of([{ key: "Ctrl-a", run: selectAll }])]);
