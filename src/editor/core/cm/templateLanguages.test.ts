@@ -193,7 +193,7 @@ describe("template literal languages", () => {
   });
 
   it("matches a fresh parse after editing component styles and decorator context", () => {
-    const rules = Array.from({ length: 40 }, (_, i) => `  .item-${i} { margin: ${i}px; }`).join("\n");
+    const rules = Array.from({ length: 160 }, (_, i) => `  .item-${i} { margin: ${i}px; }`).join("\n");
     const extensions = [supports["Angular TypeScript"]!];
     const parsed = (state: EditorState) => {
       const out: string[] = [];

@@ -1,6 +1,13 @@
 import { LanguageSupport, LRLanguage } from "@codemirror/language";
 import { javascript } from "@codemirror/lang-javascript";
-import { parseMixed, type Input, type NestedParse, type SyntaxNode, type SyntaxNodeRef } from "@lezer/common";
+import {
+  parseMixed,
+  TreeFragment,
+  type Input,
+  type NestedParse,
+  type SyntaxNode,
+  type SyntaxNodeRef,
+} from "@lezer/common";
 import { angular, angularLanguage } from "./index";
 import { contentRanges, parserFor, templateInjection, type TemplateLanguageResolver } from "../templateLanguages";
 
@@ -63,10 +70,6 @@ function isComponentStyle(value: SyntaxNode, input: Input): boolean {
   return decorator?.name === "Decorator" && componentMetadata(decorator, input)?.from === owner.parent?.from;
 }
 
-/**
- * CSS in each `styles` string. The mount sits on the string, so in metadata large enough for the
- * parser to reuse it, renaming the decorator restyles the strings only once they are edited.
- */
 function mixStyles(resolve: TemplateLanguageResolver) {
   return (ref: SyntaxNodeRef, input: Input): NestedParse | null => {
     if (ref.name !== "String" && ref.name !== "TemplateString") return null;
@@ -83,10 +86,36 @@ const typescript = javascript({ typescript: true });
 export function angularTypescript(resolve: TemplateLanguageResolver): LanguageSupport {
   const literals = templateInjection(resolve);
   const styles = mixStyles(resolve);
-  // Mount on the decorator so changing its name or metadata invalidates the template too.
-  const language = (typescript.language as LRLanguage).configure(
-    { wrap: parseMixed((node, input) => mixTemplate(node, input) ?? styles(node, input) ?? literals(node, input)) },
+  const base = typescript.language as LRLanguage;
+  const mixed = parseMixed((node, input) => mixTemplate(node, input) ?? styles(node, input) ?? literals(node, input));
+  const language = base.configure(
+    {
+      wrap(parse, input, fragments, ranges) {
+        const safe = fragments.flatMap(trimPartialDecorators);
+        if (safe.some((f, i) => f !== fragments[i]) || safe.length !== fragments.length)
+          parse = base.parser.startParse(input, safe, ranges);
+        return mixed(parse, input, safe, ranges);
+      },
+    },
     "angular-typescript",
   );
   return new LanguageSupport(language, [typescript.support, angular().support]);
+}
+
+// CSS mounts belong to strings, but their eligibility depends on the surrounding decorator.
+// Keep incremental reuse outside an edited decorator, even when a large string could be reused.
+function trimPartialDecorators(fragment: TreeFragment): TreeFragment | TreeFragment[] {
+  const { tree, offset, openStart, openEnd } = fragment;
+  function boundary(pos: number, edge: "from" | "to") {
+    let result = pos;
+    for (let node: SyntaxNode | null = tree.resolve(pos + offset); node; node = node.parent) {
+      if (node.name === "Decorator") result = node[edge] - offset;
+    }
+    return result;
+  }
+  const from = openStart ? boundary(fragment.from, "to") : fragment.from;
+  const to = openEnd ? boundary(fragment.to, "from") : fragment.to;
+  if (from >= to) return [];
+  if (from === fragment.from && to === fragment.to) return fragment;
+  return new TreeFragment(from, to, tree, offset, openStart, openEnd);
 }
