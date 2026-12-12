@@ -1116,6 +1116,40 @@ describe("save reliability", () => {
     }
   });
 
+  it("keeps edits for Save All if a tab reopens and closes while handoff waits for an edit acknowledgement", async () => {
+    const path = "/p/run.py";
+    const { backend, manager } = setup({ [path]: "old\n" }, { files: { autoSave: false } });
+    const model = await manager.acquire(path);
+    const moved = new EditorSlot(model, "t1", host);
+    const reply = deferred();
+    const edit = backend.edit.bind(backend);
+    vi.spyOn(backend, "edit").mockImplementationOnce(async (...args) => {
+      const version = await edit(...args);
+      await reply.promise;
+      return version;
+    });
+    const idle = vi.spyOn(model.sync, "whenIdle");
+    try {
+      moved.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      model.handoffRelease = true;
+      moved.dispose();
+      await vi.waitFor(() => expect(idle).toHaveBeenCalled());
+      const reopened = new EditorSlot(await manager.acquire(path), "t2", host);
+      reopened.dispatchLocal({ changes: { from: 0, insert: "y" } });
+      reopened.dispose();
+      reply.resolve();
+      await model.sync.whenIdle();
+      await settle();
+      expect(backend.files.get(path)).toBe("old\n");
+      await manager.saveAll("explicit");
+      expect(backend.files.get(path)).toBe("yxold\n");
+    } finally {
+      reply.resolve();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
   it("saves a split document when its last tab closes after the other tab moved to an editor window", async () => {
     const { backend, manager } = setup({ "/p/run.py": "old\n" });
     const model = await manager.acquire("/p/run.py");
