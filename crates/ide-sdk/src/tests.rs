@@ -2571,6 +2571,31 @@ fn libraries_include_nested_packages_and_refresh_after_install() {
 }
 
 #[test]
+fn libraries_skip_workspace_members_in_skipped_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("package.json"), r#"{"workspaces":["packages/*","scratch/*"]}"#).unwrap();
+    for dir in ["packages/app", "scratch/clone"] {
+        let package = root.join(dir);
+        std::fs::create_dir_all(package.join("node_modules/dep")).unwrap();
+        std::fs::write(package.join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
+    }
+    let scratch = root.join("scratch");
+    let skip_dir = |dir: &Path| dir.starts_with(&scratch);
+    let groups = crate::libraries::project_libraries_stream(
+        root,
+        &Settings::default(),
+        &[],
+        &skip_dir,
+        &ide_core::CancellationToken::new(),
+        &|_| {},
+    );
+    let paths: Vec<_> = groups.iter().flat_map(|g| &g.roots).map(|r| r.path.0.clone()).collect();
+    assert!(paths.contains(&root.join("packages/app/node_modules/dep")), "{paths:?}");
+    assert!(!paths.iter().any(|p| p.starts_with(&scratch)), "{paths:?}");
+}
+
+#[test]
 fn cargo_metadata_lists_registry_and_non_workspace_path_dependencies() {
     let tmp = tempfile::tempdir().unwrap();
     let serde = tmp.path().join("registry/src/index/serde-1.0.200");

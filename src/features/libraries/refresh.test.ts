@@ -79,6 +79,22 @@ describe("External Libraries refresh", () => {
     expect(useProjectViewRoots.getState().roots.has("externalLibraries")).toBe(false);
   });
 
+  it("lists the libraries again when the excluded files change", async () => {
+    type State = ReturnType<typeof useProject.getState>;
+    // Project Structure changes arrive as projectRootsChanged; files.exclude changes don't.
+    const settings = (exclude: string[]) => ({ files: { exclude } }) as unknown as State["settings"];
+    useProject.setState({ project: { root: "/p", trusted: true } as State["project"], settings: settings([]) });
+    results.push([rust("1.0.19")]);
+    const dispose = activate();
+    const label = () =>
+      useProjectViewRoots.getState().roots.get("externalLibraries")?.children?.[0]?.children?.[0]?.label;
+    await vi.waitFor(() => expect(label()).toBe("itoa 1.0.19"));
+    results.push([rust("0.8.0")]);
+    useProject.setState({ settings: settings(["**/scratch"]) });
+    await vi.waitFor(() => expect(label()).toBe("itoa 0.8.0"));
+    dispose();
+  });
+
   it("drops the previous project's libraries while the next project's are discovered", async () => {
     const project = (root: string) => ({ root, trusted: true }) as ReturnType<typeof useProject.getState>["project"];
     useProject.setState({ project: project("/p") });

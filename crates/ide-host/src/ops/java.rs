@@ -1203,9 +1203,54 @@ mod tests {
         let mut settings = Settings::default();
         settings.languages.java.maven.local_repository = tmp.path().join("m2").to_string_lossy().into_owned();
 
-        let classpath = groovy_classpath(&root, &tmp.path().join("cache"), &settings);
+        let classpath = groovy_classpath(&root, &tmp.path().join("cache"), &settings, &globset::GlobSet::empty());
         assert_eq!(classpath.len(), 1, "{classpath:?}");
         assert!(same_entry(&classpath[0], &jar.to_string_lossy(), cfg!(windows)), "{classpath:?}");
+    }
+
+    #[test]
+    fn library_roots_skip_excluded_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        for dir in ["", "scratch/clone"] {
+            std::fs::create_dir_all(root.join(dir).join("node_modules/dep")).unwrap();
+            std::fs::write(root.join(dir).join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
+        }
+        let mut settings = Settings::default();
+        settings.project_structure.excluded = vec!["scratch".into()];
+
+        let roots = library_roots(
+            &root,
+            &BuildModel::default(),
+            &tmp.path().join("cache"),
+            &settings,
+            &crate::project::dir_matcher(&settings.exclude_globs()),
+        );
+        assert!(roots.contains(&root.join("node_modules/dep")), "{roots:?}");
+        assert!(!roots.iter().any(|p| p.starts_with(root.join("scratch"))), "{roots:?}");
+    }
+
+    #[test]
+    fn library_roots_match_exclude_globs_like_the_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        for dir in ["app/scratch", "app/nested/scratch"] {
+            std::fs::create_dir_all(root.join(dir).join("node_modules/dep")).unwrap();
+            std::fs::write(root.join(dir).join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
+        }
+        let mut settings = Settings::default();
+        settings.files.exclude = vec!["*/scratch".into()];
+
+        // `*` stays within one folder, as in the index's matcher.
+        let roots = library_roots(
+            &root,
+            &BuildModel::default(),
+            &tmp.path().join("cache"),
+            &settings,
+            &crate::project::dir_matcher(&settings.exclude_globs()),
+        );
+        assert!(roots.contains(&root.join("app/nested/scratch/node_modules/dep")), "{roots:?}");
+        assert!(!roots.iter().any(|p| p.starts_with(root.join("app/scratch"))), "{roots:?}");
     }
 
     /// A class file `name` declaring `public static final` `fields`, each a String or an int constant.
@@ -1810,8 +1855,9 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
     }
     let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
     host.blocking(move || {
+        let (_, excludes) = project.excluded_dirs(&settings);
         let model = load(&root, &cache, &settings);
-        let libraries = library_roots(&root, &model, &cache, &settings);
+        let libraries = library_roots(&root, &model, &cache, &settings, &excludes);
         // `a.Paths.V1` is `a/Paths/V1.class` in any library, else, `Paths` looking like a class, its
         // member `a/Paths$V1.class`.
         let parts: Vec<&str> = class_name.split('.').collect();
@@ -1839,8 +1885,14 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
 
 /// The roots (jars, `jar!/` paths and class folders) of the build's dependencies and the
 /// Project Structure libraries, as External Libraries lists them.
-fn library_roots(root: &Path, model: &BuildModel, build_cache: &Path, settings: &Settings) -> Vec<PathBuf> {
-    library_groups(root, model, build_cache, settings)
+fn library_roots(
+    root: &Path,
+    model: &BuildModel,
+    build_cache: &Path,
+    settings: &Settings,
+    excludes: &globset::GlobSet,
+) -> Vec<PathBuf> {
+    library_groups(root, model, build_cache, settings, excludes)
         .into_iter()
         .flat_map(|g| g.roots)
         .map(|library| library.path.0)
@@ -1852,6 +1904,7 @@ fn library_groups(
     model: &BuildModel,
     build_cache: &Path,
     settings: &Settings,
+    excludes: &globset::GlobSet,
 ) -> Vec<ide_sdk::libraries::LibraryGroup> {
     let deps: Vec<ide_sdk::libraries::BuildDependency> = ide_build::dependency_coordinates(root, model, build_cache)
         .into_iter()
@@ -1862,9 +1915,17 @@ fn library_groups(
             version: c.version,
         })
         .collect();
+    let skip_dir = |dir: &Path| crate::project::is_excluded_dir(root, excludes, dir);
     [
         ide_sdk::libraries::dependency_groups(root, settings, &deps),
-        ide_sdk::libraries::project_libraries(root, settings, &[]),
+        ide_sdk::libraries::project_libraries_stream(
+            root,
+            settings,
+            &[],
+            &skip_dir,
+            &CancellationToken::new(),
+            &|_| {},
+        ),
     ]
     .concat()
 }
@@ -1872,10 +1933,15 @@ fn library_groups(
 /// The classpath groovy-language-server compiles the project's scripts against: the jars and
 /// class folders of its libraries, from the build model last loaded or synced (no build runs).
 /// The JDK is the server's own, and source archives hold no classes.
-pub(crate) fn groovy_classpath(root: &Path, cache: &Path, settings: &Settings) -> Vec<String> {
+pub(crate) fn groovy_classpath(
+    root: &Path,
+    cache: &Path,
+    settings: &Settings,
+    excludes: &globset::GlobSet,
+) -> Vec<String> {
     let model = load(root, cache, settings);
     let mut seen = std::collections::HashSet::new();
-    library_groups(root, &model, cache, settings)
+    library_groups(root, &model, cache, settings, excludes)
         .into_iter()
         .filter(|g| g.kind != "jdk")
         .flat_map(|g| g.roots)

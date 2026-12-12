@@ -569,19 +569,7 @@ pub fn set_settings(
     }
     // A new interpreter / toolchain / server executable restarts the language servers it affects.
     // So do inspections that are compiler options (`ide-sdk` `configure_java_compiler`).
-    let code_style = key == "editor"
-        || key == "editor.codeStyle"
-        || key.starts_with("editor.codeStyle.")
-        || key == "editor.inlay"
-        || key.starts_with("editor.inlay.")
-        || key == "inspections"
-        || key.starts_with("inspections.")
-        || key == "files"
-        || key == "files.composeFileOverrides"
-        || key.starts_with("files.composeFileOverrides.")
-        // JSON Schema Mappings reach the JSON and YAML servers as settings.
-        || key == "jsonSchemas"
-        || key.starts_with("jsonSchemas.");
+    let code_style = reaches_servers_as_settings(key);
     let toolchain = ["languages", "tools", "languageServers", "projectStructure"]
         .iter()
         .any(|k| key == *k || key.starts_with(&format!("{k}.")));
@@ -614,17 +602,24 @@ pub fn set_settings(
     // Content roots and excludes (files.exclude, ignored names, excluded folders) reach the
     // index and the watchers without reopening the project (the rescan runs in the background).
     if roots_changed || key == "files" || key.starts_with("files.") {
-        let mut affected = affected();
-        // A workspace open in another window may hold this project: its excluded folders apply there.
-        if roots_changed
-            && project_scope
-            && let Some(own) = &current
-        {
-            affected.extend(host.projects().into_iter().filter(|p| p.member_excludes.read().contains_key(&own.root)));
-        }
+        let affected = affected();
+        // A workspace open in another window may hold this project: its excluded folders apply there,
+        // and that window hears of it only through this event (as when a member is attached).
+        let holders: Vec<_> = match &current {
+            Some(own) if roots_changed && project_scope => {
+                host.projects().into_iter().filter(|p| p.member_excludes.read().contains_key(&own.root)).collect()
+            }
+            _ => Vec::new(),
+        };
         host.runtime.spawn_blocking(move || {
             for project in affected {
                 project.refresh_index_scope();
+            }
+            for project in holders {
+                project.invalidate_scans();
+                project.refresh_index_scope();
+                project.lsp.reconfigure_soon();
+                project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
             }
         });
     }
@@ -755,3 +750,23 @@ ide_command::domain!(
     workspace_discover_projects,
     workspace_update,
 );
+
+/// Settings that reach language servers as their configuration, so a change reconfigures them.
+pub(crate) fn reaches_servers_as_settings(key: &str) -> bool {
+    key == "editor"
+    || key == "editor.codeStyle"
+    || key.starts_with("editor.codeStyle.")
+    || key == "editor.inlay"
+    || key.starts_with("editor.inlay.")
+    || key == "inspections"
+    || key.starts_with("inspections.")
+    || key == "files"
+    // The groovy server's classpath leaves out excluded folders.
+    || key == "files.exclude"
+    || key == "files.ignoredNames"
+    || key == "files.composeFileOverrides"
+    || key.starts_with("files.composeFileOverrides.")
+    // JSON Schema Mappings reach the JSON and YAML servers as settings.
+    || key == "jsonSchemas"
+    || key.starts_with("jsonSchemas.")
+}

@@ -78,20 +78,22 @@ pub struct BuildDependency {
 /// toolchains (in parallel), so call it off the UI / command thread.
 /// `dependencies` (from the build model) are listed when their jars are in the local repositories.
 pub fn project_libraries(root: &Path, settings: &Settings, dependencies: &[BuildDependency]) -> Vec<LibraryGroup> {
-    project_libraries_stream(root, settings, dependencies, &CancellationToken::new(), &|_| {})
+    project_libraries_stream(root, settings, dependencies, &|_| false, &CancellationToken::new(), &|_| {})
 }
 
 /// Publishes each ecosystem independently; a failed or slow graph cannot hide other libraries.
+/// Package roots in directories `skip_dir` matches (the project's excluded folders) are not scanned.
 pub fn project_libraries_stream(
     root: &Path,
     settings: &Settings,
     dependencies: &[BuildDependency],
+    skip_dir: &dyn Fn(&Path) -> bool,
     cancel: &CancellationToken,
     on_groups: &(dyn Fn(Vec<LibraryGroup>) + Sync),
 ) -> Vec<LibraryGroup> {
     type Detect = fn(&Path, &Path, &Settings, &CancellationToken) -> Vec<LibraryGroup>;
     let detectors: [Detect; 6] = [python_groups, jdk_groups, node_groups, go_groups, ruby_groups, zig_groups];
-    let roots = library_project_roots(root, cancel);
+    let roots = library_project_roots(root, skip_dir, cancel);
     let settings = module_settings(root, settings);
     std::thread::scope(|s| {
         let handles: Vec<_> = detectors
@@ -173,11 +175,9 @@ pub fn project_libraries_stream(
     })
 }
 
-fn library_project_roots(root: &Path, cancel: &CancellationToken) -> Vec<PathBuf> {
-    use ide_core::project_roots::{
-        SEARCH_DEPTH, discover_matching_cancellable, expand_members, node_workspace_members,
-    };
-    let mut roots = discover_matching_cancellable(root, SEARCH_DEPTH, false, cancel, |dir| {
+fn library_project_roots(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, cancel: &CancellationToken) -> Vec<PathBuf> {
+    use ide_core::project_roots::{SEARCH_DEPTH, discover_matching_skipping, expand_members, node_workspace_members};
+    let mut roots = discover_matching_skipping(root, SEARCH_DEPTH, false, cancel, skip_dir, |dir| {
         [
             "package.json",
             "pnpm-workspace.yaml",
@@ -232,7 +232,8 @@ fn library_project_roots(root: &Path, cancel: &CancellationToken) -> Vec<PathBuf
             members
                 .into_iter()
                 .map(|dir| ide_core::project_roots::resolve(&dir, Path::new("")))
-                .filter(|dir| !scanned.contains(dir)),
+                // A member is reached without walking its parents, which may be skipped.
+                .filter(|dir| !scanned.contains(dir) && !dir.ancestors().take_while(|a| *a != root).any(skip_dir)),
         );
     }
     roots.sort();
@@ -2011,7 +2012,7 @@ mod go_cache_tests {
             std::fs::create_dir_all(&member).unwrap();
             std::fs::write(member.join(marker), "").unwrap();
         }
-        let roots = library_project_roots(root, &CancellationToken::new());
+        let roots = library_project_roots(root, &|_| false, &CancellationToken::new());
         for member in ["packages/web", "crates/api", "go"] {
             assert!(roots.contains(&root.join("nested/very/deep").join(member)), "{member}");
         }
@@ -2043,7 +2044,7 @@ mod go_cache_tests {
         settings.languages.rust.stdlib = "stdlib".into();
         let cancel = CancellationToken::new();
         std::thread::scope(|scope| {
-            let task = scope.spawn(|| project_libraries_stream(root, &settings, &[], &cancel, &|_| {}));
+            let task = scope.spawn(|| project_libraries_stream(root, &settings, &[], &|_| false, &cancel, &|_| {}));
             let deadline = Instant::now() + Duration::from_secs(5);
             while !started.is_file() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
@@ -2220,7 +2221,7 @@ mod go_cache_tests {
         let (tx, rx) = mpsc::channel();
         std::thread::scope(|scope| {
             let task = scope.spawn(|| {
-                project_libraries_stream(root, &settings, &deps, &cancel, &|g| {
+                project_libraries_stream(root, &settings, &deps, &|_| false, &cancel, &|g| {
                     tx.send(g).unwrap();
                 })
             });
