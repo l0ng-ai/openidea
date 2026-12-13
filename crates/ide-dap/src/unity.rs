@@ -109,10 +109,25 @@ fn editor_instance_pid(cwd: &std::path::Path) -> Option<u32> {
 /// Discovers a running Unity 7 (CoreCLR) Editor from `Library/EditorInstance.json` so
 /// `netcoredbg` can attach without Mono or `unity-debug` (and before the IDE UDP connection opens).
 pub fn coreclr_editor(cwd: &std::path::Path) -> IdeResult<Vec<AttachableProcess>> {
+    coreclr_editor_if(cwd, is_unity_editor)
+}
+
+/// A crashed Editor leaves `EditorInstance.json` behind and Windows soon reuses its process id.
+fn is_unity_editor(pid: u32) -> bool {
+    #[cfg(windows)]
+    match editor_process_ids() {
+        Ok(editors) => return editors.contains(&pid),
+        Err(error) => tracing::warn!(%error, "Unity process filtering failed; trusting EditorInstance.json"),
+    }
+    let _ = pid;
+    true
+}
+
+fn coreclr_editor_if(cwd: &std::path::Path, is_editor: impl Fn(u32) -> bool) -> IdeResult<Vec<AttachableProcess>> {
     let Some(pid) = editor_instance_pid(cwd) else {
         return Ok(Vec::new());
     };
-    if !ide_core::process::process_alive(pid) {
+    if !ide_core::process::process_alive(pid) || !is_editor(pid) {
         return Ok(Vec::new());
     }
     let project_name = cwd.file_name().and_then(|n| n.to_str()).unwrap_or("Unity");
@@ -223,7 +238,12 @@ mod tests {
             format!(r#"{{"process_id": {pid}, "version": "7000.0.0a1"}}"#),
         )
         .unwrap();
-        let rows = coreclr_editor(root).unwrap();
+        // The test process is alive but is not Unity: its id stands for a reused one.
+        assert!(coreclr_editor_if(root, |_| false).unwrap().is_empty());
+        #[cfg(windows)]
+        assert!(coreclr_editor(root).unwrap().is_empty());
+
+        let rows = coreclr_editor_if(root, |_| true).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].pid, pid);
         assert_eq!(rows[0].kind, AttachKind::Unity);

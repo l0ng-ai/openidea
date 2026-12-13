@@ -153,7 +153,7 @@ Unity 项目的主工具栏会在运行组件旁显示这些控件：
 
 OpenIDEA 会根据 `ProjectSettings/ProjectVersion.txt` 自动选择对应的调试器：
 
-- **Unity 7（CoreCLR，`7000+`）**：通过 `Library/EditorInstance.json` 读取编辑器进程 ID，并使用 `netcoredbg`（与 C# / .NET 项目共用的调试器）附加，无需安装 Mono。如果缺少 `netcoredbg`，OpenIDEA 会提示安装，也可以在 **设置 › 语言与框架 › 语言服务器** 中安装。
+- **Unity 7（CoreCLR，`7000+`）**：通过 `Library/EditorInstance.json` 读取编辑器进程 ID，并使用 `netcoredbg`（与 C# / .NET 项目共用的调试器）附加。需先将编辑器切换到 **Debug Mode**；无需安装 Mono。如果缺少 `netcoredbg`，OpenIDEA 会提示安装，也可以在 **设置 › 语言与框架 › 语言服务器** 中安装。
 - **Unity 6 及更早版本（Mono）**：通过 [Unity 调试器](https://github.com/Unity-Technologies/vscode-unity-debug)（`unity-debug`）附加。需在 Unity 中启用 **Editor Attaching**（位于 **External Tools**）并将编辑器切换到 **Debug Mode**；在 Windows 以外的系统上还需要 [Mono](https://www.mono-project.com) 并确保 `mono` 在 `PATH` 上。
 
 附加步骤：

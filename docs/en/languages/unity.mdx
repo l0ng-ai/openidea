@@ -153,7 +153,7 @@ The package listens on the loopback interface only, so other computers cannot co
 
 OpenIDEA selects the debugger automatically from `ProjectSettings/ProjectVersion.txt`:
 
-- **Unity 7 (CoreCLR, `7000+`)**: attaches with `netcoredbg` (the same .NET debugger used for C# projects) using the Editor process ID from `Library/EditorInstance.json`. No Mono installation is required. If `netcoredbg` is missing, OpenIDEA prompts to install it (or install it in **Settings › Languages & Frameworks › Language Servers**).
+- **Unity 7 (CoreCLR, `7000+`)**: attaches with `netcoredbg` (the same .NET debugger used for C# projects) using the Editor process ID from `Library/EditorInstance.json`. Switch the editor to **Debug Mode** first. No Mono installation is required. If `netcoredbg` is missing, OpenIDEA prompts to install it (or install it in **Settings › Languages & Frameworks › Language Servers**).
 - **Unity 6 and earlier (Mono)**: attaches with the [Unity debugger](https://github.com/Unity-Technologies/vscode-unity-debug) (`unity-debug`). Enable **Editor Attaching** (in **External Tools**) and switch the editor to **Debug Mode**. Outside Windows it needs [Mono](https://www.mono-project.com) with `mono` on `PATH`.
 
 To attach:
