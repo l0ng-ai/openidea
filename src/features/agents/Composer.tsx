@@ -69,6 +69,7 @@ import {
   badgeKind,
   type MenuItem,
   firstSelectable,
+  HighlightedText,
   listNavigate,
   fileIconName,
   registerDropTarget,
@@ -309,36 +310,6 @@ export function sendKeyAction(
     other = e.shiftKey;
   }
   return (whileRunning === "steer") !== other ? "now" : "queue";
-}
-
-/** Highlights the matched characters of `text` (`indices` counted from `offset`). */
-function Matched({ text, indices, offset = 0 }: { text: string; indices?: readonly number[]; offset?: number }) {
-  if (!indices?.length) return <>{text}</>;
-  const marked = new Set(indices.map((i) => i - offset));
-  const out: ReactNode[] = [];
-  let run = "";
-  let runMarked = false;
-  const flush = (key: number) => {
-    if (!run) return;
-    out.push(
-      runMarked ? (
-        <mark key={key} className={styles.match}>
-          {run}
-        </mark>
-      ) : (
-        run
-      ),
-    );
-    run = "";
-  };
-  [...text].forEach((ch, i) => {
-    const m = marked.has(i);
-    if (m !== runMarked) flush(i);
-    runMarked = m;
-    run += ch;
-  });
-  flush(text.length);
-  return <>{out}</>;
 }
 
 const DICTATION = "edit.startDictation";
@@ -1891,7 +1862,11 @@ export function Composer(props: ComposerProps) {
                   <>
                     <Icon name={`symbol-${badgeKind(item.symbol.kind, item.path, item.symbol.flavor)}`} size={16} />
                     <span className={styles.itemName}>
-                      <Matched text={item.symbol.name} indices={item.symbol.indices} />
+                      <HighlightedText
+                        text={item.symbol.name}
+                        indices={item.symbol.indices}
+                        markClassName={styles.match}
+                      />
                     </span>
                     <span className={styles.itemDetail}>
                       {item.symbol.container ? `${item.symbol.container} · ` : ""}
@@ -1943,12 +1918,17 @@ export function Composer(props: ComposerProps) {
                   </>
                 );
               const name = basename(item.rel);
-              const dir = item.rel.slice(0, item.rel.length - name.length).replace(/\/$/, "");
+              const nameAt = item.rel.length - name.length;
+              const dir = item.rel.slice(0, nameAt).replace(/\/$/, "");
               return (
                 <>
                   <Icon name={item.dir ? "folder" : fileIconName(name, item.rel)} size={16} />
                   <span className={styles.itemName}>
-                    <Matched text={name} indices={item.indices} offset={item.rel.length - name.length} />
+                    <HighlightedText
+                      text={name}
+                      indices={item.indices?.filter((i) => i >= nameAt).map((i) => i - nameAt)}
+                      markClassName={styles.match}
+                    />
                     {item.dir && "/"}
                   </span>
                   <span className={styles.itemDetail}>{dir}</span>

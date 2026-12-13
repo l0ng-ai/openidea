@@ -2,14 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 const backend = vi.hoisted(() => ({
   resolve: vi.fn(),
+  index: undefined as undefined | ((e: { indexing: boolean }) => void),
   event: undefined as undefined | ((e: { created: string[]; modified: string[]; removed: string[] }) => void),
 }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   isTauri: () => true,
   commands: { jvmFilePresentations: backend.resolve },
-  onIdeEvent: (name: string, handler: typeof backend.event) => {
-    if (name === "fsChanged") backend.event = handler;
+  onIdeEvent: (name: string, handler: typeof backend.event | typeof backend.index) => {
+    if (name === "fsChanged") backend.event = handler as typeof backend.event;
+    if (name === "indexState") backend.index = handler as typeof backend.index;
     return () => {};
   },
 }));
@@ -85,6 +87,69 @@ describe("visible file resolver", () => {
     await tick();
     expect(result.current.icon).toBe("interface");
     expect(backend.resolve).toHaveBeenCalledTimes(2);
+  });
+  it("refreshes only descendants when a hidden base changes", async () => {
+    const leaf = "/p/Leaf.java";
+    backend.resolve.mockResolvedValueOnce({
+      status: "ok",
+      data: [{ ...answer(leaf, "exception"), bases: ["Parent", "Root"] }, answer("/p/Other.java")],
+    });
+    const { result } = renderHook(() => useFilePresentations([leaf, "/p/Other.java"]));
+    await tick();
+    expect(result.current.get(leaf)?.icon).toBe("exception");
+    act(() => backend.event?.({ created: [], modified: ["/p/api/Root.kt"], removed: [] }));
+    await tick();
+    expect(backend.resolve).toHaveBeenLastCalledWith([leaf]);
+    expect(result.current.get(leaf)?.icon).toBe("interface");
+  });
+  it("retries after the initial index scan, not on every index update", async () => {
+    const leaf = "/p/Leaf.java";
+    backend.resolve
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: [{ ...answer(leaf, "class"), bases: ["Parent"] }],
+      })
+      .mockResolvedValue({
+        status: "ok",
+        data: [{ ...answer(leaf, "exception"), bases: ["Parent", "Exception"] }],
+      });
+    const { result } = renderHook(() => useFilePresentation(leaf));
+    await tick();
+    expect(result.current.icon).toBe("class");
+    act(() => backend.index?.({ indexing: false }));
+    await tick();
+    expect(result.current.icon).toBe("exception");
+    act(() => backend.index?.({ indexing: false }));
+    await tick();
+    expect(backend.resolve).toHaveBeenCalledTimes(2);
+    act(() => backend.event?.({ created: ["/p/Unrelated.java"], modified: [], removed: [] }));
+    act(() => backend.index?.({ indexing: false }));
+    await tick();
+    expect(backend.resolve).toHaveBeenCalledTimes(2);
+    act(() => backend.event?.({ created: ["/p/Parent.java"], modified: [], removed: [] }));
+    await tick();
+    act(() => backend.index?.({ indexing: false }));
+    await tick();
+    expect(backend.resolve).toHaveBeenCalledTimes(4);
+  });
+  it("rejects a stale hierarchy if the parent changed during the first batch", async () => {
+    const leaf = "/p/Leaf.java";
+    let finish!: (value: unknown) => void;
+    backend.resolve.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { result } = renderHook(() => useFilePresentation(leaf));
+    await tick();
+    act(() => backend.event?.({ created: [], modified: [], removed: ["/p/Parent.java"] }));
+    await act(async () => {
+      finish({ status: "ok", data: [{ ...answer(leaf, "exception"), bases: ["Parent"] }] });
+    });
+    expect(result.current.icon).toBe("file-java");
+    await tick();
+    expect(result.current.icon).toBe("interface");
   });
   it("rechecks changed mtimes while preserving cached results for unchanged rows", async () => {
     const { result, rerender } = renderHook(({ mtime }) => useFilePresentation("/p/Foo.java", mtime), {

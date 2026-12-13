@@ -71,20 +71,21 @@ pub enum SdkSource {
     Default,
 }
 
-/// The project's Android SDK: `setting` (relative to `project`), then `sdk.dir` of
-/// `<project>/local.properties`, then the environment, then the default folder. Only an
-/// existing folder counts, except an explicit setting or `sdk.dir`, which are kept so a
-/// missing SDK can be reported where it was configured.
+/// The project's Android SDK: `setting` (relative to `project`), then `properties_sdk` (the
+/// `sdk.dir` of a `local.properties` the caller read, relative to `project`), then the
+/// environment, then the default folder. Only an existing folder counts, except an explicit
+/// setting or `sdk.dir`, which are kept so a missing SDK can be reported where it was configured.
 pub fn resolve_sdk(
     setting: &str,
     project: &Path,
+    properties_sdk: Option<PathBuf>,
     env: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Option<(PathBuf, SdkSource)> {
     let setting = setting.trim();
     if !setting.is_empty() {
         return Some((project.join(expand_home(setting, &env)), SdkSource::Setting));
     }
-    if let Some(dir) = std::fs::read_to_string(project.join("local.properties")).ok().and_then(|t| sdk_dir(&t)) {
+    if let Some(dir) = properties_sdk {
         return Some((project.join(dir), SdkSource::LocalProperties));
     }
     let from_env = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
@@ -113,45 +114,22 @@ fn default_sdk_dirs(env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<Pa
     if cfg!(target_os = "macos") { vec![home.join("Library/Android/sdk")] } else { vec![home.join("Android/Sdk")] }
 }
 
-/// `sdk.dir` of a `local.properties` text, unescaped (`C\:\\Android\\sdk` → `C:\Android\sdk`).
-/// The last assignment counts, as Java properties do, an empty one too.
+/// `sdk.dir` of a `local.properties` text, read as `java.util.Properties` does (so as Gradle does):
+/// unescaped (`C\:\\Android\\sdk` → `C:\Android\sdk`), the last assignment, an empty one too.
 pub fn sdk_dir(properties: &str) -> Option<String> {
-    let assigned = logical_lines(properties).iter().rev().find_map(|line| {
-        let rest = line.strip_prefix("sdk.dir")?;
-        // The key alone assigns an empty value.
-        if !rest.is_empty() && !rest.starts_with([' ', '\t', '=', ':']) {
-            return None;
-        }
-        let rest = rest.trim_start();
-        let value = rest.strip_prefix(['=', ':']).unwrap_or(rest).trim();
-        // UTF-16 units, as `\uXXXX` escapes name them (`Jos\u00e9`, a surrogate pair).
-        let mut out: Vec<u16> = Vec::new();
-        let mut chars = value.chars();
-        while let Some(c) = chars.next() {
-            if c != '\\' {
-                out.extend(c.encode_utf16(&mut [0; 2]).iter());
-                continue;
-            }
-            let escaped = chars.next()?;
-            let hex = chars.as_str().get(..4).filter(|h| escaped == 'u' && h.bytes().all(|b| b.is_ascii_hexdigit()));
-            if let Some(unit) = hex.and_then(|h| u16::from_str_radix(h, 16).ok()) {
-                out.push(unit);
-                chars = chars.as_str()[4..].chars();
-            } else {
-                out.extend(escaped.encode_utf16(&mut [0; 2]).iter());
-            }
-        }
-        Some(String::from_utf16_lossy(&out))
-    });
-    assigned.filter(|dir| !dir.is_empty())
+    let lines = logical_lines(properties);
+    let mut assigned = lines.iter().rev().map(|line| property(line));
+    assigned.find(|(key, _)| key == "sdk.dir").map(|(_, value)| value).filter(|dir| !dir.is_empty())
 }
 
-/// The lines of a Java properties text without their indentation, each joined with the ones it
+const PROPERTY_SPACE: [char; 3] = [' ', '\t', '\u{c}'];
+
+/// The lines of a properties text without their indentation, each joined with the ones it
 /// continues on (it ends in an unescaped `\`); a comment continues nowhere.
 fn logical_lines(properties: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut continued = false;
-    for line in properties.lines().map(str::trim_start) {
+    for line in properties.replace("\r\n", "\n").split(['\n', '\r']).map(|l| l.trim_start_matches(PROPERTY_SPACE)) {
         let comment = !continued && line.starts_with(['#', '!']);
         let continues = !comment && line.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
         let text = if continues { &line[..line.len() - 1] } else { line };
@@ -162,6 +140,50 @@ fn logical_lines(properties: &str) -> Vec<String> {
         continued = continues;
     }
     out
+}
+
+/// The key and the value of a logical line: the key ends at the first unescaped `=`, `:` or space.
+fn property(line: &str) -> (String, String) {
+    let mut escaped = false;
+    let end = line.find(|c: char| {
+        let ends = !escaped && (matches!(c, '=' | ':') || PROPERTY_SPACE.contains(&c));
+        escaped = c == '\\' && !escaped;
+        ends
+    });
+    let (key, rest) = line.split_at(end.unwrap_or(line.len()));
+    let rest = rest.trim_start_matches(PROPERTY_SPACE);
+    let value = rest.strip_prefix(['=', ':']).unwrap_or(rest).trim_start_matches(PROPERTY_SPACE);
+    (unescape(key), unescape(value))
+}
+
+fn unescape(text: &str) -> String {
+    // UTF-16 units, as `\uXXXX` escapes name them (`Jos\u00e9`, a surrogate pair).
+    let mut out: Vec<u16> = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '\\' => match chars.next() {
+                Some('u') => {
+                    let hex = chars.as_str().get(..4).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+                    if let Some(unit) = hex.and_then(|h| u16::from_str_radix(h, 16).ok()) {
+                        out.push(unit);
+                        chars = chars.as_str()[4..].chars();
+                        continue;
+                    }
+                    'u'
+                }
+                Some('t') => '\t',
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('f') => '\u{c}',
+                Some(c) => c,
+                None => break,
+            },
+            c => c,
+        };
+        out.extend(c.encode_utf16(&mut [0; 2]).iter());
+    }
+    String::from_utf16_lossy(&out)
 }
 
 /// What the Android SDK lacks for `platforms` (`android-36`): the `sdkmanager` packages, with
@@ -426,7 +448,12 @@ mod tests {
             "an escaped backslash, then u"
         );
         assert_eq!(sdk_dir(r"sdk.dir=/opt/\users/sdk").as_deref(), Some("/opt/users/sdk"), "no hex digits");
-        assert_eq!(sdk_dir("  sdk.dir : /opt/sdk ").as_deref(), Some("/opt/sdk"));
+        assert_eq!(sdk_dir("  sdk.dir : /opt/sdk").as_deref(), Some("/opt/sdk"));
+        assert_eq!(sdk_dir("sdk.dir=/opt/sdk ").as_deref(), Some("/opt/sdk "), "Gradle keeps the trailing space");
+        assert_eq!(sdk_dir(r"sdk\.dir=/opt/sdk").as_deref(), Some("/opt/sdk"), "an escaped key");
+        assert_eq!(sdk_dir("sdk.dir=/old\rsdk.dir=/new").as_deref(), Some("/new"), "old Mac line ends");
+        assert_eq!(sdk_dir("sdk.dir=/a\\\r\n  /b\r\nx=1").as_deref(), Some("/a/b"));
+        assert_eq!(sdk_dir(r"sdk\=dir=/x"), None);
         assert_eq!(sdk_dir("ndk.dir=/x\nsdk.dir="), None);
         assert_eq!(sdk_dir("sdk.dir=/old\n#sdk.dir=/off\nsdk.dir=/new\n").as_deref(), Some("/new"));
         assert_eq!(sdk_dir("sdk.dir=/old\nsdk.dir=\n"), None);
@@ -450,32 +477,38 @@ mod tests {
             "LOCALAPPDATA" => Some(home.join("AppData/Local").into_os_string()),
             _ => None,
         };
+        let props = || {
+            std::fs::read_to_string(project.join("local.properties")).ok().and_then(|t| sdk_dir(&t)).map(PathBuf::from)
+        };
         // No setting, no local.properties: the environment.
-        assert_eq!(resolve_sdk("", &project, env), Some((env_sdk.clone(), SdkSource::Environment("ANDROID_HOME"))));
+        assert_eq!(
+            resolve_sdk("", &project, props(), env),
+            Some((env_sdk.clone(), SdkSource::Environment("ANDROID_HOME")))
+        );
         let root_only = |k: &str| if k == "ANDROID_SDK_ROOT" { Some(env_sdk.clone().into_os_string()) } else { None };
         assert_eq!(
-            resolve_sdk("", &project, root_only),
+            resolve_sdk("", &project, props(), root_only),
             Some((env_sdk.clone(), SdkSource::Environment("ANDROID_SDK_ROOT"))),
             "named after the variable that set it"
         );
         // A missing environment folder falls through to the default install.
         let stale = |k: &str| if k == "ANDROID_HOME" { Some("/nonexistent/sdk".into()) } else { env(k) };
         if !cfg!(windows) {
-            assert_eq!(resolve_sdk("", &project, stale), Some((default.clone(), SdkSource::Default)));
+            assert_eq!(resolve_sdk("", &project, props(), stale), Some((default.clone(), SdkSource::Default)));
         }
         // No SDK anywhere.
-        assert_eq!(resolve_sdk("", &project, no_env), None);
+        assert_eq!(resolve_sdk("", &project, props(), no_env), None);
         // sdk.dir only in local.properties, kept even when it does not exist (reported as missing).
         let missing = dir.path().join("nonexistent").join("from-properties");
         // Escaped as Android Studio writes it (`C\:\\Users\\…` on Windows).
         let escaped = missing.display().to_string().replace('\\', "\\\\").replace(':', "\\:");
         std::fs::write(project.join("local.properties"), format!("sdk.dir={escaped}\n")).unwrap();
-        assert_eq!(resolve_sdk("", &project, env), Some((missing.clone(), SdkSource::LocalProperties)));
+        assert_eq!(resolve_sdk("", &project, props(), env), Some((missing.clone(), SdkSource::LocalProperties)));
         // The setting wins, relative to the project, `~` expanded.
-        assert_eq!(resolve_sdk(" sdk ", &project, env), Some((project.join("sdk"), SdkSource::Setting)));
-        assert_eq!(resolve_sdk("~/x", &project, env), Some((home.join("x"), SdkSource::Setting)));
+        assert_eq!(resolve_sdk(" sdk ", &project, props(), env), Some((project.join("sdk"), SdkSource::Setting)));
+        assert_eq!(resolve_sdk("~/x", &project, props(), env), Some((home.join("x"), SdkSource::Setting)));
         let native = if cfg!(windows) { home.join("x") } else { project.join("~\\x") };
-        assert_eq!(resolve_sdk("~\\x", &project, env), Some((native, SdkSource::Setting)));
+        assert_eq!(resolve_sdk("~\\x", &project, props(), env), Some((native, SdkSource::Setting)));
     }
 
     #[test]

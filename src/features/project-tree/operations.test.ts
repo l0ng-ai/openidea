@@ -112,7 +112,12 @@ describe("Unity asset selections", () => {
       "/p",
     );
     setProjectFsForTests(fs, "/p");
-    initProjectTree("/p", "Game", null, { editorVersion: "6000.0.1f1", projects: [], solutions: [] });
+    initProjectTree("/p", "Game", null, {
+      editorVersion: "6000.0.1f1",
+      projects: [],
+      solutions: [],
+      package: "installed",
+    });
     provideNotificationService({ notify });
     notify.mockClear();
     await loadDir("/p/Assets");

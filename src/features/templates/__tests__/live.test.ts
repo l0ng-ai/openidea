@@ -170,6 +170,53 @@ describe("expansion", () => {
     for (const a of ["iter", "cout", "cl"]) expect(has("c", a)).toBe(false);
   });
 
+  it.each([
+    ["St", "String "],
+    ["psfi", "public static final int "],
+    ["soutc", "System.out::println"],
+    ["serrc", "System.err::println"],
+  ])("expands Java %s with the caret ready for typing", (abbrev, text) => {
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "java").find((t) => t.abbrev === abbrev)!;
+    expect(template).toBeDefined();
+    expect(apply(abbrev, expandTemplate(template).snippet, 0, abbrev.length)).toEqual({
+      text,
+      sel: [[text.length, text.length]],
+    });
+  });
+
+  it("offers the case-sensitive String abbreviation only in Java code", () => {
+    const java = applicableTemplates(BUILTIN_TEMPLATES, "java");
+    expect(java.filter((t) => t.abbrev.toLowerCase() === "st").map((t) => t.abbrev)).toEqual(["St"]);
+    expect(applicableTemplates(BUILTIN_TEMPLATES, "java", { inCommentOrString: true })).not.toContainEqual(
+      expect.objectContaining({ abbrev: "St" }),
+    );
+    expect(applicableTemplates(BUILTIN_TEMPLATES, "kotlin").some((t) => t.abbrev === "St")).toBe(false);
+  });
+
+  it("stops in the Java else-if condition before entering its body", () => {
+    const template = BUILTIN_TEMPLATES.find((t) => t.id === "java.else-if")!;
+    expect(expandTemplate(template).snippet).toBe("else if (${1}) \\{\n\t${0}\n\\}");
+  });
+
+  it.each([
+    ["psvma", "fun main(args: Array<String>) {\n\t\n}", []],
+    ["maino", "@JvmStatic\nfun main(args: Array<String>) {\n\t\n}", []],
+    ["psvmo", "@JvmStatic\nfun main(args: Array<String>) {\n\t\n}", []],
+    ["void", "fun () {\n\t\n}", ["NAME", "PARAMS"]],
+    ["fun0", "fun (): Unit {\n\t\n}", ["NAME", "RETURN"]],
+    ["fun2", "fun (x: Any, y: Any): Unit {\n\t\n}", ["NAME", "PARAM1", "PARAM1TYPE", "PARAM2", "PARAM2TYPE", "RETURN"]],
+    ["interface", "interface  {\n\t\n}", ["NAME"]],
+    ["singleton", "object  {\n\t\n}", ["NAME"]],
+    ["closure", "{ x -> x }", ["PARAM", "PARAM_COPY"]],
+    ["exfun", "fun Any.f(): Unit {\n\t\n}", ["RECEIVER", "NAME", "PARAMS", "RETURN"]],
+    ["exval", "val Any.v: Any\n\tget() {\n\t\t\n\t}", ["RECEIVER", "NAME", "TYPE"]],
+    ["exvar", "var Any.v: Any\n\tget() {\n\t\t\n\t}\n\tset(value) {\n\t\t\n\t}", ["RECEIVER", "NAME", "TYPE"]],
+  ] as const)("expands Kotlin %s with its defaults and field order", (abbrev, preview, fields) => {
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "kotlin").find((t) => t.abbrev === abbrev)!;
+    expect(template).toBeDefined();
+    expect(expandTemplate(template)).toMatchObject({ preview, fields });
+  });
+
   it("names a C / C++ include guard after the file", () => {
     const incg = BUILTIN_TEMPLATES.find((t) => t.id === "c.incg")!;
     const fns = { fileName: () => "my_widget.hpp" };

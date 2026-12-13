@@ -173,7 +173,8 @@ pub fn client_capabilities() -> Value {
         "experimental": {
             "serverStatusNotification": true,
             "java-analyzer/springBeanMarkersChanged": true,
-            "java-analyzer/springAopMarkersChanged": true
+            "java-analyzer/springAopMarkersChanged": true,
+            "java-analyzer/springEventMarkersChanged": true
         },
         // Jupyter notebooks: code cells are synced with `notebookDocument/*` (see `notebook.rs`).
         "notebookDocument": { "synchronization": { "dynamicRegistration": false, "executionSummarySupport": false } }

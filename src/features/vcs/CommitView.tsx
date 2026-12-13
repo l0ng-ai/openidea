@@ -87,7 +87,7 @@ import {
   useMenuSlotItems,
 } from "@/workbench/contributions";
 import { evaluateWhen, useContextKeys } from "@/platform/context";
-import { useToolWindowLayout } from "@/workbench/toolwindows/store";
+import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import {
   aggregateCheck,
   buildChangeTree,
@@ -290,9 +290,7 @@ export function CommitToolWindow() {
 export function StashContent({ tab, toolWindow = "commit" }: { tab: CommitTab; toolWindow?: "commit" | "git" }) {
   const anyGit = useAnyGit();
   const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf) && anyGit;
-  const anchor = useToolWindowLayout(
-    (s) => s.placements[toolWindow]?.anchor ?? (toolWindow === "git" ? "bottom" : "left"),
-  );
+  const anchor = useToolWindowPanelAnchor(toolWindow, toolWindow === "git" ? "bottom" : "left");
   const orientation = anchor === "bottom" ? "horizontal" : "vertical";
   if (combine)
     return (
@@ -906,7 +904,7 @@ export function LocalChangesView() {
   const preview = useCommit((s) => s.diffPreview);
   const path = useCommit((s) => (s.selection.length === 1 ? s.selection[0] : null));
   const working = usePreviewDiff("local", path);
-  const anchor = useToolWindowLayout((s) => s.placements.git?.anchor ?? "bottom");
+  const anchor = useToolWindowPanelAnchor("git", "bottom");
   return (
     <SplitGroup
       orientation={anchor === "bottom" ? "horizontal" : "vertical"}

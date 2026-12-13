@@ -389,87 +389,28 @@ impl ReportedAndroid {
     }
 }
 
+/// The namespace of the `android:` attributes, whatever prefix a manifest binds it to.
+const ANDROID_NS: &str = "http://schemas.android.com/apk/res/android";
+
 /// The `android:name` of the first `<activity>` / `<activity-alias>` with an `<intent-filter>`
-/// holding both the `MAIN` action and the `LAUNCHER` category.
+/// holding both the `MAIN` action and the `LAUNCHER` category; `None` for a manifest that is not
+/// well-formed XML (AGP rejects it too).
 pub fn launcher_in_manifest(text: &str) -> Option<String> {
-    let text = strip_comments(text);
-    let names = android_names(&text);
-    let mut rest = text.as_str();
-    while let Some(start) = rest.find("<activity") {
-        let tail = &rest[start..];
-        // A truncated tag ends at the next `<`: skip it and keep looking.
-        let Some(tag_end) = tag_end(&tail[1..]).map(|i| i + 1) else {
-            rest = &tail["<activity".len()..];
-            continue;
-        };
-        let open = &tail[..tag_end];
-        let alias = open.starts_with("<activity-alias");
-        let body_end = if open.ends_with('/') {
-            tag_end
-        } else {
-            closing_tag(tail, if alias { "</activity-alias" } else { "</activity" }).unwrap_or(tail.len())
-        };
-        if launches(&tail[tag_end..body_end], &names)
-            && let Some(name) = names.iter().find_map(|n| attribute(open, n))
-        {
-            return Some(name);
-        }
-        rest = &tail[body_end.max(1)..];
-    }
-    None
+    let doc = roxmltree::Document::parse(text).ok()?;
+    doc.descendants()
+        .filter(|n| n.has_tag_name("activity") || n.has_tag_name("activity-alias"))
+        .filter(|activity| activity.children().any(|filter| filter.has_tag_name("intent-filter") && launches(filter)))
+        .find_map(|activity| android_name(activity).map(str::to_owned))
 }
 
-/// Where the closing tag `</name` starts; whitespace may precede its `>`.
-fn closing_tag(text: &str, name: &str) -> Option<usize> {
-    text.match_indices(name).map(|(i, _)| i).find(|i| text[i + name.len()..].trim_start().starts_with('>'))
+fn android_name<'a>(node: roxmltree::Node<'a, '_>) -> Option<&'a str> {
+    node.attribute((ANDROID_NS, "name")).map(str::trim)
 }
 
-/// Where a tag closes, from any place after its `<` outside a value: the first `>` outside a
-/// quoted value. `None` for a truncated tag, which runs into the next `<`: no value can hold one.
-fn tag_end(text: &str) -> Option<usize> {
-    let mut quote = None;
-    for (i, b) in text.bytes().enumerate() {
-        match (b, quote) {
-            (b'<', _) => return None,
-            (b'>', None) => return Some(i),
-            (b'"' | b'\'', None) => quote = Some(b),
-            (b, Some(q)) if b == q => quote = None,
-            _ => {}
-        }
-    }
-    None
-}
-
-/// `android:name`, and the same attribute under any other prefix the manifest binds to the
-/// Android namespace (`xmlns:a="http://schemas.android.com/apk/res/android"` → `a:name`).
-fn android_names(text: &str) -> Vec<String> {
-    let mut out = vec!["android:name".to_owned()];
-    for (i, _) in text.match_indices("xmlns:") {
-        let binding = &text[i..];
-        let Some(end) = binding.find(|c: char| c == '=' || c.is_whitespace()) else { continue };
-        // `attribute` wants the whitespace before a name.
-        let value = attribute(&format!(" {}", &binding[..tag_end(binding).unwrap_or(binding.len())]), &binding[..end]);
-        if value.as_deref() == Some("http://schemas.android.com/apk/res/android") {
-            out.push(format!("{}:name", &binding["xmlns:".len()..end]));
-        }
-    }
-    out
-}
-
-/// Whether one `<intent-filter>` of an activity's body has both the `MAIN` action and the
-/// `LAUNCHER` category, by their exact `android:name`.
-fn launches(body: &str, android_names: &[String]) -> bool {
-    body.split("<intent-filter").skip(1).any(|filter| {
-        let filter = closing_tag(filter, "</intent-filter").map_or(filter, |end| &filter[..end]);
-        let names = |element: &'static str| {
-            filter.split(element).skip(1).filter_map(|tag| {
-                let tag = &tag[..tag_end(tag).unwrap_or(tag.len())];
-                android_names.iter().find_map(|n| attribute(tag, n))
-            })
-        };
-        names("<action").any(|n| n == "android.intent.action.MAIN")
-            && names("<category").any(|n| n == "android.intent.category.LAUNCHER")
-    })
+/// Whether an `<intent-filter>` holds the `MAIN` action and the `LAUNCHER` category.
+fn launches(filter: roxmltree::Node) -> bool {
+    let holds = |tag: &str, name: &str| filter.children().any(|c| c.has_tag_name(tag) && android_name(c) == Some(name));
+    holds("action", "android.intent.action.MAIN") && holds("category", "android.intent.category.LAUNCHER")
 }
 
 /// The manifest AGP merged for `variant` into `build_dir`: AGP 8's location, then AGP 7's and 4's.
@@ -486,47 +427,10 @@ fn merged_manifest(build_dir: &Path, variant: &str) -> Option<String> {
 
 /// The `package` attribute of a manifest's `<manifest>` element.
 fn manifest_package(text: &str) -> Option<String> {
-    let text = strip_comments(text);
-    let start = text.find("<manifest")?;
-    let open = &text[start..start + 1 + tag_end(&text[start + 1..])?];
-    attribute(open, "package").filter(|p| !p.is_empty())
-}
-
-fn strip_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find("<!--") {
-        out.push_str(&rest[..i]);
-        rest = rest[i..].find("-->").map_or("", |j| &rest[i + j + 3..]);
-    }
-    out.push_str(rest);
-    out
-}
-
-/// The value of attribute `name` of a tag; text inside another attribute's value is none.
-fn attribute(tag: &str, name: &str) -> Option<String> {
-    let mut at = 0;
-    while let Some(c) = tag[at..].chars().next() {
-        let next = at + c.len_utf8();
-        // A whole quoted value is passed over; an unterminated one is not, for a later attribute.
-        let value = matches!(c, '"' | '\'').then(|| tag[next..].find(c)).flatten();
-        if let Some(len) = value {
-            at = next + len + 1;
-            continue;
-        }
-        at = next;
-        if !c.is_whitespace() {
-            continue;
-        }
-        let quoted =
-            tag[at..].strip_prefix(name).and_then(|rest| rest.trim_start().strip_prefix('=')).map(str::trim_start);
-        if let Some(quote) = quoted.and_then(|v| v.chars().next()).filter(|c| matches!(c, '"' | '\''))
-            && let Some((value, _)) = quoted.and_then(|v| v[1..].split_once(quote))
-        {
-            return Some(value.trim().to_owned());
-        }
-    }
-    None
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let root = doc.root_element();
+    let package = root.has_tag_name("manifest").then(|| root.attribute("package")).flatten()?.trim();
+    (!package.is_empty()).then(|| package.to_owned())
 }
 
 /// Marks the Android modules in `model` and adds their unit test tasks, with the test source
@@ -611,9 +515,97 @@ pub fn platform_dir(compile_sdk: &str) -> String {
     if compile_sdk.starts_with("android-") { compile_sdk.to_owned() } else { format!("android-{compile_sdk}") }
 }
 
+/// An Android Gradle plugin id, the plugin's artifact, or a version catalog alias of the plugin.
+const ANDROID_PLUGIN_NAMES: &[&str] = &[
+    "com.android.application",
+    "com.android.library",
+    "com.android.test",
+    "com.android.dynamic-feature",
+    "com.android.kotlin.multiplatform.library",
+    "com.android.tools.build:gradle",
+    "plugins.android.application",
+    "plugins.android.library",
+    "plugins.android.test",
+    "plugins.android.dynamic.feature",
+    "plugins.android.kotlin.multiplatform.library",
+    "plugins.androidApplication",
+    "plugins.androidLibrary",
+    "plugins.androidTest",
+    "plugins.androidDynamicFeature",
+    "plugins.androidKotlinMultiplatformLibrary",
+];
+
+/// Whether the settings or a build script of the Gradle build in `dir` (its modules included)
+/// names an Android plugin, before any sync tells. Version catalog aliases of an Android plugin
+/// count whatever their name (`alias(libs.plugins.mobileApp)`).
+pub fn build_names_android_plugin(dir: &Path) -> bool {
+    let names = plugin_names(dir);
+    crate::gradle::scripts(dir).iter().any(|script| names_any(script, &names))
+}
+
+/// [`ANDROID_PLUGIN_NAMES`] and the accessors (`plugins.mobile.app`) of the build's version
+/// catalog aliases of an Android plugin.
+fn plugin_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = ANDROID_PLUGIN_NAMES.iter().map(|n| (*n).to_owned()).collect();
+    let catalog = std::fs::read_to_string(dir.join("gradle/libs.versions.toml")).ok();
+    let plugins = catalog.as_deref().and_then(|t| t.parse::<toml::Table>().ok()).and_then(|mut t| t.remove("plugins"));
+    for (alias, plugin) in plugins.as_ref().and_then(toml::Value::as_table).into_iter().flatten() {
+        let id = plugin.as_str().map(|s| s.split(':').next().unwrap_or(s)).or_else(|| plugin.get("id")?.as_str());
+        if id.is_some_and(|id| ANDROID_PLUGIN_NAMES[..5].contains(&id)) {
+            names.push(format!("plugins.{}", alias.replace(['-', '_'], ".")));
+        }
+    }
+    names
+}
+
+/// `id("com.android.application")`, `alias(libs.plugins.android.library)`,
+/// `alias(libs.plugins.androidApplication)`, `com.android.tools.build:gradle`: whole names only,
+/// so `com.android.volley` or `com.android.library.x` do not count.
+#[cfg(test)]
+fn names_android_plugin(script: &str) -> bool {
+    names_any(script, &ANDROID_PLUGIN_NAMES.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>())
+}
+
+/// Whether `script` holds one of `names` as a whole name.
+fn names_any(script: &str, names: &[String]) -> bool {
+    let part_of_name = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-');
+    names.iter().any(|name| {
+        script.match_indices(name).any(|(i, _)| {
+            let before = script[..i].chars().next_back();
+            let after = script[i + name.len()..].chars().next();
+            // A catalog alias follows `libs.` (any catalog name); an id or artifact stands alone.
+            let starts = if name.starts_with("plugins.") {
+                before.is_none_or(|c| c == '.' || !part_of_name(c))
+            } else {
+                !before.is_some_and(part_of_name)
+            };
+            starts && !after.is_some_and(part_of_name)
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_build_scripts_are_recognised_before_a_sync() {
+        assert!(names_android_plugin(r#"plugins { id("com.android.application") version "9.5.3" apply false }"#));
+        assert!(names_android_plugin("plugins { alias(libs.plugins.android.library) apply false }"));
+        assert!(names_android_plugin("plugins { alias(libs.plugins.androidApplication) apply false }"));
+        assert!(names_android_plugin(r#"plugins { id 'com.android.dynamic-feature' }"#));
+        assert!(names_android_plugin("classpath 'com.android.tools.build:gradle:8.13.2'"));
+        assert!(!names_android_plugin(r#"plugins { kotlin("jvm") version "2.3.0"; application }"#));
+        assert!(!names_android_plugin(r#"implementation("com.android.volley:volley:1.2.1")"#), "a library, not AGP");
+        assert!(!names_android_plugin("plugins { alias(libs.plugins.androidLibraryLint) }"));
+        assert!(!names_android_plugin("val androidLibrary = true // com.android.libraryx"));
+        assert!(!names_android_plugin("alias(myplugins.android.application)"), "plugins. needs a left boundary");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("build.gradle.kts"), r#"plugins { kotlin("jvm") }"#).unwrap();
+        assert!(!build_names_android_plugin(dir.path()));
+        std::fs::write(dir.path().join("build.gradle.kts"), r#"plugins { id("com.android.library") }"#).unwrap();
+        assert!(build_names_android_plugin(dir.path()));
+    }
 
     fn set(dir: &str, name: &str) -> AndroidSourceSet {
         AndroidSourceSet {
@@ -1020,7 +1012,7 @@ mod tests {
                 <category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>"#
             )
         };
-        let source = format!(r#"<manifest><application>{}</application></manifest>"#, launcher("${launcherName}"));
+        let source = format!(r#"<manifest {NS}><application>{}</application></manifest>"#, launcher("${launcherName}"));
         std::fs::write(main.join("AndroidManifest.xml"), source).unwrap();
         let a = ReportedAndroid {
             kind: "application".into(),
@@ -1036,38 +1028,56 @@ mod tests {
         let merged = build.join("intermediates/merged_manifest/debug/processDebugMainManifest");
         std::fs::create_dir_all(&merged).unwrap();
         let text = format!(
-            r#"<manifest package="com.example.debug"><application>{}</application></manifest>"#,
+            r#"<manifest {NS} package="com.example.debug"><application>{}</application></manifest>"#,
             launcher("com.example.lib.Splash")
         );
         std::fs::write(merged.join("AndroidManifest.xml"), text).unwrap();
         assert_eq!(a.launcher_activity(&debug, Some(&build)).as_deref(), Some("com.example.lib.Splash"));
     }
 
+    /// The Android namespace as a manifest declares it.
+    const NS: &str = r#"xmlns:android="http://schemas.android.com/apk/res/android""#;
+
+    /// `activities` inside a manifest's `<application>`.
+    fn manifest(activities: &str) -> String {
+        format!("<manifest {NS}><application>{activities}</application></manifest>")
+    }
+
     #[test]
     fn launcher_activity_forms() {
-        let alias = r#"<activity android:name="a.b.Real"/><activity-alias android:targetActivity="a.b.Real"
+        let alias = manifest(
+            r#"<activity android:name="a.b.Real"/><activity-alias android:targetActivity="a.b.Real"
             android:name="a.b.Alias"><intent-filter><action android:name="android.intent.action.MAIN"/>
-            <category android:name='android.intent.category.LAUNCHER'/></intent-filter></activity-alias>"#;
-        assert_eq!(launcher_in_manifest(alias).as_deref(), Some("a.b.Alias"));
-        let main_only = r#"<activity android:name=".A"><intent-filter><action android:name="android.intent.action.MAIN"/>
-            </intent-filter></activity><activity android:name=".B"/>"#;
-        assert_eq!(launcher_in_manifest(main_only), None);
+            <category android:name='android.intent.category.LAUNCHER'/></intent-filter></activity-alias>"#,
+        );
+        assert_eq!(launcher_in_manifest(&alias).as_deref(), Some("a.b.Alias"));
+        let main_only = manifest(
+            r#"<activity android:name=".A"><intent-filter><action android:name="android.intent.action.MAIN"/>
+            </intent-filter></activity><activity android:name=".B"/>"#,
+        );
+        assert_eq!(launcher_in_manifest(&main_only), None);
         assert_eq!(launcher_in_manifest(""), None);
-        let split = r#"<activity android:name=".A"><intent-filter><action android:name="android.intent.action.MAIN"/>
+        let split = manifest(
+            r#"<activity android:name=".A"><intent-filter><action android:name="android.intent.action.MAIN"/>
             </intent-filter><intent-filter><category android:name="android.intent.category.LAUNCHER"/>
-            </intent-filter></activity>"#;
-        assert_eq!(launcher_in_manifest(split), None, "MAIN and LAUNCHER in different filters");
-        let quoted = r#"<manifest label="x>y" package="a.b"><activity android:label="a>b" android:name=".Q"><intent-filter>
+            </intent-filter></activity>"#,
+        );
+        assert_eq!(launcher_in_manifest(&split), None, "MAIN and LAUNCHER in different filters");
+        let quoted = format!(
+            r#"<manifest {NS} label="x>y" package="a.b"><activity android:label="a>b" android:name=".Q"><intent-filter>
             <action a='>' android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>
-            </intent-filter></activity></manifest>"#;
-        assert_eq!(launcher_in_manifest(quoted).as_deref(), Some(".Q"), "`>` inside a value ends no tag");
-        assert_eq!(manifest_package(quoted).as_deref(), Some("a.b"));
-        let spaced = r#"<activity android:name=".Settings"></activity ><activity android:label="Hint android:name='.Other'"
+            </intent-filter></activity></manifest>"#
+        );
+        assert_eq!(launcher_in_manifest(&quoted).as_deref(), Some(".Q"), "`>` inside a value ends no tag");
+        assert_eq!(manifest_package(&quoted).as_deref(), Some("a.b"));
+        let spaced = manifest(
+            r#"<activity android:name=".Settings"></activity ><activity android:label="Hint android:name='.Other'"
             android:name=".Home"><intent-filter><action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.LAUNCHER"/></intent-filter
-            ></activity>"#;
+            ></activity>"#,
+        );
         assert_eq!(
-            launcher_in_manifest(spaced).as_deref(),
+            launcher_in_manifest(&spaced).as_deref(),
             Some(".Home"),
             "`</activity >` closes; a label holds no name"
         );
@@ -1076,24 +1086,33 @@ mod tests {
             <action a:name="android.intent.action.MAIN"/><category a:name="android.intent.category.LAUNCHER"/>
             </intent-filter></activity></manifest>"#;
         assert_eq!(launcher_in_manifest(prefixed).as_deref(), Some(".P"), "another prefix of the namespace");
-        let similar = r#"<activity android:name=".Extra"><intent-filter><action android:name="android.intent.action.MAIN_EXTRA"/>
+        let similar = manifest(
+            r#"<activity android:name=".Extra"><intent-filter><action android:name="android.intent.action.MAIN_EXTRA"/>
             <category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
             <activity android:name=".Main"><intent-filter><action android:name="android.intent.action.MAIN"/>
-            <category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>"#;
-        assert_eq!(launcher_in_manifest(similar).as_deref(), Some(".Main"), "exact names only");
-        let truncated = r#"<activity android:name=".Broken" <activity android:name=".Main"><intent-filter>
-            <action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>
-            </intent-filter></activity>"#;
-        assert_eq!(launcher_in_manifest(truncated).as_deref(), Some(".Main"), "a truncated tag is skipped");
+            <category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>"#,
+        );
+        assert_eq!(launcher_in_manifest(&similar).as_deref(), Some(".Main"), "exact names only");
+        let commented = manifest(
+            r#"<!-- <activity android:name=".Old"><intent-filter><action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity> -->
+            <activity android:name="&#46;Main"><intent-filter><action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>"#,
+        );
+        assert_eq!(launcher_in_manifest(&commented).as_deref(), Some(".Main"), "comments skipped, entities decoded");
     }
 
     #[test]
-    fn attribute_skips_unquoted_values() {
-        assert_eq!(
-            attribute(r#"<activity android:name=.Bad android:name=".Good""#, "android:name").as_deref(),
-            Some(".Good")
+    fn a_malformed_manifest_names_no_launcher() {
+        let truncated = manifest(
+            r#"<activity android:name=".Broken" <activity android:name=".Main"><intent-filter>
+            <action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter></activity>"#,
         );
-        assert_eq!(attribute(r#"<activity android:name=".Open"#, "android:name"), None);
+        assert_eq!(launcher_in_manifest(&truncated), None);
+        assert_eq!(manifest_package(r#"<manifest package="a.b""#), None);
+        let unbound = r#"<manifest><activity android:name=".Main"/></manifest>"#;
+        assert_eq!(launcher_in_manifest(unbound), None, "an undeclared prefix");
     }
 
     fn recorded(name: &str) -> Vec<ReportedProject> {

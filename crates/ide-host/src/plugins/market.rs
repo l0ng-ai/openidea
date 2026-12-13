@@ -429,12 +429,7 @@ impl PluginHost {
         let candidates = mirror::candidates(&download, &self.downloads.read());
         let downloads = self.plugins_dir.join(DOWNLOADS);
         std::fs::create_dir_all(&downloads)?;
-        let archive = downloads.join(format!("{}-{}.{}", entry.id, entry.version, package::PACKAGE_EXTENSION));
         let picked = try_sources(&candidates, |index, candidate| {
-            // Bytes a failed source left behind must not be unpacked as the next one's.
-            if index > 0 {
-                let _ = std::fs::remove_file(&archive);
-            }
             // Which source a package comes from is the first thing to look at when an install
             // is slow or fails (a mirror is one of several candidates), so it goes in the log.
             tracing::info!(
@@ -449,7 +444,7 @@ impl PluginHost {
                     String::new()
                 }
             );
-            let fetched = self.fetch_market_package(&candidate.url, entry, &archive);
+            let fetched = self.fetch_market_package(&candidate.url, entry, &downloads);
             if let Some(mirror) = &candidate.mirror {
                 mirror::report(mirror, fetched.is_ok());
             }
@@ -461,7 +456,7 @@ impl PluginHost {
         match picked {
             Ok((dir, index)) => {
                 tracing::info!(
-                    "plugins: {} {} installed from {}",
+                    "plugins: {} {} prepared for install from {}",
                     entry.id,
                     entry.version,
                     candidates[index].describe()
@@ -481,17 +476,14 @@ impl PluginHost {
     /// files of a source that does **not** check are therefore kept out of reach until they
     /// pass: they go to a staging folder of this attempt, and every exit but the verified one
     /// removes it, so nothing a mirror served is ever left where the install page reads from.
-    fn fetch_market_package(&self, url: &str, entry: &IndexEntry, archive: &Path) -> IdeResult<PathBuf> {
+    fn fetch_market_package(&self, url: &str, entry: &IndexEntry, downloads: &Path) -> IdeResult<PathBuf> {
         let bytes = read_url(url, MAX_PACKAGE).map_err(IdeError::unavailable)?;
-        std::fs::write(archive, bytes)?;
-        let unpacked = self.unpack_package(archive);
-        // The archive is needed only until it is unpacked; a failed source leaves none behind.
-        let _ = std::fs::remove_file(archive);
-        let dir = unpacked?;
-        self.verify_market_package(&dir, entry).inspect_err(|_| {
-            let _ = std::fs::remove_dir_all(&dir);
-        })?;
-        Ok(dir)
+        let download = tempfile::tempdir_in(downloads)?;
+        let archive = download.path().join("package.oiplugin");
+        std::fs::write(&archive, bytes)?;
+        let dir = self.extract_package(&archive)?;
+        self.verify_market_package(dir.path(), entry)?;
+        Ok(self.retain_preview(dir))
     }
 
     /// Whether the unpacked package in `dir` is the one `entry` names: same id, version and
@@ -516,26 +508,32 @@ impl PluginHost {
     /// A package that fails to unpack leaves nothing: the folder is removed, so a half-written
     /// zip is never mistaken for a package (a mirror's bytes reach here before they are checked).
     pub fn unpack_package(&self, archive: &Path) -> IdeResult<PathBuf> {
-        let stem = archive.file_stem().and_then(|s| s.to_str()).unwrap_or("package");
-        let dir = self.plugins_dir.join(DOWNLOADS).join(format!("{stem}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let unpacked = match package::unpack(archive, &dir) {
-            Ok(unpacked) => unpacked,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(IdeError::invalid(e));
-            }
-        };
+        self.extract_package(archive).map(|dir| self.retain_preview(dir))
+    }
+
+    fn extract_package(&self, archive: &Path) -> IdeResult<tempfile::TempDir> {
+        let downloads = self.plugins_dir.join(DOWNLOADS);
+        std::fs::create_dir_all(&downloads)?;
+        let dir = tempfile::tempdir_in(downloads)?;
+        let unpacked = package::unpack(archive, dir.path()).map_err(IdeError::invalid)?;
         // Kept with the files: install checks it and keeps it with the installed copy.
         if let Some(sig) = unpacked.signature {
-            let json = serde_json::to_string_pretty(&sig).map_err(|e| IdeError::internal(e.to_string()));
-            let written = json.and_then(|json| std::fs::write(dir.join(SIGNATURE_FILE), json).map_err(IdeError::from));
-            if let Err(e) = written {
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(e);
-            }
+            let json = serde_json::to_string_pretty(&sig).map_err(|e| IdeError::internal(e.to_string()))?;
+            std::fs::write(dir.path().join(SIGNATURE_FILE), json)?;
         }
         Ok(dir)
+    }
+
+    fn retain_preview(&self, dir: tempfile::TempDir) -> PathBuf {
+        let path = dir.path().to_path_buf();
+        self.unpacked_packages.lock().insert(path.clone(), std::sync::Arc::new(dir));
+        path
+    }
+
+    /// Releases a preview returned by this host. An in-flight preview or install keeps it alive.
+    pub fn release_package_preview(&self, path: &Path) {
+        let owned = self.unpacked_packages.lock().remove(path);
+        drop(owned);
     }
 
     /// Writes a package the UI generated (an imported IntelliJ theme) into a
@@ -721,13 +719,6 @@ fn try_sources<T>(
     Err(IdeError::unavailable(format!("could not download ({})", failures.join("; "))))
 }
 
-/// Keeps the signature of a package with its installed copy.
-pub(super) fn copy_signature(src: &Path, installed: &Path) {
-    if src.join(SIGNATURE_FILE).is_file() {
-        let _ = std::fs::copy(src.join(SIGNATURE_FILE), installed.join(SIGNATURE_FILE));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -767,6 +758,40 @@ mod tests {
         }
         // A local index names what whoever put it there chose.
         assert!(reachable_from("/srv/market/index.json", "/srv/market/a.oiplugin"));
+    }
+
+    #[test]
+    fn unpacking_another_package_with_the_same_name_preserves_the_first_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = PluginHost::new(
+            tmp.path().join("plugins"),
+            std::sync::Arc::new(|_: Option<&str>, _| {}),
+            Default::default(),
+        )
+        .unwrap();
+        let package = tmp.path().join("test.oiplugin");
+        let manifest = tmp.path().join(MANIFEST_FILE);
+        std::fs::write(&manifest, "first copy").unwrap();
+        package::pack(tmp.path(), &[], &package, None).unwrap();
+        let first = host.unpack_package(&package).unwrap();
+
+        std::fs::write(&manifest, "second copy").unwrap();
+        package::pack(tmp.path(), &[], &package, None).unwrap();
+        let second = host.unpack_package(&package).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_to_string(first.join(MANIFEST_FILE)).unwrap(), "first copy");
+        assert_eq!(std::fs::read_to_string(second.join(MANIFEST_FILE)).unwrap(), "second copy");
+
+        let reading = host.unpacked_packages.lock().get(&first).cloned().unwrap();
+        host.release_package_preview(&first);
+        host.release_package_preview(tmp.path());
+        assert!(first.is_dir(), "an in-flight reader keeps its package");
+        drop(reading);
+        assert!(!first.exists(), "release cleans up when the reader finishes");
+        assert!(second.is_dir(), "releasing one preview leaves the other available");
+        assert!(package.is_file(), "the selected archive is not owned by the host");
+        host.release_package_preview(&second);
+        assert!(!second.exists());
     }
 
     #[test]

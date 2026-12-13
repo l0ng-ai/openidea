@@ -3,7 +3,7 @@
 use crate::Host;
 use crate::environment::EnvReloaded;
 use ide_command::command;
-use ide_core::IdeResult;
+use ide_core::{IdeEvent, IdeResult};
 use std::sync::Arc;
 
 /// Reload Environment: new child processes get the login shell's current environment
@@ -16,11 +16,17 @@ pub async fn env_reload(host: &Arc<Host>, window: &str) -> IdeResult<EnvReloaded
     let sink = host.window_sink(window);
     let h = host.clone();
     host.blocking(move || {
-        let reloaded = h.environment.reload(root.as_deref(), &sink)?;
-        // The login shell is every project's: their Android SDK and `PATH` follow it.
-        ide_core::project_env::host_changed();
-        for project in h.projects() {
-            crate::android_env::apply(&project);
+        let reloaded = h.environment.reload(root.as_deref(), &sink, || {
+            // The login shell is every project's: their Android SDK and `PATH` follow it.
+            ide_core::project_env::host_changed();
+            for project in h.projects() {
+                crate::android_env::apply(&project);
+            }
+        })?;
+        // The SDK Settings › Android shows may come from the login shell or an `.envrc` even where
+        // `apply` stored nothing new: an open page asks again (no file is read for the others).
+        for project in h.projects().into_iter().filter(|p| !p.light) {
+            project.sink.emit(IdeEvent::AndroidSdkChanged { root: project.root.clone().into() });
         }
         Ok(reloaded)
     })

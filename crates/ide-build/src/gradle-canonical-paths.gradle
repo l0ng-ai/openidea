@@ -1,0 +1,11 @@
+// Appended to the model-reading init scripts when the build enables Isolated Projects. Kept apart:
+// `ValueSource` is Gradle 6.1+, and Groovy resolves a script's classes before running any of it.
+// What a reused configuration cache must check again: a symbolic link may point elsewhere.
+abstract class OpenideaCanonicalPaths implements ValueSource<List<String>, Parameters> {
+    interface Parameters extends ValueSourceParameters { ListProperty<String> getPaths() }
+    List<String> obtain() { parameters.paths.get().collect { new File(it).canonicalPath } }
+}
+// Changes on every run: a configuration cache entry that read it is never reused.
+abstract class OpenideaNotReusable implements ValueSource<String, org.gradle.api.provider.ValueSourceParameters.None> {
+    String obtain() { UUID.randomUUID().toString() }
+}

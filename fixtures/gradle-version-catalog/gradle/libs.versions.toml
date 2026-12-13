@@ -1,0 +1,16 @@
+[versions]
+kotlin = "2.0.21"
+commons-lang = "3.17.0"
+jackson = { strictly = "[2.17, 2.19[", prefer = "2.18.2" }
+
+[libraries]
+commons-lang3 = { module = "org.apache.commons:commons-lang3", version.ref = "commons_lang" }
+jackson-module = { group = "com.fasterxml.jackson.core", name = "jackson-databind", version.ref = "jackson" }
+jackson-module-kotlin = { module = "com.fasterxml.jackson.module:jackson-module-kotlin", version.ref = "jackson" }
+guava = "com.google.guava:guava:33.3.1-jre"
+
+[bundles]
+json = ["jackson-module", "jackson_module_kotlin"]
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

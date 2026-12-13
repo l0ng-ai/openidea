@@ -379,6 +379,14 @@ describe("Find Word at Caret", () => {
     expect(selected(cyrillic.view)).toEqual([11, 17]);
   });
 
+  it("reads a supplementary-plane letter as part of the word", () => {
+    // 𠮷 is a surrogate pair; the caret sits between it and 野.
+    const sup = editor("𠮷野 x 𠮷野", 2);
+    findWordAtCaret(sup.target, true);
+    expect(useFindOptions.getState().search).toBe("𠮷野");
+    expect(selected(sup.view)).toEqual([6, 9]);
+  });
+
   it("does nothing without a word at the caret", () => {
     useFindOptions.setState({ search: "keep" });
     const { view, target } = editor("foo  + foo", 5);

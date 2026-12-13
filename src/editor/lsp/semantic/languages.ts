@@ -72,6 +72,8 @@ export interface LanguageSemantics {
   tokenClasses?(token: SemanticToken): void;
   /** Whether a server token counts as a local for rainbow colouring; default: the generic rule. */
   isLocal?(token: Pick<SemanticToken, "type" | "modifiers" | "kind">): boolean;
+  /** Display the leading signature in Quick Documentation without changing the server response. */
+  formatDocSignature?(text: string): string;
   /** Documentation of the language construct called at `pos`, if there is one. */
   constructAt?(state: EditorState, pos: number): ConstructDoc | null;
   /** Construct documentation by name (completion item detail). */

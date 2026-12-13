@@ -2200,11 +2200,11 @@ impl AgentManager {
         let project_root = Some(IpcPath(root.clone()));
         let id = uuid::Uuid::new_v4().simple().to_string();
         let scratch = seat.as_ref().is_some_and(|s| s.workspace == swarm::SwarmWorkspace::Scratch);
-        let (cwd, branch, base, base_commit, before) = match req.isolation {
+        let (cwd, branch, base, base_commit, snapshot) = match req.isolation {
             Isolation::Local if scratch => {
                 let cwd = self.shared.paths.store_dir.join("scratch").join(&id);
                 tokio::fs::create_dir_all(&cwd).await?;
-                (cwd, None, None, None, BTreeMap::new())
+                (cwd, None, None, None, worktree::CheckoutSnapshot::default())
             }
             Isolation::Worktree => {
                 if !git_enabled(&self.shared) {
@@ -2231,7 +2231,7 @@ impl AgentManager {
                 if let Some(wt_path) = req.worktree_path.map(|p| p.0) {
                     let (c, before) = vcs(&self.shared, move || {
                         let c = worktree::reuse_for_task(&root, &dir, &wt_path)?;
-                        let before = worktree::snapshot(&c.cwd).unwrap_or_default();
+                        let before = worktree::snapshot_with_untracked(&c.cwd).unwrap_or_default();
                         Ok((c, before))
                     })
                     .await?;
@@ -2241,18 +2241,18 @@ impl AgentManager {
                     let c =
                         vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
                             .await?;
-                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
+                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), worktree::CheckoutSnapshot::default())
                 }
             }
             Isolation::Local => {
                 let r = root.clone();
                 let (head, before) = if git_enabled(&self.shared) {
                     vcs(&self.shared, move || {
-                        Ok((worktree::head_of(&r).ok(), worktree::snapshot(&r).unwrap_or_default()))
+                        Ok((worktree::head_of(&r).ok(), worktree::snapshot_with_untracked(&r).unwrap_or_default()))
                     })
                     .await?
                 } else {
-                    (None, BTreeMap::new())
+                    (None, worktree::CheckoutSnapshot::default())
                 };
                 let (base, commit) = head.unzip();
                 (root, None, base, commit, before)
@@ -2322,11 +2322,11 @@ impl AgentManager {
         }
         let now = now_ms();
         // Copies of the files the user had changed already, for rolling back the task's changes to them.
-        let saved = if before.is_empty() {
+        let saved = if snapshot.before.is_empty() {
             None
         } else {
             let name = format!("{id}.before");
-            let (dir, at, files) = (self.shared.paths.store_dir.join(&name), cwd.clone(), before.clone());
+            let (dir, at, files) = (self.shared.paths.store_dir.join(&name), cwd.clone(), snapshot.clone());
             match vcs(&self.shared, move || worktree::save_before(&at, &files, &dir)).await {
                 Ok(saved) => saved.then_some(name),
                 Err(e) => {
@@ -2335,6 +2335,7 @@ impl AgentManager {
                 }
             }
         };
+        let before = snapshot.before;
         let task = AgentTask {
             expired_checkpoints: None,
             previous_agents: Box::default(),
@@ -2495,10 +2496,12 @@ impl AgentManager {
         let local_baseline = if req.isolation == Isolation::Local {
             let r = root.clone();
             let (head, before) = if git_enabled(&self.shared) {
-                vcs(&self.shared, move || Ok((worktree::head_of(&r).ok(), worktree::snapshot(&r).unwrap_or_default())))
-                    .await?
+                vcs(&self.shared, move || {
+                    Ok((worktree::head_of(&r).ok(), worktree::snapshot_with_untracked(&r).unwrap_or_default()))
+                })
+                .await?
             } else {
-                (None, BTreeMap::new())
+                (None, worktree::CheckoutSnapshot::default())
             };
             let (base, commit) = head.unzip();
             Some((base, commit, before))
@@ -2560,25 +2563,33 @@ impl AgentManager {
                         )
                     })
                     .await
-                    .map(|c| (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new()))
+                    .map(|c| {
+                        (
+                            c.cwd,
+                            Some(c.branch),
+                            Some(c.base),
+                            Some(c.base_commit),
+                            worktree::CheckoutSnapshot::default(),
+                        )
+                    })
                 }
                 Isolation::Local => {
                     let (base, commit, before) = local_baseline.as_ref().expect("resolved above").clone();
                     Ok((root.clone(), None, base, commit, before))
                 }
             };
-            let (cwd, branch, base, base_commit, before) = match setup {
+            let (cwd, branch, base, base_commit, snapshot) = match setup {
                 Ok(v) => v,
                 Err(e) => {
                     failures.push(AgentBatchFailure { index: i as u32, provider: spec.id, error: e.to_string() });
                     continue;
                 }
             };
-            let saved = if before.is_empty() {
+            let saved = if snapshot.before.is_empty() {
                 None
             } else {
                 let name = format!("{id}.before");
-                let (dir, at, files) = (self.shared.paths.store_dir.join(&name), cwd.clone(), before.clone());
+                let (dir, at, files) = (self.shared.paths.store_dir.join(&name), cwd.clone(), snapshot.clone());
                 match vcs(&self.shared, move || worktree::save_before(&at, &files, &dir)).await {
                     Ok(ok) => ok.then_some(name),
                     Err(e) => {
@@ -2587,6 +2598,7 @@ impl AgentManager {
                     }
                 }
             };
+            let before = snapshot.before;
             prepared.push(PreparedAttempt {
                 orig_index: i as u32,
                 id,
@@ -4758,24 +4770,10 @@ impl AgentManager {
                 AgentChangesView::SinceStart | AgentChangesView::LastTurn => (at.changes(&before, None)?, at.rev()?),
             };
             let changes = worktree::made_by_task(changes, touched.as_deref());
-            let sources = match rev.as_deref() {
-                Some(rev) => worktree::rename_sources(at.cwd(), rev)?,
-                None => Default::default(),
-            };
-            let mut restamped = Vec::new();
-            let mut restored = Vec::new();
-            for change in changes.iter().filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path))) {
-                // A rename goes back to its old path too; the new one is taken away first, so a
-                // case-only rename on a case-insensitive disk ends as the old file.
-                for change in std::iter::once(change).chain(sources.get(&change.rel_path)) {
-                    worktree::restore(at.cwd(), rev.as_deref(), change, &before, saved.as_deref())?;
-                    // Back to the user's own edits: not a change of the task any more.
-                    if before.contains_key(&change.rel_path) {
-                        restamped.push((change.rel_path.clone(), worktree::stamp(&change.path.0)));
-                    }
-                    restored.push(change.rel_path.clone());
-                }
-            }
+            let selected = changes.iter().filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)));
+            let plan = worktree::plan_selected(at.cwd(), rev.as_deref(), selected, &before, saved.as_deref())?;
+            let restored: Vec<_> = plan.iter().map(|file| file.rel.clone()).collect();
+            let restamped = worktree::put_back(plan, &before, saved.as_deref())?;
             Ok((restamped, restored))
         })
         .await?;
@@ -9995,12 +9993,15 @@ fn listed_session(provider: &str, root: &Path, session: &Value) -> Option<Extern
         .and_then(Value::as_str)
         .and_then(|t| automation::parse_iso_timestamp_ms(t).ok())
         .unwrap_or(0.0);
+    let created_ms =
+        session.get("timeCreated").and_then(Value::as_str).and_then(|t| automation::parse_iso_timestamp_ms(t).ok());
     Some(ExternalSession {
         provider: provider.to_owned(),
         session_id: session_id.to_owned(),
         title: title.to_owned(),
         cwd: cwd.map(str::to_owned),
         updated_ms,
+        created_ms,
         in_use: false,
         forkable: false,
     })
