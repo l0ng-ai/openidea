@@ -1221,6 +1221,11 @@ async fn a_background_ssh_attach_can_allow_a_phone_without_opening_a_project() {
     assert_eq!(invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap(), json!([]));
     phone.kill();
     endpoint.close().await;
+
+    // A host with a paired phone stays up even when the last client disconnects.
+    let (cleanup, _) = ssh_attach(&ssh, "openidea-test-attach").await;
+    initialize(&cleanup).await;
+    shutdown(&cleanup).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
