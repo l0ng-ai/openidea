@@ -185,6 +185,9 @@
 .link:hover {
   color: var(--link-hover);
 }
+:global(:root[data-form-factor="phone"]) .toastActions .link {
+  min-height: var(--h-list-row);
+}
 .toastClose {
   grid-area: 1 / 3;
 }

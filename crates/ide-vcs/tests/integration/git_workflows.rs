@@ -2091,11 +2091,12 @@ fn push_up_to_commit_prefers_a_containing_local_branch_and_only_publishes_the_se
     fx.git(&["switch", "topic10"]);
     let repo = fx.repo();
     let (cancel, out) = quiet();
-    assert_eq!(repo.commit_push_target(&selected, &cancel).unwrap().branch.as_deref(), Some("topic10"));
+    let for_commit = |revision: &str| repo.push_target_choices(None, Some(revision), &cancel).unwrap();
+    assert_eq!(for_commit(&selected).branch.as_deref(), Some("topic10"));
 
     fx.git(&["switch", "main"]);
-    assert_eq!(repo.commit_push_target(&base, &cancel).unwrap().branch.as_deref(), Some("main"));
-    let target = repo.commit_push_target(&selected, &cancel).unwrap();
+    assert_eq!(for_commit(&base).branch.as_deref(), Some("main"));
+    let target = for_commit(&selected);
     assert_eq!(target.branch.as_deref(), Some("topic2"));
     let target = target.destination.unwrap();
     assert_eq!(target.selection.target, "review/partial");
@@ -2108,14 +2109,14 @@ fn push_up_to_commit_prefers_a_containing_local_branch_and_only_publishes_the_se
 
     fx.git(&["tag", "selected", &selected]);
     fx.git(&["branch", "-D", "topic2", "topic10"]);
-    let detached = repo.commit_push_target(&selected, &cancel).unwrap();
+    let detached = for_commit(&selected);
     assert!(detached.branch.is_none());
     let target = detached.destination.unwrap();
     assert_eq!(target.selection.target, "main");
     assert_eq!(target.selection.revision.as_deref(), Some(selected.as_str()));
     assert_eq!(fx.git(&["symbolic-ref", "--short", "HEAD"]), "main");
     fx.git(&["switch", "--detach"]);
-    let detached = repo.commit_push_target(&selected, &cancel).unwrap().destination.unwrap();
+    let detached = for_commit(&selected).destination.unwrap();
     assert_eq!(detached.selection.target, "detached2");
 }
 

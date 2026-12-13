@@ -4,12 +4,12 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { OutlineItem, Settings } from "@/platform/ipc";
 import type { EditorStatus } from "../controller";
 
-const { openFile } = vi.hoisted(() => ({ openFile: vi.fn(async () => {}) }));
+const { openFile, slots } = vi.hoisted(() => ({ openFile: vi.fn(async () => {}), slots: new Map() }));
 
 vi.mock("../controller", async () => {
   const { create } = await import("zustand");
   return {
-    editorController: () => ({ openFile, slots: new Map() }),
+    editorController: () => ({ openFile, slots }),
     useEditorStatus: create<{ status: EditorStatus | null }>(() => ({ status: null })),
     useGotoLine: create(() => ({ open: false })),
     useTabs: create(() => ({ panes: {}, activePane: "" })),
@@ -38,7 +38,7 @@ vi.mock("@/ui/filePresentation", async (original) => {
 });
 
 const { useEditorStatus, useTabs } = await import("../controller");
-const { useOutline } = await import("../model/document");
+const { useDocMeta, useOutline } = await import("../model/document");
 const { useProject } = await import("@/platform/project");
 const { clearProjectViewLead, setProjectViewLead } = await import("@/workbench/contributions");
 const { Breadcrumbs, CodeBreadcrumbs } = await import("./StatusItems");
@@ -113,6 +113,26 @@ describe("caret-driven status widgets", () => {
     expect(screen.getAllByText("cancel")).toHaveLength(2);
     expect(screen.queryByText("place")).toBeNull();
     expect(commits).toBeGreaterThan(0);
+  });
+
+  it("keeps an inactive split's symbol when the active tab shows the same document via a symlink", () => {
+    const alias = "/link/Orders.ts";
+    useProject.setState({ settings: { editor: { breadcrumbs: { show: true, placement: "bottom" } } } as never });
+    useTabs.setState({ activePane: "right", panes: { right: { active: "right-tab" } } } as never);
+    useDocMeta.setState({ [alias]: { doc: 1 } } as never);
+    slots.set("left-tab", { caret: () => caret(3, 0) });
+    useOutline.setState({ [alias]: [item("Orders", 0, 40, [item("place", 2, 10), item("cancel", 12, 20)])] });
+    useEditorStatus.setState({ status: caret(14, 0) });
+    try {
+      render(<CodeBreadcrumbs path={alias} tabId="left-tab" position="bottom" />);
+      expect(screen.getByRole("navigation", { name: "Code breadcrumbs" })).toHaveTextContent("place");
+    } finally {
+      slots.clear();
+      act(() => {
+        useTabs.setState({ panes: {}, activePane: "" });
+        useDocMeta.setState({}, true);
+      });
+    }
   });
 
   it("renders the active editor's forced breadcrumb visibility", () => {

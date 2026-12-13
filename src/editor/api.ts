@@ -562,7 +562,7 @@ export function editorCorner(view: EditorView): HTMLElement {
   Object.assign(el.style, {
     position: "absolute",
     top: "4px",
-    right: "16px",
+    right: "calc(var(--cm-overview-width, 12px) + 4px)",
     zIndex: "5",
     display: "flex",
     alignItems: "center",
@@ -1051,8 +1051,10 @@ export interface DocumentAttachment {
   /** Add to the view (one view at a time). */
   extension: Extension;
   save(options?: { exact?: boolean }): Promise<void>;
-  /** Resolves once local edits have reached the backend. */
+  /** Wait for the current sync attempt to settle, including recoverable failures. */
   synced(): Promise<void>;
+  /** Confirm the backend has the local text without saving the document to disk. */
+  flushDraft(): Promise<boolean>;
   /** Unsaved changes. */
   dirty(): boolean;
   /**

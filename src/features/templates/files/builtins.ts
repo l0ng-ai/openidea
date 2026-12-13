@@ -291,31 +291,43 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
       {
         id: "class",
         label: "Class",
+        icon: "class",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic class $NAME$ {\n    $END$\n}\n',
       },
       {
         id: "interface",
         label: "Interface",
+        icon: "interface",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic interface $NAME$ {\n    $END$\n}\n',
       },
       {
         id: "enum",
         label: "Enum",
+        icon: "enum",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic enum $NAME$ {\n    $END$\n}\n',
       },
       {
         id: "record",
         label: "Record",
+        icon: "record",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic record $NAME$($END$) {\n}\n',
       },
       {
         id: "annotation",
         label: "Annotation",
+        icon: "annotation",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic @interface $NAME$ {\n    $END$\n}\n',
+      },
+      {
+        id: "exception",
+        label: "Exception",
+        icon: "exception",
+        body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic class $NAME$ extends java.lang.Exception {\n    $END$\n}\n',
       },
       {
         id: "test",
         label: "JUnit 5 Test",
+        icon: "jvm-test",
         body: 'package $PACKAGE$;\n\nimport org.junit.jupiter.api.Test;\n\nimport static org.junit.jupiter.api.Assertions.*;\n\n#parse("File Header")\nclass $NAME$ {\n\n    #parse("JUnit5 Test Method")\n}\n',
       },
     ],

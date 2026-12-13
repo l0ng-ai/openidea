@@ -263,6 +263,9 @@
 .menuTitleOpen {
   background: var(--bg-toolbar-hover);
 }
+.menuBar:not([data-mnemonics]) .menuTitle u {
+  text-decoration: none;
+}
 .captions {
   flex: none;
   align-self: stretch;

@@ -12,6 +12,7 @@ import { lspRequest } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
 import { readManyFileLines } from "@/editor/lsp/files";
 import { openEditorPaths } from "@/editor/api";
+import { useTasks } from "@/workbench/tasks";
 import { baseName } from "./structureNav";
 
 /**
@@ -26,6 +27,11 @@ export function forgetInheritanceGraph() {
   cache = null;
   indexCache = null;
 }
+
+// A partial graph can outlive the editor or Structure popup that requested it.
+useTasks.subscribe((state, previous) => {
+  if (previous.indexing && !state.indexing) forgetInheritanceGraph();
+});
 
 /** A Python source file: the only kind that changes the inheritance graph. */
 const isPythonFile = (path: string) => path.endsWith(".py") || path.endsWith(".pyi");
@@ -76,10 +82,11 @@ export function updateInheritanceGraphForChanged(paths: readonly string[]) {
 export function pythonInheritanceGraph(): Promise<ClassInheritance[]> {
   const root = useProject.getState().project?.root ?? "";
   if (!cache || cache.root !== root) {
-    cache = { root, promise: lspRequest(() => commands.navInheritance()) };
+    const promise = lspRequest(() => commands.navInheritance());
+    cache = { root, promise };
     // A failed request must not stick: the next caller retries it.
-    cache.promise.catch(() => {
-      if (cache?.root === root) cache = null;
+    promise.catch(() => {
+      if (cache?.promise === promise) cache = null;
     });
   }
   return cache.promise;
@@ -140,9 +147,9 @@ export interface InheritanceIndex {
   subclassesIn(path: string): Promise<ReadonlyMap<string, ClassInheritance[]>>;
   /** Drop resolutions based on the previous text of an open file. */
   invalidateImports(path: string): void;
-  /** A base that names one class, or a class of the subclass's own file. */
+  /** A base declared in the subclass's own file. */
   exact(name: string, from: string): ClassInheritance[];
-  /** `exact`, else the declaration the file's imports point at (empty when unknown). */
+  /** Local declarations first, then imports, then a unique project class if there is no binding. */
   resolve(name: string, from: string): Promise<ClassInheritance[]>;
   /** Reads the imports of `paths` in one batch, ahead of the `resolve` calls that need them. */
   readImports(paths: readonly string[]): Promise<void>;
@@ -155,10 +162,8 @@ function addClass(map: Map<string, ClassInheritance[]>, key: string, decl: Class
 }
 
 /**
- * Index a graph for lookups. A base name is only trusted when it names one class in the
- * project or a class of the subclass's own file: a `Config` declared in hundreds of
- * modules must not make every one of them a subclass of every other. When several files
- * declare it, the subclass file's own imports decide (`from x.y import Config`).
+ * A unique name elsewhere in the project can still be unrelated: an import alias
+ * may bind that name to a different class, or refer to an unindexed dependency.
  */
 export function inheritanceIndex(graph: readonly ClassInheritance[], deps: InheritanceDeps): InheritanceIndex {
   const byName = new Map<string, ClassInheritance[]>();
@@ -175,7 +180,9 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   const answers = new Map<string, Map<string, Promise<ClassInheritance[]>>>();
   const exact = (name: string, from: string): ClassInheritance[] => {
     const found = byName.get(name) ?? [];
-    return found.length <= 1 ? found : (byPath.get(from) ?? []).filter((c) => c.name === name);
+    return found.length <= 1
+      ? found.filter((c) => c.path === from)
+      : (byPath.get(from) ?? []).filter((c) => c.name === name);
   };
   const bindingsOf = (from: string): Promise<Map<string, ImportBinding> | null> => {
     let pending = imports.get(from);
@@ -190,6 +197,31 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       imports.set(from, pending);
     }
     return pending;
+  };
+  // Follow only explicit re-exports. Bound the chain and avoid awaiting a cached
+  // resolution that may itself depend on this one through a circular import.
+  const resolveImport = async (
+    { module, name }: ImportBinding,
+    from: string,
+    remaining: number,
+  ): Promise<ClassInheritance[]> => {
+    if (!remaining || !deps.moduleFile) return [];
+    // `from . import X` names the package itself: resolve its `__init__`.
+    const named = /^\.+$/.test(module) ? `${module}__init__` : module;
+    const file = await deps.moduleFile(named, from).catch(() => null);
+    if (file) {
+      const declared = (byPath.get(file) ?? []).filter((decl) => decl.name === name);
+      if (declared.length) return declared;
+      const next = (await bindingsOf(file))?.get(name);
+      return next ? resolveImport(next, file, remaining - 1) : [];
+    }
+    if (!module || module.startsWith(".")) return [];
+    // A nested Python project can be indexed without being a module search root.
+    const suffix = `/${module.replaceAll(".", "/")}`;
+    const matches = (byName.get(name) ?? []).filter((decl) =>
+      [".py", ".pyi", "/__init__.py", "/__init__.pyi"].some((ending) => decl.path.endsWith(suffix + ending)),
+    );
+    return matches.length === 1 ? matches : [];
   };
   const index: InheritanceIndex = {
     byName,
@@ -213,7 +245,8 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
     },
     invalidateImports: (path) => {
       if (!imports.delete(path)) return;
-      answers.delete(path);
+      // Any importer may have followed a re-export through this file.
+      answers.clear();
       subclasses.clear();
       projectSubclasses = undefined;
     },
@@ -236,23 +269,18 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
     },
     resolve: (name, from) => {
       const found = exact(name, from);
-      if (found.length || !deps.moduleFile) return Promise.resolve(found);
-      const moduleFile = deps.moduleFile;
-      // No class of that name at all: it may be an import alias (`import X as Y`).
+      if (found.length) return Promise.resolve(found);
+      const global = byName.get(name) ?? [];
+      const fallback = global.length === 1 ? global : [];
+      if (!deps.moduleFile) return Promise.resolve(fallback);
       let resolved = answers.get(from);
       if (!resolved) answers.set(from, (resolved = new Map()));
       let pending = resolved.get(name);
       if (!pending) {
         pending = (async () => {
           const binding = (await bindingsOf(from))?.get(name);
-          // The graph has no class under the imported name: no module lookup can find one.
-          if (!binding || !byName.get(binding.name)?.length) return [];
-          // `from . import X` names the package itself: resolve its `__init__`.
-          const module = binding.module;
-          const named = /^\.+$/.test(module) ? `${module.endsWith(".") ? module : `${module}.`}__init__` : module;
-          const file = await moduleFile(named, from).catch(() => null);
-          // The declaration carries the imported (pre-alias) name.
-          return file ? (byPath.get(file) ?? []).filter((c) => c.name === binding.name) : [];
+          if (!binding) return fallback;
+          return resolveImport(binding, from, 4);
         })();
         resolved.set(name, pending);
       }

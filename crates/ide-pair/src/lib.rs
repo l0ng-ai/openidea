@@ -17,7 +17,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 pub use iroh::EndpointAddr;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use iroh::{Endpoint, SecretKey};
+use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -175,10 +175,30 @@ pub fn load_or_create_key(file: &Path) -> std::io::Result<SecretKey> {
     Ok(key)
 }
 
-/// The desktop's endpoint: its key from `key_file`, n0's relays and address lookup, accepting phones.
+const OPENIDEA_RELAY: &str = "https://122.51.164.233";
+
+fn pairing_relays(mode: RelayMode) -> RelayMode {
+    if mode != RelayMode::Default {
+        return mode;
+    }
+    let map = mode.relay_map();
+    let url: RelayUrl = OPENIDEA_RELAY.parse().expect("OpenIDEA relay URL");
+    map.insert(url.clone(), Arc::new(url.into()));
+    RelayMode::Custom(map)
+}
+
+/// Shared by desktops, remote hosts and phones. Keep n0 address lookup and let
+/// iroh measure the OpenIDEA relay alongside the default production relays.
+pub fn endpoint_builder(key: SecretKey) -> iroh::endpoint::Builder {
+    Endpoint::builder(iroh::endpoint::presets::N0)
+        .secret_key(key)
+        .relay_mode(pairing_relays(iroh::endpoint::default_relay_mode()))
+}
+
+/// The desktop's endpoint: its key from `key_file`, accepting phones.
 pub async fn bind_desktop(key_file: &Path) -> Result<Endpoint, PairError> {
     let key = load_or_create_key(key_file)?;
-    let builder = || Endpoint::builder(iroh::endpoint::presets::N0).secret_key(key.clone()).alpns(vec![ALPN.to_vec()]);
+    let builder = || endpoint_builder(key.clone()).alpns(vec![ALPN.to_vec()]);
     // Keep direct LAN addresses usable across desktop restarts, even when the relay is offline.
     let port_file = key_file.with_extension("ports.json");
     let saved: Vec<SocketAddr> =

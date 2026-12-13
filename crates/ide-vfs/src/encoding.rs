@@ -531,7 +531,7 @@ fn write_atomic_impl(
 /// `file.sync_all()`, except that virtio-fs (macOS VMs) and similar filesystems have no
 /// fsync/F_FULLFSYNC (ENOTTY, EINVAL): the write itself already went through, so it is the best
 /// durability the filesystem offers. Degrade like SQLite instead of failing the write.
-fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
+pub fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
     match file.sync_all() {
         Err(e) if sync_error_is_tolerable(&e) => {
             tracing::debug!("fsync unsupported for {}: {e}; continuing", path.display());

@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "@testing-library/react";
 import { createElement } from "react";
 import { Dialog } from "@/ui/Dialog";
+import { createMemoryBackend } from "@/editor/core/backend";
+import { EditorController, useTabs } from "@/editor/core/controller";
+import { initialTabsState } from "@/editor/core/model/tabs";
 import * as ipc from "@/platform/ipc";
 import * as keymap from "@/platform/keymap";
 import { useProject } from "@/platform/project";
@@ -214,6 +217,43 @@ describe("native window close", () => {
     expect(prevented).toHaveBeenCalledOnce();
     expect(forget).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "honors Don't Save after a persistent draft edit rejection (close window=%s)",
+    async (closeWindow) => {
+      useProject.setState({ project: { root: "/project", name: "project" }, lightEdit: false } as never);
+      const backend = createMemoryBackend({});
+      const edit = vi.spyOn(backend, "edit").mockRejectedValue(new Error("edit failed"));
+      const ctrl = new EditorController(backend);
+      ctrl.start();
+      try {
+        await ctrl.openUntitled({ focus: false });
+        const tabs = useTabs.getState();
+        const slot = ctrl.slotFor(tabs.panes[tabs.activePane]!.active!)!;
+        slot.dispatchLocal({ changes: { from: 0, insert: "pending draft" } });
+        await slot.model.sync.whenIdle();
+        expect(edit).toHaveBeenCalled();
+        expect(slot.model.sync.idle).toBe(false);
+        vi.mocked(services.maybeEditorService).mockReturnValue({
+          dirtyDocumentIds: () => (slot.model.getMeta().dirty ? [slot.model.doc] : []),
+        } as never);
+        deps.prepareClose = () => ctrl.prepareClose();
+        vi.mocked(deps.ask).mockResolvedValue({ button: "discard", checked: false });
+
+        const prevented = await close({ closeWithoutWelcome: closeWindow });
+
+        expect(deps.ask).toHaveBeenCalledOnce();
+        expect(deps.saveAll).not.toHaveBeenCalled();
+        expect(deps.onSaveFailed).not.toHaveBeenCalled();
+        expect(prevented).toHaveBeenCalledTimes(closeWindow ? 0 : 1);
+        expect(ipc.commands.windowReadyToClose).toHaveBeenCalledTimes(closeWindow ? 1 : 0);
+        expect(ipc.commands.closeProject).toHaveBeenCalledTimes(closeWindow ? 0 : 1);
+      } finally {
+        ctrl.stop();
+        useTabs.setState(initialTabsState(), true);
+      }
+    },
+  );
 
   it("stays open when an untitled buffer's Save As is cancelled", async () => {
     vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({

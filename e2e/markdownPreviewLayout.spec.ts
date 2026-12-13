@@ -912,8 +912,13 @@ test("Select All and Copy follow the focused Markdown preview across tabs", asyn
   const preview = page.getByRole("document", { name: "Markdown preview" });
   const assertCopy = async (label: string) => {
     await preview.getByRole("heading", { name: label, exact: true }).click();
+    await expect(preview).toBeFocused();
     await page.keyboard.press("Meta+A");
-    await page.keyboard.press("Meta+C");
+    await expect
+      .poll(() => page.evaluate(() => document.getSelection()?.toString().replace(/\s+/g, " ").trim()))
+      .toBe(label + " End.");
+    // The workbench keymap is faked as macOS, but Copy is a native browser shortcut.
+    await page.keyboard.press("ControlOrMeta+C");
     await expect
       .poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\s+/g, " ").trim()))
       .toBe(label + " End.");

@@ -6,6 +6,7 @@ import {
   customSchemes,
   effectiveScheme,
   listSchemes,
+  resolvedAttribute,
   SCHEMES,
   schemeCss,
 } from "./colorScheme";
@@ -117,6 +118,29 @@ describe(".icls schemes", () => {
     expect(scheme.attributes["php.identifier"]).toEqual(scheme.attributes["php.parameter"]);
     expect(scheme.attributes["php.string"]).toBeUndefined();
   });
+
+  it.each(["DEFAULT_DOC_COMMENT", "DOC_COMMENT"])(
+    "keeps JavaDoc linked to %s unless it has a Java value (#9781)",
+    (base) => {
+      const parse = (entry: string) =>
+        parseIcls(`<scheme name="Docs"><attributes>
+      <option name="${base}"><value><option name="FONT_TYPE" value="1"/></value></option>
+      <option name="JAVA_DOC_COMMENT" baseAttributes="${base}">${entry}</option>
+    </attributes></scheme>`).scheme;
+      const overrides = { docComment: { bold: false } };
+      const java = (entry: string) =>
+        resolvedAttribute(
+          "custom-test",
+          "java.docComment",
+          { "custom-test": parse(entry) },
+          false,
+          undefined,
+          overrides,
+        );
+      expect(java("").bold).toBe(false);
+      expect(java('<value><option name="FONT_TYPE" value="1"/></value>').bold).toBe(true);
+    },
+  );
 
   it("maps doc comment tags, tag values and markup per language", () => {
     const fg = (c: string) => `<value><option name="FOREGROUND" value="${c}"/></value>`;
