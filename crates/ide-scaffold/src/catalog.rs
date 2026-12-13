@@ -111,6 +111,7 @@ static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
 pub struct ParsedGenerator {
     def: Def,
     programs: Vec<String>,
+    remote_hosts: Vec<String>,
 }
 
 impl ParsedGenerator {
@@ -133,19 +134,26 @@ impl ParsedGenerator {
         &self.programs
     }
 
-    /// HTTPS hosts referenced by `[[remote-fields]]` (used to derive `net:<host>` capabilities).
-    pub fn remote_hosts(&self) -> Vec<String> {
-        let mut hosts = BTreeSet::new();
-        for rf in &self.def.remote_fields {
-            if let Some(rest) = rf.url.strip_prefix("https://") {
-                let host = rest.split(['/', ':']).next().unwrap_or_default().trim();
-                if !host.is_empty() {
-                    hosts.insert(host.to_owned());
-                }
-            }
-        }
-        hosts.into_iter().collect()
+    /// Validated HTTPS hosts referenced by `[[remote-fields]]` (used to derive `net:<host>` capabilities).
+    pub fn remote_hosts(&self) -> &[String] {
+        &self.remote_hosts
     }
+}
+
+fn validate_plugin_program(gen_id: &str, section: &str, raw: &str) -> Result<String, String> {
+    let p = raw.trim();
+    if p.is_empty() {
+        return Err(format!("generator {gen_id:?}: empty program in `{section}`"));
+    }
+    if p.contains("{{") || p.contains("}}") {
+        return Err(format!(
+            "generator {gen_id:?}: templated program {p:?} in `{section}` is not allowed for plugin generators"
+        ));
+    }
+    if p.contains(char::is_whitespace) {
+        return Err(format!("generator {gen_id:?}: program {p:?} in `{section}` must be a single executable name"));
+    }
+    Ok(p.to_owned())
 }
 
 /// Parses and validates a plugin-contributed generator TOML (same schema as `generators/<id>.toml`).
@@ -165,32 +173,44 @@ pub fn parse_plugin_generator(source: &str) -> Result<ParsedGenerator, String> {
 
     let mut programs = BTreeSet::new();
     for r in &def.requires {
-        let p = r.program.trim();
-        if !p.is_empty() && !p.contains("{{") {
-            programs.insert(p.to_owned());
-        }
+        programs.insert(validate_plugin_program(&def.id, "requires", &r.program)?);
     }
-    for s in def.steps.iter().chain(&def.after) {
-        if s.package.is_some() {
-            programs.insert("npx".to_owned());
-        } else {
-            let p = s.program.trim();
-            if !p.is_empty() && !p.contains("{{") {
-                programs.insert(p.to_owned());
+    for (section, steps) in [("steps", &def.steps), ("after", &def.after)] {
+        for s in steps {
+            if s.package.is_some() {
+                for runner in ["npx", "pnpm", "bunx"] {
+                    programs.insert(runner.to_owned());
+                }
+            } else {
+                programs.insert(validate_plugin_program(&def.id, section, &s.program)?);
             }
         }
     }
 
+    let mut remote_hosts = BTreeSet::new();
     for rf in &def.remote_fields {
-        if !rf.url.starts_with("https://") {
-            return Err(format!("generator {:?}: remote-field {:?} url must use https://", def.id, rf.id));
-        }
         if rf.id.trim().is_empty() || rf.value_key.trim().is_empty() {
             return Err(format!("generator {:?}: remote-field needs non-empty `id` and `value-key`", def.id));
         }
+        let parsed = url::Url::parse(&rf.url)
+            .map_err(|e| format!("generator {:?}: remote-field {:?} has invalid url: {e}", def.id, rf.id))?;
+        if parsed.scheme() != "https" {
+            return Err(format!("generator {:?}: remote-field {:?} url must use https://", def.id, rf.id));
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(format!("generator {:?}: remote-field {:?} url must not contain user info", def.id, rf.id));
+        }
+        let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
+            return Err(format!("generator {:?}: remote-field {:?} url has no host", def.id, rf.id));
+        };
+        remote_hosts.insert(host.to_owned());
     }
 
-    Ok(ParsedGenerator { def, programs: programs.into_iter().collect() })
+    Ok(ParsedGenerator {
+        def,
+        programs: programs.into_iter().collect(),
+        remote_hosts: remote_hosts.into_iter().collect(),
+    })
 }
 
 /// Registers a validated plugin generator in the global New Project catalog.
@@ -540,5 +560,35 @@ args = ["init", "{{name}}"]
         unregister_plugin_generator(seq);
         assert!(!catalog().iter().any(|g| g.id == "test-plugin-gen"));
         assert!(def("test-plugin-gen").is_none());
+    }
+
+    #[test]
+    fn plugin_generator_rejects_templated_programs_and_invalid_remote_urls() {
+        let base = "id = \"bad-gen\"\nname = \"Bad\"\ngroup = \"Java\"\nicon = \"folder\"\n";
+
+        let in_requires = format!("{base}\n[[requires]]\nprogram = \"{{{{pm}}}}\"\n");
+        assert!(parse_plugin_generator(&in_requires).is_err());
+
+        let in_steps = format!("{base}\n[[steps]]\nlabel = \"Run\"\nprogram = \"{{{{tool}}}}\"\n");
+        assert!(parse_plugin_generator(&in_steps).is_err());
+
+        let in_after = format!("{base}\n[[after]]\nlabel = \"After\"\nprogram = \"{{{{tool}}}}\"\n");
+        assert!(parse_plugin_generator(&in_after).is_err());
+
+        let with_userinfo = format!(
+            "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://user@example.com/a.json\"\nvalue-key = \"id\"\n"
+        );
+        assert!(parse_plugin_generator(&with_userinfo).is_err());
+
+        let with_password = format!(
+            "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://user:pass@example.com/a.json\"\nvalue-key = \"id\"\n"
+        );
+        assert!(parse_plugin_generator(&with_password).is_err());
+
+        let valid_remote = format!(
+            "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://releases-cdn.liferay.com/releases.json\"\nvalue-key = \"releaseKey\"\n"
+        );
+        let parsed = parse_plugin_generator(&valid_remote).expect("valid remote url");
+        assert_eq!(parsed.remote_hosts(), &["releases-cdn.liferay.com".to_owned()]);
     }
 }
