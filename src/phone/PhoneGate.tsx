@@ -60,9 +60,9 @@ export function PhoneGate({
   onPicking: () => void;
   onOpened: (project: ProjectInfo) => Promise<void>;
 }) {
+  const showing = useRef(visible);
+  showing.current = visible;
   const [screen, setScreen] = useState<Screen>({ kind: "loading" });
-  const showing = useRef<Screen | null>(null);
-  showing.current = visible ? screen : null;
   // The paired desktops, the one used last first.
   const [desktops, setDesktops] = useState<PairedDesktop[]>([]);
   const desktopsNow = useRef(desktops);
@@ -108,12 +108,7 @@ export function PhoneGate({
   };
   useEffect(() => registerPhoneHostOpener(hosts, (host, path) => reach(host, true, path)));
   const connect = (desktop: string) => reach(desktop, false);
-  const allowAndConnect = async (location: string) => {
-    const name = await allowHost(location);
-    setHosts((saved) => (saved.includes(name) ? saved : [...saved, name]));
-    // SSH setup can outlast the picker or the desktop connection that requested it.
-    if (showing.current === screen && !lastPhoneProject()) void reach(name, true);
-  };
+  const rememberHost = (name: string) => setHosts((saved) => (saved.includes(name) ? saved : [...saved, name]));
   const refreshDesktops = () => void phoneStatus().then((s) => setDesktops(s.desktops));
 
   const showConnections = () => {
@@ -268,7 +263,7 @@ export function PhoneGate({
           onForget={() => forget(screen.session.id, false)}
           onConnections={showConnections}
           onForgetHost={() => forget(screen.session.desktop, true)}
-          onAllow={allowAndConnect}
+          onAllowed={rememberHost}
         />
       )}
     </div>
@@ -391,7 +386,7 @@ function ProjectsScreen({
   onForgetHost,
   initialError,
   onHost,
-  onAllow,
+  onAllowed,
 }: {
   visible: boolean;
   session: PhoneSession;
@@ -405,7 +400,7 @@ function ProjectsScreen({
   onForgetHost: () => void;
   initialError?: string;
   onHost: (name: string) => void;
-  onAllow: (location: string) => Promise<void>;
+  onAllowed: (name: string) => void;
 }) {
   const t = useTx();
   const [groups, setGroups] = useState<ReturnType<typeof groupProjects> | null>(null);
@@ -443,7 +438,22 @@ function ProjectsScreen({
   // Back into the project after a reload of the page: no list to show meanwhile.
   const [reopening, setReopening] = useState(() => lastPhoneProject() !== null);
   const [error, setError] = useState<string | null>(initialError ?? null);
+  // A grant may finish after the picker closes or another project starts opening.
+  const pendingHost = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      pendingHost.current = null;
+    },
+    [visible, session],
+  );
+  const allowAndConnect = async (location: string) => {
+    pendingHost.current = location;
+    const name = await allowHost(location);
+    onAllowed(name);
+    if (pendingHost.current === location) onHost(name);
+  };
   const openProject = (path: string) => {
+    pendingHost.current = null;
     setOpening(path);
     setError(null);
     const direct = directPhoneProject(path);
@@ -609,7 +619,14 @@ function ProjectsScreen({
           </div>
         )}
         {!session.host && projects && (
-          <DirectHosts projects={projects} saved={hosts} labels={hostLabels} onHost={onHost} onAllow={onAllow} />
+          <DirectHosts
+            projects={projects}
+            saved={hosts}
+            labels={hostLabels}
+            onHost={onHost}
+            onAllow={allowAndConnect}
+            disabled={opening !== null}
+          />
         )}
         {!session.host && (
           <Computers current={session.id} desktops={desktops} onConnect={onComputer} onPair={onPairAnother} />
@@ -642,12 +659,14 @@ function DirectHosts({
   labels,
   onHost,
   onAllow,
+  disabled,
 }: {
   projects: RecentProject[];
   saved: string[];
   labels: ReadonlyMap<string, string>;
   onHost: (name: string) => void;
   onAllow: (location: string) => Promise<void>;
+  disabled: boolean;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -675,11 +694,11 @@ function DirectHosts({
             <Icon name="remote" size={20} />
             <span className={styles.hostName}>{labels.get(name) ?? name}</span>
             {saved.includes(name) ? (
-              <Button size="small" onClick={() => onHost(name)}>
+              <Button size="small" disabled={disabled} onClick={() => onHost(name)}>
                 <T>Connect</T>
               </Button>
             ) : (
-              <Button size="small" disabled={busy !== null} onClick={() => allow(name, location)}>
+              <Button size="small" disabled={disabled || busy !== null} onClick={() => allow(name, location)}>
                 {busy === name ? <Spinner /> : <T>Allow</T>}
               </Button>
             )}

@@ -94,6 +94,22 @@ it("connects directly after allowing a recent SSH host without opening the deskt
   expect(open).not.toHaveBeenCalled();
 });
 
+it("does not interrupt a project that started opening during SSH setup", async () => {
+  const { allow, open, path } = await desktopWithRecentHost();
+  let finish!: (name: string) => void;
+  vi.mocked(allowHost).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  open.mockReturnValueOnce(new Promise(() => {}));
+  fireEvent.click(allow);
+  fireEvent.click(screen.getByText("app"));
+  expect(open).toHaveBeenCalledWith(path);
+  await act(async () => finish("box"));
+  expect(phoneHostConnect).not.toHaveBeenCalled();
+});
+
 it("does not switch to a host after leaving the picker during SSH setup", async () => {
   const { allow } = await desktopWithRecentHost();
   let finish!: (name: string) => void;
