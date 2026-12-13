@@ -597,4 +597,30 @@ describe("go to related rows (#9089)", () => {
     });
     expect(backend.page.mock.calls[0]![4]).toBe("id = 42");
   });
+
+  it("shows the same rows at the selected cell for the Go to Related Rows command", async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({ status: "ok", data: orders });
+    const openInput = vi.fn(() => Promise.resolve());
+    provideEditorService({ openInput } as unknown as EditorService);
+    const uninstall = installTableEditorFocus();
+    await act(async () => {
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "orders")} />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+    const cell = await screen.findByRole("gridcell", { name: "42" });
+    act(() => screen.getByRole("grid").focus());
+    fireEvent.mouseDown(cell, { button: 0 });
+    const command = activeTableEditor()!.commands!.relatedRows!;
+    expect(command.enabled([])).toBe(false);
+    expect(command.enabled([0])).toBe(true);
+    act(() => command.run([0]));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "customers (id)" })));
+    expect(openInput).toHaveBeenCalledWith(tableInput("source", "public", "customers"), { focus: true });
+    uninstall();
+  });
 });
