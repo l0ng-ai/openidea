@@ -444,7 +444,7 @@ function jvmTargets(lines: string[], relPath: string): RunTarget[] {
 
 /**
  * Scala: line-based like Groovy's, plus the test styles sbt runs — JUnit `@Test def`s and
- * `test("name")` suites (ScalaTest's FunSuite / FunSpec and MUnit's FunSuite share that form).
+ * `test("name")` suites (ScalaTest's FunSuite and MUnit's FunSuite share that form).
  * The suite is the class or object named after the file, with its binary name for `testOnly`;
  * tests of another class cannot be attributed to a runnable one, so they are not targets.
  * Comments, strings and plain `def`s are not tests.
@@ -491,14 +491,23 @@ function scalaTargets(lines: string[], relPath: string): RunTarget[] {
 
 /**
  * The test framework of a Scala file, for sbt's `testOnly -- <filter>` of one test: JUnit's
- * interfaces and MUnit select by name with `--tests=`, ScalaTest with `-t`. Null when the file
- * says nothing — then one test has no run of its own (the suite still does).
+ * interfaces and MUnit select by name with `--tests=` (a regular expression — junit-interface
+ * documents `--tests=<REGEXPS>`), ScalaTest with `-t` (an exact name). Null when the file says
+ * nothing — then one test has no run of its own (the suite still does).
  */
 function scalaTestFramework(content: string | undefined): "junit" | "munit" | "scalatest" | null {
   if (!content) return null;
-  if (/\bmunit\b/.test(content)) return "munit";
-  if (/\borg\.scalatest\b/.test(content)) return "scalatest";
-  if (/@Test\b/.test(content)) return "junit";
+  // Imports and base classes, with comments removed: prose that merely names a framework
+  // (a comment about munit in a ScalaTest file) must not reclassify the file.
+  const code = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  if (/^\s*import\s+[^\n]*\bmunit\b/m.test(code) || /\b(?:extends|with)\s+[^\n{;]*\bmunit\.\w+/m.test(code))
+    return "munit";
+  if (
+    /^\s*import\s+[^\n]*\borg\.scalatest\b/m.test(code) ||
+    /\b(?:extends|with)\s+[^\n{;]*org\.scalatest\.\w+/m.test(code)
+  )
+    return "scalatest";
+  if (/@(?:org\.junit\.)?Test\b/.test(code)) return "junit";
   return null;
 }
 
@@ -709,6 +718,8 @@ export function targetConfig(
     const extra: string[] = [];
     if (target.kind === "test") {
       const name = target.path[target.path.length - 1]!;
+      // `--tests=` takes a regular expression (junit-interface: `--tests=<REGEXPS>`), so the
+      // name's metacharacters are escaped into a literal match.
       const framework = target.junit ? "junit" : scalaTestFramework(content);
       if (framework === "junit" || framework === "munit") extra.push("--", `--tests=${escapeRegExp(name)}`);
       else if (framework === "scalatest") extra.push("--", "-t", name);

@@ -706,6 +706,18 @@ describe("scala test targets", () => {
         munitSrc,
       )!.args,
     ).toEqual(["testOnly", "com.acme.MUnitTest", "--", "--tests=adds numbers"]);
+    // A ScalaTest file that merely mentions another framework in a comment stays ScalaTest.
+    const mentioning = scalatest.replace(
+      "import org.scalatest.funsuite.AnyFunSuite",
+      "// Ported from the munit suite; org.scalatest stays.\nimport org.scalatest.funsuite.AnyFunSuite",
+    );
+    expect(targetConfig(target(mentioning, rel, "CalcTest/adds numbers"), rel, [root], mentioning)!.args).toEqual([
+      "testOnly",
+      "com.acme.calc.CalcTest",
+      "--",
+      "-t",
+      "adds numbers",
+    ]);
     expect(
       targetConfig(
         target(junitSrc, "src/test/scala/JUnitScalaTest.scala", "JUnitScalaTest/adds"),
