@@ -315,6 +315,24 @@ describe("EditorController", () => {
     expect(ctrl.activePath()).toBe("/p/b.ts");
   });
 
+  it.each(["before", "during"])("skips a blur queued %s a close decision and resumes on cancel", async (when) => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one" }));
+    ctrl.start();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    const slot = ctrl.activeSlot!;
+    slot.dispatchLocal({ changes: { from: 0, insert: "two " }, userEvent: "input.type" });
+    const save = vi.spyOn(slot.model, "save");
+    if (when === "before") ctrl.onBlur(slot);
+    const session = await ctrl.prepareClose();
+    if (when === "during") ctrl.onBlur(slot);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(save).not.toHaveBeenCalled();
+    session.cancel();
+    ctrl.onBlur(slot);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(save).toHaveBeenCalledWith("auto");
+  });
+
   it("gives a tab opened under another spelling of a path the same document under its own path", async () => {
     const backend = createMemoryBackend({ "/p/lib/a.ts": "one\n" });
     const open = backend.open.bind(backend);
