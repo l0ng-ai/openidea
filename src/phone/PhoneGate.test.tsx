@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands } from "@/platform/ipc";
+import { forgetPhoneProject } from "./project";
 import { PhoneGate } from "./PhoneGate";
 import { allowHost, phoneConnect, phoneHostConnect, phoneHostForget, phoneStatus } from "./route";
 
@@ -22,7 +23,7 @@ const desktops = [
   { id: "first-id", name: "Laptop" },
   { id: "other-id", name: "Laptop" },
 ];
-const mount = () => render(<PhoneGate visible onPicking={vi.fn()} onOpened={vi.fn()} />);
+const mount = () => render(<PhoneGate visible onOpened={vi.fn()} />);
 
 beforeEach(() => {
   vi.mocked(phoneConnect).mockRejectedValue(new Error("offline"));
@@ -33,6 +34,36 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   sessionStorage.clear();
+});
+
+it("switches straight to the picker after reconnecting, even while the list is loading", async () => {
+  const path = "/work/app";
+  sessionStorage.setItem("openidea.phone.reconnect", "host:box");
+  sessionStorage.setItem("openidea.phone.project", path);
+  vi.mocked(phoneStatus).mockResolvedValue({ desktops: [], hosts: ["box"], connected: false });
+  vi.mocked(phoneHostConnect).mockResolvedValue({
+    id: "host",
+    desktop: "box",
+    host: true,
+    commands: [],
+    os: "linux",
+    home: "/",
+  });
+  const open = vi.spyOn(commands, "openProject").mockResolvedValue({
+    status: "ok",
+    data: { root: path, name: "app", displayName: "app", trusted: true, isGit: false, settings: {} as never },
+  });
+  const recent = vi.spyOn(commands, "recentProjects").mockReturnValue(new Promise(() => {}));
+  const onOpened = vi.fn(async () => rerender(gate(false)));
+  const gate = (visible: boolean) => <PhoneGate visible={visible} onOpened={onOpened} />;
+  const { rerender } = render(gate(true));
+  await waitFor(() => expect(onOpened).toHaveBeenCalledOnce());
+  forgetPhoneProject();
+  rerender(gate(true));
+  expect(recent).toHaveBeenCalledOnce();
+  expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
+  expect(screen.queryByText("Opening the project…")).toBeNull();
+  expect(open).toHaveBeenCalledExactlyOnceWith(path);
 });
 
 it("waits for a choice and connects only to the selected desktop even when names match", async () => {
