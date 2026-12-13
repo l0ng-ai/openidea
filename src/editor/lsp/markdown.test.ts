@@ -86,9 +86,18 @@ describe("sourceLink", () => {
 
   it("reads the file and position a documentation link names", () => {
     project("C:/repo");
-    expect(sourceLink("file:///C:/repo/src/a.py#L12,5")).toEqual({ path: "/C:/repo/src/a.py", line: 11, col: 4 });
+    expect(sourceLink("file:///C:/repo/src/a.py#L12,5")).toEqual({ path: "C:/repo/src/a.py", line: 11, col: 4 });
     expect(sourceLink("file:///p/src/cart.ts#L20%2C3")).toEqual({ path: "/p/src/cart.ts", line: 19, col: 2 });
     expect(sourceLink("https://example.com/a.py")).toBeNull();
+  });
+
+  it("opens a file link to a Windows drive path without the URL's leading slash", () => {
+    project("D:/phpEnv/www/webman");
+    expect(sourceLink("file:///D:/phpEnv/www/webman/app/service/LimitService.php")).toEqual({
+      path: "D:/phpEnv/www/webman/app/service/LimitService.php",
+      line: 0,
+      col: 0,
+    });
   });
 
   it("names no share the project is not on", () => {
