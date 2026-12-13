@@ -1,4 +1,4 @@
-/** Markdown editor layout per editor tab: Editor only / Live Preview / Editor and Preview / Preview only. */
+/** Markdown editor layout per editor tab: Editor only / Editor and Preview / Live Preview / Preview only. */
 import type { MarkdownDefaultViewMode } from "@/bindings";
 import { currentMarkdownDefaultViewMode, useMarkdownDefaultViewMode } from "@/platform/languageSettings";
 import { isMdxPath } from "../fileKinds";
@@ -6,7 +6,7 @@ import { createLayoutModes, type LayoutMode, type LayoutModesState } from "../la
 
 export type MarkdownLayoutMode = LayoutMode | "live";
 
-const MARKDOWN_MODES: readonly MarkdownLayoutMode[] = ["editor", "live", "split", "preview"];
+const MARKDOWN_MODES: readonly MarkdownLayoutMode[] = ["editor", "split", "live", "preview"];
 
 const markdown = createLayoutModes<MarkdownLayoutMode>("openidea.markdown.defaultMode", MARKDOWN_MODES, "split");
 

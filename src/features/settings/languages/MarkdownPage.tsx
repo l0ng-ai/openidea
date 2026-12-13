@@ -98,10 +98,10 @@ export function MarkdownPage() {
 
 const DEFAULT_VIEW_MODES = [
   { value: "remember", label: "Remember last used" },
-  { value: "preview", label: "Preview Only" },
-  { value: "live", label: "Live Preview" },
-  { value: "split", label: "Editor and Preview" },
   { value: "editor", label: "Editor Only" },
+  { value: "split", label: "Editor and Preview" },
+  { value: "live", label: "Live Preview" },
+  { value: "preview", label: "Preview Only" },
 ] as const;
 
 const PREVIEW_LAYOUTS = [

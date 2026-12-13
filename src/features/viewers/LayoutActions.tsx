@@ -3,7 +3,7 @@ import type { LayoutMode } from "./layoutModes";
 import type { MarkdownLayoutMode } from "./markdown/modes";
 import styles from "./markdown/Markdown.module.css";
 
-/** Editor Only / (Live Preview) / Editor and Preview / Preview Only buttons of a text editor with a preview. */
+/** Editor Only / Editor and Preview / (Live Preview) / Preview Only buttons of a text editor with a preview. */
 export function LayoutActions({
   tabId,
   mode,
@@ -26,6 +26,15 @@ export function LayoutActions({
         actionArg={tabId}
         pressed={mode === "editor"}
       />
+      <IconButton
+        icon="editor-preview"
+        iconSize={16}
+        size="small"
+        title="Editor and Preview"
+        action="markdown.editorAndPreview"
+        actionArg={tabId}
+        pressed={mode === "split"}
+      />
       {livePreview && (
         <IconButton
           icon="live-preview"
@@ -37,15 +46,6 @@ export function LayoutActions({
           pressed={mode === "live"}
         />
       )}
-      <IconButton
-        icon="editor-preview"
-        iconSize={16}
-        size="small"
-        title="Editor and Preview"
-        action="markdown.editorAndPreview"
-        actionArg={tabId}
-        pressed={mode === "split"}
-      />
       <IconButton
         icon="preview-only"
         iconSize={16}

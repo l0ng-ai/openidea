@@ -132,6 +132,19 @@ describe("Markdown split resizer", () => {
     expect(screen.getByRole("button", { name: "Preview Only" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("renders Markdown layout buttons from raw source to rendered preview with Live Preview after Editor and Preview", () => {
+    render(
+      <MarkdownEditor path={PATH} tabId="t-order">
+        <div />
+      </MarkdownEditor>,
+    );
+    const toolbar = screen.getByRole("toolbar", { name: "Markdown editor layout" });
+    const labels = within(toolbar)
+      .getAllByRole("button")
+      .map((btn) => btn.getAttribute("aria-label") ?? btn.getAttribute("title") ?? btn.textContent);
+    expect(labels).toEqual(["Editor Only", "Editor and Preview", "Live Preview", "Preview Only"]);
+  });
+
   it("hides Live Preview for MDX files and falls back to split preview even when default mode is live", () => {
     useMarkdownModes.setState({ byTab: {}, fallback: "live" });
     render(

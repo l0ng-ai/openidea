@@ -159,6 +159,7 @@ function markdownActions(): Action[] {
   });
   return [
     mode("markdown.editorOnly", "Editor Only", "editor", "editor-only"),
+    mode("markdown.editorAndPreview", "Editor and Preview", "split", "editor-preview"),
     {
       id: "markdown.livePreview",
       title: "Live Preview",
@@ -172,7 +173,6 @@ function markdownActions(): Action[] {
         if (tabId) setMarkdownMode(tabId, "live");
       },
     },
-    mode("markdown.editorAndPreview", "Editor and Preview", "split", "editor-preview"),
     mode("markdown.previewOnly", "Preview Only", "preview", "preview-only"),
     {
       id: EXTRACT_IMAGES,

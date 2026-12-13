@@ -462,7 +462,7 @@ const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
   typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : d;
 const markdownDefaultViewMode = (v: unknown): MarkdownDefaultViewMode =>
-  oneOf(v, ["remember", "editor", "live", "split", "preview"], DEFAULT_LANGUAGES.markdown.defaultViewMode);
+  oneOf(v, ["remember", "editor", "split", "live", "preview"], DEFAULT_LANGUAGES.markdown.defaultViewMode);
 const markdownPreviewLayout = (v: unknown): MarkdownPreviewLayout =>
   oneOf(v, ["sideBySide", "stacked"], DEFAULT_LANGUAGES.markdown.previewLayout);
 const markdownSoftLineBreaks = (v: unknown): MarkdownSoftLineBreaks =>
