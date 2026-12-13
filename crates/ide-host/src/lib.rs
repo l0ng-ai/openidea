@@ -117,6 +117,8 @@ pub struct Host {
     pub(crate) mcp_executable: Arc<RwLock<Option<PathBuf>>>,
     pub mcp: mcp::McpService,
     plugin_host: Arc<RwLock<std::sync::Weak<plugins::PluginHost>>>,
+    /// This host, when it was made [`shared`](Self::shared): what project watchers reach it through.
+    pub(crate) this: std::sync::Weak<Host>,
     /// Every `Diagnostics` event the host ever emitted, per file and producer:
     /// the snapshot plugins read (`problems`), independent of windows and reports.
     pub diagnostics: Arc<diagnostics_store::DiagnosticsStore>,
@@ -264,6 +266,15 @@ impl Host {
         windows
     }
 
+    /// The host, shared. Its projects apply their settings file when it changes on disk
+    /// (`ops::project::apply_project_settings_file`), which needs the host they belong to.
+    pub fn shared(mut self) -> Arc<Self> {
+        Arc::new_cyclic(|this| {
+            self.this = this.clone();
+            self
+        })
+    }
+
     /// Enables tools that control services on the local desktop.
     pub fn with_local_desktop(mut self) -> Self {
         self.local_desktop = true;
@@ -336,6 +347,7 @@ impl Host {
         let global_sink = (sink_for)("main");
         let host = Self {
             plugin_host: Arc::default(),
+            this: std::sync::Weak::new(),
             local_desktop: false,
             local_database_tunnels: false,
             vcs_providers: Vec::new(),

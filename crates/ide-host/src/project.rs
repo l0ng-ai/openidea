@@ -861,6 +861,8 @@ impl Host {
             let build_cache = build_cache.clone();
             let notify_watch_exhausted = notify_watch_exhausted.clone();
             let watcher_weak = watcher_weak.clone();
+            let host = self.this.clone();
+            let settings_file = settings.file(ide_workspace::settings::SettingsScope::Project).map(Path::to_path_buf);
             let (backends, vcs_providers, backend_scan, unresolved_markers) =
                 (backends.clone(), vcs_providers.clone(), backend_scan.clone(), unresolved_markers.clone());
             let repos_retried = repos_retried.clone();
@@ -929,6 +931,13 @@ impl Host {
                         documents.redetect_languages();
                     }
                     record_external_changes(&history, &changed, &batch.removed);
+                    // The project's settings file, edited outside the Settings UI (it may be ignored).
+                    if let Some(file) = &settings_file
+                        && changed.iter().chain(&batch.removed).chain(&batch.ignored).any(|p| p == file)
+                        && let Some(host) = host.upgrade()
+                    {
+                        crate::ops::project::project_settings_file_changed(&host, &root);
+                    }
                     if trusted.load(Ordering::Acquire) && !batch.removed.is_empty() {
                         delete_deployed(
                             &runtime,
