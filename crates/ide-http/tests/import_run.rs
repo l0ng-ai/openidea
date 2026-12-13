@@ -144,6 +144,14 @@ fn run_of_sign_js_is_http_rest_error() {
 }
 
 #[test]
+fn run_file_validates_imports_without_nested_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "sub/leaf.http", "# dependencies\nimport ./missing.http\nGET https://example.test/\n");
+    let err = message(resolve(dir.path(), "orders.http", "run ./sub/leaf.http\n", 0));
+    assert!(err.contains("./missing.http") && err.contains("(sub/leaf.http, line 2)"), "{err}");
+}
+
+#[test]
 fn broken_import_is_error_even_when_name_is_in_own_file() {
     let dir = tempfile::tempdir().unwrap();
     let text = "import ./missing.http\nrun #login\n\n### login\nGET https://example.test/login\n";

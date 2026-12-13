@@ -163,7 +163,7 @@ fn expand_directive(
     walk.count(size_of_overrides(&overrides), container, line)?;
     // Every import of the file that contains this `run` is loaded, even when the
     // name is found in the file itself.
-    let imports = load_imports(parsed, container, line, walk)?;
+    let imports = load_imports(parsed, container, Some(line), walk)?;
     let imported_bytes = imports.iter().map(|i| i.text.len()).sum::<usize>();
     let too_deep = |chain: &[String]| fail(format!("run nesting is deeper than 8: {}", chain.join(", ")));
     if let Some(name) = directive.target.strip_prefix('#') {
@@ -203,6 +203,10 @@ fn expand_directive(
             fail(format!("{}: {}", label(&path, root), error.message))
         }
     })?;
+    // Otherwise the nested run validates these imports when it expands.
+    if !nested.entries.iter().any(|entry| matches!(entry, Entry::Run(_))) {
+        walk.budget.temporary(|| load_imports(&nested, &path, None, walk).map(drop))?;
+    }
     // Reading the file pays for the first step. Further copies also consume the budget.
     let mut copy_bytes = 0;
     walk.stack.push(path.clone());
@@ -289,7 +293,12 @@ fn collect_hits<'a>(
     Ok(())
 }
 
-fn load_imports(parsed: &HttpFile, container: &Path, line: u32, walk: &Expand<'_>) -> IdeResult<Vec<Loaded>> {
+fn load_imports(
+    parsed: &HttpFile,
+    container: &Path,
+    run_line: Option<u32>,
+    walk: &Expand<'_>,
+) -> IdeResult<Vec<Loaded>> {
     let root = walk.root;
     if let Some(import) = parsed.misplaced_imports.first() {
         return Err(import_placement(import, container, root));
@@ -304,7 +313,7 @@ fn load_imports(parsed: &HttpFile, container: &Path, line: u32, walk: &Expand<'_
         if !seen.insert(path.clone()) {
             continue;
         }
-        let text = walk.read(&path, container, line)?;
+        let text = walk.read(&path, container, run_line.unwrap_or(import.line))?;
         loaded.push(Loaded { path, text });
     }
     Ok(loaded)

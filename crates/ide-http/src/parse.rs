@@ -291,7 +291,8 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
         let mut pre_scripts = Vec::new();
         let mut request = None;
         let mut script_line = None;
-        let mut last_directive = None;
+        let first_entry = file.entries.len();
+        let mut start_line = start;
         while i < lines.len() {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
@@ -346,7 +347,10 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
                     target: parsed.target,
                     overrides: parsed.overrides,
                 }));
-                last_directive = Some(i as u32);
+                // Keep the request's preamble in its caret range. Runs match first on their own lines.
+                if start_line == line_no {
+                    start_line += 1;
+                }
             } else if let Some(r) = request_line(line) {
                 request = Some((i, r));
                 i += 1;
@@ -360,6 +364,9 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
                     "pre-request script has no request below it (line {})",
                     line + 1
                 )));
+            }
+            if let Some(Entry::Run(run)) = file.entries.get_mut(first_entry) {
+                run.block.start_line = start;
             }
             continue;
         };
@@ -434,7 +441,6 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
             last -= 1;
         }
         let index = file.entries.len() as u32;
-        let start_line = last_directive.map(|at| start + at + 1).unwrap_or(start);
         file.entries.push(Entry::Request(RawRequest {
             block: HttpRequestBlock {
                 index,
@@ -1043,6 +1049,27 @@ https://example.com/health
         }));
         assert_eq!(f.request(0).block.name.as_deref(), Some("Get user"));
         assert_eq!(f.request(0).block.start_line, 2);
+    }
+
+    #[test]
+    fn caret_in_run_only_preamble_stays_in_its_block() {
+        let blocks = requests("GET https://example.test/\n###\n# comment\nrun #login\n").unwrap();
+        assert_eq!(blocks[1].start_line, 2);
+    }
+
+    #[test]
+    fn caret_in_pre_request_script_matches_its_request_with_or_without_run() {
+        for directive in ["", "run #login\n"] {
+            let text = format!(
+                "### login\nGET https://example.test/login\n### orders\n# comment\n< {{%\nclient.log(1)\n%}}\n{directive}GET https://example.test/orders\n"
+            );
+            let blocks = requests(&text).unwrap();
+            let at = |line| blocks.iter().find(|b| (b.start_line..=b.end_line).contains(&line));
+            for line in 3..=6 {
+                assert_eq!(at(line), blocks.last(), "line {line}, directive {directive:?}");
+            }
+            assert_eq!(at(7), Some(&blocks[1]));
+        }
     }
 
     #[test]
