@@ -202,10 +202,11 @@ async fn executable_profile_runs_and_debugs_a_library_through_its_host() {
     assert_eq!(PathBuf::from(&resolved.env["GAME_DIR"]), project_dir);
     assert_eq!(resolved.env["MODE"], "override");
     assert_eq!(resolved.env["DOTNET_LAUNCH_PROFILE"], "host");
-    assert_eq!(
-        resolved.extras.params["profileArgs"],
-        format!("-project \"{}\"", project_dir.join("Game.csproj").display())
-    );
+    let project_arg = resolved.extras.params["profileArgs"]
+        .strip_prefix("-project \"")
+        .and_then(|arg| arg.strip_suffix('"'))
+        .unwrap();
+    assert_eq!(PathBuf::from(project_arg), project_dir.join("Game.csproj"));
     assert_eq!(PathBuf::from(&resolved.extras.params["profileExecutable"]), host);
     assert_eq!(PathBuf::from(ide_run::dotnet::target_path(&root, &resolved).await.unwrap()), host);
 }
