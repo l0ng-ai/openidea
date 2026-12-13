@@ -718,7 +718,7 @@ export function ProjectView() {
     if (!showMembers) return;
     for (const key of expanded) {
       const node = model.byKey.get(key);
-      if (node && !node.dir && !node.placeholder && !node.group && !outlines.has(node.path))
+      if (node && !node.dir && !node.archivePath && !node.placeholder && !node.group && !outlines.has(node.path))
         void loadOutline(node.path);
     }
   }, [showMembers, expanded, model, outlines]);
@@ -774,7 +774,7 @@ export function ProjectView() {
 
   const isExpandable = useCallback(
     (n: ProjectNode) =>
-      n.dir
+      n.dir || n.archivePath
         ? !n.placeholder
         : n.member
           ? n.member.children.length > 0
@@ -785,18 +785,18 @@ export function ProjectView() {
     [model.children, showMembers, outlines],
   );
 
-  const loadChildren = useCallback(
-    (n: ProjectNode) =>
-      n.member || n.virtualFolder ? Promise.resolve() : n.dir ? loadDir(n.path) : loadOutline(n.path),
-    [],
-  );
+  const loadChildren = useCallback((n: ProjectNode) => {
+    if (n.member || n.virtualFolder) return Promise.resolve();
+    const folder = n.archivePath ?? (n.dir ? n.path : null);
+    return folder ? loadDir(folder) : loadOutline(n.path);
+  }, []);
   const showLoadingRow = useCallback((node: ProjectNode) => !node.dir || slowListings.has(node.path), [slowListings]);
 
   const getChildren = useCallback(
     (n: ProjectNode) => {
       if (n.member) return memberNodes(n.path, n.member.children);
       const children = model.children.get(n.key);
-      const rows = !n.dir && !n.group ? outlineRows.get(n.path) : undefined;
+      const rows = !n.dir && !n.archivePath && !n.group ? outlineRows.get(n.path) : undefined;
       if (!children) return rows;
       const merged = rows ? [...children, ...rows] : children;
       if (
@@ -832,6 +832,7 @@ export function ProjectView() {
       !o.autoscrollToSource ||
       !lead ||
       lead.dir ||
+      lead.archivePath ||
       lead.group ||
       lead.placeholder ||
       next.size !== 1
@@ -891,8 +892,9 @@ export function ProjectView() {
     if (node.placeholder || (node.group && !node.virtualFolder) || dragged.current) return;
     const { options: o, editing: ed } = useProjectTree.getState();
     if (ed) return;
-    if (e.detail > 1 && !(node.dir && o.singleClickExpand && e.detail % 2 === 1)) return;
-    if (node.dir) {
+    const expandableFolder = node.dir || node.archivePath;
+    if (e.detail > 1 && !(expandableFolder && o.singleClickExpand && e.detail % 2 === 1)) return;
+    if (expandableFolder) {
       if (o.singleClickExpand) toggleExpanded(node);
       return;
     }
@@ -906,7 +908,8 @@ export function ProjectView() {
   // Pointer-driven drag & drop (HTML5 DnD is unreliable inside the Tauri webview).
   // The single click already toggled the folder; double-click must not toggle it back.
   const onRowDoubleClick = useCallback((node: ProjectNode, e: ReactMouseEvent) => {
-    if (node.dir && !node.placeholder && useProjectTree.getState().options.singleClickExpand) e.stopPropagation();
+    if ((node.dir || node.archivePath) && !node.placeholder && useProjectTree.getState().options.singleClickExpand)
+      e.stopPropagation();
   }, []);
 
   const onRowPointerDown = useCallback((node: ProjectNode, e: ReactPointerEvent) => {
@@ -1298,7 +1301,7 @@ export function ProjectView() {
         getDirectory={(node) => (node.group || node.placeholder ? null : targetFolder(node))}
         getChildren={getChildren}
         isExpandable={isExpandable}
-        activateExpandable={(node) => !node.dir && model.children.has(node.key)}
+        activateExpandable={(node) => !node.dir && !node.archivePath && model.children.has(node.key)}
         loadChildren={loadChildren}
         showLoadingRow={showLoadingRow}
         renderNode={renderNode}

@@ -96,9 +96,14 @@ export function sourceOriginBinaryJar(origin: Pick<LibrarySourceOrigin, "archive
 interface LibraryOriginsState {
   byPath: Record<string, LibrarySourceOrigin | null | undefined>;
   version: number;
+  mappedBreakpoints: Record<string, boolean>;
 }
 
-export const useLibrarySourceOrigins = create<LibraryOriginsState>(() => ({ byPath: {}, version: 0 }));
+export const useLibrarySourceOrigins = create<LibraryOriginsState>(() => ({
+  byPath: {},
+  version: 0,
+  mappedBreakpoints: {},
+}));
 
 const inFlight = new Map<string, Promise<LibrarySourceOrigin | null>>();
 let listenersInstalled = false;
@@ -113,7 +118,7 @@ function ensureListeners() {
     if (nextRoot === currentProjectRoot) return;
     currentProjectRoot = nextRoot;
     inFlight.clear();
-    useLibrarySourceOrigins.setState((s) => ({ byPath: {}, version: s.version + 1 }));
+    useLibrarySourceOrigins.setState((s) => ({ byPath: {}, version: s.version + 1, mappedBreakpoints: {} }));
   });
   // Restored tabs may be queried before java-analyzer finishes starting, or cached as decompiled
   // before a restart replays custom source attachments: drop those entries once a server is ready.
@@ -127,7 +132,11 @@ function ensureListeners() {
       else if (v !== undefined) next[k] = v;
     }
     if (dropped) {
-      useLibrarySourceOrigins.setState((s) => ({ byPath: next, version: s.version + 1 }));
+      useLibrarySourceOrigins.setState((s) => ({
+        byPath: next,
+        version: s.version + 1,
+        mappedBreakpoints: {},
+      }));
     }
   });
 }
@@ -160,14 +169,21 @@ export function requestLibrarySourceOrigin(path: string, force = false): Promise
   const pending = !force ? inFlight.get(path) : undefined;
   if (pending) return pending;
   const projectRoot = useProject.getState().project?.root ?? null;
-  const promise = call(commands.lspLibrarySourceOrigin(path))
-    .then((origin) => {
-      if ((useProject.getState().project?.root ?? null) !== projectRoot) return null;
+  const promise: Promise<LibrarySourceOrigin | null> = call(commands.lspLibrarySourceOrigin(path))
+    .then(async (origin) => {
+      const mapped =
+        !!origin?.decompiled &&
+        (await call(commands.fsEntryKind(`${path}.breakpoints.json`)).catch(() => null)) === "file";
+      if ((useProject.getState().project?.root ?? null) !== projectRoot || inFlight.get(path) !== promise) return null;
       const value = origin ?? null;
       useLibrarySourceOrigins.setState((s) => {
         const prev = s.byPath[path];
-        if (JSON.stringify(prev) === JSON.stringify(value)) return s;
-        return { byPath: { ...s.byPath, [path]: value }, version: s.version + 1 };
+        if (JSON.stringify(prev) === JSON.stringify(value) && !!s.mappedBreakpoints[path] === mapped) return s;
+        return {
+          byPath: { ...s.byPath, [path]: value },
+          mappedBreakpoints: { ...s.mappedBreakpoints, [path]: mapped },
+          version: s.version + 1,
+        };
       });
       return value;
     })
@@ -185,7 +201,8 @@ export function requestLibrarySourceOrigin(path: string, force = false): Promise
  */
 export function invalidateLibrarySourceOriginsForJar(jar: string | null, primaryPath?: string): string[] {
   const normJar = jar ? ipcPath(jar).replace(/\/+$/, "") : null;
-  const prev = useLibrarySourceOrigins.getState().byPath;
+  const { byPath: prev, mappedBreakpoints } = useLibrarySourceOrigins.getState();
+  const nextMappings = { ...mappedBreakpoints };
   const affected: string[] = [];
   const next: Record<string, LibrarySourceOrigin | null | undefined> = {};
   let changed = false;
@@ -199,18 +216,26 @@ export function invalidateLibrarySourceOriginsForJar(jar: string | null, primary
     if (matchesPrimary || matchesJar) {
       changed = true;
       inFlight.delete(k);
+      delete nextMappings[k];
       if (!matchesPrimary) affected.push(k);
     } else if (v !== undefined) {
       next[k] = v;
     }
   }
-  if (changed) {
-    useLibrarySourceOrigins.setState((s) => ({ byPath: next, version: s.version + 1 }));
-  }
+  if (changed)
+    useLibrarySourceOrigins.setState((s) => ({
+      byPath: next,
+      version: s.version + 1,
+      mappedBreakpoints: nextMappings,
+    }));
   return affected;
 }
 
-/** Whether `path` is a java-analyzer decompiled stub whose lines do not align with bytecode. */
+export function hasMappedJavaBreakpoints(path: string): boolean {
+  return useLibrarySourceOrigins.getState().mappedBreakpoints[path] === true;
+}
+
+/** Whether `path` is a java-analyzer decompiled stub. */
 export function isDecompiledLibraryStub(path: string): boolean {
   const cached = useLibrarySourceOrigins.getState().byPath[path];
   if (cached !== undefined) return !!cached?.decompiled;
@@ -245,5 +270,5 @@ export function useLibrarySourceOrigin(path: string | null | undefined, enabled 
 /** Resets cached origins (for tests). */
 export function resetLibrarySourceOrigins(): void {
   inFlight.clear();
-  useLibrarySourceOrigins.setState({ byPath: {}, version: 0 });
+  useLibrarySourceOrigins.setState({ byPath: {}, version: 0, mappedBreakpoints: {} });
 }

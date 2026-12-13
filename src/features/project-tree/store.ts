@@ -56,6 +56,7 @@ import {
   withReadOnlyFolders,
   dropListings,
   isDirEntry,
+  jarRootOfEntry,
   mergeListing,
   nodeKeyFor,
   planRefresh,
@@ -1828,6 +1829,7 @@ export function modeShows(path: string, mode = get().mode): boolean {
 
 /** Whether `path` lies in read-only library sources or an unavailable root. */
 export function isReadOnlyPath(path: string): boolean {
+  if (jarRootOfEntry(path)) return true;
   if (isGroupKey(path)) return true;
   if (isLibKey(path)) {
     const node = currentModel().byKey.get(path);
