@@ -224,8 +224,8 @@ describe("WebView file drop host handling", () => {
       return data;
     });
     const view = mountWebView({ readFileBytes });
-    const { wrap, posted, send } = await setupFrame(view.container);
-    // During pointer drag `.dragging iframe` disables pointer events on the iframe, so hit testing lands on `wrap`.
+    const { wrap, frame, posted, send } = await setupFrame(view.container);
+    // During pointer drag `.dragging iframe` disables pointer events on the iframe, so hover lands on `wrap`.
     document.elementFromPoint = () => wrap;
 
     send({ fileDrop: true });
@@ -242,6 +242,8 @@ describe("WebView file drop host handling", () => {
       { active: true },
     ]);
 
+    // On drop, `beginDrag`'s cleanup restores iframe pointer events, so the hit lands on `frame`.
+    document.elementFromPoint = () => frame;
     expect(drag.drop(50, 50)).toBe(true);
     await waitFor(() => expect(posted.some((p) => "fileDrop" in p.message)).toBe(true));
 
@@ -301,8 +303,8 @@ describe("WebView file drop host handling", () => {
       throw new Error(`unexpected read of ${path}`);
     });
     const view = mountWebView({ readFileBytes });
-    const { wrap, posted, send } = await setupFrame(view.container);
-    document.elementFromPoint = () => wrap;
+    const { frame, posted, send } = await setupFrame(view.container);
+    document.elementFromPoint = () => frame;
     send({ fileDrop: true });
 
     const drag = dragSession({
@@ -345,8 +347,8 @@ describe("WebView file drop host handling", () => {
     }));
 
     const view = mountWebView({ readFileBytes, readFileRange });
-    const { wrap, posted, send } = await setupFrame(view.container);
-    document.elementFromPoint = () => wrap;
+    const { frame, posted, send } = await setupFrame(view.container);
+    document.elementFromPoint = () => frame;
     send({ fileDrop: true });
 
     const remotePaths = ["/remote/dir", "/remote/huge.dat", "/remote/archive.bin"];
@@ -384,7 +386,7 @@ describe("WebView file drop host handling", () => {
     });
 
     const view = mountWebView({ readFileBytes });
-    const { wrap, posted, send } = await setupFrame(view.container);
+    const { wrap, frame, posted, send } = await setupFrame(view.container);
     document.elementFromPoint = () => wrap;
     send({ fileDrop: true });
 
@@ -393,6 +395,7 @@ describe("WebView file drop host handling", () => {
       payload: JSON.stringify({ server: "prod", paths: ["/srv/folder", "/srv/logs/app:2026.log"] }),
     });
     expect(drag.move(50, 50)).toBe(true);
+    document.elementFromPoint = () => frame;
     expect(drag.drop(50, 50)).toBe(true);
     await waitFor(() => expect(posted.some((p) => "fileDrop" in p.message)).toBe(true));
 
@@ -539,12 +542,12 @@ describe("WebView file drop host handling", () => {
     const readFileBytes = vi.fn(async () => Uint8Array.of(65));
 
     const view = mountWebView({ readFileBytes });
-    const { wrap, frame, posted, send } = await setupFrame(view.container);
+    const { frame, posted, send } = await setupFrame(view.container);
     document.elementFromPoint = () => frame;
     send({ fileDrop: true });
 
     // Remote Host path containing a literal backslash in its filename.
-    document.elementFromPoint = () => wrap;
+    document.elementFromPoint = () => frame;
     const remoteDrag = dragSession({
       type: REMOTE_FILES_DRAG,
       payload: JSON.stringify({ server: "prod", paths: ["/srv/a\\b.txt"] }),
@@ -581,8 +584,8 @@ describe("WebView file drop host handling", () => {
     });
 
     const view = mountWebView({ readFileRange });
-    const { wrap, posted, send } = await setupFrame(view.container);
-    document.elementFromPoint = () => wrap;
+    const { frame, posted, send } = await setupFrame(view.container);
+    document.elementFromPoint = () => frame;
     send({ fileDrop: true });
 
     const shrinkPaths = ["/remote/shrunk.bin", "/remote/stable.bin"];
@@ -597,5 +600,98 @@ describe("WebView file drop host handling", () => {
     expect(files).toHaveLength(1);
     expect(files[0]!.name).toBe("stable.bin");
     expect(files[0]!.data.byteLength).toBe(total);
+  });
+
+  it("excludes plugin overlays from file drops even when the overlay frame opts in", async () => {
+    const readFileBytes = vi.fn(async () => Uint8Array.of(1, 2, 3));
+    setPluginsBackend({
+      ...createMemoryPluginsBackend([]),
+      webPageUrl: async () => "about:blank",
+      readFileBytes,
+    });
+    usePlugins.setState({
+      plugins: [{ id: "acme.mascot", hasCode: true, enabled: true, capabilities: [] } as unknown as PluginInfo],
+    });
+    const overlay = {
+      get: () => ({ anchor: "bottom-right" as const, width: 260, height: 140 }),
+      place: () => ({ anchor: "bottom-right" as const, width: 260, height: 140 }),
+    };
+    const view = render(
+      <PaneShownProvider value={true}>
+        <WebView pluginId="acme.mascot" view="stage" label="stage" overlay={overlay} />
+      </PaneShownProvider>,
+    );
+    const { frame, posted, send } = await setupFrame(view.container);
+    document.elementFromPoint = () => frame;
+
+    // Even if the overlay frame posts `{ fileDrop: true }`, host must never intercept drops.
+    send({ fileDrop: true });
+
+    const os = makeDeps();
+    await handleFileDrop(["/Users/me/shot.png"], 50, 50, os.deps);
+    expect(os.opened).toEqual(["file:/Users/me/shot.png"]);
+
+    const ptr = dragSession({ type: FILES_DRAG, payload: "/project/a.txt", paths: ["/project/a.txt"] });
+    expect(ptr.move(50, 50)).toBe(false);
+    expect(ptr.drop(50, 50)).toBe(false);
+    expect(readFileBytes).not.toHaveBeenCalled();
+    expect(posted.filter((p) => "fileDrop" in p.message || "fileDragState" in p.message)).toEqual([]);
+  });
+
+  it("requires the iframe itself to be hit on drop, rejecting sibling corner buttons in header=none views", async () => {
+    const readFileBytes = vi.fn(async () => Uint8Array.of(7, 8, 9));
+    setPluginsBackend({
+      ...createMemoryPluginsBackend([]),
+      webPageUrl: async () => "about:blank",
+      readFileBytes,
+    });
+    usePlugins.setState({
+      plugins: [{ id: "dengliu.slack", hasCode: true, enabled: true, capabilities: [] } as unknown as PluginInfo],
+    });
+    const view = render(
+      <PaneShownProvider value={true}>
+        <WebView pluginId="dengliu.slack" view="slack" label="Slack" header="none" />
+      </PaneShownProvider>,
+    );
+    const { wrap, frame, posted, send } = await setupFrame(view.container);
+    // Simulate a corner Options button rendered inside `wrap` above the iframe (`header="none"`).
+    const optionsButton = document.createElement("button");
+    optionsButton.setAttribute("aria-label", "Options");
+    wrap.appendChild(optionsButton);
+
+    send({ fileDrop: true });
+
+    // 1. OS Finder drop hitting the Options button inside `wrap` must NOT be intercepted.
+    document.elementFromPoint = () => optionsButton;
+    const osBtn = makeDeps();
+    await handleFileDrop(["/Users/me/shot.png"], 50, 50, osBtn.deps);
+    expect(osBtn.opened).toEqual(["file:/Users/me/shot.png"]);
+
+    // 2. Project pointer drag hovering/dropping over the Options button must NOT activate hover or send bytes.
+    const btnDrag = dragSession({ type: FILES_DRAG, payload: "/project/a.txt", paths: ["/project/a.txt"] });
+    btnDrag.move(50, 50);
+    btnDrag.drop(50, 50);
+    expect(readFileBytes).not.toHaveBeenCalled();
+    expect(posted.filter((p) => "fileDrop" in p.message || "fileDragState" in p.message)).toEqual([]);
+
+    // 3. Project pointer drag hitting `wrap` on drop (not `frame`) must also NOT send bytes.
+    document.elementFromPoint = () => wrap;
+    const wrapDrag = dragSession({ type: FILES_DRAG, payload: "/project/a.txt", paths: ["/project/a.txt"] });
+    // Hover over `wrap` while `.dragging` disables iframe pointer events still activates hover feedback.
+    expect(wrapDrag.move(50, 50)).toBe(true);
+    expect(posted.filter((p) => "fileDragState" in p.message).map((p) => p.message.fileDragState)).toEqual([
+      { active: true },
+    ]);
+    // Dropping on `wrap` instead of `frame` clears hover without reading or delivering bytes.
+    wrapDrag.drop(50, 50);
+    expect(readFileBytes).not.toHaveBeenCalled();
+    expect(posted.filter((p) => "fileDrop" in p.message)).toEqual([]);
+
+    // 4. Dropping directly on `frame` delivers bytes cleanly.
+    document.elementFromPoint = () => frame;
+    const frameDrag = dragSession({ type: FILES_DRAG, payload: "/project/a.txt", paths: ["/project/a.txt"] });
+    expect(frameDrag.drop(50, 50)).toBe(true);
+    await waitFor(() => expect(posted.some((p) => "fileDrop" in p.message)).toBe(true));
+    expect(readFileBytes).toHaveBeenCalledWith("/project/a.txt");
   });
 });

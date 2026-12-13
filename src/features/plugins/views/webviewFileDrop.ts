@@ -73,14 +73,27 @@ function parseRemoteDragPayload(payload: string): { server: string; paths: strin
   return valid.length ? { server, paths: valid } : null;
 }
 
-/** True when CSS-pixel point `(x, y)` lies over a visible, unobscured frame. */
-function isPointOverFrame(wrap: HTMLElement, frame: HTMLIFrameElement, x: number, y: number): boolean {
+/** True when CSS-pixel point `(x, y)` lies directly on a visible, unobscured iframe. */
+function isPointOnFrame(frame: HTMLIFrameElement, x: number, y: number): boolean {
+  if (!frame.isConnected) return false;
+  const rect = frame.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false;
+  return document.elementFromPoint(x, y) === frame;
+}
+
+/**
+ * True during in-IDE pointer-drag hover when `(x, y)` lies inside `frame`'s bounds and hits
+ * either `frame` or its direct wrapper `wrap` (while `.dragging iframe { pointer-events: none }`
+ * passes hits through to `wrap`), excluding sibling chrome such as corner action buttons.
+ */
+function isPointOverFrameHover(wrap: HTMLElement, frame: HTMLIFrameElement, x: number, y: number): boolean {
   if (!wrap.isConnected || !frame.isConnected) return false;
   const rect = frame.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return false;
   if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false;
   const hit = document.elementFromPoint(x, y);
-  return !!hit && (hit === frame || wrap.contains(hit));
+  return hit === frame || hit === wrap;
 }
 
 function probeLocalFile(path: string): Promise<FileProbe> {
@@ -215,16 +228,20 @@ export function installWebViewFileDrop(
   // 1 & 2. In-IDE pointer drags: Project view (local/remote), Commit Changes, and Remote Host.
   const unregisterPointer = registerDropTarget(wrap, {
     accepts: (type) => type === FILES_DRAG || type === REMOTE_FILES_DRAG || type === CHANGES_DRAG,
-    over: (data) => {
+    over: (data, x, y) => {
       const droppable =
-        data.type === REMOTE_FILES_DRAG
+        isPointOverFrameHover(wrap, frame, x, y) &&
+        (data.type === REMOTE_FILES_DRAG
           ? parseRemoteDragPayload(data.payload) !== null
-          : extractDragFilePaths(data, isRemoteWindow()).length > 0;
+          : extractDragFilePaths(data, isRemoteWindow()).length > 0);
       setDragActive(droppable);
     },
     leave: () => setDragActive(false),
-    drop: (data) => {
+    drop: (data, x, y) => {
       setDragActive(false);
+      // `beginDrag`'s cleanup restores iframe pointer events before `session.drop`, so require
+      // the iframe itself to be the hit (never sibling corner buttons inside `wrap`).
+      if (!isPointOnFrame(frame, x, y)) return;
       if (data.type === REMOTE_FILES_DRAG) {
         const parsed = parseRemoteDragPayload(data.payload);
         if (parsed) deliverFiles(readRemoteHostDroppedFiles(parsed.server, parsed.paths));
@@ -237,7 +254,7 @@ export function installWebViewFileDrop(
 
   // 3. Native OS Finder / Explorer drops (and macOS cross-window file-promise drops).
   const unregisterOsDrop = registerFileDropHandler((paths, x, y) => {
-    if (!isPointOverFrame(wrap, frame, x, y)) return false;
+    if (!isPointOnFrame(frame, x, y)) return false;
     setDragActive(false);
     deliverFiles(collectDroppedFiles(paths, (p) => readLocalDroppedFile(p)));
     return true;
@@ -252,7 +269,7 @@ export function installWebViewFileDrop(
           const p = event.payload;
           if (p.type === "enter" || p.type === "over") {
             const { x, y } = nativeDropPoint(p.position);
-            setDragActive(isPointOverFrame(wrap, frame, x, y));
+            setDragActive(isPointOnFrame(frame, x, y));
           } else {
             setDragActive(false);
           }

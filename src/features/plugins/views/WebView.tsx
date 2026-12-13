@@ -361,7 +361,7 @@ export function WebView({
   const loadedPageRef = useRef<PageState | null>(null);
   const ownHeader = !document && header === "none";
   const headless = ownHeader && page !== null && "url" in page && loadedPage === page;
-  const fileDropEnabled = page !== null && "url" in page && fileDropPage === page;
+  const fileDropEnabled = !overlay && page !== null && "url" in page && fileDropPage === page;
   useOwnToolWindowHeader(headless);
   const hasCode = plugin?.hasCode ?? false;
   const eventEditor = useMemo(
@@ -650,7 +650,7 @@ export function WebView({
       } | null;
       if (m?.tag !== FRAME_TAG) return;
       if (typeof m.fileDrop === "boolean") {
-        setFileDropPage(m.fileDrop ? pageRef.current : null);
+        if (!overlay) setFileDropPage(m.fileDrop ? pageRef.current : null);
       } else if (m.focus === true) {
         const tryNotify = (): boolean => {
           const f = frame.current;
@@ -736,12 +736,12 @@ export function WebView({
   ]);
 
   useEffect(() => {
-    if (!fileDropEnabled || !shown) return;
+    if (!fileDropEnabled || !shown || overlay) return;
     const wrapEl = wrap.current;
     const frameEl = frame.current;
     if (!wrapEl || !frameEl) return;
     return installWebViewFileDrop(wrapEl, frameEl, post);
-  }, [fileDropEnabled, shown, page, post]);
+  }, [fileDropEnabled, shown, overlay, page, post]);
 
   // A dialog's page is all its content: the frame takes the focus the dialog gave its buttons while
   // the page loaded, so typing reaches the page (and the field it focuses) without a click.

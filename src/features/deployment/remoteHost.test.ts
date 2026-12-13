@@ -12,7 +12,7 @@ import {
   syncWithLocal,
   uploadLocalInto,
 } from "./remoteHost";
-import { useDeployment } from "./store";
+import { promptSecret, useDeployment } from "./store";
 
 const ipc = vi.hoisted(() => ({
   root: vi.fn(),
@@ -341,4 +341,18 @@ it("readRemoteFile reads remote bytes via remoteReadBytes without touching remot
     error: { kind: "cancelled", message: "Cancelled" },
   });
   await expect(readRemoteFile("upload", "/srv/a.txt", 1024)).rejects.toThrow();
+});
+
+it("promptSecret queues concurrent prompts FIFO instead of falsely cancelling the first caller", async () => {
+  const first = promptSecret("ssh-a", "Password A");
+  const second = promptSecret("ssh-b", "Password B");
+
+  expect(useDeployment.getState().secret?.ssh).toBe("ssh-a");
+  useDeployment.getState().secret!.resolve({ secret: "pw-a", save: false });
+  expect(await first).toEqual({ secret: "pw-a", save: false });
+
+  expect(useDeployment.getState().secret?.ssh).toBe("ssh-b");
+  useDeployment.getState().secret!.resolve({ secret: "pw-b", save: true });
+  expect(await second).toEqual({ secret: "pw-b", save: true });
+  expect(useDeployment.getState().secret).toBeNull();
 });
