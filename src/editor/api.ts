@@ -162,6 +162,8 @@ export interface TextEditorHandle {
   ctx: EditorDocContext;
   /** The editor tab it shows, for the editors of tabs (not diff sides, previews…). */
   tabId?: string;
+  /** Path shown by this tab when it differs from the shared document's path. */
+  tabPath?: string;
 }
 
 interface EditorRegistry {

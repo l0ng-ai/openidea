@@ -401,6 +401,7 @@ async fn android_gradle_sync() {
             .map(|t| t.name.clone())
             .unwrap()
     };
+    let model = ops::build::build_model(&p.host, WINDOW).await.unwrap();
     assert_eq!(unit_test_task(&model), "testFreeDebugUnitTest");
 
     let modules = ops::build::android_modules(&p.host, WINDOW).await.unwrap();

@@ -9,6 +9,7 @@ import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirr
 import { iconAreaSource, mapLineStart, type EditorDocContext } from "@/editor/api";
 import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 import { useBuildModel } from "@/platform/buildModel";
+import type { BuildModel } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { shortcutLabel } from "@/platform/keymap";
@@ -227,6 +228,8 @@ const testStatesChanged = StateEffect.define<null>();
 
 const DEBOUNCE = 350;
 
+const hasAndroidModule = (model: BuildModel | null) => !!model?.gradle?.some((g) => g.projects.some((p) => p.android));
+
 export function runGutter(ctx: EditorDocContext): Extension {
   const path = ctx.path;
   if (!useProject.getState().project?.root || isVirtualUri(path) || !hasGutterTargets(path)) return [];
@@ -243,7 +246,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
       // Only the build model tells an Android module, whose device tests have no Run icon.
       readonly offModel = /\.(java|kt)$/.test(path)
         ? useBuildModel.subscribe((s, prev) => {
-            if (s.model !== prev.model) this.schedule(0);
+            if (s.model !== prev.model && (hasAndroidModule(s.model) || hasAndroidModule(prev.model))) this.schedule(0);
           })
         : () => {};
       readonly unsubscribe: () => void;

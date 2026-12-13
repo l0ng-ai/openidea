@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InvokeRoute } from "@/platform/tauriCore";
-import { closeOnDesktop, routeToDesktop } from "./route";
+import { closeOnDesktop, phoneDisconnect, phoneServes, routeToDesktop } from "./route";
 
 const backend = vi.hoisted(() => ({ invoke: vi.fn(), install: vi.fn<(route: InvokeRoute) => void>() }));
 vi.mock("@/platform/tauriCore", async (original) => ({
@@ -106,4 +106,15 @@ it.each([true, false])("waits for an explicit desktop close before reopening (su
   await opening;
   expect(sent).toEqual(["mobile_close_project"]);
   expect(backend.invoke.mock.calls.map(([, args]) => args.cmd)).toEqual(["mobile_close_project", "open_project"]);
+});
+
+it("drops queued work on disconnect and routes only after a new connection", async () => {
+  const route = connect();
+  const discovery = route("find_files");
+  await phoneDisconnect();
+  expect(phoneServes("open_project")).toBe(false);
+  await expect(discovery).rejects.toMatchObject({ kind: "cancelled" });
+  await expect(route("open_project")).rejects.toMatchObject({ kind: "unavailable" });
+  expect(backend.invoke).toHaveBeenCalledExactlyOnceWith("phone_disconnect");
+  await expect(connect()("open_project")).resolves.toEqual([]);
 });
