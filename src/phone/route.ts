@@ -48,14 +48,20 @@ let served = new Set<string>();
 let activeSession: PhoneSession | undefined;
 let closing = new Set<Promise<unknown>>();
 
-// Only a reload triggered by a lost workbench connection should reconnect on its own.
+/** Stop routing immediately. Never wait for a round trip to leave an offline project. */
+export function phoneDisconnect() {
+  activeSession = undefined;
+  served.clear();
+  return invokeRuntime<null>("phone_disconnect");
+}
+
+// A remote project losing its upstream host while the phone still has a desktop connection.
 const reconnectKey = "openidea.phone.reconnect";
 
 export function reloadPhoneSession() {
-  if (activeSession) {
-    const { host, desktop, id } = activeSession;
-    sessionStorage.setItem(reconnectKey, host ? `host:${desktop}` : `desktop:${id}`);
-  }
+  if (!activeSession) return;
+  const { host, desktop, id } = activeSession;
+  sessionStorage.setItem(reconnectKey, host ? `host:${desktop}` : `desktop:${id}`);
   location.reload();
 }
 
