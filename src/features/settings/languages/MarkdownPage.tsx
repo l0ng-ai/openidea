@@ -1,11 +1,19 @@
 import { useId } from "react";
-import type { MarkdownPreviewLayout, MarkdownSoftLineBreaks, MdxExecutionPolicy } from "@/bindings";
+import type {
+  MarkdownDefaultViewMode,
+  MarkdownPreviewLayout,
+  MarkdownSoftLineBreaks,
+  MdxExecutionPolicy,
+} from "@/bindings";
 import { NumberInput, Row, Section, Select, SettingToggle } from "../components/Form";
 import { useSetting } from "../components/context";
 
 /** Languages & Frameworks › Markdown, after IDEA's: application-level, preview font size follows the editor font until set. */
 export function MarkdownPage() {
   const id = useId();
+  const [defaultViewMode, setDefaultViewMode] = useSetting<MarkdownDefaultViewMode>(
+    "languages.markdown.defaultViewMode",
+  );
   const [layout, setLayout] = useSetting<MarkdownPreviewLayout>("languages.markdown.previewLayout");
   const [size, setSize] = useSetting<number | null>("languages.markdown.previewFontSize");
   const [softLineBreaks, setSoftLineBreaks] = useSetting<MarkdownSoftLineBreaks>("languages.markdown.softLineBreaks");
@@ -16,6 +24,17 @@ export function MarkdownPage() {
   return (
     <>
       <Section title="Preview">
+        <Row
+          label="Default view mode"
+          hint="Mode used when opening or restoring a Markdown tab. Remember last used follows the last layout you picked."
+        >
+          <Select
+            value={defaultViewMode}
+            options={DEFAULT_VIEW_MODES}
+            onChange={setDefaultViewMode}
+            aria-label="Default view mode"
+          />
+        </Row>
         <Row label="Preview layout">
           <Select value={layout} options={PREVIEW_LAYOUTS} onChange={setLayout} aria-label="Preview layout" />
         </Row>
@@ -76,6 +95,14 @@ export function MarkdownPage() {
     </>
   );
 }
+
+const DEFAULT_VIEW_MODES = [
+  { value: "remember", label: "Remember last used" },
+  { value: "preview", label: "Preview Only" },
+  { value: "live", label: "Live Preview" },
+  { value: "split", label: "Editor and Preview" },
+  { value: "editor", label: "Editor Only" },
+] as const;
 
 const PREVIEW_LAYOUTS = [
   { value: "sideBySide", label: "Side by side" },

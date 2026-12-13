@@ -5,7 +5,7 @@
  * - Inline and display KaTeX math with click-to-edit TeX input
  * - Preserved raw Markdown blocks (YAML front matter, HTML blocks, reference definitions)
  */
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -14,6 +14,7 @@ import { tx } from "@/platform/i18n";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { useProject } from "@/platform/project";
 import { Icon } from "@/ui";
+import { svgDataUrlSize } from "@/ui/svgSize";
 import { isMdxPath } from "../../fileKinds";
 import { imageUrl } from "../../previewImages";
 import { resolveDocsRootAssetPath } from "../../previewMedia";
@@ -105,7 +106,7 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
 
   return (
     <NodeViewWrapper className={styles.codeBlock} data-md-code-lang={langLower || undefined}>
-      <div className={styles.codeHeader} contentEditable={false}>
+      <div className={styles.codeHeader} contentEditable={false} data-md-skip-highlight="">
         <input
           type="text"
           className={styles.codeLangInput}
@@ -124,7 +125,10 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
         )}
       </div>
 
-      <pre className={hideSource ? styles.codePreHidden : styles.codePre}>
+      <pre
+        className={hideSource ? styles.codePreHidden : styles.codePre}
+        data-md-skip-highlight={hideSource ? "" : undefined}
+      >
         <NodeViewContent<"code"> as="code" />
       </pre>
 
@@ -178,6 +182,7 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
     url: string | null;
     error: string | null;
   } | null>(null);
+  const [measuredWidth, setMeasuredWidth] = useState<{ url: string; width: number } | null>(null);
   const [editing, setEditing] = useState(false);
   const [draftSrc, setDraftSrc] = useState(src);
   const [draftAlt, setDraftAlt] = useState(alt);
@@ -234,6 +239,11 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
 
   const activeLoaded = loadedImage && loadedImage.key === loadKey ? loadedImage : null;
   const resolvedUrl = isDataUrl ? trimmed : (activeLoaded?.url ?? null);
+  const svgWidth = useMemo(() => (resolvedUrl ? (svgDataUrlSize(resolvedUrl)?.w ?? null) : null), [resolvedUrl]);
+  const naturalWidth = svgWidth ?? (resolvedUrl && measuredWidth?.url === resolvedUrl ? measuredWidth.width : null);
+  const wrapStyle = naturalWidth
+    ? ({ "--image-width": `${Number(naturalWidth.toFixed(2))}px` } as CSSProperties)
+    : undefined;
   const fallbackReason = !trimmed
     ? alt || tx("Image")
     : isDataUrl
@@ -255,13 +265,30 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
   };
 
   return (
-    <NodeViewWrapper as="span" className={styles.imageWrap} data-selected={selected ? "true" : undefined}>
+    <NodeViewWrapper
+      as="span"
+      className={styles.imageWrap}
+      style={wrapStyle}
+      data-natural-width={naturalWidth ? "" : undefined}
+      data-selected={selected ? "true" : undefined}
+    >
       {resolvedUrl ? (
         <img
           src={resolvedUrl}
           alt={alt}
           className={styles.image}
           onDoubleClick={startEditing}
+          onLoad={(e) => {
+            if (!resolvedUrl || svgWidth !== null) return;
+            const img = e.currentTarget;
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              setMeasuredWidth((prev) =>
+                prev && prev.url === resolvedUrl && prev.width === img.naturalWidth
+                  ? prev
+                  : { url: resolvedUrl, width: img.naturalWidth },
+              );
+            }
+          }}
           onError={() => {
             if (loadKey) {
               setLoadedImage((prev) =>
@@ -279,7 +306,7 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
         </span>
       )}
       {editing && editable && (
-        <span className={styles.inlinePopover} contentEditable={false}>
+        <span className={styles.inlinePopover} contentEditable={false} data-md-skip-highlight="">
           <input
             type="text"
             className={styles.popoverInput}
@@ -494,7 +521,7 @@ export function RawBlockNodeView({ node, updateAttributes, editor }: NodeViewPro
 
   return (
     <NodeViewWrapper className={styles.rawBlock} contentEditable={false}>
-      <div className={styles.rawBlockHeader}>
+      <div className={styles.rawBlockHeader} data-md-skip-highlight="">
         <span className={styles.rawBlockLabel}>{label}</span>
         {editable && (
           <button

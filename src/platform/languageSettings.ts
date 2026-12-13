@@ -3,7 +3,13 @@
  * shape, defaults and normalisation (mirrors `ide-core::settings`).
  */
 import { useMemo } from "react";
-import type { MarkdownPreviewLayout, MarkdownSoftLineBreaks, MdxExecutionPolicy, PhpFormatterChoice } from "@/bindings";
+import type {
+  MarkdownDefaultViewMode,
+  MarkdownPreviewLayout,
+  MarkdownSoftLineBreaks,
+  MdxExecutionPolicy,
+  PhpFormatterChoice,
+} from "@/bindings";
 import { useProject } from "./project";
 
 export interface GoBuildTags {
@@ -289,6 +295,7 @@ export interface LanguagesValid {
     };
   };
   markdown: {
+    defaultViewMode: MarkdownDefaultViewMode;
     previewLayout: MarkdownPreviewLayout;
     /** Preview font size in px; `null` follows the editor font size. */
     previewFontSize: number | null;
@@ -420,6 +427,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     },
   },
   markdown: {
+    defaultViewMode: "remember",
     previewLayout: "sideBySide",
     previewFontSize: null,
     softLineBreaks: "standard",
@@ -453,6 +461,8 @@ const text = (v: unknown, d: string) => (typeof v === "string" ? v.trim() : d);
 const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
   typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : d;
+const markdownDefaultViewMode = (v: unknown): MarkdownDefaultViewMode =>
+  oneOf(v, ["remember", "editor", "live", "split", "preview"], DEFAULT_LANGUAGES.markdown.defaultViewMode);
 const markdownPreviewLayout = (v: unknown): MarkdownPreviewLayout =>
   oneOf(v, ["sideBySide", "stacked"], DEFAULT_LANGUAGES.markdown.previewLayout);
 const markdownSoftLineBreaks = (v: unknown): MarkdownSoftLineBreaks =>
@@ -673,6 +683,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       },
     },
     markdown: {
+      defaultViewMode: markdownDefaultViewMode(markdown.defaultViewMode),
       previewLayout: markdownPreviewLayout(markdown.previewLayout),
       previewFontSize: previewSize(markdown.previewFontSize),
       softLineBreaks: markdownSoftLineBreaks(markdown.softLineBreaks),
@@ -711,6 +722,14 @@ export function markdownCommandSettings(
 /** Reactive `markdownPreviewFontSize` of the open project. */
 export function useMarkdownPreviewFontSize(): number {
   return useProject((s) => markdownPreviewFontSize(s.settings));
+}
+
+export function currentMarkdownDefaultViewMode(): MarkdownDefaultViewMode {
+  return markdownDefaultViewMode(useProject.getState().settings?.languages?.markdown?.defaultViewMode);
+}
+
+export function useMarkdownDefaultViewMode(): MarkdownDefaultViewMode {
+  return useProject((s) => markdownDefaultViewMode(s.settings?.languages?.markdown?.defaultViewMode));
 }
 
 export function useMarkdownPreviewLayout(): MarkdownPreviewLayout {

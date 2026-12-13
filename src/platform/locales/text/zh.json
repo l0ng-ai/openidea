@@ -13944,5 +13944,8 @@
   "Horizontal rule": "分隔线",
   "Insert Table": "插入表格",
   "Insert Image": "插入图片",
-  "Link URL": "链接地址"
+  "Link URL": "链接地址",
+  "Default view mode": "默认视图模式",
+  "Remember last used": "记住上次使用的模式",
+  "Mode used when opening or restoring a Markdown tab. Remember last used follows the last layout you picked.": "打开或恢复 Markdown 标签页时使用的模式。“记住上次使用的模式”会沿用您上次选择的布局。"
 }

@@ -3,7 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
+import { useProject } from "@/platform/project";
 import { imageUrl } from "../../previewImages";
+import { SELECTION_MATCH_HIGHLIGHT } from "../highlight";
 import { useLiveMarkdown } from "../live";
 import { MarkdownRichEditor } from "./MarkdownRichEditor";
 
@@ -63,6 +65,8 @@ afterEach(() => {
     parent?.remove();
   }
   useLiveMarkdown.setState({}, true);
+  useProject.setState({ settings: null });
+  window.getSelection()?.removeAllRanges();
   vi.clearAllMocks();
 });
 
@@ -200,6 +204,50 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
     fireEvent.blur(input);
 
     expect(view.state.doc.toString()).toBe(doc);
+  });
+
+  it("applies Preview Only natural-width sizing to SVG images in Live Preview", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1540 1112" width="1540" height="1112"></svg>';
+    const svgDataUrl = `data:image/svg+xml;base64,${btoa(svg)}`;
+    vi.mocked(imageUrl).mockReturnValue(Promise.resolve(svgDataUrl));
+
+    const { rendered } = mountBackedEditor("![Sidecar](./arch.excalidraw.svg)\n");
+
+    await waitFor(() => {
+      const img = rendered.container.querySelector<HTMLImageElement>("img:not(.ProseMirror-separator)");
+      expect(img?.getAttribute("src")).toBe(svgDataUrl);
+      const wrap = img?.closest<HTMLElement>("[data-natural-width]");
+      expect(wrap).not.toBeNull();
+      expect(wrap?.style.getPropertyValue("--image-width")).toBe("1540px");
+    });
+  });
+
+  it("highlights matching occurrences when selecting a word in Live Preview according to highlightSelection", async () => {
+    const doc = "Across yolo, mango, and ops.\n\nSee yolo/lib/blobfile and yolo/lib/boostedblob.\n";
+    const { rendered } = mountBackedEditor(doc);
+
+    const paragraphs = rendered.container.querySelectorAll("p");
+    const firstText = paragraphs[0]?.firstChild;
+    expect(firstText?.nodeType).toBe(Node.TEXT_NODE);
+
+    const range = document.createRange();
+    range.setStart(firstText!, 7);
+    range.setEnd(firstText!, 11); // "yolo"
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    act(() => {
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+
+    const registry = (globalThis as unknown as { CSS: { highlights: Map<string, Set<Range>> } }).CSS.highlights;
+    expect([...(registry.get(SELECTION_MATCH_HIGHLIGHT) ?? [])].map((r) => r.toString())).toEqual(["yolo", "yolo"]);
+
+    // Respects disabling editor.codeEditing.highlightSelection.
+    act(() => {
+      useProject.setState({ settings: { editor: { codeEditing: { highlightSelection: false } } } as never });
+    });
+    expect([...(registry.get(SELECTION_MATCH_HIGHLIGHT) ?? [])]).toEqual([]);
   });
 
   it("disables formatting mutations in read-only mode", () => {

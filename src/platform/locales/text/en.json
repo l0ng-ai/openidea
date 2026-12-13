@@ -7121,5 +7121,8 @@
   "Horizontal rule": "Horizontal rule",
   "Insert Table": "Insert Table",
   "Insert Image": "Insert Image",
-  "Link URL": "Link URL"
+  "Link URL": "Link URL",
+  "Default view mode": "Default view mode",
+  "Remember last used": "Remember last used",
+  "Mode used when opening or restoring a Markdown tab. Remember last used follows the last layout you picked.": "Mode used when opening or restoring a Markdown tab. Remember last used follows the last layout you picked."
 }

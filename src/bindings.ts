@@ -14469,10 +14469,24 @@ export type MarkdownCommandDirectory =
 /**  The Markdown file's parent folder. */
 "file";
 
+export type MarkdownDefaultViewMode = 
+/**  Remember the last layout mode chosen in a Markdown tab. */
+"remember" | 
+/**  Always open Markdown tabs in Editor Only mode. */
+"editor" | 
+/**  Always open Markdown tabs in Live Preview mode (MDX falls back to Editor and Preview). */
+"live" | 
+/**  Always open Markdown tabs in Editor and Preview mode. */
+"split" | 
+/**  Always open Markdown tabs in Preview Only mode. */
+"preview";
+
 export type MarkdownPreviewLayout = "sideBySide" | "stacked";
 
 /**  Languages & Frameworks › Markdown. Like IDEA's, it is application-level only. */
 export type MarkdownSettings = {
+	/**  Initial layout mode when opening or restoring a Markdown tab (`remember` uses the last chosen mode). */
+	defaultViewMode?: MarkdownDefaultViewMode,
 	previewLayout?: MarkdownPreviewLayout,
 	/**  Preview (and notebook Markdown cell) font size in px; unset follows the editor font size. */
 	previewFontSize?: number | null,

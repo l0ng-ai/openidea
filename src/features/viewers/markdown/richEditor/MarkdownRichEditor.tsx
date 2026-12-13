@@ -10,15 +10,21 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
 import { imageName, saveImage } from "@/editor/core/cm/markdownImages";
-import { editorPrefs } from "@/platform/editorSettings";
+import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
-import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { maybeEditorService, notifications, usePaneShown } from "@/workbench/contributions";
 import { selectableText } from "@/ui";
 import { isMarkdownPath, isMdxPath } from "../../fileKinds";
 import { resolveDocsRootDocLink } from "../../previewMedia";
+import {
+  SELECTION_MATCH_HIGHLIGHT,
+  invalidatePreviewIndex,
+  selectionMatchesInNode,
+  usePreviewHighlights,
+} from "../highlight";
 import { useLiveMarkdown } from "../live";
 import { headingLine, resolveLink } from "../render";
 import { markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
@@ -72,10 +78,30 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+function richEditorSelectionOf(root: HTMLElement): { text: string; range: Range } | null {
+  if (typeof window === "undefined") return null;
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return null;
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount !== 1) return null;
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.commonAncestorContainer)) return null;
+  let text = sel.toString();
+  const trailing = /^\S+(\s+)$/.exec(text)?.[1];
+  if (trailing) text = text.slice(0, -trailing.length);
+  if (text.length < 2 || text.length > 200 || text.includes("\n") || !text.trim()) return null;
+  return { text, range: range.cloneRange() };
+}
+
 export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditorProps) {
+  const shown = usePaneShown();
+  const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
+  const setPreviewHighlight = usePreviewHighlights();
+  const proseHostRef = useRef<HTMLDivElement>(null);
   const liveText = useLiveMarkdown((s) => s[path]?.text);
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
+  const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
 
   const findBackingEditor = useCallback(() => {
     const matches = editorsFor(path);
@@ -240,10 +266,45 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
     [filePath, readOnly],
   );
 
+  useEffect(() => {
+    const root = proseHostRef.current;
+    if (!root || !shown) return;
+    const applySelection = () => {
+      if (!highlightSelection) {
+        setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, []);
+        return;
+      }
+      const domSel = richEditorSelectionOf(root);
+      if (!domSel) {
+        setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, []);
+        return;
+      }
+      setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, selectionMatchesInNode(root, domSel.text, domSel.range));
+    };
+    applySelection();
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new MutationObserver(() => {
+      invalidatePreviewIndex(root);
+      clearTimeout(timer);
+      timer = setTimeout(applySelection, 120);
+    });
+    observer.observe(root, { subtree: true, childList: true, characterData: true });
+    document.addEventListener("selectionchange", applySelection);
+    return () => {
+      if (observer.takeRecords().length) invalidatePreviewIndex(root);
+      observer.disconnect();
+      clearTimeout(timer);
+      document.removeEventListener("selectionchange", applySelection);
+      setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, []);
+    };
+  }, [highlightSelection, setPreviewHighlight, shown]);
+
   const hostContext = useMemo(() => ({ filePath, readOnly }), [filePath, readOnly]);
   const surfaceStyle = {
     "--markdown-preview-font-size": `${fontSize}px`,
     "--markdown-font-zoom": `${fontZoom}px`,
+    "--markdown-zoom-scale": zoomScale,
   } as CSSProperties;
 
   return (
@@ -251,7 +312,7 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
       <div className={styles.root} style={surfaceStyle} data-markdown-rich-editor="">
         {editor && <RichToolbar editor={editor} readOnly={readOnly} />}
         <div className={styles.scroll} onClick={handleLinkClick}>
-          <div className={styles.canvas}>
+          <div ref={proseHostRef} className={styles.canvas}>
             <EditorContent editor={editor} />
           </div>
         </div>
