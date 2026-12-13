@@ -1123,6 +1123,8 @@ struct ViewDecl {
     /// Show the selected tree/list item's detail-provider tabs beside it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     detail: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    review: bool,
     /// `default` or `none` (tool-window web views that render their own header row).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     header: Option<String>,
@@ -1229,6 +1231,12 @@ pub(super) fn view(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
         pkg.manifest.needs_api("contributes.views.secondary", 3)?;
         if d.location == SERVICES_LOCATION {
             return Err(format!("view {:?}: `secondary` does not apply to a services view", d.id));
+        }
+    }
+    if d.review {
+        pkg.manifest.needs_api("contributes.views.review", 23)?;
+        if d.detail || d.web.is_some() || d.location == SERVICES_LOCATION {
+            return Err(format!("view {:?}: review needs a native tool window without detail tabs", d.id));
         }
     }
     if d.detail {
