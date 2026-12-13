@@ -388,7 +388,7 @@ function ServerChoice({
             t.status === "missing" && (
               <span
                 className={clsx(styles.tag, styles.warnTag)}
-                title={t.installHint ?? t.unavailableReason ?? undefined}
+                title={(t.installHint ?? t.unavailableReason) ? tx((t.installHint ?? t.unavailableReason)!) : undefined}
               >
                 <T>Not installed — no server will run</T>
               </span>
