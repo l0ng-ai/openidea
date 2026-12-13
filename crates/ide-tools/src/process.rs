@@ -633,6 +633,10 @@ impl Http {
             "-A",
             "openidea",
         ]);
+        if !self.follow_redirects {
+            // Overrides `location` if set in a user's curlrc while keeping proxy/TLS settings.
+            cmd.args(["--max-redirs", "0"]);
+        }
         // A connection that stops delivering (a stalled proxy or mirror) fails and is retried
         // instead of leaving the request waiting forever.
         cmd.args(["--speed-limit", "1", "--speed-time", "30"]);
@@ -1199,6 +1203,7 @@ mod tests {
             gh: None,
             explicit_github_token: None,
             https_only: false,
+            follow_redirects: true,
             revoke_best_effort: false,
             accept: None,
             compressed: false,
@@ -1353,6 +1358,7 @@ mod github_auth_tests {
                         gh: Some(gh),
                         explicit_github_token: None,
                         https_only: false,
+                        follow_redirects: true,
                         revoke_best_effort: false,
                         accept: None,
                         compressed: false,
