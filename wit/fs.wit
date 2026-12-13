@@ -27,6 +27,20 @@ interface fs {
     /// The bytes of a file (images, class files, archives), at most 16 MiB.
     read-bytes: func(path: string) -> result<list<u8>, error>;
 
+    /// A bounded slice of a file on disk.
+    record byte-range {
+        /// Byte offset of the returned data, clamped to the file size.
+        offset: u64,
+        data: list<u8>,
+        /// Size of the opened file before reading.
+        size: u64,
+    }
+
+    /// Reads up to `max` bytes from `offset` using the same grants as
+    /// `read-bytes`. Each call returns at most 16 MiB. The file may be larger.
+    /// At or beyond EOF, returns no bytes and clamps the offset to the size.
+    read-range: func(path: string, offset: u64, max: u32) -> result<byte-range, error>;
+
     /// Metadata of an existing path, as `project.stat` reports it; a missing
     /// path is `not-found`.
     stat: func(path: string) -> result<file-stat, error>;

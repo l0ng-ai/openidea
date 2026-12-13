@@ -1,6 +1,7 @@
 /** Agents tool window: tasks pinned above the user's groups, then by what they need from the user. */
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -25,6 +26,7 @@ import {
   registerDropTarget,
   showContextMenu,
   startPointerDrag,
+  tooltipAttrs,
   type TreeHandle,
 } from "@/ui";
 import {
@@ -52,12 +54,9 @@ import {
   PINNED_SECTION,
   canReorderTask,
   customSection,
-  groupMembers,
-  pinnedMembers,
   projectGroups,
   projectSection,
   sectionOfTask,
-  statusGroups,
   statusSection,
   type OrganizeGroup,
 } from "./organize";
@@ -82,23 +81,17 @@ import {
 import { attemptDisplayLabel, comparisonBatchIdFromKey, comparisonRowKey, summarizeBatchCounts } from "./compareModel";
 import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskActions";
 import { notifyTaskListSelectionChanged, setFocusedTaskList } from "./taskListFocus";
-import { matchTask } from "./taskSearch";
+import { useTaskList } from "./useTaskList";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
 import { AgentsPhone } from "./AgentsPhone";
 import { useFormFactor } from "@/platform/formFactor";
-import {
-  automatedTaskVisible,
-  formatShortTimestamp,
-  latestAutomatedTaskIds,
-  openAutomations,
-  useAutomations,
-  useAutomationsSync,
-} from "./automationsModel";
+import { formatShortTimestamp, openAutomations, useAutomations, useAutomationsSync } from "./automationsModel";
 import styles from "./Agents.module.css";
 import { basename, useProject } from "@/platform/project";
 import { useTx } from "@/platform/i18n";
-import { executeAction } from "@/platform/actions";
+import { executeAction, registerAction } from "@/platform/actions";
+import { sessionTooltip } from "./sessionTooltip";
 
 /** The window's projects when it holds several (a workspace), else none. */
 function useWorkspaceProjects(): readonly string[] {
@@ -233,25 +226,12 @@ function GroupRow({
   );
 }
 
-/** Swarm members by their coordinator's task, and the ids that list under one. */
-function membersByCoordinator(tasks: Iterable<AgentTask>) {
-  const all = [...tasks];
-  const coordinators = new Map<string, string>();
-  for (const t of all) if (t.swarm?.member === "coordinator") coordinators.set(t.swarm.swarmId, t.id);
-  const byCoordinator = new Map<string, AgentTask[]>();
-  const nested = new Set<string>();
-  for (const t of all) {
-    const coordinator = t.swarm && t.swarm.member !== "coordinator" ? coordinators.get(t.swarm.swarmId) : undefined;
-    if (!coordinator) continue;
-    nested.add(t.id);
-    byCoordinator.set(coordinator, [...(byCoordinator.get(coordinator) ?? []), t]);
-  }
-  for (const list of byCoordinator.values()) list.sort((a, b) => (a.createdMs ?? 0) - (b.createdMs ?? 0));
-  return { byCoordinator, nested };
-}
-
 const sessionTask = (input: EditorInput | null | undefined) =>
   input?.kind === SESSION_KIND ? (input.data as { task?: string } | undefined)?.task : undefined;
+
+/** External sessions render one page at a time in the history popup. */
+const EXTERNAL_PAGE = 50;
+const SHOW_MORE_SESSIONS = "agents.history.showMore";
 
 /** The task of an editor tab drag payload (session tabs only), null for anything else. */
 const sessionPayloadTask = (payload: string): string | null => {
@@ -309,23 +289,38 @@ function AgentsDesktopView() {
   const tx = useTx();
   const loaded = useAgents((s) => s.loaded);
   const error = useAgents((s) => s.error);
-  const taskRecords = useAgents((s) => s.tasks);
-  const swarms = useSwarms((s) => s.swarms);
-  const tasks = useMemo(() => swarmListTasks(taskRecords, swarms), [taskRecords, swarms]);
-  const unread = useAgents((s) => s.unread);
+  const [query, setQuery] = useState("");
+  const { tasks, unread, organize, matches, pinned, custom, groups, swarmMembers } = useTaskList(query);
   const providers = useAgents((s) => s.providers);
   const docked = useAgents((s) => s.docked);
   const homeOpen = useAgents((s) => s.homeOpen);
-  const automatedRunFilter = useAutomations((s) => s.automatedRunFilter);
   const automationsLoaded = useAutomations((s) => s.loaded);
   const automationsList = useAutomations((s) => s.snapshot.automations);
   const automationsById = useMemo(() => new Map(automationsList.map((a) => [a.id, a])), [automationsList]);
   const inline = docked !== null || homeOpen;
   const historyRef = useRef<HTMLButtonElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // The popup renders the first sessions and grows on demand; `external` may hold hundreds.
+  const [externalShown, setExternalShown] = useState(EXTERNAL_PAGE);
   const external = useAgents((s) => s.external);
   const externalError = useAgents((s) => s.externalError);
   const importing = useAgents((s) => s.importing);
+  const firstNewRow = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!inline || !historyOpen || externalError || external.length <= externalShown) return;
+    return registerAction({
+      id: SHOW_MORE_SESSIONS,
+      title: "Show More Agent Sessions",
+      category: "Agents",
+      run: () => setExternalShown(externalShown + EXTERNAL_PAGE),
+    });
+  }, [inline, historyOpen, externalError, external.length, externalShown]);
+  useLayoutEffect(() => {
+    if (externalShown === EXTERNAL_PAGE) return;
+    const row = firstNewRow.current;
+    const target = row?.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? row;
+    target?.focus();
+  }, [externalShown]);
   // Sessions started elsewhere (a terminal, another editor) list on demand (#312).
   useEffect(() => {
     if (historyOpen) void refreshExternalSessions();
@@ -339,7 +334,6 @@ function AgentsDesktopView() {
   useEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
-  const organize = useAgents((s) => s.organize);
   const workspaceProjects = useWorkspaceProjects();
   const groupByProject = useTaskListOptions((s) => s.groupByProject);
   // Tasks list under their project only while the window holds several.
@@ -354,7 +348,6 @@ function AgentsDesktopView() {
   useEffect(() => {
     rootOfRef.current = rootOf;
   }, [rootOf]);
-  const [query, setQuery] = useState("");
   const treeRef = useRef<TreeHandle>(null);
   // Follow the active session tab.
   useEffect(
@@ -370,16 +363,6 @@ function AgentsDesktopView() {
       }),
     [],
   );
-  // While searching: the matching tasks of every section, collapsed ones included; empty sections go.
-  const matches = useMemo(() => {
-    if (!query.trim()) return null;
-    const found = new Map<string, number[]>();
-    for (const task of tasks.values()) {
-      const hit = matchTask(task, query);
-      if (hit) found.set(task.id, hit);
-    }
-    return found;
-  }, [tasks, query]);
   const ageColumnWidth = useMemo(() => {
     let oldest = Infinity;
     for (const task of tasks.values()) {
@@ -387,33 +370,19 @@ function AgentsDesktopView() {
     }
     return `${Math.max(3, age(oldest).length) + 0.5}ch`;
   }, [tasks]);
-  const latestAutomated = useMemo(() => latestAutomatedTaskIds(tasks.values()), [tasks]);
-  // Swarm members list under their coordinator, not on their own.
-  const swarmMembers = useMemo(() => membersByCoordinator(tasks.values()), [tasks]);
   const roots = useMemo<Node[]>(() => {
-    const all = [...tasks.values()].filter(
-      (t) =>
-        (matches ? matches.has(t.id) : automatedTaskVisible(t, unread, automatedRunFilter, latestAutomated)) &&
-        (matches !== null || !swarmMembers.nested.has(t.id)),
-    );
-    const pinned = pinnedMembers(all, organize);
-    return [
-      ...(pinned.length ? [{ kind: "pinned", tasks: pinned } as Node] : []),
-      ...organize.groups.flatMap((group): Node[] => {
-        const members = groupMembers(all, organize, group.id);
-        return matches && !members.length ? [] : [{ kind: "custom", group, tasks: members }];
-      }),
-      ...(() => {
-        const groups = statusGroups(all, organize);
-        if (!rootOf) return groups.map((group): Node => ({ kind: "group", group }));
-        const split = projectGroups(groups, workspaceProjects, rootOf);
-        return [
-          ...split.projects.map((p): Node => ({ kind: "project", ...p })),
-          ...split.rest.map((group): Node => ({ kind: "group", group })),
-        ];
-      })(),
+    const top: Node[] = [
+      ...(pinned.length ? [{ kind: "pinned", tasks: pinned } as const] : []),
+      ...custom.map(({ group, tasks }) => ({ kind: "custom", group, tasks }) as const),
     ];
-  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated, rootOf, workspaceProjects, swarmMembers]);
+    if (!rootOf) return [...top, ...groups.map((group) => ({ kind: "group", group }) as const)];
+    const split = projectGroups(groups, workspaceProjects, rootOf);
+    return [
+      ...top,
+      ...split.projects.map((p) => ({ kind: "project", ...p }) as const),
+      ...split.rest.map((group) => ({ kind: "group", group }) as const),
+    ];
+  }, [pinned, custom, groups, rootOf, workspaceProjects]);
   const expanded = useMemo(() => {
     const keys = roots.flatMap((r) => {
       const rk = nodeKey(r);
@@ -1073,6 +1042,7 @@ function AgentsDesktopView() {
                 aria-expanded={historyOpen}
                 onClick={() => {
                   setSelected(new Set(docked ? [docked] : []));
+                  if (!historyOpen) setExternalShown(EXTERNAL_PAGE);
                   setHistoryOpen((open) => !open);
                 }}
               />
@@ -1124,10 +1094,16 @@ function AgentsDesktopView() {
                   <div className={styles.empty}>{externalError}</div>
                 ) : (
                   <div className={styles.external}>
-                    {external.slice(0, 50).map((s) => {
+                    {external.slice(0, externalShown).map((s, index) => {
                       const key = externalKey(s.provider, s.sessionId);
                       return (
-                        <div key={key} className={styles.row} title={s.cwd ?? s.sessionId}>
+                        <div
+                          key={key}
+                          ref={index === externalShown - EXTERNAL_PAGE ? firstNewRow : undefined}
+                          tabIndex={-1}
+                          className={styles.row}
+                          {...tooltipAttrs(sessionTooltip(s, tx), undefined, true)}
+                        >
                           <Icon name={providerIcon(s.provider)} size={16} label={providerName(s.provider)} />
                           <span className={styles.title}>{s.title}</span>
                           {s.inUse && (
@@ -1164,6 +1140,15 @@ function AgentsDesktopView() {
                         </div>
                       );
                     })}
+                    {external.length > externalShown && (
+                      <button
+                        type="button"
+                        className={styles.link}
+                        onClick={() => void executeAction(SHOW_MORE_SESSIONS)}
+                      >
+                        <T>Show more</T>
+                      </button>
+                    )}
                   </div>
                 )}
               </>

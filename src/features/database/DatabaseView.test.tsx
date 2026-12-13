@@ -4,6 +4,7 @@ import { DatabaseView } from "./DatabaseView";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { setLocale } from "@/platform/i18n";
+import { commands } from "@/platform/ipc";
 import { registerDatabaseTreeActions } from "./treeActions";
 import { schemasKey, tablesKey, useDatabase } from "./store";
 import { databaseKey, schemaNodeKey, treeIdentifier } from "./model";
@@ -30,6 +31,7 @@ beforeEach(() => {
     loaded: true,
     foldersLoaded: true,
     folders: [],
+    connected: new Set(),
     sources: [{ id: "pg", name: "PostgreSQL", driver: "postgres", options: { singleDatabase: true } }],
     schemas: { pg: { status: "ok", value: ["public"] } },
     tables: { [tablesKey("pg", "public")]: { status: "ok", value: [] } },
@@ -46,6 +48,8 @@ beforeEach(() => {
     },
     separateProceduresAndFunctions: false,
     showTableComments: true,
+    showTableSizes: false,
+    tableSizes: {},
     treeExpanded: new Set(["pg", "pg/public", "pg/public/routines"]),
   });
 });
@@ -149,6 +153,7 @@ describe("routine grouping", () => {
     expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!)).toEqual({
       separateProceduresAndFunctions: true,
       showTableComments: true,
+      showTableSizes: false,
     });
     expect(tree.queryByText("routines")).toBeNull();
     const procedures = tree.getByText("procedures").closest('[role="treeitem"]')!;
@@ -166,6 +171,7 @@ describe("routine grouping", () => {
     expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!)).toEqual({
       separateProceduresAndFunctions: false,
       showTableComments: true,
+      showTableSizes: false,
     });
   });
 
@@ -239,7 +245,50 @@ describe("table comments", () => {
     expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!)).toEqual({
       separateProceduresAndFunctions: false,
       showTableComments: false,
+      showTableSizes: false,
     });
+  });
+});
+
+describe("table sizes", () => {
+  it.each(["postgres", "mysql"] as const)("loads %s sizes once per expanded schema on demand", async (driver) => {
+    const stats = vi.spyOn(commands, "dbTableSizes").mockResolvedValue({
+      status: "ok",
+      data: [{ name: "orders", dataBytes: 4096, indexBytes: 1024, totalBytes: 5120 }],
+    });
+    try {
+      useDatabase.setState({
+        sources: [{ id: "pg", name: "Fixture", driver, options: { singleDatabase: true } }],
+        connected: new Set(["pg"]),
+        tables: {
+          [tablesKey("pg", "public")]: {
+            status: "ok",
+            value: [{ name: "orders", kind: "table", comment: "Customer orders" }],
+          },
+        },
+        treeExpanded: new Set(["pg"]),
+      });
+      expect(useDatabase.getInitialState().showTableSizes).toBe(false);
+      render(<DatabaseView />);
+      await act(() => executeAction("db.showTableSizes"));
+      expect(stats).not.toHaveBeenCalled();
+
+      await act(async () => useDatabase.setState({ treeExpanded: new Set(["pg", "pg/public", "pg/public/tables"]) }));
+      expect(stats).toHaveBeenCalledExactlyOnceWith("pg", "public");
+      const row = screen.getByText("orders").closest('[role="treeitem"]')!;
+      expect(row).toHaveTextContent("5 KiB · Customer orders");
+      const dataLabel = driver === "postgres" ? "Data (including TOAST)" : "Data";
+      expect(row).toHaveAttribute("title", `Customer orders\n${dataLabel} 4 KiB · Indexes 1 KiB`);
+      expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!).showTableSizes).toBe(true);
+
+      await act(() => executeAction("db.showTableSizes"));
+      expect(row).not.toHaveTextContent("5 KiB");
+      await act(() => executeAction("db.showTableSizes"));
+      expect(row).toHaveTextContent("5 KiB");
+      expect(stats).toHaveBeenCalledTimes(1);
+    } finally {
+      stats.mockRestore();
+    }
   });
 });
 

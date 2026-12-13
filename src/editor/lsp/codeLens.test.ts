@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, type ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { java } from "@codemirror/lang-java";
 import { codeLensExtension } from "@/editor/core/cm/codeLens";
 import type { OutlineItem, References } from "@/platform/ipc";
@@ -433,6 +433,38 @@ describe("background usage counts", () => {
     old.resolve(refs(99));
     await settle();
     expect(titles(view)).toEqual(["2 usages"]);
+  });
+
+  it("finishes the active usage-count batch when the viewport changes", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise);
+    ipc.docOutline.mockResolvedValue(ok([item("f0", "function", 0), item("f110", "function", 110)]));
+    const extension = usagesLensExtension();
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: Array.from({ length: 150 }, (_, i) => `fn f${i}() {}`).join("\n"),
+        extensions: [lspDoc.of(ctx), extension],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    const [, plugin] = extension as readonly [unknown, ViewPlugin<{ update(update: ViewUpdate): void }>];
+    const viewport = vi.spyOn(view, "viewport", "get");
+    viewport.mockReturnValue({ from: 0, to: view.state.doc.line(3).to });
+    await settle();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    viewport.mockReturnValue({ from: view.state.doc.line(109).from, to: view.state.doc.line(112).to });
+    const resize = { viewportChanged: true, transactions: [] } as unknown as ViewUpdate;
+    for (let i = 0; i < 3; i++) {
+      view.plugin(plugin)!.update(resize);
+      // oxlint-disable-next-line no-await-in-loop -- give each viewport change time to trigger a pass
+      await settle();
+    }
+    expect(ipc.cancelRequest).not.toHaveBeenCalled();
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    first.resolve(refs(2));
+    await settle();
+    expect(ipc.lspReferences.mock.calls.map((call) => call[2].line)).toEqual([0, 110]);
   });
 
   it("retries incomplete counts when indexing ends without a code-lens refresh", async () => {

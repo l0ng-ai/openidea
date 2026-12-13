@@ -6,6 +6,8 @@
    every mono preview (Find results, Usages, …). */
 :root {
   --icon-color: var(--fg-icon);
+  --safe-area-left: env(safe-area-inset-left);
+  --safe-area-right: env(safe-area-inset-right);
   font-variant-ligatures: none;
 }
 
@@ -53,6 +55,15 @@ body,
 #root {
   height: 100%;
   margin: 0;
+}
+
+/* On rotation WKWebView can keep the portrait top inset and report zero on both sides.
+   Reserve that space beside the camera as well, including for sheets and popup placement. */
+@media (orientation: landscape) {
+  :root[data-form-factor="phone"] {
+    --safe-area-left: max(env(safe-area-inset-left), env(safe-area-inset-top));
+    --safe-area-right: max(env(safe-area-inset-right), env(safe-area-inset-top));
+  }
 }
 
 /* The page never scrolls: `clip` on the body leaves the viewport nothing to scroll into view. */

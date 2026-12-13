@@ -385,6 +385,13 @@ impl TerminalManager {
             }
         }
         apply_powershell_env(&shell, &mut cmd);
+        #[cfg(windows)]
+        if let Some(path) = cmd
+            .get_env("PATH")
+            .and_then(|path| ide_core::process::windows_child_path(std::ffi::OsStr::new(&shell), path))
+        {
+            cmd.env("PATH", path);
+        }
 
         #[cfg(unix)]
         let wait_writable = ide_core::input::nonblocking(

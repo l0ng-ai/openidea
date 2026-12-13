@@ -1169,6 +1169,26 @@ pub async fn lsp_spring_aop_advised(
     result
 }
 
+/// The document's Spring event markers (publishing calls with their listeners, listeners with the
+/// places that publish their event); `None` when no server attached to it provides them. Cancel
+/// with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn lsp_spring_event_markers(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+) -> IdeResult<Option<Vec<SpringEventMarker>>> {
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = tokio::select! {
+        result = lsp.spring_event_markers(doc, cancel.clone()) => result,
+        _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+    };
+    host.end_request(request);
+    result
+}
+
 /// Go to Source Definition (vtsls): the JavaScript implementation of the symbol at `pos`
 /// instead of its `.d.ts`. Cancel with `cancel_request(request)`.
 #[command(trust = trusted)]
@@ -1366,10 +1386,19 @@ pub async fn lsp_goto_implementation(
 /// classes and disk class files. Cached per project.
 #[command(trust = trusted)]
 pub async fn lsp_virtual_document(host: &Host, window: &str, uri: String) -> IdeResult<VirtualDocument> {
+    virtual_document_content(host, window, &uri).await.map(|content| content.document)
+}
+
+pub(super) async fn virtual_document_content(
+    host: &Host,
+    window: &str,
+    uri: &str,
+) -> IdeResult<ide_lsp::VirtualDocumentContent> {
     if uri.starts_with("git-revision:") {
-        return crate::ops::vcs::revision_virtual_document(host, window, &uri, None).await;
+        let document = crate::ops::vcs::revision_virtual_document(host, window, uri, None).await?;
+        return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
     }
-    host.project(window)?.lsp.virtual_document(&uri).await
+    host.project(window)?.lsp.virtual_document_with_provider(uri).await
 }
 
 const JAVA_SOURCE_ATTACHMENTS_FILE: &str = "java-source-attachments.json";
@@ -1451,7 +1480,7 @@ pub async fn lsp_can_download_sources(host: &Host, window: &str, uri: String) ->
         let repository = ide_sdk::apply::maven_local_repository(&project.root, &settings)
             .or_else(ide_build::maven::default_local_repo);
         Ok(repository.is_some_and(|repo| ide_build::maven::sources::artifact(&jar, &repo).is_some())
-            && ide_build::maven::has_projects(&project.root, &settings.languages.java.maven))
+            && super::build::has_maven_projects(&project.root, &settings))
     })
     .await
 }
@@ -4333,6 +4362,7 @@ ide_command::domain!(
     lsp_spring_bean_markers,
     lsp_spring_aop_markers,
     lsp_spring_aop_advised,
+    lsp_spring_event_markers,
     lsp_switch_source_header,
     lsp_source_definition,
     lsp_open_typescript_file,

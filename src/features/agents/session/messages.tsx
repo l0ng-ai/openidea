@@ -12,6 +12,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, t
 import { AgentReply, MessageActions, ReplyActions } from "../AgentReply";
 import { CliSignInDialog } from "@/workbench/CliSignInDialog";
 import { Composer } from "../Composer";
+import { mobileImage, originalImages } from "../mobileImages";
 import { ImageStrip } from "../ImageStrip";
 import { ReferencedText } from "../ReferenceChip";
 import styles from "../Session.module.css";
@@ -75,6 +76,8 @@ function MessageTime({
 /** Memoized: the earlier entries rendered behind a reopened conversation leave the rest alone. */
 function AgentMessage({
   task,
+  sessionKey,
+  entryIndex,
   text,
   turnCount,
   reply,
@@ -83,6 +86,8 @@ function AgentMessage({
   onDiagramDrawn,
 }: {
   task: RowTask;
+  sessionKey?: string;
+  entryIndex?: number;
   text: string;
   turnCount: number;
   reply?: ReplyTurn;
@@ -112,6 +117,8 @@ function AgentMessage({
           streaming={working}
           cwd={task.cwd}
           task={task}
+          sessionKey={sessionKey}
+          entryIndex={entryIndex}
           reply={reply}
           turnCount={turnCount}
           onDiagramDrawn={onDiagramDrawn}
@@ -132,6 +139,8 @@ function AgentMessage({
 interface EntryProps {
   index: number;
   task: RowTask;
+  /** Conversation entries key (`task.id` or `entriesKey(task.id, subagent.id)`). */
+  sessionKey?: string;
   entry: AgentEntry;
   /** Number of the turn this message started (from 0), when it started one. */
   turn: number | null;
@@ -151,6 +160,7 @@ interface EntryProps {
 function EntryView({
   index,
   task,
+  sessionKey,
   entry,
   turn,
   turnCount,
@@ -169,6 +179,8 @@ function EntryView({
       return (
         <AgentMessage
           task={task}
+          sessionKey={sessionKey}
+          entryIndex={index}
           text={entry.text}
           turnCount={turnCount}
           reply={reply}
@@ -181,6 +193,8 @@ function EntryView({
       return (
         <ThoughtEntry
           task={task}
+          sessionKey={sessionKey}
+          entryIndex={index}
           text={entry.text}
           took={thoughtMs ?? null}
           working={working}
@@ -195,6 +209,8 @@ function EntryView({
       return (
         <SubagentCard
           task={task}
+          sessionKey={sessionKey}
+          entryIndex={index}
           entry={entry}
           onOpen={() => onOpenSubagent(entry.id)}
           onDiagramDrawn={onDiagramDrawn}
@@ -215,7 +231,14 @@ function EntryView({
           <div className={styles.messageFrom}>
             <T>Report to the parent agent</T>
           </div>
-          <AgentReply text={entry.text} cwd={task.cwd} task={task} onDiagramDrawn={onDiagramDrawn} />
+          <AgentReply
+            text={entry.text}
+            cwd={task.cwd}
+            task={task}
+            sessionKey={sessionKey}
+            entryIndex={index}
+            onDiagramDrawn={onDiagramDrawn}
+          />
         </div>
       );
     case "permission":
@@ -279,7 +302,9 @@ function AgentErrorEntry({ task, message }: { task: RowTask; message: string }) 
     try {
       const original =
         (lastUser && submittedDraft(task.id, lastUser.text)) ??
-        (lastUser ? { text: lastUser.text, images: lastUser.images ?? [], files: [] } : undefined);
+        (lastUser
+          ? { text: lastUser.text, images: await originalImages(lastUser.images ?? []), files: [] }
+          : undefined);
       if (!fork) {
         if (original) await retrySubmittedDraft(task.id, original);
         return;
@@ -353,7 +378,7 @@ export function UserMessage({
   pending?: boolean;
 }) {
   const tx = useTx();
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<AgentImage[] | null>(null);
   const [editWidth, setEditWidth] = useState<number | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const swarm = useSwarm(useAgents((s) => s.tasks.get(task.id)?.swarm?.swarmId));
@@ -397,7 +422,8 @@ export function UserMessage({
   const startEditing = () => {
     const width = bubbleRef.current?.getBoundingClientRect().width ?? 0;
     setEditWidth(width > 0 ? width : null);
-    setEditing(true);
+    if (images.some(mobileImage)) void originalImages(images).then(setEditing, fail);
+    else setEditing(images);
   };
   // Images are listed after the files in `attachments` and shown as thumbnails instead.
   // Files mentioned in the text are chips there already.
@@ -465,12 +491,12 @@ export function UserMessage({
           task={task}
           turn={turn}
           initial={text}
-          initialImages={images}
+          initialImages={editing}
           initialWidth={editWidth}
           later={turn < turnCount - 1}
-          onCancel={() => setEditing(false)}
+          onCancel={() => setEditing(null)}
           onSend={async (nextText, nextImages, nextFiles) => {
-            if (await rerunFrom(task.id, turn, nextText, nextImages, undefined, nextFiles)) setEditing(false);
+            if (await rerunFrom(task.id, turn, nextText, nextImages, undefined, nextFiles)) setEditing(null);
           }}
         />
       ) : (

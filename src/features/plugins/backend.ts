@@ -42,7 +42,7 @@ import type {
   Viewport,
   WorkbenchEvent,
 } from "@/bindings";
-import { toBase64 } from "@/platform/base64";
+import { fromBase64, toBase64 } from "@/platform/base64";
 import { choosePath } from "@/platform/choosePath";
 import { tx } from "@/platform/i18n";
 import { useRemote } from "@/platform/remote";
@@ -151,6 +151,7 @@ export interface PluginsBackend {
   marketDownload(id: string): Promise<string>;
   /** Unpacks a package file (`.oiplugin` or `.zip`); the folder to install from. */
   unpackPackage(path: string): Promise<string>;
+  releasePackagePreview(path: string): Promise<void>;
   /** Goes back to the version the last update replaced. */
   rollBack(id: string): Promise<PluginInfo>;
   /** File picker for a package: an `.oiplugin`, a `.zip` or a folder's `plugin.toml`; `null` when cancelled. */
@@ -229,13 +230,6 @@ export interface FileFilter {
  * custom schemes (WebView2 maps them onto `http://<scheme>.localhost`).
  */
 export const webSchemeUrl = sandboxFrameUrl;
-
-function fromBase64(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
-}
 
 let windowEventChain: Promise<void> = Promise.resolve();
 
@@ -371,6 +365,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   marketDownload: (id) => call(commands.pluginMarketDownload(id)),
   unpackPackage: (path) => call(commands.pluginUnpackPackage(path)),
+  releasePackagePreview: async (path) => {
+    await call(commands.pluginReleasePackagePreview(path));
+  },
   rollBack: (id) => call(commands.pluginRollBack(id)),
   pickPackage: async () => {
     const { open } = await import("@/platform/dialog");
@@ -808,6 +805,7 @@ export function createMemoryPluginsBackend(
     unpackPackage: async (path) => {
       throw new IpcError({ kind: "unavailable", message: `unpacking ${path} requires the desktop app` });
     },
+    releasePackagePreview: async () => {},
     rollBack: async (id) => {
       throw new IpcError({ kind: "notFound", message: `${id} has no earlier version to roll back to` });
     },

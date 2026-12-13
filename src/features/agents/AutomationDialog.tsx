@@ -25,7 +25,7 @@ import { ConfigPickers } from "./ConfigPickers";
 import { McpPicker } from "./McpPicker";
 import { MemoryPicker } from "./MemoryPicker";
 import { SkillsPicker } from "./SkillsPicker";
-import { isPerModelOption, isPerModelOptionId } from "./composerModel";
+import { isPerModelOption, isPerModelOptionId, TASK_ONLY_APPROVAL } from "./composerModel";
 import {
   closeAutomationDialog,
   defaultAutomationsBackend,
@@ -102,6 +102,7 @@ const EXCLUDED_AUTOMATION_OPTION_IDS = new Set([
   "approval",
   "approval_policy",
   "openidea.cursor.approval",
+  TASK_ONLY_APPROVAL,
 ]);
 
 function isExcludedAutomationOption(opt: Pick<AgentConfigOption, "id" | "category">): boolean {

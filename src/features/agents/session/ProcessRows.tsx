@@ -32,6 +32,8 @@ function workSummaryText(
 interface ProcessRunProps {
   row: ProcessRow;
   task: RowTask;
+  /** Conversation entries key (`task.id` or `entriesKey(task.id, subagent.id)`). */
+  sessionKey?: string;
   lastIndex: number;
   busy: boolean;
   /** How long each finished thought took, by entry index. */
@@ -61,6 +63,7 @@ const sameRun = samePropsExcept<ProcessRunProps>({
 export const ProcessRun = memo(function ProcessRun({
   row,
   task,
+  sessionKey,
   lastIndex,
   busy,
   thinking,
@@ -125,6 +128,8 @@ export const ProcessRun = memo(function ProcessRun({
             <ThoughtEntry
               key={index}
               task={task}
+              sessionKey={sessionKey}
+              entryIndex={index}
               text={entry.text}
               took={thinking?.get(index) ?? null}
               working={busy && index === lastIndex}

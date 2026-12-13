@@ -311,6 +311,10 @@
 }
 :global(:root[data-form-factor="phone"]) .row:not(.toggleRow) {
   row-gap: var(--space-1);
+  padding-block: var(--space-2);
+}
+:global(:root[data-form-factor="phone"]) .row:not(.toggleRow) > .label::after {
+  content: none;
 }
 :global(:root[data-form-factor="phone"]) .label {
   white-space: normal;
@@ -318,6 +322,16 @@
 :global(:root[data-form-factor="phone"]) .text {
   width: 100%;
 }
+:global(:root[data-form-factor="phone"]) .sectionTitle {
+  height: auto;
+  min-height: var(--h-list-row);
+  overflow-wrap: anywhere;
+}
+:global(:root[data-form-factor="phone"]) .toggleRow {
+  align-items: center;
+  min-height: var(--h-list-row);
+}
+:global(:root[data-form-factor="phone"]) .sectionBody.untitled.stackFields,
 :global(:root[data-form-factor="phone"]) .sectionBody {
   padding-left: 0;
 }

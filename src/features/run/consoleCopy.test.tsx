@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { usePlatform } from "@/platform/platformInfo";
 import { ConsoleModel } from "./console";
 import { ConsoleView } from "./ConsoleView";
+import { PopupDocument } from "@/ui/popupDocument";
 
 const clipboard = vi.hoisted(() => ({ writeText: vi.fn(async (_text: string) => {}) }));
 
@@ -81,5 +82,36 @@ describe("Copying run output", () => {
     await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledTimes(1));
     // Three rows, each ending in its own break: the blank one contributes nothing else.
     expect(clipboard.writeText.mock.calls[0]![0]).toBe("first\n\nsecond\n");
+  });
+
+  it("copies the selection after the console moves into a detached window's document", async () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      const model = new ConsoleModel();
+      model.append({ kind: "stdout", text: "first\nsecond\n" });
+      model.flush();
+      const view = (owner: Document) => (
+        <PopupDocument.Provider value={owner}>
+          <ConsoleView model={model} version={1} softWrap={false} follow={false} onFollowChange={() => {}} cwd="/" />
+        </PopupDocument.Provider>
+      );
+      const { container, rerender } = render(view(document));
+      // ToolWindowSurface moves the mounted panel into the child window's document without remounting it.
+      doc.body.append(container);
+      rerender(view(doc));
+      const log = container.querySelector<HTMLElement>("[role=log]")!;
+      const rows = log.querySelectorAll("[data-index]");
+      doc.getSelection()!.setBaseAndExtent(rows[0]!, 0, rows[1]!, rows[1]!.childNodes.length);
+      fireEvent.keyDown(log, { key: "c", code: "KeyC", ctrlKey: true });
+      await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledTimes(1));
+      expect(clipboard.writeText.mock.calls[0]![0]).toBe("first\nsecond\n");
+      fireEvent.keyDown(log, { key: "a", code: "KeyA", metaKey: true });
+      const setData = vi.fn();
+      fireEvent.copy(log, { clipboardData: { setData } });
+      expect(setData).toHaveBeenCalledWith("text/plain", "first\nsecond");
+    } finally {
+      frame.remove();
+    }
   });
 });

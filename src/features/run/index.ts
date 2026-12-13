@@ -75,6 +75,7 @@ import { registerGoActions } from "./goActions";
 import { registerSwiftPackageActions } from "./swiftpmActions";
 import { registerCocoaPodsActions } from "./cocoapodsActions";
 import { registerRunTabActions } from "./runTabs";
+import { invalidateCargoTargets } from "./cargoTargets";
 import { invalidateGoModules } from "./goModules";
 import { invalidatePythonPackages } from "./pythonPackages";
 import { RunWidget } from "./RunWidget";
@@ -108,9 +109,11 @@ import {
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
+import { selectAndroidVariant, toggleAndroidVariants } from "./AndroidVariantChooser";
 import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
 import { cmakeConfigureConfigs, cmakeDebugUnavailable, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
+import { makeGutter } from "./makeGutter";
 import { npmGutter } from "./npmGutter";
 import { syncClangdDatabase } from "./clangdDatabase";
 import { launchSettingsGutter } from "./launchSettingsGutter";
@@ -767,6 +770,7 @@ export function activate(): () => void {
       for (const root of before) if (!after.includes(root)) void cleanupRemovedProject(root);
     }),
     registerEditorContribution({ id: "run.targets", order: 55, extensions: runGutter }),
+    registerEditorContribution({ id: "run.makeTargets", order: 58, extensions: makeGutter }),
     registerEditorContribution({ id: "run.npmScripts", order: 58, extensions: npmGutter }),
     registerEditorContribution({ id: "run.markdownCommands", order: 58, extensions: markdownCommandGutter }),
     registerEditorContribution({ id: "run.launchSettings", order: 58, extensions: launchSettingsGutter }),
@@ -884,6 +888,36 @@ export function activate(): () => void {
             notifications().notify({ level: "error", title: "Cannot select the CMake profile", body: String(e) });
           }
         },
+      },
+      {
+        id: "run.androidChooseVariant",
+        title: "Select Build Variant…",
+        category: "Build",
+        keywords: ["android", "build variant", "flavor", "build type", "debug", "release"],
+        when: "projectOpen && androidProject",
+        run: () => toggleAndroidVariants(),
+      },
+      {
+        id: "run.androidSelectVariant",
+        title: "Use Build Variant",
+        category: "Build",
+        hidden: true,
+        run: async ({ arg }) => {
+          const { module, variant } = (arg ?? {}) as { module?: string | null; variant?: string };
+          if (typeof variant !== "string" || !variant) return;
+          try {
+            await selectAndroidVariant(module ?? null, variant);
+          } catch (e) {
+            notifications().notify({ level: "error", title: tx("Cannot select the build variant"), body: String(e) });
+          }
+        },
+      },
+      {
+        id: "run.androidSdkSettings",
+        title: "Android SDK Settings…",
+        category: "Build",
+        keywords: ["android", "sdk", "android_home", "sdkmanager"],
+        run: () => void executeAction("file.settings", "languages.android"),
       },
       {
         id: "run.cmakeSettings",
@@ -1146,6 +1180,7 @@ export function activate(): () => void {
         when: "projectOpen",
         run: () => {
           clearRuntimeCache();
+          invalidateCargoTargets();
           return loadConfigs();
         },
       },
@@ -1379,7 +1414,10 @@ export function activate(): () => void {
       },
     ]),
     onIdeEvent("runExited", (e) => onRunExited(e.run, e.code)),
-    onIdeEvent("projectRootsChanged", scheduleReload),
+    onIdeEvent("projectRootsChanged", () => {
+      invalidateCargoTargets();
+      scheduleReload();
+    }),
     // Lets other title items follow the selected configuration (e.g. Build targets the selected run configuration).
     (() => {
       const syncBuildTarget = () => {
@@ -1428,6 +1466,7 @@ export function activate(): () => void {
         const wasRemote = !!prevLocation && parseRemoteLocation(prevLocation) !== null;
         prevLocation = nextLocation;
         resetRuns(!wasRemote);
+        invalidateCargoTargets();
         useStackTraces.setState({ tabs: [], dialog: null });
         if (s.project) void loadConfigs();
       });
@@ -1462,6 +1501,11 @@ export function activate(): () => void {
       const paths = [...e.created, ...e.modified, ...e.removed];
       // A file that moved or was deleted leaves its context configuration behind.
       dropStaleContextConfigs(e.removed);
+      if (
+        paths.some((p) => /(?:^|\/)(?:Cargo\.toml|rust-toolchain(?:\.toml)?|\.cargo\/config(?:\.toml)?)$/.test(p)) ||
+        [...e.created, ...e.removed].some((p) => p.endsWith(".rs"))
+      )
+        invalidateCargoTargets();
       if (paths.some((p) => /(?:^|\/)go\.(?:mod|work)$/.test(p))) invalidateGoModules();
       if (paths.some((p) => p.endsWith("/__init__.py"))) invalidatePythonPackages();
       if (paths.some((p) => CONFIG_FILES.test(p))) scheduleReload();

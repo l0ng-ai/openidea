@@ -1604,6 +1604,25 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-small);
 }
+.mobileThumbnail {
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  color: var(--fg-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+.mobileThumbnail img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.toolImages .mobileThumbnail {
+  max-width: 200px;
+  max-height: 96px;
+}
 /* Images a tool read (screenshots, crops): one row height whatever their size; a click shows the whole image. */
 .toolImages .image {
   width: auto;
@@ -3075,4 +3094,33 @@
   color: var(--fg-subtle);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+:global(:root[data-form-factor="phone"]) {
+  .session {
+    --agent-fs-ui: calc(max(var(--fs-ui), var(--fs-input-large)) + var(--agent-font-zoom, 0px));
+  }
+  .markdown,
+  .user {
+    line-height: 1.55;
+  }
+  .markdown :global(li + li) {
+    margin-top: var(--space-1);
+  }
+  .markdown :global(:not(pre) > code) {
+    font-size: var(--agent-fs-code, var(--fs-code));
+  }
+  /* Keep the first column compact. Wider data scrolls inside the table. */
+  .markdown :global(:is(th, td)) {
+    min-width: 8.5em;
+    padding: var(--space-1-5);
+  }
+  .markdown :global(:is(th, td):first-child) {
+    min-width: 4.5em;
+  }
+  .messageActions {
+    --size-icon-button-small: var(--h-list-row);
+    align-items: center;
+    gap: var(--space-0-5);
+  }
 }

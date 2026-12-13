@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use unicode_segmentation::UnicodeSegmentation;
 
 const TIER_NAME: u32 = 1 << 20;
 const EXACT: u32 = 4000;
@@ -136,6 +137,33 @@ impl Needle {
         }
         b
     }
+}
+
+/// Nucleo positions in `hay` as the UTF-16 units the UI slices by (every IPC offset is UTF-16),
+/// shifted by `base`. Like `Utf32Str::new`, a position is a byte when every grapheme starts
+/// with an ASCII char and a grapheme otherwise; each covers all of its units.
+fn utf16_indices(hay: &str, positions: &[u32], base: u32) -> Vec<u32> {
+    if hay.is_ascii() {
+        return positions.iter().map(|p| p + base).collect();
+    }
+    let mut buf = Vec::new();
+    // (positions, UTF-16 units) of each grapheme, in order: a match on its first char marks it whole.
+    let spans: Vec<(u32, u32)> = if matches!(Utf32Str::new(hay, &mut buf), Utf32Str::Ascii(_)) {
+        hay.graphemes(true).map(|g| (g.len() as u32, g.encode_utf16().count() as u32)).collect()
+    } else {
+        hay.graphemes(true).map(|g| (1, g.encode_utf16().count() as u32)).collect()
+    };
+    let (mut out, mut pos, mut unit) = (Vec::with_capacity(positions.len()), 0, base);
+    let mut next = positions.iter().copied().peekable();
+    for (width, units) in spans {
+        pos += width;
+        if next.peek().is_some_and(|&p| p < pos) {
+            out.extend(unit..unit + units);
+            while next.next_if(|&p| p < pos).is_some() {}
+        }
+        unit += units;
+    }
+    out
 }
 
 /// Word starts in `s` (char indices): start, after a separator, lower→Upper, letter→digit.
@@ -362,7 +390,7 @@ pub(crate) fn find_files(
             .iter()
             .filter_map(|c| {
                 let e = file(data, c.slot);
-                let indices = file_indices(m, &fq, e, &mut buf)?;
+                let (indices, utf16) = file_indices(m, &fq, e, &mut buf)?;
                 let display_bonus = match &fq {
                     FileQuery::Name(_) if c.score >= TIER_NAME => {
                         let name_idx: Vec<u32> = indices.iter().map(|i| i - e.name_start_chars).collect();
@@ -370,7 +398,7 @@ pub(crate) fn find_files(
                     }
                     _ => hump_bonus(&e.rel, &indices),
                 };
-                Some((c.score + display_bonus + recents.bonus(&e.path), e, indices))
+                Some((c.score + display_bonus + recents.bonus(&e.path), e, utf16.unwrap_or(indices)))
             })
             .collect()
     });
@@ -398,7 +426,7 @@ pub(crate) fn find_dirs(data: &IndexData, query: &str, root: Option<&Path>, limi
     let by_path = q.contains('/');
     let needle = Needle::file(q.trim_end_matches('/'));
     let text = data.dirs_hot.text();
-    // (score, rel without the trailing `/`, char offset of the name when it matched by name)
+    // (score, rel without the trailing `/`, UTF-16 offset of the name when it matched by name)
     let (mut best, _): (Vec<_>, Vec<char>) = data
         .dirs_hot
         .rows
@@ -416,7 +444,7 @@ pub(crate) fn find_dirs(data: &IndexData, query: &str, root: Option<&Path>, limi
                     {
                         Some((
                             TIER_NAME + s * 4 + needle.name_boost(name),
-                            Some(trimmed[..row.name_start as usize].chars().count() as u32),
+                            Some(trimmed[..row.name_start as usize].encode_utf16().count() as u32),
                         ))
                     } else if needle.mask & row.rel_mask != needle.mask {
                         None
@@ -454,11 +482,11 @@ pub(crate) fn find_dirs(data: &IndexData, query: &str, root: Option<&Path>, limi
                     Some(at) => {
                         let name = &trimmed[trimmed.rfind('/').map_or(0, |i| i + 1)..];
                         needle.indices(m, name, &mut buf, &mut idx);
-                        (hump_bonus(name, &idx), idx.iter().map(|i| i + at).collect())
+                        (hump_bonus(name, &idx), utf16_indices(name, &idx, at))
                     }
                     None => {
                         needle.indices(m, trimmed, &mut buf, &mut idx);
-                        (hump_bonus(trimmed, &idx), idx.clone())
+                        (hump_bonus(trimmed, &idx), utf16_indices(trimmed, &idx, 0))
                     }
                 };
                 FileMatch { path: path.to_path_buf().into(), rel_path: rel.to_owned(), score: score + bonus, indices }
@@ -516,26 +544,42 @@ fn base_file_score(m: &mut Matcher, q: &FileQuery, row: &FileRow, text: &str, bu
     }
 }
 
-fn file_indices(m: &mut Matcher, q: &FileQuery, e: &FileEntry, buf: &mut Vec<char>) -> Option<Vec<u32>> {
-    let mut idx = Vec::new();
+/// Match positions within `e.rel`: the matcher's, for ranking, and UTF-16 units for the UI
+/// (`None` when `e.rel` is ASCII, where the two are the same).
+fn file_indices(
+    m: &mut Matcher,
+    q: &FileQuery,
+    e: &FileEntry,
+    buf: &mut Vec<char>,
+) -> Option<(Vec<u32>, Option<Vec<u32>>)> {
+    let (mut idx, mut out) = (Vec::new(), Vec::new());
+    let mut out16 = (!e.rel.is_ascii()).then(Vec::new);
+    let mut add = |hay: &str, idx: &[u32], at_name: bool| {
+        out.extend(idx.iter().map(|i| i + if at_name { e.name_start_chars } else { 0 }));
+        if let Some(out16) = &mut out16 {
+            let base = if at_name { e.dir().encode_utf16().count() as u32 } else { 0 };
+            out16.extend(utf16_indices(hay, idx, base));
+        }
+    };
     match q {
         FileQuery::Name(n) => {
             if n.indices(m, e.name(), buf, &mut idx).is_some() {
-                return Some(idx.into_iter().map(|i| i + e.name_start_chars).collect());
+                add(e.name(), &idx, true);
+            } else {
+                n.indices(m, &e.rel, buf, &mut idx)?;
+                add(&e.rel, &idx, false);
             }
-            n.indices(m, &e.rel, buf, &mut idx)?;
-            Some(idx)
         }
         FileQuery::Path { dir, name } => {
             dir.indices(m, e.dir(), buf, &mut idx)?;
-            let mut out = idx.clone();
+            add(e.dir(), &idx, false);
             if !name.is_empty() {
                 name.indices(m, e.name(), buf, &mut idx)?;
-                out.extend(idx.iter().map(|i| i + e.name_start_chars));
+                add(e.name(), &idx, true);
             }
-            Some(out)
         }
     }
+    Some((out, out16))
 }
 
 fn symbol_score(
@@ -668,7 +712,7 @@ pub(crate) fn find_symbols_until(
                 definition: syms.definition(c.sym),
                 flavor: syms.flavor(c.sym),
                 score,
-                indices,
+                indices: utf16_indices(syms.name(c.sym), &indices, 0),
             }
         })
         .collect();
@@ -864,5 +908,25 @@ mod tests {
         assert_eq!(find_dirs(&data, "bit_matcher", None, 1)[0].indices, (0..11).collect::<Vec<u32>>());
         let file = &find_files(&data, &Recents::new(&[]), "token_stream", None, 1)[0];
         assert_eq!(file.indices, (5..17).collect::<Vec<u32>>());
+    }
+
+    #[test]
+    fn indices_are_utf16_units_of_the_displayed_path() {
+        let found =
+            |path: &str, q: &str| find_files(&index(&[path]), &Recents::new(&[]), q, None, 1)[0].indices.clone();
+        let units = |r: std::ops::Range<u32>| r.collect::<Vec<u32>>();
+        // An astral char before the match: one char, two UTF-16 units.
+        assert_eq!(found("🚀docs/readme.md", "readme"), units(7..13));
+        assert_eq!(found("🚀docs/readme.md", "docs/readme"), [units(2..6), units(7..13)].concat());
+        // A matched astral char covers both of its units.
+        assert_eq!(found("notes/𠮷野.md", "𠮷"), units(6..8));
+        // The matcher counts graphemes: an emoji with a variation selector is one position.
+        assert_eq!(found("notes/❤️readme.md", "readme"), units(8..14));
+        // ...and bytes when every grapheme starts with an ASCII char (a decomposed é).
+        assert_eq!(found("x/cafe\u{301}-readme.md", "readme"), units(8..14));
+        // A matched base letter takes its combining mark along.
+        assert_eq!(found("x/cafe\u{301}.md", "cafe"), units(2..7));
+        let data = index(&["🚀docs/readme.md"]);
+        assert_eq!(find_dirs(&data, "docs", None, 1)[0].indices, units(2..6));
     }
 }

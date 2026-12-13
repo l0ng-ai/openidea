@@ -16,6 +16,7 @@ import {
   mainOptions,
   modelConfigOptions,
   modeIcon,
+  TASK_ONLY_APPROVAL,
 } from "./composerModel";
 import { togglePinnedModel, useAgents } from "./store";
 import styles from "./Composer.module.css";
@@ -34,7 +35,7 @@ export function configPickerOptions(
   descriptions = true,
 ): SelectOption[] {
   if (option.category !== "model") {
-    return option.values.map((v) => agentValueOption(v));
+    return option.values.map((v) => pickerValueOption(option, v));
   }
   const pinnedSet = new Set(pinned);
   const seenValues = new Set<string>();
@@ -116,9 +117,27 @@ export function configPickerOptions(
   ];
 }
 
-/** An agent-reported value: its name and description show as the agent wrote them in every UI language. */
-function agentValueOption(v: AgentConfigOption["values"][number]): SelectOption {
-  return { value: v.value, label: v.name, verbatim: true, detail: v.description ?? undefined, verbatimDetail: true };
+function isClientApproval(option: AgentConfigOption): boolean {
+  return option.id === TASK_ONLY_APPROVAL || option.id === "openidea.cursor.approval";
+}
+
+// The external ACP adapter also uses "ultracode" but supplies its own copy.
+function isNativeUltracode(option: AgentConfigOption): boolean {
+  return (
+    option.id === "ultracode" &&
+    option.name === "Ultracode" &&
+    option.description === "Run a dynamic workflow on every task, at any effort level"
+  );
+}
+
+function optionLabel(option: AgentConfigOption, tx: ReturnType<typeof useTx>) {
+  return option.id === "ultracode" && !isNativeUltracode(option) ? option.name : tx(option.name);
+}
+
+/** Agent text is shown verbatim. Approval text supplied by OpenIDEA uses the catalog. */
+function pickerValueOption(option: AgentConfigOption, v: AgentConfigOption["values"][number]): SelectOption {
+  const verbatim = !isClientApproval(option);
+  return { value: v.value, label: v.name, verbatim, detail: v.description ?? undefined, verbatimDetail: verbatim };
 }
 
 /** The on and off values for options presented as switches. */
@@ -155,7 +174,7 @@ function modeApprovalSwitch(option: AgentConfigOption): ModeApprovalSwitch | nul
         on: on.value,
         off: off.value,
         label: on.name || option.name,
-        verbatimLabel: !!on.name,
+        verbatimLabel: !!on.name && !isClientApproval(option),
         chipLabel: "Bypass",
       };
     }
@@ -344,7 +363,7 @@ function PhoneConfigPickers({
         onClick={() => setPage("settings")}
       >
         <Icon name={providerIcon(provider ?? "")} size={16} />
-        <span>{name}</span>
+        <span>{access && model?.current === "default" ? tx("Default") : name}</span>
         <Icon name="chevron-down" size={12} />
       </button>
       {access && (
@@ -384,7 +403,7 @@ function PhoneConfigPickers({
             </div>
             {options.map((o) => (
               <div className={styles.phoneRow} key={o.id}>
-                <span>{tx(settingName(o))}</span>
+                <span>{settingName(o, tx)}</span>
                 {o === model ? (
                   <ModelPicker
                     model={o}
@@ -396,7 +415,7 @@ function PhoneConfigPickers({
                 ) : (
                   <Select
                     variant="ghost"
-                    aria-label={tx(settingName(o))}
+                    aria-label={settingName(o, tx)}
                     value={o.current}
                     placeholder={tx("Default")}
                     options={configPickerOptions(o)}
@@ -520,7 +539,12 @@ export function ConfigPickers({ config, values, onChange, modelRefresh }: Config
   const modeIndex = mode ? collapsible.indexOf(mode) : -1;
   const modeVisible = modeIndex >= 0 && modeIndex < collapsible.length - collapsedCount;
   const approval = secondary.find((o) => o.category === "approval" || o.category === "mode");
-  const summary = secondary.map((o) => `${tx(o.name)}: ${selected(o, valueOf(o))?.name ?? tx("Default")}`).join(" · ");
+  const summary = secondary
+    .map((o) => {
+      const label = selected(o, valueOf(o))?.name;
+      return `${optionLabel(o, tx)}: ${(isClientApproval(o) ? tx(label) : label) ?? tx("Default")}`;
+    })
+    .join(" · ");
   return (
     <>
       {inline.map((o) => {
@@ -587,7 +611,7 @@ export function ConfigPickers({ config, values, onChange, modelRefresh }: Config
             </div>
             {secondary.map((o) => (
               <div key={o.id} className={styles.settingsRow}>
-                <span className={styles.settingsLabel}>{tx(o.name)}</span>
+                <span className={styles.settingsLabel}>{optionLabel(o, tx)}</span>
                 <ConfigPicker option={o} value={valueOf(o)} onChange={onChange} framed />
               </div>
             ))}
@@ -615,8 +639,8 @@ function ConfigPicker({
     return (
       <Toggle
         checked={value === toggle.on}
-        aria-label={tx(option.name)}
-        label={framed ? undefined : tx(option.name)}
+        aria-label={optionLabel(option, tx)}
+        label={framed ? undefined : optionLabel(option, tx)}
         onChange={(checked) => onChange(option.id, checked ? toggle.on : toggle.off)}
       />
     );
@@ -630,7 +654,8 @@ function ConfigPicker({
     <Select
       variant={framed ? "framed" : "ghost"}
       className={clsx(planActive && styles.chipActive)}
-      aria-label={option.name}
+      aria-label={isClientApproval(option) ? tx(option.name) : option.name}
+      title={isClientApproval(option) ? tx(option.description ?? undefined) : undefined}
       value={value}
       placeholder={tx(option.name)}
       options={configPickerOptions(option).map((opt) => ({
@@ -660,12 +685,12 @@ function ConfigPicker({
   );
 }
 
-function settingName(option: AgentConfigOption) {
+function settingName(option: AgentConfigOption, tx: ReturnType<typeof useTx>) {
   return option.category === "thought_level"
-    ? "Effort Level"
+    ? tx("Effort Level")
     : isContextOption(option.id)
-      ? "Context Size"
-      : option.name;
+      ? tx("Context Size")
+      : optionLabel(option, tx);
 }
 
 function settingValue(option: AgentConfigOption) {
@@ -675,20 +700,20 @@ function settingValue(option: AgentConfigOption) {
 function settingsSummary(options: AgentConfigOption[], tx: ReturnType<typeof useTx>, includeInactiveSwitches = false) {
   const format = (o: AgentConfigOption) => {
     const current = settingValue(o);
-    const label = current?.name ?? tx("Default");
+    const label = (isClientApproval(o) ? tx(current?.name) : current?.name) ?? tx("Default");
     const sw = switchValues(o);
     if (sw) {
       const isOn = current?.value === sw.on;
       if (!includeInactiveSwitches && !isOn && options.length > 1) return null;
-      return isOn ? tx(o.name) : `${tx(o.name)}: ${label}`;
+      return isOn ? optionLabel(o, tx) : `${optionLabel(o, tx)}: ${label}`;
     }
     return o.category === "thought_level" || o.category === "context_tier" || isContextOption(o.id)
       ? label
-      : `${tx(o.name)}: ${label}`;
+      : `${optionLabel(o, tx)}: ${label}`;
   };
   const parts = options.map(format).filter((p): p is string => p !== null);
   if (parts.length > 0) return parts.join(" · ");
-  return options.map((o) => `${tx(o.name)}: ${settingValue(o)?.name ?? tx("Default")}`).join(" · ");
+  return options.map((o) => `${optionLabel(o, tx)}: ${settingValue(o)?.name ?? tx("Default")}`).join(" · ");
 }
 
 function ModelPicker({
@@ -853,12 +878,14 @@ function ModelSettings({
   return (
     <div className={styles.quickSettings}>
       {settings.map((o) => {
-        const label = tx(settingName(o));
+        const label = settingName(o, tx);
+        const description = isClientApproval(o) ? tx(o.description ?? undefined) : (o.description ?? undefined);
         if (switchValues(o)) {
           return (
             <div key={o.id} className={clsx(styles.quickRow, styles.quickToggleRow)}>
-              <span className={styles.quickLabel} title={o.description ?? undefined}>
+              <span className={styles.quickLabel} title={isNativeUltracode(o) ? undefined : description}>
                 {label}
+                {isNativeUltracode(o) && <span className={styles.quickDetail}>{tx(description)}</span>}
               </span>
               <ConfigPicker option={o} value={o.current} onChange={onChange} framed />
             </div>
@@ -867,14 +894,14 @@ function ModelSettings({
         const currentValue = settingValue(o)?.value ?? null;
         return (
           <div key={o.id} className={styles.quickRow}>
-            <span className={styles.quickLabel} title={o.description ?? undefined}>
+            <span className={styles.quickLabel} title={description}>
               {label}
             </span>
             <SelectListbox
               aria-label={label}
               alignDetails
               value={currentValue}
-              options={o.values.map((v) => agentValueOption(v))}
+              options={o.values.map((v) => pickerValueOption(o, v))}
               onChoose={(v) => {
                 if (v !== currentValue) onChange(o.id, v);
                 if (only) onDone();
@@ -967,12 +994,10 @@ function ModePicker({
   const current = selected(mode, modeValue);
   const on = allowAllValue === toggle.on;
   const isPlan = !on && !!current?.value && modeIcon(current.value) === "todo";
-  const approvalText =
-    allowAll.category === "approval"
-      ? (selected(allowAll, allowAllValue)?.name ?? (on ? tx("On") : tx("Off")))
-      : on
-        ? tx("On")
-        : tx("Off");
+  const approvalName = allowAll.category === "approval" ? selected(allowAll, allowAllValue)?.name : undefined;
+  const localApproval = isClientApproval(allowAll);
+  const approvalText = (localApproval ? tx(approvalName) : approvalName) ?? (on ? tx("On") : tx("Off"));
+  const approvalHelp = allowAll.description ?? undefined;
   const summary = `${tx(mode.name)}: ${current?.name ?? tx("Default")} · ${tx(allowAll.name)}: ${approvalText}`;
   return (
     <>
@@ -1023,7 +1048,7 @@ function ModePicker({
           ))}
         </div>
         <div className={styles.modeFooter}>
-          <span title={allowAll.description ?? undefined}>{switchLabel}</span>
+          <span title={localApproval ? tx(approvalHelp) : approvalHelp}>{switchLabel}</span>
           <Toggle
             checked={on}
             aria-label={switchLabel}

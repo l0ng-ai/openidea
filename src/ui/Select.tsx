@@ -85,6 +85,7 @@ function containsOrFuzzy(haystack: string, needle: string): boolean {
 }
 
 export interface SelectListboxProps<V extends string = string> {
+  id?: string;
   value: V | null;
   options: readonly SelectOption<V>[];
   /** Called with the chosen option; closing, if any, is the caller's. */
@@ -109,6 +110,7 @@ export interface SelectListboxProps<V extends string = string> {
 
 /** The searchable listbox of a {@link Select}, for a popup that shows it without a trigger button. */
 export function SelectListbox<V extends string = string>({
+  id,
   value,
   options,
   onChoose,
@@ -130,7 +132,8 @@ export function SelectListbox<V extends string = string>({
   const detailOf = (o: SelectOption<V>) => (o.verbatimDetail ? o.detail : given(o.detail));
   const [active, setActive] = useState<number | null>(null);
   const [query, setQuery] = useState(initialQuery);
-  const listId = useId();
+  const generatedId = useId();
+  const listId = id ?? generatedId;
   const popupInner = useRef<HTMLDivElement>(null);
   const sizer = useRef<HTMLDivElement>(null);
   const fontProbe = useRef<HTMLSpanElement>(null);

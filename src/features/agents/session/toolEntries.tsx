@@ -46,12 +46,16 @@ function thoughtPreview(text: string): string {
 /** The agent's reasoning: open while it streams, folded after, as Settings › Agents › Chat says. */
 export function ThoughtEntry({
   task,
+  sessionKey,
+  entryIndex,
   text,
   took,
   working,
   onDiagramDrawn,
 }: {
   task: RowTask;
+  sessionKey?: string;
+  entryIndex?: number;
   text: string;
   /** How long the finished thought took, when its times are known. */
   took: number | null;
@@ -87,7 +91,16 @@ export function ThoughtEntry({
         }
       >
         <div className={styles.thoughtBody}>
-          <Markdown text={shown} streaming={working} cwd={task.cwd} onDiagramDrawn={onDiagramDrawn} />
+          <Markdown
+            text={shown}
+            streaming={working}
+            cwd={task.cwd}
+            projectRoot={task.projectRoot}
+            isolation={task.isolation}
+            sessionKey={sessionKey ?? task.id}
+            entryIndex={entryIndex}
+            onDiagramDrawn={onDiagramDrawn}
+          />
         </div>
       </Fold>
     </div>
@@ -599,11 +612,15 @@ function SubagentStatusIcon({ status }: { status: SubagentEntry["status"] }) {
 /** A subagent in its parent's conversation: what it does, its latest step, what it was asked and answered. */
 export function SubagentCard({
   task,
+  sessionKey,
+  entryIndex,
   entry,
   onOpen,
   onDiagramDrawn,
 }: {
   task: RowTask;
+  sessionKey?: string;
+  entryIndex?: number;
   entry: SubagentEntry;
   onOpen: () => void;
   onDiagramDrawn: () => void;
@@ -685,6 +702,8 @@ export function SubagentCard({
               streaming={working}
               cwd={task.cwd}
               task={task}
+              sessionKey={sessionKey}
+              entryIndex={entryIndex}
               onDiagramDrawn={onDiagramDrawn}
             />
           </div>

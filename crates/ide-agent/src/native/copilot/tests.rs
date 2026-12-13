@@ -1749,3 +1749,69 @@ while True:
         .expect("expected transient network error");
     assert_eq!(err.acp_fallback, super::AcpFallback::None);
 }
+
+#[test]
+fn copilot_task_subagents_get_a_card_with_their_task_answer_and_outcome() {
+    use crate::conversation::Conversation;
+    use crate::model::{AgentEntry, AgentSubagentStatus};
+    let mut tr = EventTranslator::default();
+    let mut conversation = Conversation::default();
+    let mut apply = |tr: &mut EventTranslator, event: Value, now: f64| {
+        for (session, update) in tr.translate("s1", &event, None).updates {
+            conversation.apply(Some(session.as_str()), &update, now);
+        }
+    };
+    let start = |call: &str, name: &str| {
+        json!({ "type": "tool.execution_start", "data": { "toolName": "task", "toolCallId": call,
+            "arguments": { "name": name, "description": "Find the parser", "prompt": "Look for it" } } })
+    };
+    apply(&mut tr, start("c1", "explore"), 1.0);
+    apply(
+        &mut tr,
+        json!({ "type": "subagent.started", "data": { "toolCallId": "c1", "agentDisplayName": "Explore" } }),
+        2.0,
+    );
+    apply(&mut tr, start("c2", "build"), 3.0);
+    apply(
+        &mut tr,
+        json!({ "type": "tool.execution_complete", "data": { "toolCallId": "c1", "success": true,
+            "result": { "content": "In parser.rs" } } }),
+        4.0,
+    );
+    apply(
+        &mut tr,
+        json!({ "type": "subagent.failed", "data": { "toolCallId": "c2", "error": "model unavailable" } }),
+        5.0,
+    );
+
+    let cards: Vec<_> = conversation
+        .main
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            AgentEntry::Subagent { title, status, error, prompt, reply, .. } => {
+                Some((title.clone(), *status, error.clone(), prompt.clone(), reply.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cards,
+        vec![
+            (
+                Some("Explore".into()),
+                AgentSubagentStatus::Done,
+                None,
+                Some("Look for it".into()),
+                Some("In parser.rs".into())
+            ),
+            (
+                Some("build".into()),
+                AgentSubagentStatus::Failed,
+                Some("model unavailable".into()),
+                Some("Look for it".into()),
+                None
+            ),
+        ]
+    );
+}

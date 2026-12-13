@@ -162,7 +162,10 @@ fn parse_status(out: &str) -> Vec<StatusEntry> {
         let mut chars = field.chars();
         let (Some(index), Some(work_tree)) = (chars.next(), chars.next()) else { continue };
         let path = field.get(3..).unwrap_or_default().to_owned();
-        let orig_path = matches!(index, 'R' | 'C').then(|| fields.next().map(str::to_owned)).flatten();
+        // Git can pair an intent-to-add file with a source in the worktree column too.
+        let orig_path = (matches!(index, 'R' | 'C') || matches!(work_tree, 'R' | 'C'))
+            .then(|| fields.next().map(str::to_owned))
+            .flatten();
         entries.push(StatusEntry { index, work_tree, path, orig_path });
     }
     entries
@@ -408,6 +411,26 @@ mod tests {
         assert!(e[0].staged() && !e[0].unstaged());
         assert!(e[2].untracked() && !e[2].staged());
         assert!(e[3].conflicted() && !e[3].staged() && !e[3].unstaged());
+    }
+
+    #[test]
+    fn parses_a_worktree_rename_with_its_source() {
+        // git's answer after `mv b.txt a.txt && git add -N a.txt`.
+        let e = parse_status(" R a.txt\0b.txt\0M  c.txt\0");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert_eq!((e[0].path.as_str(), e[0].orig_path.as_deref()), ("a.txt", Some("b.txt")));
+        assert!(e[0].unstaged() && !e[0].staged());
+        assert_eq!(e[1].path, "c.txt");
+    }
+
+    #[test]
+    fn parses_a_worktree_copy_with_its_source() {
+        // With status.renames=copies, an intent-to-add copy of a modified file.
+        let e = parse_status(" C a.txt\0b.txt\0 M b.txt\0");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert_eq!((e[0].path.as_str(), e[0].orig_path.as_deref()), ("a.txt", Some("b.txt")));
+        assert_eq!(e[1].path, "b.txt");
+        assert!(e[1].unstaged());
     }
 
     /// Security audit lead 2 (variant): reading status or a diff must not run the repository's filters.

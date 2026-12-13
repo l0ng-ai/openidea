@@ -295,6 +295,26 @@ describe("Go scheme attributes", () => {
 
 describe("scheme attribute state", () => {
   beforeEach(() => schemePage("editor.colorScheme.language-defaults"));
+  it("lets Doc comment text turn off font styles inherited from imported block comments (#9781)", async () => {
+    mocks.read.mockResolvedValueOnce({
+      status: "ok",
+      data: `<scheme name="Docs"><attributes>
+        <option name="DEFAULT_BLOCK_COMMENT"><value><option name="FONT_TYPE" value="1"/></value></option>
+      </attributes></scheme>`,
+    });
+    await run("import");
+    const id = value("colorScheme") as string;
+    const preview = screen.getByLabelText("Color scheme preview");
+    fireEvent.click(within(preview).getByText("doc comment"));
+    const bold = screen.getByRole("checkbox", { name: "Bold" });
+    expect(bold).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Italic" })).not.toBeChecked();
+    fireEvent.click(bold);
+    expect(value("colorOverrides")).toEqual({ [id]: { docComment: { bold: false } } });
+    fireEvent.click(bold);
+    expect(value("colorOverrides")).toEqual({});
+  });
+
   it("shows and clears inherited italics for static symbols (#4493)", () => {
     act(() => stage("editor.colorScheme", "global", "editor.colorScheme", "dark"));
 
