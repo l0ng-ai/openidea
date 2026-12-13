@@ -512,6 +512,32 @@ mod tests {
     }
 
     #[test]
+    fn promise_rejections_fail_like_throws() {
+        let expected = run_js("client.log('before'); throw new Error('x');").unwrap_err();
+        for source in [
+            "client.log('before'); (async () => { throw new Error('x'); })();",
+            "Promise.resolve().then(() => { client.log('before'); throw new Error('x'); }); 0;",
+        ] {
+            assert_eq!(run_js(source).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn promise_jobs_can_handle_rejections() {
+        let out = run_js("const p = Promise.reject('x'); Promise.resolve().then(() => p.catch(e => client.log(e)));")
+            .unwrap();
+        assert_eq!(out.logs, ["x"]);
+    }
+
+    #[test]
+    fn promise_jobs_must_finish() {
+        assert!(run_js("new Promise(() => {});").unwrap_err().contains("pending"));
+        assert!(
+            run_js("function again() { Promise.resolve().then(again); } again();").unwrap_err().contains("timed out")
+        );
+    }
+
+    #[test]
     fn request_variables_pass_to_the_next_script() {
         let http = r#"< {%
 request.variables.set("a", "1");

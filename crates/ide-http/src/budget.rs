@@ -80,12 +80,27 @@ impl Budget {
     }
 
     pub fn read(&self, path: &Path) -> IdeResult<Vec<u8>> {
+        self.read_limited(path, u64::MAX)
+    }
+
+    pub fn read_limited(&self, path: &Path, limit: u64) -> IdeResult<Vec<u8>> {
         self.check()?;
         let error = |e| IdeError::not_found(format!("cannot read {}: {e}", path.display()));
         let meta = path.metadata().map_err(error)?;
         if !meta.is_file() {
             return Err(IdeError::invalid(format!("{} is not a regular file", path.display())));
         }
+        let check_size = |size| {
+            if size > limit {
+                return Err(IdeError::invalid(format!(
+                    "{} is too large to open ({} MiB)",
+                    path.display(),
+                    size / (1024 * 1024)
+                )));
+            }
+            Ok(())
+        };
+        check_size(meta.len())?;
         if meta.len() > self.remaining.get() as u64 {
             self.exhausted.set(true);
             self.check()?;
@@ -102,6 +117,7 @@ impl Budget {
             if n == 0 {
                 return Ok(out);
             }
+            check_size(out.len() as u64 + n as u64)?;
             out.extend_from_slice(&buf[..n]);
         }
     }

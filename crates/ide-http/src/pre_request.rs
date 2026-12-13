@@ -6,7 +6,7 @@ use crate::budget::Budget;
 use crate::exec::{preview_header, preview_substituted_body, preview_url};
 use crate::parse::BodyPart;
 use ide_core::CancellationToken;
-use rquickjs::{Context, Ctx, Exception, Function, Runtime};
+use rquickjs::{Context, Ctx, Exception, Function, Runtime, Value, promise::PromiseState};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -194,22 +194,36 @@ fn eval_script(
     runtime.set_max_stack_size(HANDLER_STACK);
 
     let flags = Arc::new(Flags::default());
-    {
+    let interrupted = {
         let flags = flags.clone();
         let cancel = cancel.clone();
-        runtime.set_interrupt_handler(Some(Box::new(move || {
+        move || {
             cancel.is_cancelled()
                 || Instant::now() >= deadline
                 || flags.exited.load(Ordering::Relaxed)
                 || flags.full.load(Ordering::Relaxed)
-        })));
-    }
+        }
+    };
+    runtime.set_interrupt_handler(Some(Box::new(interrupted.clone())));
+    // A later job may attach a catch handler to an earlier rejection.
+    type Rejections<'js> = RefCell<HashMap<Value<'js>, Value<'js>>>;
+    runtime.set_host_promise_rejection_tracker(Some(Box::new(|ctx, promise, reason, handled| {
+        let Some(rejections) = ctx.userdata::<Rejections>() else { return };
+        if handled {
+            rejections.borrow_mut().remove(&promise);
+        } else {
+            rejections.borrow_mut().insert(promise, reason);
+        }
+    })));
     let context = Context::full(&runtime).map_err(|e| fail(&e.to_string(), &[]))?;
 
     context.with(|ctx| {
         bind_natives(&ctx, snap, &flags)?;
         let program = program_js(snap, source);
-        let evaled = ctx.eval::<(), _>(program.as_str());
+        ctx.store_userdata(Rejections::default()).unwrap();
+        let evaled = ctx.eval::<Value, _>(program.as_str());
+        while evaled.is_ok() && !interrupted() && ctx.execute_pending_job() {}
+        let rejections = ctx.remove_userdata::<Rejections>().unwrap().unwrap();
         // Checked again here: the interrupt handler does not run inside a native call.
         if cancel.is_cancelled() {
             return Err(PreRequestError::Cancelled);
@@ -224,18 +238,27 @@ fn eval_script(
         if flags.exited.load(Ordering::Relaxed) {
             return Ok(());
         }
-        if let Err(error) = evaled {
-            let (syntax, oom, text) = describe(&ctx, error);
-            let logs = logs();
-            if oom {
-                return Err(fail("out of memory (64 MB JavaScript heap limit)", &logs));
+        let error = match evaled {
+            Err(error) => error,
+            Ok(value) => {
+                if let Some(reason) = rejections.into_inner().into_values().next() {
+                    ctx.throw(reason)
+                } else if value.as_promise().is_some_and(|p| p.state() == PromiseState::Pending) {
+                    return Err(fail("promise is still pending", &logs()));
+                } else {
+                    return Ok(());
+                }
             }
-            if syntax && source_has_await(source) {
-                return Err(fail(&format!("await is not supported in pre-request scripts ({text})"), &logs));
-            }
-            return Err(fail(&text, &logs));
+        };
+        let (syntax, oom, text) = describe(&ctx, error);
+        let logs = logs();
+        if oom {
+            return Err(fail("out of memory (64 MB JavaScript heap limit)", &logs));
         }
-        Ok(())
+        if syntax && source_has_await(source) {
+            return Err(fail(&format!("await is not supported in pre-request scripts ({text})"), &logs));
+        }
+        Err(fail(&text, &logs))
     })
 }
 

@@ -276,11 +276,17 @@ export function runRequest(
 
 /** Convert to cURL and Copy: request `index` of `text`, with the file's environment applied. */
 export async function copyAsCurl(path: string | null, text: string, index: number): Promise<void> {
+  const generation = projectGeneration;
   try {
     if (path && !useHttpClient.getState().environments[path]) await loadEnvironments(path);
-    await writeClipboardText(await call(commands.httpCurl(path, text, index, effectiveEnvironment(path))));
+    if (generation !== projectGeneration) return;
+    const curl = await call(commands.httpCurl(path, text, index, effectiveEnvironment(path)));
+    if (generation !== projectGeneration) return;
+    await writeClipboardText(curl);
+    if (generation !== projectGeneration) return;
     showStatusInfo("The request was copied as a cURL command");
   } catch (e) {
+    if (generation !== projectGeneration) return;
     notifications().notify({
       level: "error",
       title: "Cannot convert the request to cURL",

@@ -105,7 +105,7 @@ fn read_first(dirs: &[PathBuf], name: &str, budget: &crate::budget::Budget) -> I
         if !p.is_file() {
             continue;
         }
-        let bytes = budget.read(&p)?;
+        let bytes = budget.read_limited(&p, ide_vfs::MAX_OPEN_SIZE)?;
         let text = ide_vfs::decode_text(&bytes, None)
             .ok_or_else(|| IdeError::invalid(format!("{}: invalid environment file", p.display())))?;
         budget.check()?;
@@ -661,6 +661,15 @@ mod tests {
     fn iso_timestamps() {
         assert_eq!(iso8601(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso8601(1_700_000_000), "2023-11-14T22:13:20Z");
+    }
+
+    #[test]
+    fn rejects_oversized_environment_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.http");
+        std::fs::File::create(tmp.path().join(PUBLIC_FILE)).unwrap().set_len(ide_vfs::MAX_OPEN_SIZE + 1).unwrap();
+        let error = Environments::load(Some(&file), Some(tmp.path())).unwrap_err();
+        assert!(error.message.contains("too large"), "{}", error.message);
     }
 
     #[test]

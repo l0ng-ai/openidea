@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { HttpExchange, HttpRequestBlock } from "@/platform/ipc";
 import {
   cancelRunning,
+  copyAsCurl,
   resetHttpClient,
   runAll,
   runRequest,
@@ -12,11 +13,14 @@ import {
 
 const backend = vi.hoisted(() => ({
   httpEnvironments: vi.fn(),
+  httpCurl: vi.fn(),
   httpExecute: vi.fn(),
   httpHistoryGet: vi.fn(),
   httpRequests: vi.fn(),
   cancelRequest: vi.fn(),
 }));
+const writeClipboardText = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/clipboard", () => ({ writeClipboardText }));
 const notify = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/platform/ipc")>();
@@ -281,4 +285,20 @@ it.each(["single", "all"])("ignores an exchange completed after switching projec
   await pending;
   expect(useHttpClient.getState().exchanges).toEqual([]);
   expect(backend.httpExecute).toHaveBeenCalledTimes(1);
+});
+
+it("stops copying when the project changes during environment loading", async () => {
+  setEnvironment(path, "missing");
+  const copy = copyAsCurl(path, text, 0);
+  resetHttpClient();
+  await copy;
+  expect(backend.httpCurl).not.toHaveBeenCalled();
+});
+
+it("keeps the clipboard when the project changes during conversion", async () => {
+  backend.httpCurl.mockResolvedValue(ok("curl example.com"));
+  const copy = copyAsCurl(null, text, 0);
+  resetHttpClient();
+  await copy;
+  expect(writeClipboardText).not.toHaveBeenCalled();
 });
