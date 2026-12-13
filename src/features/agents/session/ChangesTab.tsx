@@ -2,6 +2,7 @@
  * A task's Changes editor tab: its changed files in a tree beside one scrolling diff of
  * them all, with the actions on the task's work (accept, rollback).
  */
+import { firstTurn } from "../historyPage";
 import type { AgentChange, AgentCommit, AgentTask } from "@/bindings";
 import { CombinedDiffView, type CombinedDiffHandle, type CombinedDiffItem } from "@/features/vcs/CombinedDiff";
 import { commitFileDiffData, diffInput, openDiff, withChain, type DiffData } from "@/features/vcs/diffInput";
@@ -231,7 +232,10 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   const lastTurn = useAgents((s) => s.turnChanges.get(task.id));
   const entries = useAgents((s) => s.entries.get(task.id));
   const expired = task.expiredCheckpoints;
-  const turnCount = useMemo(() => (expired && entries ? turnNumbers(entries).size : 0), [entries, expired]);
+  const turnCount = useMemo(
+    () => (expired && entries ? firstTurn(entries) + turnNumbers(entries).size : 0),
+    [entries, expired],
+  );
   const rollbackExpired = scope === "turn" ? !!expired?.turns && turnCount <= expired.turns : !!expired?.baseline;
   const project = useProject((s) => s.project);
   const head = useLocalHead(

@@ -4757,6 +4757,7 @@ dependencies = [
  "ide-web",
  "ide-workspace",
  "ignore",
+ "image",
  "jsonschema",
  "notify",
  "parking_lot 0.12.5",
