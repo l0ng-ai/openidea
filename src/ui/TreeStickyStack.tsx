@@ -106,16 +106,20 @@ interface TreeStickyStackProps<T> {
    * Primary press on the chevron of an expandable sticky row.
    */
   onStickyChevron?: (index: number, slot: number) => void;
+  /**
+   * Double-click on a sticky row outside its chevron: the chevron stops its own double-clicks.
+   */
+  onStickyDoubleClick?: (event: MouseEvent) => void;
 }
 
 /**
  * The pinned rows for the tree's current offset and viewport.
  */
-function currentStickyState<T>(
-  rows: readonly StickyTreeRow<T>[],
+export function currentStickyState(
+  rows: readonly StickyRowInfo[],
   indexOfKey: ReadonlyMap<string, number>,
   layout: { rowHeight: number; padY: number; maxRows: number },
-  viewport: TreeStickyStackProps<T>["viewport"],
+  viewport: TreeStickyStackProps<unknown>["viewport"],
 ): StickyState {
   return computeStickyRows(rows, indexOfKey, {
     ...layout,
@@ -130,7 +134,7 @@ function currentStickyState<T>(
 export function TreeStickyStack<T>(props: TreeStickyStackProps<T>) {
   const { rows, indexOfKey, rowHeight, padY, maxRows, indent, matchMap, horizontalScroll, contentWidth, display } =
     props;
-  const { scrollRef, viewport, maxRowInset, onStickyMouseDown, onStickyChevron } = props;
+  const { scrollRef, viewport, maxRowInset, onStickyMouseDown, onStickyChevron, onStickyDoubleClick } = props;
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const layout = { rowHeight, padY, maxRows };
   const sticky = currentStickyState(rows, indexOfKey, layout, viewport);
@@ -153,12 +157,16 @@ export function TreeStickyStack<T>(props: TreeStickyStackProps<T>) {
         rerender();
       }
     };
-    const onScroll = () => {
+    const schedule = () => {
       frame ||= requestAnimationFrame(update);
     };
-    scroller.addEventListener("scroll", onScroll, { passive: true });
+    scroller.addEventListener("scroll", schedule, { passive: true });
+    // A taller or shorter viewport changes the cap without a scroll, often without a tree render.
+    const resizes = new ResizeObserver(schedule);
+    resizes.observe(scroller);
     return () => {
-      scroller.removeEventListener("scroll", onScroll);
+      scroller.removeEventListener("scroll", schedule);
+      resizes.disconnect();
       cancelAnimationFrame(frame);
     };
   }, [scrollRef, viewport]);
@@ -203,6 +211,7 @@ export function TreeStickyStack<T>(props: TreeStickyStackProps<T>) {
                 )}
                 style={tint ? ({ ...style, "--row-tint": tint } as CSSProperties) : style}
                 onMouseDown={(event) => onStickyMouseDown?.(index, slot, event)}
+                onDoubleClick={onStickyDoubleClick}
               >
                 <TreeChevron
                   expandable={row.expandable}
