@@ -36,6 +36,8 @@ export const HTTP_LANGUAGE = "http";
 interface Placed extends HttpRequestBlock {
   /** Line start offset in the current state. */
   pos: number;
+  /** Edits can move gutter markers without preserving request indices. */
+  stale?: boolean;
 }
 
 const setRequests = StateEffect.define<Placed[]>();
@@ -47,7 +49,7 @@ export const requestsField = StateField.define<Placed[]>({
     if (!tr.docChanged || !value.length) return value;
     return value.map((r) => {
       const pos = mapLineStart(tr, r.pos);
-      return { ...r, pos, line: tr.state.doc.lineAt(pos).number - 1 };
+      return { ...r, stale: true, pos, line: tr.state.doc.lineAt(pos).number - 1 };
     });
   },
 });
@@ -56,10 +58,15 @@ function place(state: EditorState, blocks: HttpRequestBlock[]): Placed[] {
   return blocks.filter((b) => b.line < state.doc.lines).map((b) => ({ ...b, pos: state.doc.line(b.line + 1).from }));
 }
 
+function currentRequests(state: EditorState): Placed[] {
+  const blocks = state.field(requestsField, false) ?? [];
+  return blocks[0]?.stale ? [] : blocks;
+}
+
 /** The request whose block contains the caret (else the nearest one above it). */
 export function requestAtCaret(view: EditorView): Placed | null {
   const line = view.state.doc.lineAt(view.state.selection.main.head).number - 1;
-  const all = view.state.field(requestsField, false) ?? [];
+  const all = currentRequests(view.state);
   let best: Placed | null = null;
   for (const r of all) {
     if (r.startLine <= line && line <= Math.max(r.endLine, r.line)) return r;
@@ -81,12 +88,21 @@ export async function refreshRequests(view: EditorView): Promise<void> {
 /** [`refreshRequests`] for something the user asked for: a file that does not parse says why. */
 async function refreshForAction(view: EditorView): Promise<boolean> {
   try {
+    const { doc } = view.state;
     await refreshRequests(view);
-    return true;
+    return view.state.doc === doc;
   } catch (e) {
     notifySendFailed(e);
     return false;
   }
+}
+
+async function runFromGutter(view: EditorView, path: string | null, marker: Placed) {
+  const { doc } = view.state;
+  if (marker.stale && !(await refreshForAction(view))) return;
+  if (view.state.doc !== doc) return;
+  const request = currentRequests(view.state).find((r) => r.line === marker.line);
+  if (request) await runRequest(path, doc.toString(), request.index);
 }
 
 class RequestMarker extends GutterMarker {
@@ -294,7 +310,7 @@ export function httpEditorExtension(ctx: EditorDocContext): Extension {
     },
   );
   // Reformat Code: JSON request bodies (the blocks as last parsed).
-  const format = httpBodyFormatter((state) => state.field(requestsField, false) ?? []);
+  const format = httpBodyFormatter(currentRequests);
   return [
     requestsField,
     EditorState.languageData.of(() => [{ [CONTRIBUTED_FORMAT]: format }]),
@@ -321,7 +337,7 @@ export function httpEditorExtension(ctx: EditorDocContext): Extension {
           const r = view.state.field(requestsField).find((x) => x.pos === block.from);
           if (!r || (event as MouseEvent).button !== 0) return false;
           event.preventDefault();
-          void runRequest(path, view.state.doc.toString(), r.index);
+          void runFromGutter(view, path, r);
           return true;
         },
       },

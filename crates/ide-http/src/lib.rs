@@ -247,7 +247,7 @@ fn prepare_unchecked(
     };
     let envs = Environments::load_with_budget(input.env_file.or(input.file), input.root, &budget)?;
     let file_dir = input.file.and_then(Path::parent);
-    // An unsaved buffer has no folder of its own: its handler files are the project's.
+    // An unsaved buffer has no folder of its own: its relative paths start at the project root.
     let base_dir = file_dir.or(input.root).map(Path::to_path_buf);
     let env_vars = envs.variables(input.env);
     let dynamic = Rc::new(RefCell::new(HashMap::new()));
@@ -288,7 +288,7 @@ fn prepare_unchecked(
             envs: &envs,
             env: input.env,
             globals: &request_globals,
-            base_dir: file_dir,
+            base_dir: base_dir.as_deref(),
             request_vars: &request_vars,
             dynamic: &dynamic,
             overrides: input.overrides,

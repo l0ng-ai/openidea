@@ -1429,24 +1429,29 @@ async fn http_run_request_returns_pre_script_logs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn http_run_request_script_error_is_a_tool_error_without_logs_or_confirmation() {
+async fn http_run_request_hides_script_errors_before_confirmation() {
     let h = Harness::new();
     h.trust().await;
     h.host.mcp_requests.set_ready("main", true);
+    std::fs::write(h.root.join("http-client.private.env.json"), r#"{"dev":{"token":"private-value"}}"#).unwrap();
     std::fs::write(
         h.root.join("api.http"),
-        "< {%\nclient.log(\"secret\");\nthrow new Error(\"no key\");\n%}\nGET http://127.0.0.1:1/nope\n",
+        r#"< {%
+client.log("secret");
+throw new Error(request.environment.get("token"));
+%}
+GET http://127.0.0.1:1/nope
+"#,
     )
     .unwrap();
     h.events.lock().unwrap().clear();
     let error = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        h.error("http_run_request", json!({"path": "api.http", "index": 0})),
+        h.error("http_run_request", json!({"path": "api.http", "index": 0, "env": "dev"})),
     )
     .await
     .expect("script error waited for confirmation");
-    assert!(error.contains("no key"), "{error}");
-    assert!(!error.contains("secret"), "{error}");
+    assert_eq!(error, "Could not prepare the request with a pre-request script; run it in the IDE to see why");
     assert!(h.shown("main").is_empty(), "{:?}", h.shown("main"));
 }
 
@@ -1487,6 +1492,48 @@ async fn mcp_run_rejected_without_approval_opens_no_connections() {
     assert!(h.shown("main").is_empty(), "{:?}", h.shown("main"));
     let accepted = tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
     assert!(accepted.is_err(), "run entry opened a connection");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_hides_script_values_in_preparation_errors() {
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::write(h.root.join("api.http"), "< {% request.variables.set('path', '/secret'); %}\nGET {{path}}\n")
+        .unwrap();
+    let error = h.error("http_run_request", json!({"path": "api.http", "index": 0})).await;
+    assert_eq!(error, "Could not prepare the request with a pre-request script; run it in the IDE to see why");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_masks_only_the_selected_scripted_entry() {
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::write(
+        h.root.join("api.http"),
+        r#"import ./auth.http
+###
+run ./auth.http
+###
+GET /plain
+###
+< {% request.variables.set("path", "/secret"); %}
+GET {{path}}
+###
+< {% client.log("secret"); %}
+POST https://example.test/
+
+< ./missing.txt
+"#,
+    )
+    .unwrap();
+    let masked = "Could not prepare the request with a pre-request script; run it in the IDE to see why";
+    for index in [2, 3] {
+        let error = h.error("http_run_request", json!({"path": "api.http", "index": index})).await;
+        assert_eq!(error, masked);
+    }
+    let plain = h.error("http_run_request", json!({"path": "api.http", "index": 1})).await;
+    assert_ne!(plain, masked);
+    assert!(h.shown("main").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

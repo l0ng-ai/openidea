@@ -99,16 +99,6 @@ fn redact_transport_error(error: Option<String>, resolved_url: &str) -> Option<S
     Some(out)
 }
 
-/// MCP sees only the error line. Logs stay in the IDE; a script may have logged a secret.
-fn agent_script_error(error: IdeError) -> IdeError {
-    if error.message.starts_with("pre-request script:") {
-        let first = error.message.lines().next().unwrap_or(error.message.as_str());
-        IdeError::new(error.kind, first)
-    } else {
-        error
-    }
-}
-
 fn redact_urls(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -152,36 +142,37 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             let index = index as u32;
             let env = call.opt_str("env")?;
             let text = crate::ops::fs::fs_read_text(&call.host(), call.window(), path.clone()).await?;
-            let blocks = ide_http::parse::requests(&text)?;
-            let block =
-                blocks.get(index as usize).ok_or_else(|| IdeError::not_found(format!("no request #{}", index + 1)))?;
-            if block.kind == "run" {
+            let parsed = ide_http::parse::parse(&text)?;
+            let entry = parsed.entries.get(index as usize)
+                .ok_or_else(|| IdeError::not_found(format!("no request #{}", index + 1)))?;
+            let ide_http::parse::Entry::Request(raw) = entry else {
                 return Err(IdeError::invalid(
                     "run is not supported in the HTTP client tool; run the requests it points to one by one",
                 ));
-            }
+            };
+            let block = &raw.block;
+            let has_pre_script = !raw.pre_scripts.is_empty();
 
             // An include is read and sent as the request body: keep it inside the project.
             let includes = ide_http::body_files(&text, index);
-            let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
-            if let Some(inc) = ide_http::outside_project(&includes, &base, call.root()) {
-                return Err(IdeError::invalid(format!("body file `{inc}` is outside the project")));
-            }
             // Prepare before confirm so the dialog shows the real destination (after env substitution).
             // A script error returns here, before the confirmation dialog.
             let globals = call.project().http_globals.lock().clone();
             let root = call.root().to_path_buf();
-            let text_prepare = text.clone();
             let path_prepare = path.clone();
             let env_prepare = env.clone();
             let globals_prepare = globals.clone();
             let cancel_prepare = call.cancel.clone();
-            let prepared = call
+            let (prepared, includes) = call
                 .host()
                 .blocking(move || {
+                    let base = path_prepare.parent().unwrap_or(&root);
+                    if let Some(inc) = ide_http::outside_project(&includes, base, &root) {
+                        return Err(IdeError::invalid(format!("body file `{inc}` is outside the project")));
+                    }
                     ide_http::prepare_run(
                         &ide_http::RunInput::new(
-                            &text_prepare,
+                            &text,
                             index,
                             Some(&path_prepare),
                             Some(&root),
@@ -190,9 +181,17 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                         &globals_prepare,
                         &cancel_prepare,
                     )
-                    .map_err(agent_script_error)
+                    .map(|prepared| (prepared, includes))
                 })
-                .await?;
+                .await
+                .map_err(|error| {
+                    // Even later preparation errors can quote script-substituted secrets.
+                    if has_pre_script && error.kind != ide_core::error::ErrorKind::Cancelled {
+                        IdeError::invalid("Could not prepare the request with a pre-request script; run it in the IDE to see why")
+                    } else {
+                        error
+                    }
+                })?;
             let subject = prepared
                 .request
                 .name
