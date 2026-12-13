@@ -1,12 +1,14 @@
 import sbt._, Keys._, sbt.plugins.JvmPlugin
-import sbt.librarymanagement.{ModuleID, UpdateReport}
+import sbt.librarymanagement.{Configuration, ModuleID, UpdateReport}
 
 // The report plugin OpenIDEA adds to a build's definition (from a temporary folder, through
 // `--addPluginSbtFile`) while an sbt import runs. The keys live in a package object so the
 // command parser can resolve them. Every project gets a structure line and a dependency line
 // (allRequirements), and the build-level `openideaReport` prints the lines of all projects of
 // the build, aggregated by the root or not (as IntelliJ's structure extractor does), without
-// compiling anything.
+// compiling anything. The structure line also lists the project's test tasks — the test task of
+// every configuration that is or extends `test`, as a task path scoped with the configuration's
+// identifier (`Test/testOnly`, `MyIT/testOnly` for a custom `myit` configuration).
 package object openidea {
   val openideaReportLine = taskKey[String]("this project's structure line")
   val openideaDepsLine = taskKey[String]("this project's dependency line")
@@ -36,6 +38,11 @@ object OpenIdeaReport extends AutoPlugin {
     out
   }
 
+  // A configuration is a test one when it is `test` or extends one (a custom configuration
+  // like an IntegrationTest usually extends `test`); sbt's configuration graph is acyclic.
+  private def isTestConfig(config: Configuration): Boolean =
+    config.name == "test" || config.extendsConfigs.exists(isTestConfig)
+
   override def projectSettings = Seq(
     openideaReportLine := {
       val id = quoted(thisProject.value.id)
@@ -47,7 +54,17 @@ object OpenIdeaReport extends AutoPlugin {
       val mainRes = json((Compile / unmanagedResourceDirectories).value)
       val testRes = json((Test / unmanagedResourceDirectories).value)
       val tgt = quoted(target.value.getAbsolutePath)
-      s"""@openidea-model\t{"id":$id,"org":$org,"version":$ver,"base":$base,"mainSrc":$mainSrc,"testSrc":$testSrc,"mainRes":$mainRes,"testRes":$testRes,"target":$tgt}"""
+      // The test task of every configuration that is or extends `test`, as a task path scoped
+      // with the configuration's identifier. The configurations are evaluated per configuration
+      // scope, since sbt defines a project's keys only in the standard scopes.
+      val testTasks = configuration.?.all(ScopeFilter(configurations = inAnyConfiguration)).value
+        .flatten
+        .filter(isTestConfig)
+        .map(c => s"${c.id}/testOnly")
+        .sorted
+        .map(quoted)
+        .mkString("[", ",", "]")
+      s"""@openidea-model\t{"id":$id,"org":$org,"version":$ver,"base":$base,"mainSrc":$mainSrc,"testSrc":$testSrc,"mainRes":$mainRes,"testRes":$testRes,"testTasks":$testTasks,"target":$tgt}"""
     },
     // The update report holds every configuration of the project, so one resolution answers for
     // the compile and the test classpath. A project whose dependencies do not resolve still

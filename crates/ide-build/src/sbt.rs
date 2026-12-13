@@ -314,6 +314,11 @@ pub struct ReportedSbtProject {
     /// Absolute `Test / unmanagedResourceDirectories`.
     #[serde(default)]
     pub test_res: Vec<String>,
+    /// The project's test tasks as task paths scoped with the configuration's identifier
+    /// (`Test/testOnly`, and `MyIT/testOnly` for a custom configuration extending `test`);
+    /// empty in caches from before they were read.
+    #[serde(default)]
+    pub test_tasks: Vec<String>,
     /// Absolute build output folder.
     #[serde(default)]
     pub target: Option<String>,
@@ -503,6 +508,18 @@ lazy val projectSettings = Seq(scalacOptions += "-deprecation")
         assert_eq!(projects[1].id, "web");
         assert!(projects[1].main_src.is_empty());
         assert_eq!(projects[1].target, None);
+    }
+
+    #[test]
+    fn reported_test_tasks_parse_from_marker_lines() {
+        let output = "@openidea-model\t{\"id\":\"core\",\"base\":\"/p/core\",\
+            \"testTasks\":[\"MyIT/testOnly\",\"Test/testOnly\"]}\n\
+            @openidea-model\t{\"id\":\"web\",\"base\":\"/p/web\"}\n";
+        let projects = parse_reported_projects(output);
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[0].test_tasks, ["MyIT/testOnly", "Test/testOnly"]);
+        // A line without test tasks (an older plugin) parses as none.
+        assert!(projects[1].test_tasks.is_empty());
     }
 
     #[test]
