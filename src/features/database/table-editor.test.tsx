@@ -87,6 +87,27 @@ beforeEach(() => {
 });
 
 describe("table editor capabilities", () => {
+  it("shows the introspected comment alongside the type in a table column header", async () => {
+    backend.driver = "mysql";
+    backend.page.mockResolvedValue({
+      status: "ok",
+      data: {
+        ...page,
+        details: {
+          ...page.details,
+          columns: [page.details.columns[0], { ...page.details.columns[1], comment: "用户姓名" }],
+        },
+      },
+    });
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "app", "users")} />);
+    });
+    const name = await screen.findByRole("columnheader", { name: "name" });
+    const id = screen.getByRole("columnheader", { name: "id" });
+    expect(name.getAttribute("title")?.split("\n").slice(0, 2)).toEqual(["name: String", "用户姓名"]);
+    expect(id.getAttribute("title")).toBe("id: UInt64\nClick to sort, ⇧-click to add to the sort");
+  });
+
   it("routes a catalog preview to its explicit catalog on the base connection", async () => {
     backend.driver = "jdbc";
     backend.page.mockClear();

@@ -16,18 +16,17 @@
  * - uses the clipboard, when the plugin was granted `clipboard`;
  * - passes on IDE shortcuts it doesn't handle itself (Save, Close…).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tx } from "@/platform/i18n";
 import { dispatchForwardedKey } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
-import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { EmptyState, Spinner } from "@/ui";
-import { editorService, registerFontZoomSurface } from "@/workbench/contributions";
+import { editorService, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { notifyFocusElement } from "@/workbench/focus";
 import { ToolWindowCornerActions, useOwnToolWindowHeader } from "@/workbench/toolwindows/ToolWindows";
 import { pluginsBackend, type FileFilter } from "../backend";
 import { errorText, usePlugins } from "../store";
-import { FRAME_TAG, HEADERLESS_CORNER_INSET, frameTheme, frameThemeMessage } from "./frame";
+import { FRAME_TAG, HEADERLESS_CORNER_INSET, frameTheme, frameThemeMessage, useFrameThemeUpdates } from "./frame";
 import { syncContentTabSession } from "./contentEditor";
 import {
   PLUGIN_CONTENT_EDITOR_KIND,
@@ -42,6 +41,7 @@ import { logTabData } from "./logTab";
 import { webPtyBackend } from "./ptyBackend";
 import { onViewMessage } from "./viewStore";
 import { ptyBridge } from "./ptyBridge";
+import { installWebViewFileDrop } from "./webviewFileDrop";
 import styles from "./PluginView.module.css";
 
 /** One change of a document, in UTF-16 offsets of the text it applies to. */
@@ -351,10 +351,17 @@ export function WebView({
 }: WebViewProps) {
   const plugin = usePlugins((s) => s.plugins.find((p) => p.id === pluginId));
   const page = usePageUrl(pluginId, view, plugin);
+  const shown = usePaneShown();
   const [loadedPage, setLoadedPage] = useState<PageState | null>(null);
+  const [fileDropPage, setFileDropPage] = useState<PageState | null>(null);
+  const pageRef = useRef<PageState | null>(page);
+  useLayoutEffect(() => {
+    pageRef.current = page;
+  }, [page]);
   const loadedPageRef = useRef<PageState | null>(null);
   const ownHeader = !document && header === "none";
   const headless = ownHeader && page !== null && "url" in page && loadedPage === page;
+  const fileDropEnabled = !overlay && page !== null && "url" in page && fileDropPage === page;
   useOwnToolWindowHeader(headless);
   const hasCode = plugin?.hasCode ?? false;
   const eventEditor = useMemo(
@@ -367,6 +374,7 @@ export function WebView({
   useEffect(() => {
     anyActionRef.current = anyAction;
   }, [anyAction]);
+  const wrap = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const onTextRef = useRef(onText);
   useEffect(() => {
@@ -388,8 +396,7 @@ export function WebView({
     }
     post(frameThemeMessage(t));
   }, [ownHeader, post]);
-  const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
-  useEffect(postTheme, [theme, postTheme]);
+  useFrameThemeUpdates(postTheme);
 
   // The document's changes made elsewhere.
   useEffect(() => document?.subscribe((state) => post({ document: state })), [document, post]);
@@ -639,11 +646,29 @@ export function WebView({
         args?: unknown;
         key?: unknown;
         focus?: unknown;
+        fileDrop?: unknown;
       } | null;
       if (m?.tag !== FRAME_TAG) return;
-      if (m.focus === true) {
-        const host = frame.current.ownerDocument;
-        if (host.activeElement === frame.current && host.hasFocus()) notifyFocusElement(frame.current);
+      if (typeof m.fileDrop === "boolean") {
+        if (!overlay) setFileDropPage(m.fileDrop ? pageRef.current : null);
+      } else if (m.focus === true) {
+        const tryNotify = (): boolean => {
+          const f = frame.current;
+          if (!f) return true;
+          const host = f.ownerDocument;
+          if (host.activeElement === f && host.hasFocus()) {
+            notifyFocusElement(f);
+            return true;
+          }
+          return false;
+        };
+        // WebKit can fire iframe `pointerdown` slightly before updating `host.activeElement`;
+        // retry on the microtask and next frame while keeping the `activeElement` guard intact.
+        if (!tryNotify()) {
+          queueMicrotask(() => {
+            if (!tryNotify()) requestAnimationFrame(() => void tryNotify());
+          });
+        }
       } else if (m.key && typeof m.key === "object") {
         // A shortcut the page didn't handle: as if pressed on the frame, for the IDE's keymap. The
         // page can post one at any time and can take the focus, but it cannot fake the user's own
@@ -651,6 +676,7 @@ export function WebView({
         const host = frame.current.ownerDocument;
         const activation = host.defaultView?.navigator.userActivation;
         if (host.activeElement !== frame.current || !host.hasFocus() || (activation && !activation.isActive)) return;
+        notifyFocusElement(frame.current);
         const k = m.key as KeyboardEventInit;
         const init: KeyboardEventInit = {};
         for (const f of ["key", "code"] as const) if (typeof k[f] === "string") init[f] = k[f];
@@ -709,6 +735,14 @@ export function WebView({
     page,
   ]);
 
+  useEffect(() => {
+    if (!fileDropEnabled || !shown || overlay) return;
+    const wrapEl = wrap.current;
+    const frameEl = frame.current;
+    if (!wrapEl || !frameEl) return;
+    return installWebViewFileDrop(wrapEl, frameEl, post);
+  }, [fileDropEnabled, shown, overlay, page, post]);
+
   // A dialog's page is all its content: the frame takes the focus the dialog gave its buttons while
   // the page loaded, so typing reaches the page (and the field it focuses) without a click.
   const framed = page !== null && "url" in page;
@@ -764,9 +798,8 @@ export function WebView({
       }}
     />
   );
-  if (!ownHeader) return iframe;
   return (
-    <div className={styles.webWrap}>
+    <div ref={wrap} className={styles.webWrap}>
       {headless && <ToolWindowCornerActions className={styles.cornerActions} />}
       {iframe}
     </div>

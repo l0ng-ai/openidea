@@ -381,6 +381,81 @@ it("fetches a rejected destination and reopens the exact Git Log commit and cust
   }
 });
 
+it("uses a newly typed Gerrit destination when the rejected branch has the same name", async () => {
+  const selection = { branch: "feature", revision: null, remote: "origin", target: "refs/for/master" };
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ review: [{ repo: "/p", selection }] }));
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject(selection));
+  fireEvent.change(target, { target: { value: "refs/for/maste" } });
+  fireEvent.change(target, { target: { value: "refs/for/master" } });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ ...selection, specialRef: true }));
+});
+
+it("reopens the exact reviewed branch when its short name starts with refs/heads/", async () => {
+  const selection = { branch: "feature", revision: null, remote: "origin", target: "refs/heads/master" };
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ review: [{ repo: "/p", selection }] }));
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]?.target).toBeDefined());
+  expect(mocks.inspect.mock.lastCall?.[0]?.target).toBe(selection.target);
+  expect(target).toHaveValue(selection.target);
+});
+
+it("pushes a typed Gerrit review ref as that ref, not as a branch of that name", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  fireEvent.change(target, { target: { value: "refs/for/master" } });
+  await waitFor(() =>
+    expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/for/master", specialRef: true }),
+  );
+  expect(screen.queryByRole("checkbox", { name: "Set upstream" })).toBeNull();
+  expect(screen.queryByText("New")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() =>
+    expect(mocks.remote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "pushSelected",
+        selection: expect.objectContaining({ remote: "origin", target: "refs/for/master", specialRef: true }),
+      }),
+    ),
+  );
+});
+
+it("keeps a Gerrit ref and a similarly named remote branch distinct", async () => {
+  const branch = { current: false, upstream: null, ahead: 0, behind: 0, lastCommitMs: null };
+  useVcs.setState({
+    branches: [{ ...branch, name: "origin/refs/for/master", remote: true }],
+    branchesLoaded: true,
+  });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  fireEvent.change(target, { target: { value: "refs/for/master" } });
+  await waitFor(() =>
+    expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/for/master", specialRef: true }),
+  );
+
+  fireEvent.keyDown(target, { key: "ArrowDown" });
+  fireEvent.keyDown(target, { key: "Enter" });
+  await waitFor(() => expect(mocks.inspect.mock.lastCall?.[0]).not.toHaveProperty("specialRef"));
+  expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/for/master" });
+});
+
+it("checks a typed ref's name and sends non-branch refs literally", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  const target = await screen.findByRole("combobox", { name: "Target branch" });
+  fireEvent.change(target, { target: { value: "refs/for/ma ster" } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Branch name contains invalid characters");
+  expect(screen.getByRole("button", { name: "Push" })).toBeDisabled();
+  fireEvent.change(target, { target: { value: "refs/notes/review" } });
+  await waitFor(() =>
+    expect(mocks.inspect.mock.lastCall?.[0]).toMatchObject({ target: "refs/notes/review", specialRef: true }),
+  );
+});
+
 it("switches a Git Log push to the chosen remote's refspec and keeps a manually entered branch", async () => {
   mocks.remotes.mockReturnValue([{ name: "origin" }, { name: "fork" }]);
   const source = { branch: "topic", revision: "c1" };

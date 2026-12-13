@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { guessOs } from "./platformInfo";
+import { guessOs } from "./osInfo";
 
 /**
  * Monospace font-family lists shared by every consumer of the editor / terminal

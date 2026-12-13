@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
+import { EditorView } from "@codemirror/view";
+import { _addEditor, _removeEditor, iconAreaSource, type TextEditorHandle } from "@/editor/api";
+import { useProject } from "@/platform/project";
 import { provideEditorService, provideNotificationService } from "@/workbench/contributions";
 import { springControllers } from "./endpoints";
-import { generateRequests } from "./editor";
+import { generateRequests, GENERATE_REQUEST, springEditorExtension, springMenuItems } from "./editor";
 
 // No backend here: the file commands answer like a project without Spring
 // configuration files (empty configs, the files the body lookup probes missing).
@@ -48,6 +50,29 @@ function fakeEditor(path: string, dispatched: { changes?: { insert?: string } }[
 }
 
 describe("generate requests from a mapping", () => {
+  it("hides the Spring mapping icons independently of generating a request", async () => {
+    const path = "/p/DemoController.java";
+    const view = new EditorView({
+      doc: JAVA,
+      extensions: springEditorExtension({ doc: 1, path, language: "java", uiMode: null, readOnly: false }),
+    });
+    const { settings } = useProject.getState();
+    const icons = () => view.state.facet(iconAreaSource)[0]!.markers(view).size;
+    try {
+      await vi.waitFor(() => expect(icons()).toBe(2));
+      useProject.setState({
+        settings: { ...settings, editor: { ...settings?.editor, gutterIconsDisabled: ["springRequests"] } },
+      });
+      expect(icons()).toBe(0);
+      expect(springMenuItems(path, JAVA, JAVA.indexOf("return"))).toContainEqual(
+        expect.objectContaining({ action: GENERATE_REQUEST }),
+      );
+    } finally {
+      view.destroy();
+      useProject.setState({ settings });
+    }
+  });
+
   afterEach(() => {
     notifications.length = 0;
   });

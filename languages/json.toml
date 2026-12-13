@@ -3,6 +3,8 @@ name = "JSON"
 formatter = { tool = "prettier", parser = "json", range = true }
 extensions = ["json", "geojson", "topojson", "webmanifest", "har", "avsc", "jsonl", "ndjson", "json.map", "uproject", "uplugin", "xcstrings"]
 filenames = [".prettierrc", ".watchmanconfig", "composer.lock", ".arcconfig"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
 indent = { tab-size = 2, insert-spaces = true }
 ui-mode = "JSON"
 tree-sitter = "json"

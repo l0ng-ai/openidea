@@ -107,9 +107,11 @@ mod tests {
     fn conda_activation_puts_the_environments_folders_first_and_keeps_set_values() {
         let prefix = std::env::temp_dir().join("miniforge3").join("envs").join("ds");
         assert_eq!(conda_dirs(&prefix, false), [prefix.join("bin")]);
-        let windows = conda_dirs(&prefix, true);
-        assert_eq!(windows.first(), Some(&prefix));
-        assert!(windows.contains(&prefix.join("Library").join("bin")), "{windows:?}");
+        assert_eq!(
+            conda_dirs(&prefix, true),
+            ["", "Library/mingw-w64/bin", "Library/usr/bin", "Library/bin", "Scripts", "bin"]
+                .map(|dir| prefix.join(dir))
+        );
 
         let other = std::env::temp_dir().join("tools");
         // An env file brought the IDE's own `base` activation; the configuration set its env name.

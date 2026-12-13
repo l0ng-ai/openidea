@@ -478,6 +478,14 @@
   background: none;
   border-bottom: 1px solid var(--border);
 }
+:global(:root[data-form-factor="phone"]) .field {
+  height: var(--h-field);
+}
+:global(:root[data-form-factor="phone"]) .tab,
+:global(:root[data-form-factor="phone"]) .magnifier {
+  min-width: var(--h-list-row);
+  height: var(--h-list-row);
+}
 :global(:root[data-form-factor="phone"]) .content {
   flex: 1;
 }

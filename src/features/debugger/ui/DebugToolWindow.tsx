@@ -71,7 +71,7 @@ import { pushHistory, readHistory } from "./expressionHistory";
 import { sortVariables } from "../values";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { useDebugSessionExtensions, usePaneShown } from "@/workbench/contributions";
-import { useToolWindowLayout } from "@/workbench/toolwindows/store";
+import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import styles from "./DebugToolWindow.module.css";
 import { tx, useTx } from "@/platform/i18n";
 
@@ -218,7 +218,7 @@ export function DebugServiceView({ sessionId, console: consolePane }: { sessionI
 }
 
 export function DebugToolWindow() {
-  const sideDocked = useToolWindowLayout((s) => (s.placements.debug?.anchor ?? "bottom") !== "bottom");
+  const sideDocked = useToolWindowPanelAnchor("debug", "bottom") !== "bottom";
   return <DebugView sideDocked={sideDocked} />;
 }
 

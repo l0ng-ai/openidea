@@ -201,7 +201,7 @@ describe("macOS user font resolver", () => {
     vi.resetModules();
     const invoke = vi.fn();
     vi.doMock("@tauri-apps/api/core", () => ({ isTauri: () => true, invoke }));
-    vi.doMock("./platformInfo", () => ({ guessOs: () => os }));
+    vi.doMock("./osInfo", () => ({ guessOs: () => os }));
     const canvases: HTMLCanvasElement[] = [];
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
       const isConnected = () => this.isConnected;
@@ -355,14 +355,14 @@ describe("macOS user font resolver", () => {
 
 describe("bundled mono face on Linux (#5770)", () => {
   afterEach(() => {
-    vi.doUnmock("./platformInfo");
+    vi.doUnmock("./osInfo");
     vi.resetModules();
     document.documentElement.style.removeProperty("--font-mono");
   });
 
   async function onLinux() {
     vi.resetModules();
-    vi.doMock("./platformInfo", () => ({ guessOs: () => "linux" }));
+    vi.doMock("./osInfo", () => ({ guessOs: () => "linux" }));
     return import("./fonts");
   }
 

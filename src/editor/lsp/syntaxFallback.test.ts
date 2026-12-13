@@ -1363,3 +1363,8 @@ describe("same-document fragment navigation", () => {
     },
   );
 });
+
+it("reads a macro-body identifier with supplementary-plane letters whole", () => {
+  const at = { node: { kind: "preproc_arg" } } as NodeAt;
+  expect(fb.identifierText(Text.of(["#define A 𠮷x(1)"]), at, { line: 0, col: 12 })).toBe("𠮷x");
+});

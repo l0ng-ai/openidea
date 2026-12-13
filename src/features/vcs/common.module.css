@@ -730,6 +730,10 @@
   flex: 1;
   min-width: 0;
 }
+/* The row's gap already spaces it; the parent raises it over `.repoColor`, which comes later in this file. */
+.pushRepoRow > .pushRepoColor {
+  margin: 0;
+}
 .pushRepoLabel,
 .pushSourceBranch {
   display: block;

@@ -15,24 +15,27 @@
 use objc2::{
     MainThreadMarker, msg_send,
     rc::{Retained, Weak},
-    runtime::{AnyClass, ProtocolObject},
+    runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSToolbar, NSView, NSWindow, NSWindowButton,
-    NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification,
+    NSApplication, NSApplicationDidBecomeActiveNotification, NSAutoresizingMaskOptions, NSToolbar, NSView, NSWindow,
+    NSWindowButton, NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification,
     NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification, NSWindowDidUpdateNotification,
     NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
     NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
 };
-use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize, ns_string};
 use std::{
     cell::Cell,
     cell::RefCell,
     collections::HashMap,
     ffi::CStr,
     rc::Rc,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tauri::Manager;
 
@@ -60,38 +63,71 @@ fn chrome_for(height: f64) -> Chrome {
     }
 }
 
-/// Whether a window is in, or on its way into, native full screen. `styleMask` cannot answer
-/// this: its full screen flag only turns on at `didEnterFullScreen`, after the resize.
-/// `leaving` is set at `willExit` so the buttons return before the animation, while the toolbar
-/// stays hidden until `didExit`.
+/// AppKit's full-screen style bit lags entry and clears before the exit animation finishes.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Desktop,
+    Entering,
+    Fullscreen,
+    Leaving,
+}
+
 #[derive(Default)]
 struct Fullscreen {
-    entered: Cell<bool>,
-    leaving: Cell<bool>,
+    phase: Cell<Phase>,
+    wait_for_activation: Cell<bool>,
 }
 
 impl Fullscreen {
     fn will_enter(&self) {
-        self.entered.set(true);
-        self.leaving.set(false);
+        self.phase.set(Phase::Entering);
+    }
+
+    fn did_enter(&self) {
+        self.phase.set(Phase::Fullscreen);
     }
 
     fn will_exit(&self) {
-        self.leaving.set(true);
+        self.phase.set(Phase::Leaving);
     }
 
     fn did_exit(&self) {
-        self.entered.set(false);
-        self.leaving.set(false);
+        self.phase.set(Phase::Desktop);
+    }
+
+    fn failed(&self, active: bool) {
+        match self.phase.get() {
+            Phase::Entering => self.did_exit(),
+            Phase::Leaving => self.did_enter(),
+            _ => return,
+        }
+        // A failed transition while the session is locked can still reject tab moves until
+        // the app becomes active, even after the delegate callback has returned.
+        self.wait_for_activation.set(!active);
+    }
+
+    fn activated(&self) {
+        self.wait_for_activation.set(false);
+    }
+
+    fn blocks_join(&self) -> bool {
+        self.transitioning() || self.wait_for_activation.get()
+    }
+
+    // A cancelled entry can already report is_fullscreen() == false while AppKit still
+    // rejects moving tabs. Only a completion notification makes the move safe.
+    fn transitioning(&self) -> bool {
+        matches!(self.phase.get(), Phase::Entering | Phase::Leaving)
     }
 
     fn toolbar_visible(&self) -> bool {
-        !self.entered.get()
+        self.phase.get() == Phase::Desktop
     }
 
-    /// Buttons stay on the theme frame only while full screen is settled, not while leaving it.
+    /// Return the buttons before the exit animation, keeping the toolbar hidden until didExit.
     fn hosts_buttons(&self) -> bool {
-        self.entered.get() && !self.leaving.get()
+        matches!(self.phase.get(), Phase::Entering | Phase::Fullscreen)
     }
 }
 
@@ -120,7 +156,7 @@ struct Tracked {
     height: Rc<Cell<f64>>,
     buttons: Rc<RefCell<Option<ButtonHost>>>,
     strip: Rc<RefCell<Option<StripBinding>>>,
-    _observers: [Observer; 6],
+    _observers: [Observer; 8],
 }
 
 thread_local! {
@@ -371,15 +407,56 @@ fn restore_buttons(buttons: &RefCell<Option<ButtonHost>>) {
     }
 }
 
+// AppKit only reports failures to the window delegate. Forward tao's handlers first, then
+// route the failure through the same per-window observer as a successful transition.
+type FailureHandler = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
+static FAILURE_HANDLERS: OnceLock<[Option<FailureHandler>; 2]> = OnceLock::new();
+
+fn failure_notification() -> &'static objc2_foundation::NSNotificationName {
+    ns_string!("OpenIDEAWindowFullScreenTransitionFailed")
+}
+
+unsafe extern "C-unwind" fn fullscreen_failed(delegate: *mut AnyObject, selector: Sel, window: *mut AnyObject) {
+    let exit = selector == sel!(windowDidFailToExitFullScreen:);
+    if let Some(original) = FAILURE_HANDLERS.get().and_then(|handlers| handlers[usize::from(exit)]) {
+        unsafe { original(delegate, selector, window) };
+    }
+    tracing::debug!(exit, "fullscreen transition failed");
+    unsafe {
+        NSNotificationCenter::defaultCenter().postNotificationName_object(failure_notification(), window.as_ref());
+    }
+}
+
+fn observe_fullscreen_failures(class: &AnyClass) {
+    FAILURE_HANDLERS.get_or_init(|| {
+        [sel!(windowDidFailToEnterFullScreen:), sel!(windowDidFailToExitFullScreen:)].map(|selector| unsafe {
+            // Both NSWindowDelegate methods take one object and return void. class_replaceMethod
+            // adds the method when tao doesn't implement it (currently the exit failure).
+            let handler = std::mem::transmute::<FailureHandler, Imp>(fullscreen_failed);
+            let previous = objc2::ffi::class_replaceMethod(
+                (class as *const AnyClass).cast_mut(),
+                selector,
+                handler,
+                c"v@:@".as_ptr(),
+            );
+            previous.map(|imp| std::mem::transmute::<Imp, FailureHandler>(imp))
+        })
+    });
+}
+
 fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
+    if let Some(delegate) = AnyClass::get(c"TaoWindowDelegate") {
+        observe_fullscreen_failures(delegate);
+    }
     let state = Rc::new(Fullscreen::default());
     if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
-        state.will_enter();
+        state.did_enter();
     }
     let height = Rc::new(Cell::new(0.0));
     let buttons = Rc::new(RefCell::new(None));
     let strip = Rc::new(RefCell::new(None));
     let observe = |name, change: fn(&Fullscreen)| {
+        let activation = name == unsafe { NSApplicationDidBecomeActiveNotification };
         let weak = Weak::new(window);
         let state = state.clone();
         let height = height.clone();
@@ -387,7 +464,12 @@ fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
         let strip = strip.clone();
         let app = app.clone();
         let block = block2::RcBlock::new(move |_| {
+            if activation && !state.wait_for_activation.get() {
+                return;
+            }
+            let was_blocked = state.blocks_join();
             change(&state);
+            let settled = was_blocked && !state.blocks_join();
             if let Some(window) = weak.load() {
                 sync_chrome(&window, &state, height.get(), &buttons, &strip);
                 crate::macos::hide_tab_bar(&window);
@@ -396,13 +478,17 @@ fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
             // emit from here evaluates script in that table; send it from outside the notification.
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
+                if settled {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || crate::macos::flush_deferred_joins(&handle));
+                }
                 app.state::<crate::state::AppState>().sink.emit(ide_core::IdeEvent::WindowFullscreenChanged);
             });
         });
         let observer = unsafe {
             NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
                 Some(name),
-                Some(window),
+                if activation { None } else { Some(window) },
                 None,
                 &block,
             )
@@ -437,9 +523,15 @@ fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
     let observers = unsafe {
         [
             observe(NSWindowWillEnterFullScreenNotification, Fullscreen::will_enter),
-            observe(NSWindowDidEnterFullScreenNotification, Fullscreen::will_enter),
+            observe(NSWindowDidEnterFullScreenNotification, Fullscreen::did_enter),
             observe(NSWindowWillExitFullScreenNotification, Fullscreen::will_exit),
             observe(NSWindowDidExitFullScreenNotification, Fullscreen::did_exit),
+            observe(failure_notification(), |state| {
+                let active =
+                    MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive());
+                state.failed(active);
+            }),
+            observe(NSApplicationDidBecomeActiveNotification, Fullscreen::activated),
             // A tab shown in its group: AppKit's tab bar moves to it, and it may be in full screen.
             observe(NSWindowDidBecomeKeyNotification, |_| {}),
             // The strip is another window. When one appears, the block keeps only the strip
@@ -490,6 +582,11 @@ pub fn set_height(window: &tauri::WebviewWindow, height: f64) -> tauri::Result<(
     })
 }
 
+/// Main thread only, in the same turn as the native tab move.
+pub fn fullscreen_blocks_join(label: &str) -> bool {
+    WINDOWS.with_borrow(|tracked| tracked.get(label).is_some_and(|window| window.state.blocks_join()))
+}
+
 /// For each of `windows`: whether it is in native full screen or on its way in or out, and whether
 /// it is leaving (from `willExit` to `didExit`).
 pub fn fullscreen_states(windows: &[tauri::WebviewWindow]) -> tauri::Result<Vec<(bool, bool)>> {
@@ -497,7 +594,12 @@ pub fn fullscreen_states(windows: &[tauri::WebviewWindow]) -> tauri::Result<Vec<
     let labels: Vec<String> = windows.iter().map(|w| w.label().to_owned()).collect();
     let check = move || {
         WINDOWS.with_borrow(|tracked| {
-            let state = |l: &String| tracked.get(l).map(|t| (t.state.entered.get(), t.state.leaving.get()));
+            let state = |l: &String| {
+                tracked.get(l).map(|t| {
+                    let phase = t.state.phase.get();
+                    (phase != Phase::Desktop, phase == Phase::Leaving)
+                })
+            };
             labels.iter().map(|l| state(l).unwrap_or_default()).collect()
         })
     };
@@ -584,6 +686,89 @@ mod tests {
         ] {
             assert_eq!(chrome_for(height), expected, "{height}");
         }
+    }
+
+    #[test]
+    fn tab_moves_wait_for_both_directions_of_a_fullscreen_transition() {
+        let state = Fullscreen::default();
+        assert!(!state.transitioning());
+        state.will_enter();
+        assert!(state.transitioning());
+        state.did_enter();
+        assert!(!state.transitioning());
+        assert!(state.hosts_buttons());
+        state.will_exit();
+        assert!(state.transitioning());
+        state.did_exit();
+        assert!(!state.transitioning());
+    }
+
+    #[test]
+    fn failure_delegate_forwards_to_tao_and_releases_the_deferred_join() {
+        use crate::macos::DeferredJoins;
+        use ide_workspace::window_groups::WindowGroups;
+        use objc2::runtime::ClassBuilder;
+
+        static FORWARDED: AtomicBool = AtomicBool::new(false);
+        unsafe extern "C-unwind" fn original(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {
+            FORWARDED.store(true, Ordering::Relaxed);
+        }
+
+        let base = AnyClass::get(c"NSObject").unwrap();
+        let mut builder = ClassBuilder::new(c"OpenIdeaFailureTestDelegate", base).unwrap();
+        unsafe {
+            builder.add_method(sel!(windowDidFailToEnterFullScreen:), original as FailureHandler);
+        }
+        let class = builder.register();
+        observe_fullscreen_failures(class);
+        observe_fullscreen_failures(class);
+        let delegate: Retained<AnyObject> = unsafe { msg_send![class, new] };
+        let window: Retained<AnyObject> = unsafe { msg_send![base, new] };
+        let state = Rc::new(Fullscreen::default());
+        let observed = state.clone();
+        let block = block2::RcBlock::new(move |_| observed.failed(true));
+        let _observer = Observer(unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(failure_notification()),
+                Some(&window),
+                None,
+                &block,
+            )
+        });
+        let mut groups = WindowGroups::default();
+        groups.join("a", "b").unwrap();
+        let mut queue = DeferredJoins::default();
+        let blocked = |label: &str| label == "a" && state.blocks_join();
+        state.will_enter();
+        assert!(queue.defer("a", ["a", "b"].into_iter(), blocked));
+        assert!(queue.take_ready(&groups, blocked).is_empty());
+        unsafe {
+            let _: () = msg_send![&*delegate, windowDidFailToEnterFullScreen: &*window];
+        }
+        assert!(FORWARDED.load(Ordering::Relaxed));
+        assert!(state.toolbar_visible());
+        assert_eq!(queue.take_ready(&groups, blocked).len(), 1);
+
+        state.did_enter();
+        state.will_exit();
+        assert!(queue.defer("a", ["a", "b"].into_iter(), blocked));
+        unsafe {
+            let _: () = msg_send![&*delegate, windowDidFailToExitFullScreen: &*window];
+        }
+        assert!(state.hosts_buttons());
+        assert_eq!(queue.take_ready(&groups, blocked).len(), 1);
+        assert!(queue.take_ready(&groups, blocked).is_empty());
+    }
+
+    #[test]
+    fn a_background_failure_waits_for_activation_before_moving_tabs() {
+        let state = Fullscreen::default();
+        state.will_enter();
+        state.failed(false);
+        assert!(state.toolbar_visible());
+        assert!(state.blocks_join());
+        state.activated();
+        assert!(!state.blocks_join());
     }
 
     #[test]

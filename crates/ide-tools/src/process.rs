@@ -3,7 +3,7 @@
 
 use crate::InstallEvent;
 use ide_core::error::ErrorKind;
-use ide_core::output_encoding::decode_tool_output;
+use ide_core::output_encoding::{decode_console_tool_output, decode_tool_output};
 use ide_core::process::{kill_tree, own_group};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -996,7 +996,7 @@ pub(crate) fn run_input(
     let errors = errors.unwrap()?;
     let status = status.unwrap();
     if !status.success() {
-        let diagnostics: String = String::from_utf8_lossy(&errors).into_owned();
+        let diagnostics = decode_console_tool_output(&errors);
         return Err(IdeError::invalid(if diagnostics.trim().is_empty() {
             format!("Formatter exited with {status}")
         } else {

@@ -78,6 +78,7 @@ pub(crate) struct Session {
     /// A Python Debug Server session whose program's debugpy version is checked on its first stop.
     pub(crate) debugpy_version_unchecked: AtomicBool,
     pub suspended: Suspension,
+    pub java_evaluate_frames: Mutex<crate::java_evaluate::Frames>,
     /// Pids signalled for the current stop: the reported pid and everything it started (an
     /// adapter may report the launcher shell, whose child is the program).
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -177,6 +178,10 @@ impl Stops {
         self.threads.last().map(|&(_, ticket)| ticket).max(self.all)
     }
 
+    fn thread_ticket(&self, thread: i64) -> Option<u64> {
+        self.threads.iter().find(|&&(id, _)| id == thread).map(|&(_, ticket)| ticket).max(self.all)
+    }
+
     /// Ends the stops taken by ticket `upto` of `thread`, or of every thread.
     /// Returns whether any stop was removed.
     fn release(&mut self, thread: Option<i64>, every: bool, upto: u64) -> bool {
@@ -265,11 +270,16 @@ impl Suspension {
         self.0.lock().ticket
     }
 
+    /// The suspension that owns this thread's stack and variable references.
+    pub fn thread_ticket(&self, thread: i64) -> Option<u64> {
+        let stops = self.0.lock();
+        stops.thread_ticket(thread)
+    }
+
     /// The ticket of a stop of `thread` (its own or every thread's) taken after ticket `after`.
     pub fn stopped_since(&self, thread: i64, after: u64) -> Option<u64> {
         let stops = self.0.lock();
-        let own = stops.threads.iter().find(|&&(id, _)| id == thread).map(|&(_, ticket)| ticket);
-        own.max(stops.all).filter(|&ticket| ticket > after)
+        stops.thread_ticket(thread).filter(|&ticket| ticket > after)
     }
 
     /// After a successful resume-like request for `thread`; `all`: every thread ran.
@@ -346,6 +356,7 @@ impl Session {
             listen_relay: AtomicBool::new(false),
             debugpy_version_unchecked: AtomicBool::new(false),
             suspended: Suspension::default(),
+            java_evaluate_frames: Mutex::default(),
             stop_pids: parking_lot::Mutex::new(Vec::new()),
             #[cfg(windows)]
             stop_tree: Mutex::new(None),
@@ -889,6 +900,10 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
                 return;
             }
             s.suspended.stopped(int("threadId"), all);
+            if s.adapter == crate::adapter::JAVA_ANALYZER {
+                let stop = s.suspended.ticket();
+                s.java_evaluate_frames.lock().stopped(int("threadId"), stop);
+            }
             let mut reason = str_("reason").unwrap_or_else(|| "pause".into());
             if let Some(quirks) = s.kotlin_lsp_quirks() {
                 quirks.saw_threads(s.suspended.ticket(), int("threadId"));

@@ -9,6 +9,7 @@ import { useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import type { AgentTask } from "@/bindings";
 import { Button, EmptyState, HighlightedText, Icon, IconButton, Menu, SearchField, Spinner, T } from "@/ui";
+import { PhoneStack } from "@/ui/PhoneStack";
 import { showContextMenu } from "@/ui";
 import { tx, useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
@@ -45,16 +46,19 @@ export function AgentsPhone() {
     [homeOpen, docked, title, hasTask],
   );
   useToolWindowPageNav(nav);
-  if (homeOpen) return <HomeEditor docked />;
-  if (docked) {
-    return (
-      <SessionEditor
-        docked
-        input={{ kind: SESSION_KIND, key: sessionKey(docked), data: { task: docked, title: title ?? undefined } }}
-      />
-    );
-  }
-  return <TaskList />;
+  const detail = homeOpen ? (
+    <HomeEditor docked />
+  ) : docked ? (
+    <SessionEditor
+      docked
+      input={{ kind: SESSION_KIND, key: sessionKey(docked), data: { task: docked, title: title ?? undefined } }}
+    />
+  ) : null;
+  return (
+    <PhoneStack detail={detail}>
+      <TaskList />
+    </PhoneStack>
+  );
 }
 
 function TaskMenuButton({ id }: { id: string }) {

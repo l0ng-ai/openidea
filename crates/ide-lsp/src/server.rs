@@ -487,6 +487,12 @@ impl Server {
         self.running().filter(|r| r.generation == generation)
     }
 
+    /// Publish a result while the generation that produced it is still running.
+    pub(crate) fn with_running_generation<T>(&self, generation: u64, publish: impl FnOnce() -> T) -> Option<T> {
+        let st = self.state.lock();
+        (st.generation == generation && matches!(st.conn, Conn::Ready(_))).then(publish)
+    }
+
     /// Instance `generation` is starting or running: not stopped, crashed or replaced.
     /// Work it reports before it is ready (a Gradle import answers `initialize` late) still counts.
     pub fn is_live(&self, generation: u64) -> bool {
@@ -646,6 +652,13 @@ impl Server {
 
     pub fn status(&self) -> ServerStatus {
         self.status.lock().0
+    }
+
+    /// Whether the last start failed: the server is missing, misconfigured or crashed, also once
+    /// it was stopped after giving up.
+    pub fn cannot_start(&self) -> bool {
+        self.gave_up()
+            || matches!(self.status(), ServerStatus::Missing | ServerStatus::Misconfigured | ServerStatus::Crashed)
     }
 
     pub fn status_message(&self) -> Option<String> {

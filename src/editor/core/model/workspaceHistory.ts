@@ -13,7 +13,7 @@ import {
 } from "@/editor/api";
 import { editorsFollowAppliedMoves, reversedMoves, withEditorsFollowing } from "@/editor/fileMoves";
 import { call, commands, onIdeEvent, type FileMove } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { projectSession } from "@/platform/projectSession";
 
 interface Marker {
   id: number;
@@ -30,7 +30,7 @@ export interface WorkspaceHistoryTarget {
 export class WorkspaceHistory {
   private targets = new Set<WorkspaceHistoryTarget>();
   private records = new Map<number, { paths: string[]; moves: FileMove[]; undone: boolean }>();
-  private project = useProject.getState().project;
+  private project = projectSession();
   private busy = false;
   private moving = false;
   /** Reverting or reapplying a refactoring's follow-up edits while `busy`. */
@@ -43,9 +43,9 @@ export class WorkspaceHistory {
 
   start(): () => void {
     const stop = onIdeEvent("workspaceEditApplied", ({ id, paths, moves }) => {
-      if (this.project !== useProject.getState().project) {
+      if (this.project !== projectSession()) {
         this.records.clear();
-        this.project = useProject.getState().project;
+        this.project = projectSession();
       }
       // A new edit invalidates redo for any overlapping workspace transaction.
       for (const [key, record] of this.records)
@@ -199,8 +199,7 @@ export class WorkspaceHistory {
     try {
       // Yield before reading a source: its marker transaction is still being built.
       await this.synced();
-      if (this.project !== useProject.getState().project)
-        throw new Error("The project for this refactoring is no longer open");
+      if (this.project !== projectSession()) throw new Error("The project for this refactoring is no longer open");
       const record = this.records.get(id);
       if (!record || record.undone !== forward) throw new Error("The refactoring can no longer be undone");
       const targets = [...this.targets].filter((t) => t !== source && this.affects(record.paths, t.path));

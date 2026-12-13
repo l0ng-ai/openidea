@@ -24,8 +24,11 @@ const config: KnipConfig = {
   // does not see.
   ignoreDependencies: ["@fontsource-variable/inter", "@fontsource-variable/jetbrains-mono"],
   compilers: {
-    // Fonts come in through `@import` in global.css.
-    css: (text: string) => [...text.matchAll(/(?<=@)import[^;]+/g)].join("\n"),
+    // Fonts come in through `@import` in global.css; class references come through CSS Modules `composes`.
+    css: (text: string) =>
+      [...text.matchAll(/(?<=@)import[^;]+/g), ...text.matchAll(/composes:[^;]*from\s+"([^"]+)"/g)]
+        .map((match) => (match[1] ? `import "${match[1]}";` : match[0]))
+        .join("\n"),
   },
 };
 

@@ -349,20 +349,47 @@ async fn android_gradle_sync() {
         .find(|(k, _)| k == "ANDROID_HOME")
         .and_then(|(_, v)| v.clone())
         .expect("an Android SDK (ANDROID_HOME or the default folder)");
-    let progress = ops::Channel::new(|_: ide_build::SyncProgress| {});
-    let model = ops::build::build_sync(
-        &p.host,
-        WINDOW,
-        ide_build::BuildTool::Gradle,
-        ide_core::RequestId(1),
-        false,
-        vec![],
-        None,
-        progress,
-    )
-    .await
-    .unwrap();
-    assert_eq!(model.gradle[0].sync_error, None, "SDK {sdk:?}");
+    let sync = async || {
+        let progress = ops::Channel::new(|_: ide_build::SyncProgress| {});
+        let model = ops::build::build_sync(
+            &p.host,
+            WINDOW,
+            ide_build::BuildTool::Gradle,
+            ide_core::RequestId(1),
+            false,
+            vec![],
+            None,
+            progress,
+        )
+        .await
+        .unwrap();
+        assert_eq!(model.gradle[0].sync_error, None, "SDK {sdk:?}");
+        ops::build::android_modules(&p.host, WINDOW).await.unwrap()
+    };
+    let first = sync().await;
+
+    // With Isolated Projects the modules are the same. The settings script counts the configurations.
+    let files = ["settings.gradle.kts", "gradle.properties"].map(|f| p.root.join(f));
+    let [settings, properties] = files.each_ref().map(|f| std::fs::read_to_string(f).unwrap());
+    let counting = format!("{settings}\njava.io.File(settingsDir, \"configured.txt\").appendText(\"x\")\n");
+    let isolated = "org.gradle.configuration-cache=true\norg.gradle.unsafe.isolated-projects=true\n";
+    std::fs::write(&files[1], format!("{properties}\n{isolated}")).unwrap();
+    let configured = || std::fs::read_to_string(p.root.join("configured.txt")).unwrap().len();
+    // AGP 8 breaks the rules for an app depending on a library: tried once, then read without them.
+    std::fs::write(&files[0], &counting).unwrap();
+    assert_eq!(format!("{:?}", sync().await), format!("{first:?}"));
+    assert_eq!(configured(), 2);
+    assert_eq!(format!("{:?}", sync().await), format!("{first:?}"));
+    assert_eq!(configured(), 3);
+    // The library alone keeps them: the second sync reuses the configuration cache.
+    std::fs::write(&files[0], counting.replace("\":app\", ", "")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(format!("{:?}", sync().await), format!("{:?}", &first[1..]));
+        assert_eq!(configured(), 4);
+    }
+    std::fs::write(&files[0], settings).unwrap();
+    std::fs::write(&files[1], properties).unwrap();
+    sync().await;
 
     let modules = ops::build::android_modules(&p.host, WINDOW).await.unwrap();
     let selected: Vec<_> = modules.iter().map(|m| (m.path.as_str(), m.selected.as_str())).collect();

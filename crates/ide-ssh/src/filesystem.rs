@@ -207,6 +207,38 @@ impl RemoteFs {
         }
     }
 
+    /// Reads `remote` into memory up to `max_bytes`, checking live remote metadata before transfer
+    /// and aborting the stream immediately if the file exceeds `max_bytes`. Never writes to disk
+    /// or touches the Remote Host edit cache.
+    pub async fn read_bounded(&self, remote: &str, max_bytes: u64) -> IdeResult<Vec<u8>> {
+        if let Ok(Some(entry)) = self.stat(remote).await {
+            if entry.is_dir {
+                return Err(IdeError::invalid(format!("Cannot read folder: {remote}")));
+            }
+            if entry.size > max_bytes {
+                return Err(IdeError::invalid(format!("File exceeds maximum size of {max_bytes} bytes")));
+            }
+        }
+        match self {
+            Self::Sftp(fs) => fs.read_bounded(remote, max_bytes).await,
+            Self::Ftp(fs) => fs.read_bounded(remote, max_bytes).await,
+            Self::Local => {
+                let meta = tokio::fs::metadata(remote).await?;
+                if meta.is_dir() {
+                    return Err(IdeError::invalid(format!("Cannot read folder: {remote}")));
+                }
+                if meta.len() > max_bytes {
+                    return Err(IdeError::invalid(format!("File exceeds maximum size of {max_bytes} bytes")));
+                }
+                let mut input = tokio::fs::File::open(remote).await?;
+                let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+                let cancel = CancellationToken::new();
+                copy_stream_bounded(&mut input, &mut buf, &cancel, Some(max_bytes)).await?;
+                Ok(buf)
+            }
+        }
+    }
+
     pub async fn download_cancellable(&self, remote: &str, local: &Path, cancel: &CancellationToken) -> IdeResult<()> {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
@@ -327,15 +359,32 @@ pub(crate) async fn copy_stream(
     output: &mut (impl tokio::io::AsyncWrite + Unpin),
     cancel: &CancellationToken,
 ) -> IdeResult<()> {
+    copy_stream_bounded(input, output, cancel, None).await
+}
+
+pub(crate) async fn copy_stream_bounded(
+    input: &mut (impl tokio::io::AsyncRead + Unpin),
+    output: &mut (impl tokio::io::AsyncWrite + Unpin),
+    cancel: &CancellationToken,
+    max_bytes: Option<u64>,
+) -> IdeResult<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(IdeError::cancelled()),
         result = async {
             let mut buf = vec![0; 64 * 1024];
+            let mut total: u64 = 0;
             loop {
                 let len = input.read(&mut buf).await?;
                 if len == 0 { break; }
+                total = total.saturating_add(len as u64);
+                if max_bytes.is_some_and(|limit| total > limit) {
+                    return Err(IdeError::invalid(format!(
+                        "File exceeds maximum size of {} bytes",
+                        max_bytes.unwrap_or_default()
+                    )));
+                }
                 output.write_all(&buf[..len]).await?;
             }
             output.flush().await?;
@@ -415,5 +464,27 @@ async fn reject_same_file(from: &Path, to: &Path) -> IdeResult<()> {
         Err(IdeError::invalid(format!("Source and destination are the same file: {}", from.display())))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn copy_stream_bounded_stops_immediately_once_limit_is_exceeded() {
+        let cancel = CancellationToken::new();
+        let mut exact_in = std::io::Cursor::new(vec![b'a'; 128]);
+        let mut exact_out = Vec::new();
+        copy_stream_bounded(&mut exact_in, &mut exact_out, &cancel, Some(128)).await.unwrap();
+        assert_eq!(exact_out.len(), 128);
+
+        let mut big_in = std::io::Cursor::new(vec![b'b'; 512 * 1024]);
+        let mut big_out = Vec::new();
+        let err = copy_stream_bounded(&mut big_in, &mut big_out, &cancel, Some(128 * 1024)).await.unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);
+        // Stopped at the first chunk past the limit instead of draining the whole 512 KiB stream.
+        assert!(big_out.len() <= 128 * 1024);
+        assert!(big_in.position() < 512 * 1024);
     }
 }
