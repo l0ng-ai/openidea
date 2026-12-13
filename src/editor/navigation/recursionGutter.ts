@@ -8,14 +8,15 @@
  */
 import { syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension } from "@codemirror/state";
-import { GutterMarker } from "@codemirror/view";
+import { GutterMarker, type EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
-import type { EditorDocContext } from "@/editor/api";
+import { onEditorEvent, type EditorDocContext } from "@/editor/api";
+import { featureBackoff } from "@/editor/lsp/availability";
 import { withDocument } from "@/editor/lsp/files";
 import { lspRequest } from "@/editor/lsp/lsp";
-import { offsetToPos, posToOffset } from "@/editor/lsp/positions";
+import { comparePos, offsetToPos, posToOffset } from "@/editor/lsp/positions";
 import { CLASS_BODIES } from "@/editor/lsp/semantic/java/reassigned";
-import { commands, type Location, type OutlineItem, type Pos, type SymbolKind } from "@/platform/ipc";
+import { commands, onIdeEvent, type Location, type OutlineItem, type Pos, type SymbolKind } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { gutterIconMarkup } from "@/ui";
 import { lspMarkerGutter } from "./lspMarkerGutter";
@@ -70,9 +71,24 @@ function enclosingMethod(call: SyntaxNode): SyntaxNode | null {
   return null;
 }
 
+/**
+ * Offset of the statement a call is in. As in IDEA's PSI, a `for` loop's initialization and update
+ * are statements of their own; its condition belongs to the loop.
+ */
 function statementOf(call: SyntaxNode): number {
-  for (let n = call.parent; n && n.name !== "MethodDeclaration"; n = n.parent)
+  for (let child = call, n = call.parent; n && n.name !== "MethodDeclaration"; child = n, n = n.parent) {
     if (n.type.is("Statement")) return n.from;
+    if (n.name !== "ForSpec") continue;
+    // A declaration as the initialization holds its own `;`.
+    let semicolons = n.firstChild?.name === "LocalVariableDeclaration" ? 1 : 0;
+    let last = n.from;
+    for (let c = n.firstChild; c && c.from < child.from; c = c.nextSibling)
+      if (c.name === ";") {
+        semicolons++;
+        last = c.from;
+      }
+    if (semicolons !== 1) return last;
+  }
   return call.from;
 }
 
@@ -116,27 +132,43 @@ function declaresType(state: EditorState, target: Location): boolean {
   return false;
 }
 
-/** Whether a definition in another file is a type, by that file's outline. */
-async function outlinedType(target: Location): Promise<boolean> {
+/** Outlines of other files, each asked once per pass; null when it could not be read. */
+type Outlines = Map<string, Promise<OutlineItem[] | null>>;
+
+/** Whether a definition in another file is a type, by that file's outline; undefined when unknown. */
+async function outlinedType(target: Location, outlines: Outlines, wanted: () => boolean): Promise<boolean | undefined> {
+  let outline = outlines.get(target.path);
+  if (!outline) {
+    outline = withDocument(target.path, (doc) => lspRequest(() => commands.docOutline(doc), wanted)).catch(() => null);
+    outlines.set(target.path, outline);
+  }
+  const items = await outline;
+  if (!items) return undefined;
   const { line, col } = target.range.start;
   const at = (p: Pos) => p.line === line && p.col === col;
-  const find = (items: readonly OutlineItem[]): boolean =>
-    items.some(
+  const find = (list: readonly OutlineItem[]): boolean =>
+    list.some(
       (it) => ((at(it.selection_range.start) || at(it.range.start)) && TYPE_KINDS.has(it.kind)) || find(it.children),
     );
-  try {
-    return find(await withDocument(target.path, (doc) => lspRequest(() => commands.docOutline(doc))));
-  } catch {
-    return false;
-  }
+  return find(items);
 }
 
-async function namesType(state: EditorState, path: string, targets: readonly Location[]): Promise<boolean> {
+/** Whether a qualifier's definitions name a type; undefined when an outline could not be read. */
+async function namesType(
+  state: EditorState,
+  path: string,
+  targets: readonly Location[],
+  outlines: Outlines,
+  wanted: () => boolean,
+): Promise<boolean | undefined> {
+  let unknown = false;
   for (const t of targets) {
     // oxlint-disable-next-line no-await-in-loop -- a qualifier has one definition; the loop rarely runs twice
-    if (t.path === path ? declaresType(state, t) : await outlinedType(t)) return true;
+    const type = t.path === path ? declaresType(state, t) : await outlinedType(t, outlines, wanted);
+    if (type) return true;
+    if (type === undefined) unknown = true;
   }
-  return false;
+  return unknown ? undefined : false;
 }
 
 interface Checked {
@@ -163,37 +195,71 @@ class RecursionMarker extends GutterMarker {
   }
 }
 
+/**
+ * The calls whose name is in the rendered lines outside folds. The rendered margin is included:
+ * scrolling within it changes no viewport, so its calls are asked ahead.
+ */
+function visibleCandidates(view: EditorView): RecursiveCallCandidate[] {
+  const seen = new Set<string>();
+  const out: RecursiveCallCandidate[] = [];
+  for (const { from, to } of view.visibleRanges)
+    for (const c of recursiveCallCandidates(view.state, from, to)) {
+      const offset = posToOffset(view.state.doc, c.call);
+      if (offset < from || offset >= to || seen.has(key(c.call))) continue;
+      seen.add(key(c.call));
+      out.push(c);
+    }
+  return out;
+}
+
+/** Definition positions asked per request: the calls and their qualifiers. */
+const BATCH_POSITIONS = 60;
+const backoff = featureBackoff();
+
 /** Java source documents of the project, as the other language-server gutter icons. */
 export function recursionGutter(ctx: EditorDocContext): Extension {
   if (ctx.doc < 0 || ctx.language !== "java") return [];
   return lspMarkerGutter<Pos>(ctx, {
-    request: async (request, doc, { view, memo }) => {
+    request: async (request, doc, { view, memo, wanted }) => {
       const state = view.state;
-      // The calls on the lines in view are asked once per text and server state.
+      // Calls on the lines shown are asked once per text, server state and other files' state.
       const checked = memo as Map<string, Checked>;
-      const fresh = recursiveCallCandidates(state, view.viewport.from, view.viewport.to).filter(
-        (c) => !checked.has(key(c.call)),
-      );
-      if (fresh.length) {
-        const qualified = fresh.filter((c) => c.qualifier);
-        const answer = await commands.lspGotos(request, doc, "definition", [
-          ...fresh.map((c) => c.call),
-          ...qualified.map((c) => c.qualifier!),
-        ]);
+      const fresh = visibleCandidates(view).filter((c) => !checked.has(key(c.call)));
+      const outlines: Outlines = new Map();
+      while (fresh.length) {
+        const batch: RecursiveCallCandidate[] = [];
+        let positions = 0;
+        while (fresh.length && (positions === 0 || positions + (fresh[0]!.qualifier ? 2 : 1) <= BATCH_POSITIONS)) {
+          const c = fresh.shift()!;
+          batch.push(c);
+          positions += c.qualifier ? 2 : 1;
+        }
+        const qualifiers = new Map<RecursiveCallCandidate, number>();
+        const asked = batch.map((c) => c.call);
+        for (const c of batch) if (c.qualifier) qualifiers.set(c, asked.push(c.qualifier) - 1);
+        // One request after the other: the pass shares one request id.
+        // oxlint-disable-next-line no-await-in-loop -- batches are ordered; each checks it is still wanted
+        const answer = await commands.lspGotos(request, doc, "definition", asked);
         if (answer.status === "error") return answer;
+        if (!wanted()) return { status: "ok", data: [] };
+        // oxlint-disable-next-line no-await-in-loop -- see above
         const results = await Promise.all(
-          fresh.map(async (c, i) => {
+          batch.map(async (c, i) => {
             if (!(answer.data[i] ?? []).some((t) => resolvesToMethod(state, ctx.path, c, t))) return false;
-            const q = qualified.indexOf(c);
-            return q < 0 || namesType(state, ctx.path, answer.data[fresh.length + q] ?? []);
+            const q = qualifiers.get(c);
+            return q === undefined || namesType(state, ctx.path, answer.data[q] ?? [], outlines, wanted);
           }),
         );
-        fresh.forEach((candidate, i) => checked.set(key(candidate.call), { candidate, recursive: results[i]! }));
+        if (!wanted()) return { status: "ok", data: [] };
+        // An outline that could not be read leaves the call unknown: asked again on the next pass.
+        batch.forEach((candidate, i) => {
+          if (results[i] !== undefined) checked.set(key(candidate.call), { candidate, recursive: results[i]! });
+        });
       }
       const statements = new Set<number>();
       const calls: Pos[] = [];
-      for (const { candidate, recursive } of [...checked.values()].sort(
-        (a, b) => a.candidate.call.line - b.candidate.call.line || a.candidate.call.col - b.candidate.call.col,
+      for (const { candidate, recursive } of [...checked.values()].sort((a, b) =>
+        comparePos(a.candidate.call, b.candidate.call),
       )) {
         if (!recursive || statements.has(candidate.statement)) continue;
         statements.add(candidate.statement);
@@ -204,8 +270,23 @@ export function recursionGutter(ctx: EditorDocContext): Extension {
     group: "recursion",
     // Resolution follows the classpath.
     refreshKind: "inheritance",
-    // The lines in view move, and the parser reaches lines it had not parsed yet.
+    // The lines shown move, and the parser reaches lines it had not parsed yet.
     refreshOn: (u) => u.viewportChanged || syntaxTree(u.state) !== syntaxTree(u.startState),
+    // Another Java file edited, saved, created or removed can declare an overload or a class a call resolves to.
+    watch: (stale) => {
+      const java = (path: string) => path.endsWith(".java") && path !== ctx.path;
+      const offEditor = onEditorEvent((e) => {
+        if ((e.type === "docChanged" || e.type === "docSaved") && java(e.path)) stale();
+      });
+      const offFiles = onIdeEvent("fsChanged", (e) => {
+        if ([...e.created, ...e.modified, ...e.removed].some(java)) stale();
+      });
+      return () => {
+        offEditor();
+        offFiles();
+      };
+    },
+    backoff,
     place: (doc, calls) => calls.map((p) => ({ marker: p, pos: posToOffset(doc, p) })),
     kind: () => "recursion",
     marker: () => new RecursionMarker(),

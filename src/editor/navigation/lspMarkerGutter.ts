@@ -12,8 +12,8 @@ import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirr
 import { iconAreaSource } from "@/editor/core/cm/iconArea";
 import { gutterIconsOn, localAppearanceField, type GutterIconGroup } from "@/editor/core/cm/localAppearance";
 import { isLibrarySource, shownAgain, type EditorDocContext } from "@/editor/api";
-import { debounce, lspRequest } from "@/editor/lsp/lsp";
-import { onLspRefresh, onServerSettled } from "@/editor/lsp/availability";
+import { debounce, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
+import { onLspRefresh, onServerSettled, type FeatureBackoff } from "@/editor/lsp/availability";
 import { inForeground, onForeground } from "@/editor/lsp/foreground";
 import {
   commands,
@@ -72,6 +72,8 @@ export interface MarkerPass {
   view: EditorView;
   /** Answers kept for this text and server state: a new map after an edit or when the markers may be stale. */
   memo: Map<string, unknown>;
+  /** False once the pass is outdated or cancelled: check it after each await, before keeping an answer. */
+  wanted: () => boolean;
 }
 
 export interface MarkerGutterOptions<M> {
@@ -98,6 +100,10 @@ export interface MarkerGutterOptions<M> {
   group?: GutterIconGroup;
   /** Other view updates that ask again (scrolling, for markers asked for the visible lines). */
   refreshOn?: (update: ViewUpdate) => boolean;
+  /** Events, beyond the server's, after which the markers may be stale; returns the unsubscribe. */
+  watch?: (stale: () => void) => () => void;
+  /** Leave the document alone for a while after the server answered `unavailable`. */
+  backoff?: FeatureBackoff;
 }
 
 interface LivePlugin {
@@ -181,6 +187,7 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
     private yielded = false;
     private memo = new Map<string, unknown>();
     private offSettings: () => void;
+    private offWatch: () => void;
 
     constructor(private view: EditorView) {
       live.add(this);
@@ -190,6 +197,7 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
       this.offSettings = useProject.subscribe((s, prev) => {
         if (s.settings !== prev.settings) this.refresh();
       });
+      this.offWatch = options.watch?.(() => this.refreshSoon()) ?? (() => {});
     }
 
     /** The markers on screen may be stale: an answer already on its way is dropped. */
@@ -252,12 +260,13 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
         this.show([]);
         return;
       }
+      if (options.backoff?.active(ctx.doc)) return;
       const text = view.state.doc;
       const stale = () => gen !== this.generation || view.state.doc !== text;
       const request = (this.request = nextRequestId());
       try {
         const markers = await lspRequest(
-          () => options.request(request, ctx.doc, { view, memo: this.memo }),
+          () => options.request(request, ctx.doc, { view, memo: this.memo, wanted: () => !stale() }),
           () => !stale(),
         );
         if (stale()) return;
@@ -266,6 +275,7 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
         if (stale()) return;
         // A failed answer leaves no icon that could navigate to an old target.
         this.show([]);
+        if (isUnavailable(e)) options.backoff?.mark(ctx.doc);
         if (!isCancelled(e)) console.debug("[lspMarkers]", e);
       } finally {
         if (this.request === request) this.request = null;
@@ -276,6 +286,7 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
       this.refresh.cancel();
       this.cancelRequest();
       this.offSettings();
+      this.offWatch();
       this.generation++;
       live.delete(this);
     }

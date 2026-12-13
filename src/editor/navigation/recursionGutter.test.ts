@@ -6,12 +6,16 @@ const ipc = vi.hoisted(() => ({
   cancelRequest: vi.fn(async () => ({ status: "ok" })),
 }));
 const refresh = vi.hoisted(() => ({ listeners: new Map<string, () => void>() }));
+const ide = vi.hoisted(() => ({ listeners: new Map<string, (e: unknown) => void>() }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/ipc")>()),
   isTauri: () => true,
   nextRequestId: () => 7,
-  onIdeEvent: () => () => {},
+  onIdeEvent: (kind: string, fn: (e: unknown) => void) => {
+    ide.listeners.set(kind, fn);
+    return () => {};
+  },
   commands: ipc,
 }));
 vi.mock("@/editor/api", async (importOriginal) => ({
@@ -31,7 +35,11 @@ vi.mock("@/editor/lsp/availability", async (importOriginal) => ({
 import { java } from "@codemirror/lang-java";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { codeFolding, foldEffect } from "@codemirror/language";
+import { _emitEditorEvent } from "@/editor/api";
 import { iconAreaExtension, iconAreaSource } from "@/editor/core/cm/iconArea";
+import { clearBackoffs } from "@/editor/lsp/availability";
+import { foregroundStarted } from "@/editor/lsp/foreground";
 import type { Location, Pos } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { completedSyntaxState } from "@/test/syntax";
@@ -132,6 +140,7 @@ describe("recursion gutter", () => {
     view?.destroy();
     view = null;
     vi.clearAllMocks();
+    clearBackoffs();
     useProject.setState({ settings });
   });
 
@@ -139,7 +148,10 @@ describe("recursion gutter", () => {
     const ctx = { doc, path: PATH, language, virtual: false } as Parameters<typeof recursionGutter>[0];
     view = new EditorView({
       state: completedSyntaxState(
-        EditorState.create({ doc: source, extensions: [java(), recursionGutter(ctx), iconAreaExtension] }),
+        EditorState.create({
+          doc: source,
+          extensions: [java(), codeFolding(), recursionGutter(ctx), iconAreaExtension],
+        }),
       ),
       parent: document.body,
     });
@@ -207,6 +219,101 @@ describe("recursion gutter", () => {
     await vi.waitFor(() => expect(icons()).toHaveLength(1), { timeout: 2000 });
     expect(ipc.lspGotos.mock.calls[0]![3]).toHaveLength(2);
     expect(iconLines()).toEqual([2]);
+  });
+
+  it("marks a for loop's initialization, condition and update apart, as IDEA's statements", async () => {
+    const source = [
+      "class A {",
+      "  static int f(int n) {",
+      "    int i;",
+      "    for (i = f(n - 1);",
+      "         i < f(n - 2);",
+      "         i += f(n - 3)) {}",
+      "    return i;",
+      "  }",
+      "}",
+    ].join("\n");
+    ipc.lspGotos.mockImplementation(async (_r, _d, _k, positions: Pos[]) => ({
+      status: "ok",
+      data: positions.map(() => [loc({ line: 1, col: 13 })]),
+    }));
+    open("java", 1, source);
+    await vi.waitFor(() => expect(icons()).toHaveLength(3), { timeout: 2000 });
+    expect(iconLines()).toEqual([3, 4, 5]);
+  });
+
+  /** A Java class whose method `f` calls `Sub.f()` on each of `count` lines. */
+  const subCalls = (count: number) =>
+    ["class A {", "  static void f() {", ...Array.from({ length: count }, () => "    Sub.f();"), "  }", "}"].join("\n");
+  /** Each call resolves to `f` (line 1), each qualifier to `Sub` in another file. */
+  const subDefinitions = async (_r: number, _d: number, _k: string, positions: Pos[]) => ({
+    status: "ok",
+    data: positions.map((p) => [p.col === 4 ? loc({ line: 0, col: 6 }, "/p/Sub.java") : loc({ line: 1, col: 14 })]),
+  });
+
+  it("keeps no answer from a pass a navigation cancelled", async () => {
+    let release: (value: unknown) => void = () => {};
+    ipc.lspGotos.mockImplementation(subDefinitions);
+    ipc.docOutline.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
+    ipc.docOutline.mockResolvedValue({ status: "ok", data: SUB_OUTLINE });
+    open("java", 1, subCalls(1));
+    await vi.waitFor(() => expect(ipc.docOutline).toHaveBeenCalledOnce(), { timeout: 2000 });
+    // Go to Declaration cancels the pass waiting for Sub's outline; the next pass answers first.
+    foregroundStarted()();
+    await vi.waitFor(() => expect(icons()).toHaveLength(1), { timeout: 2000 });
+    release({ status: "ok", data: [] });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    setEditor({ tabSize: 7 });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(icons()).toHaveLength(1);
+    expect(ipc.lspGotos).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again when another Java file changes", async () => {
+    await showAll();
+    _emitEditorEvent({ type: "docChanged", doc: 2, path: "/p/Sub.java", baseVersion: 0, version: 1, changes: [] });
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledTimes(2), { timeout: 2000 });
+    ide.listeners.get("fsChanged")!({ created: ["/p/Other.java"], modified: [], removed: [] });
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledTimes(3), { timeout: 2000 });
+    ide.listeners.get("fsChanged")!({ created: ["/p/notes.txt"], modified: [], removed: [] });
+    _emitEditorEvent({ type: "docSaved", doc: 1, path: PATH });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(ipc.lspGotos).toHaveBeenCalledTimes(3);
+  });
+
+  it("asks nothing for calls in a fold, and reads one outline per file and pass", async () => {
+    // A.f calls Sub.f() twice; B.f, folded, three times.
+    const source = subCalls(2) + "\nclass B {\n  static void f() {\n    Sub.f();\n    Sub.f();\n    Sub.f();\n  }\n}";
+    ipc.lspGotos.mockImplementation(subDefinitions);
+    ipc.docOutline.mockResolvedValue({ status: "ok", data: SUB_OUTLINE });
+    open("java", 1, source);
+    const doc = view!.state.doc;
+    view!.dispatch({ effects: foldEffect.of({ from: doc.line(8).to, to: doc.line(12).from }) });
+    await vi.waitFor(() => expect(icons()).toHaveLength(2), { timeout: 2000 });
+    // Only A's two calls and their qualifiers.
+    expect(ipc.lspGotos.mock.calls[0]![3]).toHaveLength(4);
+    expect(ipc.docOutline).toHaveBeenCalledOnce();
+  });
+
+  it("asks at most 60 positions per request", async () => {
+    ipc.lspGotos.mockImplementation(async (_r, _d, _k, positions: Pos[]) => ({
+      status: "ok",
+      data: positions.map(() => [loc({ line: 1, col: 13 })]),
+    }));
+    const calls = Array.from({ length: 14 }, () => "    f(n); f(n); f(n); f(n); f(n);");
+    const source = ["class A {", "  static int f(int n) {", ...calls, "    return 0;", "  }", "}"];
+    open("java", 1, source.join("\n"));
+    await vi.waitFor(() => expect(icons()).toHaveLength(14), { timeout: 2000 });
+    expect(ipc.lspGotos.mock.calls.map((c) => (c[3] as Pos[]).length)).toEqual([60, 10]);
+  });
+
+  it("leaves the document alone for a while after the server answers unavailable", async () => {
+    ipc.lspGotos.mockResolvedValue({ status: "error", error: { kind: "unavailable", message: "No language server" } });
+    open();
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledOnce(), { timeout: 2000 });
+    setEditor({ tabSize: 7 });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(ipc.lspGotos).toHaveBeenCalledOnce();
   });
 
   it("marks nothing when the server resolves the call elsewhere or not at all", async () => {
