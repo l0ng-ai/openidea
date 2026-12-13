@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const ipc = vi.hoisted(() => ({
   lspGotos: vi.fn(),
+  docOutline: vi.fn(),
   cancelRequest: vi.fn(async () => ({ status: "ok" })),
 }));
+const refresh = vi.hoisted(() => ({ listeners: new Map<string, () => void>() }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/ipc")>()),
@@ -16,9 +18,13 @@ vi.mock("@/editor/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/api")>()),
   isLibrarySource: () => false,
 }));
+vi.mock("@/editor/lsp/files", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/editor/lsp/files")>()),
+  withDocument: (_path: string, fn: (doc: number) => Promise<unknown>) => fn(9),
+}));
 vi.mock("@/editor/lsp/availability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/lsp/availability")>()),
-  onLspRefresh: () => () => {},
+  onLspRefresh: (kind: string, fn: () => void) => refresh.listeners.set(kind, fn),
   onServerSettled: () => () => {},
 }));
 
@@ -42,35 +48,79 @@ const LINES = [
   "  static long fib(int n) { return n < 2 ? n : Calc.fib(n - 1) + Calc.fib(n - 2); }",
   "  int sum(int n) { return sum(n, 0); }",
   "  int sum(int n, int acc) { return n == 0 ? acc : sum(n - 1, acc + n); }",
-  "  void walk(Calc other) { other.walk(this); super.walk(other); }",
+  "  void walk(Calc other) { other.walk(this); super.walk(other); Calc.super.walk(other); }",
   "  void later() { Runnable r = () -> later(); new Thread() { public void run() { later(); } }; }",
   "  void calls() { fact(3); }",
+  "  static int local() { record B() { static int v = local(); } enum E { X; int v = local(); } interface I { int v = local(); } return 1; }",
+  "  void inner() { Calc.this.inner(); }",
+  "  void shadow(Calc Calc) { Calc.shadow(null); }",
+  "  static void sub() { Sub.sub(); }",
   "}",
 ];
 const SOURCE = LINES.join("\n");
 
-/** Position of the `nth` `word` on `line`. */
-function at(line: number, word: string, nth = 0): Pos {
+/** Position of the `nth` `text` on `line`, plus `shift` columns. */
+function find(line: number, text: string, nth = 0, shift = 0): Pos {
   let col = -1;
-  for (let i = 0; i <= nth; i++) col = LINES[line]!.indexOf(word + "(", col + 1);
-  return { line, col };
+  for (let i = 0; i <= nth; i++) col = LINES[line]!.indexOf(text, col + 1);
+  return { line, col: col + shift };
 }
-const declared = (line: number, word: string): Location => {
-  const { col } = at(line, word);
-  return { path: PATH, range: { start: { line, col }, end: { line, col: col + word.length } } };
-};
+const call = (line: number, name: string, nth = 0) => find(line, name + "(", nth);
+const loc = (pos: Pos, path = PATH): Location => ({ path, range: { start: pos, end: { ...pos, col: pos.col + 1 } } });
+
+// The server's definitions of the calls and their qualifiers.
+const DEFINITIONS = new Map<string, Location>(
+  [
+    [call(3, "fact"), loc(call(1, "fact"))],
+    [call(5, "depth", 1), loc(call(5, "depth"))],
+    [call(6, "fib", 1), loc(call(6, "fib"))],
+    [call(6, "fib", 2), loc(call(6, "fib"))],
+    [find(6, "Calc.fib"), loc(find(0, "Calc"))],
+    [find(6, "Calc.fib", 1), loc(find(0, "Calc"))],
+    [call(7, "sum", 1), loc(call(8, "sum"))], // the other overload
+    [call(8, "sum", 1), loc(call(8, "sum"))],
+    [call(9, "walk", 1), loc(call(9, "walk"))],
+    [find(9, "other.walk"), loc(find(9, "other"))], // a parameter
+    [call(13, "inner", 1), loc(call(13, "inner"))],
+    [call(14, "shadow", 1), loc(call(14, "shadow"))],
+    [find(14, "Calc.shadow"), loc(find(14, "Calc Calc", 0, 5))], // the parameter named like the class
+    [call(15, "sub", 1), loc(call(15, "sub"))],
+    [find(15, "Sub.sub"), loc({ line: 0, col: 6 }, "/p/Sub.java")], // a subclass in another file
+  ].map(([p, l]) => [`${(p as Pos).line}:${(p as Pos).col}`, l as Location]),
+);
+
+const answerDefinitions = async (_r: number, _d: number, _k: string, positions: Pos[]) => ({
+  status: "ok",
+  data: positions.map((p) => {
+    const l = DEFINITIONS.get(`${p.line}:${p.col}`);
+    return l ? [l] : [];
+  }),
+});
+const SUB_OUTLINE = [
+  {
+    name: "Sub",
+    kind: "class",
+    range: { start: { line: 0, col: 0 }, end: { line: 0, col: 30 } },
+    selection_range: { start: { line: 0, col: 6 }, end: { line: 0, col: 9 } },
+    children: [],
+  },
+];
 
 const javaState = () => completedSyntaxState(EditorState.create({ doc: SOURCE, extensions: java() }));
 
 describe("recursive call candidates", () => {
-  it("are unqualified, this- and class-qualified calls of the enclosing method's name", () => {
-    expect(recursiveCallCandidates(javaState()).map((c) => c.call)).toEqual([
-      at(3, "fact"),
-      at(5, "depth", 1),
-      at(6, "fib", 1),
-      at(6, "fib", 2),
-      at(7, "sum", 1),
-      at(8, "sum", 1),
+  it("are calls of the enclosing method's name outside lambdas and nested types, not on super", () => {
+    expect(recursiveCallCandidates(javaState()).map((c) => [c.call, c.qualifier])).toEqual([
+      [call(3, "fact"), null],
+      [call(5, "depth", 1), null],
+      [call(6, "fib", 1), find(6, "Calc.fib")],
+      [call(6, "fib", 2), find(6, "Calc.fib", 1)],
+      [call(7, "sum", 1), null],
+      [call(8, "sum", 1), null],
+      [call(9, "walk", 1), find(9, "other.walk")],
+      [call(13, "inner", 1), null],
+      [call(14, "shadow", 1), find(14, "Calc.shadow")],
+      [call(15, "sub", 1), find(15, "Sub.sub")],
     ]);
   });
 });
@@ -94,6 +144,10 @@ describe("recursion gutter", () => {
       parent: document.body,
     });
   }
+  const setEditor = (editor: Record<string, unknown>) =>
+    useProject.setState({
+      settings: { ...settings!, editor: { ...settings?.editor, ...editor } } as typeof settings,
+    });
   const icons = () => [...view!.dom.querySelectorAll<HTMLElement>("[data-recursive-call]")];
   const iconLines = () => {
     const lines: number[] = [];
@@ -103,49 +157,51 @@ describe("recursion gutter", () => {
       });
     return lines;
   };
-
-  // The server's definitions: each call resolves to its own method, except `sum(n, 0)`, the other overload.
-  const definitions = (positions: Pos[]): Location[][] =>
-    positions.map((p) =>
-      p.line === 7
-        ? [declared(8, "sum")]
-        : [declared(p.line === 3 ? 1 : p.line, LINES[p.line]!.slice(p.col).match(/^\w+/)![0])],
-    );
-
-  it("marks each line whose call resolves to the enclosing method, once per line", async () => {
-    ipc.lspGotos.mockImplementation(async (_r, _d, _k, positions: Pos[]) => ({
-      status: "ok",
-      data: definitions(positions),
-    }));
+  const showAll = async () => {
+    ipc.lspGotos.mockImplementation(answerDefinitions);
+    ipc.docOutline.mockResolvedValue({ status: "ok", data: SUB_OUTLINE });
     open();
-    await vi.waitFor(() => expect(icons()).toHaveLength(4), { timeout: 2000 });
-    expect(ipc.lspGotos).toHaveBeenCalledExactlyOnceWith(
-      7,
-      1,
-      "definition",
-      recursiveCallCandidates(javaState()).map((c) => c.call),
-    );
-    expect(iconLines()).toEqual([3, 5, 6, 8]);
+    await vi.waitFor(() => expect(icons()).toHaveLength(6), { timeout: 2000 });
+  };
+
+  it("marks calls that resolve to the enclosing method and are qualified by nothing, this or a class", async () => {
+    await showAll();
+    const candidates = recursiveCallCandidates(javaState());
+    expect(ipc.lspGotos).toHaveBeenCalledExactlyOnceWith(7, 1, "definition", [
+      ...candidates.map((c) => c.call),
+      ...candidates.flatMap((c) => (c.qualifier ? [c.qualifier] : [])),
+    ]);
+    // Not the other overload (7), a parameter's call (9) or a parameter named like the class (14).
+    expect(iconLines()).toEqual([3, 5, 6, 8, 13, 15]);
+    expect(ipc.docOutline).toHaveBeenCalledExactlyOnceWith(9);
     expect(icons().every((el) => el.title === "Recursive call" && el.getAttribute("aria-label") === el.title)).toBe(
       true,
     );
     // No click action, as in IDEA.
     expect(icons().some((el) => el.tagName === "BUTTON")).toBe(false);
 
-    useProject.setState({
-      settings: {
-        ...settings!,
-        editor: { ...settings?.editor, gutterIconsDisabled: ["recursion"] },
-      } as typeof settings,
-    });
+    setEditor({ gutterIconsDisabled: ["recursion"] });
     expect(iconLines()).toEqual([]);
+  });
+
+  it("asks the server once per text and server state", async () => {
+    await showAll();
+    setEditor({ tabSize: 7 });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(ipc.lspGotos).toHaveBeenCalledOnce();
+    expect(iconLines()).toEqual([3, 5, 6, 8, 13, 15]);
+
+    refresh.listeners.get("inheritance")!();
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledTimes(2), { timeout: 2000 });
+    view!.dispatch({ changes: { from: 0, insert: "// edited\n" } });
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledTimes(3), { timeout: 2000 });
   });
 
   it("marks a statement over several lines once", async () => {
     const source = ["class A {", "  int f(int n) {", "    return f(n - 1) +", "      f(n - 2);", "  }", "}"].join("\n");
     ipc.lspGotos.mockImplementation(async (_r, _d, _k, positions: Pos[]) => ({
       status: "ok",
-      data: positions.map(() => [{ path: PATH, range: { start: { line: 1, col: 6 }, end: { line: 1, col: 7 } } }]),
+      data: positions.map(() => [loc({ line: 1, col: 6 })]),
     }));
     open("java", 1, source);
     await vi.waitFor(() => expect(icons()).toHaveLength(1), { timeout: 2000 });
@@ -156,7 +212,7 @@ describe("recursion gutter", () => {
   it("marks nothing when the server resolves the call elsewhere or not at all", async () => {
     ipc.lspGotos.mockImplementation(async (_r, _d, _k, positions: Pos[]) => ({
       status: "ok",
-      data: positions.map((p, i) => (i % 2 ? [] : [{ ...declared(p.line, "x"), path: "/p/Other.java" }])),
+      data: positions.map((p, i) => (i % 2 ? [] : [loc(p, "/p/Other.java")])),
     }));
     open();
     await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledOnce(), { timeout: 2000 });
@@ -165,12 +221,7 @@ describe("recursion gutter", () => {
   });
 
   it("asks nothing when the Recursive call icons are turned off", async () => {
-    useProject.setState({
-      settings: {
-        ...settings!,
-        editor: { ...settings?.editor, gutterIconsDisabled: ["recursion"] },
-      } as typeof settings,
-    });
+    setEditor({ gutterIconsDisabled: ["recursion"] });
     open();
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(ipc.lspGotos).not.toHaveBeenCalled();

@@ -7,7 +7,7 @@
  * nothing; a navigation the user waits for is served first. Markers of one kind on one line share
  * one icon, as IDEA merges a line's mergeable markers (`MergeableLineMarkerInfo`).
  */
-import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
+import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource } from "@/editor/core/cm/iconArea";
 import { gutterIconsOn, localAppearanceField, type GutterIconGroup } from "@/editor/core/cm/localAppearance";
@@ -67,12 +67,19 @@ export function placeByName<M extends { range: Range; targets: readonly unknown[
     });
 }
 
+/** What one pass may read besides the document id. */
+export interface MarkerPass {
+  view: EditorView;
+  /** Answers kept for this text and server state: a new map after an edit or when the markers may be stale. */
+  memo: Map<string, unknown>;
+}
+
 export interface MarkerGutterOptions<M> {
   /** Ask the server for this document's markers; `null` when no attached server provides them. */
   request: (
     request: RequestId,
     doc: number,
-    state: EditorState,
+    pass: MarkerPass,
   ) => Promise<{ status: "ok"; data: M[] | null } | { status: "error"; error: IdeError }>;
   /** The refresh kind the server sends when these markers may have changed. */
   refreshKind: LspRefreshKind;
@@ -89,6 +96,8 @@ export interface MarkerGutterOptions<M> {
   order: number;
   /** The Settings › Gutter Icons entry that turns these icons off on its own. */
   group?: GutterIconGroup;
+  /** Other view updates that ask again (scrolling, for markers asked for the visible lines). */
+  refreshOn?: (update: ViewUpdate) => boolean;
 }
 
 interface LivePlugin {
@@ -170,6 +179,7 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
     private request: RequestId | null = null;
     /** A pass was cancelled or held back by a navigation: run again once it is done. */
     private yielded = false;
+    private memo = new Map<string, unknown>();
     private offSettings: () => void;
 
     constructor(private view: EditorView) {
@@ -185,6 +195,7 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
     /** The markers on screen may be stale: an answer already on its way is dropped. */
     refreshSoon() {
       this.generation++;
+      this.memo = new Map();
       this.cancelRequest();
       this.refresh();
     }
@@ -205,12 +216,14 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
     update(u: ViewUpdate) {
       if (u.docChanged) {
         this.generation++;
+        this.memo = new Map();
         this.cancelRequest();
         this.refresh();
       } else if (this.skipped && shownAgain(u)) this.refresh();
       // A local Gutter Icons override can turn the icons on.
       else if (u.startState.field(localAppearanceField, false) !== u.state.field(localAppearanceField, false))
         this.refresh();
+      else if (options.refreshOn?.(u)) this.refresh();
     }
 
     private cancelRequest() {
@@ -244,7 +257,7 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
       const request = (this.request = nextRequestId());
       try {
         const markers = await lspRequest(
-          () => options.request(request, ctx.doc, view.state),
+          () => options.request(request, ctx.doc, { view, memo: this.memo }),
           () => !stale(),
         );
         if (stale()) return;
