@@ -16,8 +16,10 @@ import {
   ensureWebTabState,
   getWebTabDecl,
   onWebTabMessage,
+  registerWebTabSvgIcon,
   removeWebTab,
   resolveBuiltinTabIcon,
+  resolveWebTabIconData,
   useWebTabDecls,
   useWebTabs,
   webTabDeclKey,
@@ -51,10 +53,21 @@ export function pluginWebTabTitle(input: EditorInput): string {
 export function pluginWebTabIcon(input: EditorInput): string {
   const live = useWebTabs.getState().tabs[input.key];
   const data = parseInputData(input);
-  const override = resolveBuiltinTabIcon(live?.icon ?? data?.icon);
-  if (override) return override;
   const pluginId = live?.pluginId ?? data?.pluginId;
   const tabId = live?.tabId ?? data?.tabId;
+
+  const iconData = resolveWebTabIconData(live ? live.iconData : data?.iconData);
+  if (iconData) return iconData;
+
+  const iconSvg = live ? live.iconSvg : data?.iconSvg;
+  if (pluginId && iconSvg) {
+    const ext = registerWebTabSvgIcon(pluginId, iconSvg);
+    if (ext) return ext;
+  }
+
+  const override = resolveBuiltinTabIcon(live ? live.icon : data?.icon);
+  if (override) return override;
+
   if (pluginId && tabId) {
     const decl = getWebTabDecl(pluginId, tabId);
     if (decl) return decl.resolvedIcon;
@@ -89,9 +102,9 @@ export function PluginWebTabTrailing({ input }: { input: EditorInput }) {
   const translate = useTx();
   const data = parseInputData(input);
   const live = useWebTabs((s) => s.tabs[input.key]);
-  const badge = live?.badge ?? data?.badge ?? null;
+  const badge = live ? live.badge : (data?.badge ?? null);
   if (!badge || badge === "none") return null;
-  const label = live?.badgeTooltip ?? data?.badgeTooltip ?? translate("Unread activity");
+  const label = (live ? live.badgeTooltip : data?.badgeTooltip) ?? translate("Unread activity");
   return (
     <span {...tooltipAttrs(label, undefined, true)} className={styles.badge}>
       <Badge dot tone={badge}>

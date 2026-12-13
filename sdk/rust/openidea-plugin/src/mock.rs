@@ -3930,6 +3930,656 @@ pub mod current {
         Ok(())
     }
 
+    fn validate_web_tab_icon(icon: &str, allow_empty: bool) -> Result<(), Error> {
+        if allow_empty && icon.is_empty() {
+            return Ok(());
+        }
+        if icon.trim().is_empty() || icon.chars().any(char::is_control) {
+            return Err(Error::Invalid(
+                "web tab icon must be a non-empty built-in icon name or relative package .svg path".into(),
+            ));
+        }
+        if icon.contains('/') || icon.contains('\\') || icon.contains('.') || icon.contains(':') {
+            if icon.len() > 256 || !icon.ends_with(".svg") || icon.contains('\\') || icon.contains(':') {
+                return Err(Error::Invalid(
+                    "web tab icon must be a built-in icon name or a relative package .svg path".into(),
+                ));
+            }
+            let path = std::path::Path::new(icon);
+            if path.as_os_str().is_empty() || !path.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+                return Err(Error::Invalid("web tab icon must be a relative path inside the plugin".into()));
+            }
+            return Ok(());
+        }
+        if icon.len() > 128 {
+            return Err(Error::Invalid("web tab icon is up to 128 bytes without control characters".into()));
+        }
+        Ok(())
+    }
+
+    fn b64_val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    fn decode_base64_strict(payload: &str, max_bytes: usize) -> Option<Vec<u8>> {
+        let bytes = payload.as_bytes();
+        if bytes.len() < 4 || !bytes.len().is_multiple_of(4) {
+            return None;
+        }
+        let pad = bytes.iter().rev().take_while(|&&b| b == b'=').count();
+        if pad > 2 {
+            return None;
+        }
+        let decoded_len = (bytes.len() / 4) * 3 - pad;
+        if decoded_len == 0 || decoded_len > max_bytes {
+            return None;
+        }
+        let mut out = Vec::with_capacity(decoded_len);
+        for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            let is_last = (idx + 1) * 4 == bytes.len();
+            let v0 = b64_val(chunk[0])?;
+            let v1 = b64_val(chunk[1])?;
+            if is_last && pad == 2 {
+                if chunk[2] != b'=' || chunk[3] != b'=' || (v1 & 0x0f) != 0 {
+                    return None;
+                }
+                out.push((v0 << 2) | (v1 >> 4));
+            } else if is_last && pad == 1 {
+                let v2 = b64_val(chunk[2])?;
+                if chunk[3] != b'=' || (v2 & 0x03) != 0 {
+                    return None;
+                }
+                out.push((v0 << 2) | (v1 >> 4));
+                out.push((v1 << 4) | (v2 >> 2));
+            } else {
+                let v2 = b64_val(chunk[2])?;
+                let v3 = b64_val(chunk[3])?;
+                out.push((v0 << 2) | (v1 >> 4));
+                out.push((v1 << 4) | (v2 >> 2));
+                out.push((v2 << 6) | v3);
+            }
+        }
+        Some(out)
+    }
+
+    #[derive(Clone, Copy)]
+    enum RasterFormat {
+        Png,
+        Jpeg,
+        Gif,
+        Webp,
+    }
+
+    fn crc32_ieee(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn verify_gif_lzw(min_code_size: u8, data: &[u8], expected_pixels: usize) -> bool {
+        if !(2..=8).contains(&min_code_size) || data.is_empty() || expected_pixels == 0 {
+            return false;
+        }
+        let clear = 1u16 << min_code_size;
+        let eoi = clear + 1;
+        let mut code_size = u32::from(min_code_size) + 1;
+        let mut next_code = eoi + 1;
+        let mut prev_code: Option<u16> = None;
+        let mut lens = vec![0u32; 4096];
+        for slot in lens.iter_mut().take(usize::from(clear)) {
+            *slot = 1;
+        }
+        let mut bit_buf = 0u64;
+        let mut bit_count = 0u32;
+        let mut pos = 0usize;
+        let mut pixels = 0usize;
+
+        loop {
+            while bit_count < code_size {
+                if pos >= data.len() {
+                    return pixels >= expected_pixels;
+                }
+                bit_buf |= u64::from(data[pos]) << bit_count;
+                bit_count += 8;
+                pos += 1;
+            }
+            let code = (bit_buf & ((1u64 << code_size) - 1)) as u16;
+            bit_buf >>= code_size;
+            bit_count -= code_size;
+
+            if code == clear {
+                code_size = u32::from(min_code_size) + 1;
+                next_code = eoi + 1;
+                prev_code = None;
+                continue;
+            }
+            if code == eoi {
+                return pixels >= expected_pixels;
+            }
+            if code > next_code {
+                return false;
+            }
+            let emitted = if code < next_code {
+                let len = lens[usize::from(code)];
+                if len == 0 {
+                    return false;
+                }
+                len
+            } else {
+                let Some(prev) = prev_code else {
+                    return false;
+                };
+                lens[usize::from(prev)].checked_add(1).unwrap_or(0)
+            };
+            if emitted == 0 {
+                return false;
+            }
+            pixels = pixels.saturating_add(emitted as usize);
+            if pixels > expected_pixels {
+                return false;
+            }
+            if let Some(prev) = prev_code
+                && next_code < 4096
+            {
+                lens[usize::from(next_code)] = lens[usize::from(prev)].saturating_add(1);
+                next_code += 1;
+                if next_code == (1u16 << code_size) && code_size < 12 {
+                    code_size += 1;
+                }
+            }
+            prev_code = Some(code);
+            if pixels == expected_pixels {
+                return true;
+            }
+        }
+    }
+
+    fn skip_gif_sub_blocks(bytes: &[u8], mut i: usize) -> Option<usize> {
+        loop {
+            if i >= bytes.len() {
+                return None;
+            }
+            let len = usize::from(bytes[i]);
+            i += 1;
+            if len == 0 {
+                return Some(i);
+            }
+            i = i.checked_add(len)?;
+            if i > bytes.len() {
+                return None;
+            }
+        }
+    }
+
+    fn validate_vp8_payload(payload: &[u8]) -> Option<(u32, u32)> {
+        if payload.len() < 10 || (payload[0] & 1) != 0 || payload[3..6] != [0x9d, 0x01, 0x2a] {
+            return None;
+        }
+        let first_part_len =
+            ((u32::from(payload[0]) | (u32::from(payload[1]) << 8) | (u32::from(payload[2]) << 16)) >> 5) as usize;
+        if first_part_len == 0 || 10usize.checked_add(first_part_len).is_none_or(|end| end > payload.len()) {
+            return None;
+        }
+        let w = u32::from(u16::from_le_bytes([payload[6], payload[7]]) & 0x3fff);
+        let h = u32::from(u16::from_le_bytes([payload[8], payload[9]]) & 0x3fff);
+        Some((w, h))
+    }
+
+    fn validate_vp8l_payload(payload: &[u8]) -> Option<(u32, u32)> {
+        if payload.len() <= 5 || payload[0] != 0x2f {
+            return None;
+        }
+        let bits = u32::from_le_bytes(payload[1..5].try_into().ok()?);
+        if ((bits >> 29) & 0x7) != 0 {
+            return None;
+        }
+        let w = (bits & 0x3fff) + 1;
+        let h = ((bits >> 14) & 0x3fff) + 1;
+        Some((w, h))
+    }
+
+    fn parse_raster_dimensions(format: RasterFormat, bytes: &[u8]) -> Option<(u32, u32)> {
+        match format {
+            RasterFormat::Png => {
+                if bytes.len() < 33 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+                    return None;
+                }
+                let ihdr_len = u32::from_be_bytes(bytes[8..12].try_into().ok()?);
+                if ihdr_len != 13 || &bytes[12..16] != b"IHDR" {
+                    return None;
+                }
+                let ihdr_crc = u32::from_be_bytes(bytes[29..33].try_into().ok()?);
+                if crc32_ieee(&bytes[12..29]) != ihdr_crc {
+                    return None;
+                }
+                let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+                let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+                let color_type = bytes[25];
+                let valid_depth = matches!(
+                    (bytes[24], color_type),
+                    (1 | 2 | 4 | 8 | 16, 0) | (8 | 16, 2 | 4 | 6) | (1 | 2 | 4 | 8, 3)
+                );
+                if !valid_depth || bytes[26] != 0 || bytes[27] != 0 || !matches!(bytes[28], 0 | 1) {
+                    return None;
+                }
+                let mut offset = 33usize;
+                let mut seen_plte = false;
+                let mut seen_idat = false;
+                let mut idat_ended = false;
+                let mut seen_iend = false;
+                let mut idat = Vec::new();
+                while offset < bytes.len() {
+                    if offset + 12 > bytes.len() {
+                        return None;
+                    }
+                    let chunk_len = u32::from_be_bytes(bytes[offset..offset + 4].try_into().ok()?) as usize;
+                    let chunk_type = &bytes[offset + 4..offset + 8];
+                    if !chunk_type.iter().all(u8::is_ascii_alphabetic) {
+                        return None;
+                    }
+                    let data_end = offset.checked_add(8)?.checked_add(chunk_len)?;
+                    let next = data_end.checked_add(4)?;
+                    if next > bytes.len() {
+                        return None;
+                    }
+                    let stored_crc = u32::from_be_bytes(bytes[data_end..next].try_into().ok()?);
+                    if crc32_ieee(&bytes[offset + 4..data_end]) != stored_crc {
+                        return None;
+                    }
+                    let chunk_data = &bytes[offset + 8..data_end];
+                    if chunk_type == b"PLTE" {
+                        if seen_idat || chunk_len == 0 || chunk_len > 768 || !chunk_len.is_multiple_of(3) {
+                            return None;
+                        }
+                        seen_plte = true;
+                    } else if chunk_type == b"IDAT" {
+                        if idat_ended {
+                            return None;
+                        }
+                        seen_idat = true;
+                        idat.extend_from_slice(chunk_data);
+                    } else {
+                        if seen_idat {
+                            idat_ended = true;
+                        }
+                        if chunk_type == b"IEND" {
+                            if chunk_len != 0 || next != bytes.len() {
+                                return None;
+                            }
+                            seen_iend = true;
+                            break;
+                        }
+                    }
+                    offset = next;
+                }
+                if !seen_idat || !seen_iend || idat.len() < 6 || (color_type == 3 && !seen_plte) {
+                    return None;
+                }
+                // Check valid zlib CMF/FLG header on concatenated IDAT bytes.
+                let cmf = idat[0];
+                let flg = idat[1];
+                if (cmf & 0x0f) != 8 || (cmf >> 4) > 7 || !(u16::from(cmf) * 256 + u16::from(flg)).is_multiple_of(31) {
+                    return None;
+                }
+                Some((w, h))
+            }
+            RasterFormat::Gif => {
+                if bytes.len() < 14
+                    || (&bytes[..6] != b"GIF87a" && &bytes[..6] != b"GIF89a")
+                    || bytes.last() != Some(&0x3b)
+                {
+                    return None;
+                }
+                let w = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+                let h = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+                let packed = bytes[10];
+                let gct_bytes = if (packed & 0x80) != 0 { 3usize << ((packed & 0x07) + 1) } else { 0 };
+                let mut i = 13usize.checked_add(gct_bytes)?;
+                if i >= bytes.len() {
+                    return None;
+                }
+                if w == 0 || h == 0 || w > 256 || h > 256 {
+                    return Some((w, h));
+                }
+                let mut frames = 0usize;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        0x21 => {
+                            if i + 2 > bytes.len() {
+                                return None;
+                            }
+                            i = skip_gif_sub_blocks(bytes, i + 2)?;
+                        }
+                        0x2c => {
+                            if i + 10 > bytes.len() {
+                                return None;
+                            }
+                            let left = u32::from(u16::from_le_bytes([bytes[i + 1], bytes[i + 2]]));
+                            let top = u32::from(u16::from_le_bytes([bytes[i + 3], bytes[i + 4]]));
+                            let iw = u32::from(u16::from_le_bytes([bytes[i + 5], bytes[i + 6]]));
+                            let ih = u32::from(u16::from_le_bytes([bytes[i + 7], bytes[i + 8]]));
+                            let img_packed = bytes[i + 9];
+                            if iw == 0
+                                || ih == 0
+                                || left.checked_add(iw).is_none_or(|end| end > w)
+                                || top.checked_add(ih).is_none_or(|end| end > h)
+                            {
+                                return None;
+                            }
+                            i += 10;
+                            if (img_packed & 0x80) != 0 {
+                                let lct_bytes = 3usize << ((img_packed & 0x07) + 1);
+                                i = i.checked_add(lct_bytes)?;
+                                if i >= bytes.len() {
+                                    return None;
+                                }
+                            }
+                            if i >= bytes.len() {
+                                return None;
+                            }
+                            let min_code_size = bytes[i];
+                            i += 1;
+                            let mut lzw = Vec::new();
+                            loop {
+                                if i >= bytes.len() {
+                                    return None;
+                                }
+                                let len = usize::from(bytes[i]);
+                                i += 1;
+                                if len == 0 {
+                                    break;
+                                }
+                                let end = i.checked_add(len)?;
+                                if end > bytes.len() {
+                                    return None;
+                                }
+                                lzw.extend_from_slice(&bytes[i..end]);
+                                i = end;
+                            }
+                            let expected_pixels = usize::try_from(iw.checked_mul(ih)?).ok()?;
+                            if !verify_gif_lzw(min_code_size, &lzw, expected_pixels) {
+                                return None;
+                            }
+                            frames += 1;
+                        }
+                        0x3b => {
+                            return (frames > 0 && i + 1 == bytes.len()).then_some((w, h));
+                        }
+                        _ => return None,
+                    }
+                }
+                None
+            }
+            RasterFormat::Jpeg => {
+                if bytes.len() < 16 || bytes[0] != 0xff || bytes[1] != 0xd8 {
+                    return None;
+                }
+                let mut dims = None;
+                let mut sof_components = 0u8;
+                let mut is_dct = false;
+                let mut seen_dqt = false;
+                let mut seen_sos = false;
+                let mut i = 2usize;
+                while i < bytes.len() {
+                    if bytes[i] != 0xff {
+                        return None;
+                    }
+                    while i < bytes.len() && bytes[i] == 0xff {
+                        i += 1;
+                    }
+                    if i >= bytes.len() {
+                        return None;
+                    }
+                    let marker = bytes[i];
+                    i += 1;
+                    if marker == 0x00 {
+                        return None;
+                    }
+                    if marker == 0xd9 {
+                        return (seen_sos && i == bytes.len()).then_some(dims).flatten();
+                    }
+                    if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+                        continue;
+                    }
+                    if i + 2 > bytes.len() {
+                        return None;
+                    }
+                    let seg_len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+                    if seg_len < 2 || i.checked_add(seg_len).is_none_or(|end| end > bytes.len()) {
+                        return None;
+                    }
+                    if marker == 0xdb {
+                        if seg_len < 67 {
+                            return None;
+                        }
+                        seen_dqt = true;
+                    } else if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+                        if seg_len < 8 || dims.is_some() {
+                            return None;
+                        }
+                        let precision = bytes[i + 2];
+                        let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+                        let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+                        let components = bytes[i + 7];
+                        if !matches!(precision, 8 | 12 | 16)
+                            || !matches!(components, 1 | 3 | 4)
+                            || seg_len != 8 + 3 * usize::from(components)
+                        {
+                            return None;
+                        }
+                        for c in 0..usize::from(components) {
+                            let sf = bytes[i + 8 + c * 3 + 1];
+                            if (sf >> 4) == 0 || (sf & 0x0f) == 0 {
+                                return None;
+                            }
+                        }
+                        dims = Some((w, h));
+                        sof_components = components;
+                        is_dct = !matches!(marker, 0xc3 | 0xc7 | 0xcb | 0xcf);
+                    } else if marker == 0xda {
+                        if dims.is_none() || (is_dct && !seen_dqt) || seg_len < 8 {
+                            return None;
+                        }
+                        let ns = bytes[i + 2];
+                        if ns == 0 || ns > sof_components || seg_len != 6 + 2 * usize::from(ns) {
+                            return None;
+                        }
+                        i += seg_len;
+                        let mut scan_bytes = 0usize;
+                        let mut found_marker = false;
+                        while i < bytes.len() {
+                            if bytes[i] != 0xff {
+                                scan_bytes += 1;
+                                i += 1;
+                                continue;
+                            }
+                            let marker_start = i;
+                            while i < bytes.len() && bytes[i] == 0xff {
+                                i += 1;
+                            }
+                            if i >= bytes.len() {
+                                return None;
+                            }
+                            let next_marker = bytes[i];
+                            if next_marker == 0x00 {
+                                scan_bytes += 1;
+                                i += 1;
+                            } else if (0xd0..=0xd7).contains(&next_marker) {
+                                i += 1;
+                            } else {
+                                i = marker_start;
+                                found_marker = true;
+                                break;
+                            }
+                        }
+                        if !found_marker || scan_bytes == 0 {
+                            return None;
+                        }
+                        seen_sos = true;
+                        continue;
+                    }
+                    i += seg_len;
+                }
+                None
+            }
+            RasterFormat::Webp => {
+                if bytes.len() < 25 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+                    return None;
+                }
+                let riff_size = u32::from_le_bytes(bytes[4..8].try_into().ok()?) as usize;
+                if riff_size < 12 || riff_size.checked_add(8) != Some(bytes.len()) {
+                    return None;
+                }
+                let chunk_size = u32::from_le_bytes(bytes[16..20].try_into().ok()?) as usize;
+                let padded = chunk_size.checked_add(chunk_size & 1)?;
+                let chunk_end = 20usize.checked_add(chunk_size)?;
+                if 20usize.checked_add(padded).is_none_or(|end| end > bytes.len()) {
+                    return None;
+                }
+                match &bytes[12..16] {
+                    b"VP8 " => {
+                        if 20usize.checked_add(padded) != Some(bytes.len()) {
+                            return None;
+                        }
+                        validate_vp8_payload(&bytes[20..chunk_end])
+                    }
+                    b"VP8L" => {
+                        if 20usize.checked_add(padded) != Some(bytes.len()) {
+                            return None;
+                        }
+                        validate_vp8l_payload(&bytes[20..chunk_end])
+                    }
+                    b"VP8X" => {
+                        if chunk_size != 10
+                            || bytes.len() <= 30
+                            || (bytes[20] & 0xc1) != 0
+                            || bytes[21..24] != [0, 0, 0]
+                        {
+                            return None;
+                        }
+                        let w = (u32::from(bytes[24]) | (u32::from(bytes[25]) << 8) | (u32::from(bytes[26]) << 16)) + 1;
+                        let h = (u32::from(bytes[27]) | (u32::from(bytes[28]) << 8) | (u32::from(bytes[29]) << 16)) + 1;
+                        let mut offset = 30usize;
+                        let mut has_image = false;
+                        while offset < bytes.len() {
+                            if offset + 8 > bytes.len() {
+                                return None;
+                            }
+                            let fourcc = &bytes[offset..offset + 4];
+                            let len = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().ok()?) as usize;
+                            let data_end = offset.checked_add(8)?.checked_add(len)?;
+                            let next = offset.checked_add(8)?.checked_add(len.checked_add(len & 1)?)?;
+                            if next > bytes.len() {
+                                return None;
+                            }
+                            let payload = &bytes[offset + 8..data_end];
+                            match fourcc {
+                                b"VP8 " => {
+                                    validate_vp8_payload(payload)?;
+                                    has_image = true;
+                                }
+                                b"VP8L" => {
+                                    validate_vp8l_payload(payload)?;
+                                    has_image = true;
+                                }
+                                b"ANMF" => {
+                                    if payload.len() < 24 {
+                                        return None;
+                                    }
+                                    let mut sub = 16usize;
+                                    let mut frame_ok = false;
+                                    while sub < payload.len() {
+                                        if sub + 8 > payload.len() {
+                                            return None;
+                                        }
+                                        let sub_fourcc = &payload[sub..sub + 4];
+                                        let sub_len =
+                                            u32::from_le_bytes(payload[sub + 4..sub + 8].try_into().ok()?) as usize;
+                                        let sub_end = sub.checked_add(8)?.checked_add(sub_len)?;
+                                        let sub_next =
+                                            sub.checked_add(8)?.checked_add(sub_len.checked_add(sub_len & 1)?)?;
+                                        if sub_next > payload.len() {
+                                            return None;
+                                        }
+                                        if sub_fourcc == b"VP8 " {
+                                            validate_vp8_payload(&payload[sub + 8..sub_end])?;
+                                            frame_ok = true;
+                                        } else if sub_fourcc == b"VP8L" {
+                                            validate_vp8l_payload(&payload[sub + 8..sub_end])?;
+                                            frame_ok = true;
+                                        }
+                                        sub = sub_next;
+                                    }
+                                    if !frame_ok {
+                                        return None;
+                                    }
+                                    has_image = true;
+                                }
+                                _ => {}
+                            }
+                            offset = next;
+                        }
+                        has_image.then_some((w, h))
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    fn validate_web_tab_icon_data(data_url: &str, allow_empty: bool) -> Result<(), Error> {
+        const MAX_DECODED_BYTES: usize = 32 << 10;
+        const MAX_DIM: u32 = 256;
+        if allow_empty && data_url.is_empty() {
+            return Ok(());
+        }
+        if data_url.is_empty() || data_url.chars().any(char::is_control) {
+            return Err(Error::Invalid(
+                "web tab icon-data must be a data:image/<png|jpeg|gif|webp>;base64,... URI".into(),
+            ));
+        }
+        let (format, payload) = if let Some(p) = data_url.strip_prefix("data:image/png;base64,") {
+            (RasterFormat::Png, p)
+        } else if let Some(p) = data_url.strip_prefix("data:image/jpeg;base64,") {
+            (RasterFormat::Jpeg, p)
+        } else if let Some(p) = data_url.strip_prefix("data:image/gif;base64,") {
+            (RasterFormat::Gif, p)
+        } else if let Some(p) = data_url.strip_prefix("data:image/webp;base64,") {
+            (RasterFormat::Webp, p)
+        } else {
+            return Err(Error::Invalid(
+                "web tab icon-data must be a data:image/<png|jpeg|gif|webp>;base64,... URI".into(),
+            ));
+        };
+        let decoded = decode_base64_strict(payload, MAX_DECODED_BYTES).ok_or_else(|| {
+            Error::Invalid(format!("web tab icon-data must be valid base64 decoding to 1–{MAX_DECODED_BYTES} bytes"))
+        })?;
+        let (w, h) = parse_raster_dimensions(format, &decoded).ok_or_else(|| {
+            Error::Invalid(
+                "web tab icon-data does not decode to a valid raster image matching its declared MIME type".into(),
+            )
+        })?;
+        if w == 0 || h == 0 || w > MAX_DIM || h > MAX_DIM {
+            return Err(Error::Invalid(format!(
+                "web tab icon-data dimensions must be 1×1 to {MAX_DIM}×{MAX_DIM} px (got {w}×{h})"
+            )));
+        }
+        Ok(())
+    }
+
     pub fn open_web_tab(tab: &crate::views::WebTab) -> Result<(), Error> {
         if tab.tab_id.trim().is_empty()
             || tab.tab_id.len() > 64
@@ -3940,10 +4590,6 @@ pub mod current {
             || tab.title.trim().is_empty()
             || tab.title.len() > 256
             || tab.title.chars().any(char::is_control)
-            || tab
-                .icon
-                .as_deref()
-                .is_some_and(|i| i.trim().is_empty() || i.len() > 128 || i.chars().any(char::is_control))
             || tab.params.as_deref().is_some_and(|p| p.len() > (256 << 10))
             || tab
                 .badge_tooltip
@@ -3951,6 +4597,12 @@ pub mod current {
                 .is_some_and(|t| t.trim().is_empty() || t.len() > 128 || t.chars().any(char::is_control))
         {
             return Err(Error::Invalid("invalid web tab".into()));
+        }
+        if let Some(icon) = tab.icon.as_deref() {
+            validate_web_tab_icon(icon, false)?;
+        }
+        if let Some(icon_data) = tab.icon_data.as_deref() {
+            validate_web_tab_icon_data(icon_data, false)?;
         }
         with(|s| {
             s.web_tabs.insert((tab.tab_id.clone(), tab.key.clone()), tab.clone());
@@ -3967,11 +4619,16 @@ pub mod current {
                 .title
                 .as_deref()
                 .is_some_and(|t| t.trim().is_empty() || t.len() > 256 || t.chars().any(char::is_control))
-            || patch.icon.as_deref().is_some_and(|i| i.len() > 128 || i.chars().any(char::is_control))
             || patch.params.as_deref().is_some_and(|p| p.len() > (256 << 10))
             || patch.badge_tooltip.as_deref().is_some_and(|t| t.len() > 128 || t.chars().any(char::is_control))
         {
             return Err(Error::Invalid("invalid web tab patch".into()));
+        }
+        if let Some(icon) = patch.icon.as_deref() {
+            validate_web_tab_icon(icon, true)?;
+        }
+        if let Some(icon_data) = patch.icon_data.as_deref() {
+            validate_web_tab_icon_data(icon_data, true)?;
         }
         with(|s| {
             s.web_tab_updates.push((tab_id.to_owned(), key.to_owned(), patch.clone()));
@@ -3981,6 +4638,9 @@ pub mod current {
                 }
                 if let Some(icon) = &patch.icon {
                     tab.icon = if icon.is_empty() { None } else { Some(icon.clone()) };
+                }
+                if let Some(icon_data) = &patch.icon_data {
+                    tab.icon_data = if icon_data.is_empty() { None } else { Some(icon_data.clone()) };
                 }
                 if let Some(params) = &patch.params {
                     tab.params = if params.is_empty() { None } else { Some(params.clone()) };
