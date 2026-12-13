@@ -1,23 +1,23 @@
 import { expect, openFromTree, test } from "./fixtures";
 
 const LIVE_SAMPLE = [
-  "# Live Preview Architecture",
+  "# Getting started",
   "",
-  "Edit **bold**, *italic*, ~~strikethrough~~, `inline code`, and [OpenIDEA](https://example.com) directly in place.",
+  "> Edit headings, lists, links, tables, math, and diagrams directly in place with TipTap WYSIWYG — strictly restricted to standard Markdown features.",
   "",
-  "> Blockquotes stay clean and reveal syntax only at the caret.",
+  "Format **bold**, *italic*, ~~strikethrough~~, `inline code`, and [OpenIDEA](https://example.com) with zero raw Markdown syntax.",
   "",
-  "- [ ] Implement table cell navigation",
-  "- [x] Support lossless Markdown editing",
+  "- [ ] Verify in-place table editing",
+  "- [x] Restrict toolbar to Markdown-only controls",
   "",
   "---",
   "",
-  "## Interactive Table",
+  "## Interactive GFM Table",
   "",
-  "| Dimension | OpenIDEA CM6 | Notes |",
+  "| Dimension | OpenIDEA TipTap | Notes |",
   "| :--- | :---: | ---: |",
-  "| **Source of truth** | `Text` buffer | Lossless diffs |",
-  "| Tables | In-place cells | Floating toolbar |",
+  "| **Editing model** | True WYSIWYG | Zero raw syntax |",
+  "| Tables | In-place cells | GFM alignment |",
   "",
   "## Math & Diagrams",
   "",
@@ -33,15 +33,14 @@ const LIVE_SAMPLE = [
   "",
   "```mermaid",
   "graph LR",
-  "  Source[Raw Markdown] --> Live[CM6 Live Preview]",
+  "  Markdown[Markdown File] --> TipTap[TipTap WYSIWYG]",
   "```",
   "",
-  "End of document.",
 ].join("\n");
 
 const EVIDENCE = process.env.EVIDENCE;
 
-test("supports in-place rich Live Preview editing across all 3 phases", async ({ workbench: page }) => {
+test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", async ({ workbench: page }) => {
   await openFromTree(page, "README.md");
 
   await page.evaluate(async (doc) => {
@@ -55,17 +54,13 @@ test("supports in-place rich Live Preview editing across all 3 phases", async ({
     if (ed) {
       ed.view.dispatch({
         changes: { from: 0, to: ed.view.state.doc.length, insert: doc },
-        selection: { anchor: doc.indexOf("End of document.") },
+        selection: { anchor: 0 },
       });
-      ed.view.scrollDOM.scrollTop = 0;
     }
   }, LIVE_SAMPLE);
 
   if (EVIDENCE) {
     await page.getByRole("button", { name: "Editor Only", exact: true }).click();
-    await page.locator(".cm-scroller").evaluate((el) => {
-      el.scrollTop = 0;
-    });
     await page.screenshot({ path: `${EVIDENCE}/01-before-editor-only-light.png`, animations: "disabled" });
   }
 
@@ -74,75 +69,88 @@ test("supports in-place rich Live Preview editing across all 3 phases", async ({
   await liveBtn.click();
   await expect(liveBtn).toHaveAttribute("aria-pressed", "true");
 
-  // Preview split pane is hidden while CM6 renders rich in-place Live Preview.
-  await expect(page.getByRole("document", { name: "Markdown preview" })).toHaveCount(0);
-  const cm = page.locator(".cm-editor.cm-md-live");
-  await expect(cm).toBeVisible();
-  await cm.locator(".cm-scroller").evaluate((el) => {
-    el.scrollTop = 0;
-  });
+  // TipTap WYSIWYG editor mounts in place with Markdown-only formatting toolbar.
+  const rich = page.locator("[data-markdown-rich-editor]");
+  await expect(rich).toBeVisible();
+  const toolbar = rich.getByRole("toolbar", { name: "Markdown formatting" });
+  await expect(toolbar).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "Bold", exact: true })).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: /Underline|Highlight|Superscript|Subscript/i })).toHaveCount(0);
 
-  // Phase 1: headings & inline formatting hide syntax delimiters when unfocused.
-  await expect(cm.locator(".cm-md-h1")).toHaveText("Live Preview Architecture");
-  await expect(cm.locator(".cm-md-strong").first()).toHaveText("bold");
-  await expect(cm.locator(".cm-md-link").first()).toHaveText("OpenIDEA");
+  // Heading & blockquote render in place with zero `#` or `>` syntax even when clicked/selected.
+  const heading = rich.locator("h1");
+  await expect(heading).toHaveText("Getting started");
+  await heading.click();
+  await expect(heading).toHaveText("Getting started");
+  await expect(rich).not.toContainText("# Getting started");
 
-  // Phase 2: interactive task checkbox toggles the underlying Markdown document.
-  const firstCheckbox = cm.locator("input.cm-md-task-checkbox").first();
+  // Edit heading text directly in place and verify no raw syntax appears.
+  await page.keyboard.press("Meta+ArrowRight");
+  await page.keyboard.type(" with TipTap");
+  await expect(heading).toHaveText("Getting started with TipTap");
+
+  // Toggle task list checkbox interactively.
+  const firstCheckbox = rich.locator('ul[data-type="taskList"] input[type="checkbox"]').first();
   await expect(firstCheckbox).not.toBeChecked();
   await firstCheckbox.click();
   await expect(firstCheckbox).toBeChecked();
 
-  // Phase 3: interactive GFM table renders in place; clicking a cell shows toolbar & edits losslessly.
-  const table = cm.locator("table.cm-md-table");
+  // Click into the GFM table: contextual Table actions toolbar appears with alignment & row/col controls.
+  const table = rich.locator("table");
   await table.scrollIntoViewIfNeeded();
   await expect(table).toBeVisible();
-  const toolbar = cm.locator(".cm-md-table-toolbar");
-  await expect(toolbar).toBeHidden();
+  // Row 0 is header (<th>), row 1 is "Editing model", row 2 is "Tables".
+  const targetCell = table.locator("tr").nth(2).locator("td").nth(1);
+  await targetCell.click();
 
-  await table.locator('td[data-row="2"][data-col="1"]').click();
-  await expect(toolbar).toBeVisible();
+  const tableBar = rich.getByRole("toolbar", { name: "Table actions" });
+  await expect(tableBar).toBeVisible();
 
-  const cellInput = table.locator("textarea.cm-md-table-input");
-  await expect(cellInput).toBeVisible();
-  await expect(cellInput).toHaveValue("In-place cells");
-  await cellInput.fill("Editable cells");
+  await page.keyboard.press("Meta+ArrowRight");
+  await page.keyboard.type(" edited");
 
   if (EVIDENCE) {
-    await cm.locator(".cm-scroller").evaluate((el) => {
-      el.scrollTop = 0;
-    });
-    await page.screenshot({ path: `${EVIDENCE}/02-after-live-preview-light.png`, animations: "disabled" });
+    await rich
+      .locator('[class*="scroll"]')
+      .first()
+      .evaluate((el) => {
+        el.scrollTop = 0;
+      });
+    await page.screenshot({ path: `${EVIDENCE}/02-after-tiptap-live-light.png`, animations: "disabled" });
   }
 
-  // Insert a row via floating toolbar and align active column right.
-  await toolbar.getByRole("button", { name: "Insert Row", exact: true }).click();
-  await expect(table.locator("tbody tr")).toHaveCount(3);
-  await toolbar.getByRole("button", { name: "Align right", exact: true }).click();
+  // Insert a row and align the active column right via the contextual table bar.
+  await tableBar.getByRole("button", { name: "Insert Row", exact: true }).click();
+  await expect(table.locator("tr")).toHaveCount(4);
+  await tableBar.getByRole("button", { name: "Align right", exact: true }).click();
 
-  // Phase 2: KaTeX math & Mermaid render inline.
-  await cm.locator(".cm-scroller").evaluate((el) => {
-    el.scrollTop = el.scrollHeight;
-  });
-  await expect(cm.locator(".cm-md-math-inline .katex")).toBeVisible();
-  await expect(cm.locator(".cm-md-math-block .katex")).toBeVisible();
-  await expect(cm.locator(".cm-md-mermaid-output svg")).toBeVisible();
+  // Math & Mermaid render inline.
+  await expect(rich.locator('[data-md-math="inline"] .katex')).toBeVisible();
+  await expect(rich.locator('[data-md-math="display"] .katex')).toBeVisible();
+  await expect(rich.locator("[data-md-mermaid-preview] svg")).toBeVisible();
 
   if (EVIDENCE) {
-    await page.screenshot({ path: `${EVIDENCE}/03-live-preview-math-mermaid-light.png`, animations: "disabled" });
+    await rich.locator("[data-md-mermaid-preview]").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${EVIDENCE}/03-tiptap-math-mermaid-light.png`, animations: "disabled" });
+
     await page.evaluate(async () => {
       const themePath = "/src/workbench/theme.ts";
       await (await import(/* @vite-ignore */ themePath)).setTheme("dark");
     });
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    await expect(cm.locator(".cm-md-mermaid-output svg")).toBeVisible();
-    await page.screenshot({ path: `${EVIDENCE}/05-live-preview-math-mermaid-dark.png`, animations: "disabled" });
-    await cm.locator(".cm-scroller").evaluate((el) => {
-      el.scrollTop = 0;
-    });
-    await table.locator('td[data-row="2"][data-col="1"]').click();
-    await expect(toolbar).toBeVisible();
-    await page.screenshot({ path: `${EVIDENCE}/04-after-live-preview-dark.png`, animations: "disabled" });
+    await expect(rich.locator("[data-md-mermaid-preview] svg")).toBeVisible();
+    await page.screenshot({ path: `${EVIDENCE}/05-tiptap-math-mermaid-dark.png`, animations: "disabled" });
+
+    await rich
+      .locator('[class*="scroll"]')
+      .first()
+      .evaluate((el) => {
+        el.scrollTop = 0;
+      });
+    await targetCell.click();
+    await expect(tableBar).toBeVisible();
+    await page.screenshot({ path: `${EVIDENCE}/04-after-tiptap-live-dark.png`, animations: "disabled" });
+
     await page.evaluate(async () => {
       const themePath = "/src/workbench/theme.ts";
       await (await import(/* @vite-ignore */ themePath)).setTheme("light");
@@ -150,16 +158,16 @@ test("supports in-place rich Live Preview editing across all 3 phases", async ({
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   }
 
-  // Switching to Editor Only reveals the exact lossless Markdown changes.
+  // Switch back to Editor Only and verify clean standard GFM Markdown was synced back to CodeMirror.
   await page.getByRole("button", { name: "Editor Only", exact: true }).click();
-  await expect(page.locator(".cm-editor.cm-md-live")).toHaveCount(0);
+  await expect(rich).toHaveCount(0);
   const rawSource = await page.evaluate(async () => {
     const apiModule = "/src/editor/api.ts";
     const { editorsFor } = await import(/* @vite-ignore */ apiModule);
     return editorsFor("/dev/acme-api/README.md")[0]?.view.state.doc.toString() ?? "";
   });
-  expect(rawSource).toContain("- [x] Implement table cell navigation");
-  expect(rawSource).toContain("| Tables | Editable cells | Floating toolbar |");
+  expect(rawSource).toContain("# Getting started with TipTap");
+  expect(rawSource).toContain("- [x] Verify in-place table editing");
+  expect(rawSource).toContain("| Tables | In-place cells edited | GFM alignment |");
   expect(rawSource).toContain("| :--- | ---: | ---: |");
-  expect(rawSource).toContain("| **Source of truth** | `Text` buffer | Lossless diffs |");
 });

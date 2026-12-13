@@ -41,7 +41,6 @@ import { HexViewer } from "./HexViewer";
 import { MediaViewer } from "./MediaViewer";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
 import { registerMarkdownLiveSource } from "./markdown/live";
-import { registerMarkdownLivePreview } from "./markdown/livePreview";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
 import type { LayoutMode } from "./layoutModes";
 import { registerSvgLiveSource } from "./svg/live";
@@ -264,7 +263,6 @@ export function activate(): () => void {
       findBarInSource: true,
     }),
     registerMarkdownLiveSource(),
-    registerMarkdownLivePreview(),
     registerTextEditorWrapper({
       id: "viewers.svg",
       fallback: true,

@@ -1,0 +1,261 @@
+/**
+ * TipTap-powered in-place rich WYSIWYG Markdown editor (`mode === "live"`).
+ *
+ * Syncs bidirectionally with the tab's backing CodeMirror document so Save,
+ * dirty state, external reloads, Git diff, and split-pane editing stay unified.
+ * Strictly limited to CommonMark + GFM constructs so every edit writes clean `.md`.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { EditorContent, useEditor } from "@tiptap/react";
+import clsx from "clsx";
+import { editorsFor } from "@/editor/api";
+import { imageName, saveImage } from "@/editor/core/cm/markdownImages";
+import { editorPrefs } from "@/platform/editorSettings";
+import { call, commands, isTauri } from "@/platform/ipc";
+import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
+import { useProject } from "@/platform/project";
+import { tx } from "@/platform/i18n";
+import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { selectableText } from "@/ui";
+import { isMarkdownPath, isMdxPath } from "../../fileKinds";
+import { resolveDocsRootDocLink } from "../../previewMedia";
+import { useLiveMarkdown } from "../live";
+import { headingLine, resolveLink } from "../render";
+import { markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
+import { RichEditorHostContext } from "./NodeViews";
+import { RichToolbar } from "./RichToolbar";
+import { createMarkdownTipTapExtensions } from "./schema";
+import styles from "./MarkdownRichEditor.module.css";
+
+interface MarkdownRichEditorProps {
+  /** Backing source document path (may be a virtual revision URI). */
+  path: string;
+  /** Display file path used for resolving relative links and images. */
+  filePath: string;
+  tabId: string;
+}
+
+function openExternalUrl(url: string) {
+  if (isTauri()) void import("@tauri-apps/plugin-opener").then((m) => m.openUrl(url)).catch(() => {});
+  else window.open(url, "_blank", "noopener");
+}
+
+function allowedRootsFor(filePath: string): string[] {
+  const project = useProject.getState().project;
+  if (!project) return [filePath.slice(0, Math.max(0, filePath.lastIndexOf("/"))) || "/"];
+  const roots = [project.root];
+  if (project.workspace?.projects) {
+    for (const member of project.workspace.projects) {
+      if (!roots.includes(member)) roots.push(member);
+    }
+  }
+  return roots;
+}
+
+async function resolveAnchorLine(path: string, anchor: string): Promise<number | undefined> {
+  if (!isMarkdownPath(path, "source")) return undefined;
+  const open = editorsFor(path)[0];
+  const text = open ? open.view.state.doc.toString() : await call(commands.fsReadText(path)).catch(() => null);
+  return (text === null ? null : headingLine(text, anchor)) ?? undefined;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const comma = result.indexOf(",");
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read clipboard image"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditorProps) {
+  const liveText = useLiveMarkdown((s) => s[path]?.text);
+  const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
+  const fontSize = useMarkdownPreviewFontSize();
+
+  const findBackingEditor = useCallback(() => {
+    const matches = editorsFor(path);
+    return matches.find((ed) => ed.tabId === tabId) ?? matches[0] ?? null;
+  }, [path, tabId]);
+
+  const backing = findBackingEditor();
+  const readOnly = Boolean(backing?.ctx.readOnly || backing?.view.state.readOnly);
+  const currentSource = backing ? backing.view.state.doc.toString() : (liveText?.toString() ?? "");
+
+  const lastSyncedRef = useRef<string>(currentSource);
+  const trailingNewlineRef = useRef<boolean>(currentSource.length === 0 || currentSource.endsWith("\n"));
+  const suppressEmitRef = useRef<boolean>(false);
+
+  const extensions = useMemo(() => createMarkdownTipTapExtensions(), []);
+  const [initialDoc] = useState(() => markdownToTipTapDoc(currentSource));
+
+  const syncToBackingEditor = useCallback(
+    (nextMarkdown: string) => {
+      const handle = findBackingEditor();
+      if (!handle || handle.ctx.readOnly || handle.view.state.readOnly) return;
+      const curDoc = handle.view.state.doc.toString();
+      const diff = minimalTextDiff(curDoc, nextMarkdown);
+      if (!diff) return;
+      lastSyncedRef.current = nextMarkdown;
+      handle.view.dispatch({
+        changes: diff,
+      });
+    },
+    [findBackingEditor],
+  );
+
+  const pasteImageBlob = useCallback(
+    async (file: File, pmView: import("@tiptap/pm/view").EditorView) => {
+      if (readOnly) return;
+      try {
+        const g = editorPrefs(useProject.getState().settings).general;
+        const name = imageName(file.name, file.type || "image/png", g.markdownImageNamePattern);
+        const data = await blobToBase64(file);
+        const mdLink = await saveImage(filePath, g.markdownImageFolder, name, data);
+        const match = /^!\[([^\]]*)\]\((.+)\)$/.exec(mdLink);
+        const src = match?.[2] ?? "";
+        const alt = match?.[1] ?? "";
+        const imageType = pmView.state.schema.nodes.markdownImage;
+        if (src && imageType && !pmView.isDestroyed) {
+          const node = imageType.create({ src, alt, title: null });
+          pmView.dispatch(pmView.state.tr.replaceSelectionWith(node).scrollIntoView());
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        notifications().notify({ level: "error", title: tx("Could not save image"), body: message });
+      }
+    },
+    [filePath, readOnly],
+  );
+
+  const editor = useEditor(
+    {
+      extensions,
+      content: initialDoc,
+      editable: !readOnly,
+      editorProps: {
+        attributes: {
+          class: clsx(styles.prose, selectableText),
+          "aria-label": tx("Rich Markdown editor"),
+          "aria-readonly": readOnly ? "true" : "false",
+          spellcheck: "false",
+        },
+        handlePaste(pmView, event) {
+          if (readOnly) return false;
+          const items = event.clipboardData?.items;
+          if (!items) return false;
+          for (const item of Array.from(items)) {
+            if (item.kind === "file" && item.type.startsWith("image/")) {
+              const file = item.getAsFile();
+              if (file) {
+                event.preventDefault();
+                void pasteImageBlob(file, pmView);
+                return true;
+              }
+            }
+          }
+          return false;
+        },
+      },
+      onUpdate({ editor: ed }) {
+        if (suppressEmitRef.current) return;
+        const nextMd = tipTapDocToMarkdown(ed.getJSON(), trailingNewlineRef.current);
+        syncToBackingEditor(nextMd);
+      },
+    },
+    [extensions],
+  );
+
+  useEffect(() => {
+    if (editor && editor.isEditable !== !readOnly) {
+      editor.setEditable(!readOnly);
+    }
+  }, [editor, readOnly]);
+
+  // Pull external edits (split pane, agent edits, reload from disk, mode switch) into TipTap.
+  useEffect(() => {
+    if (!editor) return;
+    const handle = findBackingEditor();
+    const latest = handle ? handle.view.state.doc.toString() : (liveText?.toString() ?? "");
+    if (latest === lastSyncedRef.current) return;
+    lastSyncedRef.current = latest;
+    trailingNewlineRef.current = latest.length === 0 || latest.endsWith("\n");
+    suppressEmitRef.current = true;
+    try {
+      editor.commands.setContent(markdownToTipTapDoc(latest), { emitUpdate: false });
+    } finally {
+      suppressEmitRef.current = false;
+    }
+  }, [editor, liveText, findBackingEditor]);
+
+  const handleLinkClick = useCallback(
+    (e: MouseEvent<HTMLDivElement>) => {
+      const anchor = (e.target as HTMLElement | null)?.closest("a");
+      if (!anchor) return;
+      if (!(e.metaKey || e.ctrlKey) && !readOnly) return;
+      const rawHref = anchor.getAttribute("href") ?? "";
+      const target = resolveLink(filePath, rawHref);
+      if (!target) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (target.kind === "external") {
+        openExternalUrl(target.url);
+        return;
+      }
+      if (target.kind === "anchor" || (target.path === filePath && target.anchor)) {
+        const id = target.kind === "anchor" ? target.id : target.anchor!;
+        const headings = e.currentTarget.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6");
+        const want = id.toLowerCase().replace(/\s+/g, "-");
+        for (const h of headings) {
+          const slug = (h.textContent ?? "")
+            .trim()
+            .toLowerCase()
+            .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+            .replace(/\s/g, "-");
+          if (slug === want) {
+            h.scrollIntoView({ block: "center" });
+            break;
+          }
+        }
+        return;
+      }
+      void (async () => {
+        const docsTarget =
+          isMdxPath(filePath) && rawHref.trim().startsWith("/")
+            ? await resolveDocsRootDocLink(filePath, rawHref, allowedRootsFor(filePath))
+            : null;
+        const dest = docsTarget ?? target;
+        const line = dest.line ?? (dest.anchor ? await resolveAnchorLine(dest.path, dest.anchor) : undefined);
+        await maybeEditorService()?.openFile(dest.path, {
+          focus: true,
+          ...(line !== undefined ? { selection: { line, col: 0 } } : {}),
+        });
+      })();
+    },
+    [filePath, readOnly],
+  );
+
+  const hostContext = useMemo(() => ({ filePath, readOnly }), [filePath, readOnly]);
+  const surfaceStyle = {
+    "--markdown-preview-font-size": `${fontSize}px`,
+    "--markdown-font-zoom": `${fontZoom}px`,
+  } as CSSProperties;
+
+  return (
+    <RichEditorHostContext.Provider value={hostContext}>
+      <div className={styles.root} style={surfaceStyle} data-markdown-rich-editor="">
+        {editor && <RichToolbar editor={editor} readOnly={readOnly} />}
+        <div className={styles.scroll} onClick={handleLinkClick}>
+          <div className={styles.canvas}>
+            <EditorContent editor={editor} />
+          </div>
+        </div>
+      </div>
+    </RichEditorHostContext.Provider>
+  );
+}

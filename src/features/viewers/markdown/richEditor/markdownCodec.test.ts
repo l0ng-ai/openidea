@@ -1,0 +1,135 @@
+import { describe, expect, it } from "vitest";
+import { getSchema } from "@tiptap/react";
+import { markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
+import { createMarkdownTipTapExtensions } from "./schema";
+
+describe("TipTap Markdown schema (strictly CommonMark + GFM)", () => {
+  it("excludes non-Markdown formatting marks and blocks (no underline, highlight, textColor, sub/sup)", () => {
+    const schema = getSchema(createMarkdownTipTapExtensions());
+    expect(schema.marks.underline).toBeUndefined();
+    expect(schema.marks.highlight).toBeUndefined();
+    expect(schema.marks.textStyle).toBeUndefined();
+    expect(schema.marks.subscript).toBeUndefined();
+    expect(schema.marks.superscript).toBeUndefined();
+
+    // Only strictly Markdown marks exist.
+    expect(Object.keys(schema.marks).sort()).toEqual(["bold", "code", "italic", "link", "strike"]);
+
+    // Table cells are restricted to a single paragraph (no nested block elements) with GFM column alignment.
+    expect(schema.nodes.tableHeader!.spec.content).toBe("paragraph");
+    expect(schema.nodes.tableCell!.spec.content).toBe("paragraph");
+    expect(schema.nodes.tableHeader!.spec.attrs).toHaveProperty("align");
+    expect(schema.nodes.tableCell!.spec.attrs).toHaveProperty("align");
+    expect(schema.nodes.tableHeader!.spec.attrs?.colspan?.default).toBe(1);
+    expect(schema.nodes.tableHeader!.spec.attrs?.rowspan?.default).toBe(1);
+  });
+});
+
+describe("Markdown <-> TipTap JSON codec", () => {
+  it("round-trips headings, inline marks, links, images, and inline math", () => {
+    const md = [
+      "# Heading 1",
+      "",
+      "## Heading 2",
+      "",
+      "Edit **bold**, *italic*, ~~strike~~, `inline code`, [OpenIDEA](https://example.com), ![alt](img.png), and $E = mc^2$.",
+    ].join("\n");
+
+    const doc = markdownToTipTapDoc(md);
+    expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("round-trips bullet, ordered (with custom start), task, and nested lists", () => {
+    const md = [
+      "- First",
+      "  - Nested bullet",
+      "- Second",
+      "",
+      "3. Third",
+      "4. Fourth",
+      "",
+      "- [ ] Todo open",
+      "- [x] Todo done",
+    ].join("\n");
+
+    const doc = markdownToTipTapDoc(md);
+    expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("round-trips blockquotes, horizontal rules, fenced code blocks, and display math", () => {
+    const md = [
+      "> Quoted text",
+      "",
+      "---",
+      "",
+      "```ts",
+      "export const ok = true;",
+      "```",
+      "",
+      "$$",
+      "\\sum_{i=1}^{n} i",
+      "$$",
+    ].join("\n");
+
+    const doc = markdownToTipTapDoc(md);
+    expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("auto-widens backtick fences when inline code or code blocks contain backticks", () => {
+    const doc = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "a `b` c", marks: [{ type: "code" }] }],
+        },
+        {
+          type: "codeBlock",
+          attrs: { language: "md" },
+          content: [{ type: "text", text: "```js\n1\n```" }],
+        },
+      ],
+    };
+    const out = tipTapDocToMarkdown(doc, false);
+    expect(out).toContain("``a `b` c``");
+    expect(out).toContain("````md\n```js\n1\n```\n````");
+  });
+
+  it("round-trips GFM tables with column alignments and escaped pipes inside cells", () => {
+    const md = [
+      "| Name | Expression | Notes |",
+      "| :--- | :---: | ---: |",
+      "| **OpenIDEA** | `a \\| b` | $5 |",
+      "| TipTap | WYSIWYG | Clean |",
+    ].join("\n");
+
+    const doc = markdownToTipTapDoc(md);
+    expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("preserves YAML front matter, reference link definitions, and raw HTML blocks verbatim", () => {
+    const md = [
+      "---",
+      "title: Guide",
+      "tags: [markdown]",
+      "---",
+      "",
+      "# Title",
+      "",
+      "<details><summary>More</summary>Hidden</details>",
+      "",
+      "[ref]: https://example.com",
+    ].join("\n");
+
+    const doc = markdownToTipTapDoc(md);
+    expect(doc.content?.[0]?.type).toBe("markdownRawBlock");
+    expect(doc.content?.[0]?.attrs?.kind).toBe("frontmatter");
+    expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("computes minimal UTF-16 diffs between previous and updated Markdown", () => {
+    expect(minimalTextDiff("same", "same")).toBeNull();
+    const diff = minimalTextDiff("Hello **world**!\n", "Hello **OpenIDEA**!\n");
+    expect(diff).toEqual({ from: 8, to: 13, insert: "OpenIDEA" });
+  });
+});

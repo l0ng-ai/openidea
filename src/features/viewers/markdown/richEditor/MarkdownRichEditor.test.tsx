@@ -1,0 +1,148 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
+import { useLiveMarkdown } from "../live";
+import { MarkdownRichEditor } from "./MarkdownRichEditor";
+
+vi.mock("../mermaid", () => ({
+  renderMermaidSvg: vi.fn(async (src: string) => ({
+    svg: `<svg data-test-mermaid="1"><text>${src.trim()}</text></svg>`,
+  })),
+}));
+
+const PATH = "/project/docs/guide.md";
+const handles: TextEditorHandle[] = [];
+
+function mountBackedEditor(initialDoc: string, readOnly = false) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: initialDoc,
+      extensions: [EditorState.readOnly.of(readOnly)],
+    }),
+    parent: host,
+  });
+  const handle: TextEditorHandle = {
+    view,
+    ctx: { doc: 1, path: PATH, language: "markdown", uiMode: "Markdown", readOnly },
+    tabId: "tab-1",
+  };
+  _addEditor(handle);
+  handles.push(handle);
+  useLiveMarkdown.setState({
+    [PATH]: {
+      text: view.state.doc,
+      topLine: 0,
+      sourceAtEnd: false,
+      scrollSeq: 0,
+      fontZoom: 0,
+      caretLine: 0,
+      caretSeq: 0,
+      previewTop: 0,
+    },
+  });
+  const rendered = render(<MarkdownRichEditor path={PATH} filePath={PATH} tabId="tab-1" />);
+  return { view, rendered };
+}
+
+afterEach(() => {
+  cleanup();
+  while (handles.length) {
+    const h = handles.pop()!;
+    _removeEditor(h);
+    const parent = h.view.dom.parentElement;
+    h.view.destroy();
+    parent?.remove();
+  }
+  useLiveMarkdown.setState({}, true);
+  vi.clearAllMocks();
+});
+
+describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
+  it("renders rich Markdown without exposing raw syntax tokens and omits non-Markdown toolbar controls", () => {
+    const doc = "# Getting started\n\nSome **bold** and *italic* text.\n";
+    const { view, rendered } = mountBackedEditor(doc);
+
+    const toolbar = screen.getByRole("toolbar", { name: "Markdown formatting" });
+    expect(toolbar).toBeInTheDocument();
+
+    // Strictly Markdown-only toolbar: no underline, highlight, text color, subscript, superscript, or paragraph alignment.
+    expect(
+      screen.queryByRole("button", { name: /Underline|Highlight|Superscript|Subscript|Text color|Justify/i }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Bold" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Italic" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Strikethrough" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Inline code" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Task list" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Insert Table" })).toBeInTheDocument();
+
+    // Heading renders cleanly without `# ` syntax in the DOM.
+    const h1 = rendered.container.querySelector("h1");
+    expect(h1?.textContent).toBe("Getting started");
+    expect(rendered.container.textContent).not.toContain("# Getting started");
+    expect(rendered.container.textContent).not.toContain("**bold**");
+
+    // Opening in Live Preview does not dirty or rewrite the backing document.
+    expect(view.state.doc.toString()).toBe(doc);
+  });
+
+  it("toggles task list checkboxes and syncs the updated GFM Markdown back to the backing CodeMirror document", async () => {
+    const doc = "- [ ] Buy milk\n- [x] Ship PR\n";
+    const { view, rendered } = mountBackedEditor(doc);
+
+    const checkboxes = rendered.container.querySelectorAll<HTMLInputElement>(
+      'ul[data-type="taskList"] input[type="checkbox"]',
+    );
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]!.checked).toBe(false);
+    expect(checkboxes[1]!.checked).toBe(true);
+
+    act(() => {
+      fireEvent.click(checkboxes[0]!);
+    });
+
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("- [x] Buy milk\n- [x] Ship PR\n");
+    });
+  });
+
+  it("renders KaTeX math, Mermaid diagrams, and data-URL images inline", async () => {
+    const pixel = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+    const doc = [
+      `Inline $x^2$ and ![dot](${pixel}).`,
+      "",
+      "$$",
+      "E = mc^2",
+      "$$",
+      "",
+      "```mermaid",
+      "graph LR",
+      "  A --> B",
+      "```",
+      "",
+    ].join("\n");
+    const { rendered } = mountBackedEditor(doc);
+
+    await waitFor(() => {
+      expect(rendered.container.querySelector('[data-md-math="inline"] .katex')).not.toBeNull();
+      expect(rendered.container.querySelector('[data-md-math="display"] .katex')).not.toBeNull();
+      const img = rendered.container.querySelector<HTMLImageElement>("img");
+      expect(img?.alt).toBe("dot");
+      expect(img?.getAttribute("src")).toBe(pixel);
+      expect(rendered.container.querySelector('[data-test-mermaid="1"]')).not.toBeNull();
+    });
+  });
+
+  it("disables formatting mutations in read-only mode", () => {
+    const doc = "# Committed heading\n\nRead-only text.\n";
+    mountBackedEditor(doc, true);
+
+    expect(screen.getByRole("button", { name: "Bold" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Insert Table" })).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: "Rich Markdown editor" })).toHaveAttribute("aria-readonly", "true");
+  });
+});

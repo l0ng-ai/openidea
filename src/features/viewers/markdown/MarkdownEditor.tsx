@@ -35,7 +35,7 @@ import {
 import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { useToolWindowLayout, viewModeOf } from "@/workbench/toolwindows/store";
-import { editorsFor, setShownLine, useEditorRegistry } from "@/editor/api";
+import { editorsFor, setShownLine } from "@/editor/api";
 import { POINTER_DRAG_SLOP } from "@/editor/core/cm/prefs";
 import { highlightInto } from "@/editor/lsp/markdown";
 import {
@@ -82,7 +82,6 @@ import type { renderMathSvg } from "./mathSvg";
 import { renderParallelMath } from "./parallelMathSvg";
 import { modeOf, pinMarkdownMode, useMarkdownModes } from "./modes";
 import { MarkdownLayoutActions } from "./MarkdownLayoutActions";
-import { syncMarkdownLivePreview } from "./livePreview";
 import {
   ANCHOR_PREFIX,
   createMarkdownMarkupRenderer,
@@ -116,6 +115,9 @@ import { markTableMath } from "./tableMath";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
 
 const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
+const LazyMarkdownRichEditor = lazyComponent(() =>
+  import("./richEditor/MarkdownRichEditor").then((m) => m.MarkdownRichEditor),
+);
 
 type MdxTabChoice = "run" | "safe";
 
@@ -182,25 +184,10 @@ export function MarkdownEditor({
   const tabError = useTabErrors((s) => s[tabId]);
   const shown = usePaneShown();
   const stacked = useMarkdownPreviewLayout() === "stacked";
-  const sourcePath = usePreviewSourcePath(path, tabId, shown && (mode === "split" || mode === "preview"));
+  const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
   useEffect(() => pinMarkdownMode(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
-
-  const livePreviewEnabled = mode === "live" && !tabError;
-  useLayoutEffect(() => {
-    const apply = () => {
-      const el = editorRef.current;
-      const editors = useEditorRegistry.getState().editors;
-      for (const ed of editors) {
-        if (ed.tabId === tabId || (el && ed.view.dom && el.contains(ed.view.dom))) {
-          syncMarkdownLivePreview(ed.view, livePreviewEnabled);
-        }
-      }
-    };
-    apply();
-    return useEditorRegistry.subscribe(apply);
-  }, [livePreviewEnabled, tabId]);
 
   const active = useTabs((s) => s.panes[s.activePane]?.active === tabId);
   const previewOnly = mode === "preview" && !tabError;
@@ -282,16 +269,20 @@ export function MarkdownEditor({
         storageKey={mode === "split" ? storageKey : undefined}
         defaultLayout={mode === "split" ? DEFAULT_SPLIT_LAYOUT : undefined}
       >
-        {/* Hidden but mounted in Preview only (its caret drives the preview). Disabled, it leaves the group a
-            single resizable panel: two enabled panels without a separator get an implicit resize region between
-            them, which for a hidden panel spans everything left of the preview. */}
-        <SplitPanel id="editor" style={{ overflow: "hidden" }} disabled={mode === "preview"} {...splitBounds}>
+        {/* Hidden but mounted in Preview only and Live Preview (its DocModel backs saves, dirty state,
+            and external sync). Disabled, it leaves the group a single resizable panel. */}
+        <SplitPanel
+          id="editor"
+          style={{ overflow: "hidden" }}
+          disabled={mode === "preview" || mode === "live"}
+          {...splitBounds}
+        >
           <div ref={editorRef} className={styles.editor}>
             {children}
           </div>
         </SplitPanel>
         {mode === "split" && <SplitHandle aria-label={tx("Resize Markdown preview")} />}
-        {mode !== "editor" && mode !== "live" && (
+        {mode !== "editor" && (
           <SplitPanel id="preview" style={{ overflow: "hidden" }} {...splitBounds}>
             <Suspense
               fallback={
@@ -300,7 +291,9 @@ export function MarkdownEditor({
                 </div>
               }
             >
-              {isMdxPath(path) ? (
+              {mode === "live" ? (
+                <LazyMarkdownRichEditor path={sourcePath} filePath={path} tabId={tabId} />
+              ) : isMdxPath(path) ? (
                 <MdxPreviewPane path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
               ) : (
                 <MarkdownPreview path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
