@@ -2372,10 +2372,19 @@ pub(crate) fn pom_fingerprint(text: &str) -> Option<String> {
     let elements_only = |p: roxmltree::Node| {
         p.is_root() || p.children().any(|c| c.is_element()) && p.children().all(|c| !c.is_text() || space(c))
     };
+    let end_tag = |n: roxmltree::Node| {
+        let parent = n.parent().map_or(text.len(), |p| p.range().end);
+        text[..parent].rfind("</").unwrap_or(parent)
+    };
     let mut skip: Vec<_> = doc
         .descendants()
         .filter(|&n| (n.is_comment() || space(n)) && n.parent().is_some_and(elements_only))
-        .map(|n| n.range())
+        .map(|n| match n.is_text() {
+            // A text node merged with CDATA reports only its first token's range: take it up to
+            // the next node, or to the parent's end tag.
+            true => n.range().start..n.next_sibling().map_or_else(|| end_tag(n), |s| s.range().start),
+            false => n.range(),
+        })
         .collect();
     // Outside the root element the parser keeps no whitespace nodes: skip the gaps' trailing whitespace.
     let mut end = 0;

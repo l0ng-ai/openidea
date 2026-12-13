@@ -1252,12 +1252,19 @@ printf '@openidea-model\t%s\n' '{app}'
         assert_eq!(fp("<?xml version=\"1.0\"?>\n<!-- a -->\n<p/>\n").as_deref(), Some("<?xml version=\"1.0\"?><p/>"));
         assert_eq!(fp("<p>\r\n  <x/>\r\n</p>"), fp("<p>\n<x/></p>"));
         assert_eq!(fp("<p>&#32;<x/></p>"), fp("<p><x/></p>"));
+        // Whitespace merged with CDATA into one text node.
+        for spaced in ["<p> <![CDATA[ ]]><x/></p>", "<p> <!--c--><![CDATA[ ]]><x/></p>", "<p><x/> <![CDATA[ ]]></p>"] {
+            assert_eq!(fp(spaced).as_deref(), Some("<p><x/></p>"), "{spaced}");
+        }
+        assert_eq!(fp("<p><x/>\r\n<![CDATA[\t]]>\n</p>"), fp("<p><x/></p>"));
         for kept in [
             "<p><x>Mac  OS X</x><y> </y></p>",
             "<p>1<!-- a -->2</p>",
             "<p>&#160;<x/></p>",
             "<p>a<!-- a --><x/></p>",
             "<p><?pi <!-- a --> ?></p>",
+            "<p><q> <![CDATA[a]]></q></p>",
+            "<p> <![CDATA[a]]><x/></p>",
         ] {
             assert_eq!(fp(kept).as_deref(), Some(kept));
         }
