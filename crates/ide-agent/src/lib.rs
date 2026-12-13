@@ -234,6 +234,7 @@ pub struct AgentManager {
     shared: Arc<Shared>,
     tasks: Arc<RwLock<HashMap<String, Arc<Task>>>>,
     swarms: swarm::Swarms,
+    organization: Mutex<()>,
 }
 
 pub struct AgentPaths {
@@ -1400,7 +1401,7 @@ impl AgentManager {
         let swarms = swarm::Swarms::load(swarm::dir_for(&shared.paths.store_dir));
         let tasks = Arc::new(RwLock::new(tasks));
         let _ = shared.all_tasks.set(Arc::downgrade(&tasks));
-        Self { shared, tasks, swarms }
+        Self { shared, tasks, swarms, organization: Mutex::new(()) }
     }
 
     /// Routes events to `sink`, replacing only the sink `subscriber` (a view of the project) had;
@@ -1410,6 +1411,33 @@ impl AgentManager {
         let mut tasks: Vec<AgentTask> = self.tasks.read().values().map(|t| t.state.lock().snapshot()).collect();
         tasks.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
         tasks
+    }
+
+    /// Read the shared task list or replace it at the expected revision.
+    pub fn organize(
+        &self,
+        revision: u32,
+        organization: Option<AgentTaskOrganization>,
+    ) -> IdeResult<(bool, u32, AgentTaskOrganization)> {
+        let guard = self.organization.lock();
+        // Top-level JSON files in the store are task records.
+        let dir = self.shared.paths.store_dir.join("list");
+        let path = dir.join("organization.json");
+        let (current, saved): (u32, AgentTaskOrganization) = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(e) => return Err(e.into()),
+        };
+        let Some(next) = organization.filter(|_| current == revision) else {
+            return Ok((false, current, saved));
+        };
+        let revision = current.checked_add(1).ok_or_else(|| IdeError::internal("too many task list changes"))?;
+        std::fs::create_dir_all(&dir)?;
+        let bytes = serde_json::to_vec(&(revision, &next)).map_err(std::io::Error::other)?;
+        ide_vfs::write_atomic(&path, &bytes)?;
+        drop(guard);
+        self.shared.emit(AgentEvent::TaskOrganization { revision, organization: Box::new(next.clone()) });
+        Ok((true, revision, next))
     }
 
     /// A closed view releases its sink, never the task or its agent process.
@@ -3647,10 +3675,14 @@ impl AgentManager {
 
     /// Marks a task as read (`unread = false`) when the user opens or focuses it.
     pub fn mark_read(&self, id: &str) -> IdeResult<()> {
+        self.set_unread(id, false)
+    }
+
+    pub fn set_unread(&self, id: &str, unread: bool) -> IdeResult<()> {
         let task = self.task(id)?;
         let changed = {
             let mut s = task.state.lock();
-            std::mem::replace(&mut s.task.unread, false)
+            std::mem::replace(&mut s.task.unread, unread) != unread
         };
         if changed {
             task.persist();

@@ -46,6 +46,7 @@ agent_import_session                         trusted            project_host bin
 agent_judge_batch                            trusted            project_host bindings async
 agent_login_spawn                            outside_restricted project_host bindings async
 agent_mark_read                              always             project_host bindings async
+agent_mark_unread                            always             project_host bindings async
 agent_mcp_discover_sources                   always             project_host bindings async
 agent_mcp_import                             always             project_host bindings sync
 agent_mcp_import_selected                    always             project_host bindings async
@@ -62,6 +63,7 @@ agent_memory_list                            always             project_host bin
 agent_memory_promote                         trusted            project_host bindings async
 agent_memory_reset_provider                  always             project_host bindings async
 agent_memory_set_auto                        always             project_host bindings async
+agent_organize                               always             project_host bindings async
 agent_plugins_add_marketplace                always             project_host bindings async
 agent_plugins_browse_marketplace             always             project_host bindings async
 agent_plugins_install                        always             project_host bindings async

@@ -111,6 +111,22 @@ fn subscriber_key(host: &Host, window: &str, subscriber: &str) -> String {
     if subscriber == owner { subscriber.to_owned() } else { format!("{owner}/{subscriber}") }
 }
 
+/// Reads or updates the project's pins, groups and manual task order.
+#[command(trust = always)]
+pub async fn agent_organize(
+    host: &Host,
+    window: &str,
+    root: IpcPath,
+    revision: u32,
+    organization: Option<ide_agent::AgentTaskOrganization>,
+) -> IdeResult<(bool, u32, ide_agent::AgentTaskOrganization)> {
+    let project = host.project(window)?;
+    if project.root != root.0 {
+        return Err(IdeError::cancelled());
+    }
+    host.blocking(move || project.agents.organize(revision, organization)).await
+}
+
 /// Stops the events of a window that closed.
 #[command(trust = always)]
 pub fn agent_unsubscribe(host: &Host, window: &str, subscriber: String) -> IdeResult<()> {
@@ -941,11 +957,20 @@ pub async fn agent_dismiss_interrupted(host: &Host, window: &str, task: String) 
 /// Marks a task as read (`unread = false`) when viewed by the user.
 #[command(trust = always)]
 pub async fn agent_mark_read(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    set_task_unread(host, window, task, false).await
+}
+
+#[command(trust = always)]
+pub async fn agent_mark_unread(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    set_task_unread(host, window, task, true).await
+}
+
+async fn set_task_unread(host: &Host, window: &str, task: String, unread: bool) -> IdeResult<()> {
     let agents = match host.automations.authorized_local_manager(host, window, &task, false)? {
         Some(mgr) => mgr,
         None => host.project(window)?.agents.clone(),
     };
-    host.blocking(move || agents.mark_read(&task)).await
+    host.blocking(move || agents.set_unread(&task, unread)).await
 }
 
 /// Overrides the recovery / network auto-retry window (`None` = global default,
@@ -3292,6 +3317,8 @@ ide_command::domain!(
     agent_judge_batch,
     agent_login_spawn,
     agent_mark_read,
+    agent_mark_unread,
+    agent_organize,
     agent_mcp_discover_sources,
     agent_mcp_import,
     agent_mcp_import_selected,
