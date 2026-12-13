@@ -528,6 +528,8 @@ export interface EditorService {
   reloadFromDisk?(paths: string[]): Promise<void>;
   /** Reformat Code on the whole open document at `path` (quietly); whether anything changed. */
   reformat?(path: string): Promise<boolean>;
+  /** Pause automatic saves while preliminary close prompts take focus. */
+  suspendAutoSave?(): () => void;
   /**
    * Window / project close: prepares every open custom editor document for the
    * Save / Don't Save / Cancel decision (see `EditorCloseSession`).

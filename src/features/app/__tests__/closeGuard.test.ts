@@ -38,6 +38,19 @@ const base: CloseInput = {
 };
 
 describe("decideClose", () => {
+  it("pauses autosave without preparing documents when process confirmation is cancelled", async () => {
+    const { d } = deps([]);
+    const resume = vi.fn();
+    const suspend = vi.fn(() => resume);
+    d.suspendAutoSave = suspend;
+    d.prepareClose = vi.fn(async () => undefined);
+    const input = { ...base, confirmTerminate: true, processes: ["node"] };
+    await expect(decideClose(input, d)).resolves.toBe(false);
+    expect(suspend).toHaveBeenCalledBefore(vi.mocked(d.ask));
+    expect(resume).toHaveBeenCalledAfter(vi.mocked(d.ask));
+    expect(d.prepareClose).not.toHaveBeenCalled();
+  });
+
   it("closes silently when nothing needs asking", async () => {
     const { d, asked } = deps([]);
     await expect(decideClose(base, d)).resolves.toBe(true);
@@ -76,41 +89,6 @@ describe("decideClose", () => {
     expect(d.terminate).toHaveBeenCalledWith(false);
     expect(d.waitForProcesses).toHaveBeenCalledOnce();
   });
-
-  it.each(["cancel", "discard"])(
-    "holds blur autosave through the process prompt and releases on %s",
-    async (choice) => {
-      const { d } = deps([]);
-      const events: string[] = [];
-      d.prepareClose = async () => {
-        events.push("prepare");
-        return {
-          dirty: 0,
-          discard: async () => {
-            events.push("discard");
-          },
-          cancel: () => events.push("cancel"),
-          commit: () => events.push("commit"),
-        };
-      };
-      let first = true;
-      d.ask = async () => {
-        events.push("prompt");
-        const button = first && choice === "discard" ? "terminate" : choice;
-        first = false;
-        return { button, checked: false };
-      };
-      d.terminate = async () => {
-        events.push("stop");
-      };
-      await decideClose({ ...base, confirmTerminate: true, processes: ["server"], dirty: 1 }, d);
-      expect(events).toEqual(
-        choice === "cancel"
-          ? ["prepare", "prompt", "cancel"]
-          : ["prepare", "prompt", "prompt", "discard", "stop", "commit"],
-      );
-    },
-  );
 
   it("does not stop anything when the terminate prompt is cancelled", async () => {
     const { d } = deps([{ button: "cancel", checked: false }]);
