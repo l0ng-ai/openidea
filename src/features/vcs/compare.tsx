@@ -15,6 +15,7 @@ import {
   projectViewContextLead,
   projectViewSelection,
 } from "@/workbench/contributions";
+import { jumpToComparisonSource, useCompareTool } from "./compareTool";
 import { promptText } from "./dialogs";
 import { focusedDiffNavigator } from "./diffNavigator";
 import { compareFilesData, displayPath } from "./compareData";
@@ -304,8 +305,17 @@ export function registerCompareActions(): () => void {
       title: "Jump to Source",
       category: "Diff",
       icon: "external-link",
-      when: "diffEditorFocus",
-      run: () => focusedDiffNavigator()?.jumpToSource(),
+      when: "diffEditorFocus || vcsCompareFocus",
+      run: ({ ctx }) =>
+        ctx.diffEditorFocus || !ctx.vcsCompareFocus ? focusedDiffNavigator()?.jumpToSource() : jumpToComparisonSource(),
+    },
+    {
+      id: "vcs.compare.refresh",
+      title: "Refresh Comparison",
+      category: "Git",
+      icon: "refresh",
+      enabled: () => useCompareTool.getState().tabs.length > 0,
+      run: () => useCompareTool.getState().refresh(),
     },
     {
       id: "diff.compareWith",

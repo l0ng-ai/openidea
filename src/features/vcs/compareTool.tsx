@@ -8,11 +8,13 @@
  * file keeps its diff editor tab, and Compare with Current keeps the two-pane
  * BranchComparisonEditor.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { create } from "zustand";
 import { IconButton, Tabs, Toolbar, showContextMenu } from "@/ui";
+import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
+import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications, registerToolWindow, type OpenEditorTab } from "@/workbench/contributions";
 import { hideToolWindow, showToolWindow } from "@/workbench/toolwindows/store";
@@ -28,6 +30,7 @@ import {
   type ScopedComparison,
 } from "./operations";
 import { repositoryPath } from "./repositoryPaths";
+import { currentRepo } from "./store";
 import styles from "./common.module.css";
 
 /** One comparison open in the tool window: IDEA's closable tab of the VCS changes view. */
@@ -53,6 +56,8 @@ interface CompareToolState {
   activeId: number | null;
   swapped: boolean;
   current: ComparisonFile | null;
+  /** Bumped by Refresh and Get so the list reloads without leaving the tool window. */
+  reloads: number;
   show: (
     from: Revision,
     to: Revision | null,
@@ -65,6 +70,7 @@ interface CompareToolState {
   close: () => void;
   toggleSwapped: () => void;
   select: (file: ComparisonFile | null) => void;
+  refresh: () => void;
 }
 
 export const useCompareTool = create<CompareToolState>()((set) => ({
@@ -72,6 +78,7 @@ export const useCompareTool = create<CompareToolState>()((set) => ({
   activeId: null,
   swapped: false,
   current: null,
+  reloads: 0,
   show: (from, to, repositories, scope, repo) =>
     set((s) => {
       const id = (s.tabs.at(-1)?.id ?? 0) + 1;
@@ -82,21 +89,30 @@ export const useCompareTool = create<CompareToolState>()((set) => ({
         current: null,
       };
     }),
-  activate: (activeId) => set({ activeId }),
+  // The selection belongs to the shown list, which a tab switch remounts.
+  activate: (activeId) => set((s) => (s.activeId === activeId ? s : { activeId, current: null })),
   closeTab: (id) => {
     const { tabs, activeId } = useCompareTool.getState();
     const next = tabs.filter((tab) => tab.id !== id);
     set({
       tabs: next,
       activeId: next.length ? (id === activeId ? next.at(-1)!.id : activeId) : null,
-      ...(next.length ? {} : { swapped: false, current: null }),
+      ...(id === activeId ? { current: null } : {}),
+      ...(next.length ? {} : { swapped: false }),
     });
     if (!next.length) disposeCompareWindowNow();
   },
   close: () => set({ tabs: [], activeId: null, swapped: false, current: null }),
   toggleSwapped: () => set((s) => ({ swapped: !s.swapped })),
   select: (current) => set({ current }),
+  refresh: () => set((s) => ({ current: null, reloads: s.reloads + 1 })),
 }));
+
+export function jumpToComparisonSource() {
+  const { current } = useCompareTool.getState();
+  if (!current || current.kind === "deleted") return;
+  void maybeEditorService()?.openFile(repositoryPath(current.root, current.path), { focus: true });
+}
 
 let disposeCompareWindow: (() => void) | null = null;
 
@@ -122,7 +138,9 @@ function disposeCompareWindowNow() {
 
 /** Worktree diff of `rev` in the sidebar's Compare tool window (no dialog). */
 export function showWorktreeComparison(rev: string, label: string, repositories?: readonly string[]) {
-  useCompareTool.getState().show({ rev, label }, null, repositories);
+  // Keep the repository the comparison was opened in: Refresh and tab switches reload the list.
+  const repo = repositories ? undefined : currentRepo();
+  useCompareTool.getState().show({ rev, label }, null, repositories, undefined, repo);
   ensureCompareWindow();
   showToolWindow("compare", true);
 }
@@ -235,24 +253,20 @@ export function CompareToolWindow() {
   const close = useCompareTool((s) => s.close);
   const active = tabs.find((tab) => tab.id === activeId) ?? null;
   const filesRef = useRef<readonly ComparisonFile[]>([]);
-  // Bumped after Get or Refresh so the list reloads without leaving the tool window.
-  const [reloads, setReloads] = useState(0);
+  const reloads = useCompareTool((s) => s.reloads);
+  const refresh = useCompareTool((s) => s.refresh);
   const handleFiles = useCallback((files: readonly ComparisonFile[]) => {
     filesRef.current = files;
   }, []);
   useEffect(() => {
     filesRef.current = [];
   }, [active?.id]);
+  useEffect(() => () => setContext("vcsCompareFocus", false), []);
   if (!active) return null;
-  const jumpToSource = () => {
-    if (!current || current.kind === "deleted") return;
-    void maybeEditorService()?.openFile(repositoryPath(current.root, current.path), { focus: true });
-  };
   // Against the working tree only: the selected file takes its content from the compared revision.
   const getFile = async () => {
     if (!current || !(await getFilesFromRevision(comparisonRevisionFiles(current)))) return;
-    select(null);
-    setReloads((n) => n + 1);
+    refresh();
   };
   const showDiff = (data: DiffData) => {
     void openVcsDiff(data).catch((error) =>
@@ -302,9 +316,20 @@ export function CompareToolWindow() {
     disposeCompareWindowNow();
   };
   return (
-    <div className={styles.comparisonWindow}>
+    <div
+      className={styles.comparisonWindow}
+      onFocusCapture={() => setContext("vcsCompareFocus", true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("vcsCompareFocus", false);
+      }}
+    >
       <Toolbar className={styles.compareToolbar} aria-label="Comparison actions">
-        <IconButton icon="refresh" title="Refresh" size="small" onClick={() => setReloads((n) => n + 1)} />
+        <IconButton
+          icon="refresh"
+          title="Refresh"
+          size="small"
+          onClick={() => void executeAction("vcs.compare.refresh")}
+        />
         <IconButton
           icon="diff"
           title="Show Diff"
@@ -319,7 +344,7 @@ export function CompareToolWindow() {
           shortcut={shortcutLabel("diff.jumpToSource")}
           size="small"
           disabled={!current || current.kind === "deleted"}
-          onClick={jumpToSource}
+          onClick={jumpToComparisonSource}
         />
         {!active.to && (
           <IconButton icon="download" title="Get" size="small" disabled={!current} onClick={() => void getFile()} />
@@ -341,7 +366,7 @@ export function CompareToolWindow() {
           to={active.to}
           scope={active.scope}
           repositories={active.repositories}
-          repo={active.repo ?? undefined}
+          repo={active.repo}
           native
           listOnly
           swapped={swapped}
