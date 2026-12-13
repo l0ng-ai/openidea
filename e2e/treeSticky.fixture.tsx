@@ -55,6 +55,7 @@ function Fixture() {
       <button onClick={() => setTreeStickyScroll({ enabled: false, maxRows })}>Disable sticky</button>
       {/* The Project view scrolls the row of an inline rename or new file in, as here. */}
       <button onClick={() => handle.current?.scrollIntoView(menu)}>Scroll menu row into view</button>
+      <button onClick={() => handle.current?.reveal(menu)}>Reveal menu row</button>
       <output data-testid="menu">{menu}</output>
       <div hidden={hidden} style={{ width: 240, height: 300 }}>
         <Tree
@@ -69,7 +70,7 @@ function Fixture() {
           isExpandable={isExpandable}
           defaultExpanded={expanded}
           speedSearchMode="filter"
-          onContextMenu={(node) => setMenu(node?.label ?? "")}
+          onContextMenu={(node) => setMenu(node?.key ?? "")}
         />
       </div>
     </>

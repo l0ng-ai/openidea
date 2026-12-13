@@ -114,6 +114,20 @@ test("click unsticks the row under the pointer", async ({ page }) => {
   await expect(tree).toBeFocused();
 });
 
+test("shift-click on a sticky row extends the selection", async ({ page }) => {
+  const tree = await open(page);
+  await scrollTo(tree, rowTop(20));
+  await realRow(tree, "File20").click();
+  const point = await centre(stickyRow(tree, "pkg"));
+  await page.keyboard.down("Shift");
+  await page.mouse.click(point.x, point.y);
+  await page.keyboard.up("Shift");
+  for (const key of ["pkg", "File0", "File6"]) {
+    await expect(realRow(tree, key)).toHaveAttribute("aria-selected", "true");
+  }
+  await expect(realRow(tree, "java")).toHaveAttribute("aria-selected", "false");
+});
+
 test("double-click on a sticky row reaches the real row", async ({ page }) => {
   const tree = await open(page);
   await scrollTo(tree, rowTop(20));
@@ -212,6 +226,19 @@ test("scrolling a sticky row's real row into view puts it below the stack", asyn
   await expect(page.getByTestId("menu")).toHaveText("java");
   await page.getByRole("button", { name: "Scroll menu row into view" }).click();
   await expectSettledBelowStack(tree, "java");
+});
+
+test("reveal centres a row the stack covers", async ({ page }) => {
+  const tree = await open(page);
+  const point = await centre(realRow(tree, "File3"));
+  await page.mouse.click(point.x, point.y, { button: "right" });
+  await expect(page.getByTestId("menu")).toHaveText("File3");
+  // File3 (row 8) sits under the five-row stack.
+  await scrollTo(tree, rowTop(8) - 60);
+  await page.getByRole("button", { name: "Reveal menu row" }).click();
+  await expectSettledBelowStack(tree, "File3");
+  const viewportHeight = await tree.evaluate((node) => node.clientHeight);
+  expect(await scrollTop(tree)).toBe(rowTop(8) - Math.round((viewportHeight - ROW) / 2));
 });
 
 test("horizontal scroll moves the stack with the content", async ({ page }) => {

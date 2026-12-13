@@ -862,6 +862,8 @@ describe("Tree sticky scroll", () => {
   const stickyRows = (tree: HTMLElement) => [...tree.querySelectorAll<HTMLElement>("[data-sticky]")];
   /**
    * Makes `scrollTo` write `scrollTop` and send the scroll event, as a browser does, so a scroll can settle.
+   * Unlike a browser it sends the event synchronously, so a scroll from a layout effect logs React's
+   * "flushSync was called from inside a lifecycle method" here only (the e2e fixture logs nothing).
    */
   const writeScrolls = () =>
     scrollTo.mockImplementation(function (this: HTMLElement, options: ScrollToOptions) {
@@ -1003,6 +1005,20 @@ describe("Tree sticky scroll", () => {
     expect(tree.scrollTop).toBe(4);
     expect(document.activeElement).toBe(tree);
     expect(onActivate).not.toHaveBeenCalled();
+  });
+
+  it("extends and toggles the selection through sticky rows as on real rows", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const onSelectionChange = vi.fn();
+    const { tree } = mount({ stickyScroll: true, onSelectionChange, defaultSelected: ["f12"] });
+    await scrollTree(tree, 300);
+    fireEvent.mouseDown(stickyRow(tree, "src"), { button: 0, detail: 1, shiftKey: true });
+    const range = new Set(["src", ...Array.from({ length: 13 }, (_, index) => `f${index}`)]);
+    expect(onSelectionChange).toHaveBeenLastCalledWith(range, stickySrc);
+    fireEvent.mouseDown(stickyRow(tree, "root"), { button: 0, detail: 1, metaKey: true });
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set([...range, "root"]), stickyData[0]);
+    fireEvent.mouseDown(stickyRow(tree, "root"), { button: 0, detail: 1, metaKey: true });
+    expect(onSelectionChange).toHaveBeenLastCalledWith(range, stickyData[0]);
   });
 
   it("ignores the second press of a double-click on a sticky row", async () => {

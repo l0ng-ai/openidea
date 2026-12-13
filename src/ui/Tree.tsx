@@ -67,6 +67,7 @@ export interface TreeRowState {
   matches: number[] | null;
   /**
    * A copy pinned in the sticky scroll stack (never selected or lead) rather than the real row.
+   * The stack is aria-hidden, so render nothing focusable (an input, a button) for a copy.
    */
   sticky: boolean;
 }
@@ -194,6 +195,7 @@ export interface TreeProps<T> {
   onDragOut?: (nodes: T[]) => boolean;
   /**
    * Pin the ancestors of the top row while scrolling (Settings › Appearance turns it on globally).
+   * `renderNode` must render nothing focusable for a pinned copy (`state.sticky`): the stack is aria-hidden.
    */
   stickyScroll?: boolean;
 }
@@ -921,9 +923,9 @@ export function Tree<T>(props: TreeProps<T>) {
   /**
    * Selects `index` without the lead auto-scroll: the sticky press decides the offset.
    */
-  const selectFromSticky = (index: number, reason?: "contextMenu") => {
+  const selectFromSticky = (index: number, mode: "single" | "toggle" | "range" = "single", reason?: "contextMenu") => {
     skipLeadScroll.current = rows[index]?.key !== lead;
-    selectIndex(index, "single", reason);
+    selectIndex(index, mode, reason);
   };
 
   // A press that changes the rows (a collapse, the end of a filter) puts its row under the pointer once they changed.
@@ -963,7 +965,7 @@ export function Tree<T>(props: TreeProps<T>) {
     }
     if (event.button === 2 || (event.button === 0 && event.ctrlKey && isMacHost())) {
       if (!selected.has(row.key)) {
-        selectFromSticky(index, "contextMenu");
+        selectFromSticky(index, "single", "contextMenu");
       }
       return;
     }
@@ -979,7 +981,14 @@ export function Tree<T>(props: TreeProps<T>) {
     if (endsSearch) {
       endSearch();
     }
-    selectFromSticky(index);
+    // Shift extends and Cmd/Ctrl toggles, as on real rows; keeping a multi-selection to drag is for real rows only.
+    if (event.shiftKey) {
+      selectFromSticky(index, "range");
+    } else if (event.metaKey || event.ctrlKey) {
+      selectFromSticky(index, "toggle");
+    } else {
+      selectFromSticky(index);
+    }
     stickyPressKey.current = row.key;
     if (endsSearch && query && filterMatches) {
       armStickyScroll(row.key, slot);

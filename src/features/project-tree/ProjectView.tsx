@@ -675,6 +675,7 @@ function folderAt(container: HTMLElement | null, x: number, y: number): FolderDr
   if (!container) return null;
   const el = document.elementFromPoint(x, y);
   if (!el || !container.contains(el)) return null;
+  // A pinned (sticky) row resolves to its folder: dropping into it is meaningful, unlike reordering onto its copy.
   const row = el.closest("[data-row]");
   const content =
     (row ?? el).querySelector<HTMLElement>("[data-project-path]") ?? el.closest<HTMLElement>("[data-project-path]");
