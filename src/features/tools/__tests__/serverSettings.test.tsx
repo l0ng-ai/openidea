@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { provideNotificationService } from "@/workbench/contributions";
 import { MemoryToolsBackend, sampleTools, setToolsBackend } from "../backend";
 import { LanguageServersPage } from "../LanguageServersPage";
-import { resetLanguageChoices } from "../ServerSettings";
+import { resetLanguageChoices, ToolSettings } from "../ServerSettings";
 import { useTools } from "../store";
 import { formatArgs, nameFromCommand, parseArgs, parseEnv, parseJsonObject, parseList } from "../serverConfig";
 import { resetTestForm, stagedFor, TestSettingsForm, useTestForm } from "./settingsForm";
@@ -93,6 +94,35 @@ describe("Language Servers page settings", () => {
   });
 
   afterEach(() => setToolsBackend(null));
+
+  it("translates the manual ArkTS executable hint when the locale changes", async () => {
+    const hint =
+      "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server.";
+    const tool = {
+      ...backend.tools.find((t) => t.name === "gopls")!,
+      name: "arkts",
+      command: "arkts-lsp",
+      status: "missing" as const,
+      path: null,
+      installHint: hint,
+      canInstall: false,
+    };
+    render(
+      <TestSettingsForm>
+        <ToolSettings tool={tool} />
+      </TestSettingsForm>,
+    );
+    expect(screen.getByRole("textbox", { name: "Path" })).toBeInTheDocument();
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    try {
+      await act(() => setLocale("zh"));
+      expect(
+        screen.getByText("在设置 › 语言和框架 › 语言服务器中选择 arkts，然后在可执行文件 › 路径中填写服务器的路径。"),
+      ).toBeInTheDocument();
+    } finally {
+      await act(() => setLocale("en"));
+    }
+  });
 
   const pythonPicker = async (user: ReturnType<typeof userEvent.setup>) => {
     const python = await open(user, "Python");

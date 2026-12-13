@@ -51,7 +51,10 @@ export function initAndroidModules(): () => void {
   if (users++ === 0) {
     void loadAndroidModules();
     const project = useProject.subscribe((s, prev) => {
-      if (s.project?.root !== prev.project?.root) void loadAndroidModules();
+      if (s.project?.root === prev.project?.root) return;
+      // Another project's modules (and `androidProject`) must not show while this one's load.
+      update(NONE);
+      void loadAndroidModules();
     });
     const roots = onIdeEvent("projectRootsChanged", () => void loadAndroidModules());
     dispose = () => {

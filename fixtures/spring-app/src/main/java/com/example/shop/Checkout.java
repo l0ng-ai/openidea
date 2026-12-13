@@ -26,7 +26,7 @@ public class Checkout {
     private final OrderService service;
     private final Clock clock;
 
-    // Two injection points on one line, each with its own icon.
+    // Two injection points share one gutter icon.
     public Checkout(OrderService service, Clock clock) {
         this.service = service;
         this.clock = clock;

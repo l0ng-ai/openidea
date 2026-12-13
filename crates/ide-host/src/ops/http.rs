@@ -41,9 +41,11 @@ pub async fn http_execute(
         root: Some(&project.root),
         env: env.as_deref(),
     };
-    let result = ide_http::run(input, &cancel).await;
+    let globals = project.http_globals.lock().clone();
+    let result = ide_http::run(input, &globals, &cancel).await;
     host.end_request(request);
-    let exchange = result?;
+    let (exchange, delta) = result?;
+    delta.apply(&mut project.http_globals.lock());
     let history = project.http_history.clone();
     let saved = exchange.clone();
     tokio::task::spawn_blocking(move || {
@@ -81,14 +83,18 @@ pub async fn http_curl(
     env: Option<String>,
 ) -> IdeResult<String> {
     let root = root(host, window);
+    let globals = host.project(window).map(|p| p.http_globals.lock().clone()).unwrap_or_default();
     blocking(move || {
-        ide_http::curl(&ide_http::RunInput {
-            text: &text,
-            index,
-            file: path.as_deref(),
-            root: root.as_deref(),
-            env: env.as_deref(),
-        })
+        ide_http::curl(
+            &ide_http::RunInput {
+                text: &text,
+                index,
+                file: path.as_deref(),
+                root: root.as_deref(),
+                env: env.as_deref(),
+            },
+            &globals,
+        )
     })
     .await
 }

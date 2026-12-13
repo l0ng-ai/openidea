@@ -65,6 +65,8 @@ export async function stubDesktop(page: Page) {
       // This window is the only one.
       handlers: {
         "plugin:window|get_all_windows": () => [],
+        // The in-memory project keeps deleted files for Undo, like the Trash.
+        fs_has_trash: () => true,
         // The browser workbench opens its sample project as trusted.
         project_trust_status: ({ path }) => {
           const trusted = path === "/dev/acme-api";

@@ -4,6 +4,7 @@
 use crate::data::{FileEntry, FileRecord, IndexData, StoredSymbol, safe_rel};
 use crate::filter::{Found, PathFilter, mtime_of};
 use crate::store::Store;
+use ide_core::event::IndexScan;
 use ide_core::{IdeEvent, SharedSink, TaskId};
 use ide_language::{LanguageRegistry, Syntax};
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -102,6 +103,8 @@ pub(crate) struct Shared {
     /// Non-cached content reads, including binary/unsupported files; used by tests.
     pub parsed: std::sync::atomic::AtomicUsize,
     queue: Mutex<Queue>,
+    scan_state: Mutex<Option<IndexScan>>,
+    scan_resumed: Condvar,
     wake: Condvar,
     idle: Condvar,
     /// Coalesced post-update snapshot refresh.
@@ -134,6 +137,8 @@ impl Shared {
             cancelled: AtomicBool::new(false),
             parsed: Default::default(),
             queue: Mutex::default(),
+            scan_state: Mutex::default(),
+            scan_resumed: Condvar::new(),
             wake: Condvar::new(),
             idle: Condvar::new(),
             snapshot_due: Mutex::default(),
@@ -157,9 +162,34 @@ impl Shared {
 
     pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        {
+            let _scan = self.scan_state.lock();
+            self.scan_resumed.notify_all();
+        }
         let _q = self.queue.lock();
         self.wake.notify_all();
         self.idle.notify_all();
+    }
+
+    pub(crate) fn scan_state(&self) -> Option<IndexScan> {
+        *self.scan_state.lock()
+    }
+
+    pub(crate) fn set_scan_paused(&self, id: TaskId, paused: bool) {
+        let mut state = self.scan_state.lock();
+        let Some(scan) = state.as_mut().filter(|s| s.id == id) else { return };
+        scan.paused = paused;
+        self.scan_resumed.notify_all();
+        drop(state);
+        self.emit_state();
+    }
+
+    fn wait_if_paused(&self) -> parking_lot::MutexGuard<'_, Option<IndexScan>> {
+        let mut state = self.scan_state.lock();
+        while state.is_some_and(|s| s.paused) && !self.is_cancelled() {
+            self.scan_resumed.wait(&mut state);
+        }
+        state
     }
 
     fn is_cancelled(&self) -> bool {
@@ -183,7 +213,12 @@ impl Shared {
             let d = self.data.read();
             (d.file_count, d.symbol_count)
         };
-        self.sink.emit(IdeEvent::IndexState { indexing: self.indexing.load(Ordering::SeqCst), files, symbols });
+        self.sink.emit(IdeEvent::IndexState {
+            scan: self.scan_state(),
+            indexing: self.indexing.load(Ordering::SeqCst),
+            files,
+            symbols,
+        });
     }
 
     // ---------------------------------------------------------------- thread
@@ -631,33 +666,25 @@ impl Shared {
         if task.is_none() && total >= QUIET_SCAN_FILES {
             task = Some(self.start_scan());
         }
+        if let Some(id) = task.filter(|_| total > 0) {
+            *self.scan_state.lock() = Some(IndexScan { id, paused: false });
+            self.emit_state();
+        }
         let update_started = Instant::now();
         let mut laps = ChunkLaps::default();
         {
-            // One streaming parallel pass: parse on `INDEX_POOL` without
-            // per-chunk joins (a straggler file at a join's tail idles every
-            // other core), while parsed files flow to this thread to be
-            // inserted and persisted in batches. `filter` moves into the
-            // parse thread; this thread keeps the outer one.
+            // Wait outside the process-wide pool so a paused project leaves its workers
+            // available to other projects. Results already in flight are still published.
             let filter = self.filter();
             // Bounded: when inserting and persisting fall behind, the parse waits instead
             // of holding the whole project's records (and their bytes) in the channel.
             let (tx, rx) = std::sync::mpsc::sync_channel::<ParsedFile>(2 * SCAN_BATCH);
-            let cancelled = &self.cancelled;
             let mut done = 0usize;
             let mut last_progress = Instant::now();
             let pass_started = Instant::now();
             std::thread::scope(|scope| -> () {
                 scope.spawn(move || {
-                    INDEX_POOL.install(|| {
-                        todo.par_iter().for_each(|&(f, prev_hash)| {
-                            if cancelled.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            let Some(out) = self.parse_found(f, prev_hash, &filter) else { return };
-                            let _ = tx.send(out);
-                        });
-                    });
+                    self.parse_scan_files(&todo, &filter, tx);
                     // `tx` drops here: the consumer's loop ends with the channel.
                 });
                 let mut batch: Vec<ParsedFile> = Vec::with_capacity(SCAN_BATCH);
@@ -691,6 +718,10 @@ impl Shared {
                 }
             });
             laps.extract = pass_started.elapsed();
+        }
+        if task.is_some() && total > 0 {
+            *self.wait_if_paused() = None;
+            self.emit_state();
         }
         if self.is_cancelled() {
             self.end_scan(task);
@@ -780,6 +811,39 @@ impl Shared {
             "index scan completed"
         );
         Some(counts)
+    }
+
+    fn parse_scan_files(
+        &self,
+        todo: &[(&Found, Option<ContentHash>)],
+        filter: &std::sync::Arc<PathFilter>,
+        tx: std::sync::mpsc::SyncSender<ParsedFile>,
+    ) {
+        // Keep one parallel pass on the normal path. On pause, collect only the
+        // unstarted slices and release the pool before waiting for Resume.
+        let mut remaining: Vec<_> = todo.chunks(32).collect();
+        while !remaining.is_empty() {
+            drop(self.wait_if_paused());
+            if self.is_cancelled() {
+                break;
+            }
+            remaining = INDEX_POOL.install(|| {
+                remaining
+                    .into_par_iter()
+                    .filter_map(|chunk| {
+                        if self.scan_state().is_some_and(|scan| scan.paused) {
+                            return Some(chunk);
+                        }
+                        chunk.par_iter().for_each(|&(f, prev_hash)| {
+                            if let Some(out) = self.parse_found(f, prev_hash, filter) {
+                                let _ = tx.send(out);
+                            }
+                        });
+                        None
+                    })
+                    .collect()
+            });
+        }
     }
 
     /// Extracts records in parallel, then publishes them to memory and disk.

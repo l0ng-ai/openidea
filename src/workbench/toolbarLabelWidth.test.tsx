@@ -3,12 +3,12 @@ import { cleanup, render } from "@testing-library/react";
 import { useState } from "react";
 import { useToolbarLabelWidth } from "./toolbarLabelWidth";
 
-function Bar() {
+function Bar({ clipped = false }: { clipped?: boolean }) {
   const [bar, setBar] = useState<HTMLElement | null>(null);
   useToolbarLabelWidth(bar);
   return (
     <header ref={setBar} data-testid="bar">
-      <div data-item="squeezed" />
+      <div data-item="squeezed" style={{ overflowX: clipped ? "hidden" : "visible" }} />
       <div data-item="label">
         <span data-toolbar-label="">freeDebug</span>
       </div>
@@ -33,7 +33,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("leaves a squeezed item the width of its content when dividing the space between labels", () => {
+it.each([
+  ["leaves a squeezed item the width of its content", false, "170px"],
+  ["counts only the visible width of an item clipping its content", true, "198px"],
+])("%s when dividing the space between labels", (_, clipped, expected) => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
     return this.tagName === "HEADER" ? 200 : 0;
   });
@@ -47,7 +50,7 @@ it("leaves a squeezed item the width of its content when dividing the space betw
     return box(this.dataset.item === "label" || this.hasAttribute("data-toolbar-label") ? 100 : 0) as DOMRect;
   });
   vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(() => [box(1)] as unknown as DOMRectList);
-  const { getByTestId } = render(<Bar />);
-  // 200 wide, 30 for the squeezed item, the label item's other content 0: 170 for the label.
-  expect(getByTestId("bar").style.getPropertyValue("--toolbar-label-width")).toBe("170px");
+  const { getByTestId } = render(<Bar clipped={clipped} />);
+  // 200 wide, 30 (clipped: 2) for the squeezed item, the label item's other content 0: the rest for the label.
+  expect(getByTestId("bar").style.getPropertyValue("--toolbar-label-width")).toBe(expected);
 });

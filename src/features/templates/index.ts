@@ -12,7 +12,6 @@ import {
   hasRunConfiguration,
   type MenuGroupContext,
 } from "@/workbench/contributions";
-import { activateSettingsPages } from "./settingsPages";
 import {
   insertLiveTemplate,
   saveAsLiveTemplate,
@@ -113,8 +112,8 @@ const templateProjectTypes: Partial<Record<string, readonly ProjectType[]>> = {
   zig: ["zig"],
   php: ["php"],
   "php-class": ["php"],
-  java: ["maven", "gradle"],
-  kotlin: ["maven", "gradle"],
+  java: ["maven", "gradle", "android"],
+  kotlin: ["maven", "gradle", "android"],
 };
 
 /** New popup / New › entries: the enabled templates ("File" is the project view's own entry), then From Template…. */
@@ -283,7 +282,6 @@ export function activate(): () => void {
     ]),
     registerFileTemplateActions(),
     registerNewMenuGroups(),
-    activateSettingsPages(),
     syncTemplatesFromStorage(),
     watchTemplateProject(),
   ];

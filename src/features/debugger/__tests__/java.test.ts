@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
+import { SERVER_LOG_VM_ARGS } from "@/platform/javaLaunch";
 
 const invoked: Array<[string, unknown[]]> = [];
 let shortenCommandLine: string | null = null;
@@ -134,12 +135,13 @@ describe("Java debugging (java-debug through jdtls)", () => {
 
   it("debugs Spring Boot with coloured console output, as Run does", async () => {
     const boot = { ...app, kind: "spring-boot" };
+    const logs = SERVER_LOG_VM_ARGS.join(" ");
     expect(JSON.parse((await javaLaunchConfig(boot, "/p")).extraJson!).vmArgs).toBe(
-      "-Dspring.output.ansi.enabled=always -Xmx1g",
+      `-Dspring.output.ansi.enabled=always ${logs} -Xmx1g`,
     );
     const own = { ...boot, args: ["-Dspring.output.ansi.enabled=never", ...app.args] };
     expect(JSON.parse((await javaLaunchConfig(own, "/p")).extraJson!).vmArgs).toBe(
-      "-Dspring.output.ansi.enabled=never -Xmx1g",
+      `${logs} -Dspring.output.ansi.enabled=never -Xmx1g`,
     );
   });
 

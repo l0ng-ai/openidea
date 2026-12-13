@@ -102,7 +102,7 @@ export function beforeLaunchBuildConfig(tool: BuildTool, text: string, directory
 export function executeBuildLine(tool: BuildTool, text: string, projectKey?: string | null): boolean {
   const config = buildLineConfig(tool, text, { key: projectKey });
   if (!config) return false;
-  runConfig(config, "run");
+  runConfig(config, "run", tool === "maven");
   pushHistory(tool, text.replace(COMMANDS[tool], "").trim());
   return true;
 }

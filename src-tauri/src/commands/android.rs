@@ -4,7 +4,7 @@ use crate::state::AppState;
 use ide_android::{AndroidDevice, AndroidRunTargets, BootedSimulator, LogcatLine};
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, RequestId};
-use std::path::PathBuf;
+use std::path::Path;
 use tauri::ipc::Channel;
 use tauri::{State, WebviewWindow};
 
@@ -43,15 +43,15 @@ pub async fn android_logcat(
     result
 }
 
-/// The Android SDK of `window`'s project (settings, `local.properties`, environment, default
-/// folder), resolved on each call so a changed setting takes effect; only for a trusted project,
-/// since `local.properties` could otherwise pick the adb that runs.
-fn project_sdk(state: &AppState, window: &WebviewWindow) -> Option<PathBuf> {
-    let project = state.project(window.label()).ok().filter(|p| p.is_trusted() && !p.light)?;
-    let setting = project.settings.effective().languages.android.sdk;
-    ide_android::resolve_sdk(&setting, &project.root, |k| ide_core::process::host_var_os(k))
-        .map(|(dir, _)| dir)
-        .filter(|dir| dir.is_dir())
+/// Runs `f` with the Android SDK of `window`'s project, found on each call so a changed setting
+/// takes effect.
+async fn with_sdk<T: Send + 'static>(
+    state: &AppState,
+    window: &WebviewWindow,
+    f: impl FnOnce(Option<&Path>) -> IdeResult<T> + Send + 'static,
+) -> IdeResult<T> {
+    let project = state.project(window.label()).ok();
+    blocking(move || f(project.and_then(|p| ide_host::android_env::tools_sdk(&p)).as_deref())).await
 }
 
 /// Devices and AVDs for the run device chooser; running AVDs carry their emulator's serial.
@@ -59,8 +59,7 @@ fn project_sdk(state: &AppState, window: &WebviewWindow) -> Option<PathBuf> {
 #[tauri::command]
 #[specta::specta]
 pub async fn android_run_targets(state: State<'_, AppState>, window: WebviewWindow) -> IdeResult<AndroidRunTargets> {
-    let sdk = project_sdk(&state, &window);
-    blocking(move || ide_android::run_targets(sdk.as_deref())).await
+    with_sdk(&state, &window, ide_android::run_targets).await
 }
 
 /// Starts AVD `avd`; `cold_boot` ignores its saved snapshot. Returns once the emulator process
@@ -74,8 +73,7 @@ pub async fn android_launch_avd(
     avd: String,
     cold_boot: bool,
 ) -> IdeResult<()> {
-    let sdk = project_sdk(&state, &window);
-    blocking(move || ide_android::launch_avd(sdk.as_deref(), &avd, cold_boot)).await
+    with_sdk(&state, &window, move |sdk| ide_android::launch_avd(sdk, &avd, cold_boot)).await
 }
 
 /// Why the emulator this IDE last started for `avd` has ended (its last output); `None` while it runs.
@@ -91,8 +89,7 @@ pub async fn android_emulator_exit(avd: String) -> IdeResult<Option<String>> {
 #[tauri::command]
 #[specta::specta]
 pub async fn android_stop_emulator(state: State<'_, AppState>, window: WebviewWindow, serial: String) -> IdeResult<()> {
-    let sdk = project_sdk(&state, &window);
-    blocking(move || ide_android::stop_emulator(sdk.as_deref(), &serial)).await
+    with_sdk(&state, &window, move |sdk| ide_android::stop_emulator(sdk, &serial)).await
 }
 
 /// Wi-Fi debugging: `adb pair` with the pairing code (skipped when `code` is empty), then
@@ -107,8 +104,7 @@ pub async fn android_pair_wifi(
     code: String,
     address: String,
 ) -> IdeResult<Vec<String>> {
-    let sdk = project_sdk(&state, &window);
-    blocking(move || ide_android::pair_wifi(sdk.as_deref(), &pairing_address, &code, &address)).await
+    with_sdk(&state, &window, move |sdk| ide_android::pair_wifi(sdk, &pairing_address, &code, &address)).await
 }
 
 /// Booted iOS Simulators; always empty off macOS.

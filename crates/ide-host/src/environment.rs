@@ -198,7 +198,8 @@ impl Environment {
     /// Reload Environment: reads the login shell again, re-applies the project's `remoteEnv`
     /// and loads its direnv environment again (`root`, a trusted project). Blocking (it runs
     /// the shell and direnv); children already running keep their environment.
-    pub fn reload(&self, root: Option<&Path>, sink: &SharedSink) -> IdeResult<EnvReloaded> {
+    /// `follow` updates what derives from it (the Android SDK) before the changes are listed.
+    pub fn reload(&self, root: Option<&Path>, sink: &SharedSink, follow: impl FnOnce()) -> IdeResult<EnvReloaded> {
         let vars = || -> Vec<_> {
             match root {
                 Some(root) => ide_core::process::host_vars_in(root).collect(),
@@ -232,6 +233,7 @@ impl Environment {
         if let Some(root) = root {
             self.load_direnv(root, sink, false);
         }
+        follow();
         let after = vars();
         Ok(EnvReloaded { changed: changed_names(&before, &after), devcontainer, shell_read })
     }

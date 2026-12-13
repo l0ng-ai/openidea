@@ -76,6 +76,7 @@ import { registerGoActions } from "./goActions";
 import { registerSwiftPackageActions } from "./swiftpmActions";
 import { registerCocoaPodsActions } from "./cocoapodsActions";
 import { registerRunTabActions } from "./runTabs";
+import { invalidateCargoTargets } from "./cargoTargets";
 import { invalidateGoModules } from "./goModules";
 import { invalidatePythonPackages } from "./pythonPackages";
 import { RunWidget } from "./RunWidget";
@@ -122,6 +123,7 @@ import { openAndroidPairDialog } from "./AndroidPairDialog";
 import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
 import { cmakeConfigureConfigs, cmakeDebugUnavailable, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
+import { makeGutter } from "./makeGutter";
 import { npmGutter } from "./npmGutter";
 import { syncClangdDatabase } from "./clangdDatabase";
 import { launchSettingsGutter } from "./launchSettingsGutter";
@@ -494,16 +496,18 @@ function configFromArg(arg: unknown): RunConfig | undefined {
   if (typeof arg === "string") return useRun.getState().configs.find((c) => c.id === arg);
   if (!arg || typeof arg !== "object") return undefined;
   if ("config" in arg) {
-    const { config, temporary, saved, select } = arg as {
+    const { config, temporary, saved, select, mavenGoal } = arg as {
       config: RunConfig;
       temporary?: boolean;
       saved?: boolean;
       select?: boolean;
+      mavenGoal?: boolean;
     };
-    // `saved`: a rerun launches the configuration as saved now, edited since it started.
-    if (saved) return useRun.getState().configs.find((c) => c.id === config.id) ?? config;
+    // Maven reruns keep the arguments chosen at launch, including a tool-window goal's profiles.
+    if (saved)
+      return config.kind === "maven" ? config : (useRun.getState().configs.find((c) => c.id === config.id) ?? config);
     // `select: false` (a tool-window goal run): the temporary configuration doesn't become selected.
-    return temporary ? adoptTemporary(config, select) : config;
+    return temporary ? adoptTemporary(config, select, mavenGoal) : config;
   }
   return arg as RunConfig;
 }
@@ -776,6 +780,7 @@ export function activate(): () => void {
       for (const root of before) if (!after.includes(root)) void cleanupRemovedProject(root);
     }),
     registerEditorContribution({ id: "run.targets", order: 55, extensions: runGutter }),
+    registerEditorContribution({ id: "run.makeTargets", order: 58, extensions: makeGutter }),
     registerEditorContribution({ id: "run.npmScripts", order: 58, extensions: npmGutter }),
     registerEditorContribution({ id: "run.markdownCommands", order: 58, extensions: markdownCommandGutter }),
     registerEditorContribution({ id: "run.launchSettings", order: 58, extensions: launchSettingsGutter }),
@@ -1225,6 +1230,7 @@ export function activate(): () => void {
         when: "projectOpen",
         run: () => {
           clearRuntimeCache();
+          invalidateCargoTargets();
           return loadConfigs();
         },
       },
@@ -1458,7 +1464,10 @@ export function activate(): () => void {
       },
     ]),
     onIdeEvent("runExited", (e) => onRunExited(e.run, e.code)),
-    onIdeEvent("projectRootsChanged", scheduleReload),
+    onIdeEvent("projectRootsChanged", () => {
+      invalidateCargoTargets();
+      scheduleReload();
+    }),
     // Lets other title items follow the selected configuration (e.g. Build targets the selected run configuration).
     (() => {
       const syncBuildTarget = () => {
@@ -1507,6 +1516,7 @@ export function activate(): () => void {
         const wasRemote = !!prevLocation && parseRemoteLocation(prevLocation) !== null;
         prevLocation = nextLocation;
         resetRuns(!wasRemote);
+        invalidateCargoTargets();
         useStackTraces.setState({ tabs: [], dialog: null });
         void loadDeviceProviders();
         if (s.project) void loadConfigs();
@@ -1546,6 +1556,11 @@ export function activate(): () => void {
       const paths = [...e.created, ...e.modified, ...e.removed];
       // A file that moved or was deleted leaves its context configuration behind.
       dropStaleContextConfigs(e.removed);
+      if (
+        paths.some((p) => /(?:^|\/)(?:Cargo\.toml|rust-toolchain(?:\.toml)?|\.cargo\/config(?:\.toml)?)$/.test(p)) ||
+        [...e.created, ...e.removed].some((p) => p.endsWith(".rs"))
+      )
+        invalidateCargoTargets();
       if (paths.some((p) => /(?:^|\/)go\.(?:mod|work)$/.test(p))) invalidateGoModules();
       if (paths.some((p) => p.endsWith("/__init__.py"))) invalidatePythonPackages();
       if (paths.some((p) => CONFIG_FILES.test(p))) scheduleReload();

@@ -175,10 +175,35 @@ ASP.NET Core 的路由也会建立索引，来源是声明路由的 C# 文件和
 
 导航读取本地源码和模块配置，包括未保存的修改。暂不支持自定义源码目录、组合或别名注解、继承映射、动态映射路径、`@RequestLine`、Ant/正则路径模式和运行时服务发现。
 
+## 响应处理脚本
+
+请求之后可以运行 JavaScript 处理脚本（JetBrains HTTP Client 的子集）：
+
+```http
+POST {{auth_domain}}/api/v1/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=password&username={{auth_login}}&password={{auth_password}}
+
+> {%
+    client.test("Request executed successfully", function() {
+        client.assert(response.status === 201, "Response status is not 201");
+    });
+    client.global.set("access_token", response.body.access_token);
+%}
+
+### next
+GET https://api.example.com/v1/features
+Authorization: Bearer {{access_token}}
+```
+
+脚本中支持：`client.global.set` / `get` / `clear` / `clearAll` / `isEmpty`、`client.test`、`client.assert`、`client.log`、`client.exit`、`console.log`，以及 `response.status`、`response.body`（JSON 内容类型时解析为对象）、`response.headers.valueOf` / `valuesOf`、`response.contentType.mimeType` / `charset`。内联 `> {% … %}` 和 `> file.js` 都可以。全局变量在项目会话内有效（关闭项目或重启 IDE 后清空），查找顺序是环境变量 → 全局变量 → 文件 `@vars`。
+
 ## 暂不支持
 
-- JavaScript 响应处理脚本（`> {% ... %}`、`> handler.js`）和请求前脚本。处理脚本行能被识别，但会跳过。
+- 请求前脚本（`< {% … %}`）。
 - 用 `>>` / `>>!` 保存响应，以及 `<>` 引用之前的响应（会跳过）。
 - 在 `.http` 文件中发送 WebSocket、gRPC 和 GraphQL 请求。GraphQL 在 `.graphql` 文件中有单独的支持。
 - 按请求配置 SSL、客户端证书、关闭重定向和 Cookie 存储。
 - 与 cURL 互相转换。
+- XML 的 DOM API、Crypto API、shell `exec`、ES 模块 `import`，以及服务工具窗口中的测试标签页。

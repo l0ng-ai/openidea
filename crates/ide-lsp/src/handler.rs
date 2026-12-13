@@ -422,6 +422,11 @@ impl ClientHandler {
         else {
             return;
         };
+        // Problems of a Git revision's text the file is swapped to (diff navigation) belong to
+        // no document the user edits: the working copy's come again once it is put back.
+        if mgr.revision_diagnostics(&path, params.version) {
+            return;
+        }
         mgr.forget_document_symbols(Some(&path));
         if self.server.redirect_transient_diagnostics(&path, self.generation, params.version, &mut params.diagnostics) {
             return;
@@ -798,6 +803,9 @@ impl Handler for ClientHandler {
             }
             crate::spring_aop::CHANGED if self.server.is_live(self.generation) => {
                 mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringAopMarkers })
+            }
+            crate::spring_events::CHANGED if self.server.is_live(self.generation) => {
+                mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringEventMarkers })
             }
             "window/showMessage" => self.show_message(&mgr, &params),
             "metals/executeClientCommand" => {

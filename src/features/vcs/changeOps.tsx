@@ -1,5 +1,5 @@
 /** Local change operations: commit, rollback, add, stash. */
-import { useEffect, useId, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import type { CommitApplyKind, CommitSelection, FileStatus, Stash } from "@/bindings";
 import { attachDocument } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
@@ -7,9 +7,10 @@ import { call, commands, IpcError, isTauri } from "@/platform/ipc";
 import { Button, Checkbox, Dialog, Input, Radio, T } from "@/ui";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { upsertTaskSoon } from "@/workbench/tasks";
+import { deleteNotice, deleteToTrash } from "@/workbench/trashDelete";
 import { groupOf, remainingOverrides, renamedFromPath } from "./changes";
 import { runCommitChecks, runCommitModifications, syncCommitEdits } from "./commitChecks";
-import { contributedCheckProblems, currentPlan, selectionOf } from "./commitSelection";
+import { commitTargetsGit, contributedCheckProblems, currentPlan, selectionOf } from "./commitSelection";
 import {
   captureCommitDraft,
   keepMessageAfterCommit,
@@ -23,6 +24,7 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import { useTodoSettings } from "@/platform/todo";
 import { todoFilterSelection } from "@/platform/todoFilterSelection";
 import { notifyFileOperation } from "@/platform/fileOps";
+import { hostTrash } from "@/platform/trash";
 import { useProject } from "@/platform/project";
 import { confirmDialog, openDialog } from "./dialogs";
 import { validateBranchName } from "./branchOps";
@@ -161,7 +163,7 @@ async function runCommitOperation(
   requireSyncChecks = false,
 ): Promise<CommittedRepository[] | undefined> {
   const { amend, amendPreview, operation: active } = useCommit.getState();
-  if (active || (amend && amendPreview?.status === "loading")) return;
+  if (active || (amend && (amendPreview?.status === "loading" || !commitTargetsGit()))) return;
   useCommit.setState({ operation });
   // The checks, hooks and commit show as one background task in the status bar, as in IDEA.
   const task = operation === "commit" ? { id: `vcs.commit:${++commitTaskSeq}`, title: tx("Committing…") } : null;
@@ -231,6 +233,14 @@ async function prepareAndCommit(
       group: "vcs",
       level: "warning",
       title: "Staged repositories changed. Review the commit selection and try again.",
+    });
+    return undefined;
+  }
+  if (amend && plan.repositories.length && !plan.repositories.some((repo) => vcsKindOf(repo) === "git")) {
+    notifications().notify({
+      group: "vcs",
+      level: "warning",
+      title: "The repository for the amend target has changed.",
     });
     return undefined;
   }
@@ -499,11 +509,12 @@ function finishCommitDraft(
   });
 }
 
-/** Delete… on unversioned files in the Changes view, as in IDEA: they move to the Trash. */
 /** Delete… in the Changes view: moves the files to the Trash (a tracked file then shows as deleted). */
 export async function deleteFiles(paths: readonly string[]) {
   if (!paths.length) return;
   const question = paths.length === 1 ? tx`Delete '${baseName(paths[0]!)}'?` : tx`Delete ${paths.length} items?`;
+  const trash = await hostTrash();
+  const permanently = trash === "none";
   const ok = await confirmDialog({
     title: "Delete",
     okLabel: "Delete",
@@ -511,18 +522,27 @@ export async function deleteFiles(paths: readonly string[]) {
     message: (
       <>
         {question}
-        <br />
-        <T>Items are moved to the Trash.</T>
+        {deleteNotice(trash).map((line) => (
+          <Fragment key={line}>
+            <br />
+            {line}
+          </Fragment>
+        ))}
       </>
     ),
   });
   if (!ok) return;
   await runOp("Delete", async () => {
-    for (const path of paths) {
-      // oxlint-disable-next-line no-await-in-loop -- deletes and their notifications are issued per path so the UI reports them in selection order
-      await call(commands.fsDelete(path));
-      notifyFileOperation({ kind: "deleted", paths: [path] });
-    }
+    const { failed } = await deleteToTrash(
+      paths,
+      async (path, permanent) => {
+        await call(commands.fsDelete(path, permanent));
+        notifyFileOperation({ kind: "deleted", paths: [path] });
+      },
+      permanently,
+    );
+    if (failed.length)
+      throw new Error(failed.map(({ path, error }) => `${baseName(path)}: ${errorMessage(error)}`).join("\n"));
   });
 }
 

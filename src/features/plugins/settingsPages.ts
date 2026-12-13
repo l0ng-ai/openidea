@@ -52,6 +52,7 @@ const VIEW_ONLY_POINTS: ReadonlyArray<[string, string]> = [
   ["customEditors", "Editors"],
   ["editorPanels", "Editor Panels"],
   ["overlays", "Overlays"],
+  ["progressBar", "Progress Bars"],
   ["dialogs", "Dialogs"],
   ["runConfigTypes", "Run Configuration Types"],
   ["runAnything", "Run Anything"],

@@ -1,8 +1,6 @@
 /** Shared controls of the interpreter / toolchain settings pages. */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { Icon, IconButton, Input, Popup, Select, Spinner, type SelectOption } from "@/ui";
-import { SelectListbox } from "@/ui/Select";
-import { isImeKey } from "@/platform/ime";
+import { useEffect, useMemo, useState } from "react";
+import { EditableCombo, IconButton, Select, Spinner, type SelectOption } from "@/ui";
 import type { IconName } from "@/ui/icons";
 import { useProject } from "@/platform/project";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -136,7 +134,7 @@ export function SdkField({
   const field = (
     <span className={styles.sdkField}>
       {validate ? (
-        <EditableSdkCombo
+        <EditableCombo
           value={value}
           options={options}
           onChange={choose}
@@ -203,108 +201,6 @@ function useSdkProblem(value: string, validate?: (path: string) => Promise<strin
     };
   }, [value, validate]);
   return value && problem?.value === value ? problem.text : null;
-}
-
-/**
- * The text field of IDEA's editable combo: Enter, blur or a paste commits the typed path (trimmed;
- * empty is the empty choice), Escape restores the saved one, ↑ / ↓ and the chevron open the list.
- */
-function EditableSdkCombo({
-  value,
-  options,
-  onChange,
-  placeholder,
-  invalid,
-  ...aria
-}: {
-  value: string;
-  options: SelectOption[];
-  onChange: (value: string) => void;
-  placeholder: string;
-  invalid: boolean;
-  "aria-label": string;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  const anchor = useRef<HTMLSpanElement>(null);
-  const pasted = useRef(false);
-  const commit = (text: string | null) => {
-    setDraft(null);
-    const next = text?.trim();
-    if (next !== undefined && next !== value) onChange(next);
-  };
-  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (isImeKey(e.nativeEvent)) return;
-    if (e.key === "Enter") {
-      e.preventDefault();
-      commit(draft);
-    } else if (e.key === "Escape" && draft !== null) {
-      // Only an edit is undone here; an untouched field lets Escape close the dialog.
-      e.preventDefault();
-      e.stopPropagation();
-      setDraft(null);
-    } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.altKey) {
-      e.preventDefault();
-      commit(draft);
-      setOpen(true);
-    }
-  };
-  return (
-    <span ref={anchor} className={styles.sdkCombo}>
-      <Input
-        mono
-        className={styles.sdkComboInput}
-        invalid={invalid}
-        value={draft ?? value}
-        placeholder={placeholder}
-        role="combobox"
-        aria-expanded={open}
-        aria-autocomplete="none"
-        aria-label={aria["aria-label"]}
-        onChange={(e) => {
-          if (pasted.current) {
-            pasted.current = false;
-            commit(e.target.value);
-          } else setDraft(e.target.value);
-        }}
-        onPaste={() => (pasted.current = true)}
-        onBlur={() => !open && commit(draft)}
-        onKeyDown={onKeyDown}
-      />
-      <button
-        type="button"
-        tabIndex={-1}
-        className={styles.sdkComboArrow}
-        aria-label={tx("Show list")}
-        // Keeps focus (and the draft) in the text field.
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => {
-          if (!open) commit(draft);
-          setOpen(!open);
-        }}
-      >
-        <Icon name="chevron-down" size={14} />
-      </button>
-      <Popup
-        open={open}
-        onClose={() => setOpen(false)}
-        anchor={anchor}
-        matchWidth
-        role="presentation"
-        className={styles.sdkComboPopup}
-      >
-        <SelectListbox
-          value={value}
-          options={options}
-          aria-label={aria["aria-label"]}
-          onChoose={(v) => {
-            setOpen(false);
-            onChange(v);
-          }}
-        />
-      </Popup>
-    </span>
-  );
 }
 
 /** Feature release of a JDK version string: `21.0.3` → 21, `1.8.0_392` → 8. */

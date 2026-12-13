@@ -196,6 +196,23 @@ describe("rolling back to a message", () => {
     await waitFor(() => expect(ipc.rollback).toHaveBeenCalledExactlyOnceWith(task.id, 0, true));
     expect(composerDraft(task.id).text).toBe("Original message");
   });
+
+  it("labels an expired file checkpoint and keeps a later turn available", async () => {
+    const transcript = [...entries, { ...entries[0]!, text: "Follow up" } as AgentEntry, entries[1]!];
+    useAgents.setState({
+      tasks: new Map([[task.id, { ...task, expiredCheckpoints: { baseline: true, turns: 1 } }]]),
+      entries: new Map([[task.id, transcript]]),
+    });
+    render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+    const unavailable = await screen.findByRole("button", {
+      name: "File rollback is unavailable because this checkpoint expired.",
+    });
+    expect(unavailable).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Roll Back to Here" })).toBeEnabled();
+    await userEvent.click(unavailable);
+    expect(ipc.rollback).not.toHaveBeenCalled();
+    expect(useAgents.getState().entries.get(task.id)).toEqual(transcript);
+  });
 });
 
 async function edit() {

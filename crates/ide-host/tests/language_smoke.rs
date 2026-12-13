@@ -374,7 +374,7 @@ impl Smoke {
         let (_, target) = self.locate(to).await;
         let want = self.path(to.file);
         self.retry("go to definition", self.warm_up, || async {
-            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition).await;
+            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition, Some(true)).await;
             match &found {
                 Ok(locs) if locs.iter().any(|l| *l.path == *want && l.range.start.line == target.line) => Ok(()),
                 _ => Err(found),
@@ -805,7 +805,7 @@ impl Smoke {
     async fn library_definition(&self, from: At) {
         let (doc, pos) = self.locate(from).await;
         self.retry("go to a library's definition", self.warm_up, || async {
-            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition).await;
+            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition, Some(true)).await;
             match &found {
                 Ok(locs) if !locs.is_empty() && locs.iter().all(|l| !l.path.starts_with(&self.root)) => Ok(()),
                 _ => Err(found.map(|l| l.into_iter().map(|l| l.path).collect::<Vec<_>>())),
@@ -920,8 +920,10 @@ async fn multimodule(language: &'static str, m: Modules, test: &'static str) {
     smoke.library_definition(m.library).await;
     let (symbol, to, files) = m.rename;
     smoke.rename(symbol, to, files).await;
-    ops::doc::doc_save_all(&smoke.host, WINDOW)
-        .await
+    smoke
+        .host
+        .project(WINDOW)
+        .and_then(|project| project.documents.save_all())
         .unwrap_or_else(|e| smoke.fail("rename", format_args!("saving: {e}")));
     for file in files {
         let on_disk = std::fs::read_to_string(smoke.path(file)).unwrap();

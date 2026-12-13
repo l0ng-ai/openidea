@@ -13,7 +13,7 @@ import { showVimActionList, VimActionListOverlay } from "./ActionList";
 import { vimKeyClaim } from "./conflicts";
 import { loadRcFile } from "./rcFile";
 import { setVimEnabled, syncVimSettingsFromStorage, useVimSettings } from "./settings";
-import { activateSettingsPages, VIM_SETTINGS_PAGE } from "./settingsPages";
+import { VIM_SETTINGS_PAGE } from "./settingsPages";
 import { VimStatus } from "./VimStatus";
 
 type Engine = typeof import("./engine");
@@ -68,7 +68,6 @@ export function activate(): () => void {
     unsubscribe,
     syncVimSettingsFromStorage(),
     registerKeyClaim(vimKeyClaim(() => useVimSettings.getState())),
-    activateSettingsPages(),
     registerOverlay({ id: "vim.actionList", component: VimActionListOverlay }),
     registerStatusItem({
       id: "vim.mode",

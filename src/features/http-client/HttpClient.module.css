@@ -230,3 +230,9 @@
 .matchCurrent {
   background: var(--bg-search-match-current);
 }
+.headers .statusOk {
+  color: var(--success);
+}
+.headers .statusError {
+  color: var(--danger);
+}

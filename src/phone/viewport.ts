@@ -4,17 +4,20 @@
  * keyboard; instead the page takes the visible height, so the workbench lays out above it.
  */
 export function installPhoneViewport(win: Window = window): () => void {
-  const meta = win.document.querySelector('meta[name="viewport"]');
-  meta?.setAttribute(
-    "content",
-    "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover",
-  );
   const root = win.document.documentElement;
   const vv = win.visualViewport;
   if (!vv) return () => {};
   const fit = () => {
-    const full = Math.max(win.innerHeight, win.screen?.height ?? 0);
-    const keyboard = full - vv.height > 120;
+    // iOS keeps screen dimensions in portrait order even after the webview rotates.
+    // Android can resize innerHeight itself when the keyboard opens.
+    const screen = win.screen;
+    const screenHeight = win.innerWidth === screen.height ? screen.width : screen.height;
+    const full = Math.max(win.innerHeight, screenHeight);
+    // With a hardware keyboard iOS still shows a short accessory bar over the bottom edge.
+    let active = win.document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    const editing = !!active?.matches("input, textarea, [contenteditable=true]");
+    const keyboard = full - vv.height > 120 || (editing && vv.height < win.innerHeight - 1);
     // On iOS the first visualViewport measurement can still exclude the safe areas.
     // Pinning that height in pixels leaves the webview short even after viewport-fit takes effect.
     const height = keyboard ? `${Math.round(vv.height)}px` : "100vh";

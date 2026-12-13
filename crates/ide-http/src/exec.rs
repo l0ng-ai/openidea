@@ -81,9 +81,10 @@ pub fn prepare(
     file_vars: &[(String, String)],
     envs: &Environments,
     env: Option<&str>,
+    globals: &std::collections::HashMap<String, String>,
     base_dir: Option<&Path>,
 ) -> IdeResult<PreparedRequest> {
-    let resolver = Resolver { file_vars, env: envs.variables(env), env_first: env.is_some() };
+    let resolver = Resolver { file_vars, env: envs.variables(env), globals, env_first: env.is_some() };
     let mut missing = BTreeSet::new();
     let url = resolver.substitute(&raw.block.url, &mut missing);
     let mut substitute = |text: &str| resolver.substitute(text, &mut missing);
@@ -353,6 +354,7 @@ pub async fn execute(req: &PreparedRequest, cancel: &CancellationToken) -> IdeRe
 mod tests {
     use super::*;
     use crate::parse::parse;
+    use std::collections::HashMap;
 
     #[test]
     fn prepares_with_env_and_includes() {
@@ -360,7 +362,7 @@ mod tests {
         std::fs::write(tmp.path().join("body.json"), "{\"id\": \"{{id}}\"}\n").unwrap();
         let f = parse("@id = 7\nPOST {{host}}/items\nAuthorization: Bearer {{token}}\n\n< ./body.json\n");
         let envs = Environments::from_json(r#"{"dev":{"host":"https://api.test","token":"abc"}}"#, "").unwrap();
-        let p = prepare(&f.requests[0], &f.variables, &envs, Some("dev"), Some(tmp.path())).unwrap();
+        let p = prepare(&f.requests[0], &f.variables, &envs, Some("dev"), &HashMap::new(), Some(tmp.path())).unwrap();
         assert_eq!(p.url, "https://api.test/items");
         assert_eq!(p.headers, vec![("Authorization".into(), "Bearer abc".into())]);
         // Included files are inserted verbatim (no substitution inside them).
@@ -373,7 +375,7 @@ mod tests {
         let envs =
             Environments::from_json(r#"{"$shared":{"host":"shared","name":"none"},"dev":{"host":"dev.test"}}"#, "")
                 .unwrap();
-        let url = |env| prepare(&f.requests[0], &f.variables, &envs, env, None).unwrap().url;
+        let url = |env| prepare(&f.requests[0], &f.variables, &envs, env, &HashMap::new(), None).unwrap().url;
         assert_eq!(url(Some("dev")), "http://dev.test/v1/x?env=none");
         // No environment: the file's value wins over `$shared`.
         assert_eq!(url(None), "http://localhost:8080/v1/x?env=none");
@@ -393,18 +395,19 @@ mod tests {
             ("X-Other: Basic bob secret", "Basic bob secret"),
         ] {
             let f = parse(&format!("GET https://api.test/\n{header}\n"));
-            let p = prepare(&f.requests[0], &f.variables, &envs, Some("dev"), None).unwrap();
+            let p = prepare(&f.requests[0], &f.variables, &envs, Some("dev"), &HashMap::new(), None).unwrap();
             assert_eq!(p.headers[0].1, sent, "{header}");
         }
         let f = parse("GET https://api.test/\nAuthorization: Basic {{user}} {{nope}}\n");
-        let err = prepare(&f.requests[0], &f.variables, &envs, Some("dev"), None).unwrap_err();
+        let err = prepare(&f.requests[0], &f.variables, &envs, Some("dev"), &HashMap::new(), None).unwrap_err();
         assert!(err.message.contains("nope"), "{}", err.message);
     }
 
     #[test]
     fn reports_unresolved_variables() {
         let f = parse("GET https://{{host}}/x\n");
-        let err = prepare(&f.requests[0], &f.variables, &Environments::default(), None, None).unwrap_err();
+        let err =
+            prepare(&f.requests[0], &f.variables, &Environments::default(), None, &HashMap::new(), None).unwrap_err();
         assert!(err.message.contains("host"), "{}", err.message);
     }
 
@@ -413,14 +416,14 @@ mod tests {
         let f = parse(
             "POST https://api.test/upload\nContent-Type: multipart/form-data; boundary=xyz\n\n--xyz\nfield\n--xyz--\n",
         );
-        let p = prepare(&f.requests[0], &f.variables, &Environments::default(), None, None).unwrap();
+        let p = prepare(&f.requests[0], &f.variables, &Environments::default(), None, &HashMap::new(), None).unwrap();
         assert_eq!(p.body, Some("--xyz\r\nfield\r\n--xyz--".into()));
     }
 
     #[test]
     fn non_multipart_bodies_join_lines_with_lf() {
         let f = parse("POST https://api.test/x\nContent-Type: application/json\n\n{\n\"a\": 1\n}\n");
-        let p = prepare(&f.requests[0], &f.variables, &Environments::default(), None, None).unwrap();
+        let p = prepare(&f.requests[0], &f.variables, &Environments::default(), None, &HashMap::new(), None).unwrap();
         assert_eq!(p.body, Some("{\n\"a\": 1\n}".into()));
     }
 
@@ -442,7 +445,8 @@ mod tests {
             let f = parse(&format!(
                 "POST https://api.test/x\nContent-Type: Application/X-WWW-Form-Urlencoded; charset=UTF-8\n\n{body}\n"
             ));
-            let p = prepare(&f.requests[0], &f.variables, &envs, Some("dev"), Some(tmp.path())).unwrap();
+            let p =
+                prepare(&f.requests[0], &f.variables, &envs, Some("dev"), &HashMap::new(), Some(tmp.path())).unwrap();
             assert_eq!(p.body, Some(sent.into()), "{body:?}");
         }
     }
@@ -450,7 +454,7 @@ mod tests {
     #[test]
     fn relative_urls_use_the_host_header() {
         let f = parse("GET /status\nHost: localhost:9000\n");
-        let p = prepare(&f.requests[0], &f.variables, &Environments::default(), None, None).unwrap();
+        let p = prepare(&f.requests[0], &f.variables, &Environments::default(), None, &HashMap::new(), None).unwrap();
         assert_eq!(p.url, "http://localhost:9000/status");
     }
 
@@ -458,7 +462,7 @@ mod tests {
     fn urls_without_a_scheme_default_to_http() {
         let url = |text: &str| {
             let f = parse(text);
-            prepare(&f.requests[0], &f.variables, &Environments::default(), None, None).unwrap().url
+            prepare(&f.requests[0], &f.variables, &Environments::default(), None, &HashMap::new(), None).unwrap().url
         };
         assert_eq!(url("GET localhost:8080/health\n"), "http://localhost:8080/health");
         assert_eq!(
@@ -557,11 +561,14 @@ mod tests {
         );
         let input =
             crate::RunInput { text: &text, index: 0, file: Some(&file), root: Some(tmp.path()), env: Some("dev") };
-        let exchange =
-            tokio::time::timeout(std::time::Duration::from_secs(5), crate::run(input, &CancellationToken::new()))
-                .await
-                .unwrap()
-                .unwrap();
+        let exchange = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            crate::run(input, &HashMap::new(), &CancellationToken::new()),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .0;
         let expected = r#"{"id":123456789012345678901234567890,"amount":1.0000000000000000002,"tiny":1e-400}"#;
         let (headers, body) = server.await.unwrap();
         assert_eq!(headers.lines().next().unwrap(), "POST /echo?id=123456789012345678901234567890 HTTP/1.1");
@@ -784,7 +791,7 @@ mod tests {
             "GET http://127.0.0.1:{port}/api/get/html?\n    firstname=John&\n    lastname=Doe&\n    town=Freetown\nAccept: */*\n"
         );
         let input = crate::RunInput { text: &text, index: 0, file: None, root: None, env: None };
-        let exchange = crate::run(input, &CancellationToken::new()).await.unwrap();
+        let exchange = crate::run(input, &HashMap::new(), &CancellationToken::new()).await.unwrap().0;
         let (head, _) = &server.await.unwrap()[0];
         assert_eq!(
             head.lines().next().unwrap(),

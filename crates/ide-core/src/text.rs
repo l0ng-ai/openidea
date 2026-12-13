@@ -319,7 +319,7 @@ pub struct OutlineItem {
     pub flavor: Option<TypeFlavor>,
 }
 
-/// Fuzzy-match highlight: indices (in chars of the displayed string) that matched.
+/// Fuzzy-match highlight: indices (UTF-16 units of the displayed string) that matched.
 pub type MatchIndices = Vec<u32>;
 
 #[cfg(test)]

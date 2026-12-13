@@ -205,3 +205,133 @@ fn each_window_of_a_shared_project_gets_agent_events() {
         host.close_project(DESKTOP);
     });
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn joining_an_open_project_keeps_its_untitled_buffer_of_the_same_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let (root_a, root_b) = (base.join("a"), base.join("b"));
+    std::fs::create_dir_all(&root_a).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
+    let (host, _seen) = host(&base.join("app"));
+    let draft = |text: &str| ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: text.into() }] };
+
+    let a = host.open_project("w1", &root_a).unwrap();
+    let a_doc = a.documents.open_untitled(None).unwrap();
+    a.documents.edit(a_doc.id, a_doc.version, draft("draft of A")).unwrap();
+    let b = host.open_project("w2", &root_b).unwrap();
+    let b_doc = b.documents.open_untitled(None).unwrap();
+    b.documents.edit(b_doc.id, b_doc.version, draft("draft of B")).unwrap();
+    assert_eq!(a_doc.path, b_doc.path, "both are untitled:Untitled-1");
+    assert!(!Arc::ptr_eq(&a, &b));
+
+    let joined = host.open_project("w1", &root_b).unwrap();
+    assert!(Arc::ptr_eq(&joined, &b), "w1 joined w2's project");
+    let after = b.documents.snapshot(b_doc.id).unwrap();
+    assert_eq!(after.text, "draft of B", "w2's draft must not be replaced by the joining window's");
+    let mut buffers = b.documents.untitled_buffers();
+    buffers.sort_by(|x, y| x.0.cmp(&y.0));
+    assert_eq!(
+        buffers,
+        vec![
+            ("untitled:Untitled-1".to_owned(), "draft of B".to_owned(), true),
+            ("untitled:Untitled-2".to_owned(), "draft of A".to_owned(), true),
+        ]
+    );
+    host.close_project("w1");
+    host.close_project("w2");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_switching_between_desktop_projects_keeps_their_untitled_buffers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let (root_a, root_b) = (base.join("a"), base.join("b"));
+    std::fs::create_dir_all(&root_a).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
+    let (host, _seen) = host(&base.join("app"));
+    let draft = |text: &str| ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: text.into() }] };
+
+    let a = host.open_project(DESKTOP, &root_a).unwrap();
+    let a_doc = a.documents.open_untitled(None).unwrap();
+    a.documents.edit(a_doc.id, a_doc.version, draft("draft of A")).unwrap();
+    let b = host.open_project("project-1", &root_b).unwrap();
+    let b_doc = b.documents.open_untitled(None).unwrap();
+    b.documents.edit(b_doc.id, b_doc.version, draft("draft of B")).unwrap();
+
+    assert!(Arc::ptr_eq(&host.open_project(PHONE, &root_a).unwrap(), &a));
+    assert!(Arc::ptr_eq(&host.open_project(PHONE, &root_b).unwrap(), &b));
+    assert_eq!(b.documents.snapshot(b_doc.id).unwrap().text, "draft of B");
+    assert_eq!(a.documents.untitled_buffers(), vec![("untitled:Untitled-1".to_owned(), "draft of A".to_owned(), true)]);
+    assert_eq!(b.documents.untitled_buffers(), vec![("untitled:Untitled-1".to_owned(), "draft of B".to_owned(), true)]);
+    host.close_project(PHONE);
+    host.close_project(DESKTOP);
+    host.close_project("project-1");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_light_edit_window_joining_an_open_project_keeps_its_untitled_buffer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let root_b = base.join("b");
+    std::fs::create_dir_all(&root_b).unwrap();
+    let (host, _seen) = host(&base.join("app"));
+    let draft = |text: &str| ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: text.into() }] };
+
+    let light = host.open_light_empty("w1").unwrap();
+    let light_doc = light.documents.open_untitled(None).unwrap();
+    light.documents.edit(light_doc.id, light_doc.version, draft("draft of the LightEdit window")).unwrap();
+    let b = host.open_project("w2", &root_b).unwrap();
+    let b_doc = b.documents.open_untitled(None).unwrap();
+    b.documents.edit(b_doc.id, b_doc.version, draft("draft of B")).unwrap();
+
+    let opened = ops::project::open_project(&host, "w1", root_b.clone()).await.unwrap();
+    assert!(Arc::ptr_eq(&host.project("w1").unwrap(), &b));
+    let renamed = opened.carried_untitled.unwrap();
+    assert_eq!(renamed["untitled:Untitled-1"], "untitled:Untitled-2");
+    assert_eq!(b.documents.snapshot(b_doc.id).unwrap().text, "draft of B");
+    let mut buffers = b.documents.untitled_buffers();
+    buffers.sort_by(|x, y| x.0.cmp(&y.0));
+    assert_eq!(
+        buffers,
+        vec![
+            ("untitled:Untitled-1".to_owned(), "draft of B".to_owned(), true),
+            ("untitled:Untitled-2".to_owned(), "draft of the LightEdit window".to_owned(), true),
+        ]
+    );
+    let carried = ops::doc::doc_open_untitled(&host, "w1", Some(renamed["untitled:Untitled-1"].clone())).await.unwrap();
+    assert_ne!(carried.id, light_doc.id);
+    assert_ne!(carried.id, b_doc.id);
+    assert_eq!(carried.text, "draft of the LightEdit window");
+    assert!(carried.dirty);
+    assert!(ops::project::open_project(&host, "w1", root_b).await.unwrap().carried_untitled.is_none());
+    ops::doc::doc_close(&host, "w1", carried.id).await.unwrap();
+    assert!(b.documents.snapshot(carried.id).is_err(), "the carried tab owns the only reference");
+    assert_eq!(b.documents.snapshot(b_doc.id).unwrap().text, "draft of B");
+    host.close_project("w1");
+    host.close_project("w2");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_open_failure_keeps_the_source_draft() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let source = project_root(&tmp);
+    let destination = base.join("destination");
+    std::fs::create_dir(&destination).unwrap();
+    let app = base.join("app");
+    let (host, _) = host(&app);
+    let active = host.open_project(DESKTOP, &source).unwrap();
+    let doc = active.documents.open_untitled(None).unwrap();
+    let edit = ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "source draft".into() }] };
+    active.documents.edit(doc.id, doc.version, edit).unwrap();
+
+    let hash = blake3::hash(destination.to_string_lossy().as_bytes()).to_hex();
+    std::fs::write(app.join("data/history").join(&hash.as_str()[..16]), "blocks Local History").unwrap();
+    assert!(ops::project::open_project(&host, DESKTOP, destination).await.is_err());
+    let remaining = host.project(DESKTOP).expect("the source project remains attached");
+    assert!(Arc::ptr_eq(&active, &remaining));
+    let draft = remaining.documents.snapshot(doc.id).unwrap();
+    assert_eq!((draft.text.as_str(), draft.dirty), ("source draft", true));
+    host.close_project(DESKTOP);
+}

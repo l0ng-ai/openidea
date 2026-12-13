@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent as ReactClipboardEvent,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -21,6 +22,7 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
 import { revealRange, useEditorRegistry } from "@/editor/api";
+import { useDocMeta } from "@/editor/core/model/document";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
@@ -34,6 +36,7 @@ import { isMacHost, macStroke, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
   getFileDecoration,
+  maybeEditorService,
   opensExternally,
   menuGroupItems,
   prepareMenuGroups,
@@ -79,6 +82,7 @@ import {
   useProjectPresentation,
   type BuildPresentation,
 } from "@/platform/projectPresentation";
+import { projectLocation, useRemote } from "@/platform/remote";
 import { relativePath, useProject } from "@/platform/project";
 import { folderKind } from "./folderKind";
 import { PROJECT_TYPES, projectTypeFolderBadge } from "@/ui/projectType";
@@ -128,7 +132,9 @@ import {
   loadVisibleDirs,
   loadOutline,
   previewTabEnabled,
+  reloadLoadedDirs,
   revealPath,
+  segmentTarget,
   selectModel,
   setDropTarget,
   setExpanded,
@@ -138,6 +144,7 @@ import {
   type Editing,
 } from "./store";
 import { ancestorsInTree } from "./projectViewProjection";
+import { UnityNotice } from "./UnityNotice";
 import styles from "./ProjectView.module.css";
 import { webResourceRoots } from "@/platform/projectFacets";
 
@@ -363,6 +370,44 @@ interface RowProps {
 const holdsOpenFile = (dir: string, files: readonly string[]) =>
   files.some((f) => f.length > dir.length && f.startsWith(dir) && (f[dir.length] === "/" || f[dir.length] === "\\"));
 
+function clickedSegment(target: EventTarget | null): string | undefined {
+  return target instanceof HTMLElement
+    ? target.closest<HTMLElement>("[data-project-segment]")?.dataset.projectSegment
+    : undefined;
+}
+
+function CompactedLabel({
+  node,
+  matches,
+  selected,
+}: {
+  node: ProjectNode;
+  matches: TreeRowState["matches"];
+  selected?: string;
+}) {
+  const separator = node.label[nameOf(node.chain[0]!).length];
+  let offset = 0;
+  return node.chain.map((path, i) => {
+    const name = nameOf(path);
+    const start = offset;
+    offset += name.length + 1;
+    return (
+      <span key={path}>
+        {i > 0 && separator}
+        <span data-project-segment={path} className={clsx(path === selected && styles.selectedSegment)}>
+          <HighlightedText
+            text={name}
+            indices={matches
+              ?.filter((index) => index >= start && index < start + name.length)
+              .map((index) => index - start)}
+            tone="accent"
+          />
+        </span>
+      </span>
+    );
+  });
+}
+
 const Row = memo(function Row({
   node,
   roots,
@@ -382,6 +427,9 @@ const Row = memo(function Row({
 }: RowProps) {
   // Memoised: redraw this row itself when the file icon theme changes.
   useFileIconRevision();
+  const selectedSegment = useProjectTree((s) =>
+    s.selected.has(node.key) ? s.selectedSegments.get(node.key) : undefined,
+  );
   const decoration = useFileDecoration(node.virtualFolder ? "" : node.path);
   const deco = node.virtualFolder ? {} : decoration;
   const root = useProjectTree((s) => s.root);
@@ -405,7 +453,7 @@ const Row = memo(function Row({
     deco.icon ??
     (projectType && !typeBadge
       ? projectType === "maven"
-        ? "maven-module"
+        ? "module"
         : PROJECT_TYPES[projectType].icon
       : node.dir || node.placeholder || node.icon
         ? iconFor(node, roots, root, build, detected, expanded, holdsOpen, libraryDir, webRoots)
@@ -477,7 +525,7 @@ const Row = memo(function Row({
       ) : (
         <>
           <span className={styles.labelGroup}>
-            <HighlightedText
+            <span
               className={clsx(
                 styles.label,
                 // Project and module roots use semibold labels.
@@ -488,10 +536,13 @@ const Row = memo(function Row({
                 deco.error && styles.error,
               )}
               style={!unavailable && deco.color ? { color: deco.color } : undefined}
-              text={deco.label ?? label}
-              indices={matches}
-              tone="accent"
-            />
+            >
+              {node.chain.length > 1 && !deco.label ? (
+                <CompactedLabel node={node} matches={matches} selected={selectedSegment} />
+              ) : (
+                <HighlightedText text={deco.label ?? label} indices={matches} tone="accent" />
+              )}
+            </span>
             {deco.suffix && <DecorationSuffix segments={deco.suffix} color={deco.suffixColor} />}
             {(detail || showUnavailableDetail) && (
               <span className={styles.detail} title={detailTitle}>
@@ -608,7 +659,7 @@ function folderAt(container: HTMLElement | null, x: number, y: number): FolderDr
   const content =
     (row ?? el).querySelector<HTMLElement>("[data-project-path]") ?? el.closest<HTMLElement>("[data-project-path]");
   if (!content) return null;
-  const path = content.dataset.projectPath!;
+  const path = clickedSegment(el) ?? content.dataset.projectPath!;
   const hoverKey = content.dataset.projectKey!;
   if (content.dataset.dir) return { key: hoverKey, path, hoverKey };
   const parent = parentOf(path);
@@ -639,6 +690,9 @@ async function allFolders(paths: readonly string[]): Promise<boolean> {
 
 // ---------------------------------------------------------------------------
 
+const activeTabPath = () => maybeEditorService()?.activeInput?.()?.path ?? null;
+const subscribeActiveTab = (fn: () => void) => maybeEditorService()?.onActiveInputChange?.(fn) ?? (() => {});
+
 export function ProjectView() {
   const txTemplate = useTxTemplate();
   // Rows compute their file icons while rendering: redraw when the icon theme changes.
@@ -661,6 +715,7 @@ export function ProjectView() {
   const expanded = useProjectTree((s) => s.expanded);
   const slowListings = useProjectTree((s) => s.slowListings);
   const selected = useProjectTree((s) => s.selected);
+  const selectedSegments = useProjectTree((s) => s.selectedSegments);
   const lead = useProjectTree((s) => s.lead);
   const editing = useProjectTree((s) => s.editing);
   const clipboard = useProjectTree((s) => s.clipboard);
@@ -692,6 +747,7 @@ export function ProjectView() {
   const info = useMemo(() => visibleInfo(model, expanded), [model, expanded]);
   const mode = useProjectTree((s) => s.mode);
   const unity = useProjectTree((s) => s.unity);
+  const unityLocation = useRemote(() => unity && projectLocation(root));
   const outlines = useProjectTree((s) => s.outlines);
   const showMembers = options.showMembers;
 
@@ -766,10 +822,34 @@ export function ProjectView() {
       handle.current?.scrollIntoView(editing.kind === "new" ? editing.parent + PLACEHOLDER_SUFFIX : editing.key);
   }, [editing]);
 
-  // Autoscroll from source: follow the active editor.
-  const activePath = useEditorRegistry((s) => s.active?.ctx.path ?? null);
+  // Autoscroll from source: follow the active editor, under its tab's own spelling of the path
+  // (a file opened through a symlink).
+  const editorPath = useEditorRegistry((s) => s.active?.ctx.path);
+  const editorDoc = useEditorRegistry((s) => s.active?.ctx.doc);
+  const tabPath = useSyncExternalStore(subscribeActiveTab, activeTabPath);
+  const tabDoc = useDocMeta((s) => (tabPath ? s[tabPath]?.doc : undefined));
+  const activePath = tabDoc != null && tabDoc === editorDoc ? tabPath : editorPath;
   useEffect(() => {
-    if (options.autoscrollFromSource && activePath) revealPath(activePath, false);
+    if (!options.autoscrollFromSource || !activePath) return;
+    const tree = useProjectTree.getState();
+    const parent = parentOf(activePath);
+    const entries = tree.listings.get(parent);
+    // Save As can switch the tab before the watcher reports the new file. Refresh a stale
+    // listing once, before reveal falls back to the closest visible ancestor.
+    if (
+      entries &&
+      !selectModel(tree).keyOfPath.has(activePath) &&
+      !entries.some((entry) => entry.path === activePath)
+    ) {
+      let cancelled = false;
+      void reloadLoadedDirs([parent]).then(() => {
+        if (!cancelled) revealPath(activePath, false);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    revealPath(activePath, false);
   }, [activePath, options.autoscrollFromSource]);
 
   const isExpandable = useCallback(
@@ -859,8 +939,12 @@ export function ProjectView() {
       showContextMenu(e, contextMenuItems([rootNode], { x: e.clientX, y: e.clientY }));
       return;
     }
-    const nodes = [...sel].map((k) => m.byKey.get(k)).filter((n): n is ProjectNode => !!n && !n.placeholder);
-    const target = nodes.length ? nodes : [node];
+    if (node.chain.length > 1) setSelection(sel, node.key, clickedSegment(e.target));
+    const nodes = [...sel]
+      .map((k) => m.byKey.get(k))
+      .filter((n): n is ProjectNode => !!n && !n.placeholder)
+      .map((n) => segmentTarget(n));
+    const target = nodes.length ? nodes : [segmentTarget(node)];
     const menuPath = target.length === 1 && target[0]!.group ? target[0]!.menuPath : undefined;
     if (menuPath) {
       // A solution group: only the contributed items of its `.sln` (Build, Add Existing Project…).
@@ -871,12 +955,14 @@ export function ProjectView() {
     if (target.every((n) => n.group && !n.virtualFolder) || target.some((n) => n.member)) return;
     // Contributed groups and collapsed library folders may read the filesystem first (bounded wait).
     const at = { x: e.clientX, y: e.clientY };
+    // The same context reaches the contributions' preparation and their items.
+    const contributionContext = projectViewMenuGroupContext(target);
     void Promise.all([
-      prepareMenuGroups("projectView", projectViewMenuGroupContext(target)),
+      prepareMenuGroups("projectView", contributionContext),
       prepareLibraryTargets(target.filter((n) => !n.virtualFolder)),
     ]).then(() => {
       if (useProjectTree.getState().mode !== state.mode) return;
-      const items = contextMenuItems(target, at);
+      const items = contextMenuItems(target, at, { contributionContext });
       if (items.length) showContextMenu(at, items);
     });
   }, []);
@@ -887,9 +973,14 @@ export function ProjectView() {
   const dragged = useRef(false);
 
   const onRowClick = useCallback((node: ProjectNode, e: ReactMouseEvent) => {
+    const { selected, editing: ed } = useProjectTree.getState();
+    const segment = clickedSegment(e.target);
+    if (e.button === 0 && segment && !ed && !dragged.current && selected.has(node.key)) {
+      setSelection(selected, node.key, segment);
+    }
     if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
     if (node.placeholder || (node.group && !node.virtualFolder) || dragged.current) return;
-    const { options: o, editing: ed } = useProjectTree.getState();
+    const { options: o } = useProjectTree.getState();
     if (ed) return;
     if (e.detail > 1 && !(node.dir && o.singleClickExpand && e.detail % 2 === 1)) return;
     if (node.dir) {
@@ -913,6 +1004,7 @@ export function ProjectView() {
     if (e.button === 0) dragged.current = false;
     if (
       e.button !== 0 ||
+      (e.pointerType === "touch" && e.currentTarget.closest("[data-mobile-shell]")) ||
       node.member ||
       node.placeholder ||
       node.readOnly ||
@@ -920,8 +1012,8 @@ export function ProjectView() {
       useProjectTree.getState().editing
     )
       return;
-    const before = useProjectTree.getState().selected;
-    const lead = useProjectTree.getState().lead;
+    const { selected: before, lead, selectedSegments } = useProjectTree.getState();
+    const segment = clickedSegment(e.target);
     const startX = e.clientX,
       startY = e.clientY;
     let active = false;
@@ -996,19 +1088,23 @@ export function ProjectView() {
         endDrag = beginDrag("default");
         const m = selectModel(useProjectTree.getState());
         const keys = before.has(node.key) ? [...before] : [node.key];
-        if (before.has(node.key)) setSelection(before, lead);
+        if (before.has(node.key))
+          setSelection(before, lead, lead === node.key ? segment : selectedSegments.get(lead ?? ""));
         nodes = keys
           .map((k) => m.byKey.get(k))
-          .filter((n): n is ProjectNode => !!n && !n.placeholder && !n.virtualFolder);
+          .filter((n): n is ProjectNode => !!n && !n.placeholder && !n.virtualFolder)
+          .map((n) => segmentTarget(n, n.key === node.key ? (segment ?? n.path) : selectedSegments.get(n.key)));
         // A project root is a folder to a target outside the tree (the terminal, an editor, an
         // agent composer), and PyCharm drags it the same way; moving one inside the tree is not a
         // move we make, so it stays out of what an in-tree drop moves and out of an OS drag.
         paths = nodes.filter((n) => !n.root).map((n) => n.path);
         outNodes = nodes.filter((n) => !n.group && !n.root);
         if (!nodes.length) return cleanup();
+        const dragPaths = nodes.map((n) => (n.dir ? `${n.path}/` : n.path));
         files = dragSession({
           type: FILES_DRAG,
-          payload: nodes.map((n) => (n.dir ? `${n.path}/` : n.path)).join("\n"),
+          payload: dragPaths.join("\n"),
+          paths: dragPaths,
         });
         // WebKit will not autoscroll a hidden axis, so the overlay thumb stays put
         // instead of tracking the autoscroll/keep() fight (#7155).
@@ -1074,6 +1170,7 @@ export function ProjectView() {
         overflowLocked = false;
         setOverflowX("");
       }
+      window.removeEventListener("pointerdown", cleanup, true);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cleanup);
@@ -1083,6 +1180,8 @@ export function ProjectView() {
       setDropTarget(null);
       setDrag(null);
     };
+    // WebKit can leave a compatibility mouse press after a tap. Never carry it into the next gesture.
+    window.addEventListener("pointerdown", cleanup, true);
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cleanup);
@@ -1274,10 +1373,8 @@ export function ProjectView() {
       onCut={(e) => onClipboard(e, "project.cut")}
       onPaste={(e) => onClipboard(e, "project.paste")}
     >
-      {mode === "unity" && unity && !unity.projects.length && (
-        <div className={styles.unityNotice} role="status">
-          {tx`C# project files are missing. In Unity, select an external script editor in Preferences > External Tools, then regenerate project files.`}
-        </div>
+      {mode === "unity" && unity && unityLocation && (
+        <UnityNotice key={unityLocation} location={unityLocation} unity={unity} onDone={focusTree} />
       )}
       {!model.roots.length && (
         <div className={styles.empty}>
@@ -1295,7 +1392,9 @@ export function ProjectView() {
         roots={model.roots}
         getKey={getKey}
         getLabel={getLabel}
-        getDirectory={(node) => (node.group || node.placeholder ? null : targetFolder(node))}
+        getDirectory={(node) =>
+          node.group || node.placeholder ? null : targetFolder(segmentTarget(node, selectedSegments.get(node.key)))
+        }
         getChildren={getChildren}
         isExpandable={isExpandable}
         activateExpandable={(node) => !node.dir && model.children.has(node.key)}

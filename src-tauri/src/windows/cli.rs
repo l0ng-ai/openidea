@@ -1,4 +1,4 @@
-//! External file-opening arguments, shared by cold and second-instance launches.
+//! External launch arguments and the second-instance request queue.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -45,6 +45,11 @@ pub struct Request {
     pub path: Option<PathBuf>,
     pub file: Option<PathBuf>,
     pub position: Option<(u32, u32)>,
+}
+
+/// The desktop action sends a standalone flag, not a modifier for opening a path.
+pub(super) fn requests_new_window(args: &[String]) -> bool {
+    matches!(args, [_, flag] if flag == "--new-window")
 }
 
 /// Preserve the application's `diff` subcommand; a non-leading `diff` remains a path.
@@ -145,6 +150,19 @@ mod tests {
         assert_eq!(diff_paths(&args(&["--", "diff"]), cwd), None);
         assert_eq!(diff_paths(&args(&["project", "diff"]), cwd), None);
         assert_eq!(diff_paths(&args(&["diff"]), cwd), Some(vec![]));
+    }
+
+    #[test]
+    fn only_explicit_standalone_new_window_launches_request_a_new_window() {
+        let requests_new_window_for = |tail: &[&str]| {
+            let args: Vec<_> = std::iter::once("openidea").chain(tail.iter().copied()).map(str::to_owned).collect();
+            requests_new_window(&args)
+        };
+        assert!(requests_new_window_for(&["--new-window"]));
+        assert!(!requests_new_window_for(&[]));
+        assert!(!requests_new_window_for(&["--", "--new-window"]));
+        assert!(!requests_new_window_for(&["--new-window", "project"]));
+        assert!(!requests_new_window_for(&["--file", "--new-window"]));
     }
 
     #[test]

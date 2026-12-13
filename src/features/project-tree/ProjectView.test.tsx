@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { installRepeatedDoubleClick } from "@/platform/doubleClick";
 import { getContext, setContext } from "@/platform/context";
@@ -23,14 +23,16 @@ import { ProjectView, formatFileDetails } from "./ProjectView";
 import styles from "./ProjectView.module.css";
 import { beginNew, beginRename, canPaste, dropPaths } from "./operations";
 import { initProjectTree, revealPath, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
-import type { OutlineItem } from "@/bindings";
+import type { OutlineItem, ProjectInfo, UnityProjectInfo } from "@/bindings";
 import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
+import { useDocMeta } from "@/editor/core/model/document";
 import { LspPopups } from "@/editor/lsp/Popups";
 import { closePopup, useLspPopup } from "@/editor/lsp/popupStore";
 import { clearLineTokens } from "@/editor/lineTokens";
 import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
-import { executeAction, getAction } from "@/platform/actions";
+import { executeAction, getAction, registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { iconResolver } from "@/features/plugins/iconThemeResolver";
 import { FILES_DRAG, registerDropTarget, setFileIconTheme, type MenuItem } from "@/ui";
@@ -298,7 +300,12 @@ describe("ProjectView", () => {
       ROOT,
     );
     setProjectFsForTests(fs, ROOT);
-    initProjectTree(ROOT, "Game", null, { editorVersion: "6000.0.62f1", projects: [], solutions: [] });
+    initProjectTree(ROOT, "Game", null, {
+      editorVersion: "6000.0.62f1",
+      projects: [],
+      solutions: [],
+      package: "installed",
+    });
     const { rows } = setup();
     act(() => useProjectTree.setState({ expanded: new Set([ROOT, `${ROOT}/Assets`]) }));
     await waitFor(() => expect(rows()).toContain("Player.cs"));
@@ -316,16 +323,76 @@ describe("ProjectView", () => {
   });
 
   it("shows Unity version and generation guidance, then updates when project files arrive", async () => {
-    initProjectTree(ROOT, "Game", null, { editorVersion: "6000.0.62f1", projects: [], solutions: [] });
+    initProjectTree(ROOT, "Game", null, {
+      editorVersion: "6000.0.62f1",
+      projects: [],
+      solutions: [],
+      package: "installed",
+    });
     const { row } = setup();
     expect(screen.getByText(/C# project files are missing/)).toHaveAttribute("role", "status");
     await waitFor(() => expect(row("Game")).toHaveTextContent("Unity 6000.0.62f1"));
     act(() => {
       useProjectTree.setState({
-        unity: { editorVersion: "6000.0.62f1", projects: ["Assembly-CSharp.csproj"], solutions: ["Game.sln"] },
+        unity: {
+          editorVersion: "6000.0.62f1",
+          projects: ["Assembly-CSharp.csproj"],
+          solutions: ["Game.sln"],
+          package: "installed",
+        },
       });
     });
     expect(screen.queryByText(/C# project files are missing/)).not.toBeInTheDocument();
+  });
+
+  it("offers the Unity package to trusted projects until it is there or dismissed", async () => {
+    const unity = { editorVersion: "6000.0.62f1", projects: [], solutions: [], package: "missing" as const };
+    const open = (over: Partial<UnityProjectInfo> = {}, trusted = true) =>
+      act(() => {
+        useProject.setState({ project: { root: ROOT, name: "Game", trusted } as ProjectInfo });
+        initProjectTree(ROOT, "Game", null, { ...unity, ...over });
+      });
+    const run = vi.fn();
+    const dispose = registerAction({ id: "unity.addPackage", title: "Add", run });
+    localStorage.clear();
+    open({}, false);
+    const { tree } = setup();
+    expect(screen.queryByRole("button", { name: "Add Package" })).toBeNull();
+    open();
+    expect(screen.getByText(/does not have the OpenIDEA package/)).toHaveAttribute("role", "status");
+    expect(screen.queryByText(/C# project files are missing/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add Package" }));
+    expect(run).toHaveBeenCalledTimes(1);
+
+    open({ package: "outdated" });
+    expect(screen.getByRole("button", { name: "Update Package" })).toBeInTheDocument();
+    open({ package: "installed", projects: ["Assembly-CSharp.csproj"] });
+    expect(screen.queryByRole("status")).toBeNull();
+    open({ package: "unreadable" });
+    expect(screen.getByText(/C# project files are missing/)).toBeInTheDocument();
+
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "Don't Show Again" }));
+    expect(screen.getByText(/C# project files are missing/)).toBeInTheDocument();
+    await waitFor(() => expect(tree).toHaveFocus());
+    cleanup();
+    setup();
+    expect(screen.queryByRole("button", { name: "Add Package" })).toBeNull();
+    const previous = useRemote.getState().session;
+    try {
+      act(() =>
+        useRemote.setState({
+          session: { root: ROOT, target: { kind: "ssh", config: "other" } } as NonNullable<typeof previous>,
+        }),
+      );
+      open();
+      expect(screen.getByRole("button", { name: "Add Package" })).toBeInTheDocument();
+    } finally {
+      act(() => useRemote.setState({ session: previous }));
+      localStorage.clear();
+      dispose();
+      useProject.setState({ project: null });
+    }
   });
 
   it("shows the root with its path and loads children lazily", async () => {
@@ -799,6 +866,79 @@ describe("ProjectView", () => {
     });
   });
 
+  it.each(["README.md", "new.ts", "src/new.ts"])(
+    "follows Save As to %s before the file watcher catches up",
+    async (file) => {
+      let path = "untitled:1";
+      let changed!: () => void;
+      provideEditorService({
+        activeInput: () => ({ path }),
+        onActiveInputChange: (fn: () => void) => {
+          changed = fn;
+          return () => {};
+        },
+      } as never);
+      const active = { ctx: { path, doc: 7 } };
+      const { rows, row } = setup();
+      try {
+        await waitFor(() => expect(rows()).toContain("README.md"));
+        act(() => {
+          setViewOption("autoscrollFromSource", true);
+          useEditorRegistry.setState({ active } as never);
+        });
+        if (file.startsWith("src/")) {
+          act(() => useProjectTree.setState({ expanded: new Set([ROOT, ROOT + "/src"]) }));
+          await waitFor(() => expect(rows()).toContain("App.kt"));
+        }
+        // Save As writes to disk before the watcher refreshes this already loaded folder.
+        path = ROOT + "/" + file;
+        fs.onChange = undefined;
+        if (file !== "README.md") await fs.createFile(path);
+        act(() => {
+          useDocMeta.setState({ [path]: { doc: 7 } } as never);
+          changed?.();
+        });
+        await waitFor(() => expect(row(file.split("/").pop()!)).toHaveAttribute("aria-selected", "true"));
+      } finally {
+        act(() => {
+          setViewOption("autoscrollFromSource", false);
+          useEditorRegistry.setState({ active: null });
+          useDocMeta.setState({}, true);
+        });
+      }
+    },
+  );
+
+  it("does not reveal a previous tab after a slow directory refresh", async () => {
+    const { rows, row } = setup();
+    const listing = deferred<void>();
+    const focus = (path: string) => act(() => useEditorRegistry.setState({ active: { ctx: { path } } } as never));
+    try {
+      await waitFor(() => expect(rows()).toContain("README.md"));
+      fs.onChange = undefined;
+      await fs.createFile(ROOT + "/new.ts");
+      const read = fs.readDir.bind(fs);
+      const refresh = vi.spyOn(fs, "readDir").mockImplementationOnce(async (dir) => {
+        await listing.promise;
+        return read(dir);
+      });
+      act(() => setViewOption("autoscrollFromSource", true));
+      focus(ROOT + "/new.ts");
+      expect(refresh).toHaveBeenCalledWith(ROOT);
+      focus(ROOT + "/README.md");
+      await waitFor(() => expect(row("README.md")).toHaveAttribute("aria-selected", "true"));
+      await act(async () => listing.resolve());
+      await waitFor(() => expect(rows()).toContain("new.ts"));
+      expect(row("README.md")).toHaveAttribute("aria-selected", "true");
+    } finally {
+      listing.resolve();
+      act(() => {
+        setViewOption("autoscrollFromSource", false);
+        useEditorRegistry.setState({ active: null });
+      });
+    }
+  });
+
   it("follows tab switches with Always Select Opened File, hiding Select Opened File", async () => {
     const focusEditor = (path: string) => act(() => useEditorRegistry.setState({ active: { ctx: { path } } } as never));
     const selected = () =>
@@ -808,7 +948,7 @@ describe("ProjectView", () => {
         .map((r) => r.textContent);
     try {
       render(<ProjectHeaderActions />);
-      const { rows } = setup();
+      const { row, rows } = setup();
       await waitFor(() => expect(rows()).toContain("README.md"));
       expect(screen.getByRole("button", { name: "Select Opened File" })).toBeTruthy();
       focusEditor("/w/acme/src/Util.kt");
@@ -819,6 +959,28 @@ describe("ProjectView", () => {
       expect(screen.queryByRole("button", { name: "Select Opened File" })).toBeNull();
       focusEditor("/w/acme/README.md");
       await waitFor(() => expect(selected()).toEqual(["README.md"]));
+      // A tab opened through a symlink: its own spelling of the path of the document shown.
+      useDocMeta.setState({ "/w/acme/src/Util.kt": { doc: 7 } } as never);
+      provideEditorService({ activePath: () => null, activeInput: () => ({ path: "/w/acme/src/Util.kt" }) } as never);
+      act(() => useEditorRegistry.setState({ active: { ctx: { path: "/w/acme/README.md", doc: 7 } } } as never));
+      await waitFor(() => expect(selected()).toEqual(["Util.kt"]));
+      focusEditor("/w/acme/src/App.kt");
+      await waitFor(() => expect(selected()).toEqual(["App.kt"]));
+      // Another split of the same file leaves a selection made in the tree since.
+      fireEvent.mouseDown(row("README.md"), { detail: 1 });
+      fireEvent.click(row("README.md").querySelector("[data-project-path]")!, { detail: 1 });
+      await waitFor(() => expect(selected()).toEqual(["README.md"]));
+      focusEditor("/w/acme/src/App.kt");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(selected()).toEqual(["README.md"]);
+      fireEvent.mouseDown(row("App.kt"), { detail: 1 });
+      fireEvent.click(row("App.kt").querySelector("[data-project-path]")!, { detail: 1 });
+      await waitFor(() => expect(selected()).toEqual(["App.kt"]));
+      // Back to the same file after no editor was active (a non-text tab): the tree follows it again.
+      act(() => useEditorRegistry.setState({ active: null }));
+      fireEvent.mouseDown(row("README.md"), { detail: 1 });
+      fireEvent.click(row("README.md").querySelector("[data-project-path]")!, { detail: 1 });
+      await waitFor(() => expect(selected()).toEqual(["README.md"]));
       focusEditor("/w/acme/src/App.kt");
       await waitFor(() => expect(selected()).toEqual(["App.kt"]));
 
@@ -828,6 +990,7 @@ describe("ProjectView", () => {
       expect(screen.getByRole("button", { name: "Select Opened File" })).toBeTruthy();
     } finally {
       act(() => useEditorRegistry.setState({ active: null }));
+      useDocMeta.setState({}, true);
     }
   });
 

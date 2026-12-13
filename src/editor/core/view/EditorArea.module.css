@@ -107,6 +107,7 @@
   visibility: hidden;
 }
 .host {
+  composes: editor from "../../../styles/BackgroundImage.module.css";
   flex: 1;
   min-height: 0;
   min-width: 0;

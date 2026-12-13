@@ -191,7 +191,7 @@ async function resolveTarget(view: EditorView, ctx: EditorDocContext): Promise<R
   let lsp = true;
   let defPos = pos;
   try {
-    const locs = await lspRequest(() => commands.lspGoto(ctx.doc, pos, "definition"));
+    const locs = await lspRequest(() => commands.lspGoto(ctx.doc, pos, "definition", true));
     const here = locs.find((l) => l.path === ctx.path);
     if (here) defPos = here.range.start;
     else if (locs.length) {

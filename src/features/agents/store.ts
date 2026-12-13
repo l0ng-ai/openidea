@@ -47,6 +47,7 @@ import {
   isPerModelOption,
   mentionOf,
   referenceOf,
+  TASK_ONLY_APPROVAL,
   toPrompt,
   type ComposerDraft,
   type FileRef,
@@ -178,7 +179,7 @@ export function draftConfig(
   const approvals = approvalDefaults(base, newTaskApprovals);
   const config = base.map((o) => {
     const explicit = choices[o.id];
-    const choice = explicit ?? defaults[o.id] ?? approvals[o.id];
+    const choice = explicit ?? (o.id === TASK_ONLY_APPROVAL ? undefined : defaults[o.id]) ?? approvals[o.id];
     return {
       ...o,
       defaultValue: o.defaultValue ?? o.current,
