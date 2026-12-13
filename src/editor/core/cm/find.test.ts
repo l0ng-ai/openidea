@@ -129,6 +129,32 @@ describe("without a usable query", () => {
   });
 });
 
+describe("whole-file regex navigation", () => {
+  it.each([
+    ["^", 0, 2, 4],
+    ["$", 1, 3, 5],
+    ["(?=.)", 0, 2, 4],
+  ] as const)("moves past the current %s match and wraps in both directions", (search, a, b, c) => {
+    const v = make("a\nb\nc", { search, regexp: true });
+    v.dispatch({ selection: EditorSelection.cursor(a) });
+    for (const pos of [b, c, a]) {
+      expect(findNext(v)).toBe(true);
+      expect(sel(v)).toEqual([pos, pos]);
+    }
+    for (const pos of [c, b, a]) {
+      expect(findPrevious(v)).toBe(true);
+      expect(sel(v)).toEqual([pos, pos]);
+    }
+  });
+
+  it("does not treat the caret as a line end when looking backwards", () => {
+    const v = make("foobar\nfoo", { search: "foo$|bar", regexp: true });
+    v.dispatch({ selection: EditorSelection.range(3, 6) });
+    expect(findPrevious(v)).toBe(true);
+    expect(sel(v)).toEqual([7, 10]);
+  });
+});
+
 describe("find in selection", () => {
   const doc = "a1 a2\na3 a4\na5 a6\n";
   // Scope: the second line only.
