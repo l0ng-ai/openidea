@@ -6070,6 +6070,7 @@
   "This build of {display} has expired and stops working soon. Install the latest release for the IDE? It is used instead of {path}.": "This build of {display} has expired and stops working soon. Install the latest release for the IDE? It is used instead of {path}.",
   "Query language server symbol definitions, types, references and outlines in trusted projects": "Query language server symbol definitions, types, references and outlines in trusted projects",
   "Read stdout and stderr output from Run and Debug consoles in trusted projects": "Read stdout and stderr output from Run and Debug consoles in trusted projects",
+  "Read usage limits reported by configured agents": "Read usage limits reported by configured agents",
   "Visual Studio": "Visual Studio",
   "Installation": "Installation",
   "Host architecture": "Host architecture",

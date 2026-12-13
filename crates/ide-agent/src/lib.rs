@@ -337,6 +337,9 @@ pub type MemoryPolicyFn = dyn Fn() -> memory::MemoryPolicy + Send + Sync;
 /// Returns the agent plugin policies for this project.
 pub type PluginsPolicyFn = dyn Fn() -> plugins::PluginsPolicy + Send + Sync;
 
+/// Invoked when a provider's cached usage limits change or are cleared.
+pub type LimitsChangedHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CopilotBinaryKey {
     command: String,
@@ -386,6 +389,9 @@ struct Shared {
     providers: RwLock<Vec<provider::ProviderSpec>>,
     /// Last probe of each provider.
     probes: Mutex<HashMap<String, AgentProbe>>,
+    /// Latest usage-limit windows reported by each provider for the configured account.
+    limits: RwLock<HashMap<String, Vec<AgentLimit>>>,
+    limits_changed_hook: RwLock<Option<LimitsChangedHook>>,
     /// ACP agents that answered `initialize` without `session/list` + `session/load`: the session
     /// import doesn't start them again.
     no_session_list: Mutex<HashSet<String>>,
@@ -450,6 +456,37 @@ impl Shared {
 
     fn spec(&self, id: &str) -> Option<provider::ProviderSpec> {
         self.providers.read().iter().find(|p| p.id == id).cloned()
+    }
+
+    fn usage_limits(&self, provider: &str) -> Vec<AgentLimit> {
+        self.limits.read().get(provider).cloned().unwrap_or_default()
+    }
+
+    fn record_limits(&self, provider: String, limits: Vec<AgentLimit>) {
+        let changed = {
+            let mut map = self.limits.write();
+            let prev = map.get(&provider).cloned().unwrap_or_default();
+            if limits.is_empty() {
+                map.remove(&provider);
+            } else {
+                map.insert(provider.clone(), limits.clone());
+            }
+            prev != limits
+        };
+        self.emit(AgentEvent::Limits { provider: provider.clone(), limits });
+        if changed && let Some(hook) = self.limits_changed_hook.read().clone() {
+            hook(&provider);
+        }
+    }
+
+    fn clear_limits(&self, provider: &str) {
+        let removed = self.limits.write().remove(provider).is_some();
+        if removed {
+            self.emit(AgentEvent::Limits { provider: provider.to_owned(), limits: Vec::new() });
+            if let Some(hook) = self.limits_changed_hook.read().clone() {
+                hook(provider);
+            }
+        }
     }
 
     /// The built-in id agent `id` is an instance of, or else `id` itself.
@@ -1346,6 +1383,8 @@ impl AgentManager {
             known,
             providers,
             probes: Mutex::new(HashMap::new()),
+            limits: RwLock::new(HashMap::new()),
+            limits_changed_hook: RwLock::new(None),
             no_session_list: Mutex::default(),
             listed_sessions: Mutex::default(),
             terminal_auth_args: RwLock::new(HashMap::new()),
@@ -1405,6 +1444,26 @@ impl AgentManager {
     /// Sets the callback used to read the active command execution security policy.
     pub fn set_security_hook(&self, hook: SecurityHook) {
         *self.shared.security.write() = Some(hook);
+    }
+
+    /// Sets the callback invoked when a provider's cached usage limits change or are cleared.
+    pub fn set_limits_changed_hook(&self, hook: LimitsChangedHook) {
+        *self.shared.limits_changed_hook.write() = Some(hook);
+    }
+
+    /// Returns the latest usage-limit windows reported by `provider` for the configured account.
+    pub fn usage_limits(&self, provider: &str) -> Vec<AgentLimit> {
+        self.shared.usage_limits(provider)
+    }
+
+    /// Replaces the cached usage-limit windows for `provider`, notifying listeners when they change.
+    pub fn set_usage_limits(&self, provider: &str, limits: Vec<AgentLimit>) {
+        self.shared.record_limits(provider.to_owned(), limits);
+    }
+
+    /// Clears cached usage-limit windows for `provider`, notifying listeners when any were cached.
+    pub fn clear_usage_limits(&self, provider: &str) {
+        self.shared.clear_limits(provider);
     }
 
     /// Sets the callback that reads which approvals new tasks start with.
@@ -1554,6 +1613,7 @@ impl AgentManager {
         let terminal_args = self.shared.terminal_auth_args.read().get(id).cloned();
         let launch = spec.login_launch(&self.shared.paths.project_root, terminal_args.as_deref())?;
         self.shared.paths.catalogs.clear_failed_cooldown(&self.shared, id);
+        self.shared.clear_limits(id);
         Ok(launch)
     }
 
@@ -1591,7 +1651,9 @@ impl AgentManager {
         let Some(dir) = self.shared.paths.custom_agents_dir.clone() else {
             return Err(IdeError::unavailable("there is no custom agents directory"));
         };
-        provider::set_builtin_command(&dir, self.shared.env_secrets(), id, command.as_deref())
+        provider::set_builtin_command(&dir, self.shared.env_secrets(), id, command.as_deref())?;
+        self.shared.clear_limits(id);
+        Ok(())
     }
 
     /// Sets the extra arguments of a directly launched built-in ACP agent; empty resets them.
@@ -1610,6 +1672,7 @@ impl AgentManager {
         provider::set_builtin_env(&dir, self.shared.env_secrets(), id, env)?;
         self.shared.paths.catalogs.evict_if_idle(&self.shared, id);
         self.shared.paths.catalogs.copilot_catalogs().clear();
+        self.shared.clear_limits(id);
         Ok(())
     }
 
@@ -1620,6 +1683,7 @@ impl AgentManager {
         };
         provider::save_custom(&dir, self.shared.env_secrets(), &input)?;
         *self.shared.providers.write() = self.shared.paths.provider_specs();
+        self.shared.clear_limits(&input.id);
         Ok(())
     }
 
@@ -1631,6 +1695,7 @@ impl AgentManager {
         provider::remove_custom(&dir, self.shared.env_secrets(), id)?;
         *self.shared.providers.write() = self.shared.paths.provider_specs();
         self.shared.paths.catalogs.evict_if_idle(&self.shared, id);
+        self.shared.clear_limits(id);
         Ok(())
     }
 
@@ -8095,7 +8160,7 @@ impl Task {
         if kind == LIMITS_UPDATE {
             if !self.replaying.load(Ordering::Acquire) {
                 let provider = self.state.lock().task.provider.clone();
-                self.shared.emit(AgentEvent::Limits { provider, limits: config::limits_of(update) });
+                self.shared.record_limits(provider, config::limits_of(update));
             }
             return;
         }

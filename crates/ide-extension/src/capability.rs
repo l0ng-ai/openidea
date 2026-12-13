@@ -77,6 +77,8 @@ pub enum Capability {
     JavaAgent,
     /// Fork a recorded native agent session into a new task in the open project (API 1.18).
     Agents,
+    /// Read usage limits reported by configured agents (API 1.23).
+    AgentsLimits,
     /// Read stdout and stderr lines from Run and Debug consoles in trusted projects (API 1.21).
     RunOutput,
     /// Query running IDE language servers for symbol types, definitions, references and outlines (API 1.21).
@@ -104,7 +106,8 @@ impl Capability {
             | Self::Events
             | Self::VcsRead
             | Self::BuildRead
-            | Self::CodeSemantics => Risk::Low,
+            | Self::CodeSemantics
+            | Self::AgentsLimits => Risk::Low,
             Self::EditorWrite
             | Self::DatabaseSources
             | Self::DatabaseSchema
@@ -188,6 +191,7 @@ impl Capability {
             Self::FsWrite(path) => format!("Change files under {path}, outside the project"),
             Self::JavaAgent => "Run code inside the Java applications you start".into(),
             Self::Agents => "Fork a recorded agent session into a new task in the open project".into(),
+            Self::AgentsLimits => "Read usage limits reported by configured agents".into(),
             Self::RunOutput => "Read stdout and stderr output from Run and Debug consoles in trusted projects".into(),
             Self::CodeSemantics => {
                 "Query language server symbol definitions, types, references and outlines in trusted projects".into()
@@ -338,6 +342,7 @@ impl fmt::Display for Capability {
             Self::FsWrite(p) => write!(f, "fs.write:{p}"),
             Self::JavaAgent => f.write_str("java.agent"),
             Self::Agents => f.write_str("agents"),
+            Self::AgentsLimits => f.write_str("agents.limits"),
             Self::RunOutput => f.write_str("run.output"),
             Self::CodeSemantics => f.write_str("code.semantics"),
         }
@@ -427,6 +432,7 @@ impl FromStr for Capability {
             "clipboard.read" => Self::ClipboardRead,
             "java.agent" => Self::JavaAgent,
             "agents" => Self::Agents,
+            "agents.limits" => Self::AgentsLimits,
             "run.output" => Self::RunOutput,
             "code.semantics" => Self::CodeSemantics,
             _ => return Err(format!("unknown capability {s:?}")),

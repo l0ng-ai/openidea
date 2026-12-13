@@ -4251,6 +4251,11 @@ export type AgentLimit = {
 	resetsMs: number | null,
 };
 
+/**  Payload delivered to `agent-limits-changed` event subscribers (API 1.23). */
+export type AgentLimitsChangedEvent = {
+	provider: string,
+};
+
 /**  Output and completion of an interactive sign-in PTY started by the IDE. */
 export type AgentLoginEvent = { type: "output"; data: string } | { type: "exited"; code: number | null };
 
@@ -10420,7 +10425,12 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
  *  A Java debug session redefined classes through HotSwap (API 1.23):
  *  JSON `{session, config, classes, error}` (`Event::Other`).
  */
-"java-classes-redefined" | "scheduled" | 
+"java-classes-redefined" | 
+/**
+ *  An agent provider's cached usage limits changed or were cleared (API 1.23):
+ *  JSON `{provider}` (`Event::Other`, requires `agents.limits`).
+ */
+"agent-limits-changed" | "scheduled" | 
 /**  A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing. */
 "timer";
 
@@ -20911,7 +20921,9 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
 	ok: boolean,
 } } | 
 /**  A Java debug session redefined classes through HotSwap (API 1.23). */
-{ kind: "javaClassesRedefined"; value: JavaClassesRedefined } | { kind: "scheduled" } | 
+{ kind: "javaClassesRedefined"; value: JavaClassesRedefined } | 
+/**  An agent provider's cached usage limits changed or were cleared (API 1.23). */
+{ kind: "agentLimitsChanged"; value: AgentLimitsChangedEvent } | { kind: "scheduled" } | 
 /**  A timer this plugin set with `events.schedule` fired (API 1.21): its id. */
 { kind: "timer"; value: string };
 

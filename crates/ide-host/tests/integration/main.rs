@@ -37,6 +37,7 @@ mod nav_inheritance;
 #[cfg(windows)]
 mod network_images;
 mod open_project;
+mod plugin_agent_limits;
 mod plugin_clipboard;
 mod plugin_code_semantics;
 mod plugin_commit;

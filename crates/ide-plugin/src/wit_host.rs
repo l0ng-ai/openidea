@@ -2026,7 +2026,7 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if matches!(kind, EventKind::BuildSynced | EventKind::JavaClassesRedefined)
+        if matches!(kind, EventKind::BuildSynced | EventKind::JavaClassesRedefined | EventKind::AgentLimitsChanged)
             && let Err(e) = self.host.require_api(kind.name(), 23)
         {
             return Ok(Err(to_wit(e)));
@@ -4735,6 +4735,31 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
         let client = self.invocation.client.clone().unwrap_or_default();
         let fork = task.fork.as_ref().map(|f| (f.session_id.as_str(), Path::new(&f.cwd)));
         Ok(self.host.start_agent_task(&client, &task.provider, &task.prompt, fork).map_err(to_wit))
+    }
+    fn usage_limits(&mut self, provider: String) -> Fallible<Vec<bindings::openidea::plugin::agents::UsageLimit>> {
+        if let Err(e) = self.host.require_api("agents.usage-limits", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require(Capability::AgentsLimits) {
+            return Ok(Err(e));
+        }
+        if provider.trim().is_empty() {
+            return Ok(Err(wit::Error::Invalid("provider must not be empty".into())));
+        }
+        Ok(self
+            .host
+            .agent_usage_limits(self.invocation.client.as_deref(), provider.trim())
+            .map(|limits| {
+                limits
+                    .into_iter()
+                    .map(|limit| bindings::openidea::plugin::agents::UsageLimit {
+                        window: limit.window,
+                        used_percent: limit.used_percent,
+                        resets_ms: limit.resets_ms,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
     }
 }
 

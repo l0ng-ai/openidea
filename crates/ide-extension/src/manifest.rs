@@ -190,6 +190,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "project-tree-expanded",
     "build-synced",
     "java-classes-redefined",
+    "agent-limits-changed",
 ];
 
 impl std::fmt::Display for ActivationEvent {
@@ -428,7 +429,7 @@ impl Manifest {
             if matches!(cap, Capability::BuildRead) {
                 self.needs_api(&format!("capability `{cap}`"), 10)?;
             }
-            if matches!(cap, Capability::BuildRun) {
+            if matches!(cap, Capability::BuildRun | Capability::AgentsLimits) {
                 self.needs_api(&format!("capability `{cap}`"), 23)?;
             }
             if matches!(cap, Capability::ClipboardRead) {
@@ -493,7 +494,7 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "build-synced" | "java-classes-redefined"))
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "build-synced" | "java-classes-redefined" | "agent-limits-changed"))
             {
                 self.needs_api(&format!("`{event}`"), 23)?;
             }
