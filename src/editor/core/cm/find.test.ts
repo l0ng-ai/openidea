@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState, Prec, StateEffect } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
-import { searchPanelOpen, setSearchQuery } from "@codemirror/search";
+import { getSearchQuery, searchPanelOpen, setSearchQuery } from "@codemirror/search";
 import { StreamLanguage } from "@codemirror/language";
 import { literalKindAt } from "./literals";
 import { selectionMarks } from "./selectionMarks";
@@ -145,6 +145,18 @@ describe("whole-file regex navigation", () => {
       expect(findPrevious(v)).toBe(true);
       expect(sel(v)).toEqual([pos, pos]);
     }
+  });
+
+  it("stops as soon as the previous match ends at the caret", () => {
+    const v = make("foo\nbar", { search: "foo|bar", regexp: true });
+    v.dispatch({ selection: EditorSelection.cursor(3) });
+    const query = getSearchQuery(v.state);
+    const cursor = query.getCursor(v.state);
+    const next = vi.spyOn(cursor, "next");
+    vi.spyOn(query, "getCursor").mockReturnValueOnce(cursor);
+    expect(findPrevious(v)).toBe(true);
+    expect(sel(v)).toEqual([0, 3]);
+    expect(next).toHaveBeenCalledTimes(1);
   });
 
   it("does not treat the caret as a line end when looking backwards", () => {

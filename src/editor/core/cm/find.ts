@@ -440,8 +440,10 @@ export function findPrevious(view: EditorView): boolean {
   for (const m of scopedMatches(state, query, scopeOf(state))) {
     if (m.to > from && previous) break;
     if (m.from === from && m.to === to) continue;
-    if (m.to <= from) previous = m;
-    else wrapped = m;
+    if (m.to <= from) {
+      previous = m;
+      if (m.to === from) break;
+    } else wrapped = m;
   }
   const match = previous ?? wrapped;
   if (!match) return false;
