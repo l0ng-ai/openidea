@@ -251,6 +251,8 @@ export function changedOutsideIde(paths: readonly string[], now = Date.now()): b
   return external;
 }
 
+const stopping = () => useTasks.getState().tasks.some((t) => t.id === "build-sync:maven" && t.cancelling);
+
 /** Re-reads the build model (and the run configurations) of the open project. */
 export async function loadModel(): Promise<void> {
   const root = useProject.getState().project?.root ?? null;
@@ -268,6 +270,7 @@ export async function loadModel(): Promise<void> {
   }
   if (!root || useProject.getState().project?.trusted === false || !isTauri()) return;
   useBuild.setState({ loading: true });
+  const during = useBuild.getState().syncing.maven?.request;
   try {
     const [model, configs] = await Promise.all([
       call(commands.buildModel()),
@@ -287,11 +290,19 @@ export async function loadModel(): Promise<void> {
       // A pom saved in the IDE while the reload that took the follow-up over ran is not the follow-up's to reload.
       const roots = pending && !external && handedRoots ? found?.filter((r) => handedRoots!.includes(r)) : found;
       followUp = false;
-      if (maven?.stale && maven.syncedAt !== null && !running && roots?.length !== 0)
-        void syncTool("maven", null, roots);
+      // The automatic reload's own conditions; a reload started by hand arms its follow-up only when they hold too.
+      const reloads = !!maven?.stale && maven.syncedAt !== null && roots?.length !== 0;
+      if (reloads && !running) void syncTool("maven", null, roots);
       // The running reload skips members outside its list: pick them up once it ends.
       // A follow-up that finds another reload running hands itself to that one.
-      else if (maven?.stale && running && (running.request === scopedSync || pending))
+      else if (
+        maven?.stale &&
+        running &&
+        (running.request === scopedSync ||
+          pending ||
+          // Scoped, as only a scoped automatic reload has a follow-up: a single-scope model has no staleRoots.
+          (running.request === during && reloads && roots && !stopping()))
+      )
         [scopedSync, scopedMissed, handedRoots] = [running.request, true, external ? null : (roots ?? null)];
       if (external && model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt();
     }

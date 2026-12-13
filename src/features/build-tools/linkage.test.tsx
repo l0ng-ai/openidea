@@ -10,7 +10,15 @@ import { GradleView, MavenView } from "./BuildToolView";
 import { activate } from "./index";
 import { expandableKeys, gradleChildren, gradleRoots, gradleProjectKey } from "./model";
 import { executeBuildLine } from "./runAnything";
-import { classifyPickedPoms, mavenPomForImport, suggestsLoadingPom, useBuild } from "./store";
+import {
+  classifyPickedPoms,
+  loadModel,
+  mavenPomForImport,
+  noteExternalBuildChange,
+  suggestsLoadingPom,
+  syncTool,
+  useBuild,
+} from "./store";
 import { menuGroupItems, prepareMenuGroups, useEditorBanners } from "@/workbench/contributions";
 
 const mocks = vi.hoisted(() => ({
@@ -718,6 +726,62 @@ it("drops a late link result after the user changes projects", async () => {
   });
   expect(useBuild.getState().model).toBeNull();
 });
+
+it("keeps a Gradle link picked right after a Maven reload that saw an outside change", async () => {
+  const stale: BuildModel = { ...model, maven: { ...model.maven!, stale: true } };
+  let finish!: (m: BuildModel) => void;
+  mocks.sync.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  const reload = syncTool("maven");
+  mocks.model.mockResolvedValue(stale);
+  noteExternalBuildChange();
+  await act(async () => loadModel());
+  mocks.link.mockResolvedValue({ ...stale, gradle: [gradleBuild("first")] });
+  let pick!: (paths: string[]) => void;
+  mocks.open.mockReturnValue(new Promise((resolve) => (pick = resolve)));
+  const linking = executeAction("gradle.linkProjects");
+  await act(async () => {
+    finish(stale);
+    await reload;
+  });
+  await act(async () => {
+    pick(["/p/first/settings.gradle"]);
+    await linking;
+  });
+  expect(mocks.link).toHaveBeenCalledWith(["/p/first/settings.gradle"]);
+});
+
+// With attached projects the model lists staleRoots, so the follow-up runs as after an automatic reload.
+it.each(["by hand", "automatically"] as const)(
+  "drops a Gradle link picked right after a Maven reload started %s with attached projects",
+  async (how) => {
+    const attached = (stale: boolean): BuildModel => ({
+      ...model,
+      maven: { ...model.maven!, stale, staleRoots: stale ? ["/p"] : [], changedRoots: stale ? ["/p"] : [] },
+    });
+    mocks.model.mockResolvedValue(attached(false));
+    await act(async () => loadModel());
+    let finish!: (m: BuildModel) => void;
+    mocks.sync.mockReturnValueOnce(new Promise((resolve) => (finish = resolve))).mockReturnValue(new Promise(() => {}));
+    mocks.model.mockResolvedValue(attached(true));
+    noteExternalBuildChange();
+    if (how === "by hand") void syncTool("maven");
+    await act(async () => loadModel());
+    noteExternalBuildChange();
+    await act(async () => loadModel());
+    mocks.link.mockResolvedValue({ ...attached(true), gradle: [gradleBuild("first")] });
+    let pick!: (paths: string[]) => void;
+    mocks.open.mockReturnValue(new Promise((resolve) => (pick = resolve)));
+    const linking = executeAction("gradle.linkProjects");
+    await act(async () => finish(attached(true)));
+    await act(async () => {
+      pick(["/p/first/settings.gradle"]);
+      await linking;
+    });
+    // The reload and its follow-up.
+    expect(mocks.sync).toHaveBeenCalledTimes(2);
+    expect(mocks.link).not.toHaveBeenCalled();
+  },
+);
 
 it("routes Reload to the chosen independent build", async () => {
   const model: BuildModel = { maven: null, gradle: [gradleBuild("first"), gradleBuild("second")] };
