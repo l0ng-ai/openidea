@@ -1404,22 +1404,15 @@ export const transpose: Command = (view) => {
       return -1;
     };
     let changed = false;
-    const ranges = selection.ranges.map((range) => {
-      if (range.head === 0) return range;
+    const caretIndices = selection.ranges.map((range) => {
       const at = indexAt(range.head);
-      if (at < 0) return range;
-      let lineEnd = at;
-      while (lineEnd < chars.length && chars[lineEnd] !== "\n") lineEnd++;
-      if (at < lineEnd) {
-        const after = chars[at]!;
-        [chars[at - 1], chars[at]] = [after, chars[at - 1]!];
-        changed = true;
-        return EditorSelection.cursor(range.head + after.length);
-      }
-      if (at < 2) return range;
-      [chars[at - 2], chars[at - 1]] = [chars[at - 1]!, chars[at - 2]!];
+      if (at <= 0) return at;
+      const lineEnd = at === chars.length || chars[at] === "\n";
+      const end = lineEnd ? at : at + 1;
+      if (end < 2) return at;
+      [chars[end - 2], chars[end - 1]] = [chars[end - 1]!, chars[end - 2]!];
       changed = true;
-      return range;
+      return end;
     });
     if (!changed) return false;
     const changes: { from: number; to: number; insert: string }[] = [];
@@ -1433,6 +1426,14 @@ export const transpose: Command = (view) => {
       while (at < chars.length && chars[at] !== original[at]) at++;
       changes.push({ from: offsets[start]!, to: offsets[at]!, insert: chars.slice(start, at).join("") });
     }
+    // A later swap can change the UTF-16 width of the character before an earlier caret.
+    let index = 0;
+    let offset = 0;
+    const ranges = caretIndices.map((end, i) => {
+      if (end < 0) return selection.ranges[i]!;
+      while (index < end) offset += chars[index++]!.length;
+      return EditorSelection.cursor(offset);
+    });
     view.dispatch({
       changes,
       selection: EditorSelection.create(ranges, selection.mainIndex),
