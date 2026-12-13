@@ -29,6 +29,21 @@ impl Plugin for WebTabsFixture {
                 host::open_web_tab(&tab)?;
                 Ok(None)
             }
+            "open-split-left" => {
+                let (key, title) = arg.split_once('=').unwrap_or(("ch:left", "#left"));
+                let mut tab = WebTab::new("conversation", key, title);
+                tab.placement = TabPlacement::SplitLeft;
+                host::open_web_tab(&tab)?;
+                Ok(None)
+            }
+            "open-beside-right" => {
+                let (key, title) = arg.split_once('=').unwrap_or(("th:beside", "Thread Beside"));
+                let mut tab = WebTab::new("conversation", key, title);
+                tab.focus = false;
+                tab.placement = TabPlacement::BesideRight;
+                host::open_web_tab(&tab)?;
+                Ok(None)
+            }
             "open-undeclared" => {
                 let tab = WebTab::new("missing", "k1", "Missing");
                 host::open_web_tab(&tab)?;
