@@ -15,6 +15,8 @@ const files: Record<string, string> = {
     'describe("cart", () => {\n  it("adds", () => {});\n  context("totals", () => {\n    it("adds", () => {});\n  });\n});',
 };
 const symbols = vi.hoisted(() => ({ list: [] as unknown[] }));
+/** The files read to look for a package declaration. */
+const reads = vi.hoisted(() => [] as string[]);
 
 vi.mock("@/platform/ipc", () => ({
   isTauri: () => true,
@@ -28,7 +30,10 @@ vi.mock("@/platform/ipc", () => ({
         : Object.keys(files)
             .filter((path) => path.slice(0, path.lastIndexOf("/")) === dir)
             .map((path) => ({ name: path.split("/").pop(), kind: "file" })),
-    fsReadText: async (path: string) => files[path] ?? "",
+    fsReadText: async (path: string) => {
+      reads.push(path);
+      return files[path] ?? "";
+    },
     findFilesNamed: async (name: string) => Object.keys(files).filter((p) => p.endsWith(`/${name}`)),
     indexStatus: async () => ({ files: Object.keys(files).length }),
     findFiles: async (name: string, limit: number) =>
@@ -191,7 +196,10 @@ describe("JVM stack frame resolution", () => {
       },
     ];
     try {
+      reads.length = 0;
       expect(await resolveTarget(jvmFrameTarget("com.example.AService", `AService.${ext}`, 52), "/p")).toBe(source);
+      // The file is in its package directory: the others aren't read.
+      expect(reads).toEqual([]);
     } finally {
       for (const path of [...otherPaths, source]) delete files[path];
     }

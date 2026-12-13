@@ -57,33 +57,47 @@ async function indexedNamedPaths(name: string, module?: string | null): Promise<
   return scopeToRunModule(found, build.root, module, build.model);
 }
 
+/** The project's files named like the target: those under the printed path (a JVM frame's package directory), and the others. */
+async function namedHits(target: FileTarget, module?: string | null): Promise<{ exact: string[]; rest: string[] }> {
+  const hits = await indexedNamedPaths(target.path.split("/").pop() ?? target.path, module);
+  const tail = target.path.replace(/^\.?\//, "");
+  const isExact = (path: string) => path === tail || path.endsWith(`/${tail}`);
+  return { exact: hits.filter(isExact), rest: hits.filter((path) => !isExact(path)) };
+}
+
 /**
- * The project files a bare-name target can be, best first: those under the printed path (a JVM
- * frame's package directory), then the others declaring the frame's package; without a class, the
- * files under the printed path, else every same-named file.
+ * The project files a bare-name target can be, best first: those under the printed path, then the
+ * others declaring the frame's package; without a class, the files under the printed path, else
+ * every same-named file.
  */
 export async function nameCandidates(target: FileTarget, module?: string | null): Promise<string[]> {
-  const name = target.path.split("/").pop() ?? target.path;
   try {
-    const hits = await indexedNamedPaths(name, module);
-    const tail = target.path.replace(/^\.?\//, "");
-    const exact = hits.filter((path) => path === tail || path.endsWith(`/${tail}`));
+    const { exact, rest } = await namedHits(target, module);
     // A stack frame names its class: a same-named file of another package is not it, but one of
     // the same package outside its package directory (another source set) still is.
     if (target.className) {
       const pkg = packageOf(target.className);
-      const rest = hits.filter((path) => !exact.includes(path));
       const declaring = await Promise.all(rest.map((path) => declaresPackage(path, pkg)));
       return [...exact, ...rest.filter((_, i) => declaring[i])];
     }
-    return exact.length ? exact : hits;
+    return exact.length ? exact : rest;
   } catch {
     return [];
   }
 }
 
+/** The best of `nameCandidates`, reading other files only when none is under the printed path. */
 async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
-  return (await nameCandidates(target, module))[0] ?? null;
+  try {
+    const { exact, rest } = await namedHits(target, module);
+    if (exact.length) return exact[0]!;
+    if (!target.className) return rest[0] ?? null;
+    const pkg = packageOf(target.className);
+    for (const path of rest) if (await declaresPackage(path, pkg)) return path;
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /** Resolve the full module in the run's import roots, never an arbitrary tests.py of another package. */
