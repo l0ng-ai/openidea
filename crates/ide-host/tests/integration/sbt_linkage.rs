@@ -54,13 +54,14 @@ async fn a_link_saved_by_one_window_survives_another_windows_stale_cache() {
     host.open_project("a", &root).unwrap();
     host.open_project("b", &root).unwrap();
     host.set_project_trust(&root, true, false).await.unwrap();
-    let external = base.join("external").to_string_lossy().into_owned();
+    // Saved links use forward slashes (see `normalize_linked_projects`), also on Windows.
+    let external = base.join("external").to_string_lossy().replace('\\', "/");
     ops::build::sbt_link_projects(&host, "a", vec![external.clone()]).await.unwrap();
     let saved = || ide_workspace::SettingsStore::load(&config, Some(&root)).effective().languages.sbt.linked_projects;
     // "a" is auto-discovered under the root; the link appends the outside build.
     assert_eq!(saved(), Some(vec!["a".into(), external.clone()]));
     // Window "b" still holds the settings it read when it opened, before "a" saved.
-    let external2 = base.join("external2").to_string_lossy().into_owned();
+    let external2 = base.join("external2").to_string_lossy().replace('\\', "/");
     ops::build::sbt_link_projects(&host, "b", vec![external2.clone()]).await.unwrap();
     assert_eq!(saved(), Some(vec!["a".into(), external, external2]));
     host.shutdown().await;
