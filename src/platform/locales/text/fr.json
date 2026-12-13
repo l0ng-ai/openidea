@@ -5489,6 +5489,7 @@
   ".NET Project requires the local machine": "Un projet .NET nécessite la machine locale",
   "Select a .NET project": "Sélectionnez un projet .NET",
   "Invalid .NET project path": "Chemin de projet .NET non valide",
+  ".NET launch profile '{profile_name}' is missing or not runnable": "Le profil de lancement .NET '{profile_name}' est introuvable ou ne peut pas être exécuté",
   ".NET output resolution timed out": "La résolution de la sortie .NET a expiré",
   "Remote server does not support image paste.": "Le serveur distant ne prend pas en charge le collage d'images.",
   "Clipboard image reading is unavailable.": "La lecture d'image depuis le presse-papiers n'est pas disponible.",

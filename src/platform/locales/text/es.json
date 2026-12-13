@@ -5602,6 +5602,7 @@
   ".NET Project requires the local machine": "El Proyecto .NET requiere el equipo local",
   "Select a .NET project": "Seleccione un proyecto .NET",
   "Invalid .NET project path": "Ruta de proyecto .NET no válida",
+  ".NET launch profile '{profile_name}' is missing or not runnable": "El perfil de inicio de .NET '{profile_name}' no existe o no se puede ejecutar",
   ".NET output resolution timed out": "Se agotó el tiempo de espera de la resolución de salida de .NET",
   "Cannot paste clipboard media": "No se puede pegar el contenido multimedia del portapapeles",
   "Cannot paste this path safely in cmd.exe. Use PowerShell or a POSIX shell.": "No se puede pegar esta ruta de forma segura en cmd.exe. Use PowerShell o un shell POSIX.",

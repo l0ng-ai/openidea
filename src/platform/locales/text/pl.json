@@ -5553,6 +5553,7 @@
   ".NET Project requires the local machine": "Projekt .NET wymaga maszyny lokalnej",
   "Select a .NET project": "Wybierz projekt .NET",
   "Invalid .NET project path": "Nieprawidłowa ścieżka projektu .NET",
+  ".NET launch profile '{profile_name}' is missing or not runnable": "Profil uruchamiania .NET '{profile_name}' nie istnieje lub nie można go uruchomić",
   ".NET output resolution timed out": "Ustalanie wyników wyjściowych .NET przekroczyło limit czasu",
   "Cannot paste clipboard media": "Nie można wkleić mediów ze schowka",
   "Cannot paste this path safely in cmd.exe. Use PowerShell or a POSIX shell.": "Nie można bezpiecznie wkleić tej ścieżki w wierszu poleceń cmd.exe. Użyj programu PowerShell lub powłoki zgodnej z POSIX.",

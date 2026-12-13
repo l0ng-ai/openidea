@@ -7159,6 +7159,7 @@
   ".NET Project requires the local machine": "Для проекта .NET требуется локальная машина",
   "Select a .NET project": "Выберите проект .NET",
   "Invalid .NET project path": "Недопустимый путь к проекту .NET",
+  ".NET launch profile '{profile_name}' is missing or not runnable": "Профиль запуска .NET '{profile_name}' отсутствует или его невозможно запустить",
   ".NET output resolution timed out": "Истекло время ожидания определения выходных файлов .NET",
   "Cannot paste clipboard media": "Не удалось вставить медиаданные из буфера обмена",
   "Cannot paste this path safely in cmd.exe. Use PowerShell or a POSIX shell.": "Невозможно безопасно вставить этот путь в cmd.exe. Используйте PowerShell или оболочку POSIX.",
