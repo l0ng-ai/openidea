@@ -2063,3 +2063,36 @@ it("nested Ruby scripts use their own source paths relative to their cwd", () =>
     spy.mockRestore();
   }
 });
+
+it("gutter targets and context of a ScalaTest file run its suite and one test on sbt", () => {
+  const content = [
+    "package com.acme.calc", // 0
+    "import org.scalatest.funsuite.AnyFunSuite", // 1
+    "", // 2
+    "class CalcTest extends AnyFunSuite {", // 3
+    '  test("adds numbers") {', // 4
+    "    assert(1 + 1 === 2)", // 5
+    "  }", // 6
+    "}", // 7
+  ].join("\n");
+  const input: ContextInput = {
+    root: ROOT,
+    path: `${ROOT}/src/test/scala/CalcTest.scala`,
+    configs: [cfg({ id: "sbt:test", kind: "sbt", command: "sbt", args: ["test"], isTest: true })],
+    content,
+    line: 4,
+  };
+  // The gutter's targets…
+  expect(fileTargets(input, content).map((t) => [t.kind, t.path.join("/")])).toEqual([
+    ["suite", "CalcTest"],
+    ["test", "CalcTest/adds numbers"],
+  ]);
+  // …and the context at the test produce the same run: sbt's `testOnly` with ScalaTest's filter.
+  expect(produceContext(input, OPTIMISTIC)?.config?.args).toEqual([
+    "testOnly",
+    "com.acme.calc.CalcTest",
+    "--",
+    "-t",
+    "adds numbers",
+  ]);
+});

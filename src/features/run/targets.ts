@@ -44,6 +44,8 @@ export interface RunTarget {
   /** Ruby: a `module` suite, which runs the tests of every class declared inside it. */
   rubyModule?: boolean;
   pest?: boolean;
+  /** JVM: a JUnit `@Test` method (sbt's JUnit interfaces select one test by its name). */
+  junit?: boolean;
 }
 
 /** Above this size we skip detection (generated / minified files). */
@@ -440,6 +442,66 @@ function jvmTargets(lines: string[], relPath: string): RunTarget[] {
   return out;
 }
 
+/**
+ * Scala: line-based like Groovy's, plus the test styles sbt runs — JUnit `@Test def`s and
+ * `test("name")` suites (ScalaTest's FunSuite / FunSpec and MUnit's FunSuite share that form).
+ * The suite is the class or object named after the file, with its binary name for `testOnly`;
+ * tests of another class cannot be attributed to a runnable one, so they are not targets.
+ * Comments, strings and plain `def`s are not tests.
+ */
+function scalaTargets(lines: string[], relPath: string): RunTarget[] {
+  const out: RunTarget[] = [];
+  const stem = (relPath.split("/").pop() ?? relPath).replace(/\.[^.]+$/, "");
+  const pkg = /^\s*package\s+(?:object\s+)?([\w.]+)/m.exec(lines.join("\n"))?.[1] ?? "";
+  const className = pkg ? `${pkg}.${stem}` : stem;
+  let classLine = -1;
+  let pendingTest = false;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed || trimmed.startsWith("//")) continue;
+    if (classLine < 0 && new RegExp(String.raw`\b(?:class|object)\s+${escapeRegExp(stem)}\b`).test(trimmed))
+      classLine = i;
+    if (/^@(?:org\.junit\.)?Test\b/.test(trimmed)) {
+      pendingTest = true;
+      if (!/\bdef\b/.test(trimmed)) continue;
+    }
+    const code = codeOnly(trimmed);
+    const def = /\bdef\s+(?:`([^`]+)`|(\w+))\b/.exec(code);
+    if (def) {
+      if (classLine >= 0 && pendingTest) {
+        const name = def[1] ?? def[2]!;
+        out.push({ line: i, kind: "test", name: `${stem}.${name}`, path: [stem, name], className, junit: true });
+      }
+      pendingTest = false;
+      continue;
+    }
+    // The raw line: `codeOnly` blanks the string the name lives in. Anchored at the line start,
+    // so a comment or a string elsewhere cannot match it.
+    const call = /^test\s*\(\s*"((?:[^"\\]|\\.)*)"/.exec(trimmed);
+    if (call && classLine >= 0) {
+      const name = call[1]!.replace(/\\(.)/g, "$1");
+      out.push({ line: i, kind: "test", name: `${stem}.${name}`, path: [stem, name], className });
+    }
+    if (!trimmed.startsWith("@")) pendingTest = false;
+  }
+  if (classLine >= 0 && out.some((t) => t.kind === "test"))
+    out.unshift({ line: classLine, kind: "suite", name: stem, path: [stem], className });
+  return out;
+}
+
+/**
+ * The test framework of a Scala file, for sbt's `testOnly -- <filter>` of one test: JUnit's
+ * interfaces and MUnit select by name with `--tests=`, ScalaTest with `-t`. Null when the file
+ * says nothing — then one test has no run of its own (the suite still does).
+ */
+function scalaTestFramework(content: string | undefined): "junit" | "munit" | "scalatest" | null {
+  if (!content) return null;
+  if (/\bmunit\b/.test(content)) return "munit";
+  if (/\borg\.scalatest\b/.test(content)) return "scalatest";
+  if (/@Test\b/.test(content)) return "junit";
+  return null;
+}
+
 /** Zig: a top-level `pub fn main` and `test "name" {` / `test name {` blocks, nested ones too. */
 export function zigTargets(content: string): RunTarget[] {
   if (content.length > MAX_SCAN) return [];
@@ -577,7 +639,8 @@ export function detectRunTargets(
     case "go":
       return goTargets(text).filter((t) => t.kind === "main" || t.kind === "generate" || /_test\.go$/.test(relPath));
     case "jvm":
-      return /\.(java|kts?)$/.test(relPath) ? javaKotlinTargets(text, relPath) : jvmTargets(lines, relPath);
+      if (/\.(java|kts?)$/.test(relPath)) return javaKotlinTargets(text, relPath);
+      return /\.scala$/.test(relPath) ? scalaTargets(lines, relPath) : jvmTargets(lines, relPath);
     case "ruby":
       // RSpec files (`spec/`) are not Minitest.
       return /(^|\/)test_[^/]*\.rb$|_test\.rb$|(^|\/)tests?\//.test(relPath) ? rubyTargets(lines) : [];
@@ -639,8 +702,32 @@ export function targetConfig(
   if (target.doctest) return doctestConfig(relPath, configs, target.path.join("."));
   const file = testConfigFor(relPath, configs, base, content);
   if (!file) return null;
+  if (target.className && file.kind === "sbt") {
+    // The file configuration ends in the file's suite glob: the class itself takes its place.
+    // One test needs the framework's filter after sbt's `--`; without one the whole suite would
+    // run, which a single test's run is not, so there is none.
+    const extra: string[] = [];
+    if (target.kind === "test") {
+      const name = target.path[target.path.length - 1]!;
+      const framework = target.junit ? "junit" : scalaTestFramework(content);
+      if (framework === "junit" || framework === "munit") extra.push("--", `--tests=${escapeRegExp(name)}`);
+      else if (framework === "scalatest") extra.push("--", "-t", name);
+      else return null;
+    }
+    const shortName = target.kind === "suite" ? target.path[target.path.length - 1]! : target.name;
+    return {
+      ...file,
+      id: `context:target:${file.id}:${target.path.join("/")}`,
+      name: shortName,
+      args: [...file.args.slice(0, -1), target.className, ...extra],
+      env: { ...file.env },
+    };
+  }
   if (target.className && (file.kind === "maven" || file.kind === "gradle")) {
     const method = target.kind === "test" ? target.path[target.path.length - 1] : undefined;
+    // A Scala framework test name (`test("…")`) is not a JVM method: Gradle's `--tests` and
+    // Surefire's `#method` select methods, so one such test has no run of its own.
+    if (method && /\.scala$/.test(relPath) && !target.junit) return null;
     return runsJunitInIde(file, content)
       ? junitRunnerConfig(target.className, method, relPath, configs)
       : jvmTestConfig(file, target.className, method);

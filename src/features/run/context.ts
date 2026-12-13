@@ -102,7 +102,9 @@ function testKinds(relPath: string): string[] {
   if (/(^|\/)test_[^/]*\.rb$|_test\.rb$/.test(relPath)) return ["rake", "rspec", "ruby"];
   if (/\.go$/.test(relPath)) return ["go"];
   if (/\.rs$/.test(relPath)) return ["cargo"];
-  if (/\.(kt|java|scala|groovy)$/.test(relPath)) return ["gradle", "maven"];
+  if (/\.(kt|java|groovy)$/.test(relPath)) return ["gradle", "maven"];
+  // sbt first: it is Scala's build tool, and its test configurations know the subproject.
+  if (/\.scala$/.test(relPath)) return ["sbt", "gradle", "maven"];
   return [];
 }
 
@@ -409,6 +411,16 @@ export function testConfigFor(
     }
     case "maven":
       return derived(base, relPath, { args: withMavenTests(base.args, stem(relPath)) });
+    case "sbt": {
+      // `sbt test` → `sbt testOnly *File`: a glob of the file's suites, in the owning project's
+      // task (`core/test` → `core/testOnly`). A configuration whose last argument is another
+      // task is not this file's test run: no narrowing.
+      const m = /^(.*\/)?test$/.exec(base.args.at(-1) ?? "");
+      if (!m) return null;
+      return derived(base, relPath, {
+        args: [...base.args.slice(0, -1), `${m[1] ?? ""}testOnly`, `*${stem(relPath)}`],
+      });
+    }
   }
   return base;
 }
