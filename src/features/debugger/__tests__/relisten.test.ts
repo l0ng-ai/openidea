@@ -79,3 +79,14 @@ it("replaces the finished session once an attach soon after it succeeds", async 
   expect(Object.keys(useDebug.getState().sessions)).toEqual(["44"]);
   expect(notify).not.toHaveBeenCalled();
 });
+
+it("ignores a failed attach while the previous session on the same process is stopping (#9913)", async () => {
+  adoptSession(1, { name: "8780", process: 7 });
+  useDebug.setState((s) => ({
+    sessions: { ...s.sessions, 1: { ...s.sessions[1]!, status: "stopping" } },
+  }));
+  const javaAttach: LaunchConfig = { ...attach, name: "8780", adapter: "java-debug" };
+  expect(await startSession(javaAttach, { process: 7, rerunnable: false })).toBeNull();
+  expect(notify).not.toHaveBeenCalled();
+  expect(useDebug.getState().sessions[1]?.status).toBe("stopping");
+});

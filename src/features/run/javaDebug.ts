@@ -209,8 +209,11 @@ export async function debugWithAgent(config: RunConfig, show?: boolean): Promise
   const attached = new Set<number>();
   const attach = (port: number) => {
     if (attached.has(port)) return;
+    const run = useRun.getState().sessions.find((s) => s.id === sessionId);
+    // Do not attach to a JVM re-listening on a new ephemeral port while the run is stopping/stopped (#9913).
+    if (run && (run.stopped || run.status === "stopping" || run.status === "finished")) return;
     attached.add(port);
-    const runId = useRun.getState().sessions.find((s) => s.id === sessionId)?.runId ?? null;
+    const runId = run?.runId ?? null;
     void executeAction("debug.attach", {
       name: config.name,
       // The application's module (a delegated run's working directory is the Gradle build).

@@ -514,7 +514,9 @@ export function justDetached(process: RunId | null | undefined, adapter?: string
   if (adapter && !JDWP_ADAPTERS.has(adapter)) return false;
   const now = Date.now();
   return Object.values(useDebug.getState().sessions).some(
-    (s) => s.process === process && s.status === "terminated" && s.endedAt != null && now - s.endedAt < RELISTEN_MS,
+    (s) =>
+      s.process === process &&
+      (s.status === "stopping" || (s.status === "terminated" && s.endedAt != null && now - s.endedAt < RELISTEN_MS)),
   );
 }
 
@@ -1109,9 +1111,10 @@ export async function startSession(
     void syncSpecial();
     return id;
   } catch (e) {
+    const detached = afterDetach || justDetached(options.process, launch.adapter);
     takeReplacement(replaced);
-    settleStart(null, afterDetach);
-    if (afterDetach) {
+    settleStart(null, detached);
+    if (detached) {
       // The JVM that announced the port ended as its previous debugger detached.
       console.info("Debugger not attached: the JVM is gone", { name: launch.name, error: e });
       const { sessions, active } = useDebug.getState();
