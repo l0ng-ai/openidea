@@ -12,7 +12,6 @@ import {
   type MouseEvent,
 } from "react";
 import clsx from "clsx";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { Icon, showContextMenu } from "@/ui";
@@ -34,6 +33,7 @@ import { debugConsoleUrl, openTarget, openUrl } from "./navigate";
 import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
 import { useConsoleSelection } from "@/ui/useConsoleSelection";
+import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
 import { useConsoleCaret } from "./useConsoleCaret";
 import { caretFromDom, type CaretPosition, type CaretRows } from "@/ui/consoleCaret";
 import { hostBinding, formatBinding, hasPrimaryModifier, registerKeyClaim } from "@/platform/keymap";
@@ -78,7 +78,7 @@ const Line = memo(
     const segments = segmentLine(spans, links, marks);
     const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
-      if (window.getSelection()?.toString()) return;
+      if (e.currentTarget.ownerDocument.getSelection()?.toString()) return;
       if (link.kind === "plugin") {
         const text = line.text.slice(link.start, link.end);
         void executeAction(
@@ -386,10 +386,12 @@ export function ConsoleView({
     });
   const programmatic = useRef(false);
 
-  const { rangeExtractor, selecting, markKeyboardSelection, keyboardSelection } = useConsoleSelection(scrollRef, () =>
-    onFollowChange(false),
+  const { rangeExtractor, selecting, markKeyboardSelection, keyboardSelection, mount } = useConsoleSelection(
+    scrollRef,
+    () => onFollowChange(false),
   );
-  const virtualizer = useVirtualizer({
+  const virtualizer = useConsoleVirtualizer({
+    following: () => follow,
     rangeExtractor,
     count,
     getScrollElement: () => scrollRef.current,
@@ -418,7 +420,7 @@ export function ConsoleView({
     // `useConsoleSelection` must not scroll the text out from under it (#9343). Turning following
     // back on (Scroll to End) is an explicit request to scroll: it drops the selection, as moving
     // the caret to the end does, so the output after it is followed too.
-    const selection = window.getSelection();
+    const selection = el?.ownerDocument.getSelection();
     const held =
       !!el &&
       !!selection &&
@@ -478,6 +480,7 @@ export function ConsoleView({
       requestAnimationFrame(() => (programmatic.current = false));
     },
     markKeyboardSelection,
+    mount,
   });
 
   // Find (⌘F): search the whole buffer, not just the rendered rows.
@@ -510,7 +513,7 @@ export function ConsoleView({
   };
   const selectedText = () => {
     const el = scrollRef.current;
-    const selection = window.getSelection();
+    const selection = el?.ownerDocument.getSelection();
     if (!el || !selection || !selection.anchorNode || !el.contains(selection.anchorNode)) return "";
     const text = selection.toString();
     return text && !text.includes("\n") ? text.trim() : "";
@@ -639,11 +642,11 @@ export function ConsoleView({
   /** Rows are virtualized, so "everything" is a selection of the container, not of the mounted rows. */
   const selectAll = () => {
     const inner = innerRef.current;
-    if (inner) window.getSelection()?.selectAllChildren(inner);
+    if (inner) inner.ownerDocument.getSelection()?.selectAllChildren(inner);
   };
   const allSelected = () => {
     const inner = innerRef.current;
-    const s = window.getSelection();
+    const s = inner?.ownerDocument.getSelection();
     return (
       !!inner &&
       !!s &&
@@ -657,7 +660,7 @@ export function ConsoleView({
   /** A keyboard selection keeps only its ends mounted: its text comes from the lines. */
   const keyboardSelectionText = () => {
     const el = scrollRef.current;
-    const s = window.getSelection();
+    const s = el?.ownerDocument.getSelection();
     if (!keyboardSelection() || !el || !s || s.isCollapsed) return null;
     const anchor = caretFromDom(el, s.anchorNode, s.anchorOffset);
     const focus = caretFromDom(el, s.focusNode, s.focusOffset);
@@ -665,7 +668,9 @@ export function ConsoleView({
   };
   /** The selected text; after Select All the whole buffer, including rows that are not mounted. */
   const selectedOutput = () =>
-    allSelected() ? model.text() : (keyboardSelectionText() ?? window.getSelection()?.toString() ?? "");
+    allSelected()
+      ? model.text()
+      : (keyboardSelectionText() ?? scrollRef.current?.ownerDocument.getSelection()?.toString() ?? "");
 
   /** The output line a context menu opened on; folds and the input row have none. */
   const lineAt = (target: EventTarget) => {

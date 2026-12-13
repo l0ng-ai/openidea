@@ -428,6 +428,14 @@ export function parseIcls(
     const name = entry.getAttribute("name") ?? "";
     if (!inheritedValue(entry)) continue;
     for (const id of targets(name)) {
+      // Language-specific doc comments already inherit this token. Copying its value would
+      // freeze the imported font even after the user changed Language Defaults.
+      if (
+        id.endsWith(".docComment") &&
+        ATTRIBUTE_NAMES[entry.getAttribute("baseAttributes") ?? ""] === "docComment" &&
+        !children(entry, "value").length
+      )
+        continue;
       const current = winners.get(id);
       if (!current || precedence(name) < precedence(current.getAttribute("name")!)) winners.set(id, entry);
     }

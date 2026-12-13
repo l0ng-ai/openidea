@@ -4806,29 +4806,10 @@ impl AgentManager {
                 AgentChangesView::SinceStart | AgentChangesView::LastTurn => (at.changes(&before, None)?, at.rev()?),
             };
             let changes = worktree::made_by_task(changes, touched.as_deref());
-            let sources = match rev.as_deref() {
-                Some(rev) => worktree::rename_sources(at.cwd(), rev)?,
-                None => Default::default(),
-            };
-            // A rename goes back to its old path too. Keep the new path first so a
-            // case-only rename on a case-insensitive disk ends at the old name.
-            let selected = changes
-                .iter()
-                .filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)))
-                .flat_map(|change| std::iter::once(change).chain(sources.get(&change.rel_path)));
-            for change in selected.clone() {
-                worktree::check_restore_copy(&change.rel_path, &before, saved.as_deref())?;
-            }
-            let mut restamped = Vec::new();
-            let mut restored = Vec::new();
-            for change in selected {
-                worktree::restore(at.cwd(), rev.as_deref(), change, &before, saved.as_deref())?;
-                // Back to the user's own edits: not a change of the task any more.
-                if before.contains_key(&change.rel_path) {
-                    restamped.push((change.rel_path.clone(), worktree::stamp(&change.path.0)));
-                }
-                restored.push(change.rel_path.clone());
-            }
+            let selected = changes.iter().filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)));
+            let plan = worktree::plan_selected(at.cwd(), rev.as_deref(), selected, &before, saved.as_deref())?;
+            let restored: Vec<_> = plan.iter().map(|file| file.rel.clone()).collect();
+            let restamped = worktree::put_back(plan, &before, saved.as_deref())?;
             Ok((restamped, restored))
         })
         .await?;
@@ -10034,11 +10015,11 @@ async fn local_baseline(
                 (None, unread_snapshot())
             }
             Some(Ok(Some(wc))) => {
-                let before = backend_changes::task_start(&*wc).unwrap_or_else(|e| {
+                let start = backend_changes::task_start(&*wc).unwrap_or_else(|e| {
                     tracing::warn!("reading the changes there as an agent task starts: {e}");
-                    backend_changes::unread()
+                    unread_snapshot()
                 });
-                (None, worktree::CheckoutSnapshot { before, ..Default::default() })
+                (None, start)
             }
             _ if enabled => ide_vcs::with_git_executable(git.as_deref(), || {
                 (worktree::head_of(&root).ok(), worktree::snapshot_with_untracked(&root).unwrap_or_default())
@@ -10057,7 +10038,7 @@ async fn save_before(
     dir: PathBuf,
 ) -> IdeResult<bool> {
     checkout(shared, cwd.clone(), move |wc| match wc {
-        Some(wc) => backend_changes::save_before(wc, &snapshot.before, &dir),
+        Some(wc) => backend_changes::save_before(wc, &snapshot, &dir),
         None => worktree::save_before(&cwd, &snapshot, &dir),
     })
     .await

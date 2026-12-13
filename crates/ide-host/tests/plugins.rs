@@ -920,6 +920,75 @@ fn background_tasks_scale_and_renew_cpu_fuel_budget() {
 }
 
 #[test]
+fn fs_read_range_reads_large_files_under_the_existing_grants() {
+    use std::fs::{File, OpenOptions};
+    use std::io::{Seek, SeekFrom, Write};
+
+    let f = fixture(Limits { timeout: Duration::from_secs(30), ..Limits::default() });
+    let shared = f._tmp.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    let pkg = f._tmp.path().join("private-dir");
+    copy_dir(&sample("private-dir"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let path = shared.to_string_lossy().replace('\\', "/");
+    std::fs::write(&manifest, text.replace("required = []", &format!("required = [\"fs.read:{path}\"]"))).unwrap();
+    f.install(&pkg);
+    let run = |cmd: &str, arg: Option<&str>| f.host.run_command("test.private-dir", cmd, arg, Invocation::default());
+    let dir = PathBuf::from(run("directory", None).unwrap().unwrap());
+    let file = dir.join("events.bin");
+    const SIZE: u64 = 100 << 20;
+    let mut writer = File::create(&file).unwrap();
+    writer.write_all(&[0, 255, 1, 2]).unwrap();
+    writer.seek(SeekFrom::Start(SIZE - 4)).unwrap();
+    writer.write_all(&[3, 4, 5, 6]).unwrap();
+    drop(writer);
+
+    let read = |path: &Path, offset: u64, max: u32| {
+        f.host.run_command(
+            "test.private-dir",
+            "read-range",
+            Some(&format!("{offset}\n{max}\n{}", path.display())),
+            Invocation::default(),
+        )
+    };
+    let oversized = run("read-bytes", file.to_str()).unwrap_err();
+    assert_eq!(oversized.kind, ErrorKind::InvalidInput);
+    assert!(oversized.message.contains("larger than 16 MiB"), "{oversized}");
+    assert_eq!(read(&file, 0, 4).unwrap().unwrap(), format!("0 {SIZE} 4 [0, 255, 1, 2]"));
+    assert_eq!(read(&file, SIZE - 4, 8).unwrap().unwrap(), format!("{} {SIZE} 4 [3, 4, 5, 6]", SIZE - 4));
+    assert_eq!(read(&file, 0, u32::MAX).unwrap().unwrap(), format!("0 {SIZE} {} [0, 255, 1, 2]", 16 << 20));
+    assert_eq!(read(&file, u64::MAX, 4).unwrap().unwrap(), format!("{SIZE} {SIZE} 0 []"));
+
+    let mut writer = OpenOptions::new().append(true).open(&file).unwrap();
+    writer.write_all(&[7, 8]).unwrap();
+    drop(writer);
+    assert_eq!(read(&file, SIZE, 8).unwrap().unwrap(), format!("{SIZE} {} 2 [7, 8]", SIZE + 2));
+
+    OpenOptions::new().write(true).open(&file).unwrap().set_len(2).unwrap();
+    assert_eq!(read(&file, SIZE + 2, 8).unwrap().as_deref(), Some("2 2 0 []"));
+
+    let granted = shared.join("external.bin");
+    std::fs::write(&granted, [1, 2, 3]).unwrap();
+    assert_eq!(read(&granted, 1, 1).unwrap().as_deref(), Some("1 3 1 [2]"));
+    assert_eq!(read(&granted, 1, 0).unwrap().as_deref(), Some("1 3 0 []"));
+
+    let outside = f._tmp.path().join("outside.bin");
+    std::fs::write(&outside, b"ungranted").unwrap();
+    let denied = read(&outside, 0, 4).unwrap_err();
+    assert_eq!(denied.kind, ErrorKind::PermissionDenied);
+    assert!(denied.message.contains("fs.read:"), "{denied}");
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.bin");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert_eq!(read(&link, 0, 4).unwrap_err().kind, ErrorKind::PermissionDenied);
+    }
+    assert_eq!(read(&dir.join("missing.bin"), 0, 4).unwrap_err().kind, ErrorKind::NotFound);
+    assert_eq!(read(&dir, 0, 0).unwrap_err().kind, ErrorKind::InvalidInput);
+}
+
+#[test]
 fn private_directory_is_owned_persistent_and_removed_on_uninstall() {
     let f = fixture(Limits {
         timeout: Duration::from_secs(30),
@@ -4292,6 +4361,95 @@ fn a_progress_skin_is_projected_and_served_without_a_capability() {
     assert!(std::str::from_utf8(&file.bytes).unwrap().contains("openidea.progress"));
     f.host.set_enabled("progress-bar", false).unwrap();
     assert!(f.host.web_page("progress-bar", "probe").is_err());
+}
+
+#[test]
+fn reloading_a_plugin_advances_its_web_revision() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Linked dev plugin (no package digest): mutable files are non-immutable and every
+    //    reload advances the revision so open WebViews fetch fresh assets instead of reusing
+    //    an unchanged `v<version>` URL.
+    let linked = tmp.path().join("linked-web");
+    std::fs::create_dir_all(linked.join("web")).unwrap();
+    std::fs::write(
+        linked.join("plugin.toml"),
+        r#"
+id = "linked-web"
+name = "Linked Web"
+version = "0.1.0"
+engines.openidea = "^1.0"
+
+[[contributes.views]]
+id = "panel"
+title = "Panel"
+web = "web/index.html"
+"#,
+    )
+    .unwrap();
+    std::fs::write(linked.join("web/index.html"), "<p>v1</p>").unwrap();
+
+    set_links(&f.host, &[&linked]);
+    let linked_info = f.host.grant("linked-web", &Consent::default()).unwrap();
+    assert_eq!(linked_info.status, PluginStatus::Static, "{:?}", linked_info.error);
+
+    let p1 = f.host.web_page("linked-web", "panel").unwrap();
+    let (rev1, entry1) = p1.path.strip_prefix("linked-web/").unwrap().split_once('/').unwrap();
+    assert_eq!(entry1, "web/index.html");
+    let f1 = f.host.web_file("linked-web", &format!("{rev1}/{entry1}")).unwrap();
+    assert_eq!(f1.bytes, b"<p>v1</p>");
+    assert!(!f1.immutable);
+    // Unrelated list refresh keeps the exact same revision (no spurious iframe reload).
+    let _ = f.host.list(None);
+    assert_eq!(f.host.web_page("linked-web", "panel").unwrap().path, p1.path);
+
+    // Updating a web file and reloading advances the revision and rejects the stale one.
+    std::fs::write(linked.join("web/index.html"), "<p>v2</p>").unwrap();
+    f.host.reload("linked-web").unwrap();
+    let p2 = f.host.web_page("linked-web", "panel").unwrap();
+    let (rev2, entry2) = p2.path.strip_prefix("linked-web/").unwrap().split_once('/').unwrap();
+    assert_ne!(rev1, rev2, "reloading a linked plugin must produce a new web revision");
+    assert!(f.host.web_file("linked-web", &format!("{rev1}/{entry1}")).is_err());
+    let f2 = f.host.web_file("linked-web", &format!("{rev2}/{entry2}")).unwrap();
+    assert_eq!(f2.bytes, b"<p>v2</p>");
+    assert!(!f2.immutable);
+
+    // 2. Installed plugin (with package digest): immutable on disk, keeps its digest revision
+    //    until explicitly reloaded, and advances on reload so open WebViews re-handshake.
+    let installed_src = tmp.path().join("installed-web");
+    std::fs::create_dir_all(installed_src.join("web")).unwrap();
+    std::fs::write(
+        installed_src.join("plugin.toml"),
+        r#"
+id = "installed-web"
+name = "Installed Web"
+version = "1.0.0"
+engines.openidea = "^1.0"
+
+[[contributes.views]]
+id = "panel"
+title = "Panel"
+web = "web/index.html"
+"#,
+    )
+    .unwrap();
+    std::fs::write(installed_src.join("web/index.html"), "<p>installed</p>").unwrap();
+    let installed_info = f.install(&installed_src);
+    assert_eq!(installed_info.status, PluginStatus::Static, "{:?}", installed_info.error);
+
+    let ip1 = f.host.web_page("installed-web", "panel").unwrap();
+    let (irev1, ientry) = ip1.path.strip_prefix("installed-web/").unwrap().split_once('/').unwrap();
+    let if1 = f.host.web_file("installed-web", &format!("{irev1}/{ientry}")).unwrap();
+    assert!(if1.immutable);
+
+    f.host.reload("installed-web").unwrap();
+    let ip2 = f.host.web_page("installed-web", "panel").unwrap();
+    let (irev2, _) = ip2.path.strip_prefix("installed-web/").unwrap().split_once('/').unwrap();
+    assert_ne!(irev1, irev2, "reloading an installed plugin must advance its web revision");
+    assert!(f.host.web_file("installed-web", &format!("{irev1}/{ientry}")).is_err());
+    let if2 = f.host.web_file("installed-web", &format!("{irev2}/{ientry}")).unwrap();
+    assert!(if2.immutable);
 }
 
 #[test]

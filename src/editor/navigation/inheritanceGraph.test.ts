@@ -9,6 +9,7 @@ let disk: ClassInheritance[] = [];
 let live: ClassInheritance[] = [];
 const readFiles = vi.fn(async () => new Map<string, string[]>());
 const calls = { whole: 0, of: [] as string[][] };
+vi.mock("@/workbench/tasks", () => ({ useTasks: { subscribe: vi.fn() } }));
 vi.mock("@/editor/api", () => ({ openEditorPaths: () => openPaths }));
 vi.mock("@/platform/ipc", () => ({
   commands: {
@@ -122,4 +123,130 @@ it("refreshes gutter and project subclass answers when an unsaved edit retargets
   expect(refreshed.get(declarationKey(second))).toEqual([child]);
   expect(readFiles).toHaveBeenCalledTimes(2);
   expect(calls.whole).toBe(1);
+});
+
+it("resolves an import from an indexed package outside the module search roots", async () => {
+  const source = "/workspace/repo/package/child.py";
+  const base = cls("/workspace/repo/package/model.py", "Base");
+  const example = cls("/workspace/repo/examples/demo.py", "Base");
+  const duplicate = cls("/workspace/copy/package/model.py", "Base");
+  const deps = {
+    readFiles: async () => new Map([[source, ["from package.model import Base"]]]),
+    moduleFile: async () => null,
+  };
+
+  expect(await inheritanceIndex([base, example], deps).resolve("Base", source)).toEqual([base]);
+  expect(await inheritanceIndex([base, example, duplicate], deps).resolve("Base", source)).toEqual([]);
+});
+
+it("respects relative imports and never guesses a missing relative module from another package", async () => {
+  const source = "/workspace/repo/package/sub/child.py";
+  const base = cls("/workspace/repo/package/model.py", "Base");
+  const other = cls("/workspace/examples/model.py", "Base");
+  const init = cls("/workspace/repo/package/sub/__init__.py", "Base");
+  const index = inheritanceIndex([base, other, init], {
+    readFiles: async () =>
+      new Map([
+        [
+          source,
+          [
+            "from ..model import Base as Parent",
+            "from . import Base as Local",
+            "from .examples.model import Base as Missing",
+          ],
+        ],
+      ]),
+    moduleFile: async (module, from) => {
+      expect(from).toBe(source);
+      if (module === "..model") return base.path;
+      if (module === ".__init__") return init.path;
+      return null;
+    },
+  });
+  expect(await index.resolve("Parent", source)).toEqual([base]);
+  expect(await index.resolve("Local", source)).toEqual([init]);
+  expect(await index.resolve("Missing", source)).toEqual([]);
+});
+
+it("matches a nested package initializer by complete segments and honors a resolved module first", async () => {
+  const source = "/workspace/repo/child.py";
+  const base = cls("/workspace/repo/pkg/model/__init__.pyi", "Base");
+  const other = cls("/workspace/examples/notpkg/model.py", "Base");
+  const deps = { readFiles: async () => new Map([[source, ["from pkg.model import Base as Parent"]]]) };
+  const resolve = (file: string | null) =>
+    inheritanceIndex([base, other], { ...deps, moduleFile: async () => file }).resolve("Parent", source);
+  expect(await resolve(null)).toEqual([base]);
+  expect(await resolve("/workspace/pkg/model.py")).toEqual([]);
+});
+
+it.each([".model", "pkg.model"])("prefers an explicit %s alias over a unique unrelated class", async (module) => {
+  const source = "/workspace/repo/pkg/child.py";
+  const base = cls("/workspace/repo/pkg/model.py", "Base");
+  const other = cls("/workspace/examples/demo.py", "Base");
+  const unrelated = cls("/workspace/examples/unrelated.py", "Parent");
+  const child = cls(source, "Child", ["Parent"]);
+  const index = inheritanceIndex([base, other, unrelated, child], {
+    readFiles: async () => new Map([[source, [`from ${module} import Base as Parent`]]]),
+    moduleFile: async (name) => (name === ".model" ? base.path : null),
+  });
+  expect(await index.resolve("Parent", source)).toEqual([base]);
+  expect((await index.subclasses()).get(declarationKey(base))).toEqual([child]);
+  expect((await index.subclassesIn(unrelated.path)).size).toBe(0);
+});
+
+it("never substitutes a unique global class for a missing relative import and batches the reads", async () => {
+  const base = cls("/workspace/examples/demo.py", "Base");
+  const missing = cls("/workspace/repo/pkg/child.py", "Child", ["Base"]);
+  const implicit = cls("/workspace/other.py", "Other", ["Base"]);
+  const read = vi.fn(async () => new Map([[missing.path, ["from .missing import Base"]]]));
+  const index = inheritanceIndex([base, missing, implicit], { readFiles: read, moduleFile: async () => null });
+  expect((await index.subclasses()).get(declarationKey(base))).toEqual([implicit]);
+  expect(await index.resolve("Base", missing.path)).toEqual([]);
+  expect(read).toHaveBeenCalledExactlyOnceWith([missing.path, implicit.path]);
+});
+
+it("follows package re-exports and invalidates answers when an intermediate module changes", async () => {
+  const base = cls("/p/pkg/model.py", "Base");
+  const other = cls("/p/other.py", "Base");
+  const source = "/p/child.py";
+  const init = "/p/pkg/__init__.py";
+  const facade = "/p/pkg/api.py";
+  const files = new Map([
+    [source, ["from pkg import Base, Public as Parent"]],
+    [init, ["from .model import Base", "from .api import Alias as Public"]],
+    [facade, ["from pkg.model import Base as Alias"]],
+  ]);
+  const modules = new Map([
+    ["pkg", init],
+    [".api", facade],
+    [".model", base.path],
+    ["pkg.model", base.path],
+    ["other", other.path],
+  ]);
+  const index = inheritanceIndex([base, other], {
+    readFiles: async (paths) => new Map(paths.map((path) => [path, files.get(path) ?? null])),
+    moduleFile: async (name, from) => (name.startsWith(".") && from !== init ? null : (modules.get(name) ?? null)),
+  });
+  expect(await index.resolve("Base", source)).toEqual([base]);
+  expect(await index.resolve("Parent", source)).toEqual([base]);
+  files.set(facade, ["from other import Base as Alias"]);
+  index.invalidateImports(facade);
+  expect(await index.resolve("Parent", source)).toEqual([other]);
+});
+
+it("stops at cyclic re-exports and never guesses through star imports", async () => {
+  const base = cls("/p/other.py", "Base");
+  const source = "/p/child.py";
+  const init = "/p/pkg/__init__.py";
+  const files = new Map([
+    [source, ["from pkg import Base"]],
+    [init, ["from pkg import Base"]],
+  ]);
+  const lookup = vi.fn(async () => init);
+  const index = inheritanceIndex([base], { readFiles: async () => files, moduleFile: lookup });
+  expect(await index.resolve("Base", source)).toEqual([]);
+  expect(lookup.mock.calls.length).toBeLessThanOrEqual(5);
+  files.set(init, ["from other import *"]);
+  index.invalidateImports(init);
+  expect(await index.resolve("Base", source)).toEqual([]);
 });

@@ -408,6 +408,8 @@ describe("grid search", () => {
     expect(word("23")).toBe(true);
     expect(word("123")).toBe(false);
     expect(word("a 23 b")).toBe(true);
+    expect(word("23𠮷")).toBe(false);
+    expect(word("𠮷23")).toBe(false);
     const re = cellMatcher(String.raw`^\d\.\d$`, { ...opts, regex: true }) as (v: string) => boolean;
     expect(re("2.5")).toBe(true);
     expect(re("10")).toBe(false);

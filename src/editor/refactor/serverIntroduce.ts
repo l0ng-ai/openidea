@@ -30,6 +30,7 @@ import { showExpressionChooser } from "./expressionChooser";
 import { findTextOccurrences } from "./occurrences";
 import { isIdentifier, isKeyword, suggestNames, uniqueNames } from "./names";
 import { tx } from "@/platform/i18n";
+import { charAround } from "@/platform/codePoints";
 
 /** Refactorings that take an expression (chosen first when nothing is selected). */
 export const EXPRESSION_REFACTORINGS: ReadonlySet<RefactoringId> = new Set([
@@ -261,10 +262,10 @@ export function introducedName(before: string, after: string): { name: string; s
   let end = 0;
   while (end < max - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
   // Whole words at both ends of the changed region.
-  while (start > 0 && WORD.test(after[start - 1]!)) start--;
+  while (start > 0 && WORD.test(charAround(after, start - 1))) start--;
   let afterTo = after.length - end;
   let beforeTo = before.length - end;
-  while (afterTo < after.length && WORD.test(after[afterTo]!)) {
+  while (afterTo < after.length && WORD.test(charAround(after, afterTo))) {
     afterTo++;
     beforeTo++;
   }

@@ -761,3 +761,89 @@ async fn a_large_file_the_user_edited_between_turns_is_not_rolled_back_to_base()
     assert_eq!(std::fs::read_to_string(wc.join("large.txt")).unwrap().len(), edited.len());
     mgr.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_copy_budget_keeps_a_versioned_edit_before_unversioned_files() {
+    const SIZE: u64 = 8 * 1024 * 1024;
+    if !have_svn() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let sized = |path: PathBuf| std::fs::File::create(path).unwrap().set_len(SIZE).unwrap();
+    // 32 such files fill the budget; the versioned one sorts after every unversioned name.
+    let user = |wc: &Path| {
+        std::fs::write(wc.join("z.bin"), "z\n").unwrap();
+        run(wc, "svn", &["add", "-q", "z.bin"]);
+        run(wc, "svn", &["commit", "-q", "-m", "add z", "z.bin"]);
+        sized(wc.join("z.bin"));
+        (0..32).for_each(|i| sized(wc.join(format!("u{i:02}.bin"))));
+    };
+    let (mgr, id, wc) = after_a_turn_with(&base, user, |wc| std::fs::write(wc.join("z.bin"), "agent\n").unwrap()).await;
+    for view in [AgentChangesView::LastTurn, AgentChangesView::SinceStart] {
+        std::fs::write(wc.join("z.bin"), "agent\n").unwrap();
+        mgr.rollback_changes(&id, Some(vec!["z.bin".to_owned()]), view).await.unwrap();
+        assert_eq!(std::fs::metadata(wc.join("z.bin")).unwrap().len(), SIZE, "{view:?}");
+    }
+    mgr.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_never_writes_into_or_prunes_behind_a_linked_folder() {
+    use std::os::unix::fs::symlink;
+    if !have_svn() {
+        return;
+    }
+    for (view, folder) in [AgentChangesView::SinceStart, AgentChangesView::LastTurn]
+        .into_iter()
+        .flat_map(|view| [(view, "lib"), (view, "pkg")])
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let outside = base.join("outside");
+        std::fs::create_dir_all(outside.join("new")).unwrap();
+        std::fs::write(outside.join("y.txt"), "outside\n").unwrap();
+        // The agent makes a new file, then puts links out of the checkout where its folders are.
+        let (mgr, id, wc) = after_a_turn(&base, |wc| {
+            std::fs::create_dir_all(wc.join("pkg/new")).unwrap();
+            std::fs::write(wc.join("pkg/new/n.txt"), "n\n").unwrap();
+        })
+        .await;
+        one_turn(&mgr, &id, Some("more"), || {
+            std::fs::remove_dir_all(wc.join(folder)).unwrap();
+            symlink(&outside, wc.join(folder)).unwrap();
+        })
+        .await;
+        let result = mgr.rollback_changes(&id, None, view).await;
+        assert_eq!(
+            std::fs::read_to_string(outside.join("y.txt")).unwrap(),
+            "outside\n",
+            "{folder}, {view:?}: {result:?}"
+        );
+        assert!(!outside.join("x.txt").exists(), "written through the link, {folder}, {view:?}: {result:?}");
+        assert!(outside.join("new").is_dir(), "pruned behind the link, {folder}, {view:?}: {result:?}");
+        mgr.shutdown();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn removing_a_file_seen_through_a_link_prunes_no_folder_there() {
+    if !have_svn() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let wc = checkout(&base);
+    std::fs::create_dir_all(base.join("outside/empty")).unwrap();
+    std::os::unix::fs::symlink(base.join("outside"), wc.join("pkg")).unwrap();
+    let config_dir = Some(base.join("svn-config"));
+    let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings { config_dir, ..Default::default() }));
+    let backend = ide_svn::Provider::new(ctx).discover(&wc).unwrap().unwrap();
+    let rel = "pkg/empty/n.txt".to_owned();
+    let (native, path) = (PathBuf::from(&rel), wc.join(&rel));
+    let plan = vec![worktree::PutBack { rel, native, path, content: None, missing: false }];
+    crate::backend_changes::put_back(&*backend, plan, &BTreeMap::new(), None).unwrap();
+    assert!(base.join("outside/empty").is_dir());
+}

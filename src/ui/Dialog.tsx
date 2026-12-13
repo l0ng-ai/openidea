@@ -14,7 +14,15 @@ import clsx from "clsx";
 import { usePlatform } from "@/platform/platformInfo";
 import { Icon } from "./icons";
 import { Button, IconButton } from "./Button";
-import { FOCUSABLE, dismissPopups, onWindowDeactivate, openLayer, trapTab, type LayerHandle } from "./popupState";
+import {
+  FOCUSABLE,
+  dismissPopups,
+  onWindowDeactivate,
+  openLayer,
+  topPopupElement,
+  trapTab,
+  type LayerHandle,
+} from "./popupState";
 import { PopupAncestry } from "./Popup";
 import { tx, useGivenTx } from "@/platform/i18n";
 import { selectableText } from "./selectableText";
@@ -117,7 +125,7 @@ export interface SheetNav {
   title?: ReactNode;
 }
 
-const SheetNavContext = createContext<(nav: SheetNav | null) => void>(() => {});
+export const SheetNavContext = createContext<(nav: SheetNav | null) => void>(() => {});
 
 /** A dialog's content at a sub-page: on a phone the header's Cancel becomes `‹ backLabel`. */
 export function useSheetNav(nav: SheetNav | null) {
@@ -447,11 +455,16 @@ function DialogInner({
     return installSwipe(el, {
       axis: "y",
       accept: (_touch, event) => {
+        if (topPopupElement() !== el) return false;
         const target = event.target as Element;
+        if (target.closest("input, textarea, select, [contenteditable=true], [role=slider]")) return false;
         if (target.closest("[data-dialog-titlebar]")) return true;
         return phoneBottomSheet && !scrolledFromTop(target, el);
       },
-      target: () => (phoneBottomSheet ? el : el.closest<HTMLElement>("[data-dialog-backdrop]")),
+      target: () => {
+        if (topPopupElement() !== el) return null;
+        return phoneBottomSheet ? el : el.closest<HTMLElement>("[data-dialog-backdrop]");
+      },
       complete: () => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)(),
     });
   }, [sheet, phoneBottomSheet]);

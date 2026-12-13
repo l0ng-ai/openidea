@@ -308,6 +308,18 @@ describe("Composer @ folders", () => {
     expect([...option.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["age"]);
   });
 
+  it.each([
+    ["the file name", "docs/𠮷readme.ts"],
+    ["the folder", "🚀docs/readme.ts"],
+  ])("highlights by UTF-16 index when %s has an astral character", async (_, relPath) => {
+    findFiles.mockReturnValue(ok([{ path: `/p/${relPath}`, relPath, score: 40, indices: [7, 8, 9, 10, 11, 12] }]));
+    findDirs.mockReturnValue(ok([]));
+    const box = renderComposer();
+    typeChars(box, "@readme");
+    const option = await screen.findByRole("option");
+    expect([...option.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["readme"]);
+  });
+
   it("keeps completing inside a folder on Tab, which drops the folder once a file is picked", async () => {
     const box = renderComposer();
     typeChars(box, "@agen");

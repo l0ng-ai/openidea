@@ -239,6 +239,8 @@ const MAX_DEBOUNCE_WAIT: Duration = Duration::from_secs(5);
 
 struct LoadedPlugin {
     pkg: Package,
+    /// Cache-busting revision segment for `<plugin_id>/<revision>/<entry>` web URLs.
+    web_revision: String,
     /// Read at load so disabled and failed plugins show it too.
     icon: Option<ide_extension::package::PluginIcon>,
     /// Resolved Overview / What's New docs and their locale variants.
@@ -634,11 +636,15 @@ impl PluginHost {
             meta.error = Some(
                 pending.error.unwrap_or_else(|| "Uninstall incomplete; retry Uninstall to finish cleanup.".into()),
             );
+            let docs = PluginDocs::from_manifest(&manifest);
+            let pkg = Package::new(manifest, dir);
+            let web_revision = web::make_web_revision(&pkg, false);
             self.plugins.write().insert(
                 pending.id,
                 Arc::new(LoadedPlugin {
-                    docs: PluginDocs::from_manifest(&manifest),
-                    pkg: Package::new(manifest, dir),
+                    docs,
+                    pkg,
+                    web_revision,
                     icon: None,
                     invalid: false,
                     source: PluginSource::Installed,
@@ -985,7 +991,7 @@ impl PluginHost {
         self.check_not_uninstalling(&plugin)?;
         let (dir, source, root) = (plugin.dir().to_path_buf(), plugin.source, plugin.dev_root.clone());
         self.unload(id);
-        let new_id = self.load_dir(&dir, source, root);
+        let new_id = self.load_dir_with_reload(&dir, source, root, true);
         self.settle_dependents(&new_id);
         self.changed();
         self.info_of(&new_id)
@@ -3088,7 +3094,17 @@ impl PluginHost {
 
     /// Loads one package and starts it unless disabled. Returns the plugin id.
     fn load_dir(&self, dir: &Path, source: PluginSource, dev_root: Option<PathBuf>) -> String {
-        let (id, to_start) = self.register_dir(dir, source, dev_root);
+        self.load_dir_with_reload(dir, source, dev_root, false)
+    }
+
+    fn load_dir_with_reload(
+        &self,
+        dir: &Path,
+        source: PluginSource,
+        dev_root: Option<PathBuf>,
+        reloaded: bool,
+    ) -> String {
+        let (id, to_start) = self.register_dir_with_reload(dir, source, dev_root, reloaded);
         if let Some(plugin) = to_start {
             let _ = self.start(&plugin);
         }
@@ -3102,6 +3118,16 @@ impl PluginHost {
         dir: &Path,
         source: PluginSource,
         dev_root: Option<PathBuf>,
+    ) -> (String, Option<Arc<LoadedPlugin>>) {
+        self.register_dir_with_reload(dir, source, dev_root, false)
+    }
+
+    fn register_dir_with_reload(
+        &self,
+        dir: &Path,
+        source: PluginSource,
+        dev_root: Option<PathBuf>,
+        reloaded: bool,
     ) -> (String, Option<Arc<LoadedPlugin>>) {
         let (manifest, error) = match Manifest::load(dir) {
             Ok(m) => (m, None),
@@ -3127,11 +3153,13 @@ impl PluginHost {
             // Installed copies don't change: their validated UI declarations are indexed.
             pkg = pkg.with_digest(digest.trim());
         }
+        let web_revision = web::make_web_revision(&pkg, reloaded);
         let docs = plugin_docs(&pkg).unwrap_or_else(|_| PluginDocs::from_manifest(&pkg.manifest));
         let plugin = Arc::new(LoadedPlugin {
             icon: plugin_icon(&pkg).ok().flatten(),
             docs,
             pkg,
+            web_revision,
             invalid,
             source,
             dev_root,

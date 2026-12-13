@@ -163,8 +163,8 @@ pub async fn fs_synchronize_directories(
                 let result = match op.action {
                     CopyToLeft => copy_entry(&project, &right, &left, path, op.overwrite),
                     CopyToRight => copy_entry(&project, &left, &right, path, op.overwrite),
-                    DeleteLeft => delete_recorded(Some(&project), &left.join(path), false).map(|_| ()),
-                    DeleteRight => delete_recorded(Some(&project), &right.join(path), false).map(|_| ()),
+                    DeleteLeft => delete_recorded(Some(&project), &left.join(path), false, false).map(|_| ()),
+                    DeleteRight => delete_recorded(Some(&project), &right.join(path), false, false).map(|_| ()),
                 };
                 if let Err(e) = result {
                     failures.push(ide_vfs::DirectorySyncFailure {
@@ -308,24 +308,49 @@ pub async fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable:
     .await
 }
 
-/// Moving to the trash can take a while (large trees): kept off the main thread.
+/// Moves an item to the Trash; `permanently` skips it. Without a Trash the item stays and the error
+/// carries `ErrorData::TrashUnavailable`. Moving to the trash can take a while (large trees): kept
+/// off the main thread.
 #[command(trust = always)]
-pub async fn fs_delete(host: &Host, window: &str, path: PathBuf) -> IdeResult<()> {
-    delete_with_history(host, window, path, false).await.map(|_| ())
+pub async fn fs_delete(host: &Host, window: &str, path: PathBuf, permanently: Option<bool>) -> IdeResult<()> {
+    delete_with_history(host, window, path, false, permanently == Some(true)).await.map(|_| ())
 }
 
-/// Moves an item to the Trash and returns the snapshot for Project View Undo.
+/// Moves an item to the Trash (`permanently`: deletes it) and returns the snapshot for Project
+/// View Undo.
 #[command(trust = always)]
-pub async fn fs_delete_with_undo(host: &Host, window: &str, path: PathBuf) -> IdeResult<DeletionUndo> {
-    delete_with_history(host, window, path, true).await
+pub async fn fs_delete_with_undo(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    permanently: Option<bool>,
+) -> IdeResult<DeletionUndo> {
+    delete_with_history(host, window, path, true, permanently == Some(true)).await
 }
 
-async fn delete_with_history(host: &Host, window: &str, path: PathBuf, undoable: bool) -> IdeResult<DeletionUndo> {
+/// Whether this host, where the window's file commands run, has a Trash for [`fs_delete`].
+#[command(trust = always)]
+pub fn fs_has_trash() -> bool {
+    ide_vfs::has_trash()
+}
+
+async fn delete_with_history(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    undoable: bool,
+    permanently: bool,
+) -> IdeResult<DeletionUndo> {
     let project = if undoable { Some(host.project(window)?) } else { host.project(window).ok() };
-    host.blocking(move || delete_recorded(project.as_deref(), &path, undoable)).await
+    host.blocking(move || delete_recorded(project.as_deref(), &path, undoable, permanently)).await
 }
 
-fn delete_recorded(project: Option<&Project>, path: &Path, undoable: bool) -> IdeResult<DeletionUndo> {
+fn delete_recorded(
+    project: Option<&Project>,
+    path: &Path,
+    undoable: bool,
+    permanently: bool,
+) -> IdeResult<DeletionUndo> {
     let paths = ide_workspace::file_ops::deletion_paths(path)?;
     let mut undo = DeletionUndo::default();
     if let Some(p) = project {
@@ -337,7 +362,11 @@ fn delete_recorded(project: Option<&Project>, path: &Path, undoable: bool) -> Id
             }
         }
     }
-    ide_workspace::file_ops::delete(path)?;
+    if permanently {
+        ide_workspace::file_ops::delete_permanently(path)?;
+    } else {
+        ide_workspace::file_ops::delete(path)?;
+    }
     // A checkout backend opens the paths for delete; Git's hook is a no-op.
     if let Some(p) = project {
         let _ = p.with_backend_of(path, |r| r.files_deleted(&paths));
@@ -570,6 +599,7 @@ ide_command::domain!(
     fs_delete,
     fs_delete_with_undo,
     fs_entry_kind,
+    fs_has_trash,
     fs_read_dir,
     fs_read_text,
     fs_read_texts,

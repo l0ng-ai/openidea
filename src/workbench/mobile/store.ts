@@ -1,7 +1,5 @@
 /**
- * Which page the phone shell shows. The bottom bar has fixed pages (Agents,
- * Editor, Git, Database) and More, which lists every other tool window; one of
- * those opens as a page of its own (`tool:<id>`).
+ * The phone shows one page at a time, reached from the bottom bar or More.
  *
  * The shell follows the tool window layout: whatever shows a tool window (an
  * action, a link in another view) turns to its page, and opening a file turns to
@@ -11,7 +9,7 @@
 import { create } from "zustand";
 import { useToolWindowLayout } from "../toolwindows/store";
 import { maybeEditorService } from "../contributions";
-import { recordPageUse } from "./tabs";
+import { recordPageUse, useMobileTabs } from "./tabs";
 
 export type MobilePage = "agents" | "editor" | "git" | "database" | "more" | `tool:${string}`;
 
@@ -54,8 +52,14 @@ interface MobileShellState {
   pushed: string | null;
 }
 
+function initialPage(): MobilePage {
+  const { tabs } = useMobileTabs.getState();
+  if (tabs.includes("editor")) return "editor";
+  return tabs.includes("tool:project") ? "tool:project" : (tabs[0] ?? "more");
+}
+
 export const useMobileShell = create<MobileShellState>(() => ({
-  page: "editor",
+  page: initialPage(),
   gitView: "commit",
   returnTo: null,
   pushed: null,
@@ -112,10 +116,13 @@ export function installMobileShellFollow(): () => void {
       return;
     }
     let open = new Set((editor.openTabs?.() ?? []).map((t) => t.input.key));
-    offEditor = editor.onActiveInputChange((input) => {
-      if (input && !closing) pushEditor(input.key, !open.has(input.key));
-      open = new Set((editor.openTabs?.() ?? []).map((t) => t.input.key));
-    });
+    offEditor = editor.onActiveInputChange(
+      (input) => {
+        if (input && !closing) pushEditor(input.key, !open.has(input.key));
+        open = new Set((editor.openTabs?.() ?? []).map((t) => t.input.key));
+      },
+      { includeReselect: true },
+    );
   };
   follow();
   return () => {

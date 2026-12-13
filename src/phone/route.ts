@@ -35,6 +35,10 @@ export interface PhoneStatus {
   connected: boolean;
 }
 
+export function phoneError(error: unknown): string {
+  return error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+}
+
 /** The phone backend's own commands and Tauri's (`plugin:…`) run on the phone. */
 function runsOnPhone(cmd: string): boolean {
   return cmd.startsWith("plugin:") || cmd.startsWith("phone_") || cmd === "remote_invoke";
@@ -42,6 +46,27 @@ function runsOnPhone(cmd: string): boolean {
 
 let served = new Set<string>();
 let activeSession: PhoneSession | undefined;
+let closing = new Set<Promise<unknown>>();
+
+// Only a reload triggered by a lost workbench connection should reconnect on its own.
+const reconnectKey = "openidea.phone.reconnect";
+
+export function reloadPhoneSession() {
+  if (activeSession) {
+    const { host, desktop, id } = activeSession;
+    sessionStorage.setItem(reconnectKey, host ? `host:${desktop}` : `desktop:${id}`);
+  }
+  location.reload();
+}
+
+export function takePhoneReconnect(status: PhoneStatus) {
+  const target = sessionStorage.getItem(reconnectKey);
+  sessionStorage.removeItem(reconnectKey);
+  if (target?.startsWith("host:") && status.hosts.includes(target.slice(5)))
+    return { name: target.slice(5), host: true };
+  const desktop = status.desktops.find((d) => target === `desktop:${d.id}`);
+  return desktop && { name: desktop.id, host: false };
+}
 
 export function phoneServes(command: string): boolean {
   return served.has(command);
@@ -61,6 +86,7 @@ const discoveryCommands = new Set(["find_files", "find_files_named", "run_config
 /** Sends this window's commands to the desktop of `session` from now on. */
 export function routeToDesktop(session: PhoneSession) {
   activeSession = session;
+  closing = new Set();
   served = new Set(session.commands);
   let subscription: Promise<void> | undefined;
   let projectVersion = 0;
@@ -81,6 +107,17 @@ export function routeToDesktop(session: PhoneSession) {
         if (version !== projectVersion || activeSession !== session)
           throw { kind: "cancelled", message: "Project changed", data: null };
         return desktopInvoke(cmd, args, options);
+      });
+    }
+    if (cmd === "open_project" && served.has("mobile_close_project")) {
+      // The picker can reopen a project while its desktop window is still saving.
+      const open = () => desktopInvoke(cmd, { ...args, keepOpen: true }, options);
+      if (!closing.size) return open();
+      const version = projectVersion;
+      return Promise.allSettled(closing).then(() => {
+        if (version !== projectVersion || activeSession !== session)
+          throw { kind: "cancelled", message: "Project changed", data: null };
+        return open();
       });
     }
     const request = desktopInvoke(cmd, args, options);
@@ -118,4 +155,16 @@ export async function allowHost(location: string): Promise<string> {
   const host = (await desktopInvoke("mobile_host_allow", { location })) as { name: string; addr: unknown };
   await invokeRuntime<null>("phone_host_save", { name: host.name, addr: host.addr });
   return host.name;
+}
+
+/** Closes project `location` in every desktop window that shows it, once the phone has confirmed. */
+export async function closeOnDesktop(location: string): Promise<void> {
+  const pending = closing;
+  const close = desktopInvoke("mobile_close_project", { location });
+  pending.add(close);
+  try {
+    await close;
+  } finally {
+    pending.delete(close);
+  }
 }

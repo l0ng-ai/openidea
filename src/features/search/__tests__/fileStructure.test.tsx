@@ -38,10 +38,12 @@ function open(
     item("helper", "function", 22),
   ],
   path = "/p/Order.kt",
+  language = "kotlin",
 ) {
   useOutline.setState({
     path,
     doc: 1,
+    language,
     loading: false,
     error: null,
     items,
@@ -88,6 +90,16 @@ afterEach(() => {
 });
 
 describe("File Structure popup", () => {
+  it("keeps Markdown headings in document order and offers filtering", () => {
+    useStructureOptions.setState({ alphabetical: true });
+    open([item("Zebra", "key", 0), item("Apple", "key", 4)], "/p/README.md", "markdown");
+    fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+
+    expect(rows()).toEqual(["Zebra", "Apple"]);
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Sort Alphabetically" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitemcheckbox", { name: "Narrow down on typing", checked: true })).toBeVisible();
+  });
+
   it("shows the outline as an expanded tree; ←/→ collapse and expand until a query is typed", () => {
     const input = open();
     expect(rows()).toEqual(["OrderController", "list", "create", "helper"]);

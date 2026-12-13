@@ -28,7 +28,10 @@ function FocusedPage({ focus, consume }: SettingsPageFocus) {
 describe("settings pages", () => {
   it("groups and filters live templates", () => {
     const groups = groupTemplates(BUILTIN_TEMPLATES, "psvm");
-    expect(groups.map(([g]) => g)).toEqual(["Java"]);
+    expect(groups.map(([group, templates]) => [group, templates.map((t) => t.abbrev)])).toEqual([
+      ["Java", ["psvm"]],
+      ["Kotlin", ["psvma", "psvmo"]],
+    ]);
   });
 
   it("opens a live template for editing with the keyboard", async () => {
@@ -306,6 +309,15 @@ describe("settings pages", () => {
 });
 
 describe("dialogs", () => {
+  it("offers Exception inside New Java Class", () => {
+    render(<NewFileDialogHost />);
+    act(() => openNewFileDialog({ directory: "/p/src/main/java/com/acme" }));
+    expect(screen.queryByText("Exception")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Java Class"));
+    expect(screen.getByText("Exception")).toBeInTheDocument();
+    expect(screen.getByText("Class")).toBeInTheDocument();
+  });
+
   it("shows the template chooser then the name step", () => {
     render(<NewFileDialogHost />);
     act(() => openNewFileDialog({ directory: "/p/src/main/kotlin/com/acme" }));

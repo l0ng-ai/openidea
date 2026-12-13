@@ -804,6 +804,9 @@ impl Handler for ClientHandler {
             crate::spring_aop::CHANGED if self.server.is_live(self.generation) => {
                 mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringAopMarkers })
             }
+            crate::spring_events::CHANGED if self.server.is_live(self.generation) => {
+                mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringEventMarkers })
+            }
             "window/showMessage" => self.show_message(&mgr, &params),
             "metals/executeClientCommand" => {
                 if let Some(event) = metals_client_command_event(&params) {

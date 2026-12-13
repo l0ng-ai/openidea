@@ -200,6 +200,7 @@ fn clear_readonly_tree(path: &Path) -> io::Result<()> {
     }
     let mut permissions = meta.permissions();
     if permissions.readonly() {
+        #[expect(clippy::permissions_set_readonly_false, reason = "Windows only clears FILE_ATTRIBUTE_READONLY")]
         permissions.set_readonly(false);
         std::fs::set_permissions(path, permissions)?;
     }

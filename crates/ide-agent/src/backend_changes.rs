@@ -6,7 +6,7 @@
 //! What the Git path does in [`crate::worktree`] is mirrored here.
 
 use crate::model::AgentChange;
-use crate::worktree::{self, PutBack, Stamp, TurnStart};
+use crate::worktree::{self, CheckoutSnapshot, Entry, PutBack, Stamp, TurnStart};
 use ide_core::{IdeError, IdeResult, IpcPath};
 use ide_vcs::{Backend, ChangeKind, FileStatus, Repo};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,17 +33,6 @@ pub(crate) fn unread() -> BTreeMap<String, Stamp> {
     BTreeMap::from([(UNREAD.to_owned(), None)])
 }
 
-/// The content a symbolic link is held as ([`worktree::LINK`]).
-fn link_text(path: &Path) -> Option<Vec<u8>> {
-    let target = std::fs::read_link(path).ok()?;
-    Some([worktree::LINK, target.as_os_str().as_encoded_bytes()].concat())
-}
-
-/// What is at `path` as svn keeps it: a link is its [`link_text`], never what it points to.
-fn on_disk(path: &Path) -> Option<Option<Vec<u8>>> {
-    link_text(path).map_or_else(|| worktree::existing(path), |text| Some(Some(text)))
-}
-
 /// A folder itself, not a link to one.
 fn is_folder(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
@@ -54,76 +43,11 @@ fn is_there(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 
-/// A link is stamped itself: what it points to may be anywhere, or nowhere.
-fn stamp(path: &Path) -> Stamp {
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_symlink() => {
-            let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-            Some((meta.len(), modified.as_nanos()))
-        }
-        _ => worktree::stamp(path),
-    }
-}
-
-/// Writes the links among `planned` as links, and takes away one standing where a file goes, so
-/// nothing is written through a link. What is left to write stays in `planned`.
-#[cfg(unix)]
-fn put_links(planned: &mut Vec<PutBack>) -> IdeResult<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let mut rest = Vec::with_capacity(planned.len());
-    for file in planned.drain(..) {
-        let Some(target) = file.content.as_deref().and_then(|content| content.strip_prefix(worktree::LINK)) else {
-            if file.path.is_symlink() && file.content.is_some() {
-                std::fs::remove_file(&file.path)?;
-            }
-            rest.push(file);
-            continue;
-        };
-        let target = Path::new(std::ffi::OsStr::from_bytes(target));
-        if std::fs::read_link(&file.path).is_ok_and(|now| now == target) {
-            continue;
-        }
-        if is_there(&file.path) {
-            std::fs::remove_file(&file.path)?;
-        }
-        if let Some(parent) = file.path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::os::unix::fs::symlink(target, &file.path)?;
-    }
-    *planned = rest;
-    Ok(())
-}
-
-/// svn checks a link out as a plain file here: it is written like one.
-#[cfg(not(unix))]
-fn put_links(_planned: &mut Vec<PutBack>) -> IdeResult<()> {
-    Ok(())
-}
-
-/// Makes the copies in `dir` of the links among `before` hold the links, not what they point to.
-/// `name` is the copy's file name. The links it saved.
-fn save_links(
-    root: &Path,
-    before: &BTreeMap<String, Stamp>,
-    dir: &Path,
-    name: impl Fn(&str, &Stamp) -> String,
-) -> IdeResult<Vec<String>> {
-    let mut saved = Vec::new();
-    for (rel, stamp) in before {
-        let Some(text) = stamp.and_then(|_| link_text(&root.join(rel))) else { continue };
-        std::fs::create_dir_all(dir)?;
-        std::fs::write(dir.join(name(rel, stamp)), text)?;
-        saved.push(rel.clone());
-    }
-    Ok(saved)
-}
-
 /// Copies the files a task finds changed as it starts into `dir`; whether anything was saved.
-pub(crate) fn save_before(wc: &dyn Backend, before: &BTreeMap<String, Stamp>, dir: &Path) -> IdeResult<bool> {
-    let files = worktree::save_files(wc.root(), before, dir)?;
-    let links = save_links(wc.root(), before, dir, |rel, _| worktree::saved_name(rel))?;
-    Ok(files || !links.is_empty())
+pub(crate) fn save_before(wc: &dyn Backend, snapshot: &CheckoutSnapshot, dir: &Path) -> IdeResult<bool> {
+    let name = |rel: &str, _: &Stamp, _: bool| worktree::saved_name(rel);
+    let (saved, _) = worktree::save_checkpoint_copies(wc.root(), &snapshot.before, &snapshot.untracked, dir, name)?;
+    Ok(!saved.is_empty())
 }
 
 /// Gives a fork its own copy of the baseline it was handed, before it adds to it.
@@ -186,10 +110,15 @@ pub(crate) fn snapshot(wc: &dyn Backend) -> IdeResult<BTreeMap<String, Stamp>> {
     Ok(stamped(status_files(wc)?))
 }
 
+/// The unversioned files among `files`: their copies are saved after the others'.
+fn untracked(files: &[FileStatus]) -> BTreeSet<String> {
+    files.iter().filter(|s| s.unstaged == Some(ChangeKind::Untracked)).map(|s| s.rel_path.clone()).collect()
+}
+
 fn stamped(files: Vec<FileStatus>) -> BTreeMap<String, Stamp> {
     let mut out = BTreeMap::new();
     for status in files {
-        out.insert(status.rel_path, stamp(&status.path.0));
+        out.insert(status.rel_path, worktree::stamp(&status.path.0));
         if let Some(old) = status.renamed_from {
             out.entry(old).or_insert(None);
         }
@@ -202,26 +131,25 @@ fn stamped(files: Vec<FileStatus>) -> BTreeMap<String, Stamp> {
 const MISSING: char = '\0';
 
 /// A task's baseline as it starts: its [`snapshot`], and which files were gone from disk.
-pub(crate) fn task_start(wc: &dyn Backend) -> IdeResult<BTreeMap<String, Stamp>> {
+pub(crate) fn task_start(wc: &dyn Backend) -> IdeResult<CheckoutSnapshot> {
     let (files, missing) = read_status(wc)?;
+    let untracked = untracked(&files);
     let mut before = stamped(files);
     before.extend(missing.into_iter().map(|rel| (format!("{MISSING}{rel}"), None)));
-    Ok(before)
+    Ok(CheckoutSnapshot { before, untracked })
 }
 
 /// The content of `path` as committed; `None` when it isn't (new, or unversioned).
-fn base_bytes(wc: &dyn Backend, path: &Path) -> IdeResult<Option<Vec<u8>>> {
-    let bytes = wc.file_bytes_at(path, Some("BASE"))?;
-    // Where svn makes links, one is checked out as a link: mark it as one. Elsewhere it is a
-    // plain file holding the same text.
-    if cfg!(unix)
-        && let Some(text) = &bytes
-        && text.starts_with(&worktree::LINK[1..])
-        && wc.file_mode_at(path, Some("BASE"))?.as_deref() == Some("120000")
-    {
-        return Ok(Some([&worktree::LINK[..1], text].concat()));
+fn base_entry(wc: &dyn Backend, path: &Path) -> IdeResult<Option<Entry>> {
+    let Some(mut bytes) = wc.file_bytes_at(path, Some("BASE"))? else { return Ok(None) };
+    // svn keeps a link as `link <target>` and, where it makes links, checks it out as one.
+    // Elsewhere it is a plain file holding that text.
+    let link =
+        cfg!(unix) && bytes.starts_with(b"link ") && wc.file_mode_at(path, Some("BASE"))?.as_deref() == Some("120000");
+    if link {
+        bytes.drain(..b"link ".len());
     }
-    Ok(bytes)
+    Ok(Some(Entry::new(link, bytes)))
 }
 
 /// What `status` lists, by file.
@@ -281,7 +209,7 @@ fn at_task_start(
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
     new: &BTreeSet<String>,
-) -> IdeResult<Option<Vec<u8>>> {
+) -> IdeResult<Option<Entry>> {
     match before.get(rel) {
         Some(None) => Ok(None),
         Some(Some(_)) => saved.and_then(|dir| worktree::saved_copy(dir, rel)).map(Some).ok_or_else(|| {
@@ -290,7 +218,7 @@ fn at_task_start(
             ))
         }),
         None if new.contains(rel) || below_absent(rel, before) => Ok(None),
-        None => base_bytes(wc, &wc.root().join(rel)),
+        None => base_entry(wc, &wc.root().join(rel)),
     }
 }
 
@@ -342,7 +270,7 @@ pub(crate) fn changes(
             }
             continue;
         }
-        let Some(now) = on_disk(&path) else { continue };
+        let Some(now) = worktree::on_disk(&path, rel) else { continue };
         let Ok(then) = at_task_start(wc, rel, before, saved, &new) else {
             // Its start wasn't saved: listed, without counts.
             out.push(change(ChangeKind::Modified, (0, 0), moved_from));
@@ -363,7 +291,9 @@ pub(crate) fn changes(
             Some(from) => at_task_start(wc, from, before, saved, &new).ok().flatten(),
             None => then,
         };
-        out.push(change(kind, worktree::line_stats(compared.as_deref(), now.as_deref()), moved_from));
+        let bytes = |entry: &'_ Option<Entry>| entry.as_ref().map(|e| e.bytes.clone());
+        let counts = worktree::line_stats(bytes(&compared).as_deref(), bytes(&now).as_deref());
+        out.push(change(kind, counts, moved_from));
     }
     // A move is one row, not also its source's deletion.
     let sources: BTreeSet<String> = out.iter().filter_map(|c| c.old_path.clone()).collect();
@@ -387,7 +317,7 @@ pub(crate) fn base_text(
         rel = from;
     }
     let then = at_task_start(wc, &rel, before, saved, &new_here(&statuses, before))?;
-    Ok(then.map(|bytes| worktree::decode(path, &bytes)))
+    Ok(then.map(|entry| worktree::decode(path, &entry.bytes)))
 }
 
 /// Adds to the task's baseline the files a turn changed that it has no copy of yet, as the turn
@@ -423,7 +353,7 @@ pub(crate) fn keep_task_start(
         };
         // What it was can't be told: recorded with no copy, so that it is refused rather than
         // read from `BASE` later.
-        let (Some(now), Ok(then)) = (on_disk(&path), then) else {
+        let (Some(now), Ok(then)) = (worktree::on_disk(&path, rel), then) else {
             out.push((rel.clone(), Some((0, 0))));
             continue;
         };
@@ -433,9 +363,9 @@ pub(crate) fn keep_task_start(
         let stamp = match then {
             // Too large to copy, it is recorded all the same: with no copy, the file is refused
             // rather than taken from a later `BASE`.
-            Some(bytes) => {
-                worktree::save_copy(into, rel, &bytes)?;
-                Some((bytes.len() as u64, 0))
+            Some(entry) => {
+                worktree::save_copy(into, rel, &entry)?;
+                Some((entry.bytes.len() as u64, 0))
             }
             None => None,
         };
@@ -447,10 +377,11 @@ pub(crate) fn keep_task_start(
 /// Records the working copy as a turn starts, with copies of its changed files in `dir`.
 pub(crate) fn start_turn(wc: &dyn Backend, dir: &Path) -> IdeResult<TurnStart> {
     let (files, missing) = read_status(wc)?;
+    let untracked = untracked(&files);
     let before = stamped(files);
-    let mut saved = worktree::copy_for_turn(wc.root(), &before, dir)?;
-    saved.extend(save_links(wc.root(), &before, dir, worktree::turn_copy_name)?);
-    Ok(TurnStart { before, saved, missing, stamped: true, ..Default::default() })
+    let (saved, links) =
+        worktree::save_checkpoint_copies(wc.root(), &before, &untracked, dir, worktree::turn_copy_name)?;
+    Ok(TurnStart { before, saved, links, missing, stamped: true, ..Default::default() })
 }
 
 /// The files that changed since the turn `start` began.
@@ -468,11 +399,11 @@ fn at_turn_start(
     start: &TurnStart,
     dir: &Path,
     new: &BTreeSet<String>,
-) -> IdeResult<Option<Vec<u8>>> {
+) -> IdeResult<Option<Entry>> {
     match worktree::saved_at_turn_start(rel, start, dir)? {
         Some(content) => Ok(content),
         None if new.contains(rel) => Ok(None),
-        None => base_bytes(wc, &wc.root().join(rel)),
+        None => base_entry(wc, &wc.root().join(rel)),
     }
 }
 
@@ -484,7 +415,7 @@ pub(crate) fn turn_changes(
 ) -> IdeResult<Vec<AgentChange>> {
     let new = new_here(&statuses_by_file(wc)?, &start.before);
     let then = |rel: &str| at_turn_start(wc, rel, start, dir, &new);
-    let mut out = worktree::compare_turn(wc.root(), changed, on_disk, then);
+    let mut out = worktree::compare_turn(wc.root(), changed, then);
     // A folder copied or moved there has no content to compare: it is one row, as in the whole
     // task's list.
     for status in status_files(wc)? {
@@ -507,7 +438,7 @@ pub(crate) fn turn_changes(
 pub(crate) fn turn_text(wc: &dyn Backend, path: &Path, start: &TurnStart, dir: &Path) -> IdeResult<Option<String>> {
     let rel = worktree::rel_in(wc.root(), path)?;
     let then = at_turn_start(wc, &rel, start, dir, &new_here(&statuses_by_file(wc)?, &start.before))?;
-    Ok(then.map(|bytes| worktree::decode(path, &bytes)))
+    Ok(then.map(|entry| worktree::decode(path, &entry.bytes)))
 }
 
 /// What to put back so that the files among `rels` are as the turn `start` began.
@@ -528,7 +459,8 @@ pub(crate) fn rewind(
             true => None,
             false => then(rel)?,
         };
-        out.push(PutBack { rel: rel.clone(), path, content, missing: false });
+        let native = PathBuf::from(rel);
+        out.push(PutBack { rel: rel.clone(), native, path, content, missing: false });
     }
     complete(wc, out, &start.before, &start.missing, then)
 }
@@ -560,17 +492,24 @@ pub(crate) fn put_back(
     let deleted: Vec<PathBuf> = planned
         .iter()
         .filter(|f| f.content.is_none() && !f.missing && is_there(&f.path) && !is_folder(&f.path))
+        .filter(|f| !worktree::under_link(&f.path, &f.native))
         .filter(|f| reverts.iter().any(|r| r.restores.as_ref().is_some_and(|name| within(&f.rel, name))))
         .map(|f| f.path.clone())
         .collect();
     // A folder that is there now is not written over.
     planned.retain(|f| !is_folder(&f.path));
-    put_links(&mut planned)?;
-    let removed: Vec<PathBuf> = planned.iter().filter(|f| f.content.is_none()).map(|f| f.path.clone()).collect();
+    let removed: Vec<(PathBuf, PathBuf)> =
+        planned.iter().filter(|f| f.content.is_none()).map(|f| (f.path.clone(), f.native.clone())).collect();
     let restamped = worktree::put_back(planned, before, saved)?;
     if !deleted.is_empty() {
         wc.files_deleted(&deleted)?;
     }
+    // No folder is taken from behind a link.
+    let removed: Vec<PathBuf> = removed
+        .into_iter()
+        .filter(|(path, native)| !worktree::under_link(path, native))
+        .map(|(path, _)| path)
+        .collect();
     prune_new_folders(wc, &removed);
     Ok(restamped)
 }
@@ -605,7 +544,8 @@ pub(crate) fn plan_restore(
                 true => None,
                 false => then(rel)?,
             };
-            out.push(PutBack { rel: rel.clone(), path, content, missing: false });
+            let native = PathBuf::from(rel);
+            out.push(PutBack { rel: rel.clone(), native, path, content, missing: false });
         }
     }
     let missing = before.keys().filter_map(|key| key.strip_prefix(MISSING)).map(str::to_owned).collect();
@@ -663,7 +603,7 @@ fn scheduled(wc: &dyn Backend, planned: &[PutBack], before: &BTreeMap<String, St
                         )));
                     }
                     out.push(Revert { path: top, restores: Some(name), removes: None });
-                } else if !before.contains_key(&status.rel_path) && base_bytes(wc, &path)?.as_ref() == Some(content) {
+                } else if !before.contains_key(&status.rel_path) && base_entry(wc, &path)?.as_ref() == Some(content) {
                     // Scheduled for deletion with the file kept.
                     out.push(Revert { path, restores: None, removes: None });
                 }
@@ -687,7 +627,7 @@ fn complete(
     mut planned: Vec<PutBack>,
     before: &BTreeMap<String, Stamp>,
     missing: &BTreeSet<String>,
-    then: impl Fn(&str) -> IdeResult<Option<Vec<u8>>>,
+    then: impl Fn(&str) -> IdeResult<Option<Entry>>,
 ) -> IdeResult<Vec<PutBack>> {
     let reverts = scheduled(wc, &planned, before)?;
     for rel in before.keys() {
@@ -695,12 +635,15 @@ fn complete(
             && !planned.iter().any(|f| &f.rel == rel)
         {
             let path = wc.root().join(rel);
-            planned.push(PutBack { rel: rel.clone(), path, content: then(rel)?, missing: false });
+            let (native, content) = (PathBuf::from(rel), then(rel)?);
+            planned.push(PutBack { rel: rel.clone(), native, path, content, missing: false });
         }
     }
     planned.retain(|f| !reverts.iter().any(|r| r.removes.as_ref().is_some_and(|d| &f.rel != d && within(&f.rel, d))));
     for file in &mut planned {
         file.missing = missing.contains(&file.rel);
     }
+    // Before anything is reverted or written.
+    worktree::check_links(&planned)?;
     Ok(planned)
 }

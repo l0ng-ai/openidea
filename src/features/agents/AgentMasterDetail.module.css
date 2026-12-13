@@ -549,3 +549,28 @@
     gap: var(--space-0-5);
   }
 }
+
+:global(:root[data-form-factor="phone"]) {
+  .row {
+    min-height: 44px;
+  }
+  .detailActions {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+  .actionBar button,
+  .detailActions button,
+  .listToolbar button,
+  .groupToggle {
+    min-height: var(--h-list-row);
+  }
+  .listToolbar button {
+    min-width: var(--h-list-row);
+  }
+  .headerTabs {
+    width: 100%;
+  }
+  .detailPane {
+    padding: var(--space-3) var(--space-4);
+  }
+}

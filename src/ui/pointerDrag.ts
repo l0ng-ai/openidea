@@ -156,7 +156,7 @@ export interface PointerDrop {
  * (an editor tab released outside the window detaches into a new window).
  */
 export function startPointerDrag(
-  e: { button: number; clientX: number; clientY: number; altKey: boolean },
+  e: { button: number; pointerType?: string; clientX: number; clientY: number; altKey: boolean },
   source: HTMLElement,
   data: DragData,
   opts: {
@@ -177,6 +177,8 @@ export function startPointerDrag(
   } = {},
 ) {
   if (e.button !== 0 || (!opts.always && requiresAlt() && !e.altKey)) return;
+  // A finger panning a phone tree or tab strip must not start a desktop drag.
+  if (e.pointerType === "touch" && source.closest("[data-mobile-shell]")) return;
   const start = { x: e.clientX, y: e.clientY };
   let ghost: HTMLElement | null = null;
   let context: HTMLElement | null = null;
@@ -247,6 +249,7 @@ export function startPointerDrag(
     opts.onEnd?.(true);
   };
   const cleanup = () => {
+    window.removeEventListener("pointerdown", onCancel, true);
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
     window.removeEventListener("pointercancel", onCancel);
@@ -260,6 +263,7 @@ export function startPointerDrag(
     cleanup();
     opts.onEnd?.(dragged);
   };
+  window.addEventListener("pointerdown", onCancel, true);
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
   window.addEventListener("pointercancel", onCancel);
