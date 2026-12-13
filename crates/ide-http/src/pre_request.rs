@@ -241,6 +241,9 @@ fn eval_script(
 
 fn fail(message: &str, logs: &[String]) -> PreRequestError {
     let mut text = format!("pre-request script: {message}");
+    if !logs.is_empty() {
+        text.push_str("\nclient.log output:");
+    }
     for line in logs {
         text.push('\n');
         text.push_str(line);

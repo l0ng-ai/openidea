@@ -577,10 +577,13 @@ request.variables.set("c", "3");
     #[test]
     fn an_exception_includes_logs_recorded_before_it() {
         let err = run_js(r#"client.log("alpha"); client.log("beta"); throw new Error("boom");"#).unwrap_err();
-        assert!(err.contains("boom"), "{err}");
-        let alpha = err.find("alpha").expect(&err);
-        let beta = err.find("beta").expect(&err);
-        assert!(alpha < beta, "{err}");
+        assert_eq!(err, "pre-request script: Error: boom\nclient.log output:\nalpha\nbeta");
+    }
+
+    #[test]
+    fn an_exception_without_logs_only_shows_the_error() {
+        let err = run_js(r#"throw new Error("boom");"#).unwrap_err();
+        assert_eq!(err, "pre-request script: Error: boom");
     }
 
     #[test]
