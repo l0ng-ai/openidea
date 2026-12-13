@@ -13,7 +13,7 @@
 }
 .body {
   display: flex;
-  min-width: 600px;
+  min-width: 409px;
   flex: 1;
   min-height: 0;
   border-radius: var(--radius-small);
@@ -24,11 +24,9 @@
 /* list */
 .side {
   display: flex;
-  flex: none;
+  flex: 1;
   flex-direction: column;
-  width: 220px;
   min-height: 0;
-  border-right: 1px solid var(--border);
 }
 .toolbar {
   display: flex;
@@ -331,4 +329,42 @@
   white-space: pre-wrap;
   -webkit-user-select: text;
   user-select: text;
+}
+
+:global(:root[data-form-factor="phone"]) {
+  .page {
+    min-height: 300px;
+  }
+  .toolbar,
+  .search {
+    margin-inline: 0;
+  }
+  .toolbar,
+  .languageHeader {
+    --size-icon-button-small: var(--h-list-row);
+  }
+  .language {
+    padding: var(--space-1) 0 var(--space-4);
+  }
+  .languageHeader,
+  .detailsHeader,
+  .detailsText {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+  .detailsText {
+    flex-basis: 156px;
+  }
+  .groupTitle {
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+  .rowMain,
+  .tableMain {
+    min-height: 44px;
+  }
+  .languageHeader button,
+  .detailsHeader button {
+    min-height: var(--h-list-row);
+  }
 }

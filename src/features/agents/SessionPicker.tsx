@@ -239,7 +239,10 @@ export function PickerSessionPill() {
 export function PickerInlineLink({
   children,
   ...rest
-}: { children: ReactNode } & Pick<ComponentPropsWithoutRef<"button">, "disabled" | "title" | "onClick">) {
+}: { children: ReactNode } & Pick<
+  ComponentPropsWithoutRef<"button">,
+  "disabled" | "title" | "aria-label" | "onClick"
+>) {
   return (
     <button type="button" className={styles.inlineLink} {...rest}>
       {children}

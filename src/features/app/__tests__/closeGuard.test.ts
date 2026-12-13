@@ -38,6 +38,19 @@ const base: CloseInput = {
 };
 
 describe("decideClose", () => {
+  it("pauses autosave without preparing documents when process confirmation is cancelled", async () => {
+    const { d } = deps([]);
+    const resume = vi.fn();
+    const suspend = vi.fn(() => resume);
+    d.suspendAutoSave = suspend;
+    d.prepareClose = vi.fn(async () => undefined);
+    const input = { ...base, confirmTerminate: true, processes: ["node"] };
+    await expect(decideClose(input, d)).resolves.toBe(false);
+    expect(suspend).toHaveBeenCalledBefore(vi.mocked(d.ask));
+    expect(resume).toHaveBeenCalledAfter(vi.mocked(d.ask));
+    expect(d.prepareClose).not.toHaveBeenCalled();
+  });
+
   it("closes silently when nothing needs asking", async () => {
     const { d, asked } = deps([]);
     await expect(decideClose(base, d)).resolves.toBe(true);
@@ -280,6 +293,16 @@ it("confirmLeave asks about running processes before closing", async () => {
   await expect(confirmLeave(d, "openidea")).resolves.toBe(false);
   expect(asked[0]?.title).toContain("app");
   expect(asked[0]?.body).toContain("app");
+});
+
+it("confirmLeave does not ask about processes or agent tasks another window keeps running", async () => {
+  const { confirmLeave } = await import("../closeGuard");
+  const { d, asked } = deps([]);
+  d.runningProcesses = vi.fn(async () => ["app"]);
+  d.runningAgentTasks = vi.fn(async () => [{ id: "t1", title: "task" }]);
+  d.projectShared = vi.fn(async () => true);
+  await expect(confirmLeave(d, "openidea")).resolves.toBe(true);
+  expect(asked).toHaveLength(0);
 });
 
 it("counts untitled buffers only when leaving for Welcome, and stays when one isn't saved", async () => {

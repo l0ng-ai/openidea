@@ -197,7 +197,8 @@ pub fn request_files(done: impl FnOnce(Vec<PathBuf>) + 'static) {
 /// `DROPFILES` for `paths`, in the wide form so names outside the ANSI code
 /// page survive. Empty paths are skipped. The entries are Windows paths, so
 /// `/` separators — the form paths cross the IPC boundary with — become `\`
-/// before they are written (#9538).
+/// before they are written (#9538). The Windows `set_files` is the only
+/// production caller of `encode` in this crate.
 pub fn encode(paths: &[PathBuf]) -> Vec<u8> {
     let mut units: Vec<u16> = Vec::new();
     for path in paths {

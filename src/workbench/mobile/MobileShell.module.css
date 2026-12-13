@@ -4,7 +4,7 @@
   display: flex;
   flex-direction: column;
   background: var(--bg-frame);
-  padding-top: env(safe-area-inset-top);
+  padding: env(safe-area-inset-top) var(--safe-area-right) 0 var(--safe-area-left);
 }
 
 .appBar {
@@ -82,6 +82,8 @@
   min-height: 0;
   position: relative;
   margin: 0 var(--island-gap);
+  overflow: clip;
+  border-radius: var(--island-radius);
 }
 .page {
   position: absolute;
@@ -96,6 +98,23 @@
   display: none;
 }
 
+/* Keep inactive tool windows out of layout except for the page revealed during a push/pop. */
+.pages:has(> .page:is([data-swiping="x"], [data-entering])) > .behind[hidden],
+.pages:has(> .page:is([data-swiping="x"], [data-entering])) > .behind[hidden] > [data-toolwindow] {
+  display: flex;
+}
+.page:is([data-swiping="x"], [data-entering]) {
+  z-index: 1;
+  box-shadow: var(--shadow-popup);
+}
+.page[data-entering]:not([data-swiping]) {
+  animation: push var(--dur-slow) var(--ease);
+}
+@keyframes push {
+  from {
+    transform: translateX(100%);
+  }
+}
 .more {
   flex: 1;
   overflow: auto;
@@ -107,11 +126,12 @@
   gap: var(--space-2);
 }
 .tile {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--space-1-5);
-  padding: var(--space-3) var(--space-1);
+  padding: var(--space-3) 0;
   border: 0;
   border-radius: var(--radius-popup);
   background: none;
@@ -133,10 +153,13 @@
   color: var(--fg-icon);
 }
 .tileLabel {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  text-wrap: balance;
 }
 
 .tabBar {
@@ -193,10 +216,20 @@
   display: none;
 }
 
+/* The tab bar normally supplies this inset. The keyboard already covers the home indicator. */
+:global(:root:not([data-keyboard])) .detail {
+  padding-bottom: max(var(--island-gap), env(safe-area-inset-bottom));
+}
+
 /* The top bar as a sub-page's navigation bar: back, centred title, actions. */
 .navBar {
+  --toolbar-icon-button-size: 44px;
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) minmax(44px, auto);
+}
+.navBar > .iconButton {
+  width: 44px;
+  height: 44px;
 }
 .navTitle {
   min-width: 0;
@@ -205,6 +238,7 @@
   align-items: center;
 }
 .navTitleText {
+  font-size: var(--fs-input-large);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -234,6 +268,7 @@
   gap: var(--space-2);
 }
 .editLink {
+  min-height: var(--h-button);
   display: block;
   margin: var(--space-4) auto 0;
   border: 0;
@@ -282,9 +317,13 @@
   outline: 1px dashed var(--border-strong, var(--border));
   outline-offset: 3px;
 }
+.tabBarEditing:has(.tabDragged) .tabMovable:not(.tabDragged) {
+  transition: translate var(--dur) var(--ease);
+}
 .tabDragged {
+  z-index: 1;
   transform: translateY(-4px);
-  transition: transform 120ms ease;
+  transition: transform var(--dur-fast) var(--ease);
 }
 .tabDragged .tabIcon {
   outline: 1.5px solid var(--accent);

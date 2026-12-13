@@ -112,8 +112,7 @@ for (const multi of [false, true]) {
 
 test("Cmd+Enter cannot confirm Push with an invalid target branch", async ({ workbench: page }) => {
   const { dialog, input } = await openPushDialog(page);
-  await input.press("Meta+a");
-  await input.pressSequentially("invalid..branch");
+  await input.fill("invalid..branch");
   await expect(input).toHaveValue("invalid..branch");
   await expect(dialog.getByRole("button", { name: "Push", exact: true })).toBeDisabled();
   await dialog.getByRole("button", { name: "Cancel" }).focus();

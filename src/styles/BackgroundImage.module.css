@@ -1,0 +1,32 @@
+/* Draw the image into each surface's background. The fixed attachment keeps
+   its scale, tile origin and anchor relative to the window across islands. */
+.surface,
+.editor :global(.cm-editor > .cm-scroller) {
+  --background-image-tint: color-mix(
+    in srgb,
+    var(--background-image-surface) calc((1 - var(--background-image-opacity, 0)) * 100%),
+    transparent
+  );
+  background-image:
+    linear-gradient(var(--background-image-tint), var(--background-image-tint)), var(--workbench-background-image);
+  background-size: auto, var(--background-image-size, cover);
+  background-repeat: no-repeat, var(--background-image-repeat, no-repeat);
+  background-position: center, var(--background-image-position, center);
+  background-attachment: scroll, fixed;
+}
+
+/* WebKit's filtered image also works before color-mix() support. */
+@supports (background-image: -webkit-filter(url(""), opacity(0.5))) {
+  .surface,
+  .editor :global(.cm-editor > .cm-scroller) {
+    background-image: -webkit-filter(var(--workbench-background-image), opacity(var(--background-image-opacity, 0)));
+    background-size: var(--background-image-size, cover);
+    background-repeat: var(--background-image-repeat, no-repeat);
+    background-position: var(--background-image-position, center);
+    background-attachment: fixed;
+  }
+}
+
+.editor {
+  --background-image-surface: var(--bg-editor, var(--bg-island, var(--bg-app)));
+}

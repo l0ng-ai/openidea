@@ -6,6 +6,8 @@ export interface FileTemplateKind {
   body: string;
   /** Overrides the template's extension (Stylesheet › CSS / SCSS / Less). */
   extension?: string;
+  /** Icon shown for this kind in the New dialog, matching the project tree's code element icon. */
+  icon?: string;
 }
 
 export interface FileTemplate {

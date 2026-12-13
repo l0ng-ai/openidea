@@ -121,7 +121,8 @@ function CsvData({ path }: { path: string }) {
     const text = view.state.doc.toString();
     const field = csvFieldRange(text, table.delimiter, row + (table.header ? 1 : 0), col);
     if (!field) return;
-    const value = table.delimiter.repeat(field.missing) + csvField(cell ?? "", table.delimiter);
+    const onlyField = col === 0 && text[field.to] !== table.delimiter;
+    const value = table.delimiter.repeat(field.missing) + csvField(cell ?? "", table.delimiter, onlyField);
     view.dispatch({ changes: { from: field.from, to: field.to, insert: value }, userEvent: "input.csv" });
   };
   // Rows and columns of the table; record indexes count the header record.

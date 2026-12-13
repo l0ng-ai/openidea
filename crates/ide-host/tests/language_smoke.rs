@@ -920,8 +920,10 @@ async fn multimodule(language: &'static str, m: Modules, test: &'static str) {
     smoke.library_definition(m.library).await;
     let (symbol, to, files) = m.rename;
     smoke.rename(symbol, to, files).await;
-    ops::doc::doc_save_all(&smoke.host, WINDOW)
-        .await
+    smoke
+        .host
+        .project(WINDOW)
+        .and_then(|project| project.documents.save_all())
         .unwrap_or_else(|e| smoke.fail("rename", format_args!("saving: {e}")));
     for file in files {
         let on_disk = std::fs::read_to_string(smoke.path(file)).unwrap();

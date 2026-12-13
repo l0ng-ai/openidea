@@ -429,10 +429,42 @@ mod tests {
     #[test]
     fn stderr_is_preserved_verbatim_even_when_longer_than_four_thousand_characters() {
         let mut command = Command::new("sh");
-        command.args(["-c", "i=0; while [ $i -lt 1000 ]; do printf 'error\\n' >&2; i=$((i+1)); done; exit 1"]);
+        command.args(["-c", "i=0; while [ $i -lt 1000 ]; do printf '错误\\n' >&2; i=$((i+1)); done; exit 1"]);
         let failure = run("prettier", command, "", &Default::default()).unwrap_err();
-        assert_eq!(failure.message, "error\n".repeat(1000));
+        assert_eq!(failure.message, "错误\n".repeat(1000));
         assert_eq!(failure.data, Some(ide_core::error::ErrorData::Tool { tool: "prettier".into(), missing: false }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn formatter_failure_decodes_windows_launcher_stderr() {
+        use ide_core::output_encoding::console_code_page;
+        use std::os::windows::process::CommandExt;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetACP() -> u32;
+        }
+        let Some(page @ (437 | 850)) = console_code_page() else {
+            return;
+        };
+        // SAFETY: GetACP reads the system ANSI code page and has no preconditions.
+        if page == unsafe { GetACP() } {
+            return;
+        }
+        // Give cmd its own console so chcp only changes this launcher's output.
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        let mut command = Command::new("cmd.exe");
+        command
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .args(["/d", "/c"])
+            .raw_arg(format!("chcp {page} >nul && 1>&2 echo café& exit /b 1"));
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stderr, b"caf\x82\r\n");
+
+        let failure = run("prettier", command, "", &Default::default()).unwrap_err();
+        assert_eq!(failure.message, "café\r\n");
     }
 
     #[test]

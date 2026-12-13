@@ -50,13 +50,43 @@
 .groupHeader {
   display: flex;
   align-items: center;
-  gap: var(--space-1-5);
+  gap: var(--space-1);
+  width: 100%;
   height: var(--h-row);
   padding: 0 8px;
+  border: 0;
+  background: none;
   color: var(--fg-muted);
+  font: inherit;
   font-size: var(--fs-small);
   font-weight: 600;
-  text-transform: none;
+  text-align: start;
+  cursor: default;
+}
+.groupHeader:hover {
+  background: var(--bg-hover);
+}
+.groupHeader:focus-visible {
+  outline-offset: -2px;
+}
+.groupChevron {
+  flex: none;
+  color: var(--fg-subtle);
+}
+.groupIcon {
+  flex: none;
+  color: var(--fg-muted);
+}
+.groupName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.groupCount {
+  margin-inline-start: auto;
+  color: var(--fg-faint);
+  font-weight: 400;
 }
 .item {
   display: flex;
@@ -350,8 +380,30 @@
 .liveList .groupHeader {
   font-size: var(--fs-ui);
 }
+.liveList .item {
+  padding-inline-start: 30px;
+}
+.templateButton {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1-5);
+  align-self: stretch;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.templateButton:focus-visible {
+  outline-offset: -2px;
+}
 .liveList .itemLabel {
+  flex: 0 1 72px;
   max-width: 45%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }

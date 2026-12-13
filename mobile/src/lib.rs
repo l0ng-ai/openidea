@@ -122,11 +122,7 @@ impl Phone {
         self.endpoint
             .get_or_try_init(|| async {
                 let key = ide_pair::load_or_create_key(&self.key_file).map_err(|e| failure("io", e))?;
-                iroh::Endpoint::builder(iroh::endpoint::presets::N0)
-                    .secret_key(key)
-                    .bind()
-                    .await
-                    .map_err(|e| failure("unavailable", e))
+                ide_pair::endpoint_builder(key).bind().await.map_err(|e| failure("unavailable", e))
             })
             .await
     }

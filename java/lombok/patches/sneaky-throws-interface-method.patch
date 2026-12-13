@@ -1,0 +1,14 @@
+diff --git a/src/core/lombok/eclipse/handlers/HandleSneakyThrows.java b/src/core/lombok/eclipse/handlers/HandleSneakyThrows.java
+index 53426136..ea026392 100644
+--- a/src/core/lombok/eclipse/handlers/HandleSneakyThrows.java
++++ b/src/core/lombok/eclipse/handlers/HandleSneakyThrows.java
+@@ -160,7 +160,8 @@ public class HandleSneakyThrows extends EclipseAnnotationHandler<SneakyThrows> {
+ //	}
+ 	
+ 	public void handleMethod(EclipseNode annotation, AbstractMethodDeclaration method, List<DeclaredException> exceptions) {
+-		if (method.isAbstract()) {
++		// As javac: only an explicit abstract is an error; a body-less interface method gets the empty-method warning.
++		if ((method.modifiers & Modifier.ABSTRACT) != 0) {
+ 			annotation.addError("@SneakyThrows can only be used on concrete methods.");
+ 			return;
+ 		}

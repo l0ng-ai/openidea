@@ -302,14 +302,34 @@ export function onConflictsCleared(fn: (files: FileStatus[]) => void) {
   conflictsClearedListener = fn;
 }
 
+/**
+ * A file rewritten every few hundred ms makes the watcher send a batch that often; restarting the
+ * delay on each one would hold every queued refresh until the writes stop. Like the backend
+ * watcher's MAX_DELAY, a queued refresh waits at most this long after the first request.
+ */
+const MAX_REFRESH_WAIT = 1000;
+let refreshDue = 0;
+
+function armTimer(delay: number) {
+  const now = Date.now();
+  if (timer === undefined) refreshDue = now + MAX_REFRESH_WAIT;
+  clearTimeout(timer);
+  timer = setTimeout(
+    () => {
+      timer = undefined;
+      void runScheduled();
+    },
+    Math.max(0, Math.min(delay, refreshDue - now)),
+  );
+}
+
 export function scheduleRefresh(delay = 200, checkRefs = true) {
   if (!useVcs.getState().available) return;
   pendingFull = true;
   pendingRefs ||= checkRefs;
   pendingPaths.clear();
   pendingRepoRoots.clear();
-  clearTimeout(timer);
-  timer = setTimeout(() => void runScheduled(), delay);
+  armTimer(delay);
 }
 
 /**
@@ -334,8 +354,7 @@ export function scheduleRepoRefresh(root: string, delay = 200) {
       scheduleRefresh(delay, true);
       return;
     }
-    clearTimeout(timer);
-    timer = setTimeout(() => void runScheduled(), delay);
+    armTimer(delay);
     return;
   }
   scheduleRefresh(delay, true);
@@ -349,8 +368,7 @@ export function scheduleRepoRefresh(root: string, delay = 200) {
 export function schedulePathsRefresh(paths: readonly string[], delay = 250) {
   if (!useVcs.getState().available || pendingFull) return;
   for (const path of paths) pendingPaths.add(path);
-  clearTimeout(timer);
-  timer = setTimeout(() => void runScheduled(), delay);
+  armTimer(delay);
 }
 
 let frozen = 0;
@@ -376,6 +394,10 @@ export function freezeLocalChanges(): () => void {
 }
 
 async function runScheduled(): Promise<void> {
+  // A follow-up run takes what the armed timer was waiting for; left armed, the timer would find
+  // an empty queue, which reads as a full refresh.
+  clearTimeout(timer);
+  timer = undefined;
   if (frozen > 0) {
     heldWhileFrozen = true;
     pendingPaths.clear();
@@ -400,7 +422,13 @@ async function runScheduled(): Promise<void> {
       pendingPaths.clear();
     }
     const s = useVcs.getState();
-    if (!s.statusLoaded || s.unavailableRoots.length > 0 || repos.length >= s.roots.length) {
+    // Git answers for both the nested repository and the entry its parent owns. Other
+    // backends may answer only for the enclosing working copy.
+    const needsFull = repos.some((root) => {
+      const owner = repoOf(root, s.roots);
+      return !owner || (owner !== root && (s.kinds[root] !== "git" || s.kinds[owner] !== "git"));
+    });
+    if (!s.statusLoaded || s.unavailableRoots.length > 0 || repos.length >= s.roots.length || needsFull) {
       return refreshStatus(pendingRefs);
     }
     return refreshStatus(pendingRefs, repos);
@@ -528,7 +556,31 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
           ? false
           : null;
       useVcs.setState({ hasRemotes });
-      if ("error" in selected) throw selected.error;
+      const currentState = useVcs.getState();
+      if (scopedList && (!sameRoots || !currentState.statusLoaded)) {
+        void refreshNow();
+        return;
+      }
+      const nextStatus = scopedList
+        ? mergeRepoStatus(currentState.status, roots, scopedList, status.files)
+        : status.files;
+      const branchRoots = Object.fromEntries(activeRoots.map((r) => [r.root, r.branchRoot]));
+      const sameBranchRoots = sameRoots && roots.every((root) => branchRoots[root] === s.branchRoots[root]);
+      const kinds = Object.fromEntries(vcsRoots.map((r) => [r.root, r.kind]));
+      const ownership = {
+        unavailableRoots: nextUnavailable,
+        kinds:
+          Object.keys(s.kinds).length === vcsRoots.length && vcsRoots.every((r) => s.kinds[r.root] === r.kind)
+            ? s.kinds
+            : kinds,
+        branchRoots: sameBranchRoots ? s.branchRoots : branchRoots,
+      };
+      if ("error" in selected) {
+        // Publish the successful worktree scan with its repository ownership while keeping the selection.
+        useVcs.setState({ ...ownership, roots: sameRoots ? s.roots : roots });
+        applyStatus(nextStatus, currentState.branch, currentState.branchRoot);
+        throw selected.error;
+      }
       const [branch, branches, stashes] = selected.values;
       const operations = Object.fromEntries(activeRoots.filter((r) => r.operation).map((r) => [r.root, r.operation!]));
       // `null` (before the first refresh) is the primary repository, listed first.
@@ -548,19 +600,11 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         ]),
       );
       const resolvedConflicts = new Set(activeRoots.flatMap((r) => r.resolvedConflicts ?? []));
-      const branchRoots = Object.fromEntries(activeRoots.map((r) => [r.root, r.branchRoot]));
-      const sameBranchRoots = sameRoots && roots.every((root) => branchRoots[root] === s.branchRoots[root]);
-      const kinds = Object.fromEntries(vcsRoots.map((r) => [r.root, r.kind]));
       useVcs.setState({
-        unavailableRoots: nextUnavailable,
+        ...ownership,
         operations,
         heads,
-        kinds:
-          Object.keys(s.kinds).length === vcsRoots.length && vcsRoots.every((r) => s.kinds[r.root] === r.kind)
-            ? s.kinds
-            : kinds,
         resolvedConflicts,
-        branchRoots: sameBranchRoots ? s.branchRoots : branchRoots,
       });
       if (repo !== s.repo || !sameRoots) useVcs.setState({ roots: sameRoots ? s.roots : roots, repo });
       // The root selected now: another may have been selected while this refresh ran.
@@ -588,14 +632,6 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
           .map((r) => r.root)
           .join("\n"),
       );
-      const currentState = useVcs.getState();
-      if (scopedList && (!sameRoots || !currentState.statusLoaded)) {
-        void refreshNow();
-        return;
-      }
-      const nextStatus = scopedList
-        ? mergeRepoStatus(currentState.status, roots, scopedList, status.files)
-        : status.files;
       applyStatus(nextStatus, branch, s.repo ?? roots[0] ?? null);
       useVcs.setState({
         branches: sameBranches(s.branches, branches) ? s.branches : branches,
@@ -657,8 +693,10 @@ export function refreshPathsNow(paths: readonly string[]): Promise<void> {
       const fresh = await call(commands.vcsStatusPaths([...paths]));
       if (generation !== projectGeneration) return false;
       const current = useVcs.getState();
-      if (!current.statusLoaded || pairsRenames(current.status, paths, fresh)) return false;
-      applyStatus(mergeStatus(current.status, paths, fresh), current.branch);
+      // The rename check already finds the rows outside the batch; the merge reuses them.
+      const merged = current.statusLoaded ? mergeScoped(current.status, paths, fresh) : null;
+      if (!merged) return false;
+      applyStatus(merged, current.branch);
       useVcs.setState((st) => ({ version: st.version + 1 }));
       return true;
     } catch {
@@ -685,7 +723,10 @@ export function mergeRepoStatus(
   fresh: readonly FileStatus[],
 ): FileStatus[] {
   const changed = new Set(changedRepos.map(stripSlash));
-  const answered = new Set(fresh.map((f) => stripSlash(f.path)));
+  // A submodule's gitlink belongs to its parent, but a read of the submodule root
+  // answers for the gitlink too. A clean gitlink has no row in fresh.
+  const answered = new Set(changed);
+  for (const f of fresh) answered.add(stripSlash(f.path));
   const keep = (f: FileStatus) => {
     const owner = repoOf(f.path, roots);
     return (!owner || !changed.has(stripSlash(owner))) && !answered.has(stripSlash(f.path));
@@ -704,11 +745,30 @@ export function mergeStatus(
   fresh: readonly FileStatus[],
 ): FileStatus[] {
   const inBatch = coveredBy(changed);
+  return withFresh(
+    base.filter((f) => !inBatch(f.path)),
+    fresh,
+  );
+}
+
+/** `mergeStatus` for a scoped read, or null when the read may have split a rename (`pairsRenames`). */
+export function mergeScoped(
+  base: readonly FileStatus[],
+  changed: readonly string[],
+  fresh: readonly FileStatus[],
+): FileStatus[] | null {
+  const outside = outsideUnlessRenamed(base, changed, fresh);
+  return outside && withFresh(outside, fresh);
+}
+
+/** `outside`, the rows the batch does not cover, with `fresh` added and sorted. */
+function withFresh(outside: readonly FileStatus[], fresh: readonly FileStatus[]): FileStatus[] {
   // A path the read answered for replaces its old entry even when the batch did not name it.
   const answered = new Set(fresh.map((f) => stripSlash(f.path)));
-  const keep = (f: FileStatus) => !inBatch(f.path) && !answered.has(stripSlash(f.path));
   // Byte order, as the backend sorts a full status: a locale-aware compare would reorder it.
-  return [...base.filter(keep), ...fresh].sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+  return [...outside.filter((f) => !answered.has(stripSlash(f.path))), ...fresh].sort((a, b) =>
+    a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0,
+  );
 }
 
 /** Whether `path` is one of `changed` or lies below one of them (whole segments only). */
@@ -731,14 +791,24 @@ export function pairsRenames(
   changed: readonly string[],
   fresh: readonly FileStatus[],
 ): boolean {
-  if (fresh.some((f) => f.renamedFrom)) return true;
+  return outsideUnlessRenamed(base, changed, fresh) === null;
+}
+
+/** The rows of `base` outside the batch, or null when `pairsRenames`. */
+function outsideUnlessRenamed(
+  base: readonly FileStatus[],
+  changed: readonly string[],
+  fresh: readonly FileStatus[],
+): FileStatus[] | null {
+  if (fresh.some((f) => f.renamedFrom)) return null;
   const inBatch = coveredBy(changed);
-  if (base.some((f) => f.renamedFrom && (inBatch(f.path) || inBatch(renamedFromPath(f) ?? "")))) return true;
+  if (base.some((f) => f.renamedFrom && (inBatch(f.path) || inBatch(renamedFromPath(f) ?? "")))) return null;
   // An addition and a deletion on either side of the batch may now pair up into a rename.
   const outside = base.filter((f) => !inBatch(f.path));
   const has = (list: readonly FileStatus[], kind: "added" | "deleted") =>
     list.some((f) => f.staged === kind || f.unstaged === kind);
-  return (has(fresh, "added") && has(outside, "deleted")) || (has(fresh, "deleted") && has(outside, "added"));
+  const pairs = (has(fresh, "added") && has(outside, "deleted")) || (has(fresh, "deleted") && has(outside, "added"));
+  return pairs ? null : outside;
 }
 
 export function applyStatus(
@@ -868,6 +938,7 @@ export function installVcsStore(): () => void {
     pendingRefs = false;
     pendingFull = false;
     clearTimeout(timer);
+    timer = undefined;
     pendingPaths.clear();
     pendingRepoRoots.clear();
     useVcs.setState({ ...initial, available, root, version: useVcs.getState().version + 1 });
@@ -917,6 +988,7 @@ export function installVcsStore(): () => void {
     offSettings();
     if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
     clearTimeout(timer);
+    timer = undefined;
     unsubProject();
     offVcs();
     offFs();

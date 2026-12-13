@@ -366,3 +366,64 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+:global(:root[data-form-factor="phone"]) {
+  .split {
+    border-top: 0;
+  }
+  .master {
+    flex: 1;
+    min-width: 0;
+    border-right: 0;
+  }
+  .details {
+    min-width: 0;
+    padding: var(--space-4);
+  }
+  .header,
+  .actions,
+  .facts,
+  .links {
+    flex-wrap: wrap;
+  }
+  .heading {
+    flex-basis: 160px;
+    overflow-wrap: anywhere;
+  }
+  .facts > span:last-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .actions {
+    max-width: 100%;
+  }
+  .customActions > button,
+  .actions > button,
+  .sectionBody button:not([aria-label]) {
+    min-height: var(--h-list-row);
+    max-width: 100%;
+    white-space: normal;
+  }
+  .sectionBody {
+    padding-left: 0;
+  }
+  .form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .label {
+    white-space: normal;
+  }
+  .label:not(:first-child) {
+    margin-top: var(--space-2);
+  }
+  .label::after {
+    content: none;
+  }
+  .rowHint {
+    grid-column: 1;
+  }
+  .dialogForm {
+    overflow: auto;
+    min-height: 0;
+  }
+}

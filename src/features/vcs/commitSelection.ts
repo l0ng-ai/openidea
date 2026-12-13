@@ -10,7 +10,7 @@ import { useMemo } from "react";
 import { registerEditorContribution } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
+import { onWorkflowSettingsChange, useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,
   provideCommitService,
@@ -165,9 +165,11 @@ export function useCommitTargetsGit(): boolean {
   const kinds = useVcs((s) => s.kinds);
   const roots = useVcs((s) => s.roots);
   const repo = useVcs((s) => s.repo);
+  // The staging area and what is included by default decide the commit's files too.
+  const settings = useWorkflowSettings((s) => s.vcs);
   // Read when what is checked changes, not on every render (typing the message).
   // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitTargetsGit reads these from the stores
-  return useMemo(() => commitTargetsGit(), [checks, status, kinds, roots, repo]);
+  return useMemo(() => commitTargetsGit(), [checks, status, kinds, roots, repo, settings]);
 }
 
 /** [`useCommitTargetsGit`] now. Only a project with Git and other roots needs the plan. */

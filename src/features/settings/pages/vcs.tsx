@@ -1194,7 +1194,8 @@ export const VCS_PAGES: PageSpec[] = [
           {
             kind: "toggle",
             key: "vcs.git.showBranchInProjectView",
-            label: "Show branch and incoming/outgoing commits in the Project view",
+            label: "Show the current branch beside repository roots in the Project view",
+            hint: "Only applies to projects with several Git repositories.",
           },
           {
             kind: "toggle",

@@ -18,15 +18,25 @@ export function fetchLogUsers(repo: string | null, now = Date.now()): Promise<re
   if (running) return running;
   const cached = known.get(k);
   if (cached && now - cached.at < REFRESH_MS) return Promise.resolve(cached.users);
-  const fetch = call(commands.vcsLogUsers(repo))
+  const fetch: Promise<readonly string[]> = call(commands.vcsLogUsers(repo))
     .then((users) => {
+      // A list asked for before a mailmap edit names the old authors: its callers get the next one.
+      if (pending.get(k) !== fetch) return fetchLogUsers(repo);
       known.set(k, { users, at: Date.now() });
       return users as readonly string[];
     })
     .catch(() => known.get(k)?.users ?? [])
-    .finally(() => pending.delete(k));
+    .finally(() => {
+      if (pending.get(k) === fetch) pending.delete(k);
+    });
   pending.set(k, fetch);
   return fetch;
+}
+
+/** After a mailmap edit: the next list is fetched, not the one known or on its way. */
+export function forgetLogUsers(repo: string | null) {
+  known.delete(key(repo));
+  pending.delete(key(repo));
 }
 
 /** The authors of `repo` fetched so far, without waiting. */

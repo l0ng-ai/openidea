@@ -17,6 +17,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       recentProjects: async () => recent,
       appInfo: async () => ({ version: "1.2.3" }),
       removeRecentProject: (path: string) => removeRecentProject(path),
+      windowOpenProject: async () => ({ status: "ok", data: { kind: "current" } }),
       settingsSet: (...a: unknown[]) => settingsSet(...a),
     },
   };

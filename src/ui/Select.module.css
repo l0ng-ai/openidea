@@ -93,6 +93,13 @@
   overflow: hidden;
   visibility: hidden;
 }
+.fontProbe {
+  position: absolute;
+  width: max-content;
+}
+.fontProbe::before {
+  content: "Mm测";
+}
 /* Mirrors a List row: inset, padding and gap. */
 .sizerRow {
   display: flex;

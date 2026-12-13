@@ -25,6 +25,7 @@ pub struct AppInfo {
     pub window_buttons: ide_core::platform::WindowButtonLayout,
 }
 
+use ide_host::ops::project::LightEditInfo;
 pub use ide_host::ops::project::ProjectInfo;
 
 #[desktop_command(trust = always)]
@@ -103,17 +104,19 @@ pub(crate) async fn open_project(window: Window, path: PathBuf) -> IdeResult<Pro
     if app.state::<AppState>().project(&label).is_ok() {
         crate::windows::close_auxiliary_windows(&app, &label);
     }
-    let project = tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().open_project(&label, &path))
+    let opened = tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().open_project(&label, &path))
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
-    let info = project_info(&project);
+    let info = ide_host::ops::project::opened_info(opened);
     let _ = window.set_title(&info.display_name);
     if let Err(error) = crate::window_groups::ensure_merged_into_existing(window.app_handle(), window.label()) {
         tracing::warn!(%error, "cannot merge project window into existing window");
     }
     window.state::<AppState>().sink.emit(ide_core::IdeEvent::WindowGroupsChanged);
     // Every project window is part of the session reopened at the next start.
-    crate::window_groups::persist(window.app_handle()).await?;
+    if let Err(error) = crate::window_groups::persist(window.app_handle()).await {
+        tracing::warn!(%error, "cannot persist windows after opening a project");
+    }
     Ok(info)
 }
 
@@ -122,7 +125,7 @@ pub(crate) async fn open_project(window: Window, path: PathBuf) -> IdeResult<Pro
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn light_edit_open(window: Window, path: PathBuf) -> IdeResult<Settings> {
+pub async fn light_edit_open(window: Window, path: PathBuf) -> IdeResult<LightEditInfo> {
     let app = window.app_handle().clone();
     let label = window.label().to_owned();
     if app.state::<AppState>().project(&label).is_ok_and(|p| !p.light) {
@@ -130,10 +133,10 @@ pub async fn light_edit_open(window: Window, path: PathBuf) -> IdeResult<Setting
         crate::window_groups::detach(&app, &label)?;
         crate::window_groups::persist(&app).await?;
     }
-    let project = tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().open_light(&label, &path))
+    let opened = tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().open_light(&label, Some(&path)))
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
-    Ok(project.settings.effective())
+    Ok(opened.into())
 }
 
 /// LightEdit without a file (File › New File from a welcome window); returns
@@ -141,7 +144,7 @@ pub async fn light_edit_open(window: Window, path: PathBuf) -> IdeResult<Setting
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn light_edit_open_untitled(window: Window) -> IdeResult<Settings> {
+pub async fn light_edit_open_untitled(window: Window) -> IdeResult<LightEditInfo> {
     let app = window.app_handle().clone();
     let label = window.label().to_owned();
     let log_label = label.clone();
@@ -151,12 +154,12 @@ pub async fn light_edit_open_untitled(window: Window) -> IdeResult<Settings> {
             crate::window_groups::detach(&app, &label)?;
             crate::window_groups::persist(&app).await?;
         }
-        tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().open_light_empty(&label))
+        tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().open_light(&label, None))
             .await
             .map_err(|e| IdeError::internal(e.to_string()))?
     };
     match result.await {
-        Ok(project) => Ok(project.settings.effective()),
+        Ok(opened) => Ok(opened.into()),
         Err(e) => {
             tracing::warn!("light_edit_open_untitled ({log_label}): {e}");
             Err(e)

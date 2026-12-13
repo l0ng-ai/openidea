@@ -10,6 +10,7 @@ name = "openidea-server"
 path = "src/bin/server.rs"
 
 [dependencies]
+aho-corasick = "1"
 encoding_rs.workspace = true
 ide-command.workspace = true
 ide-core.workspace = true
@@ -36,6 +37,7 @@ ide-heap.workspace = true
 ide-jvm-attach.workspace = true
 ide-jvm-inspect.workspace = true
 ide-streams.workspace = true
+ide-android.workspace = true
 ide-build.workspace = true
 ide-analysis.workspace = true
 ide-coverage.workspace = true

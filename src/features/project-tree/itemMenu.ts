@@ -37,10 +37,8 @@ export async function projectItemMenuItems(
   at: { x: number; y: number },
 ): Promise<MenuItem[]> {
   const node = nodeForPath(path, dir);
+  const contributionContext = projectViewMenuGroupContext([node]);
   // Contributed groups and library folders may read the filesystem first, as in the tree.
-  await Promise.all([
-    prepareMenuGroups("projectView", projectViewMenuGroupContext([node])),
-    prepareLibraryTargets([node]),
-  ]);
-  return contextMenuItems([node], at, { outsideTree: true });
+  await Promise.all([prepareMenuGroups("projectView", contributionContext), prepareLibraryTargets([node])]);
+  return contextMenuItems([node], at, { outsideTree: true, contributionContext });
 }

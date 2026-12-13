@@ -1,3 +1,6 @@
+import disabledCargoTest from "../../../fixtures/rust-cargo-targets/tests/disabled.rs?raw";
+import declaredCargoTest from "../../../fixtures/rust-cargo-targets/tests/declared/case.rs?raw";
+import declaredCargoExample from "../../../fixtures/rust-cargo-targets/examples/aa/bb.rs?raw";
 import swiftXCTests from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallyXCTests.swift?raw";
 import swiftTesting from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallySwiftTests.swift?raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +30,81 @@ import { BUILTIN_TYPES, formParams, withParams } from "./types";
 afterEach(() => clearInheritedMain());
 
 const ROOT = "/work/app";
+
+it("uses a declared Cargo source path for the run gutter and context action", () => {
+  const input = {
+    root: ROOT,
+    path: `${ROOT}/examples/aa/bb.rs`,
+    configs: [],
+    content: declaredCargoExample,
+    line: 0,
+    cargoTargets: () => [
+      { kind: "example" as const, name: "bb", packageName: "cargo-targets", manifestPath: `${ROOT}/Cargo.toml` },
+    ],
+  };
+  expect(fileTargets(input, input.content)).toMatchObject([{ kind: "main", line: 0 }]);
+  expect(produceContext(input, OPTIMISTIC)?.config).toMatchObject({
+    command: "cargo",
+    args: ["run", "--package", "cargo-targets", "--example", "bb"],
+  });
+  expect(
+    fileTargets({ ...input, path: `${ROOT}/examples/disabled.rs`, cargoTargets: () => [] }, input.content),
+  ).toEqual([]);
+});
+
+it("scopes a declared Cargo integration test to its actual target and test name", () => {
+  const input = {
+    root: ROOT,
+    path: `${ROOT}/tests/declared/case.rs`,
+    configs: [],
+    content: declaredCargoTest,
+    line: 1,
+    cargoTargets: () => [
+      {
+        kind: "test" as const,
+        name: "declared-test",
+        packageName: "cargo-targets",
+        manifestPath: `${ROOT}/Cargo.toml`,
+      },
+    ],
+  };
+  expect(fileTargets(input, input.content)).toMatchObject([{ kind: "test", line: 1 }]);
+  expect(
+    fileTargets({ ...input, path: `${ROOT}/tests/disabled.rs`, cargoTargets: () => [] }, disabledCargoTest),
+  ).toEqual([]);
+  expect(produceContext(input, OPTIMISTIC)?.config?.args).toEqual([
+    "test",
+    "--package",
+    "cargo-targets",
+    "--test",
+    "declared-test",
+    "--",
+    "declared_test",
+    "--exact",
+  ]);
+});
+it("offers Cargo targets from both packages that own the same source file", () => {
+  const path = `${ROOT}/b/src/main.rs`;
+  const choices = produceContextChoices(
+    {
+      root: ROOT,
+      path,
+      configs: [],
+      content: "fn main() {}",
+      line: 0,
+      cargoTargets: () => [
+        { kind: "bin", name: "shared", packageName: "b", manifestPath: `${ROOT}/b/Cargo.toml` },
+        { kind: "example", name: "shared", packageName: "a", manifestPath: `${ROOT}/a/Cargo.toml` },
+      ],
+    },
+    OPTIMISTIC,
+  );
+  expect(choices).toMatchObject([
+    { detail: "b", config: { cwd: "b", args: ["run", "--package", "b", "--bin", "shared"] } },
+    { detail: "a", config: { cwd: "a", args: ["run", "--package", "a", "--example", "shared"] } },
+  ]);
+  expect(new Set(choices.map((choice) => choice.config?.id)).size).toBe(2);
+});
 const superItem: Omit<HierarchyItem, "name" | "path"> = {
   kind: "class",
   detail: null,
@@ -633,6 +711,70 @@ describe("single-file producers (scratches)", () => {
       ALL,
     )!;
     expect(ex.config).toMatchObject({ args: ["run", "--example", "demo"], name: "Run demo" });
+    // Cargo's multi-file targets: `<kind>/<name>/main.rs` at a package root is target `<name>`.
+    const with_ = (configs: RunConfig[], path: string, content = "fn main() {}") =>
+      produceContext({ path: `${ROOT}/${path}`, root: ROOT, configs, content }, ALL);
+    const at = (path: string, content?: string) => with_(cargo, path, content);
+    const mains = (configs: RunConfig[], path: string) =>
+      fileTargets({ path: `${ROOT}/${path}`, root: ROOT, configs }, "fn main() {}").filter((t) => t.kind === "main");
+    expect(at("src/bin/server/main.rs")!.config!.id).toBe("cargo:run:server");
+    expect(mains(cargo, "src/bin/server/main.rs")).toHaveLength(1);
+    // Only through the binary's own configuration: without one, no icon rather than another binary.
+    expect(at("src/bin/other/main.rs")).toBeNull();
+    expect(mains(cargo, "src/bin/other/main.rs")).toEqual([]);
+    const pkg = [
+      cfg({ id: "cargo:run:aaa", kind: "cargo", command: "cargo", args: ["run", "-p", "tool", "--bin", "aaa"] }),
+      cfg({ id: "cargo:run:tool:tool", kind: "cargo", command: "cargo", args: ["run", "-p", "tool", "--bin", "tool"] }),
+    ];
+    expect(with_(pkg, "src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool:tool");
+    // Program arguments after `--` don't select the binary.
+    const passing = [
+      cfg({
+        id: "cargo:run:other",
+        kind: "cargo",
+        command: "cargo",
+        args: ["run", "--bin", "other", "--", "--bin", "tool"],
+      }),
+    ];
+    expect(with_(passing, "src/bin/tool/main.rs")).toBeNull();
+    expect(mains(passing, "src/bin/tool/main.rs")).toEqual([]);
+    // An id left over on a configuration edited to run another target doesn't select the binary either.
+    const run = (...args: string[]) => [
+      cfg({ id: "cargo:run:tool", kind: "cargo", command: "cargo", args: ["run", ...args] }),
+    ];
+    for (const args of [["--bin", "other"], ["--bin=other"], ["--example", "demo"], ["--example=demo"]]) {
+      expect(with_(run(...args), "src/bin/tool/main.rs")).toBeNull();
+      expect(mains(run(...args), "src/bin/tool/main.rs")).toEqual([]);
+    }
+    expect(with_(run(), "src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool");
+    expect(with_(run("--", "--bin", "other"), "src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool");
+    // A package nested in the project: detection appends its directory to the id.
+    const nested = [
+      cfg({
+        id: "cargo:run:tool:tools/helper",
+        kind: "cargo",
+        command: "cargo",
+        args: ["run"],
+        module: "tools/helper",
+      }),
+    ];
+    expect(with_(nested, "tools/helper/src/bin/tool/main.rs")!.config!.id).toBe("cargo:run:tool:tools/helper");
+    expect(mains(nested, "tools/helper/src/bin/tool/main.rs")).toHaveLength(1);
+    expect(with_(nested, "tools/helper/src/bin/helper/main.rs")).toBeNull();
+    // A package without that binary doesn't take an outer package's binary of the same name.
+    const outer = [
+      cfg({ id: "cargo:run:tool", kind: "cargo", command: "cargo", args: ["run", "-p", "app", "--bin", "tool"] }),
+      cfg({ id: "cargo:test:lib", kind: "cargo", command: "cargo", args: ["test", "-p", "lib"], module: "crates/lib" }),
+    ];
+    expect(with_(outer, "crates/lib/src/bin/tool/main.rs")).toBeNull();
+    expect(mains(outer, "crates/lib/src/bin/tool/main.rs")).toEqual([]);
+    expect(with_(outer, "crates/lib/examples/x/main.rs")!.config!.args).toEqual(["run", "-p", "lib", "--example", "x"]);
+    expect(at("examples/demo/main.rs")!.config).toMatchObject({ args: ["run", "--example", "demo"], name: "Run demo" });
+    // Its test icon runs `cargo test` unnarrowed: a `[[test]]` may name the directory form otherwise.
+    expect(at("tests/it/main.rs", "#[test]\nfn works() {}\n")!.config!.args).toEqual(["test"]);
+    // Other files of such a directory are its modules, not targets.
+    expect(at("examples/demo/util.rs")).toBeNull();
+    expect(at("tests/it/util.rs", "#[test]\nfn works() {}\n")?.config?.args ?? []).not.toContain("--test");
     expect(
       produceContext({ path: `${ROOT}/src/lib.rs`, root: ROOT, configs: cargo, content: "pub fn x() {}" }, ALL),
     ).toBeNull();
@@ -641,6 +783,55 @@ describe("single-file producers (scratches)", () => {
       ALL,
     )!;
     expect(test.config).toMatchObject({ command: "cargo", args: ["test", "--", "works", "--exact"], name: "works" });
+  });
+
+  it("Rust directory targets belong to the innermost detected package", () => {
+    const member = (pkg: string, module: string, extra: string[] = []) => [
+      cfg({
+        id: `cargo:run:${pkg}`,
+        kind: "cargo",
+        command: "cargo",
+        args: ["run", "-p", pkg, "--bin", pkg, ...extra],
+        module,
+      }),
+      cfg({
+        id: `cargo:test:${pkg}`,
+        kind: "cargo",
+        command: "cargo",
+        args: ["test", "-p", pkg],
+        module,
+        isTest: true,
+      }),
+    ];
+    const workspace = [
+      cfg({ id: "cargo:test", kind: "cargo", command: "cargo", args: ["test", "--workspace"], isTest: true }),
+      cfg({ id: "cargo:build", kind: "cargo", command: "cargo", args: ["build", "--workspace"] }),
+    ];
+    const at = (configs: RunConfig[], path: string, content = "fn main() {}") =>
+      produceContext({ path: `${ROOT}/${path}`, root: ROOT, configs, content }, ALL)?.config?.args ?? null;
+    // A package under `src/bin/` keeps main's targets, and its own directory forms.
+    const nested = [...member("tool", "src/bin/tool"), ...workspace];
+    expect(at(nested, "src/bin/tool/tests/api.rs", "#[test]\nfn works() {}\n")).toEqual([
+      "test",
+      "-p",
+      "tool",
+      "--test",
+      "api",
+    ]);
+    expect(at(nested, "src/bin/tool/examples/api.rs")).toEqual(["run", "-p", "tool", "--example", "api"]);
+    expect(at(nested, "src/bin/tool/examples/demo/main.rs")).toEqual(["run", "-p", "tool", "--example", "demo"]);
+    // A package at `examples/api/`: its `main.rs` is not the root's example `api`.
+    const inExamples = [...member("app", ""), ...member("api", "examples/api"), ...workspace];
+    expect(at(inExamples, "examples/api/main.rs")).toBeNull();
+    expect(at(inExamples, "examples/demo/main.rs")).toEqual(["run", "-p", "app", "--example", "demo"]);
+    // Not at a package root: `src/src/bin/tool/main.rs` is a module.
+    expect(at(nested, "src/src/bin/tool/main.rs")).toBeNull();
+    // A virtual workspace root is no package: its `examples/x/main.rs` gets nothing; a member's does.
+    const virtual = [...member("a", "crates/a"), ...workspace];
+    expect(at(virtual, "examples/x/main.rs")).toBeNull();
+    expect(at(virtual, "crates/a/examples/x/main.rs")).toEqual(["run", "-p", "a", "--example", "x"]);
+    // A package folder named `examples`: `hello/main.rs` in it is not an example.
+    expect(at([...member("examples", "crates/examples"), ...workspace], "crates/examples/hello/main.rs")).toBeNull();
   });
 
   it("Java: java <File>.java outside a build project; the Application configuration inside", () => {

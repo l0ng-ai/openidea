@@ -321,11 +321,6 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
         ),
         call!("vcs_default_push_target", "", vcs::vcs_default_push_target(host, w, root(), None)),
         call!(
-            "vcs_commit_push_target",
-            "",
-            vcs::vcs_commit_push_target(host, w, root(), RequestId(6), project.head.clone())
-        ),
-        call!(
             "vcs_push_target_choices",
             "commit",
             vcs::vcs_push_target_choices(host, w, root(), RequestId(7), None, Some(project.head.clone()))

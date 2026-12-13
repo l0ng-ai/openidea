@@ -121,6 +121,12 @@ describe("appearance & behavior settings", () => {
     expect(validateAppearanceExtras({ toggleToolWindowsOnShortcut: "yes" }).toggleToolWindowsOnShortcut).toBe(false);
   });
 
+  it("defaults Choose where tool windows open to off and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).toolWindowOpenIn).toBe(false);
+    expect(validateAppearanceExtras({ toolWindowOpenIn: true }).toolWindowOpenIn).toBe(true);
+    expect(validateAppearanceExtras({ toolWindowOpenIn: "yes" }).toolWindowOpenIn).toBe(false);
+  });
+
   it("defaults the Navigation Bar to the status bar and migrates the legacy boolean", () => {
     expect(validateAppearanceExtras({}).navigationBar).toBe("statusBar");
     expect(validateAppearanceExtras({ navigationBar: "top" }).navigationBar).toBe("top");

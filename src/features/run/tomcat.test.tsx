@@ -66,7 +66,13 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
     })),
     javaResolveLaunch: vi.fn(async () => ({
       status: "ok",
-      data: { build: "succeeded", classPaths: ["/p/web/target/classes", "/m2/lib.jar"], pathListSeparator: ":" },
+      data: {
+        build: "succeeded",
+        classPaths: ["/p/web/target/classes", "/m2/lib.jar"],
+        outputDirs: ["/p/web/target/classes"],
+        writtenClasses: ["/p/web/target/classes/A.class"],
+        pathListSeparator: ":",
+      },
     })),
     runTomcatSync: vi.fn(async () => ({ status: "ok", data: true })),
     runTomcatBuild: vi.fn(async () => ({ status: "ok", data: null })),
@@ -387,7 +393,10 @@ describe("updating a running Tomcat deployment", () => {
 
   it("compiles the selected WAR module and copies its outputs instead of rebuilding the WAR", async () => {
     const c = config({ deployment: "artifact", artifact: "maven:web/pom.xml" });
-    expect(await syncTomcatOutputs(c, false)).toBe(true);
+    expect(await syncTomcatOutputs(c, false)).toEqual({
+      classFiles: ["/p/web/target/classes/A.class"],
+      outputDirs: ["/p/web/target/classes"],
+    });
     expect(commands.javaResolveLaunch).toHaveBeenCalledWith(
       "web",
       false,
@@ -462,7 +471,10 @@ describe("several Tomcat deployments", () => {
     expect(second?.params).toMatchObject({ artifact: "maven:pom.xml", deploymentIndex: "1" });
     expect(second?.params?.extraDeployments).toBeUndefined();
     vi.mocked(commands.runTomcatSync).mockClear();
-    expect(await syncTomcatOutputs(c, false)).toBe(true);
+    expect(await syncTomcatOutputs(c, false)).toEqual({
+      classFiles: ["/p/web/target/classes/A.class"],
+      outputDirs: ["/p/web/target/classes"],
+    });
     expect(commands.runTomcatSync).toHaveBeenCalledTimes(2);
     expect(vi.mocked(commands.runTomcatSync).mock.calls[1]?.[0]).toEqual(second);
   });

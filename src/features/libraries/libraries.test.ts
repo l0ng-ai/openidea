@@ -79,7 +79,7 @@ describe("External Libraries", () => {
       cargo: "file-cargo",
       "< go >": "file-go",
       goModules: "file-gomod",
-      maven: "maven-project",
+      maven: "folder-library",
       gradle: "file-gradle",
       "< zig >": "file-zig",
       zigPackages: "file-zig",
@@ -134,7 +134,7 @@ describe("External Libraries", () => {
     expect(root.children?.[0]?.children?.map((c) => c.icon)).toEqual(["folder-library", "file-archive"]);
     // As in IDEA: SDKs in angle brackets, dependencies without.
     expect(root.children?.[0]).toMatchObject({ label: "< temurin-21 >" });
-    expect(root.children?.[1]).toMatchObject({ label: "Maven: g:a:1", icon: "maven-project" });
+    expect(root.children?.[1]).toMatchObject({ label: "Maven: g:a:1", icon: "folder-library" });
     dispose = setLibraryRoots("test", ["/jdk/lib/src.zip!"]);
     expect(isLibraryPath("/jdk/lib/src.zip!/java.base/java/lang/String.java")).toBe(true);
   });

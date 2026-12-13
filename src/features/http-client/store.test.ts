@@ -8,6 +8,7 @@ const backend = vi.hoisted(() => ({
   httpHistoryGet: vi.fn(),
   httpRequests: vi.fn(),
 }));
+const notify = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/platform/ipc")>();
   return { ...actual, commands: { ...actual.commands, ...backend } };
@@ -15,6 +16,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 vi.mock("@/workbench/contributions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/workbench/contributions")>()),
   showServiceView: vi.fn(),
+  notifications: () => ({ notify }),
 }));
 
 const path = "/project/batch.http";
@@ -133,4 +135,28 @@ it("keeps the latest selection when two cold reads finish out of order", async (
   const { selected, exchanges } = useHttpClient.getState();
   expect(selected).toBe("b");
   expect(exchanges).toEqual([response("b")]);
+});
+
+it("lists failed tests along with a response handler error", async () => {
+  backend.httpExecute.mockResolvedValueOnce(
+    ok({
+      ...exchange,
+      script: {
+        tests: [
+          { name: "status is 201", passed: false, message: "got 200" },
+          { name: "has body", passed: true, message: null },
+          { name: "has token", passed: false, message: null },
+        ],
+        logs: [],
+        error: "boom is not defined",
+      },
+    }),
+  );
+  await runRequest(null, text, 0);
+  expect(notify).toHaveBeenCalledExactlyOnceWith({
+    level: "warning",
+    title: "Response handler error",
+    body: "boom is not defined\nstatus is 201: got 200\nhas token",
+    key: "http-script",
+  });
 });

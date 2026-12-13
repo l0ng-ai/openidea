@@ -843,18 +843,22 @@ export function registerDebugActions(): () => void {
       icon: "refresh",
       keywords: ["hotswap", "hot swap", "hot code replace"],
       when: "debugCanHotSwap",
-      run: ({ arg }) =>
-        reloadChangedClasses(
-          true,
-          typeof arg === "object" && arg !== null && "configId" in arg && typeof arg.configId === "string"
-            ? arg.configId
-            : undefined,
-          typeof arg === "object" && arg !== null && "allowBuildErrors" in arg && arg.allowBuildErrors === true,
-          typeof arg === "object" && arg !== null && "built" in arg && arg.built === true,
-          typeof arg === "object" && arg !== null && "classFiles" in arg && Array.isArray(arg.classFiles)
-            ? arg.classFiles.filter((file): file is string => typeof file === "string")
-            : undefined,
-        ),
+      run: ({ arg }) => {
+        if (!arg || typeof arg !== "object") return reloadChangedClasses();
+        const strings = (v: unknown) =>
+          Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : undefined;
+        return reloadChangedClasses(true, {
+          configId: "configId" in arg && typeof arg.configId === "string" ? arg.configId : undefined,
+          allowBuildErrors: "allowBuildErrors" in arg && arg.allowBuildErrors === true,
+          built: "built" in arg && arg.built === true,
+          classFiles: "classFiles" in arg ? strings(arg.classFiles) : undefined,
+          outputDirs: "outputDirs" in arg ? strings(arg.outputDirs) : undefined,
+          onStructuralChange:
+            "onStructuralChange" in arg && typeof arg.onStructuralChange === "function"
+              ? (arg.onStructuralChange as () => Promise<void>)
+              : undefined,
+        });
+      },
     },
     {
       id: "debug.memory.refresh",

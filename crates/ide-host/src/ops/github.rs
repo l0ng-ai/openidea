@@ -8,10 +8,7 @@ use super::{Channel, blocking};
 use crate::Host;
 use ide_command::command;
 use ide_core::{IdeError, IdeResult, RequestId};
-use ide_github::{
-    CreatePullRequest, GhAccountRepos, GhApiRequest, GhAvailability, PrDiffRevisions, PrListQuery, PrReviewComment,
-    PullRequestDetails, PullRequestSummary, ReviewEvent,
-};
+use ide_github::{GhAccountRepos, GhApiRequest, GhAvailability, PrDiffRevisions, PrListQuery, PullRequestSummary};
 use std::path::{Path, PathBuf};
 
 /// The working directory of gh: the project repository `repo` names, else the project's
@@ -31,7 +28,7 @@ fn root(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<PathBuf> 
     }
 }
 
-/// Emits `VcsChanged` after operations that move HEAD or refs (checkout, push).
+/// Emits `VcsChanged` after checking out a pull request.
 fn vcs_changed(host: &Host, window: &str, root: &Path) {
     if let Ok(p) = host.project(window) {
         p.sink.emit(ide_core::IdeEvent::VcsChanged { root: ide_core::IpcPath(root.to_path_buf()) });
@@ -67,28 +64,6 @@ pub async fn gh_pr_list(
 }
 
 #[command(trust = trusted)]
-pub async fn gh_pr_view(
-    host: &Host,
-    window: &str,
-    repo: Option<PathBuf>,
-    number: u32,
-) -> IdeResult<PullRequestDetails> {
-    let root = root(host, window, repo)?;
-    blocking(move || ide_github::view(&root, number)).await
-}
-
-#[command(trust = trusted)]
-pub async fn gh_pr_review_comments(
-    host: &Host,
-    window: &str,
-    repo: Option<PathBuf>,
-    number: u32,
-) -> IdeResult<Vec<PrReviewComment>> {
-    let root = root(host, window, repo)?;
-    blocking(move || ide_github::review_comments(&root, number)).await
-}
-
-#[command(trust = trusted)]
 pub async fn gh_pr_checkout(
     host: &Host,
     window: &str,
@@ -109,58 +84,6 @@ pub async fn gh_pr_checkout(
     host.end_request(request);
     vcs_changed(host, window, &root);
     result
-}
-
-/// Creates a pull request from the current branch (pushing it first when asked); returns its URL.
-#[command(trust = trusted)]
-pub async fn gh_pr_create(
-    host: &Host,
-    window: &str,
-    repo: Option<PathBuf>,
-    request: RequestId,
-    pr: CreatePullRequest,
-    on_output: Channel<String>,
-) -> IdeResult<String> {
-    let root = root(host, window, repo)?;
-    let git = host.project(window)?.git_executable();
-    let cancel = host.begin_request(request);
-    let dir = root.clone();
-    let result = blocking(move || {
-        ide_vcs::with_git_executable(git.as_deref(), || {
-            ide_github::create(&dir, &pr, &cancel, &|line| {
-                let _ = on_output.send(line);
-            })
-        })
-    })
-    .await;
-    host.end_request(request);
-    vcs_changed(host, window, &root);
-    result
-}
-
-#[command(trust = trusted)]
-pub async fn gh_pr_review(
-    host: &Host,
-    window: &str,
-    repo: Option<PathBuf>,
-    number: u32,
-    event: ReviewEvent,
-    body: String,
-) -> IdeResult<()> {
-    let root = root(host, window, repo)?;
-    blocking(move || ide_github::submit_review(&root, number, event, &body)).await
-}
-
-#[command(trust = trusted)]
-pub async fn gh_pr_comment(
-    host: &Host,
-    window: &str,
-    repo: Option<PathBuf>,
-    number: u32,
-    body: String,
-) -> IdeResult<()> {
-    let root = root(host, window, repo)?;
-    blocking(move || ide_github::add_comment(&root, number, &body)).await
 }
 
 /// A GitHub GraphQL / REST call through `gh api`; returns the response body.
@@ -207,13 +130,8 @@ ide_command::domain!(
     gh_api,
     gh_availability,
     gh_pr_checkout,
-    gh_pr_comment,
-    gh_pr_create,
     gh_pr_list,
     gh_pr_prepare_diff,
-    gh_pr_review,
-    gh_pr_review_comments,
-    gh_pr_view,
 );
 
 #[cfg(test)]
@@ -245,18 +163,7 @@ mod tests {
     fn registers_github_commands_on_the_remote_rpc_dispatcher() {
         let dispatcher = Dispatcher::standard();
         assert_eq!(dispatcher.trust("gh_account_repos"), Some(TrustClass::OutsideRestricted));
-        for name in [
-            "gh_api",
-            "gh_availability",
-            "gh_pr_checkout",
-            "gh_pr_comment",
-            "gh_pr_create",
-            "gh_pr_list",
-            "gh_pr_prepare_diff",
-            "gh_pr_review",
-            "gh_pr_review_comments",
-            "gh_pr_view",
-        ] {
+        for name in ["gh_api", "gh_availability", "gh_pr_checkout", "gh_pr_list", "gh_pr_prepare_diff"] {
             assert_eq!(dispatcher.trust(name), Some(TrustClass::Trusted), "{name}");
         }
     }
