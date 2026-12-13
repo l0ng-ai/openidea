@@ -482,7 +482,11 @@ pub(crate) fn remote_fields(
         } else {
             let fetched = http()
                 .and_then(|h| {
-                    h.accept("application/json").get_text_limited(&def.url, Some(MAX_REMOTE_FIELD_BYTES), cancel)
+                    h.https_only().no_redirects().accept("application/json").get_text_limited(
+                        &def.url,
+                        Some(MAX_REMOTE_FIELD_BYTES),
+                        cancel,
+                    )
                 })
                 .and_then(|text| {
                     serde_json::from_str::<Value>(&text)

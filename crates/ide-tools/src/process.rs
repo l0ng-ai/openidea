@@ -531,6 +531,7 @@ pub struct Http {
     gh: Option<std::path::PathBuf>,
     explicit_github_token: Option<String>,
     https_only: bool,
+    follow_redirects: bool,
     revoke_best_effort: bool,
     accept: Option<&'static str>,
     compressed: bool,
@@ -548,6 +549,7 @@ impl Http {
             gh,
             explicit_github_token,
             https_only: false,
+            follow_redirects: true,
             revoke_best_effort,
             accept: None,
             compressed: false,
@@ -557,6 +559,12 @@ impl Http {
     /// Refuses every protocol but HTTPS, redirects included.
     pub fn https_only(mut self) -> Self {
         self.https_only = true;
+        self
+    }
+
+    /// Disables following HTTP redirects so requests only contact the initial host.
+    pub fn no_redirects(mut self) -> Self {
+        self.follow_redirects = false;
         self
     }
 
@@ -616,7 +624,15 @@ impl Http {
             cmd.arg("-q");
         }
         own_group(ide_core::process::prepare(&mut cmd));
-        cmd.args(["-fsSL", "--retry", "2", "--connect-timeout", "20", "-A", "openidea"]);
+        cmd.args([
+            if self.follow_redirects { "-fsSL" } else { "-fsS" },
+            "--retry",
+            "2",
+            "--connect-timeout",
+            "20",
+            "-A",
+            "openidea",
+        ]);
         // A connection that stops delivering (a stalled proxy or mirror) fails and is retried
         // instead of leaving the request waiting forever.
         cmd.args(["--speed-limit", "1", "--speed-time", "30"]);

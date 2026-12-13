@@ -62,7 +62,10 @@ impl ExtensionPoint for ProjectGeneratorsPoint {
         let plugin_id = pkg.id().to_owned();
         let mut caps: Vec<Capability> = parsed.programs().iter().map(|p| Capability::Process(p.clone())).collect();
         for host in parsed.remote_hosts() {
-            caps.push(Capability::Net(host.clone()));
+            let cap: Capability = format!("net:{host}")
+                .parse()
+                .map_err(|e| format!("project generator {:?}: invalid remote host {host:?}: {e}", d.path))?;
+            caps.push(cap);
         }
 
         let mut prepared = Prepared::new(label, move || {

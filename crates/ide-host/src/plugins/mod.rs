@@ -454,7 +454,7 @@ pub struct PluginHost {
     /// Validated UI declarations of installed packages (start-up reuses them).
     index: Arc<ContributionIndex>,
     ledger: Arc<Mutex<Ledger>>,
-    plugins: RwLock<BTreeMap<String, Arc<LoadedPlugin>>>,
+    plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>>,
     state: Mutex<PersistedState>,
     /// What every plugin's [`api::PluginApi`] shares: sink, registry,
     /// workspace, status items, tasks, subscriptions.
@@ -571,8 +571,10 @@ impl PluginHost {
             policy_pins.read().get(&(plugin.to_owned(), cap.to_string())).cloned()
         }));
         let ledger = Arc::new(Mutex::new(Ledger::load(&plugins_dir)));
+        let plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>> = Arc::default();
         struct ScaffoldPolicy {
             pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>,
+            plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>>,
             ledger: Arc<Mutex<Ledger>>,
         }
         impl ide_scaffold::PluginPolicy for ScaffoldPolicy {
@@ -584,10 +586,21 @@ impl PluginHost {
                 pin.verify().map(Path::to_path_buf)
             }
             fn allow_net(&self, plugin_id: &str, host: &str) -> bool {
-                self.ledger.lock().has_capability(plugin_id, &Capability::Net(host.to_owned()))
+                let Some(plugin) = self.plugins.read().get(plugin_id).cloned() else {
+                    return false;
+                };
+                let subject = plugin.subject();
+                let Ok(cap) = format!("net:{host}").parse::<Capability>() else {
+                    return false;
+                };
+                self.ledger.lock().get(&subject).is_some_and(|grant| grant.has(&cap))
             }
         }
-        ide_scaffold::set_plugin_policy(Arc::new(ScaffoldPolicy { pins: pins.clone(), ledger: ledger.clone() }));
+        ide_scaffold::set_plugin_policy(Arc::new(ScaffoldPolicy {
+            pins: pins.clone(),
+            plugins: plugins.clone(),
+            ledger: ledger.clone(),
+        }));
         let shared = api::Shared::new(
             sink.clone(),
             plugins_dir.join(".data"),
@@ -630,7 +643,7 @@ impl PluginHost {
             web_ptys: Mutex::default(),
             diagnostic_projects: Mutex::default(),
             index,
-            plugins: RwLock::default(),
+            plugins,
             state: Mutex::new(state),
             shared,
             queues: Mutex::default(),

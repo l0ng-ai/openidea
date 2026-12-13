@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog::{defs, parse};
+use crate::catalog::{def, defs, parse};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 

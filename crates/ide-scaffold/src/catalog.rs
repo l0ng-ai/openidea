@@ -166,6 +166,33 @@ impl ParsedGenerator {
     }
 }
 
+pub(crate) fn is_safe_rel_path(rel: &str) -> bool {
+    if rel.is_empty() || rel.contains('\\') {
+        return false;
+    }
+    // Reject Windows drive prefixes (e.g. `C:foo`, `D:/bar`) even on Unix.
+    if rel.as_bytes().get(1) == Some(&b':') && rel.as_bytes()[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let mut has_component = false;
+    for c in std::path::Path::new(rel).components() {
+        match c {
+            std::path::Component::Normal(_) => has_component = true,
+            _ => return false,
+        }
+    }
+    has_component
+}
+
+fn validate_remote_host(host: &str) -> Option<String> {
+    let valid = !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty() && label.len() <= 63 && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    valid.then(|| host.to_ascii_lowercase())
+}
+
 fn validate_plugin_program(gen_id: &str, section: &str, raw: &str) -> Result<String, String> {
     let p = raw.trim();
     if p.is_empty() {
@@ -200,6 +227,17 @@ pub fn parse_plugin_generator(source: &str) -> Result<ParsedGenerator, String> {
     if def.group.trim().is_empty() {
         return Err(format!("generator {:?} has an empty group", def.id));
     }
+    if def.service.is_some() {
+        return Err(format!(
+            "generator {:?}: `[service]` is not supported for plugin generators; use `[[remote-fields]]` and `[[steps]]`",
+            def.id
+        ));
+    }
+    for f in &def.files {
+        if !is_safe_rel_path(&f.path) {
+            return Err(format!("generator {:?}: invalid file path {:?}", def.id, f.path));
+        }
+    }
 
     let mut programs = BTreeSet::new();
     for r in &def.requires {
@@ -230,10 +268,10 @@ pub fn parse_plugin_generator(source: &str) -> Result<ParsedGenerator, String> {
         if !parsed.username().is_empty() || parsed.password().is_some() {
             return Err(format!("generator {:?}: remote-field {:?} url must not contain user info", def.id, rf.id));
         }
-        let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
-            return Err(format!("generator {:?}: remote-field {:?} url has no host", def.id, rf.id));
+        let Some(host) = parsed.host_str().and_then(validate_remote_host) else {
+            return Err(format!("generator {:?}: remote-field {:?} url has an invalid host", def.id, rf.id));
         };
-        remote_hosts.insert(host.to_owned());
+        remote_hosts.insert(host);
     }
 
     Ok(ParsedGenerator {
@@ -624,6 +662,24 @@ args = ["init", "{{name}}"]
             "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://user:pass@example.com/a.json\"\nvalue-key = \"id\"\n"
         );
         assert!(parse_plugin_generator(&with_password).is_err());
+
+        let with_trailing_dot = format!(
+            "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://example.com./a.json\"\nvalue-key = \"id\"\n"
+        );
+        assert!(parse_plugin_generator(&with_trailing_dot).is_err());
+
+        let with_ipv6 = format!(
+            "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://[::1]/a.json\"\nvalue-key = \"id\"\n"
+        );
+        assert!(parse_plugin_generator(&with_ipv6).is_err());
+
+        let with_service = format!("{base}\n[service]\nprovider = \"dotnet-new\"\n");
+        assert!(parse_plugin_generator(&with_service).is_err());
+
+        for bad_path in ["../escape.txt", "/etc/passwd", "\\Users\\Alice\\x.txt", "D:x.txt", ""] {
+            let with_bad_file = format!("{base}\n[[files]]\npath = {bad_path:?}\ncontent = \"x\"\n");
+            assert!(parse_plugin_generator(&with_bad_file).is_err(), "expected {bad_path:?} to be rejected");
+        }
 
         let valid_remote = format!(
             "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://releases-cdn.liferay.com/releases.json\"\nvalue-key = \"releaseKey\"\n"

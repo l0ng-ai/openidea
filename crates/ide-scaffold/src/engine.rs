@@ -144,11 +144,16 @@ fn resolve_executable(program: &str, tools: &Toolchain, owner: Option<&str>) -> 
     ide_core::process::find_executable(program, &tools.search).ok_or_else(|| format!("`{program}` is not installed"))
 }
 
-fn requirement(r: &RequireDef, values: &Values, tools: &Toolchain, owner: Option<&str>) -> Requirement {
+fn check_requirement(
+    r: &RequireDef,
+    values: &Values,
+    tools: &Toolchain,
+    owner: Option<&str>,
+) -> (Requirement, Option<String>) {
     let program = render(&r.program, values);
     let min = r.min.clone();
     let resolved = resolve_executable(&program, tools, owner);
-    let (found_path, denied_hint) = match resolved {
+    let (found_path, denied) = match resolved {
         Ok(path) => (Some(path), None),
         Err(reason) if owner.is_some() => (None, Some(reason)),
         Err(_) => (None, None),
@@ -168,8 +173,8 @@ fn requirement(r: &RequireDef, values: &Values, tools: &Toolchain, owner: Option
         (Some(_), None) => true,
         (Some(v), Some(min)) => !v.is_empty() && version_at_least(v, min),
     };
-    let hint = denied_hint.unwrap_or_else(|| r.hint.clone());
-    Requirement { program, min, found: found.filter(|v| !v.is_empty()), satisfied, hint }
+    let hint = denied.clone().unwrap_or_else(|| r.hint.clone());
+    (Requirement { program, min, found: found.filter(|v| !v.is_empty()), satisfied, hint }, denied)
 }
 
 fn needs(def: &Def, values: &Values, program: &str) -> bool {
@@ -188,7 +193,7 @@ pub fn requirements(id: &str, values: &Values, goroot: Option<&Path>) -> IdeResu
     let tools = Toolchain::new(&def, &values, goroot);
     let mut out: Vec<Requirement> = Vec::new();
     for r in def.requires.iter().filter(|r| matches(&r.when, &values)) {
-        let req = requirement(r, &values, &tools, owner.as_deref());
+        let (req, _) = check_requirement(r, &values, &tools, owner.as_deref());
         if !out.iter().any(|o| o.program == req.program) {
             out.push(req);
         }
@@ -316,6 +321,10 @@ fn run_step(
     let program = match resolve_executable(&argv[0], tools, owner) {
         Ok(path) => path,
         Err(reason) if owner.is_some() => {
+            if step.optional {
+                emit(ScaffoldEvent::Line { text: format!("{reason}; skipped") });
+                return Ok(());
+            }
             return Err(IdeError::new(ErrorKind::PermissionDenied, reason));
         }
         Err(_) => {
@@ -381,11 +390,10 @@ fn hoist_single_dir(dir: &Path) -> IdeResult<()> {
 fn write_files(def: &Def, values: &Values, project: &Path) -> IdeResult<()> {
     for file in def.files.iter().filter(|f| f.applies(values)) {
         let rel = render(&file.path, values);
-        let rel = Path::new(&rel);
-        if rel.is_absolute() || rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-            return Err(IdeError::internal(format!("generator file outside the project: {}", rel.display())));
+        if !crate::catalog::is_safe_rel_path(&rel) {
+            return Err(IdeError::internal(format!("generator file outside the project: {rel}")));
         }
-        let path = project.join(rel);
+        let path = project.join(&rel);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -529,11 +537,11 @@ pub(crate) fn create_with_owner(
         .requires
         .iter()
         .filter(|r| matches(&r.when, &values))
-        .map(|r| requirement(r, &values, &tools, owner))
-        .filter(|r| !r.satisfied);
-    if let Some(r) = missing.next() {
-        if owner.is_some() && !r.hint.is_empty() && r.found.is_none() {
-            return Err(IdeError::new(ErrorKind::PermissionDenied, r.hint));
+        .map(|r| check_requirement(r, &values, &tools, owner))
+        .filter(|(r, _)| !r.satisfied);
+    if let Some((r, denied)) = missing.next() {
+        if let Some(reason) = denied {
+            return Err(IdeError::new(ErrorKind::PermissionDenied, reason));
         }
         let need = r.min.as_ref().map(|m| format!(" {m} or later")).unwrap_or_default();
         return Err(IdeError::unavailable(format!("`{}`{need} is required to create this project", r.program)));
