@@ -3,8 +3,10 @@
 //! the `metals` settings section, pulled with `workspace/configuration` and pushed
 //! with `workspace/didChangeConfiguration`). The IDE's Editor › Inlay Hints switches
 //! drive them; Metals reports inferred types, type parameters, pattern-match and
-//! X-Ray hints as type hints, and named and by-name parameters, implicit arguments
-//! and conversions and closing labels as parameter hints.
+//! X-Ray hints as type hints, and named and by-name parameters and implicit
+//! arguments and conversions as parameter hints. Closing labels are their own kind,
+//! driven by the closing-labels switch (the `other` switch stays unused, as on the
+//! TypeScript path).
 
 use ide_core::settings::Settings;
 use ide_language::LanguageServerConfig;
