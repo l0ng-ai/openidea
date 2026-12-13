@@ -234,12 +234,12 @@
   min-height: 0;
   min-width: 0;
   overflow: auto;
-  padding: 20px 28px 40vh;
+  padding: 16px 28px 40vh;
 }
 
 .canvas {
-  max-width: 920px;
-  margin: 0 auto;
+  width: 100%;
+  min-width: 0;
 }
 
 .prose {
