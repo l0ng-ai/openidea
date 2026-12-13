@@ -81,6 +81,9 @@ fn projects_without_android_keep_their_environment() {
         let model = r#"printf '%s\n' "@openidea-model	{\"path\":\":\",\"dir\":\"$PWD\"}""#;
         let quoted = dump.to_str().unwrap().replace('\'', r"'\''");
         let gradlew = format!("'{quoted}'\n{model}");
+        // A synced Android build reports its module's Android model.
+        let android_model = r#"printf '%s\n' "@openidea-model	{\"path\":\":\",\"dir\":\"$PWD\",\"android\":{\"type\":\"application\"}}""#;
+        let android_gradlew = format!("'{quoted}'\n{android_model}");
         let files: [(&str, &[(&str, &str)]); 4] = [
             (
                 "gradle",
@@ -106,7 +109,7 @@ fn projects_without_android_keep_their_environment() {
             }
             let gradle = root.join("build.gradle").is_file();
             if gradle {
-                script(&root.join("gradlew"), &gradlew);
+                script(&root.join("gradlew"), if kind == "android" { &android_gradlew } else { &gradlew });
             }
             host.trust.decide(&root, true, false).unwrap();
             for system in [None, Some("/system-sdk")] {
