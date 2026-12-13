@@ -13594,5 +13594,7 @@
   "The project has no Packages/manifest.json": "此项目没有 Packages/manifest.json",
   "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json 不是有效的包清单",
   "This is not a Unity project": "这不是 Unity 项目",
-  "Save Packages/manifest.json first, then try again.": "请先保存 Packages/manifest.json，然后重试。"
+  "Save Packages/manifest.json first, then try again.": "请先保存 Packages/manifest.json，然后重试。",
+  "Enable agents": "启用智能体",
+  "Off, the IDE runs no coding agent: running turns are cancelled, scheduled automations pause, and agent actions, menus and tool windows are hidden. Applies to all projects.": "关闭后 IDE 不运行任何编程智能体：正在运行的轮次会被取消，计划的自动化暂停，并隐藏智能体操作、菜单和工具窗口。对所有项目生效。"
 }

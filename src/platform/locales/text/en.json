@@ -6749,5 +6749,7 @@
   "The project has no Packages/manifest.json": "The project has no Packages/manifest.json",
   "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json is not a valid package manifest",
   "This is not a Unity project": "This is not a Unity project",
-  "Save Packages/manifest.json first, then try again.": "Save Packages/manifest.json first, then try again."
+  "Save Packages/manifest.json first, then try again.": "Save Packages/manifest.json first, then try again.",
+  "Enable agents": "Enable agents",
+  "Off, the IDE runs no coding agent: running turns are cancelled, scheduled automations pause, and agent actions, menus and tool windows are hidden. Applies to all projects.": "Off, the IDE runs no coding agent: running turns are cancelled, scheduled automations pause, and agent actions, menus and tool windows are hidden. Applies to all projects."
 }
