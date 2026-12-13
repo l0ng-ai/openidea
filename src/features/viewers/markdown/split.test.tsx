@@ -88,6 +88,19 @@ describe("Markdown split resizer", () => {
     expect(JSON.parse(localStorage.getItem(SPLIT_KEY)!)).toEqual({ editor: 50, preview: 50 });
   });
 
+  it("hides Live Preview for MDX files and falls back to split preview even when default mode is live", () => {
+    useMarkdownModes.setState({ byTab: {}, fallback: "live" });
+    render(
+      <MarkdownEditor path="/p/docs/page.mdx" tabId="mdx-tab">
+        <div data-testid="mdx-source" />
+      </MarkdownEditor>,
+    );
+
+    expect(screen.queryByRole("button", { name: "Live Preview" })).toBeNull();
+    expect(screen.getByRole("separator", { name: "Resize Markdown preview" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Rich Markdown editor" })).toBeNull();
+  });
+
   it("re-measures the backing CodeMirror view whenever the editor pane width changes", () => {
     const observers = new Map<Element, ResizeObserverCallback>();
     const OrigRO = globalThis.ResizeObserver;

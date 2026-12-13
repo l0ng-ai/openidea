@@ -6,7 +6,7 @@
  */
 import { registerActions, type Action } from "@/platform/actions";
 import { call, commands, type FileProbe } from "@/platform/ipc";
-import { activeEditor } from "@/editor/api";
+import { activeEditor, useEditorRegistry } from "@/editor/api";
 import { openWithSystemApp } from "@/platform/fileManager";
 import { onFileTypesChange } from "@/platform/fileTypes";
 import { basename, useProject } from "@/platform/project";
@@ -32,6 +32,7 @@ import {
   isImagePath,
   isMarkdownPath,
   isMarkdownRevision,
+  isMdxPath,
   isRstPath,
   isSvgPath,
   wantsHexView,
@@ -130,11 +131,14 @@ function layoutTarget(arg: unknown): { tabId: string; set: (tabId: string, mode:
 function markdownLiveTarget(arg: unknown): string | null {
   if (typeof arg === "string") {
     if (svgModes.useModes.getState().byTab[arg] || rstModes.useModes.getState().byTab[arg]) return null;
+    for (const ed of useEditorRegistry.getState().editors) {
+      if (ed.tabId === arg && isMdxPath(ed.ctx.path)) return null;
+    }
     return arg;
   }
   const editor = activeEditor();
   const path = editor?.ctx.path ?? "";
-  if (!editor?.tabId) return null;
+  if (!editor?.tabId || isMdxPath(path)) return null;
   if (isMarkdownPath(path) || useMarkdownModes.getState().byTab[editor.tabId]) return editor.tabId;
   return null;
 }

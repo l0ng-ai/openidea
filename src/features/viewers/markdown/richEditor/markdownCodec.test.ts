@@ -127,6 +127,54 @@ describe("Markdown <-> TipTap JSON codec", () => {
     expect(tipTapDocToMarkdown(doc, false)).toBe(md);
   });
 
+  it("escapes line-leading block syntax in paragraphs so prose never reparses as another block", () => {
+    const proseLines = [
+      "# not a heading",
+      "> not a quote",
+      "- not a bullet",
+      "+ also not a bullet",
+      "1. not ordered",
+      "2) also not ordered",
+      "---",
+      "~~~",
+      "<div>not raw html</div>",
+      "    four leading spaces",
+      "$$",
+    ];
+    const doc = {
+      type: "doc",
+      content: proseLines.map((text) => ({
+        type: "paragraph",
+        content: [{ type: "text", text }],
+      })),
+    };
+    const serialized = tipTapDocToMarkdown(doc, false);
+    const reparsed = markdownToTipTapDoc(serialized);
+    expect(reparsed.content?.map((n) => n.type)).toEqual(proseLines.map(() => "paragraph"));
+    expect(reparsed.content?.map((n) => n.content?.map((c) => c.text ?? "").join("") ?? "")).toEqual(proseLines);
+
+    // Continuation line after a hard break cannot turn the preceding line into a setext heading or table.
+    const multiLine = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Title" }, { type: "hardBreak" }, { type: "text", text: "===" }],
+        },
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "| a | b |" },
+            { type: "hardBreak" },
+            { type: "text", text: "| --- | --- |" },
+          ],
+        },
+      ],
+    };
+    const multiReparsed = markdownToTipTapDoc(tipTapDocToMarkdown(multiLine, false));
+    expect(multiReparsed.content?.map((n) => n.type)).toEqual(["paragraph", "paragraph"]);
+  });
+
   it("computes minimal UTF-16 diffs between previous and updated Markdown", () => {
     expect(minimalTextDiff("same", "same")).toBeNull();
     const diff = minimalTextDiff("Hello **world**!\n", "Hello **OpenIDEA**!\n");

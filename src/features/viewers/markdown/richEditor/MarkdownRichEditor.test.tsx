@@ -183,6 +183,25 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
     expect(imageUrl).toHaveBeenCalledWith("/project/docs/missing.png");
   });
 
+  it("discards edited inline math on Escape even when blur fires right after", async () => {
+    const doc = "Formula $x^2$.\n";
+    const { view, rendered } = mountBackedEditor(doc);
+
+    const math = await waitFor(() => {
+      const el = rendered.container.querySelector<HTMLElement>('[data-md-math="inline"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    fireEvent.click(math);
+
+    const input = screen.getByLabelText("Inline math TeX");
+    fireEvent.change(input, { target: { value: "y^3" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.blur(input);
+
+    expect(view.state.doc.toString()).toBe(doc);
+  });
+
   it("disables formatting mutations in read-only mode", () => {
     const doc = "# Committed heading\n\nRead-only text.\n";
     mountBackedEditor(doc, true);

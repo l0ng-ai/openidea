@@ -322,6 +322,7 @@ export function InlineMathNodeView({ node, updateAttributes, selected, editor }:
   const editable = editor.isEditable;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(tex);
+  const cancelledRef = useRef(false);
   const renderRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
@@ -339,6 +340,10 @@ export function InlineMathNodeView({ node, updateAttributes, selected, editor }:
   }, [tex, editing]);
 
   const commit = () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      return;
+    }
     const next = draft.trim();
     if (next) updateAttributes({ tex: next });
     setEditing(false);
@@ -361,6 +366,7 @@ export function InlineMathNodeView({ node, updateAttributes, selected, editor }:
               commit();
             } else if (e.key === "Escape") {
               e.preventDefault();
+              cancelledRef.current = true;
               setDraft(tex);
               setEditing(false);
             }
@@ -372,6 +378,7 @@ export function InlineMathNodeView({ node, updateAttributes, selected, editor }:
           data-md-math="inline"
           onClick={() => {
             if (editable) {
+              cancelledRef.current = false;
               setDraft(tex);
               setEditing(true);
             }
@@ -387,6 +394,7 @@ export function BlockMathNodeView({ node, updateAttributes, selected, editor }: 
   const editable = editor.isEditable;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(tex);
+  const cancelledRef = useRef(false);
   const renderRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -409,6 +417,10 @@ export function BlockMathNodeView({ node, updateAttributes, selected, editor }: 
   }, [tex, draft, editing]);
 
   const commit = () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      return;
+    }
     const next = draft.trim();
     if (next) updateAttributes({ tex: next });
     setEditing(false);
@@ -429,6 +441,7 @@ export function BlockMathNodeView({ node, updateAttributes, selected, editor }: 
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault();
+                cancelledRef.current = true;
                 setDraft(tex);
                 setEditing(false);
               } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -445,6 +458,7 @@ export function BlockMathNodeView({ node, updateAttributes, selected, editor }: 
         data-md-math="display"
         onClick={() => {
           if (editable && !editing) {
+            cancelledRef.current = false;
             setDraft(tex);
             setEditing(true);
           }
@@ -464,11 +478,16 @@ export function RawBlockNodeView({ node, updateAttributes, editor }: NodeViewPro
   const editable = editor.isEditable;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(raw);
+  const cancelledRef = useRef(false);
 
   const label =
     kind === "frontmatter" ? tx("Front matter") : kind === "reference" ? tx("Link definitions") : tx("Raw Markdown");
 
   const commit = () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      return;
+    }
     updateAttributes({ raw: draft });
     setEditing(false);
   };
@@ -484,6 +503,7 @@ export function RawBlockNodeView({ node, updateAttributes, editor }: NodeViewPro
             onClick={() => {
               if (editing) commit();
               else {
+                cancelledRef.current = false;
                 setDraft(raw);
                 setEditing(true);
               }
@@ -506,6 +526,7 @@ export function RawBlockNodeView({ node, updateAttributes, editor }: NodeViewPro
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               e.preventDefault();
+              cancelledRef.current = true;
               setDraft(raw);
               setEditing(false);
             }

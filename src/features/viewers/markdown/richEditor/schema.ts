@@ -5,7 +5,14 @@
  * superscript/subscript, paragraph text alignment, merged table cells, multi-block
  * table cells) so every edit round-trips cleanly to a standard `.md` file.
  */
-import { Node, ReactNodeViewRenderer, mergeAttributes, type Editor, type Extensions } from "@tiptap/react";
+import {
+  Node,
+  ReactNodeViewRenderer,
+  mergeAttributes,
+  textblockTypeInputRule,
+  type Editor,
+  type Extensions,
+} from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
@@ -54,6 +61,9 @@ const GfmTable = Table.configure({
   resizable: false,
   allowTableNodeSelection: false,
 });
+
+const BACKTICK_CODE_INPUT_RE = /^```([a-z0-9_+-]+)?[\s\n]$/i;
+const TILDE_CODE_INPUT_RE = /^~~~([a-z0-9_+-]+)?[\s\n]$/i;
 
 /** Fenced Markdown code block with language tag + live Mermaid/Math preview NodeView. */
 const MarkdownCodeBlock = Node.create({
@@ -117,6 +127,21 @@ const MarkdownCodeBlock = Node.create({
         return false;
       },
     };
+  },
+
+  addInputRules() {
+    return [
+      textblockTypeInputRule({
+        find: BACKTICK_CODE_INPUT_RE,
+        type: this.type,
+        getAttributes: (match) => ({ language: match[1] || null }),
+      }),
+      textblockTypeInputRule({
+        find: TILDE_CODE_INPUT_RE,
+        type: this.type,
+        getAttributes: (match) => ({ language: match[1] || null }),
+      }),
+    ];
   },
 
   addNodeView() {

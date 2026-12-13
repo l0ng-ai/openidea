@@ -80,7 +80,7 @@ import { declaresMathMacros } from "@/editor/lsp/markdownMath";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import type { renderMathSvg } from "./mathSvg";
 import { renderParallelMath } from "./parallelMathSvg";
-import { modeOf, pinMarkdownMode, useMarkdownModes } from "./modes";
+import { effectiveMarkdownMode, modeOf, pinMarkdownMode, useMarkdownModes } from "./modes";
 import { MarkdownLayoutActions } from "./MarkdownLayoutActions";
 import {
   ANCHOR_PREFIX,
@@ -180,12 +180,13 @@ export function MarkdownEditor({
   children: ReactNode;
   actionsInTabs?: boolean;
 }) {
-  const mode = useMarkdownModes((s) => modeOf(s, tabId));
+  const isMdx = isMdxPath(path);
+  const mode = useMarkdownModes((s) => effectiveMarkdownMode(modeOf(s, tabId), path));
   const tabError = useTabErrors((s) => s[tabId]);
   const shown = usePaneShown();
   const stacked = useMarkdownPreviewLayout() === "stacked";
   const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
-  useEffect(() => pinMarkdownMode(tabId), [tabId]);
+  useEffect(() => pinMarkdownMode(tabId, path), [tabId, path]);
   const ref = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
 
@@ -291,9 +292,9 @@ export function MarkdownEditor({
                 </div>
               }
             >
-              {mode === "live" ? (
+              {mode === "live" && !isMdx ? (
                 <LazyMarkdownRichEditor path={sourcePath} filePath={path} tabId={tabId} />
-              ) : isMdxPath(path) ? (
+              ) : isMdx ? (
                 <MdxPreviewPane path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
               ) : (
                 <MarkdownPreview path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />

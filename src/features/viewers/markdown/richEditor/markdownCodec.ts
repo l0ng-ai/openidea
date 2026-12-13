@@ -410,6 +410,34 @@ function escapeMarkdownText(text: string): string {
   return text.replace(/([\\*_~`[\]])/g, "\\$1");
 }
 
+/**
+ * Escapes line-leading CommonMark/GFM block markers in serialized paragraph text so
+ * plain prose like `> note`, `# tag`, `- item`, `1. item`, `---`, `<div>`, `$$`, or
+ * four leading spaces cannot re-parse as a different block on reload.
+ */
+function escapeParagraphLineStart(line: string): string {
+  if (/^(?: {4}| {0,3}\t)/.test(line)) {
+    return line[0] === "\t" ? `&#9;${line.slice(1)}` : `&#32;${line.slice(1)}`;
+  }
+  return line
+    .replace(/^([ ]{0,3})(#{1,6})(?=[ \t]|$)/, "$1\\$2")
+    .replace(/^([ ]{0,3})>/, "$1\\>")
+    .replace(/^([ ]{0,3})-(?=[ \t]|$)/, "$1\\-")
+    .replace(/^([ ]{0,3})(-[ \t-]*)$/, "$1\\$2")
+    .replace(/^([ ]{0,3})\+(?=[ \t]|$)/, "$1\\+")
+    .replace(/^([ ]{0,3})(=+[ \t]*)$/, "$1\\$2")
+    .replace(/^([ ]{0,3})(\d{1,9})([.)])(?=[ \t]|$)/, "$1$2\\$3")
+    .replace(/^([ ]{0,3})</, "$1\\<")
+    .replace(/^([ ]{0,3})\$\$/, "$1\\$\\$")
+    .replace(/^([ ]{0,3})\|/, "$1\\|")
+    .replace(/^([ ]{0,3}):(?=-)/, "$1\\:");
+}
+
+function escapeParagraphBlockStarts(text: string): string {
+  if (!text) return text;
+  return text.split("\n").map(escapeParagraphLineStart).join("\n");
+}
+
 function escapeTableCellPipes(text: string): string {
   let out = "";
   for (let i = 0; i < text.length; i++) {
@@ -567,7 +595,7 @@ function serializeTable(node: JSONContent): string {
 function serializeBlock(node: JSONContent): string {
   switch (node.type) {
     case "paragraph":
-      return serializeInline(node.content);
+      return escapeParagraphBlockStarts(serializeInline(node.content));
     case "heading": {
       const level = Math.max(1, Math.min(6, Number(node.attrs?.level ?? 1)));
       const text = serializeInline(node.content);
