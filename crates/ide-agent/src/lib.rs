@@ -258,7 +258,11 @@ pub struct AgentPaths {
 
 impl AgentPaths {
     pub(crate) fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
-        let mut specs = provider::load(self.custom_agents_dir.as_deref(), self.env_secrets.as_deref());
+        self.specs_with_env(self.env_secrets.as_deref())
+    }
+
+    fn specs_with_env(&self, secrets: Option<&dyn EnvSecrets>) -> Vec<provider::ProviderSpec> {
+        let mut specs = provider::load(self.custom_agents_dir.as_deref(), secrets);
         for spec in &mut specs {
             // An instance launching its base's command shares the base's managed install.
             let base = spec.base_id().to_owned();
@@ -384,6 +388,7 @@ struct Shared {
     turn_flights: ReadFlights<Vec<AgentChange>>,
     known: Arc<Mutex<HashMap<String, Known>>>,
     providers: RwLock<Vec<provider::ProviderSpec>>,
+    provider_env_pending: Mutex<bool>,
     /// Last probe of each provider.
     probes: Mutex<HashMap<String, AgentProbe>>,
     /// ACP agents that answered `initialize` without `session/list` + `session/load`: the session
@@ -448,8 +453,30 @@ impl Shared {
         roots
     }
 
-    fn spec(&self, id: &str) -> Option<provider::ProviderSpec> {
+    // Restoring task headers needs the driver and base, never the launch environment.
+    fn provider_metadata(&self, id: &str) -> Option<provider::ProviderSpec> {
         self.providers.read().iter().find(|p| p.id == id).cloned()
+    }
+
+    fn resolve_provider_env(&self) {
+        let mut pending = self.provider_env_pending.lock();
+        if *pending {
+            // A Keychain prompt must not hold the lock used by metadata readers.
+            let specs = self.paths.provider_specs();
+            *self.providers.write() = specs;
+            *pending = false;
+        }
+    }
+
+    fn replace_providers(&self, specs: Vec<provider::ProviderSpec>) -> Vec<provider::ProviderSpec> {
+        let mut pending = self.provider_env_pending.lock();
+        *pending = false;
+        std::mem::replace(&mut *self.providers.write(), specs)
+    }
+
+    fn spec(&self, id: &str) -> Option<provider::ProviderSpec> {
+        self.resolve_provider_env();
+        self.provider_metadata(id)
     }
 
     /// The built-in id agent `id` is an instance of, or else `id` itself.
@@ -1314,7 +1341,8 @@ impl AgentManager {
             }
         }
         let known = paths.catalogs.store(&paths.models_file);
-        let providers = RwLock::new(paths.provider_specs());
+        let providers = paths.specs_with_env(None);
+        let pending = paths.env_secrets.is_some() && providers.iter().any(|p| !p.env.is_empty());
         let shared = Arc::new(Shared {
             _checkpoint_store: checkpoint_store,
             providers_flight: Mutex::new(None),
@@ -1344,7 +1372,8 @@ impl AgentManager {
             grouped_flights: ReadFlights::default(),
             turn_flights: ReadFlights::default(),
             known,
-            providers,
+            providers: RwLock::new(providers),
+            provider_env_pending: Mutex::new(pending),
             probes: Mutex::new(HashMap::new()),
             no_session_list: Mutex::default(),
             listed_sessions: Mutex::default(),
@@ -1502,14 +1531,13 @@ impl AgentManager {
     fn list_providers(&self) -> Vec<AgentProvider> {
         let specs = self.shared.paths.provider_specs();
         {
-            let mut prev = self.shared.providers.write();
+            let prev = self.shared.replace_providers(specs.clone());
             let mut probes = self.shared.probes.lock();
             probes.retain(|id, _| {
                 let old = prev.iter().find(|p| &p.id == id);
                 let new = specs.iter().find(|p| &p.id == id);
                 matches!((old, new), (Some(a), Some(b)) if a.executable() == b.executable() && a.args == b.args && a.env == b.env)
             });
-            *prev = specs.clone();
         }
         let in_use: std::collections::HashSet<String> =
             self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
@@ -1619,7 +1647,7 @@ impl AgentManager {
             return Err(IdeError::unavailable("there is no custom agents directory"));
         };
         provider::save_custom(&dir, self.shared.env_secrets(), &input)?;
-        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        self.shared.replace_providers(self.shared.paths.provider_specs());
         Ok(())
     }
 
@@ -1629,7 +1657,7 @@ impl AgentManager {
             return Err(IdeError::unavailable("there is no custom agents directory"));
         };
         provider::remove_custom(&dir, self.shared.env_secrets(), id)?;
-        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        self.shared.replace_providers(self.shared.paths.provider_specs());
         self.shared.paths.catalogs.evict_if_idle(&self.shared, id);
         Ok(())
     }
@@ -1645,7 +1673,7 @@ impl AgentManager {
     /// Re-reads configured/installed agents, drops cached probes, and notifies subscribers.
     pub fn reload_providers(&self) {
         let specs = self.shared.paths.provider_specs();
-        *self.shared.providers.write() = specs;
+        self.shared.replace_providers(specs);
         self.shared.probes.lock().clear();
         self.shared.copilot_acp_fallback.lock().clear();
         self.shared.paths.catalogs.copilot_catalogs().clear();
@@ -1879,6 +1907,7 @@ impl AgentManager {
     /// (`npx`, `uvx`) is asked only once this project used or probed it, so listing never
     /// downloads an agent.
     fn session_list_agents(&self) -> Vec<provider::ProviderSpec> {
+        self.shared.resolve_provider_env();
         let used: HashSet<String> = self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
         let probed: HashSet<String> = self.shared.probes.lock().keys().cloned().collect();
         let unsupported = self.shared.no_session_list.lock().clone();
@@ -5329,7 +5358,7 @@ impl Task {
             recipient = item.prompt.target_provider.get_or_insert_with(|| recipient.clone());
         }
         task.prompt_suggestions.clear();
-        if let Some(spec) = shared.spec(&task.provider) {
+        if let Some(spec) = shared.provider_metadata(&task.provider) {
             config::add_client_options(&spec, &mut task.config);
         }
         let mut wanted = file.wanted;
@@ -5352,7 +5381,7 @@ impl Task {
         });
         if let Some(pending) = &mut pending_model
             && pending.retained_service_tier.is_none()
-            && shared.spec(&task.provider).is_some_and(|spec| spec.driver == provider::Driver::Codex)
+            && shared.provider_metadata(&task.provider).is_some_and(|spec| spec.driver == provider::Driver::Codex)
         {
             pending.retained_service_tier = wanted.iter().find(|c| c.id == "service_tier").cloned();
         }
