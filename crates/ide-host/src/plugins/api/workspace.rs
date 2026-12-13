@@ -152,10 +152,7 @@ impl PluginWorkspace for HostWorkspace {
         if let Some(client) = client
             && let Ok(project) = host.project(client)
         {
-            let limits = project.agents.usage_limits(provider);
-            if !limits.is_empty() {
-                return Ok(convert(limits));
-            }
+            return Ok(convert(project.agents.usage_limits(provider)));
         }
         for project in host.projects() {
             let limits = project.agents.usage_limits(provider);

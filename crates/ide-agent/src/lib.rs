@@ -391,6 +391,8 @@ struct Shared {
     probes: Mutex<HashMap<String, AgentProbe>>,
     /// Latest usage-limit windows reported by each provider for the configured account.
     limits: RwLock<HashMap<String, Vec<AgentLimit>>>,
+    /// Monotonic invalidation generation per provider; rejects limit updates from older sessions.
+    limits_generation: RwLock<HashMap<String, u64>>,
     limits_changed_hook: RwLock<Option<LimitsChangedHook>>,
     /// ACP agents that answered `initialize` without `session/list` + `session/load`: the session
     /// import doesn't start them again.
@@ -462,6 +464,10 @@ impl Shared {
         self.limits.read().get(provider).cloned().unwrap_or_default()
     }
 
+    fn limits_generation(&self, provider: &str) -> u64 {
+        self.limits_generation.read().get(provider).copied().unwrap_or(0)
+    }
+
     fn record_limits(&self, provider: String, limits: Vec<AgentLimit>) {
         let changed = {
             let mut map = self.limits.write();
@@ -480,6 +486,7 @@ impl Shared {
     }
 
     fn clear_limits(&self, provider: &str) {
+        self.limits_generation.write().entry(provider.to_owned()).and_modify(|g| *g += 1).or_insert(1);
         let removed = self.limits.write().remove(provider).is_some();
         if removed {
             self.emit(AgentEvent::Limits { provider: provider.to_owned(), limits: Vec::new() });
@@ -1167,6 +1174,8 @@ struct Live {
     /// `session/load`: the process can be stopped between turns and the session reloaded.
     resumable: bool,
     init: acp::Negotiated,
+    /// `Shared::limits_generation` captured when this session opened.
+    limits_gen: u64,
     mcp_nonce: Option<Arc<McpSessionNonceGuard>>,
     _swarm_session: Option<Arc<swarm_mcp::SwarmSession>>,
 }
@@ -1181,6 +1190,8 @@ struct Task {
     connecting_peer: Mutex<Option<Peer>>,
     /// Rejects late messages from the previous provider after a handoff.
     provider_generation: AtomicU64,
+    /// `Shared::limits_generation` captured when the current session started opening.
+    session_limits_gen: AtomicU64,
     /// Serializes starting the agent.
     connecting: tokio::sync::Mutex<()>,
     /// Serializes replies from multiple windows to the same async question.
@@ -1384,6 +1395,7 @@ impl AgentManager {
             providers,
             probes: Mutex::new(HashMap::new()),
             limits: RwLock::new(HashMap::new()),
+            limits_generation: RwLock::new(HashMap::new()),
             limits_changed_hook: RwLock::new(None),
             no_session_list: Mutex::default(),
             listed_sessions: Mutex::default(),
@@ -5455,6 +5467,7 @@ impl Task {
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),
             provider_generation: AtomicU64::new(0),
+            session_limits_gen: AtomicU64::new(0),
             connecting: tokio::sync::Mutex::new(()),
             answering_questions: tokio::sync::Mutex::new(()),
             permissions: Mutex::new(HashMap::new()),
@@ -7421,6 +7434,8 @@ impl Task {
     ) -> Result<Live, SessionOpenError> {
         let verified_cwd =
             self.verify_worktree_cwd_confined().map_err(|e| SessionOpenError::no_fallback(e.to_string()))?;
+        let limits_gen = self.shared.limits_generation(provider_id);
+        self.session_limits_gen.store(limits_gen, Ordering::Release);
         let cwd = verified_cwd.as_path();
         let launch_cwd = cwd.to_path_buf();
         let base_id = spec.base_id().to_owned();
@@ -8015,6 +8030,7 @@ impl Task {
             embedded,
             resumable: can_load,
             init,
+            limits_gen,
             mcp_nonce,
             _swarm_session: swarm_session,
         })
@@ -8160,7 +8176,16 @@ impl Task {
         if kind == LIMITS_UPDATE {
             if !self.replaying.load(Ordering::Acquire) {
                 let provider = self.state.lock().task.provider.clone();
-                self.shared.record_limits(provider, config::limits_of(update));
+                let limits = config::limits_of(update);
+                let session_gen = self
+                    .live
+                    .lock()
+                    .as_ref()
+                    .map(|l| l.limits_gen)
+                    .unwrap_or_else(|| self.session_limits_gen.load(Ordering::Acquire));
+                if limits.is_empty() || session_gen == self.shared.limits_generation(&provider) {
+                    self.shared.record_limits(provider, limits);
+                }
             }
             return;
         }

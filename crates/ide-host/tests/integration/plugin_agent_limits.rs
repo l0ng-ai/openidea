@@ -125,4 +125,17 @@ async fn agent_usage_limits_enforces_grants_and_delivers_change_events() {
     let cleared: Vec<AgentUsageLimit> = serde_json::from_str(&after_clear_json).unwrap();
     assert!(cleared.is_empty(), "expected cleared limits, got {cleared:?}");
     assert!(events_after_clear.contains(r#""provider":"codex""#), "unexpected clear payload: {events_after_clear:?}");
+
+    // Client-scoped queries must not fall through to another open project's cache.
+    let other_root = dunce::canonicalize(tmp.path()).unwrap().join("other-project");
+    std::fs::create_dir(&other_root).unwrap();
+    host.open_project("other", &other_root).unwrap();
+    host.project("other").unwrap().agents.set_usage_limits("codex", windows);
+    let (p, i) = (granted.clone(), inv());
+    let main_after_other =
+        tokio::task::spawn_blocking(move || p.run_command(ID, "limits", Some("codex"), i).unwrap().unwrap_or_default())
+            .await
+            .unwrap();
+    let main_parsed: Vec<AgentUsageLimit> = serde_json::from_str(&main_after_other).unwrap();
+    assert!(main_parsed.is_empty(), "empty project cache must not fall through to another project: {main_parsed:?}");
 }
