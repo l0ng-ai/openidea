@@ -53,11 +53,9 @@ type Screen =
 
 export function PhoneGate({
   visible,
-  onPicking,
   onOpened,
 }: {
   visible: boolean;
-  onPicking: () => void;
   onOpened: (project: ProjectInfo) => Promise<void>;
 }) {
   const showing = useRef(visible);
@@ -77,7 +75,6 @@ export function PhoneGate({
   const reach = async (name: string, host: boolean, path?: string): Promise<boolean> => {
     const id = ++attempt.current;
     last.current = { host, name, path };
-    onPicking();
     setScreen({ kind: "connecting", desktop: label(name, host) });
     let session: PhoneSession;
     try {
@@ -435,8 +432,6 @@ function ProjectsScreen({
     setClosing(p.path);
     void executeAction("phone.closeProject", p).finally(() => setClosing(null));
   };
-  // Back into the project after a reload of the page: no list to show meanwhile.
-  const [reopening, setReopening] = useState(() => lastPhoneProject() !== null);
   const [error, setError] = useState<string | null>(initialError ?? null);
   const openProject = (path: string) => {
     setOpening(path);
@@ -447,14 +442,10 @@ function ProjectsScreen({
       return;
     }
     openPhoneProject(path)
-      .then(async (project) => {
-        await onOpened(project);
-        setReopening(false);
-      })
+      .then(onOpened)
       .catch((e: unknown) => {
         forgetPhoneProject();
         setError(phoneError(e));
-        setReopening(false);
       })
       .finally(() => setOpening(null));
   };
@@ -462,25 +453,17 @@ function ProjectsScreen({
     let live = true;
     if (!visible) return;
     let request = 0;
-    let initial = true;
     const refresh = () => {
       const id = ++request;
       const windows = session.commands.includes("window_open_projects") ? call(commands.windowOpenProjects()) : [];
       void Promise.all([commands.recentProjects(), windows])
         .then(([p, open]) => {
           if (!live || id !== request) return;
-          const next = groupProjects(p, open);
-          setGroups(next);
-          // A reload of the page (not a new start of the app) goes back into its project.
-          const again = lastPhoneProject();
-          if (initial && again && [...next.open, ...next.recent].some((x) => x.path === again)) openProject(again);
-          else setReopening(false);
-          initial = false;
+          setGroups(groupProjects(p, open));
         })
         .catch((e: unknown) => {
           if (!live || id !== request) return;
           setError(phoneError(e));
-          setReopening(false);
         });
     };
     const off = onPhoneProjectsChanged(refresh);
@@ -489,7 +472,6 @@ function ProjectsScreen({
       off();
       live = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, session]);
   const row = (p: RecentProject, open: boolean) => {
     const remote = parseRemoteLocation(p.path);
@@ -540,10 +522,6 @@ function ProjectsScreen({
       </li>
     );
   };
-  if (reopening) {
-    const name = projects?.find((p) => p.path === opening)?.name;
-    return <Waiting>{name ? tx`Opening ${name}…` : tx`Opening the project…`}</Waiting>;
-  }
   return (
     <div className={styles.page}>
       <header className={styles.bar}>
