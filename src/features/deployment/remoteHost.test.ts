@@ -356,3 +356,26 @@ it("promptSecret queues concurrent prompts FIFO instead of falsely cancelling th
   expect(await second).toEqual({ secret: "pw-b", save: true });
   expect(useDeployment.getState().secret).toBeNull();
 });
+
+it("promptSecret asks once for concurrent requests to the same SSH configuration", async () => {
+  const first = promptSecret("ssh-a", "Password A");
+  const other = promptSecret("ssh-b", "Password B");
+  const again = promptSecret("ssh-a", "Password A");
+  expect(again).toBe(first);
+
+  useDeployment.getState().secret!.resolve({ secret: "pw-a", save: false });
+  expect(await again).toEqual({ secret: "pw-a", save: false });
+
+  // The next prompt is the other configuration, not a second one for ssh-a.
+  expect(useDeployment.getState().secret?.ssh).toBe("ssh-b");
+  useDeployment.getState().secret!.resolve(null);
+  expect(await other).toBeNull();
+  expect(useDeployment.getState().secret).toBeNull();
+
+  // Once answered, a later request asks again.
+  const later = promptSecret("ssh-a", "Password A");
+  expect(later).not.toBe(first);
+  expect(useDeployment.getState().secret?.ssh).toBe("ssh-a");
+  useDeployment.getState().secret!.resolve(null);
+  expect(await later).toBeNull();
+});
