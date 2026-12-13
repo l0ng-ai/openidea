@@ -558,7 +558,9 @@ export function launchConfigFor(
     return {
       ...base(rc, adapter, cwd),
       program: rc.params.targetPath,
-      args: parseArgs(rc.params.programArgs?.trim() ? rc.params.programArgs : rc.params.profileArgs || ""),
+      args: rc.params.programArgs?.trim()
+        ? parseArgs(rc.params.programArgs)
+        : parseArgs(rc.params.profileArgs || "", !!rc.params.profileExecutable && hostOs() === "windows"),
       extraJson: JSON.stringify({ justMyCode: workflowSettings().debugger.skipLibraryCode }),
     };
   }

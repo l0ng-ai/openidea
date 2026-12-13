@@ -198,4 +198,29 @@ describe(".NET configurations", () => {
     expect(prepared.args).toContain("--no-launch-profile");
     expect(prepared.args.slice(-3)).toEqual(["--", "--name", "hello world"]);
   });
+
+  it("runs an Executable profile directly instead of invoking dotnet run or watch", async () => {
+    const c = config();
+    resolveDotnet.mockResolvedValue({
+      status: "ok",
+      data: {
+        ...c,
+        cwd: "/repo/work",
+        env: { DEMO: "profile" },
+        params: {
+          ...params,
+          watch: "true",
+          programArgs: "",
+          profileExecutable: "/repo/Host App",
+          profileArgs: '--open "a b"',
+        },
+      },
+    });
+    expect(await dotnetProjectType.prepareLaunch!(c)).toMatchObject({
+      command: "/repo/Host App",
+      args: ["--open", "a b"],
+      cwd: "/repo/work",
+      env: { DEMO: "profile" },
+    });
+  });
 });

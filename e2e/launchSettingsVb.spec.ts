@@ -6,7 +6,11 @@
 import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 const SHOTS = process.env.E2E_SHOTS;
-const content = JSON.stringify({ profiles: { web: { commandName: "Project" } } }, null, 2);
+const content = JSON.stringify(
+  { profiles: { web: { commandName: "Project" }, host: { commandName: "Executable", executablePath: "./Host.exe" } } },
+  null,
+  2,
+);
 
 test("a profile in My Project runs the Visual Basic project's configuration", async ({ workbench: page }) => {
   await stubDesktop(page);
@@ -17,26 +21,25 @@ test("a profile in My Project runs the Visual Basic project's configuration", as
     const { editorService } = await import(/* @vite-ignore */ servicePath);
     const path = "/dev/acme-api/Vb App/My Project/launchSettings.json";
     docBackend().files.set(path, text);
-    const params = { project: "Vb App/Vb App.vbproj", launchProfile: "web" };
+    const project = "Vb App/Vb App.vbproj";
     const handlers = window.__ipc.handlers;
     handlers.fs_probe = () => ({ size: text.length, binary: false, tooLarge: false });
     handlers.fs_read_text = ({ path }) => docBackend().files.get(String(path)) ?? "";
     handlers.fs_read_dir = () => [];
-    handlers.run_configs = () => [
-      {
-        id: "dotnet:Vb App/Vb App.vbproj:run:web",
-        name: "Vb App: web",
+    handlers.run_configs = () =>
+      ["web", "host"].map((launchProfile) => ({
+        id: `dotnet:${project}:run:${launchProfile}`,
+        name: `Vb App: ${launchProfile}`,
         kind: "dotnet",
         command: "dotnet",
-        args: ["run", "--project", params.project, "--launch-profile", "web"],
+        args: ["run", "--project", project, "--launch-profile", launchProfile],
         cwd: null,
         env: {},
         detected: true,
         isTest: false,
         debugAdapter: "netcoredbg",
-        params,
-      },
-    ];
+        params: { project, launchProfile },
+      }));
     handlers.run_apply_settings = (args) => args.configs;
     await editorService().openFile(path);
   }, content);
@@ -45,5 +48,10 @@ test("a profile in My Project runs the Visual Basic project's configuration", as
   await expect(run).toBeVisible();
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/vb-launch-settings-gutter.png`, animations: "disabled" });
   await expect(page.getByRole("menuitem", { name: /Debug 'Vb App: web'/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.locator(".cm-editor").getByTitle("Run 'host'", { exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: /Run 'Vb App: host'/ })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /Debug 'Vb App: host'/ })).toBeVisible();
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/executable-launch-settings-gutter.png`, animations: "disabled" });
   expect(await ipcCalls(page, "run_configs")).not.toHaveLength(0);
 });
