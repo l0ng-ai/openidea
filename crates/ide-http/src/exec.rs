@@ -430,7 +430,7 @@ pub(crate) fn check_sendable(req: &PreparedRequest) -> IdeResult<()> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(IdeError::invalid(format!("invalid request: unsupported URL scheme {}", url.scheme())));
     }
-    request_to(&client, &method, req, req.body.as_ref(), &url, &url).map(drop)
+    request_to(&client, &method, req, None, &url, &url).map(drop)
 }
 
 /// Sends `request`; cancelled when `cancel` fires.
@@ -536,6 +536,20 @@ mod tests {
         crate::parse::parse(text).unwrap()
     }
     use std::collections::HashMap;
+
+    #[test]
+    fn preflight_validates_headers_with_an_upload() {
+        let mut req = PreparedRequest {
+            name: None,
+            method: "POST".into(),
+            url: "https://example.com".into(),
+            headers: vec![],
+            body: Some("upload".to_owned().into()),
+        };
+        check_sendable(&req).unwrap();
+        req.headers.push(("Bad Header".into(), "x".into()));
+        assert!(check_sendable(&req).is_err());
+    }
 
     #[test]
     fn prepares_with_env_and_includes() {

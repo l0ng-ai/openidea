@@ -247,7 +247,7 @@ fn validate_boundaries(text: &str, cancel: &CancellationToken) -> IdeResult<()> 
         if rest.contains("%}") {
             if let Some(marker) = open.take() {
                 closed |= marker == '<';
-            } else if closed && unmatched_close(rest) {
+            } else if closed && !is_comment(rest) && unmatched_close(rest) {
                 return Err(IdeError::invalid(format!(
                     "unexpected closing `%}}` after inline script (line {})",
                     i + 1
@@ -858,6 +858,12 @@ https://example.com/health
         assert_eq!(f.request(0).block.url, "{{host}}/pets");
         assert_eq!(f.request(0).block.line, 2);
         assert_eq!(f.request(0).pre_scripts, vec![Script::File("scripts/sign.js".into())]);
+    }
+
+    #[test]
+    fn ignores_literal_closing_markers_in_preamble_comments() {
+        let f = parse("< {% %}\nGET /a\n###\n# literal marker %}\n// another %}\nGET /b");
+        assert_eq!(f.entries.len(), 2);
     }
 
     #[test]
