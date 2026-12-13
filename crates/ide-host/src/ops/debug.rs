@@ -1007,8 +1007,12 @@ pub async fn debug_free_port(host: &Host, window: &str) -> IdeResult<u16> {
 pub async fn debug_unity_processes(host: &Host, window: &str) -> IdeResult<Vec<attach::AttachableProcess>> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    if ide_workspace::unity::detect(&project.root).is_none() {
-        return Err(ide_core::IdeError::invalid("Open a Unity project before attaching to the Editor"));
+    let info = ide_workspace::unity::detect(&project.root)
+        .ok_or_else(|| ide_core::IdeError::invalid("Open a Unity project before attaching to the Editor"))?;
+    if ide_workspace::unity::runtime_from_version(info.editor_version.as_deref())
+        == ide_workspace::unity::UnityRuntime::CoreClr
+    {
+        return unity::coreclr_editor(&project.root);
     }
     let command = ide_sdk::apply::tool_command(&project.root, &project.settings.effective(), "unity-debug")
         .map(|p| p.to_string_lossy().into_owned());
