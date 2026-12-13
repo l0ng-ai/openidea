@@ -17,7 +17,7 @@ import { call, commands, nextRequestId, type GotoKind } from "@/platform/ipc";
 import { maybeEditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { validateLanguages } from "@/platform/languageSettings";
-import type { Settings } from "@/bindings";
+import type { CodeAction, Settings } from "@/bindings";
 import { basicCompletion, smartTypeCompletion } from "./completion";
 import { SMART_TYPE_LANGUAGES } from "./smartCompletion";
 import { triggerSignatureHelp } from "./signature";
@@ -290,6 +290,12 @@ const generateItem = (e: GenerateEntry) => ({
 export const IMPLEMENT_TITLE =
   /\bimplement\b|\b(add|generate) (missing|unimplemented|all missing)\b|missing (members|methods|trait items)/i;
 export const OVERRIDE_TITLE = /\boverride\b/i;
+
+/** java-analyzer translates its titles and has no kind of its own for this action; its assist id is stable. */
+function isImplementAction(action: CodeAction): boolean {
+  const data = action.data as { id?: unknown } | null;
+  return data?.id === "implement_methods" || IMPLEMENT_TITLE.test(action.title);
+}
 
 function editorAction(
   id: string,
@@ -620,7 +626,7 @@ export function registerLspActions(): () => void {
     // Methods…", rust-analyzer "Implement missing members", TS "Implement interface"…).
     editorAction("code.implementMethods", "Implement Methods…", "Code", (v) =>
       runKindAction(v, "", {
-        title: IMPLEMENT_TITLE,
+        predicate: isImplementAction,
         none: "Nothing to implement",
         label: "Implement Members",
         fallback: () => languageSemantics(docOf(v)?.language)?.implementMethods?.(v) ?? Promise.resolve(false),
