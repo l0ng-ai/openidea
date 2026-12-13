@@ -26,7 +26,6 @@ import {
 import clsx from "clsx";
 import { observeElementOffset, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import { Icon, type IconName } from "./icons";
-import { HighlightedText } from "./HighlightedText";
 import { Spinner } from "./Feedback";
 import { Scrollbar, hideNativeHorizontalScrollbar, hideNativeScrollbar, scrollNow } from "./Scrollbar";
 import { IconButton } from "./Button";
@@ -42,6 +41,9 @@ import { startPointerDrag, type DragData } from "./pointerDrag";
 import { useTreeDirectoryContext } from "./treeDirectoryContext";
 import { useCompactMode, useRowHeight } from "./density";
 import { useIconRowHeight } from "./iconAppearance";
+import { useTreeStickyScroll } from "./treeStickyScroll";
+import { TreeStickyStack } from "./TreeStickyStack";
+import { TreeChevron, TreeRowContent, treeRowInset } from "./TreeRowBody";
 
 export type { TreeReorder } from "./treeReorder";
 
@@ -61,6 +63,10 @@ export interface TreeRowState {
   lead: boolean;
   /** Speed search match indices into the label, if matching. */
   matches: number[] | null;
+  /**
+   * A copy pinned in the sticky scroll stack (never selected or lead) rather than the real row.
+   */
+  sticky: boolean;
 }
 
 /** Where Next / Previous Occurrence landed: the selected node and its 1-based position among all occurrences. */
@@ -184,6 +190,10 @@ export interface TreeProps<T> {
   getDragData?: (nodes: T[]) => DragData | null;
   /** Optional OS drag handoff when a row drag leaves the window viewport; returns true when started. */
   onDragOut?: (nodes: T[]) => boolean;
+  /**
+   * Pin the ancestors of the top row while scrolling (Settings › Appearance turns it on globally).
+   */
+  stickyScroll?: boolean;
 }
 
 /** Remember intrinsic widths by identity, including rows outside the virtual window. */
@@ -215,7 +225,8 @@ function useContentWidth<T>(
       // the observer remains attached so showing the window resumes measurement.
       if (element.clientWidth === 0) return;
       const rows = latestRows.current;
-      const mounted = [...element.querySelectorAll<HTMLElement>("[data-row]")];
+      // Sticky rows copy real rows; their real rows are measured.
+      const mounted = [...element.querySelectorAll<HTMLElement>("[data-row]:not([data-sticky])")];
       const measuring = remeasure ? mounted : mounted.filter((row) => !observed.has(row) || resized.has(row));
       remeasure = false;
       resized.clear();
@@ -320,11 +331,6 @@ export function Tree<T>(props: TreeProps<T>) {
     isExpandable,
     loadChildren,
     showLoadingRow,
-    renderNode,
-    getIcon,
-    renderIcon,
-    getDetail,
-    getColor,
     multiSelect = true,
     onActivate,
     onJumpToSource,
@@ -441,6 +447,9 @@ export function Tree<T>(props: TreeProps<T>) {
     observeElementOffset: observeVisibleOffset,
   });
   useEffect(() => virtualizer.measure(), [virtualizer, rowHeight]);
+  const stickyScrollEnabled = useTreeStickyScroll((state) => state.enabled);
+  const stickyMaxRows = useTreeStickyScroll((state) => state.maxRows);
+  const stickyScroll = !!props.stickyScroll && stickyScrollEnabled;
   const contentHeight = virtualizer.getTotalSize();
 
   useEffect(() => {
@@ -908,19 +917,30 @@ export function Tree<T>(props: TreeProps<T>) {
             : undefined
         }
       >
+        {stickyScroll && (
+          <TreeStickyStack
+            rows={rows}
+            indexOfKey={indexOfKey}
+            rowHeight={rowHeight}
+            padY={padY}
+            maxRows={stickyMaxRows}
+            indent={indent}
+            matchMap={matchMap}
+            horizontalScroll={!!props.horizontalScroll}
+            contentWidth={contentWidth}
+            display={props}
+            scrollRef={scrollRef}
+            viewport={virtualizer}
+            maxRowInset={props.maxRowInset}
+          />
+        )}
         <div className={styles.sizer} style={{ height: contentHeight }}>
           {props.horizontalScroll && (
             <div aria-hidden data-content-width className={styles.contentWidth} style={{ width: contentWidth }} />
           )}
           {virtualizer.getVirtualItems().map((v) => {
             const row = rows[v.index]!;
-            // Settings › Appearance › "Use smaller indents in trees" sets `--tree-indent`
-            // on the root; reading it here applies the setting to every tree at once,
-            // instantly, and keeps chevrons and level alignment consistent with it.
-            const pad = (extra = 0) => {
-              const offset = `calc(${extra}px + ${row.depth} * var(--tree-indent, ${indent}px))`;
-              return props.maxRowInset ? `min(${offset}, ${props.maxRowInset})` : offset;
-            };
+            const pad = (extra = 0) => treeRowInset(row.depth, indent, props.maxRowInset, extra);
             const style = { transform: `translateY(${v.start}px)`, height: v.size, paddingLeft: pad() };
             if (row.loading) {
               return (
@@ -948,11 +968,8 @@ export function Tree<T>(props: TreeProps<T>) {
               selected: isSelected,
               lead: isLead,
               matches,
+              sticky: false,
             };
-            const icon = getIcon?.(row.node, row.expanded);
-            const customIcon = renderIcon?.(row.node);
-            const detail = getDetail?.(row.node);
-            const color = getColor?.(row.node);
             const tint = rowTint?.(row.node);
             return (
               <div
@@ -1011,9 +1028,9 @@ export function Tree<T>(props: TreeProps<T>) {
                     : undefined
                 }
               >
-                <span
-                  className={styles.chevron}
-                  data-tree-toggle
+                <TreeChevron
+                  expandable={row.expandable}
+                  expanded={row.expanded}
                   onMouseDown={(e) => {
                     if (!row.expandable || e.button !== 0) return;
                     e.stopPropagation();
@@ -1021,29 +1038,8 @@ export function Tree<T>(props: TreeProps<T>) {
                     if (!row.expanded) return;
                     if (leadRow && isDescendant(byKey, leadRow.key, row.key)) selectIndex(v.index);
                   }}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                >
-                  {row.expandable && <Icon name={row.expanded ? "chevron-down" : "chevron-right"} size={16} />}
-                </span>
-                {renderNode ? (
-                  renderNode(row.node, state)
-                ) : (
-                  <>
-                    {customIcon !== undefined
-                      ? customIcon
-                      : icon && <Icon name={icon} size={16} className={styles.icon} />}
-                    <HighlightedText
-                      className={styles.label}
-                      style={color ? { color } : undefined}
-                      text={getLabel(row.node)}
-                      indices={matches}
-                      tone="accent"
-                    />
-                    {detail != null && detail !== false && detail !== "" && (
-                      <span className={styles.detail}>{detail}</span>
-                    )}
-                  </>
-                )}
+                />
+                <TreeRowContent node={row.node} state={state} display={props} />
               </div>
             );
           })}

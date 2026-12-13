@@ -1,7 +1,9 @@
-import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
+import type { ComponentProps } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { scrollFocusedTreeToCenter, Tree, type TreeHandle } from "./Tree";
+import { scrollFocusedTreeToCenter, Tree, type TreeHandle, type TreeRowState } from "./Tree";
+import { setTreeStickyScroll } from "./treeStickyScroll";
 import { getContext } from "@/platform/context";
 import { registerAction } from "@/platform/actions";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
@@ -794,5 +796,125 @@ describe("Tree autoFocus", () => {
     expect(tree.hasAttribute("data-autofocus")).toBe(true);
     unmount();
     expect(setup().tree.hasAttribute("data-autofocus")).toBe(false);
+  });
+});
+
+describe("Tree sticky scroll", () => {
+  const stickyData: N[] = [
+    {
+      id: "root",
+      children: [{ id: "src", children: Array.from({ length: 40 }, (_, index) => ({ id: `f${index}` })) }],
+    },
+  ];
+  let scrollTo: ReturnType<typeof vi.fn>;
+  let original: PropertyDescriptor | undefined;
+
+  beforeAll(() => {
+    // jsdom has no Element.scrollTo; virtual-core calls it to write scrollTop.
+    scrollTo = vi.fn();
+    original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTo");
+    Object.defineProperty(Element.prototype, "scrollTo", { value: scrollTo, configurable: true, writable: true });
+  });
+
+  afterAll(() => {
+    if (original) {
+      Object.defineProperty(Element.prototype, "scrollTo", original);
+    } else {
+      delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
+    }
+  });
+
+  afterEach(() => setTreeStickyScroll({ enabled: false, maxRows: 5 }));
+
+  const mount = (props: Partial<ComponentProps<typeof Tree<N>>> = {}) =>
+    setup({ roots: stickyData, defaultExpanded: ["root", "src"], rowHeight: 24, ...props });
+  const scrollTree = (tree: HTMLElement, offset: number) =>
+    act(async () => {
+      tree.scrollTop = offset;
+      fireEvent.scroll(tree);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+  const stickyRows = (tree: HTMLElement) => [...tree.querySelectorAll<HTMLElement>("[data-sticky]")];
+
+  it("renders no sticky rows without the prop or with the setting off", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const withoutProp = mount();
+    await scrollTree(withoutProp.tree, 300);
+    expect(withoutProp.tree.querySelector("[data-tree-sticky]")).toBeNull();
+    withoutProp.unmount();
+
+    setTreeStickyScroll({ enabled: false, maxRows: 5 });
+    const settingOff = mount({ stickyScroll: true });
+    await scrollTree(settingOff.tree, 300);
+    expect(settingOff.tree.querySelector("[data-tree-sticky]")).toBeNull();
+  });
+
+  it("pins the ancestors of the top row", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const { tree } = mount({ stickyScroll: true });
+    await scrollTree(tree, 300);
+    const pinned = stickyRows(tree);
+    expect(pinned.map((row) => row.textContent)).toEqual(["root", "src"]);
+    expect(pinned.map((row) => row.dataset.row)).toEqual(["0", "1"]);
+    expect(tree.querySelector("[data-tree-sticky]")).toHaveAttribute("aria-hidden", "true");
+    expect(tree.firstElementChild).toHaveAttribute("data-tree-sticky");
+    // The host has no height; the stack inside it carries the pinned height.
+    expect(tree.querySelector<HTMLElement>("[data-tree-sticky] > [data-tree-sticky-stack]")?.style.height).toBe("48px");
+    expect(pinned.some((row) => row.hasAttribute("id") || row.hasAttribute("role"))).toBe(false);
+    expect(
+      within(tree)
+        .queryAllByRole("treeitem")
+        .some((row) => row.hasAttribute("data-sticky")),
+    ).toBe(false);
+  });
+
+  it("passes sticky to renderNode", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const renderNode = vi.fn((node: N) => node.id);
+    const { tree } = mount({ stickyScroll: true, renderNode, defaultSelected: ["src"] });
+    await scrollTree(tree, 300);
+    expect(stickyRows(tree).map((row) => row.textContent)).toEqual(["root", "src"]);
+    const calls = renderNode.mock.calls as unknown as [N, TreeRowState][];
+    const pinned = calls.filter(([, state]) => state.sticky);
+    expect(new Set(pinned.map(([node]) => node.id))).toEqual(new Set(["root", "src"]));
+    expect(pinned.every(([, state]) => !state.selected && !state.lead)).toBe(true);
+    expect(calls.filter(([, state]) => !state.sticky).every(([, state]) => state.sticky === false)).toBe(true);
+    expect(calls.some(([node, state]) => node.id === "src" && state.sticky === false && state.selected)).toBe(true);
+  });
+
+  it("hides the stack while the tree has no height", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(0);
+    try {
+      const { tree } = mount({ stickyScroll: true });
+      await scrollTree(tree, 300);
+      expect(stickyRows(tree)).toEqual([]);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it("does not measure sticky rows for the content width", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    let stickyReads = 0;
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.hasAttribute("data-sticky")) {
+        stickyReads++;
+        return 900;
+      }
+      return 640;
+    });
+    try {
+      const { tree } = mount({ stickyScroll: true, horizontalScroll: true });
+      await scrollTree(tree, 300);
+      await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+      expect(stickyRows(tree)).toHaveLength(2);
+      expect(tree.querySelector<HTMLElement>("[data-content-width]")?.style.width).toBe("640px");
+      expect(stickyReads).toBe(0);
+    } finally {
+      width.mockRestore();
+    }
   });
 });
