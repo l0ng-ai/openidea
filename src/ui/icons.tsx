@@ -558,6 +558,7 @@ const ICONS = {
   "gutter-implementing": "gutter/implementingMethod",
   "gutter-overridden": "gutter/overridenMethod",
   "gutter-overriding": "gutter/overridingMethod",
+  "gutter-recursive": "gutter/recursiveMethod",
   "gutter-javadoc-read": "gutter/javadocRead",
   "gutter-javadoc-edit": "gutter/javadocEdit",
   "gutter-spring-to-bean": "openidea/gutter/springBeanToBean",

@@ -7,10 +7,10 @@
  * nothing; a navigation the user waits for is served first. Markers of one kind on one line share
  * one icon, as IDEA merges a line's mergeable markers (`MergeableLineMarkerInfo`).
  */
-import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
+import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource } from "@/editor/core/cm/iconArea";
-import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
+import { gutterIconsOn, localAppearanceField, type GutterIconGroup } from "@/editor/core/cm/localAppearance";
 import { isLibrarySource, shownAgain, type EditorDocContext } from "@/editor/api";
 import { debounce, lspRequest } from "@/editor/lsp/lsp";
 import { onLspRefresh, onServerSettled } from "@/editor/lsp/availability";
@@ -72,6 +72,7 @@ export interface MarkerGutterOptions<M> {
   request: (
     request: RequestId,
     doc: number,
+    state: EditorState,
   ) => Promise<{ status: "ok"; data: M[] | null } | { status: "error"; error: IdeError }>;
   /** The refresh kind the server sends when these markers may have changed. */
   refreshKind: LspRefreshKind;
@@ -86,6 +87,8 @@ export interface MarkerGutterOptions<M> {
   marker: (values: readonly [PlacedMarker<M>, ...PlacedMarker<M>[]], view: EditorView) => GutterMarker;
   /** Position in the shared icon area, after the inheritance icons (50). */
   order: number;
+  /** The Settings › Gutter Icons entry that turns these icons off on its own. */
+  group?: GutterIconGroup;
 }
 
 interface LivePlugin {
@@ -232,7 +235,7 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
       const gen = ++this.generation;
       this.cancelRequest();
       // Checked on every pass, as Code Vision does: excluding or including a folder changes it.
-      if (isLibrarySource(ctx) || !gutterIconsOn(view.state, undefined, editorPrefs())) {
+      if (isLibrarySource(ctx) || !gutterIconsOn(view.state, options.group, editorPrefs())) {
         this.show([]);
         return;
       }
@@ -241,7 +244,7 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
       const request = (this.request = nextRequestId());
       try {
         const markers = await lspRequest(
-          () => options.request(request, ctx.doc),
+          () => options.request(request, ctx.doc, view.state),
           () => !stale(),
         );
         if (stale()) return;
@@ -271,7 +274,8 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
     // In the shared icon area, beside the inheritance icons and the other language markers.
     iconAreaSource.of({
       order: options.order,
-      markers: (view) => (gutterIconsOn(view.state) ? placedSet(view.state.field(field), view) : RangeSet.empty),
+      markers: (view) =>
+        gutterIconsOn(view.state, options.group) ? placedSet(view.state.field(field), view) : RangeSet.empty,
     }),
   ];
 }
