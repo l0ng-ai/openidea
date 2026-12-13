@@ -288,9 +288,10 @@
   padding: var(--space-2) var(--space-3) var(--space-3);
   container: push-rows / inline-size;
 }
-/* With the pane dragged narrow, the repository name keeps the room, as the Stash list drops its branch. */
+/* With the pane dragged narrow, the repository name keeps the room: its colour mark and source branch go, as the Stash list drops its branch. */
 @container push-rows (max-width: 320px) {
-  .pushRepoLabel + .pushSourceBranch {
+  .pushRepoLabel + .pushSourceBranch,
+  .pushRepoRow > .pushRepoColor {
     display: none;
   }
 }
