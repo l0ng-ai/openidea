@@ -86,7 +86,7 @@ export interface AgentsState {
   history: string[];
   /** The user's groups and pins of the tool window's list. */
   organize: TaskOrganize;
-  /** Project the organize state belongs to (its storage key); null until the tasks load. */
+  /** Desktop cache key of the task list. Phones and auxiliary windows use the host only. */
   organizeRoot: string | null;
   /** Sessions on this machine that no task holds yet (#312). */
   external: ExternalSession[];
