@@ -5,6 +5,7 @@ import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { provideNotificationService } from "@/workbench/contributions";
 import { MemoryToolsBackend, sampleTools, setToolsBackend } from "../backend";
+import { serverChoiceToggles, serverChoiceValue } from "../serverChoice";
 import { LanguageServersPage } from "../LanguageServersPage";
 import { resetLanguageChoices, ToolSettings } from "../ServerSettings";
 import { useTools } from "../store";
@@ -182,6 +183,19 @@ describe("Language Servers page settings", () => {
     expect(stagedFor("languageServers.ty.enabled")).toBeNull();
     expect(group.getByRole("radio", { name: /^Use only ty/ })).toBeChecked();
     expect(group.getByRole("radio", { name: "Automatic" })).not.toBeChecked();
+    expect(group.getByText("Not installed — no server will run")).toBeInTheDocument();
+    // Selecting a candidate via radio also selects its details panel so install hints are visible.
+    expect(group.getByRole("button", { name: /Not installed — no server will run/ })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    expect(serverChoiceValue(["a", "b"], {})).toBe("auto");
+    expect(serverChoiceValue(["a", "b"], { a: { enabled: false }, b: { enabled: false } })).toBe("none");
+    expect(serverChoiceValue(["a", "b"], { a: { enabled: false } })).toBe("b");
+    expect(serverChoiceToggles(["a", "b"], "b")).toEqual([
+      { name: "a", enabled: false },
+      { name: "b", enabled: true },
+    ]);
     await user.click(group.getByRole("radio", { name: "Automatic" }));
     for (const name of ["basedpyright", "pyright", "ty", "pyrefly"]) {
       expect(stagedFor(`languageServers.${name}.enabled`)).toBeNull();

@@ -204,6 +204,10 @@
   background: color-mix(in srgb, var(--success) 18%, transparent);
   color: var(--success);
 }
+.warnTag {
+  background: color-mix(in srgb, var(--warning) 18%, transparent);
+  color: var(--warning);
+}
 .lead {
   display: flex;
   flex: none;
