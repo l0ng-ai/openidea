@@ -668,8 +668,7 @@ export function SourceDialog({
   };
   const browserSignIn = snowflake && snowflakeAuth === "browser";
   // SQL Server integrated security runs where the connection is made: offered on a Windows host.
-  const sqlServerAuth =
-    s.driver === "sqlServer" && !jdbc && !urlOnly && (hostOs() === "windows" || s.auth === "windows");
+  const sqlServerAuth = s.driver === "sqlServer" && (hostOs() === "windows" || s.auth === "windows");
   const windowsAuth = sqlServerAuth && s.auth === "windows";
   const urlValid = !!parsedUrl && parsedUrl.source.driver === s.driver;
   const host = urlOnly ? (parsedUrl?.source.host ?? "") : (s.host ?? "");
@@ -812,6 +811,7 @@ export function SourceDialog({
   /** What is saved / tested: a preset's port when the field was left empty. */
   const effective = (): DataSource => ({
     ...s,
+    ...(windowsAuth ? { user: "", savePassword: false } : { auth: undefined }),
     name,
     port: s.port ?? (s.vendor ? vendor.port : null),
     ...(externalTunnel ? { ssh: null } : {}),
@@ -986,8 +986,8 @@ export function SourceDialog({
       } else {
         const v = await call(
           request === null
-            ? commands.dbTest(source, lakeMode ? null : (password ?? null), secret)
-            : commands.dbTestExternalTunnel(request, source, password ?? null),
+            ? commands.dbTest(source, lakeMode || windowsAuth ? null : (password ?? null), secret)
+            : commands.dbTestExternalTunnel(request, source, windowsAuth ? null : (password ?? null)),
         );
         if (stillTesting()) setTest({ ok: true, text: tx`Succeeded: ${v}` });
       }
@@ -1027,7 +1027,7 @@ export function SourceDialog({
       if (source.externalTunnel) await call(commands.dbApproveExternalTunnel(source));
       await saveSource(
         source,
-        lakeMode ? null : sqlite || password === undefined ? undefined : password || null,
+        lakeMode || windowsAuth ? null : sqlite || password === undefined ? undefined : password || null,
         !sshOn || sshSecret === undefined || sshUsed.auth === "openSsh" ? undefined : sshSecret || null,
       );
       if (useDatabase.getState().dialog === dialog) closeDialog();
