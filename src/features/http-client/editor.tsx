@@ -97,6 +97,7 @@ class RequestMarker extends GutterMarker {
     return (
       other instanceof RequestMarker &&
       other.request.index === this.request.index &&
+      other.request.kind === this.request.kind &&
       other.request.url === this.request.url
     );
   }
@@ -111,14 +112,14 @@ export function isImportDirectiveLine(line: string): boolean {
   return !!path && /\.(?:http|rest)$/i.test(path);
 }
 
-/** Gutter button for a request or a `run` line. The label is `name`, or `METHOD url`. */
-export function runGutterButton(request: { name: string | null; method: string; url: string }): HTMLElement {
+/** Gutter button for a request or a `run` line. */
+export function runGutterButton(request: HttpRequestBlock): HTMLElement {
   const el = document.createElement("button");
   el.type = "button";
   // ⌘Enter runs from the keyboard; a tab stop per request would sit between the gutter and the text.
   el.tabIndex = -1;
   el.className = styles.runMarker ?? "";
-  const name = request.name ?? `${request.method} ${request.url}`;
+  const name = request.kind === "run" ? request.url : (request.name ?? `${request.method} ${request.url}`);
   el.title = tx`Run '${name}'`;
   el.setAttribute("aria-label", el.title);
   el.innerHTML = gutterIconMarkup("gutter-run") ?? "";

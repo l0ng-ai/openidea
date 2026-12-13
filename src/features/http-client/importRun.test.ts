@@ -74,12 +74,17 @@ afterEach(() => {
   views.length = 0;
 });
 
-it("shows a gutter marker on run", () => {
-  const el = runGutterButton({ name: null, method: "RUN", url: "#login" });
-  expect(el.getAttribute("aria-label")).toBe("Run 'RUN #login'");
+it.each([
+  [block({ index: 0, kind: "run", method: "RUN", url: "#login (@user=demo)" }), "#login (@user=demo)"],
+  [block({ index: 0, kind: "run", method: "RUN", url: "./file.http" }), "./file.http"],
+  [block({ index: 0, kind: "request" }), "GET https://example.test/x"],
+  [block({ index: 0, kind: "request", name: "login" }), "login"],
+] as const)("labels the gutter button for %o", (request, label) => {
+  const el = runGutterButton(request);
+  expect(el.getAttribute("aria-label")).toBe(`Run '${label}'`);
   expect(el.tagName).toBe("BUTTON");
   expect(el.getAttribute("type")).toBe("button");
-  expect(el.title).toBe("Run 'RUN #login'");
+  expect(el.title).toBe(`Run '${label}'`);
 });
 
 it("runAtCaret on a run line", async () => {
