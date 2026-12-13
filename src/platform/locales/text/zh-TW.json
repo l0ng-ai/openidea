@@ -6775,7 +6775,6 @@
   ".NET Project requires the local machine": ".NET 專案需要在本機執行",
   "Select a .NET project": "請選擇 .NET 專案",
   "Invalid .NET project path": ".NET 專案路徑無效",
-  ".NET launch profile '{profile_name}' is missing or is not a Project profile": ".NET 啟動設定「{profile_name}」不存在或不是 Project 型別",
   ".NET output resolution timed out": ".NET 建置產物路徑查詢逾時",
   "Cannot paste clipboard media": "無法貼上剪貼簿媒體",
   "Cannot paste this path safely in cmd.exe. Use PowerShell or a POSIX shell.": "無法在 cmd.exe 中安全貼上此路徑。請使用 PowerShell 或 POSIX Shell。",

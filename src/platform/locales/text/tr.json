@@ -8185,7 +8185,6 @@
   "netcoredbg is not installed": "netcoredbg yüklü değil",
   ".NET Project requires the local machine": ".NET Projesi için yerel makine gerekiyor",
   "Invalid .NET project path": "Geçersiz .NET proje yolu",
-  ".NET launch profile '{profile_name}' is missing or is not a Project profile": ".NET başlatma profili '{profile_name}' eksik veya Project profili değil",
   ".NET output resolution timed out": ".NET çıktı çözümlemesi zaman aşımına uğradı",
   "Cannot paste clipboard media": "Pano medyası yapıştırılamıyor",
   "Cannot paste this path safely in cmd.exe. Use PowerShell or a POSIX shell.": "Bu yol cmd.exe içine güvenle yapıştırılamaz. PowerShell veya POSIX kabuğu kullanın.",
