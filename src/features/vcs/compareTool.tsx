@@ -10,11 +10,12 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
-import { Button, Tabs, showContextMenu } from "@/ui";
+import { IconButton, Tabs, Toolbar, showContextMenu } from "@/ui";
 import { tx } from "@/platform/i18n";
+import { shortcutLabel } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications, registerToolWindow, type OpenEditorTab } from "@/workbench/contributions";
-import { showToolWindow } from "@/workbench/toolwindows/store";
+import { hideToolWindow, showToolWindow } from "@/workbench/toolwindows/store";
 import { COMBINED_DIFF_KIND, type CombinedDiffData } from "./allInOneDiff";
 import { combinedDiffInput, DIFF_KIND, diffInput, openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { getFilesFromRevision } from "./logChanges";
@@ -107,11 +108,14 @@ function ensureCompareWindow() {
     anchor: "left",
     order: 2,
     component: CompareToolWindow,
+    headerContent: CompareTabs,
+    tabsReplaceTitle: true,
     useBadge: () => useCompareTool((s) => s.tabs.length || null),
   });
 }
 
 function disposeCompareWindowNow() {
+  hideToolWindow("compare");
   disposeCompareWindow?.();
   disposeCompareWindow = null;
 }
@@ -180,19 +184,58 @@ function openComparisonSwaps(
   return swaps;
 }
 
+/** Content tabs rendered in the Compare tool window header row (#9418). */
+export function CompareTabs() {
+  const tabs = useCompareTool((s) => s.tabs);
+  const activeId = useCompareTool((s) => s.activeId);
+  const activate = useCompareTool((s) => s.activate);
+  const closeTab = useCompareTool((s) => s.closeTab);
+  const active = tabs.find((tab) => tab.id === activeId) ?? null;
+  if (!active) return null;
+  return (
+    <Tabs
+      variant="compact"
+      className={styles.compareHeaderTabs}
+      aria-label="Comparisons"
+      items={tabs.map((tab) => ({
+        id: String(tab.id),
+        label: tab.title,
+        verbatim: true,
+        tooltip: tab.title,
+        closable: true,
+      }))}
+      activeId={String(active.id)}
+      onSelect={(id) => activate(Number(id))}
+      onClose={(id) => closeTab(Number(id))}
+      onContextMenu={(id, e) => {
+        const tab = tabs.find((t) => t.id === Number(id));
+        if (!tab) return;
+        showContextMenu(e, [
+          { id: "close", label: "Close Tab", run: () => closeTab(tab.id) },
+          { id: "closeAll", label: "Close All Tabs", run: () => tabs.forEach((t) => closeTab(t.id)) },
+          {
+            id: "closeOthers",
+            label: "Close Other Tabs",
+            disabled: tabs.length < 2,
+            run: () => tabs.forEach((t) => t.id !== tab.id && closeTab(t.id)),
+          },
+        ]);
+      }}
+    />
+  );
+}
+
 export function CompareToolWindow() {
   const tabs = useCompareTool((s) => s.tabs);
   const activeId = useCompareTool((s) => s.activeId);
   const swapped = useCompareTool((s) => s.swapped);
   const current = useCompareTool((s) => s.current);
-  const activate = useCompareTool((s) => s.activate);
-  const closeTab = useCompareTool((s) => s.closeTab);
   const toggleSwapped = useCompareTool((s) => s.toggleSwapped);
   const select = useCompareTool((s) => s.select);
   const close = useCompareTool((s) => s.close);
   const active = tabs.find((tab) => tab.id === activeId) ?? null;
   const filesRef = useRef<readonly ComparisonFile[]>([]);
-  // Bumped after Get so the list reloads without the files that now match the revision.
+  // Bumped after Get or Refresh so the list reloads without leaving the tool window.
   const [reloads, setReloads] = useState(0);
   const handleFiles = useCallback((files: readonly ComparisonFile[]) => {
     filesRef.current = files;
@@ -215,6 +258,19 @@ export function CompareToolWindow() {
     void openVcsDiff(data).catch((error) =>
       notifications().notify({ level: "error", title: "Could not show diff", body: String(error) }),
     );
+  };
+  const showCurrentDiff = () => {
+    if (!current) return;
+    const all = filesRef.current;
+    const index = all.findIndex((f) => f.root === current.root && f.path === current.path);
+    const data =
+      index >= 0
+        ? withChain(
+            all.map((f) => comparisonDiffData(f, active.from, active.to, swapped)),
+            index,
+          )
+        : comparisonDiffData(current, active.from, active.to, swapped);
+    showDiff(data);
   };
   const handleSwapSides = () => {
     const prevSwapped = swapped;
@@ -247,47 +303,37 @@ export function CompareToolWindow() {
   };
   return (
     <div className={styles.comparisonWindow}>
-      <Tabs
-        variant="compact"
-        aria-label="Comparisons"
-        items={tabs.map((tab) => ({
-          id: String(tab.id),
-          label: tab.title,
-          verbatim: true,
-          tooltip: tab.title,
-          closable: true,
-        }))}
-        activeId={String(active.id)}
-        onSelect={(id) => activate(Number(id))}
-        onClose={(id) => closeTab(Number(id))}
-        onContextMenu={(id, e) => {
-          const tab = tabs.find((t) => t.id === Number(id));
-          if (!tab) return;
-          showContextMenu(e, [
-            { id: "close", label: "Close Tab", run: () => closeTab(tab.id) },
-            { id: "closeAll", label: "Close All Tabs", run: () => tabs.forEach((t) => closeTab(t.id)) },
-            {
-              id: "closeOthers",
-              label: "Close Other Tabs",
-              disabled: tabs.length < 2,
-              run: () => tabs.forEach((t) => t.id !== tab.id && closeTab(t.id)),
-            },
-          ]);
-        }}
-      />
-      <div className={styles.compareToolbar}>
-        <Button size="small" onClick={jumpToSource} disabled={!current || current.kind === "deleted"}>
-          Jump to Source
-        </Button>
+      <Toolbar className={styles.compareToolbar} aria-label="Comparison actions">
+        <IconButton icon="refresh" title="Refresh" size="small" onClick={() => setReloads((n) => n + 1)} />
+        <IconButton
+          icon="diff"
+          title="Show Diff"
+          shortcut={shortcutLabel("vcs.showDiff")}
+          size="small"
+          disabled={!current}
+          onClick={showCurrentDiff}
+        />
+        <IconButton
+          icon="edit"
+          title="Jump to Source"
+          shortcut={shortcutLabel("diff.jumpToSource")}
+          size="small"
+          disabled={!current || current.kind === "deleted"}
+          onClick={jumpToSource}
+        />
         {!active.to && (
-          <Button size="small" onClick={() => void getFile()} disabled={!current}>
-            Get
-          </Button>
+          <IconButton icon="download" title="Get" size="small" disabled={!current} onClick={() => void getFile()} />
         )}
-        <Button size="small" variant={swapped ? "primary" : "secondary"} onClick={handleSwapSides}>
-          Swap Sides
-        </Button>
-      </div>
+        <IconButton
+          icon="swap-panels"
+          title="Swap Sides"
+          shortcut={shortcutLabel("diff.swapSides")}
+          size="small"
+          pressed={swapped}
+          onClick={handleSwapSides}
+        />
+        <IconButton icon="close" title="Close" size="small" onClick={handleClose} />
+      </Toolbar>
       <div className={styles.comparisonWindowBody}>
         <ChangesBetweenDialog
           key={`${active.id}:${reloads}`}

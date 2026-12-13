@@ -946,12 +946,18 @@
   color: var(--fg-subtle);
   overflow-wrap: anywhere;
 }
+.compareHeaderTabs {
+  min-width: 0;
+  border: 0;
+  background: none;
+}
 .compareToolbar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--space-2);
-  padding: 6px 14px;
+  gap: var(--space-1);
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
 }
 .compareToolbar > input {
   flex: 1;
