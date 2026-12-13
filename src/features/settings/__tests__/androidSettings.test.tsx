@@ -4,11 +4,16 @@ import { useProject } from "@/platform/project";
 import type { AndroidSdkStatus, ProjectInfo } from "@/platform/ipc";
 
 const status = vi.hoisted(() => ({ current: null as unknown }));
+const listeners = vi.hoisted(() => new Map<string, () => void>());
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
   return {
     ...actual,
     isTauri: () => true,
+    onIdeEvent: (type: string, listener: () => void) => {
+      listeners.set(type, listener);
+      return () => listeners.delete(type);
+    },
     commands: {
       ...actual.commands,
       androidSdkStatus: vi.fn(async () => ({ status: "ok", data: status.current })),
@@ -181,6 +186,26 @@ describe("Android settings page", () => {
     status.current = { ...answer, path: "/sdk-b" };
     fireEvent.focus(window);
     expect(screen.getByText("/sdk-a")).toBeInTheDocument();
+    expect(await screen.findByText("/sdk-b")).toBeInTheDocument();
+  });
+
+  it("shows the new SDK once Reload Environment applied it, also when it got the focus before", async () => {
+    const answer: AndroidSdkStatus = {
+      path: "/sdk-a",
+      source: "environment",
+      variable: "ANDROID_HOME",
+      applied: true,
+      gradlePath: null,
+      missing: [],
+      installCommand: null,
+    };
+    renderPage(answer);
+    expect(await screen.findByText("/sdk-a")).toBeInTheDocument();
+    fireEvent.focus(window);
+    await act(async () => {});
+    expect(screen.getByText("/sdk-a")).toBeInTheDocument();
+    status.current = { ...answer, path: "/sdk-b" };
+    act(() => listeners.get("projectRootsChanged")?.());
     expect(await screen.findByText("/sdk-b")).toBeInTheDocument();
   });
 

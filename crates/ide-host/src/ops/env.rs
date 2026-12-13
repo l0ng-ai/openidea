@@ -3,7 +3,7 @@
 use crate::Host;
 use crate::environment::EnvReloaded;
 use ide_command::command;
-use ide_core::IdeResult;
+use ide_core::{IdeEvent, IdeResult};
 use std::sync::Arc;
 
 /// Reload Environment: new child processes get the login shell's current environment
@@ -16,13 +16,16 @@ pub async fn env_reload(host: &Arc<Host>, window: &str) -> IdeResult<EnvReloaded
     let sink = host.window_sink(window);
     let h = host.clone();
     host.blocking(move || {
-        let reloaded = h.environment.reload(root.as_deref(), &sink)?;
-        // The login shell is every project's: their Android SDK and `PATH` follow it.
-        ide_core::project_env::host_changed();
-        for project in h.projects() {
-            crate::android_env::apply(&project);
-        }
-        Ok(reloaded)
+        h.environment.reload(root.as_deref(), &sink, || {
+            // The login shell is every project's: their Android SDK and `PATH` follow it.
+            ide_core::project_env::host_changed();
+            for project in h.projects() {
+                // Settings › Android shows the SDK in use: it reads it again on this event.
+                if crate::android_env::apply(&project) {
+                    project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+                }
+            }
+        })
     })
     .await
 }

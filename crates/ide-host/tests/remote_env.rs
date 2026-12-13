@@ -215,9 +215,25 @@ fn server_environment_from_login_shell_and_devcontainer() {
             && child.ends_with(&format!(":{bin}:/usr/bin:/bin"))
     };
     assert!(follows(&sdk_a, "/bin-a"), "{}", child());
+    // The settings page reads the SDK again on this event, sent once the new one is in place.
+    let told = || {
+        let root = dunce::canonicalize(&android).unwrap();
+        let count =
+            |e: &&IdeEvent| matches!(e, IdeEvent::ProjectRootsChanged { root: r } if AsRef::<Path>::as_ref(r) == root);
+        events.0.lock().iter().filter(count).count()
+    };
+    let before = told();
     export(&sdk_b, "/bin-b");
+    assert_eq!(told(), before + 1);
     assert!(follows(&sdk_b, "/bin-b"), "{}", child());
     export(&sdk_b, "/bin-c");
+    assert_eq!(told(), before + 1, "the SDK stayed the same");
     assert!(follows(&sdk_b, "/bin-c"), "the same SDK, another PATH: {}", child());
+    // From its own window, the reload names the variables that follow the SDK.
+    write(&rc, &format!("export ANDROID_HOME={}\nexport PATH=/bin-c:/usr/bin:/bin\n", sdk_a.display()));
+    let reloaded = runtime.block_on(ide_host::ops::env::env_reload(&host, "android")).unwrap();
+    for name in ["ANDROID_HOME", "ANDROID_SDK_ROOT", "PATH"] {
+        assert!(reloaded.changed.iter().any(|c| c == name), "{name} in {:?}", reloaded.changed);
+    }
     host.close_project("android");
 }
