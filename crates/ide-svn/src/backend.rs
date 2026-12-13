@@ -97,7 +97,8 @@ fn is_checkout(path: &Path) -> bool {
 
 /// `path` is (or holds) a checkout of a version control system: `.git`, `.svn`, `.hg` in it.
 fn holds_repository(path: &Path) -> bool {
-    if !path.is_dir() {
+    // A link to a checkout is only a link.
+    if !path.is_dir() || path.is_symlink() {
         return false;
     }
     let mut stack = vec![path.to_path_buf()];
@@ -273,6 +274,11 @@ impl Listings {
     }
 }
 
+/// Removes the link itself (Windows removes a link to a folder as a folder).
+fn remove_link(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
+}
+
 fn remove(path: &Path) {
     let _ =
         if path.is_dir() && !path.is_symlink() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
@@ -433,7 +439,10 @@ impl WorkingCopy {
     /// Changes as the Changes view shows them. Folders are left out when
     /// their files are listed (an added, deleted or unversioned folder).
     pub(crate) fn status_of(&self, paths: &[PathBuf]) -> IdeResult<Vec<FileStatus>> {
-        let entries = self.entries(paths)?;
+        let mut entries = self.entries(paths)?;
+        // svn reads a versioned folder's files through a link that took its place: the link is
+        // the change, shown by its own row.
+        entries.retain(|e| self.link_above(Path::new(&e.path)).is_none());
         let parents = parents(&entries);
         let artifacts = self.conflict_files(&entries)?;
         // A committed folder gone from disk is one deletion, as when the IDE deletes it.
@@ -448,7 +457,10 @@ impl WorkingCopy {
             .filter(|e| !gone.iter().any(|g| Path::new(&e.path).starts_with(g) && Path::new(&e.path) != *g))
             // An unversioned folder holding nothing but other checkouts is theirs, not a new
             // folder of this working copy (they are roots of their own).
-            .filter(|e| !(e.item == "unversioned" && only_checkouts(Path::new(&e.path), 4)))
+            .filter(|e| {
+                let path = Path::new(&e.path);
+                !(e.item == "unversioned" && !path.is_symlink() && only_checkouts(path, 4))
+            })
             .filter_map(|e| {
                 let kind = change_kind(e)?;
                 // A folder is shown through the changes below it, unless it is a change of its
@@ -457,7 +469,7 @@ impl WorkingCopy {
                 if parents.contains(path) && !own_change(e) && !e.copied && !gone.contains(&path) {
                     return None;
                 }
-                let dir = path.is_dir() || gone.contains(&path) || parents.contains(path);
+                let dir = path.is_dir() && !path.is_symlink() || gone.contains(&path) || parents.contains(path);
                 let path = PathBuf::from(&e.path);
                 Some(FileStatus {
                     rel_path: self.rel(&path),
@@ -485,7 +497,10 @@ impl WorkingCopy {
         let mut ignored = HashMap::new();
         let mut out = Vec::with_capacity(rows.len());
         for path in paths {
-            if path.symlink_metadata().is_err() || entries.iter().any(|e| Path::new(&e.path) == path.as_path()) {
+            if path.symlink_metadata().is_err()
+                || self.link_above(path).is_some()
+                || entries.iter().any(|e| Path::new(&e.path) == path.as_path())
+            {
                 continue;
             }
             let Some(top) = self.unversioned_top(path, &mut versioned)? else { continue };
@@ -503,17 +518,19 @@ impl WorkingCopy {
             if top_ignored || below.iter().any(|name| ignores.matches(name)) {
                 continue;
             }
-            if path.is_dir()
+            let folder = path.is_dir() && !path.is_symlink();
+            if folder
                 && let Some(found) = unversioned::walk(path, ignores, unversioned::LISTED_LIMIT)
                 && !found.is_empty()
             {
                 out.extend(found.into_iter().map(|(p, dir)| self.untracked(p, dir)));
                 continue;
             }
-            out.push(self.untracked(path.clone(), path.is_dir()));
+            out.push(self.untracked(path.clone(), folder));
         }
         for row in rows {
             let path = row.path.0.as_path();
+            // `row.dir` is false for a link, so it is never walked.
             if row.dir && row.unstaged == Some(ChangeKind::Untracked) && !is_checkout(path) {
                 let above = path.parent().unwrap_or(self.root());
                 let ignores = match ignores.entry(above.to_path_buf()) {
@@ -994,6 +1011,19 @@ impl WorkingCopy {
                 new_folders.push((path.clone(), top));
             }
         }
+        // A link standing where a versioned item was: svn would write a folder's files into what
+        // it points to. The link goes first, then svn puts the item back.
+        let links: Vec<PathBuf> = entries
+            .iter()
+            .filter(|e| e.item == "obstructed")
+            .map(|e| PathBuf::from(&e.path))
+            .filter(|p| p.is_symlink())
+            .collect();
+        for link in &links {
+            remove_link(link)?;
+        }
+        alone.retain(|path| !links.contains(path));
+        whole.extend(links);
         // What the added items leave behind once reverted; read before svn forgets them.
         let mut leftovers = self.added_leftovers(&added)?;
         leftovers.stash_away(self.wc_root())?;
@@ -1080,7 +1110,11 @@ impl WorkingCopy {
         let mut schedule: Vec<PathBuf> = Vec::new();
         for e in selection.iter().filter(|e| matches!(e.item.as_str(), "unversioned" | "missing")) {
             let path = PathBuf::from(&e.path);
-            if e.item == "unversioned" && path.is_dir() && excluded.iter().any(|x| x.starts_with(&path)) {
+            if e.item == "unversioned"
+                && path.is_dir()
+                && !path.is_symlink()
+                && excluded.iter().any(|x| x.starts_with(&path))
+            {
                 let ignores = self.global_ignores(path.parent().unwrap_or(self.root()))?;
                 let found = unversioned::walk(&path, &ignores, usize::MAX).unwrap_or_default();
                 schedule
@@ -1277,7 +1311,12 @@ impl WorkingCopy {
     fn record_move(&self, from: &Path, to: &Path) -> IdeResult<()> {
         // The host asks the backend of the destination, so a move out never comes here (the
         // file shows as missing). Moved in from elsewhere: a new file, left unversioned.
-        if !from.starts_with(self.root()) || !to.starts_with(self.root()) {
+        // Behind a link is outside too.
+        if !from.starts_with(self.root())
+            || !to.starts_with(self.root())
+            || self.link_above(from).is_some()
+            || self.link_above(to).is_some()
+        {
             return Ok(());
         }
         let versioned = match self.run(&[args(["info", "--xml"]), vec![target(from)]].concat()) {

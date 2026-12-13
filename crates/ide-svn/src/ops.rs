@@ -675,8 +675,14 @@ impl WorkingCopy {
                 .filter_map(|e| {
                     let raw = PathBuf::from(&e.path);
                     let abs = if raw.is_absolute() { raw } else { self.root().join(&raw) };
-                    let canon = dunce::canonicalize(&abs).unwrap_or_else(|_| abs.clone());
-                    (canon != scope_canon && canon.starts_with(&scope_canon)).then_some(abs)
+                    // The folder's real path and the name: a link counts where it is, not where it
+                    // points; what is behind one is not this working copy's.
+                    let canon = match (abs.parent().map(dunce::canonicalize), abs.file_name()) {
+                        (Some(Ok(parent)), Some(name)) => parent.join(name),
+                        _ => abs.clone(),
+                    };
+                    (self.link_above(&abs).is_none() && canon != scope_canon && canon.starts_with(&scope_canon))
+                        .then_some(abs)
                 })
                 .collect();
             // Sort longest-first so nested children are handled safely if both parent and child appear.

@@ -462,16 +462,34 @@ impl WorkingCopy {
         if inside.is_empty() {
             return Ok(Vec::new());
         }
-        let mut own = self.entries_at(&inside, &["--depth", "empty"])?;
-        // A file in an unversioned folder is not in `svn status` (its folder is): it is unversioned too.
+        self.refuse_through_links(&inside)?;
+        // svn follows a link it is asked about, so a link is read from its folder's listing.
+        let (links, plain): (Vec<PathBuf>, Vec<PathBuf>) =
+            inside.iter().cloned().partition(|p| *p != self.root && p.is_symlink());
+        let mut own = if plain.is_empty() { Vec::new() } else { self.entries_at(&plain, &["--depth", "empty"])? };
         let mut versioned = HashMap::new();
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for link in &links {
+            if self.unversioned_top(link, &mut versioned)?.is_none()
+                && let Some(folder) = link.parent()
+            {
+                folders.push(folder.to_path_buf());
+            }
+        }
+        folders.sort();
+        folders.dedup();
+        if !folders.is_empty() {
+            let listed = self.entries_at(&folders, &["--depth", "immediates"])?;
+            own.extend(listed.into_iter().filter(|e| links.iter().any(|l| l.as_path() == Path::new(&e.path))));
+        }
+        // A file in an unversioned folder is not in `svn status` (its folder is): it is unversioned too.
         for path in &inside {
             let listed = own.iter().any(|e| Path::new(&e.path) == path.as_path());
             if !listed && path.symlink_metadata().is_ok() && self.unversioned_top(path, &mut versioned)?.is_some() {
                 own.push(StatusEntry::unversioned(path.to_string_lossy().into_owned()));
             }
         }
-        let whole: Vec<PathBuf> = inside
+        let whole: Vec<PathBuf> = plain
             .iter()
             .filter(|path| match own.iter().find(|e| Path::new(&e.path) == path.as_path()) {
                 Some(e) => matches!(e.item.as_str(), "unversioned" | "added" | "deleted" | "missing" | "replaced"),
@@ -485,7 +503,28 @@ impl WorkingCopy {
             entries.sort_by(|a, b| a.path.cmp(&b.path));
             entries.dedup_by(|a, b| a.path == b.path);
         }
+        // svn reads a versioned folder's files through a link that took its place.
+        entries.retain(|e| self.link_above(Path::new(&e.path)).is_none());
         Ok(entries)
+    }
+
+    /// The outermost folder between the root and `path` that is a link (a junction on Windows).
+    /// What is at `path` then is not in the working copy: it is left alone.
+    pub(crate) fn link_above<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        link_above(&self.root, path)
+    }
+
+    /// Refuses paths reached through a link: writing or removing them would change what the
+    /// link points to.
+    pub(crate) fn refuse_through_links(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        match paths.iter().find_map(|p| Some((p, self.link_above(p)?))) {
+            Some((path, link)) => Err(IdeError::invalid(format!(
+                "{} is behind the link {}; roll back or delete the link instead",
+                self.rel(path),
+                self.rel(link)
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// The outermost folder above `path`, inside the working copy, that is not under version
@@ -762,9 +801,42 @@ pub(crate) fn decode(bytes: &[u8], encoding: TextEncoding) -> String {
     encoding.charset.decode(bytes).0.into_owned()
 }
 
+fn link_above<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
+    path.ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != root && dir.starts_with(root))
+        .filter(|dir| dir.is_symlink())
+        .last()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_that_is_a_link_is_found_above_a_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        let link = root.join("new/link");
+        std::fs::create_dir_all(root.join("new")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("real"), &link).unwrap();
+        // A junction, which needs no privilege.
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([&link, &root.join("real")])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(link_above(&root, &link.join("a/b.txt")), Some(link.as_path()));
+        // The link itself is in the folder that holds it.
+        assert_eq!(link_above(&root, &link), None);
+        assert_eq!(link_above(&root, &root.join("real/a.txt")), None);
+    }
 
     #[test]
     fn maps_revisions() {
