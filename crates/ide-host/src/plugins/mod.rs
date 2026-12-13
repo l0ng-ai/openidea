@@ -55,6 +55,7 @@ mod mcp;
 pub mod navigation;
 mod network_inbox;
 mod points;
+mod project_structure;
 mod project_view;
 mod providers;
 pub mod remote;
@@ -1302,6 +1303,7 @@ impl PluginHost {
         } else {
             self.stop(plugin);
             plugin.meta.lock().status = PluginStatus::Disabled;
+            self.clear_project_structure(id);
         }
         // Plugins that need this one stop or start with it.
         self.reconcile();
@@ -3607,6 +3609,15 @@ impl PluginHost {
         let Some(plugin) = self.plugins.write().remove(id) else { return };
         self.shared.dev_roots.write().remove(id);
         self.stop(&plugin);
+        self.clear_project_structure(id);
+    }
+
+    /// The Project Structure a plugin contributed (`project-structure.set`) leaves the open
+    /// projects with it.
+    fn clear_project_structure(&self, id: &str) {
+        if let Some(workspace) = self.shared.workspace() {
+            workspace.clear_project_structure(id);
+        }
     }
 
     fn check_not_uninstalling(&self, plugin: &LoadedPlugin) -> IdeResult<()> {

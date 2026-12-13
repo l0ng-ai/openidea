@@ -465,6 +465,33 @@ impl PluginWorkspace for HostWorkspace {
         crate::plugins::build_graph::discover_sdks(&host, &project.root, &settings, kind)
     }
 
+    fn set_project_structure(
+        &self,
+        plugin: &str,
+        root: &Path,
+        structure: ide_core::settings::ProjectStructureSettings,
+    ) -> Result<(), HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = self
+            .projects()
+            .into_iter()
+            .find(|p| p.root == root && !p.light)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        if project.settings.set_contribution(plugin, structure) {
+            crate::ops::project::apply_contributed_structure(&host, &project);
+        }
+        Ok(())
+    }
+
+    fn clear_project_structure(&self, plugin: &str) {
+        let Some(host) = self.0.upgrade() else { return };
+        for project in self.projects() {
+            if project.settings.set_contribution(plugin, Default::default()) {
+                crate::ops::project::apply_contributed_structure(&host, &project);
+            }
+        }
+    }
+
     fn artifacts(&self, root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
         let project = HostWorkspace::project_covering(self, root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;

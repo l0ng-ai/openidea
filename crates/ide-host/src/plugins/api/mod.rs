@@ -191,6 +191,18 @@ pub trait PluginWorkspace: Send + Sync {
     fn artifacts(&self, _root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
         Ok(Vec::new())
     }
+    /// Replaces the Project Structure `plugin` contributes to the project at `root` and applies
+    /// it (API 1.24).
+    fn set_project_structure(
+        &self,
+        _plugin: &str,
+        _root: &Path,
+        _structure: ide_core::settings::ProjectStructureSettings,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("no project is open".into()))
+    }
+    /// Removes the Project Structure `plugin` contributes from every open project.
+    fn clear_project_structure(&self, _plugin: &str) {}
     /// Current index of the project rooted at `root`; never reads disk or calls LSP.
     fn symbols(
         &self,
@@ -3655,6 +3667,27 @@ impl HostApi for PluginApi {
             return Err(HostError::Denied("project is not trusted".into()));
         }
         workspace.artifacts(root)
+    }
+
+    fn set_project_structure(
+        &self,
+        root: &Path,
+        structure: ide_plugin::StructureContribution,
+    ) -> Result<(), HostError> {
+        self.require_api("`project-structure.set`", 24)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let structure = super::project_structure::checked(structure, || {
+            Ok(workspace
+                .sdks(root, Some("jdk"))?
+                .into_iter()
+                .flat_map(|jdk| [Some(jdk.path), jdk.home])
+                .flatten()
+                .collect())
+        })?;
+        workspace.set_project_structure(self.id(), root, structure)
     }
 
     fn build_maven_projects(&self, root: &Path) -> Result<Vec<ide_plugin::MavenProjectInfo>, HostError> {
