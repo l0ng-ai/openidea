@@ -24,6 +24,7 @@ mod distribution;
 mod docker_run_targets_real;
 mod external_log;
 mod gradle_linkage;
+mod groovy_excluded_classpath;
 mod ij_svn_roots;
 mod ilspy;
 mod java_build;

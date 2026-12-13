@@ -226,7 +226,7 @@ export function goModuleRoot(groups: readonly LibraryGroup[], path: string, vers
 
 const goModules = (groups: readonly LibraryGroup[]) => JSON.stringify(groups.filter((g) => g.kind === "goModules"));
 
-/** Settings that change which SDKs the project uses. */
+/** Settings that change which SDKs the project uses, or (`files`) which folders are searched for libraries. */
 const sdkKey = (s: ReturnType<typeof useProject.getState>) => {
   const l = s.settings?.languages;
   return JSON.stringify([
@@ -245,6 +245,8 @@ const sdkKey = (s: ReturnType<typeof useProject.getState>) => {
     l?.zig?.zig,
     s.settings?.projectStructure?.libraries,
     s.settings?.projectStructure?.sourceRoots,
+    s.settings?.files?.exclude,
+    s.settings?.files?.ignoredNames,
   ]);
 };
 
