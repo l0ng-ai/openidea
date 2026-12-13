@@ -1,4 +1,5 @@
 import { parseArgs, formatArgs } from "@/platform/commandLine";
+import { dotnetLaunchArgs } from "@/platform/dotnet";
 /** Run configuration → DAP launch configuration, per adapter. */
 import { workflowSettings } from "@/platform/workflowSettings";
 import { call, commands, type LaunchConfig, type RunConfig } from "@/platform/ipc";
@@ -558,9 +559,7 @@ export function launchConfigFor(
     return {
       ...base(rc, adapter, cwd),
       program: rc.params.targetPath,
-      args: rc.params.programArgs?.trim()
-        ? parseArgs(rc.params.programArgs)
-        : parseArgs(rc.params.profileArgs || "", !!rc.params.profileExecutable && hostOs() === "windows"),
+      args: dotnetLaunchArgs(rc.params, hostOs() === "windows"),
       extraJson: JSON.stringify({ justMyCode: workflowSettings().debugger.skipLibraryCode }),
     };
   }

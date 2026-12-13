@@ -1,4 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
+import { parseArgs, parseWindowsArgs } from "./commandLine";
 import { call, commands, ideEventsReady, onIdeEvent, type OutputChunk, type RunConfig, type RunId } from "./ipc";
 import { dirname, useProject } from "./project";
 import { tx } from "./i18n";
@@ -40,6 +41,12 @@ export interface DotnetWorkspace {
   projects: DotnetProject[];
   solutions: DotnetSolution[];
   errors?: string[];
+}
+
+export function dotnetLaunchArgs(params: Readonly<Record<string, string>>, windows: boolean): string[] {
+  const override = params.programArgs?.trim() ? params.programArgs : undefined;
+  const text = override ?? params.profileArgs ?? "";
+  return windows && params.profileExecutable ? parseWindowsArgs(text, override !== undefined) : parseArgs(text);
 }
 
 export function dotnetConfig(args: string[], cwd: string): RunConfig {

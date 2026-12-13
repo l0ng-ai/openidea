@@ -733,9 +733,18 @@ it("netcoredbg uses the Executable profile host and preserves Windows argument p
     command: "dotnet",
     debugAdapter: "netcoredbg",
     cwd: "C:/repo",
-    params: { targetPath: host, profileExecutable: host, profileArgs: `-project ${path}` },
+    params: {
+      targetPath: host,
+      profileExecutable: host,
+      profileArgs: String.raw`-dir "C:\Game Saves\\" -next`,
+    },
   });
-  expect(launchConfigFor(config, "C:/repo")).toMatchObject({ program: host, args: ["-project", path] });
+  expect(launchConfigFor(config, "C:/repo")).toMatchObject({
+    program: host,
+    args: ["-dir", "C:\\Game Saves\\", "-next"],
+  });
+  const override = { ...config, params: { ...config.params, programArgs: `-project ${path}` } };
+  expect(launchConfigFor(override, "C:/repo")).toMatchObject({ program: host, args: ["-project", path] });
 });
 
 describe("Go debug target resolution inputs", () => {

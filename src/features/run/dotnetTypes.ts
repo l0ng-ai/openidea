@@ -4,7 +4,7 @@ import { hostOs } from "@/platform/remote";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import { formatArgs, parseArgs } from "./configs";
 import { commandName } from "./commandName";
-import { prepareDotnetTest } from "@/platform/dotnet";
+import { dotnetLaunchArgs, prepareDotnetTest } from "@/platform/dotnet";
 
 function profile(p: Readonly<Record<string, string>>): {
   commandName?: string;
@@ -175,9 +175,7 @@ export const dotnetProjectType: RunConfigTypeContribution = {
     const resolved = await call(commands.runDotnetResolve(config, false));
     const p = resolved.params ?? {};
     // Materialize the profile so explicit environment/cwd edits also apply on older SDKs.
-    const args = p.programArgs?.trim()
-      ? parseArgs(p.programArgs)
-      : parseArgs(p.profileArgs || "", !!p.profileExecutable && hostOs() === "windows");
+    const args = dotnetLaunchArgs(p, hostOs() === "windows");
     if (p.profileExecutable) return { ...resolved, command: p.profileExecutable, args };
     return {
       ...resolved,

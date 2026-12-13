@@ -311,13 +311,17 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
         let working = expand(profile.working_directory);
         if working.is_empty() { dir.into() } else { dir.join(working) }
     });
+    config.cwd = Some(cwd.clone().into());
     config.extras.params.remove("profileExecutable");
     if executable {
         let host = expand(profile.executable_path.trim().to_owned());
-        let host = if host.contains(['/', '\\']) { cwd.join(host).to_string_lossy().into_owned() } else { host };
-        config.extras.params.insert("profileExecutable".into(), host);
+        let host = if host.contains(['/', '\\']) {
+            cwd.join(host)
+        } else {
+            crate::process::resolve_launch_executable(root, &config, &host)?
+        };
+        config.extras.params.insert("profileExecutable".into(), host.to_string_lossy().into_owned());
     }
-    config.cwd = Some(cwd.into());
     config.extras.params.insert("project".into(), project.to_string_lossy().into_owned());
     config.extras.params.insert("profileArgs".into(), expand(profile.command_line_args));
     // Tells the run and debug consoles to look for the Aspire Dashboard's address.
@@ -333,13 +337,6 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
 pub async fn target_path(root: &Path, config: &RunConfig) -> IdeResult<String> {
     let params = &config.extras.params;
     if let Some(host) = params.get("profileExecutable") {
-        if !Path::new(host).is_absolute() {
-            let env = crate::resolved_env(root, config)?;
-            let search = env.get("PATH").map(String::as_str).unwrap_or_default();
-            if let Some(path) = ide_core::process::find_executable(host, search.as_ref()) {
-                return Ok(path.to_string_lossy().into_owned());
-            }
-        }
         return Ok(host.clone());
     }
     let project = params.get("project").ok_or_else(|| IdeError::invalid("Select a .NET project"))?;

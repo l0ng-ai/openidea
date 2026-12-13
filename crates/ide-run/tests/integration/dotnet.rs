@@ -211,6 +211,32 @@ async fn executable_profile_runs_and_debugs_a_library_through_its_host() {
     assert_eq!(PathBuf::from(ide_run::dotnet::target_path(&root, &resolved).await.unwrap()), host);
 }
 
+#[tokio::test]
+async fn executable_profile_resolves_a_host_with_spaces_on_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    write(&root, "Game.csproj", r#"<Project Sdk="Microsoft.NET.Sdk"/>"#);
+    write(
+        &root,
+        "Properties/launchSettings.json",
+        r#"{"profiles":{"Editor":{"commandName":"Executable","executablePath":"Host App.exe","workingDirectory":"work"}}}"#,
+    );
+    fs::create_dir(root.join("work")).unwrap();
+    write(&root, "tools/Host App.exe", "");
+    write(&root, "profile.env", "PATH=../tools\n");
+    let host = root.join("tools/Host App.exe");
+    let mut config = detect(&root).pop().unwrap();
+    config.extras.include_system_env = false;
+    config.extras.env_files.push("profile.env".into());
+    let resolved = resolve(&root, config.clone()).unwrap();
+    let program = PathBuf::from(&resolved.extras.params["profileExecutable"]);
+    assert!(program.is_absolute());
+    assert_eq!(dunce::canonicalize(&program).unwrap(), host);
+    assert_eq!(PathBuf::from(ide_run::dotnet::target_path(&root, &resolved).await.unwrap()), program);
+    fs::remove_file(host).unwrap();
+    assert!(resolve(&root, config).unwrap_err().to_string().contains("command not found: Host App.exe"));
+}
+
 #[test]
 fn executable_profile_rebases_the_host_on_its_working_directory() {
     let temp = tempfile::tempdir().unwrap();
