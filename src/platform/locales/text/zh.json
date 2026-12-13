@@ -12648,6 +12648,8 @@
   "Undeployed {name} ({contextPath})": "已取消部署 {name} ({contextPath})",
   "Connected to server ({startupMs} ms)": "已连接到服务器（耗时 {startupMs} 毫秒）",
   "Server stopped": "服务器已停止",
+  "Changes made while offline may be lost if you switch projects.": "切换项目可能会丢失离线期间所做的更改。",
+  "Reconnecting…": "正在重新连接…",
   "Server disconnected": "服务器已断开连接",
   "Server exited with code {exitCode}": "服务器已退出，退出代码为 {exitCode}",
   "Undeploying {name} ({contextPath})…": "正在取消部署 {name} ({contextPath})…",

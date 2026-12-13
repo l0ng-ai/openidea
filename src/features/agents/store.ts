@@ -643,20 +643,25 @@ async function subscribeTasks(channel: Channel<AgentEvent>) {
 }
 
 /** Subscribes this window to the project's agents (again after the project changed). */
-export async function connect(): Promise<void> {
+export async function connect(resume?: AbortSignal): Promise<void> {
   if (!isTauri()) return;
   for (const restore of [...pendingRestores]) restore();
   stopOrganizationSync();
   const gen = ++generation;
   clearChangeRefreshes();
   const channel = new Channel<AgentEvent>();
+  // Events can overtake a compressed snapshot while it is being decoded.
+  let pending: AgentEvent[] | null = resume ? [] : null;
   channel.onmessage = (e) => {
-    if (gen === generation) onEvent(e);
+    if (gen !== generation || resume?.aborted) return;
+    if (pending) pending.push(e);
+    else onEvent(e);
   };
   let tasks: AgentTask[];
   try {
     tasks = await subscribeTasks(channel);
   } catch (e) {
+    if (resume) throw e;
     if (gen === generation)
       useAgents.setState({
         loaded: true,
@@ -664,7 +669,7 @@ export async function connect(): Promise<void> {
       });
     return;
   }
-  if (gen !== generation) return;
+  if (gen !== generation || resume?.aborted) return;
   const root = useProject.getState().project?.root;
   const location = projectLocation(root);
   // Only the main desktop window has a project-local list to seed the host.
@@ -679,12 +684,29 @@ export async function connect(): Promise<void> {
       }
     }
   }
+  const entries = new Map<string, AgentEntry[]>();
+  const refresh = new Set<string>();
+  if (resume) {
+    arrivedWhileLoading.clear();
+    const current = useAgents.getState();
+    for (const task of tasks) {
+      if (!isTaskOpenInUi(task.id)) continue;
+      refresh.add(task.id);
+      for (const [key, history] of current.entries) {
+        if (isTaskKey(key, task.id)) {
+          entries.set(key, history);
+          refresh.add(key);
+        }
+      }
+      for (const key of current.entryLoads.keys()) if (isTaskKey(key, task.id)) refresh.add(key);
+    }
+  }
   useAgents.setState({
     loaded: true,
     error: null,
     tasks: new Map(tasks.map((t) => [t.id, t])),
     unread: initialUnread,
-    entries: new Map(),
+    entries,
     entryRevisions: new Map(),
     pendingPrompts: new Map(),
     entryLoads: new Map(),
@@ -697,6 +719,15 @@ export async function connect(): Promise<void> {
     organize: pruneOrganize(loadOrganize(organizeRoot), tasks),
   });
   const organizationReady = startOrganizationSync(root);
+  if (pending) {
+    for (const key of refresh) {
+      const slash = key.indexOf("/");
+      if (slash < 0) void loadEntries(key);
+      else void loadEntries(key.slice(0, slash), key.slice(slash + 1));
+    }
+    for (const event of pending) onEvent(event);
+    pending = null;
+  }
   // The task list is usable while the host discovers installed providers.
   const providersReady = useProject.getState().project?.trusted !== false ? refreshProviders() : undefined;
   notifyTabTitlesChanged();
@@ -730,7 +761,7 @@ export async function connect(): Promise<void> {
       // oxlint-disable-next-line no-await-in-loop -- closeInput takes a tabs-state snapshot and may await guarded/busy closes; parallel closes could stack prompts/evictions
       await editors.closeInput?.(t.input.key);
   }
-  await Promise.all([providersReady, organizationReady]);
+  if (!resume) await Promise.all([providersReady, organizationReady]);
 }
 
 type EntryEvent = Extract<AgentEvent, { type: "entry" | "append" | "toolOutput" }>;
