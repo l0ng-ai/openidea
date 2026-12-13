@@ -668,6 +668,29 @@ describe("keymap", () => {
         await Promise.resolve();
         expect(split).not.toHaveBeenCalled();
         expect(dialogCommit.defaultPrevented).toBe(false);
+
+        // An embedded CodePreview inside a dialog publishes `embeddedEditorFocus` and must keep
+        // its editor shortcuts (e.g. Duplicate Line in Find in Files).
+        const duplicate = vi.fn();
+        const disposeDup = registerAction({
+          id: "t.duplicateInPreview",
+          title: "Duplicate in preview",
+          when: "editorTextFocus || embeddedEditorFocus",
+          run: duplicate,
+        });
+        useKeymap.setState({
+          overrides: { ...useKeymap.getState().overrides, "t.duplicateInPreview": ["Ctrl+D"] },
+        });
+        setContext("embeddedEditorFocus", true);
+        try {
+          const dupEvent = press(dialogContent, { key: "d", code: "KeyD", ctrlKey: true });
+          await Promise.resolve();
+          expect(dupEvent.defaultPrevented).toBe(true);
+          expect(duplicate).toHaveBeenCalledOnce();
+        } finally {
+          setContext("embeddedEditorFocus", false);
+          disposeDup();
+        }
         dialog.remove();
 
         const editor = document.body.appendChild(document.createElement("div"));

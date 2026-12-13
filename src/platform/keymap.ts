@@ -720,8 +720,15 @@ function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   const node = e.composedPath()[0] ?? e.target;
   const el = node instanceof Element ? node : null;
   // A CodeMirror TextField inside a dialog or popup (e.g. CommitMessageField) is a dialog control,
-  // not the background code editor, so editor-only shortcuts must not hijack keys pressed in it (#9509).
-  if (el?.closest(".cm-editor") && !el.closest('[role="dialog"], [role="alertdialog"], [data-popup]')) return ctx;
+  // not a code editor, so background editor shortcuts must not hijack keys pressed in it (#9509).
+  // Editable embedded previews inside dialogs (e.g. Find in Files CodePreview) publish
+  // `embeddedEditorFocus` while focused and keep their editor shortcuts.
+  if (
+    el?.closest(".cm-editor") &&
+    (ctx.embeddedEditorFocus || !el.closest('[role="dialog"], [role="alertdialog"], [data-popup]'))
+  ) {
+    return ctx;
+  }
   if (!isPlainTextField(node) && !ctx.popupOpen) return ctx;
   return {
     ...ctx,
