@@ -611,8 +611,17 @@ export class EditorController implements SlotHost {
     void this.releaseDocuments(documents.values()).catch((e) => this.documentError(e));
   }
 
+  private autoSaveHolds = 0;
+
+  suspendAutoSave(): () => void {
+    ++this.autoSaveHolds;
+    return () => {
+      --this.autoSaveHolds;
+    };
+  }
+
   autoSave(): boolean {
-    return this.manager.settings()?.files?.autoSave !== false;
+    return this.autoSaveHolds === 0 && this.manager.settings()?.files?.autoSave !== false;
   }
 
   // --- tab store reactions -------------------------------------------------
@@ -980,7 +989,7 @@ export class EditorController implements SlotHost {
       () => !!slot.view?.hasFocus,
       () => {
         // A close prompt may have taken focus while this blur was queued.
-        if (!this.closeSession && !this.closeRequests) void slot.model.save("auto").catch(() => {});
+        if (this.autoSave() && !this.closeSession && !this.closeRequests) void slot.model.save("auto").catch(() => {});
       },
     );
   }

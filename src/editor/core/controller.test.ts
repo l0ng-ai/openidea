@@ -315,6 +315,27 @@ describe("EditorController", () => {
     expect(ctrl.activePath()).toBe("/p/b.ts");
   });
 
+  it("holds queued and new blur saves across overlapping close prompts", async () => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one" }));
+    ctrl.start();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    const slot = ctrl.activeSlot!;
+    slot.dispatchLocal({ changes: { from: 0, insert: "two " }, userEvent: "input.type" });
+    const save = vi.spyOn(slot.model, "save");
+    ctrl.onBlur(slot);
+    const resume = ctrl.suspendAutoSave();
+    const resumeOther = ctrl.suspendAutoSave();
+    resume();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    ctrl.onBlur(slot);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(save).not.toHaveBeenCalled();
+    resumeOther();
+    ctrl.onBlur(slot);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(save).toHaveBeenCalledWith("auto");
+  });
+
   it.each(["before", "during"])("skips a blur queued %s a close decision and resumes on cancel", async (when) => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one" }));
     ctrl.start();
