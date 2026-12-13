@@ -100,9 +100,20 @@ export function dismissSecretPrompts() {
   for (const prompt of queued) prompt.resolve(null);
 }
 
-/** Asks for the password / passphrase of SSH configuration `ssh`, queueing concurrent prompts FIFO. */
-export function promptSecret(ssh: string, message: string): Promise<{ secret: string; save: boolean } | null> {
-  return new Promise((resolve) => {
+type SecretAnswer = { secret: string; save: boolean } | null;
+
+/** Prompts shown or queued, by SSH configuration: concurrent requests for one configuration share an answer. */
+const pendingSecrets = new Map<string, Promise<SecretAnswer>>();
+
+/**
+ * Asks for the password / passphrase of SSH configuration `ssh`. Prompts for different
+ * configurations queue FIFO; a request for a configuration already being asked about waits
+ * for that prompt's answer instead of asking again.
+ */
+export function promptSecret(ssh: string, message: string): Promise<SecretAnswer> {
+  const pending = pendingSecrets.get(ssh);
+  if (pending) return pending;
+  const prompt = new Promise<SecretAnswer>((resolve) => {
     let settled = false;
     const entry: SecretPrompt = {
       ssh,
@@ -110,6 +121,7 @@ export function promptSecret(ssh: string, message: string): Promise<{ secret: st
       resolve: (answer) => {
         if (settled) return;
         settled = true;
+        pendingSecrets.delete(ssh);
         if (useDeployment.getState().secret === entry) showNextSecretPrompt();
         resolve(answer);
       },
@@ -120,4 +132,6 @@ export function promptSecret(ssh: string, message: string): Promise<{ secret: st
       useDeployment.setState({ secret: entry });
     }
   });
+  pendingSecrets.set(ssh, prompt);
+  return prompt;
 }
