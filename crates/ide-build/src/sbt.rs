@@ -287,6 +287,24 @@ const REPORT_MARKER: &str = "@openidea-model\t";
 /// Prefix of the line the plugin prints per project's resolved dependencies.
 const DEPS_MARKER: &str = "@openidea-deps\t";
 
+/// One configuration of a reported project, as sbt evaluated it: its folders and whether it is
+/// a test configuration (`test` or one extending `test`, as an IntegrationTest usually is).
+/// Mirrors Gradle's [`crate::gradle::ReportedSourceSet`](crate::gradle::ReportedSourceSet).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportedSbtConfig {
+    /// The configuration's name (`compile`, `test`, `it`, …).
+    pub name: String,
+    /// Absolute `unmanagedSourceDirectories` of this configuration.
+    #[serde(default)]
+    pub src: Vec<String>,
+    /// Absolute `unmanagedResourceDirectories` of this configuration.
+    #[serde(default)]
+    pub res: Vec<String>,
+    /// Whether this configuration is a test one.
+    pub test: bool,
+}
+
 /// A project as sbt evaluated it (the import's plugin file).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -314,6 +332,11 @@ pub struct ReportedSbtProject {
     /// Absolute `Test / unmanagedResourceDirectories`.
     #[serde(default)]
     pub test_res: Vec<String>,
+    /// The project's configurations with their folders; empty in caches from before they were
+    /// read. Custom configurations (an IntegrationTest) are listed here, not under `main_src`
+    /// or `test_src`.
+    #[serde(default)]
+    pub configs: Vec<ReportedSbtConfig>,
     /// Absolute build output folder.
     #[serde(default)]
     pub target: Option<String>,
@@ -503,6 +526,30 @@ lazy val projectSettings = Seq(scalacOptions += "-deprecation")
         assert_eq!(projects[1].id, "web");
         assert!(projects[1].main_src.is_empty());
         assert_eq!(projects[1].target, None);
+    }
+
+    #[test]
+    fn reported_configs_carry_custom_test_configurations() {
+        // The plugin lists every configuration of the project: `it` is an IntegrationTest
+        // configuration, a test one because it extends `test`.
+        let output = "@openidea-model\t{\"id\":\"core\",\"base\":\"/p/core\",\
+            \"configs\":[\
+                {\"name\":\"compile\",\"src\":[\"/p/core/src/main/scala\"],\"res\":[],\"test\":false},\
+                {\"name\":\"it\",\"src\":[\"/p/core/src/it/scala\"],\"res\":[\"/p/core/src/it/resources\"],\"test\":true},\
+                {\"name\":\"test\",\"src\":[\"/p/core/src/test/scala\"],\"res\":[],\"test\":true}\
+            ]}\n";
+        let projects = parse_reported_projects(output);
+        assert_eq!(projects.len(), 1);
+        let names: Vec<&str> = projects[0].configs.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["compile", "it", "test"]);
+        let it = projects[0].configs.iter().find(|c| c.name == "it").unwrap();
+        assert!(it.test, "a configuration extending test is a test configuration");
+        assert!(!projects[0].configs[0].test);
+        assert_eq!(it.src, ["/p/core/src/it/scala"]);
+        assert_eq!(it.res, ["/p/core/src/it/resources"]);
+        // A line without configurations (an older plugin) reads as none.
+        let old = parse_reported_projects("@openidea-model\t{\"id\":\"core\",\"base\":\"/p/core\"}\n");
+        assert!(old[0].configs.is_empty());
     }
 
     #[test]
