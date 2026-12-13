@@ -8,9 +8,10 @@
  * when documents have unsaved changes. Quit confirms once, then the backend
  * closes every window, each of which runs its own checks.
  *
- * The last project or LightEdit window returns to the Welcome screen unless
- * `general.closeWithoutWelcome` is on, in which case it closes. When
- * `general.closeTabsWithWindow` is on, that close drops the saved editor tabs.
+ * On macOS the last project or LightEdit window returns to the Welcome screen unless
+ * `general.closeWithoutWelcome` is on, in which case it closes. On Windows and Linux that close
+ * closes the window (the last one exits the app). When `general.closeTabsWithWindow` is on, that
+ * close drops the saved editor tabs.
  */
 import { createElement } from "react";
 import {
@@ -24,7 +25,7 @@ import {
   type Settings,
 } from "@/platform/ipc";
 import { t, tx } from "@/platform/i18n";
-import { suspendKeyboardDispatch } from "@/platform/keymap";
+import { isMacHost, suspendKeyboardDispatch } from "@/platform/keymap";
 import { closeProject, provideLeaveProjectGuard, useProject } from "@/platform/project";
 import { isRemoteWindow, shutdownRemoteBackend, useRemote } from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -81,14 +82,19 @@ export function closeTabsWithWindowEnabled(settings: Settings | null | undefined
   return settings?.general?.closeTabsWithWindow === true;
 }
 
-/** The last project or LightEdit window shows Welcome instead of closing. */
+/**
+ * The last project or LightEdit window shows Welcome instead of closing on macOS (the app stays in
+ * the Dock unless `general.closeWithoutWelcome` is on). On Windows and Linux the window closes and
+ * the app exits, like IntelliJ IDEA; Welcome stays reachable there through File → Close Project.
+ */
 export function returnsToWelcome(
   quitting: boolean,
   windows: number,
   hasSession: boolean,
   settings: Settings | null | undefined,
+  macHost = isMacHost(),
 ): boolean {
-  return !quitting && windows <= 1 && hasSession && !closeWithoutWelcomeEnabled(settings);
+  return macHost && !quitting && windows <= 1 && hasSession && !closeWithoutWelcomeEnabled(settings);
 }
 
 export interface CloseInput {
