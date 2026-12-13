@@ -365,6 +365,14 @@ it("Close Project of a remote window does not ask whether the project is shared"
   }
 });
 
+it("a leave whose save is already confirmed does not ask whether the project is shared", async () => {
+  const { confirmLeave } = await import("../closeGuard");
+  const { d } = deps([]);
+  d.projectShared = vi.fn(async () => true);
+  await expect(confirmLeave(d, "openidea", false, true)).resolves.toBe(true);
+  expect(d.projectShared).not.toHaveBeenCalled();
+});
+
 it("counts untitled buffers only when leaving for Welcome, and stays when one isn't saved", async () => {
   const service = await import("@/workbench/contributions");
   const { confirmLeave } = await import("../closeGuard");
