@@ -41,6 +41,7 @@ import { SearchCursor } from "@codemirror/search";
 import { humpLeft, humpRight, wordStartLeft } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
+import { charAround } from "@/platform/codePoints";
 
 type Tree = ReturnType<typeof syntaxTree>;
 type Node = ReturnType<Tree["resolveInner"]>;
@@ -262,9 +263,16 @@ export const occurrenceSearch = StateField.define<OccurrenceSearch | null>({
   },
 });
 
-const IDENT = /[\p{L}\p{N}_$]/u;
-const identAt = (state: EditorState, pos: number) =>
-  pos >= 0 && pos < state.doc.length && IDENT.test(state.sliceDoc(pos, pos + 1));
+const IDENT = /^[\p{L}\p{N}_$]$/u;
+
+/** Both UTF-16 offsets of a supplementary character have the same word membership. */
+function identAt(state: EditorState, pos: number): boolean {
+  if (pos < 0 || pos >= state.doc.length) return false;
+  const ch = state.sliceDoc(pos, pos + 1);
+  if (!/[\ud800-\udfff]/.test(ch)) return IDENT.test(ch);
+  const from = ch.charCodeAt(0) < 0xdc00 ? pos : pos - 1;
+  return from >= 0 && from + 2 <= state.doc.length && IDENT.test(state.sliceDoc(from, from + 2));
+}
 
 /** The identifier at or right before `pos`. */
 export function identifierAt(state: EditorState, pos: number): { from: number; to: number } | null {
@@ -1315,9 +1323,8 @@ export const toggleCase: Command = (view) => {
     const t = targets[state.selection.ranges.indexOf(r)];
     if (!t) return { range: r };
     const insert = caseOf(state, t.from, t.to, lower);
-    const range = r.empty
-      ? EditorSelection.range(t.from, t.from + insert.length)
-      : EditorSelection.range(r.anchor, r.head);
+    const end = t.from + insert.length;
+    const range = r.anchor > r.head ? EditorSelection.range(end, t.from) : EditorSelection.range(t.from, end);
     return { changes: { from: t.from, to: t.to, insert }, range };
   });
   view.dispatch(state.update(tr, { userEvent: "input.case" }));
@@ -1339,7 +1346,11 @@ export const cycleCase = (
   if (state.readOnly) return false;
   /** The `-`-joined name at or right before `pos`. */
   const nameAt = (pos: number): { from: number; to: number } | null => {
-    const char = (at: number) => at >= 0 && at < state.doc.length && NAME_CHAR.test(state.sliceDoc(at, at + 1));
+    const char = (at: number) => {
+      if (at < 0 || at >= state.doc.length) return false;
+      const line = state.doc.lineAt(at);
+      return NAME_CHAR.test(charAround(line.text, at - line.from));
+    };
     if (!char(pos) && !char(pos - 1)) return null;
     let from = pos;
     let to = pos;

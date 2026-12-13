@@ -1,10 +1,11 @@
-use crate::{Host, Project};
+use crate::{Host, OpenedProject, Project};
 use ide_command::command;
 use ide_core::settings::Settings;
 use ide_core::{IdeEvent, IdeResult, RequestId, TaskId};
 use ide_workspace::settings::SettingsScope;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,6 +25,23 @@ pub struct ProjectInfo {
     pub unity: Option<ide_workspace::unity::UnityProjectInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreal: Option<ide_workspace::unreal::UnrealProjectInfo>,
+    /// Previous and new keys of the drafts carried by this open request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_untitled: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LightEditInfo {
+    settings: Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    carried_untitled: Option<BTreeMap<String, String>>,
+}
+
+impl From<OpenedProject> for LightEditInfo {
+    fn from(opened: OpenedProject) -> Self {
+        Self { settings: opened.project.settings.effective(), carried_untitled: opened.carried_untitled }
+    }
 }
 
 /// The name File › Rename Project… stored in the settings of the project at `root`, read from its
@@ -57,19 +75,29 @@ pub fn info(project: &Project) -> ProjectInfo {
         workspace,
         unity: ide_workspace::unity::detect(&project.root),
         unreal: ide_workspace::unreal::detect(&project.root),
+        carried_untitled: None,
     }
+}
+
+pub fn opened_info(opened: OpenedProject) -> ProjectInfo {
+    let mut info = info(&opened.project);
+    info.carried_untitled = opened.carried_untitled;
+    info
 }
 
 /// Opens `path` in `window` (off the async workers: it touches the disk).
 pub async fn open(host: &Arc<Host>, window: &str, path: &Path) -> IdeResult<Arc<Project>> {
+    Ok(open_with_untitled(host, window, path).await?.project)
+}
+
+pub(crate) async fn open_with_untitled(host: &Arc<Host>, window: &str, path: &Path) -> IdeResult<OpenedProject> {
     let (h, window, path) = (host.clone(), window.to_owned(), path.to_path_buf());
-    host.blocking(move || h.open_project(&window, &path)).await
+    host.blocking(move || h.open_project_with_untitled(&window, &path)).await
 }
 
 #[command(trust = always, desktop_body = async)]
 pub async fn open_project(host: &Arc<Host>, window: &str, path: PathBuf) -> IdeResult<ProjectInfo> {
-    let project = open(host, window, &path).await?;
-    Ok(info(&project))
+    Ok(opened_info(open_with_untitled(host, window, &path).await?))
 }
 
 /// The project open in this window (a settings window: its parent's), if any.
@@ -586,23 +614,30 @@ pub fn set_settings(
     }
     let roots_changed = key == "projectStructure"
         || key.starts_with("projectStructure.")
+        || "languages.java.maven.autoDiscover".starts_with(key)
         || "languages.java.maven.unlinkedProjects".starts_with(key)
         || "languages.java.maven.linkedProjects".starts_with(key)
         || "languages.java.gradle.linkedProjects".starts_with(key);
     // Content roots and excludes (files.exclude, ignored names, excluded folders) reach the
     // index and the watchers without reopening the project (the rescan runs in the background).
     if roots_changed || key == "files" || key.starts_with("files.") {
-        let mut affected = affected();
-        // A workspace open in another window may hold this project: its excluded folders apply there.
-        if roots_changed
-            && project_scope
-            && let Some(own) = &current
-        {
-            affected.extend(host.projects().into_iter().filter(|p| p.member_excludes.read().contains_key(&own.root)));
-        }
+        let affected = affected();
+        // A workspace open in another window may hold this project: its excluded folders apply there,
+        // and that window hears of it only through this event (as when a member is attached).
+        let holders: Vec<_> = match &current {
+            Some(own) if roots_changed && project_scope => {
+                host.projects().into_iter().filter(|p| p.member_excludes.read().contains_key(&own.root)).collect()
+            }
+            _ => Vec::new(),
+        };
         host.runtime.spawn_blocking(move || {
             for project in affected {
                 project.refresh_index_scope();
+            }
+            for project in holders {
+                project.invalidate_scans();
+                project.refresh_index_scope();
+                project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
             }
         });
     }

@@ -216,17 +216,19 @@ impl KotlinBridge {
             let root = self.root.clone();
             let cache = self.cache.clone();
             let settings = self.settings.effective();
-            let has_sources = tokio::task::spawn_blocking(move || {
+            let workspace = tokio::task::spawn_blocking(move || {
                 let model = crate::ops::build::load(&root, &cache, &settings);
-                let enabled = kotlin_bridge::has_kotlin(&root, &model);
-                (model, enabled)
+                let poms = kotlin_bridge::reactor_poms(&root, &model).collect::<Vec<_>>();
+                (model, poms)
             })
             .await;
-            let Ok((mut model, enabled)) = has_sources else { continue };
+            let Ok((mut model, poms)) = workspace else { continue };
             if !self.revision.lock().current(generation) {
                 continue;
             }
-            if !enabled {
+            if poms.is_empty() {
+                self.clear_diagnostics(&mut diagnostics);
+                last_failure.clear();
                 if self.cache.join("kotlin-bridge").exists()
                     && let Err(error) = self.replace(&[], &cancel).await
                 {
@@ -238,10 +240,9 @@ impl KotlinBridge {
                 for old in published.drain(..) {
                     remove_directory(old).await;
                 }
-                self.clear_diagnostics(&mut diagnostics);
-                last_failure.clear();
                 continue;
             }
+            let fallback_pom = || poms.iter().find(|pom| pom.is_file()).map(PathBuf::as_path);
             if let Some(maven) = &mut model.maven {
                 let options = self.options.lock();
                 for module in &mut maven.projects {
@@ -254,14 +255,19 @@ impl KotlinBridge {
                 }
             }
             let Some(bundle) = self.bundle.clone() else {
-                self.failure("Kotlin bridge bundle is unavailable".into(), &mut diagnostics, &mut last_failure);
+                self.failure(
+                    "Kotlin bridge bundle is unavailable".into(),
+                    fallback_pom(),
+                    &mut diagnostics,
+                    &mut last_failure,
+                );
                 continue;
             };
             // Clear entries persisted by an earlier incarnation only before our first build.
             if !initialized {
                 if let Err(error) = self.publish(&[], &cancel).await {
                     if !cancel.is_cancelled() {
-                        self.failure(error.message, &mut diagnostics, &mut last_failure);
+                        self.failure(error.message, fallback_pom(), &mut diagnostics, &mut last_failure);
                     }
                     continue;
                 }
@@ -299,18 +305,22 @@ impl KotlinBridge {
                             // Keep both snapshots until an acknowledged replacement.
                             published.push(directory);
                             if !cancel.is_cancelled() {
-                                self.failure(error.message, &mut diagnostics, &mut last_failure);
+                                self.failure(error.message, fallback_pom(), &mut diagnostics, &mut last_failure);
                             }
                         }
                     }
                 }
                 other => {
-                    let (text, notify) = match other {
-                        Ok(Ok(outcome)) => failed_build(&outcome),
-                        Ok(Err(error)) => (error.message, true),
-                        Err(error) => (error.to_string(), true),
+                    let (text, notify, failed_pom) = match other {
+                        Ok(Ok(outcome)) => {
+                            let (text, notify) = failed_build(&outcome);
+                            (text, notify, outcome.failed_pom)
+                        }
+                        Ok(Err(error)) => (error.message, true, None),
+                        Err(error) => (error.to_string(), true, None),
                     };
-                    self.report(text, notify, &mut diagnostics, &mut last_failure);
+                    let pom = failed_pom.as_deref().filter(|path| path.is_file()).or_else(fallback_pom);
+                    self.report(text, notify, pom, &mut diagnostics, &mut last_failure);
                     remove_directory(directory).await;
                 }
             }
@@ -323,33 +333,42 @@ impl KotlinBridge {
         }
     }
 
-    fn failure(&self, text: String, paths: &mut BTreeSet<PathBuf>, previous: &mut String) {
-        self.report(text, true, paths, previous);
+    fn failure(&self, text: String, pom: Option<&Path>, paths: &mut BTreeSet<PathBuf>, previous: &mut String) {
+        self.report(text, true, pom, paths, previous);
     }
 
-    /// Publishes a failed build in Problems (on `pom.xml`) and, when `notify`, as a
-    /// notification once per distinct message.
-    fn report(&self, text: String, notify: bool, paths: &mut BTreeSet<PathBuf>, previous: &mut String) {
+    /// Publishes a failed build on its reactor POM when it exists. Without a POM,
+    /// the deduplicated notification is the only place to report the failure.
+    fn report(
+        &self,
+        text: String,
+        notify: bool,
+        pom: Option<&Path>,
+        paths: &mut BTreeSet<PathBuf>,
+        previous: &mut String,
+    ) {
         let text = if text.is_empty() { "Kotlin compilation failed".to_owned() } else { text };
         let text = format!("{text}\nJava temporarily uses the last successfully compiled Kotlin API.");
         self.clear_diagnostics(paths);
-        let path = self.root.join("pom.xml");
-        paths.insert(path.clone());
-        self.sink.emit(IdeEvent::Diagnostics {
-            path: path.into(),
-            source: SOURCE.into(),
-            items: vec![Diagnostic {
-                range: Range { start: Pos { line: 0, col: 0 }, end: Pos { line: 0, col: 0 } },
-                severity: Severity::Error,
-                message: text.clone(),
-                source: Some(SOURCE.into()),
-                server: Some(SOURCE.into()),
-                code: None,
-                unnecessary: false,
-                deprecated: false,
-            }],
-        });
-        if notify && previous != &text {
+        let pom = pom.filter(|path| path.is_file());
+        if let Some(path) = pom {
+            paths.insert(path.to_path_buf());
+            self.sink.emit(IdeEvent::Diagnostics {
+                path: path.into(),
+                source: SOURCE.into(),
+                items: vec![Diagnostic {
+                    range: Range { start: Pos { line: 0, col: 0 }, end: Pos { line: 0, col: 0 } },
+                    severity: Severity::Error,
+                    message: text.clone(),
+                    source: Some(SOURCE.into()),
+                    server: Some(SOURCE.into()),
+                    code: None,
+                    unnecessary: false,
+                    deprecated: false,
+                }],
+            });
+        }
+        if (notify || pom.is_none()) && previous != &text {
             self.sink.emit(IdeEvent::Notify {
                 level: NotifyLevel::Error,
                 title: "Kotlin editor compilation failed".into(),
@@ -579,12 +598,68 @@ mod tests {
             range: None,
             code: None,
         };
-        let outcome = |messages| Outcome { projects: Vec::new(), messages, success: false };
+        let outcome = |messages| Outcome { projects: Vec::new(), messages, success: false, failed_pom: None };
         let (text, notify) = failed_build(&outcome(vec![message("No value passed", Some("/p/src/A.kt"))]));
         assert_eq!((text.as_str(), notify), ("No value passed", false));
         let (text, notify) = failed_build(&outcome(vec![message("Plugin not found", None)]));
         assert_eq!((text.as_str(), notify), ("Plugin not found", true));
         assert!(failed_build(&outcome(Vec::new())).1);
+    }
+
+    #[test]
+    fn bridge_failures_do_not_publish_diagnostics_on_a_missing_root_pom() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let pom = root.join("pom.xml");
+        std::fs::create_dir_all(root.join("JavaSource")).unwrap();
+        std::fs::write(root.join("JavaSource/pom.xml"), "<project/>").unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink: SharedSink = Arc::new({
+            let events = events.clone();
+            move |e: IdeEvent| events.lock().push(e)
+        });
+        let lsp =
+            LspManager::new(root.clone(), Arc::new(ide_language::LanguageRegistry::load(None).unwrap()), sink.clone());
+        let bridge = KotlinBridge::new(
+            root,
+            dir.path().join("cache"),
+            &dir.path().join("data"),
+            Arc::new(SettingsStore::load(&dir.path().join("config"), None)),
+            lsp,
+            sink,
+            Arc::new(AtomicBool::new(true)),
+        );
+        let mut paths = BTreeSet::new();
+        let mut previous = String::new();
+        for _ in 0..2 {
+            bridge.failure("jdtls is unavailable".into(), None, &mut paths, &mut previous);
+        }
+        assert!(paths.is_empty());
+        let shown = std::mem::take(&mut *events.lock());
+        assert!(matches!(
+            shown.as_slice(),
+            [IdeEvent::Notify { level: NotifyLevel::Error, body: Some(body), .. }]
+                if body.starts_with("jdtls is unavailable")
+        ));
+
+        std::fs::write(&pom, "<project/>").unwrap();
+        bridge.report("Source error".into(), false, Some(&pom), &mut paths, &mut previous);
+        assert_eq!(paths, BTreeSet::from([pom.clone()]));
+        let shown = std::mem::take(&mut *events.lock());
+        assert!(matches!(
+            shown.as_slice(),
+            [IdeEvent::Diagnostics { source, items, .. }] if source == SOURCE && items.len() == 1
+        ));
+
+        std::fs::remove_file(&pom).unwrap();
+        bridge.report("Source error".into(), false, Some(&pom), &mut paths, &mut previous);
+        assert!(paths.is_empty());
+        let shown = std::mem::take(&mut *events.lock());
+        assert!(matches!(
+            shown.as_slice(),
+            [IdeEvent::Diagnostics { source, items, .. }, IdeEvent::Notify { body: Some(body), .. }]
+                if source == SOURCE && items.is_empty() && body.starts_with("Source error")
+        ));
     }
 
     #[test]

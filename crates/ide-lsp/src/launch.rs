@@ -103,11 +103,27 @@ impl Launcher for ProcessLauncher {
             // A plugin's server: the approved program, unchanged since.
             Some(pin) => Some(pin.verify().map_err(LaunchError::Failed)?.to_path_buf()),
             None => ide_core::tool_path::find_command(&config.command, &search, root)
-                .and_then(|b| resolve_rustup_proxy(&config.command, b, root))
-                .and_then(|b| reject_dead_shim(b, &search, root)),
+                .and_then(|b| resolve_rustup_proxy(&config.command, b, root)),
         };
         let mut env: Vec<(String, String)> = vec![("PATH".into(), search.to_string_lossy().into_owned())];
-        env.extend(config.env.iter().filter(|(k, _)| *k != "PATH").map(|(k, v)| (k.clone(), v.clone())));
+        env.extend(config.env.iter().filter(|(k, _)| !is_path_var(k)).map(|(k, v)| (k.clone(), v.clone())));
+        let binary = if config.pinned.is_none() {
+            binary.and_then(|binary| {
+                #[cfg(windows)]
+                if let Some(resolved) = resolve_mise_shim(&binary, &search, root, &mut env, cancel) {
+                    return Some(resolved);
+                }
+                if cancel.is_cancelled() {
+                    return None;
+                }
+                reject_dead_shim(binary, &search, root)
+            })
+        } else {
+            binary
+        };
+        if cancel.is_cancelled() {
+            return Err(LaunchError::Failed("language server launch cancelled".into()));
+        }
         if let Some(addr) = &config.connect {
             return crate::tcp::connect_or_start(
                 config,
@@ -145,10 +161,85 @@ fn required_env_set(config: &LanguageServerConfig, root: &Path) -> bool {
     })
 }
 
+fn is_path_var(key: &str) -> bool {
+    if cfg!(windows) { key.eq_ignore_ascii_case("PATH") } else { key == "PATH" }
+}
+
+#[cfg(windows)]
+fn resolve_mise_shim(
+    binary: &Path,
+    search: &OsStr,
+    root: &Path,
+    env: &mut Vec<(String, String)>,
+    cancel: &CancellationToken,
+) -> Option<PathBuf> {
+    use ide_core::cli_process::{CliTool, Decoding};
+    use ide_core::version_managers::{MISE, managers_with};
+
+    let parent = binary.parent()?;
+    if !parent.file_name()?.eq_ignore_ascii_case("shims") {
+        return None;
+    }
+    let var = |key: &str| {
+        env.iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, value)| OsString::from(value))
+            .or_else(|| ide_core::process::host_var_os_in(root, key))
+    };
+    let home = var("HOME").or_else(|| var("USERPROFILE")).map(PathBuf::from);
+    let manager = managers_with(&var, home.as_deref()).into_iter().find(|m| m.name == MISE)?;
+    let shims = dunce::canonicalize(manager.shims()).ok()?;
+    if dunce::canonicalize(parent).ok()? != shims {
+        return None;
+    }
+    let mise = ide_core::process::find_executable("mise.exe", search)?;
+    let query = |args: &[&str]| {
+        let mut cmd = std::process::Command::new(&mise);
+        cmd.current_dir(root).envs(env.iter().map(|(k, v)| (k, v))).args(args);
+        let result =
+            CliTool::new("mise", Decoding::Utf8Lossy).run(cmd, std::time::Duration::from_secs(2), Some(cancel)).ok()?;
+        result.success.then_some(result.stdout)
+    };
+    let (program, expanded) = mise_launch_target(binary, &shims, query)?;
+    for (key, value) in expanded {
+        env.retain(|(name, _)| !name.eq_ignore_ascii_case(&key));
+        env.push((key, value));
+    }
+    Some(program)
+}
+
+/// Resolve and apply the shim's project environment before the executable reaches the
+/// normal launcher. Only do this when mise itself would hand down an oversized PATH.
+#[cfg(any(windows, test))]
+fn mise_launch_target(
+    binary: &Path,
+    shims: &Path,
+    query: impl Fn(&[&str]) -> Option<String>,
+) -> Option<(PathBuf, std::collections::BTreeMap<String, String>)> {
+    let expanded: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&query(&["env", "--json"])?).ok()?;
+    let (_, path) = expanded.iter().find(|(key, _)| is_path_var(key))?;
+    if !ide_core::process::exceeds_windows_cmd_limit(OsStr::new(path)) {
+        return None;
+    }
+    let name = binary.file_stem()?.to_str()?;
+    let output = query(&["which", "--", name])?;
+    let target = PathBuf::from(output.trim());
+    if !target.is_absolute() || !target.is_file() || dunce::canonicalize(&target).ok()?.starts_with(shims) {
+        return None;
+    }
+    Some((target, expanded))
+}
+
 /// A configured `PATH` (e.g. a selected toolchain prepended) also resolves the binary; else
 /// the project's (a Nix devshell's language servers), then the IDE's.
 pub(crate) fn server_search_path(config: &LanguageServerConfig, root: &Path) -> OsString {
-    config.env.get("PATH").map(OsString::from).unwrap_or_else(|| search_path_in(root))
+    config
+        .env
+        .get("PATH")
+        .or_else(|| config.env.iter().find(|(key, _)| is_path_var(key)).map(|(_, value)| value))
+        .map(OsString::from)
+        .unwrap_or_else(|| search_path_in(root))
 }
 
 /// What a version manager's shim says when the active version has no such tool.
@@ -304,6 +395,45 @@ pub fn marked_root(project_root: &Path, file: &Path, markers: &[String]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_mise_path_is_applied_at_the_real_batch_launch() {
+        use ide_core::process::exceeds_windows_cmd_limit;
+        let tmp = tempfile::tempdir().unwrap();
+        let shims = tmp.path().join("shims");
+        std::fs::create_dir(&shims).unwrap();
+        let target = tmp.path().join("json-server.cmd");
+        std::fs::write(&target, "@echo off\r\nset PATH\r\n").unwrap();
+        let path = [r"C:\tool", "C:/tool/", r"C:\other"].repeat(400).join(";");
+        assert!(exceeds_windows_cmd_limit(OsStr::new(&path)));
+
+        let shim = shims.join("json-server.exe");
+        assert!(
+            mise_launch_target(&shim, &shims, |args| {
+                assert_eq!(args, ["env", "--json"]);
+                Some(serde_json::json!({"PATH": r"C:\tool"}).to_string())
+            })
+            .is_none()
+        );
+        let (resolved, env) = mise_launch_target(&shim, &shims, |args| match args {
+            ["env", "--json"] => Some(serde_json::json!({"PATH": path, "CUSTOM": "project"}).to_string()),
+            ["which", "--", "json-server"] => Some(format!("{}\n", target.display())),
+            _ => panic!("unexpected mise arguments"),
+        })
+        .unwrap();
+        assert_eq!(resolved, target);
+        assert_eq!(env["PATH"], path);
+        assert_eq!(env["CUSTOM"], "project");
+
+        #[cfg(windows)]
+        {
+            let mut command = std::process::Command::new(resolved);
+            let output = ide_core::process::prepare(command.envs(env)).output().unwrap();
+            assert!(output.status.success());
+            let stdout = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+            assert!(stdout.lines().any(|line| line == r"path=c:\tool;c:\other"), "{stdout}");
+        }
+    }
 
     #[test]
     fn root_detection() {

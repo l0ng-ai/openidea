@@ -8,6 +8,7 @@ import type {
   AgentCliInstallResult,
   AgentCliOffer,
   AgentCliUpdateResult,
+  AgentExecutables,
   AgentLoginEvent,
   AgentModelCatalog,
   AgentProvider,
@@ -47,6 +48,8 @@ export interface CommandsBackend {
   setAdditionalArgs(id: string, args: string[]): Promise<void>;
   setEnv(id: string, env: Record<string, string>): Promise<void>;
   chooseExecutable(title: string, current?: string, location?: "desktop"): Promise<string | null>;
+  /** The installs agent `id`'s Executable can choose; probes each one's `--version`. */
+  executables?(id: string): Promise<AgentExecutables>;
   saveCustom(input: CustomAgentInput): Promise<void>;
   removeCustom(id: string): Promise<void>;
   importAcp(text: string): Promise<AcpImportOutcome[]>;
@@ -95,6 +98,7 @@ export const tauriCommands: CommandsBackend = {
     const picked = await open({ title, defaultPath: current || undefined, directory: false, multiple: false });
     return typeof picked === "string" ? picked : null;
   },
+  executables: (id) => call(commands.agentExecutables(id)),
   set: async (id, command) => {
     await call(commands.agentSetCommand(id, command));
   },

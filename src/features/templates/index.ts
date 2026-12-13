@@ -12,7 +12,6 @@ import {
   hasRunConfiguration,
   type MenuGroupContext,
 } from "@/workbench/contributions";
-import { activateSettingsPages } from "./settingsPages";
 import {
   insertLiveTemplate,
   saveAsLiveTemplate,
@@ -283,7 +282,6 @@ export function activate(): () => void {
     ]),
     registerFileTemplateActions(),
     registerNewMenuGroups(),
-    activateSettingsPages(),
     syncTemplatesFromStorage(),
     watchTemplateProject(),
   ];

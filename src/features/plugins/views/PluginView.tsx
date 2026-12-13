@@ -12,7 +12,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type UIEvent as ReactUIEvent,
@@ -37,8 +36,14 @@ import {
   type MenuItem,
 } from "@/ui";
 import { pluginsBackend, webSchemeUrl } from "../backend";
-import { subscribeTheme, themeKey } from "@/platform/themeWatch";
-import { FRAME_HOST_PATH, FRAME_TAG, frameDocument, frameTheme, frameThemeMessage } from "./frame";
+import {
+  FRAME_HOST_PATH,
+  FRAME_TAG,
+  frameDocument,
+  frameTheme,
+  frameThemeMessage,
+  useFrameThemeUpdates,
+} from "./frame";
 import { localizeView, usePluginT } from "../pluginText";
 import { currentViewLocation, onViewMessage, useViewLocation, useViewRevision } from "./viewStore";
 import { ServicePane } from "./ServicePane";
@@ -753,12 +758,11 @@ function HtmlBody({
   // In the app the document is written into a page of the plugin scheme: a `srcdoc` frame
   // would inherit the workbench's CSP, which blocks the document's inline scripts.
   const host = isTauri() ? webSchemeUrl(FRAME_HOST_PATH) : null;
-  const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
   const postTheme = useCallback(
     () => frame.current?.contentWindow?.postMessage(frameThemeMessage(frameTheme()), "*"),
     [],
   );
-  useEffect(postTheme, [theme, postTheme]);
+  useFrameThemeUpdates(postTheme);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {

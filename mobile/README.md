@@ -29,4 +29,6 @@ Android installs an APK over an older one only when its version is higher, so ea
 
 To upload from a Mac signed in to the team in Xcode: `mobile/scripts/testflight.sh` (`--no-upload` exports a signed `.ipa`, `--unsigned` only archives).
 
+Starting in April 2027, App Store Connect requires the iOS 27 SDK or later for TestFlight and App Store uploads (ITMS-90725). Before then, select Xcode 27 or later on the release Mac and the iOS CI runner. Check both with `xcodebuild -version` and `xcrun --sdk iphoneos --show-sdk-version`.
+
 The workflow reads the repository secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` (an App Store Connect API key with the App Manager role) and `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and the variable `ANDROID_CERT_SHA256` (the release key certificate's SHA-256, lowercase hex without colons).

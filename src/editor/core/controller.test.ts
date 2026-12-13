@@ -315,6 +315,37 @@ describe("EditorController", () => {
     expect(ctrl.activePath()).toBe("/p/b.ts");
   });
 
+  it("gives a tab opened under another spelling of a path the same document under its own path", async () => {
+    const backend = createMemoryBackend({ "/p/lib/a.ts": "one\n" });
+    const open = backend.open.bind(backend);
+    // The host resolves the link to the file it opened first.
+    vi.spyOn(backend, "open").mockImplementation((path) => open(path === "/p/app/a.ts" ? "/p/lib/a.ts" : path));
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openFile("/p/lib/a.ts", { focus: false });
+    const real = ctrl.activeSlot!;
+    await ctrl.openFile("/p/app/a.ts", { focus: false });
+    const linked = ctrl.activeSlot!;
+    expect(real).not.toBe(linked);
+    expect(real.model).toBe(linked.model);
+    expect(backend.docs.get(real.model.doc)?.refs).toBe(1);
+    real.dispatchLocal({ changes: { from: 0, insert: "two " }, userEvent: "input.type" });
+    expect(linked.currentState().doc.toString()).toBe("two one\n");
+    expect(useDocMeta.getState()["/p/app/a.ts"]?.dirty).toBe(true);
+    expect(ctrl.activeInput()?.path).toBe("/p/app/a.ts");
+    // Commands on the editor see the document's path, as before.
+    expect(ctrl.activePath()).toBe(linked.ctx.path);
+    // A comparison window hands the document over: the link's tab already shows it.
+    const tabs = () => Object.values(useTabs.getState().panes).flatMap((p) => p.tabs).length;
+    const before = tabs();
+    expect(await ctrl.adoptDocument("/p/lib/a.ts", real.model.doc)).toBe(real.model.doc);
+    await ctrl.closeInput(fileKey("/p/lib/a.ts"));
+    expect(await ctrl.adoptDocument("/p/lib/a.ts", linked.model.doc)).toBe(linked.model.doc);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(tabs()).toBe(before - 1);
+    expect(findTab(useTabs.getState(), fileKey("/p/lib/a.ts"))).toBeNull();
+  });
+
   it("drops a handed-over document when the project changes while it opens", async () => {
     const backend = createMemoryBackend({ "/p/a.ts": "one\n" });
     // The comparison window's reference, with changes.
@@ -346,6 +377,23 @@ describe("EditorController", () => {
     setProjectViewLead({ path: "/p/src", dir: true });
     await ctrl.openInput({ kind: "agent-session", key: "task" });
     expect(useProjectViewLead.getState().lead).toBeNull();
+  });
+
+  it("only reports reopening the active tab to listeners that ask for it", async () => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one" }));
+    ctrl.start();
+    const change = vi.fn();
+    const reveal = vi.fn();
+    const off = ctrl.onActiveInputChange(change);
+    const stop = ctrl.onActiveInputChange(reveal, { includeReselect: true });
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    expect(change).toHaveBeenCalledOnce();
+    expect(reveal).toHaveBeenCalledTimes(2);
+    stop();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    expect(reveal).toHaveBeenCalledTimes(2);
+    off();
   });
 
   it("copies an open file's unsaved buffer without saving or retargeting its source", async () => {
@@ -1311,6 +1359,45 @@ describe("editor action when clauses", () => {
 });
 
 describe("non-file tabs and split panes in Back / Forward", () => {
+  it("keeps the restored caret when a Vim editor regains focus", async () => {
+    const from = "/p/caller.ts";
+    const to = "/p/callee.ts";
+    const source = "import { callee } from './callee';\n\n    callee(123);\n    callee(456);\n";
+    const controller = (ctrl = new EditorController(
+      createMemoryBackend({ [from]: source, [to]: "export function callee(arg: number) {}" }),
+    ));
+    controller.start();
+    onTestFinished(registerEditorContribution({ id: "vim-jumps", extensions: vimExtension }));
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    onTestFinished(() => host.remove());
+    const mount = () => {
+      const slot = controller.activeSlot!;
+      const view = slot.mount(host);
+      controller.onMounted(slot);
+      view.focus();
+      return { slot, view };
+    };
+    const nextFrame = () => new Promise(requestAnimationFrame);
+
+    await controller.openFile(from);
+    const { slot: caller, view } = mount();
+    view.dispatch({ selection: { anchor: view.state.doc.line(3).from + 7 }, userEvent: "select.pointer" });
+    view.dispatch({ selection: { anchor: view.state.doc.line(4).from + 8 }, userEvent: "select.pointer" });
+    await controller.openFile(to, { selection: { line: 0, col: 16 } });
+    caller.unmount();
+    const { slot: callee } = mount();
+    await nextFrame();
+
+    await controller.back();
+    callee.unmount();
+    mount();
+    await nextFrame();
+    await nextFrame();
+    expect(controller.activePath()).toBe(from);
+    expect(caller.caret()).toMatchObject({ line: 3, col: 8 });
+  });
+
   it("skips Vim-only motion when walking IDE Back and Forward", async () => {
     const text = Array.from({ length: 8 }, (_, index) => `line ${index}`).join("\n");
     const controller = (ctrl = new EditorController(createMemoryBackend({ "/p/a.txt": text, "/p/b.txt": text })));

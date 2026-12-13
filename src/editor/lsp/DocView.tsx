@@ -25,6 +25,7 @@ import {
   editDocSource,
   linkSignatureTypes,
   moveDocPopupToWindow,
+  prepareDocSignature,
   type DocHistory,
   type DocHost,
   type HoverDoc,
@@ -214,7 +215,7 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
           contentRef={contentRef}
           className={clsx(styles.docBody, selectableText)}
           build={() => {
-            const dom = renderMarkup(entry.markup, entry.language, docLinkHandler(host));
+            const dom = renderMarkup(entry.markup, entry.language, docLinkHandler(host), prepareDocSignature);
             linkSignatureTypes(dom, host, entry);
             return dom;
           }}

@@ -49,6 +49,7 @@ import {
   targetLabel,
   toggleSeparateProceduresAndFunctions,
   toggleShowTableComments,
+  toggleShowTableSizes,
   useDatabase,
   withConnection,
   removeSources,
@@ -900,6 +901,11 @@ export function registerDatabaseTreeActions(): () => void {
       id: "db.showTableComments",
       title: "Show Table Comments",
       run: toggleShowTableComments,
+    }),
+    tree({
+      id: "db.showTableSizes",
+      title: "Show Table Sizes",
+      run: toggleShowTableSizes,
     }),
     tree({
       id: "db.selectOpened",

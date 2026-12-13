@@ -326,6 +326,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "SNAPSHOT",
       "-U",
       "Importing",
+      "Discover Maven projects automatically",
       "Automatically download sources",
     ],
     component: MavenPage,

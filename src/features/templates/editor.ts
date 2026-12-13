@@ -50,6 +50,7 @@ import { expandEmmetAtCaret } from "./emmet/editor";
 import { hasEmmet, loadEmmet } from "./emmet/model";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import { applySnippet, escapeSnippet, nextLiveSnippetField, snippetFieldMoved } from "@/editor/core/cm/linkedSnippet";
+import { charAround } from "@/platform/codePoints";
 
 export interface TemplateDocInfo {
   path: string;
@@ -620,7 +621,8 @@ export function expandPostfixAtCaret(view: EditorView): boolean {
   const sel = view.state.selection.main;
   if (!sel.empty || !usePostfixSettings.getState().expandWithTab) return false;
   // `obj.var|iant`: the caret is inside a longer name, not after a template key.
-  if (/[\p{L}\p{N}_$]/u.test(view.state.sliceDoc(sel.head, sel.head + 1))) return false;
+  const line = view.state.doc.lineAt(sel.head);
+  if (/[\p{L}\p{N}_$]/u.test(charAround(line.text, sel.head - line.from))) return false;
   const found = postfixAt(view.state, sel.head);
   if (!found || !found.target.key) return false;
   const t = found.templates.find((x) => x.key === found.target.key);

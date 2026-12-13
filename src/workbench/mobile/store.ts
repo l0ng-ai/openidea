@@ -112,10 +112,13 @@ export function installMobileShellFollow(): () => void {
       return;
     }
     let open = new Set((editor.openTabs?.() ?? []).map((t) => t.input.key));
-    offEditor = editor.onActiveInputChange((input) => {
-      if (input && !closing) pushEditor(input.key, !open.has(input.key));
-      open = new Set((editor.openTabs?.() ?? []).map((t) => t.input.key));
-    });
+    offEditor = editor.onActiveInputChange(
+      (input) => {
+        if (input && !closing) pushEditor(input.key, !open.has(input.key));
+        open = new Set((editor.openTabs?.() ?? []).map((t) => t.input.key));
+      },
+      { includeReselect: true },
+    );
   };
   follow();
   return () => {

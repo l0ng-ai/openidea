@@ -323,7 +323,13 @@ function PairScreen({
     );
   }
   return (
-    <div className={styles.center}>
+    <form
+      className={styles.center}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!busy && code.trim()) pair();
+      }}
+    >
       <Icon name="mobile" size={32} />
       <h1 className={styles.title}>
         <T>Pair with Your Computer</T>
@@ -340,6 +346,7 @@ function PairScreen({
         onChange={(e) => setCode(e.target.value)}
         placeholder="openidea-pair:…"
         aria-label={t("Pairing code")}
+        enterKeyHint="go"
         autoCapitalize="off"
         autoCorrect="off"
         spellCheck={false}
@@ -349,7 +356,7 @@ function PairScreen({
           {failed}
         </p>
       )}
-      <Button variant="primary" disabled={busy || !code.trim()} onClick={() => pair()}>
+      <Button type="submit" variant="primary" disabled={busy || !code.trim()}>
         {busy ? <T>Pairing…</T> : <T>Pair</T>}
       </Button>
       <Button disabled={busy} onClick={scan}>
@@ -360,7 +367,7 @@ function PairScreen({
           <T>Cancel</T>
         </Button>
       )}
-    </div>
+    </form>
   );
 }
 

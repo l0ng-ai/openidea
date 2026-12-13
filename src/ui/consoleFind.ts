@@ -1,3 +1,5 @@
+import { charAround } from "@/platform/codePoints";
+
 /**
  * Find in console output (Run, Debug): every occurrence in every line, with IDEA's
  * Match Case / Words / Regex options. Matches carry the line's stable id so the
@@ -41,7 +43,7 @@ const REGEX_SPECIALS = /[.*+?^${}()|[\]\\]/g;
 const WORD_CHAR = /[\p{L}\p{N}_$]/u;
 
 function wholeWord(text: string, start: number, end: number): boolean {
-  return !WORD_CHAR.test(text[start - 1] ?? "") && !WORD_CHAR.test(text[end] ?? "");
+  return !WORD_CHAR.test(charAround(text, start - 1)) && !WORD_CHAR.test(charAround(text, end));
 }
 
 /** All matches of `query` in `lines`, in document order. */
@@ -67,9 +69,10 @@ export function findInLines(
     while ((found = re.exec(text))) {
       const start = found.index;
       const end = start + found[0].length;
-      // Empty matches (e.g. `x*`) would otherwise loop forever.
+      // Empty matches (e.g. `x*`) would otherwise loop forever. Step a whole code point: with the `u` flag a
+      // lastIndex inside a surrogate pair snaps back to the pair's start.
       if (end === start) {
-        re.lastIndex = start + 1;
+        re.lastIndex = start + ((text.codePointAt(start) ?? 0) > 0xffff ? 2 : 1);
         continue;
       }
       if (options.wholeWord && !wholeWord(text, start, end)) continue;

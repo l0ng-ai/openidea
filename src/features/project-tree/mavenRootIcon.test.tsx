@@ -104,13 +104,14 @@ const iconOf = (path: string) =>
   document.querySelector(`[data-project-path="${path}"]`)?.getAttribute("data-project-icon");
 
 describe("external Maven roots in the project tree", () => {
-  it("uses the Maven module folder icon for linked roots and drops them when they are unlinked", async () => {
+  it("uses the generic module icon for linked roots and drops them when they are unlinked", async () => {
     render(<ProjectView />);
     const tree = screen.getByRole("tree", { name: "Project" });
-    await waitFor(() => expect(iconOf(ROOT)).toBe("maven-module"));
+    // Every module — the main root and linked roots alike — shows the generic module glyph.
+    await waitFor(() => expect(iconOf(ROOT)).toBe("module"));
     for (const path of LINKED) {
       expect(within(tree).getByText(path.slice(path.lastIndexOf("/") + 1))).toBeInTheDocument();
-      expect(iconOf(path)).toBe("maven-module");
+      expect(iconOf(path)).toBe("module");
     }
     // A plain content root stays a folder. It is not a Maven project.
     expect(iconOf(NOTES)).toBe("module");
@@ -119,7 +120,7 @@ describe("external Maven roots in the project tree", () => {
     act(() => useBuildModel.setState({ root: ROOT, model: backend.model, gradleOffline: false }));
     await waitFor(() => expect(document.querySelector(`[data-project-path="${LINKED[0]}"]`)).toBeNull());
     for (const path of LINKED) expect(document.querySelector(`[data-project-path="${path}"]`)).toBeNull();
-    expect(iconOf(ROOT)).toBe("maven-module");
+    expect(iconOf(ROOT)).toBe("module");
     expect(iconOf(NOTES)).toBe("module");
   });
 });

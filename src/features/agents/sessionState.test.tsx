@@ -61,6 +61,7 @@ const backend = vi.hoisted(() => ({
     title: string;
     cwd: string | null;
     updatedMs: number;
+    createdMs?: number | null;
     inUse?: boolean;
   }>,
   imported: [] as Array<[string, string]>,
@@ -2925,6 +2926,55 @@ describe("sessions from other apps", () => {
     expect(state.external.map((e) => e.sessionId)).toEqual(["thread-1"]);
   });
 
+  it("windows the history popup's sessions behind a Show more button", async () => {
+    backend.external = Array.from({ length: 120 }, (_, i) => ({
+      provider: "claude",
+      sessionId: `s${i}`,
+      title: `Session ${i}`,
+      cwd: "/work/app",
+      updatedMs: 0,
+    }));
+    await openHistory();
+    expect(screen.getByText("Session 49")).toBeInTheDocument();
+    expect(screen.queryByText("Session 50")).toBeNull();
+    const more = screen.getByRole("button", { name: "Show more" });
+    await act(async () => {
+      fireEvent.click(more);
+    });
+    expect(screen.getByText("Session 50")).toBeInTheDocument();
+    expect(document.activeElement?.parentElement).toContainElement(screen.getByText("Session 50"));
+    expect(screen.getByText("Session 99")).toBeInTheDocument();
+    expect(screen.queryByText("Session 100")).toBeNull();
+    await act(async () => {
+      fireEvent.click(more);
+    });
+    expect(screen.getByText("Session 100")).toBeInTheDocument();
+    expect(document.activeElement?.parentElement).toContainElement(screen.getByText("Session 100"));
+    expect(screen.getByText("Session 119")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("lists where and when a session ran in its row tooltip", async () => {
+    const created = Date.parse("2026-01-02T03:04:05Z");
+    const updated = Date.parse("2026-02-03T06:07:08Z");
+    backend.external = [
+      {
+        provider: "claude",
+        sessionId: "abc",
+        title: "Login fix",
+        cwd: "/work/app",
+        updatedMs: updated,
+        createdMs: created,
+      },
+    ];
+    await openHistory();
+    const row = screen.getByText("Login fix").closest("[data-tooltip]")!;
+    expect(row.getAttribute("data-tooltip")).toContain("Login fix");
+    expect(row.getAttribute("data-tooltip")).toContain("/work/app");
+    expect(row.getAttribute("data-tooltip")).toContain(new Date(created).toLocaleString());
+    expect(row.getAttribute("data-tooltip")).toContain(new Date(updated).toLocaleString());
+  });
+
   it("shows listing errors instead of the section", async () => {
     backend.externalError = "no home";
     await openHistory();
@@ -3021,6 +3071,7 @@ describe("batch import", () => {
     title,
     cwd: null,
     updatedMs: 0,
+    createdMs: null,
     inUse: false,
     forkable: true,
   });
@@ -3156,6 +3207,7 @@ describe("import sessions dialog", () => {
     title: "Fix flaky test",
     cwd: "/work/api",
     updatedMs: 0,
+    createdMs: null,
     inUse: false,
     forkable: true,
   };
@@ -3443,8 +3495,8 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     expect(
       row(/Login fix/)
-        .querySelector("[title]")
-        ?.getAttribute("title"),
+        .querySelector("[data-tooltip]")
+        ?.getAttribute("data-tooltip"),
     ).toBe("Login fix\n/work/app");
   });
 

@@ -18,6 +18,7 @@
     "src/editor/core/cm/django/parser*.ts",
     "src/editor/core/cm/freemarker/parser*.ts",
     "plugins/themes.md",
+    "src-tauri/linux/openidea.desktop.hbs",
     "pnpm-lock.yaml",
     "**/*.toml",
     "fixtures",

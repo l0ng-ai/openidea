@@ -16,18 +16,17 @@
  * - uses the clipboard, when the plugin was granted `clipboard`;
  * - passes on IDE shortcuts it doesn't handle itself (Save, Close…).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tx } from "@/platform/i18n";
 import { dispatchForwardedKey } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
-import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { EmptyState, Spinner } from "@/ui";
 import { editorService, registerFontZoomSurface } from "@/workbench/contributions";
 import { notifyFocusElement } from "@/workbench/focus";
 import { ToolWindowCornerActions, useOwnToolWindowHeader } from "@/workbench/toolwindows/ToolWindows";
 import { pluginsBackend, type FileFilter } from "../backend";
 import { errorText, usePlugins } from "../store";
-import { FRAME_TAG, HEADERLESS_CORNER_INSET, frameTheme, frameThemeMessage } from "./frame";
+import { FRAME_TAG, HEADERLESS_CORNER_INSET, frameTheme, frameThemeMessage, useFrameThemeUpdates } from "./frame";
 import { syncContentTabSession } from "./contentEditor";
 import {
   PLUGIN_CONTENT_EDITOR_KIND,
@@ -388,8 +387,7 @@ export function WebView({
     }
     post(frameThemeMessage(t));
   }, [ownHeader, post]);
-  const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
-  useEffect(postTheme, [theme, postTheme]);
+  useFrameThemeUpdates(postTheme);
 
   // The document's changes made elsewhere.
   useEffect(() => document?.subscribe((state) => post({ document: state })), [document, post]);
@@ -642,8 +640,23 @@ export function WebView({
       } | null;
       if (m?.tag !== FRAME_TAG) return;
       if (m.focus === true) {
-        const host = frame.current.ownerDocument;
-        if (host.activeElement === frame.current && host.hasFocus()) notifyFocusElement(frame.current);
+        const tryNotify = (): boolean => {
+          const f = frame.current;
+          if (!f) return true;
+          const host = f.ownerDocument;
+          if (host.activeElement === f && host.hasFocus()) {
+            notifyFocusElement(f);
+            return true;
+          }
+          return false;
+        };
+        // WebKit can fire iframe `pointerdown` slightly before updating `host.activeElement`;
+        // retry on the microtask and next frame while keeping the `activeElement` guard intact.
+        if (!tryNotify()) {
+          queueMicrotask(() => {
+            if (!tryNotify()) requestAnimationFrame(() => void tryNotify());
+          });
+        }
       } else if (m.key && typeof m.key === "object") {
         // A shortcut the page didn't handle: as if pressed on the frame, for the IDE's keymap. The
         // page can post one at any time and can take the focus, but it cannot fake the user's own
@@ -651,6 +664,7 @@ export function WebView({
         const host = frame.current.ownerDocument;
         const activation = host.defaultView?.navigator.userActivation;
         if (host.activeElement !== frame.current || !host.hasFocus() || (activation && !activation.isActive)) return;
+        notifyFocusElement(frame.current);
         const k = m.key as KeyboardEventInit;
         const init: KeyboardEventInit = {};
         for (const f of ["key", "code"] as const) if (typeof k[f] === "string") init[f] = k[f];

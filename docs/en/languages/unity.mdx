@@ -118,6 +118,37 @@ Unity calls messages such as `Awake`, `Start`, `Update`, `OnCollisionEnter` and 
 
 If Unity messages are greyed out, search a generated `.csproj` for `Microsoft.Unity.Analyzers`. If it isn't there, install the Unity extension in VS Code and regenerate the project files (see [above](#generate-the-c-project-files)).
 
+## Control the Unity Editor
+
+With the OpenIDEA package for Unity, the IDE can refresh, play, pause and step the Unity Editor that has the project open.
+
+1. Add the package. When the project does not have it, the top of the Unity pane offers **Add Package**; **Add or Update OpenIDEA Package** in **Find Action…** and in the menu of the toolbar's Unity icon does the same. It adds one line to `Packages/manifest.json`, which you can undo and should commit with the project, and Unity downloads the package when you switch to its window. Unity needs [Git](https://git-scm.com) on `PATH` for this.
+
+   Version 1.1.0 or later is needed; version 1.0.0 cannot be controlled. For an older version added by its git URL, the pane offers **Update Package**. A package in the project's `Packages` folder, from a `file:` path, a fork or an untagged revision is left as it is. In Restricted Mode, the IDE offers nothing.
+
+   To add it in Unity instead, open **Window › Package Manager**, click **+**, choose **Install package from git URL…** and enter:
+
+   ```text
+   https://github.com/l0ng-ai/openidea-unity.git#v1.1.0
+   ```
+
+2. Choose OpenIDEA under **External Script Editor** in Unity's **External Tools** preferences. The package accepts commands only while OpenIDEA is selected.
+
+The main toolbar of a Unity project shows these controls next to the run widget:
+
+| Control                      | What it does                                                                                                                                                                           |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Play or Stop in Unity**    | Enters or leaves Play mode. It is off while the scripts have compile errors.                                                                                                           |
+| **Pause or Resume in Unity** | Pauses or resumes Play mode.                                                                                                                                                           |
+| **Step One Frame in Unity**  | Advances Play mode by one frame and pauses.                                                                                                                                            |
+| Unity icon                   | Shows with a green dot that the IDE is connected. Its menu has **Refresh Unity Assets**, which saves all files and has Unity import changes and compile, and opens the Unity settings. |
+
+The buttons follow Unity, also when you press Play there. They turn off for a moment while Unity reloads scripts and come back by themselves. When they stay off, point at one to see why. All of these are actions: run them from **Find Action…**, or give them shortcuts in **Settings › Keymap**.
+
+After you save a file under `Assets` or `Packages`, the IDE has Unity refresh. Unity's own **Auto Refresh** preference still applies: with it off, only **Refresh Unity Assets** refreshes. To turn the refresh after saving off, clear **Refresh Unity assets after saving a file** in **Settings › Languages & Frameworks › Unity**.
+
+The package listens on the loopback interface only, so other computers cannot control Unity. In [remote development](/en/guide/remote/ssh), the IDE controls the Unity Editor that runs on the remote host.
+
 ## Debugging
 
 OpenIDEA attaches to a running Unity Editor with the [Unity debugger](https://github.com/Unity-Technologies/vscode-unity-debug) (`unity-debug`).

@@ -224,8 +224,9 @@ export function commitsAll(
   lists: ChangelistState,
   checks: ReadonlyMap<string, CheckState>,
   allowCommitAll: boolean,
+  includeByDefault = workflowSettings().vcs.commit.includeChangesByDefault,
 ): boolean {
   const vcs = useVcs.getState();
-  const inclusion = inclusionChecks(status, root, lists, checks, true, allowCommitAll);
+  const inclusion = inclusionChecks(status, root, lists, checks, true, allowCommitAll, includeByDefault);
   return status.some((f) => hasIndex(f.path, vcs) && inclusion.get(f.path) === "all");
 }

@@ -951,8 +951,14 @@ impl IndexData {
         {
             self.key_scans += 1;
         }
-        let doomed: Vec<PathBuf> =
-            self.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).cloned().collect();
+        // An atomic save often removes just one temporary path. Compare components
+        // once per file instead of hashing every ancestor up to the filesystem root.
+        let doomed: Vec<PathBuf> = if dirs.len() == 1 {
+            let dir = dirs.iter().next().unwrap();
+            self.by_path.keys().filter(|p| p.starts_with(dir)).cloned().collect()
+        } else {
+            self.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).cloned().collect()
+        };
         doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
     }
 
@@ -1156,6 +1162,25 @@ mod tests {
         d.remove_trees(&path_set(&["/r/a"]));
         assert!(d.dirs.is_empty());
         assert_consistent(&d);
+    }
+
+    #[test]
+    fn remove_one_tree_matches_ancestor_lookup() {
+        let paths = ["a/x.rs", "a/b/y.rs", "ab/z.rs", "a-b/z.rs", "top.rs", "中文/a.rs"];
+        for dir in ["/r/a", "/r/a/", "/r/./a/b", "/r/top.rs", "/r/missing", "/r/中文", "/r"] {
+            let mut d = IndexData::default();
+            for path in paths {
+                insert(&mut d, path, 1);
+            }
+            let dirs = path_set(&[dir]);
+            let mut expected: Vec<_> =
+                d.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).cloned().collect();
+            let mut removed = d.remove_trees(&dirs);
+            expected.sort();
+            removed.sort();
+            assert_eq!(removed, expected, "{dir}");
+            assert_consistent(&d);
+        }
     }
 
     #[test]

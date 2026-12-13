@@ -260,7 +260,7 @@ impl Default for GitSettings {
             annotate: GitAnnotateSettings::default(),
             inline_blame: false,
             inline_blame_clickable: true,
-            show_branch_in_project_view: false,
+            show_branch_in_project_view: true,
             sync_branch_operations: true,
             executable: String::new(),
             clone_submodules: true,
@@ -468,6 +468,34 @@ pub struct DatabaseSettings {
     /// Languages & Frameworks › SQL Resolution Scopes: the data source SQL in a file or folder
     /// resolves against (completion, inspections, navigation), most specific path first.
     pub resolution_scopes: Vec<SqlResolutionScope>,
+    pub global_sql_dialect: Option<SqlFileDialect>,
+    pub project_sql_dialect: Option<SqlFileDialect>,
+    pub sql_dialect_rules: Vec<SqlDialectRule>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SqlFileDialect {
+    Generic,
+    Oracle,
+    Postgres,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SqlDialectRuleKind {
+    File,
+    Directory,
+    Pattern,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlDialectRule {
+    pub kind: SqlDialectRuleKind,
+    #[serde(rename = "match")]
+    pub matcher: String,
+    pub dialect: Option<SqlFileDialect>,
 }
 
 /// Database › Query Output: where SQL results open.
@@ -847,6 +875,14 @@ mod tests {
         let off: GitSettings = serde_json::from_str(r#"{"cloneSubmodules":false}"#).unwrap();
         assert!(missing.clone_submodules);
         assert!(!off.clone_submodules);
+    }
+
+    #[test]
+    fn project_view_branches_default_on_and_keep_an_explicit_opt_out() {
+        let missing: GitSettings = serde_json::from_str("{}").unwrap();
+        let off: GitSettings = serde_json::from_str(r#"{"showBranchInProjectView":false}"#).unwrap();
+        assert!(missing.show_branch_in_project_view);
+        assert!(!off.show_branch_in_project_view);
     }
 
     #[test]

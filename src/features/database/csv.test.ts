@@ -11,6 +11,7 @@ import {
   applyCsvChange,
 } from "./csv";
 import { csvCellAt, detectDelimiter, looksLikeHeader, parseCsv } from "./csv";
+import { toCsv } from "./model";
 
 const BOM = String.fromCharCode(0xfeff);
 
@@ -23,6 +24,38 @@ describe("csv", () => {
     // .tsv is always tab-separated, even when commas split more.
     expect(detectDelimiter("a,b,c\td\n", "x.tsv")).toBe("\t");
     expect(detectDelimiter("one column\nvalue\n", "x.csv")).toBe(",");
+  });
+
+  it.each(["\n", "\r\n"])("keeps quoted empty records aligned with cells using %j", (eol) => {
+    const text = ["name", "", '""', "Bob", '""'].join(eol);
+    const table = parseCsv(text, "people.csv");
+    expect(table.rows).toEqual([[""], ["Bob"], [""]]);
+    const offset = text.indexOf("Bob");
+    expect(csvCellAt(text, table.delimiter, offset)).toEqual({ record: 2, col: 0 });
+    expect(csvCellAt(text, table.delimiter, text.length)).toEqual({ record: 3, col: 0 });
+    const bob = table.rows.findIndex(([name]) => name === "Bob") + 1;
+    const field = csvFieldRange(text, table.delimiter, bob, 0)!;
+    expect(applyCsvChange(text, { ...field, insert: "Bobby" })).toBe(text.replace("Bob", "Bobby"));
+    const added = applyCsvChange(text, csvAddRow(text, table.delimiter, 1));
+    expect(parseCsv(added, "people.csv").rows).toEqual([[""], ["Bob"], [""], [""]]);
+  });
+
+  it("detects the delimiter even when most records are quoted empty fields", () => {
+    const table = parseCsv('id;name\n1;Alice\n""\n""\n""\n', "people.csv");
+    expect(table.delimiter).toBe(";");
+    expect(table.rows).toEqual([
+      ["1", "Alice"],
+      ["", ""],
+      ["", ""],
+      ["", ""],
+    ]);
+  });
+
+  it.each([false, true])("round-trips single-field CSV records with trailing CRLF: %j", (trailing) => {
+    const rows = [[""], ['line one\r\nline two, "quoted"'], [""]];
+    const text = toCsv(["name"], rows);
+    expect(text).toBe('name\r\n""\r\n"line one\r\nline two, ""quoted"""\r\n""');
+    expect(parseCsv(text + (trailing ? "\r\n" : ""), "x.csv").rows).toEqual(rows);
   });
 
   it("takes the first row as the header only when it looks like one", () => {
@@ -144,6 +177,27 @@ describe("row and column edits", () => {
     expect(apply(text, csvDeleteRows(text, ",", [1]))).toBe("a,b,c\n4,5\n");
     expect(apply(text, csvDeleteRows(text, ",", [2, 0]))).toBe('1,"x,y",3\n\n');
   });
+  it.each([1, 2])("inserts and deletes records around a quoted empty row at width %j", (width) => {
+    const header = width === 1 ? "name" : "name,note";
+    const multiline = width === 1 ? '"two\r\nlines"' : '"two\r\nlines",note';
+    const last = width === 1 ? "last" : "last,";
+    const source = [header, '""', "", multiline, last, ""].join("\r\n");
+    const table = parseCsv(source, "x.csv");
+    expect(table.columns).toHaveLength(width);
+    expect(table.rows).toHaveLength(3);
+    const inserted = apply(source, csvAddRow(source, table.delimiter, width, 1));
+    expect(parseCsv(inserted, "x.csv").rows).toEqual([
+      table.rows[0],
+      Array<string>(width).fill(""),
+      table.rows[1],
+      table.rows[2],
+    ]);
+    const removed = apply(inserted, csvDeleteRows(inserted, table.delimiter, [2]));
+    expect(parseCsv(removed, "x.csv").rows).toEqual(table.rows);
+    expect(apply(source, csvDeleteRows(source, table.delimiter, [2]))).toBe([header, '""', "", last, ""].join("\r\n"));
+    const field = csvFieldRange(source, table.delimiter, 3, 0)!;
+    expect(apply(source, { ...field, insert: "edited" })).toBe(source.replace("last", "edited"));
+  });
   it("adds a column after another, named in the header record", () => {
     expect(apply(text, csvAddColumn(text, ",", 1, "new"))).toBe('a,b,new,c\n1,"x,y",,3\n\n4,5,\n');
     // Past the end of a short record the column is already implied.
@@ -153,6 +207,12 @@ describe("row and column edits", () => {
     expect(apply(text, csvDeleteColumns(text, ",", [1]))).toBe("a,c\n1,3\n\n4\n");
     expect(apply(text, csvDeleteColumns(text, ",", [0, 1]))).toBe('c\n3\n\n""\n');
     expect(apply(text, csvDeleteColumns(text, ",", [0, 2]))).toBe('b\n"x,y"\n\n5\n');
+  });
+  it("preserves a record when deleting columns leaves it with a single empty field", () => {
+    const text = "id,note\r\n1,\r\n2,Bob\r\n";
+    const edited = apply(text, csvDeleteColumns(text, ",", [0]));
+    expect(edited).toBe('note\r\n""\r\nBob\r\n');
+    expect(parseCsv(edited, "x.csv").rows).toEqual([[""], ["Bob"]]);
   });
   it("reorders columns into one record, quoting fields kept intact", () => {
     expect(apply(text, csvMoveColumns(text, ",", [2, 0, 1]))).toBe('c,a,b\n3,1,"x,y"\n\n,4,5\n');

@@ -92,3 +92,203 @@ async fn opens_unity_without_generated_solutions_and_excludes_caches_from_the_in
     assert!(!project.exclude_globs().contains(&"/Library".to_owned()));
     host.close_project("main");
 }
+
+/// A Unity Editor of `project` in this process's place: it records the messages that aren't questions.
+fn fake_editor(project: String) -> std::sync::mpsc::Receiver<(i32, String)> {
+    let port = 56000 + std::process::id() % 1000 + 2;
+    let socket = std::net::UdpSocket::bind(("127.0.0.1", port as u16)).unwrap();
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = [0; 1024];
+        while let Ok((length, client)) = socket.recv_from(&mut buffer) {
+            let kind = i32::from_le_bytes(buffer[..4].try_into().unwrap());
+            let value = String::from_utf8_lossy(&buffer[8..length]).into_owned();
+            let answer = match kind {
+                15 => project.as_str(),
+                1001 => "playing",
+                _ if sender.send((kind, value)).is_err() => return,
+                _ => continue,
+            };
+            let mut reply = kind.to_le_bytes().to_vec();
+            reply.extend((answer.len() as i32).to_le_bytes());
+            reply.extend(answer.as_bytes());
+            socket.send_to(&reply, client).unwrap();
+        }
+    });
+    received
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn controls_the_running_editor_and_refreshes_it_after_a_save() {
+    use ide_core::event::UnityEditorState;
+    use ide_workspace::{settings::SettingsScope, unity::editor::UnityCommand};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets", "ProjectSettings", "Library"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    let instance = format!("{{\"process_id\": {}}}", std::process::id());
+    std::fs::write(root.join("Library/EditorInstance.json"), instance).unwrap();
+    let script = root.join("Assets/Player.cs");
+    std::fs::write(&script, "class Player {}\n").unwrap();
+    let received = fake_editor(root.to_string_lossy().into_owned());
+
+    let host = Host::new(common::host_config(&base));
+    let project = host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let playing = UnityEditorState::Connected { playing: true, paused: false, compiling: false, compile_errors: false };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while ops::unity::unity_editor_state(&host, "main").await.unwrap() != playing {
+        assert!(std::time::Instant::now() < deadline, "not connected");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    ops::unity::unity_editor_command(&host, "main", UnityCommand::Pause).await.unwrap();
+    assert_eq!(received.recv_timeout(Duration::from_secs(5)).unwrap().0, 5);
+
+    let doc = ops::doc::doc_open(&host, "main", script.clone()).await.unwrap();
+    let mut version = doc.version;
+    for (refresh_on_save, expected) in [(None, true), (Some(false), false)] {
+        if let Some(on) = refresh_on_save {
+            project
+                .settings
+                .set(SettingsScope::Project, "languages.unity.refreshOnSave", serde_json::json!(on))
+                .unwrap();
+        }
+        let changes =
+            serde_json::from_value(serde_json::json!({ "changes": [{ "from": 0, "to": 0, "insert": "\n" }] })).unwrap();
+        version = ops::doc::doc_edit(&host, "main", doc.id, version, changes).await.unwrap();
+        ops::doc::doc_save(&host, "main", doc.id).await.unwrap();
+        let refresh = received.recv_timeout(Duration::from_secs(4)).ok();
+        assert_eq!(refresh, expected.then(|| (8, String::new())));
+    }
+    host.set_project_trust(&root, false, false).await.unwrap();
+    assert_eq!(ops::unity::unity_editor_state(&host, "main").await.unwrap(), UnityEditorState::NotRunning);
+    assert!(ops::unity::unity_editor_command(&host, "main", UnityCommand::Stop).await.is_err());
+    assert!(received.try_recv().is_err());
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adds_the_package_to_the_manifest_and_undoes_it() {
+    use ide_core::IdeEvent;
+    use ide_workspace::unity::package::UnityPackage;
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets", "ProjectSettings", "Packages"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    let manifest = root.join("Packages/manifest.json");
+    let read = || std::fs::read_to_string(&manifest).unwrap();
+
+    let applied = Arc::new(std::sync::Mutex::new(None));
+    let sink: ide_core::SharedSink = {
+        let applied = applied.clone();
+        Arc::new(move |event| {
+            if let IdeEvent::WorkspaceEditApplied { id, .. } = event {
+                *applied.lock().unwrap() = Some(id);
+            }
+        })
+    };
+    let host =
+        Host::new(ide_host::HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) });
+    let project = host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let package = || ops::project::info(&project).unity.unwrap().package;
+
+    let error = ops::unity::unity_add_package(&host, "main").await.unwrap_err();
+    assert_eq!(error.message, "The project has no Packages/manifest.json");
+    assert!(!manifest.exists());
+    std::fs::write(&manifest, "{ \"dependencies\": ").unwrap();
+    assert_eq!(package(), UnityPackage::Unreadable);
+    assert!(ops::unity::unity_add_package(&host, "main").await.is_err());
+    assert_eq!(read(), "{ \"dependencies\": ");
+
+    let before = "{\r\n  \"dependencies\": {\r\n    \"com.unity.ugui\": \"2.0.0\"\r\n  }\r\n}\r\n";
+    let url = "https://github.com/l0ng-ai/openidea-unity.git#v1.1.0";
+    std::fs::write(&manifest, before).unwrap();
+    assert_eq!(package(), UnityPackage::Missing);
+    host.set_project_trust(&root, false, false).await.unwrap();
+    assert!(ops::unity::unity_add_package(&host, "main").await.is_err());
+    assert_eq!(read(), before);
+    host.set_project_trust(&root, true, false).await.unwrap();
+
+    // A package can be embedded between the pane reading metadata and the click.
+    let embedded = root.join("Packages/clone");
+    std::fs::create_dir(&embedded).unwrap();
+    std::fs::write(embedded.join("package.json"), r#"{"name":"com.openidea.ide"}"#).unwrap();
+    assert_eq!(ops::unity::unity_add_package(&host, "main").await.unwrap(), UnityPackage::Installed);
+    assert_eq!(read(), before);
+    assert_eq!(*applied.lock().unwrap(), None);
+    std::fs::remove_file(embedded.join("package.json")).unwrap();
+
+    std::fs::remove_file(root.join("ProjectSettings/ProjectVersion.txt")).unwrap();
+    assert!(ops::unity::unity_add_package(&host, "main").await.is_err());
+    assert_eq!(read(), before);
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    assert_eq!(ops::unity::unity_add_package(&host, "main").await.unwrap(), UnityPackage::Missing);
+    let added = before.replace("    \"com.unity", &format!("    \"com.openidea.ide\": \"{url}\",\r\n    \"com.unity"));
+    assert_eq!(read(), added);
+    assert_eq!(package(), UnityPackage::Installed);
+
+    let id = applied.lock().unwrap().take().unwrap();
+    assert_eq!(ops::unity::unity_add_package(&host, "main").await.unwrap(), UnityPackage::Installed);
+    assert_eq!(read(), added);
+    assert_eq!(*applied.lock().unwrap(), None);
+    ops::lsp::undo_workspace_edit(&host, "main", id).await.unwrap();
+    assert_eq!(read(), before);
+
+    let older = added.replace("#v1.1.0", "#v1.0.0");
+    std::fs::write(&manifest, &older).unwrap();
+    assert_eq!(ops::unity::unity_add_package(&host, "main").await.unwrap(), UnityPackage::Outdated);
+    assert_eq!(read(), added);
+    let id = applied.lock().unwrap().take().unwrap();
+    ops::lsp::undo_workspace_edit(&host, "main", id).await.unwrap();
+    assert_eq!(read(), older);
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adds_the_package_only_after_saving_the_manifest() {
+    use ide_workspace::unity::package::UnityPackage;
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets", "ProjectSettings", "Packages"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    let manifest = root.join("Packages/manifest.json");
+    let saved = r#"{"dependencies":{"com.unity.ugui":"1.0.0"}}"#;
+    let draft = saved.replace("1.0.0", "2.0.0");
+    std::fs::write(&manifest, saved).unwrap();
+    let host = Host::new(common::host_config(&base));
+    let project = host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let docs = &project.documents;
+    let doc = docs.open(&manifest).unwrap().id;
+    docs.replace_all(doc, &draft).unwrap();
+
+    let result = ops::unity::unity_add_package(&host, "main").await;
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), saved);
+    assert_eq!(docs.text_of(&manifest).as_deref(), Some(draft.as_str()));
+    assert!(docs.is_dirty(doc).unwrap());
+    assert_eq!(result.unwrap_err().message, "Save Packages/manifest.json first, then try again.");
+
+    docs.save(doc).unwrap();
+    assert_eq!(ops::unity::unity_add_package(&host, "main").await.unwrap(), UnityPackage::Missing);
+    let after = std::fs::read_to_string(&manifest).unwrap();
+    assert_eq!(docs.text_of(&manifest).as_deref(), Some(after.as_str()));
+    assert!(!docs.is_dirty(doc).unwrap());
+    let json: serde_json::Value = serde_json::from_str(&after).unwrap();
+    assert_eq!(json["dependencies"]["com.unity.ugui"], "2.0.0");
+    assert_eq!(json["dependencies"]["com.openidea.ide"], "https://github.com/l0ng-ai/openidea-unity.git#v1.1.0");
+    docs.close(doc);
+    host.close_project("main");
+}

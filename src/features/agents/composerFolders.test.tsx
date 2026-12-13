@@ -9,6 +9,7 @@ import chipStyles from "./ReferenceChip.module.css";
 import { CHANGES_DRAG, FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
 import { EDITOR_TAB_MIME, provideEditorService, type EditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
+import { installImeKeyGuard } from "@/platform/ime";
 
 const findFiles = vi.fn();
 const findDirs = vi.fn();
@@ -307,6 +308,18 @@ describe("Composer @ folders", () => {
     expect([...option.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["age"]);
   });
 
+  it.each([
+    ["the file name", "docs/𠮷readme.ts"],
+    ["the folder", "🚀docs/readme.ts"],
+  ])("highlights by UTF-16 index when %s has an astral character", async (_, relPath) => {
+    findFiles.mockReturnValue(ok([{ path: `/p/${relPath}`, relPath, score: 40, indices: [7, 8, 9, 10, 11, 12] }]));
+    findDirs.mockReturnValue(ok([]));
+    const box = renderComposer();
+    typeChars(box, "@readme");
+    const option = await screen.findByRole("option");
+    expect([...option.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["readme"]);
+  });
+
   it("keeps completing inside a folder on Tab, which drops the folder once a file is picked", async () => {
     const box = renderComposer();
     typeChars(box, "@agen");
@@ -422,6 +435,38 @@ describe("Composer editing", () => {
     fireEvent.compositionEnd(box);
     expect(textOf(box)).toBe("@中文");
   });
+
+  it.each([false, true])(
+    "keeps the IME commit key available to the browser (compositionend first: %s)",
+    async (ended) => {
+      const uninstall = installImeKeyGuard(window, { windowsEditorCommits: true });
+      try {
+        const box = renderComposer();
+        act(() => box.focus());
+        if (ended) {
+          fireEvent.compositionStart(box, { data: "" });
+          fireEvent.compositionUpdate(box, { data: "nihao" });
+          fireEvent.compositionEnd(box, { data: "你好" });
+        }
+        expect(fireEvent.keyDown(box, { key: "Enter", keyCode: 229 })).toBe(true);
+        expect(textOf(box)).toBe("");
+
+        const commit = { bubbles: true, cancelable: true, inputType: "insertText", data: "你好" };
+        expect(fireEvent(box, new InputEvent("beforeinput", commit))).toBe(true);
+        await act(async () => {
+          // jsdom cannot perform the native contenteditable edit after beforeinput.
+          const inserted = document.createTextNode("你好");
+          box.querySelector(".cm-line")!.replaceChildren(inserted);
+          document.getSelection()?.collapse(inserted, inserted.length);
+          fireEvent(box, new InputEvent("input", commit));
+        });
+        await vi.waitFor(() => expect(textOf(box)).toBe("你好"));
+        expect(composerDraft(ID).text).toBe("你好");
+      } finally {
+        uninstall();
+      }
+    },
+  );
 
   it("pastes plain text as text", async () => {
     const box = renderComposer();

@@ -12,6 +12,7 @@ dunce.workspace = true
 encoding_rs.workspace = true
 ide-core.workspace = true
 zip.workspace = true
+roxmltree = "0.21"
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true

@@ -1,17 +1,20 @@
 .gate {
   position: fixed;
-  inset: 0;
+  inset: 0 0 auto;
+  height: var(--visible-height, 100%);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   background: var(--bg-app);
   color: var(--fg);
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  padding: env(safe-area-inset-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
   font-size: var(--fs-ui);
 }
 .gate[hidden] {
   display: none;
 }
 .center {
+  flex: none;
   margin: auto;
   width: min(100%, 360px);
   padding: var(--space-4);
