@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "@/platform/ipc";
+import { disableRemote, enableRemote } from "@/platform/remote";
 import { DEFAULT_SSH_CONFIG, type SshConfigValid } from "@/platform/remoteSettings";
 import * as contributions from "@/workbench/contributions";
 import * as messages from "@/workbench/messages";
@@ -203,5 +204,46 @@ describe("Start SSH Session connection", () => {
     await expect(openSshTerminal(config, null, 80, 24, output, refused)).rejects.toThrow("connection refused");
     const changed = deps(["Unknown SSH host key a", "Unknown SSH host key b"]);
     await expect(openSshTerminal(config, null, 80, 24, output, changed)).rejects.toThrow("Unknown SSH host key b");
+  });
+
+  // #9993: `ssh_open_terminal` is a desktop command, so the connection attempt — and the host
+  // key it left pending — lives in the desktop's SshManager, even in a remote window whose
+  // server also answers `ssh_trust_host`.
+  it("sends Trust and Connect to the desktop, not the remote server", async () => {
+    let nextCallback = 1;
+    const invokes: Array<{ command: string; args: Record<string, unknown> }> = [];
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      transformCallback: () => nextCallback++,
+      async invoke(command: string, args: Record<string, unknown>) {
+        invokes.push({ command, args });
+        if (command === "ssh_open_terminal") {
+          throw { kind: "unknown", message: "Unknown SSH host key for box:22 (SHA256:x)" };
+        }
+        return null;
+      },
+    });
+    const confirmSpy = vi.spyOn(messages, "confirm").mockResolvedValue(true);
+    enableRemote({
+      target: { kind: "ssh", config: "box" },
+      root: "/srv/app",
+      host: "box",
+      os: "linux",
+      commands: ["ssh_trust_host"],
+    });
+    try {
+      const keyPair = { ...DEFAULT_SSH_CONFIG, id: "box", host: "box", auth: "keyPair" } as SshConfigValid;
+      const channel = {} as Parameters<typeof openSshTerminal>[4];
+      await expect(openSshTerminal(keyPair, null, 80, 24, channel)).rejects.toThrow("Unknown SSH host key");
+      const trust = invokes.filter(
+        (i) => i.command === "ssh_trust_host" || (i.command === "remote_invoke" && i.args.cmd === "ssh_trust_host"),
+      );
+      expect(trust.map((i) => i.command)).toEqual(["ssh_trust_host"]);
+      expect(trust[0]!.args).toMatchObject({ id: "box" });
+      expect(invokes.some((i) => i.command === "remote_invoke" && i.args.cmd === "ssh_open_terminal")).toBe(false);
+    } finally {
+      disableRemote();
+      vi.unstubAllGlobals();
+      confirmSpy.mockRestore();
+    }
   });
 });

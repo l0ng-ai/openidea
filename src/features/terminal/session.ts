@@ -11,7 +11,7 @@ import { ImageAddon } from "@xterm/addon-image";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import screenCss from "./sessionScreen.css?inline";
 import { Channel } from "@tauri-apps/api/core";
-import { call, commands, isTauri, type TerminalId } from "@/platform/ipc";
+import { call, callDesktop, commands, isTauri, type TerminalId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import {
   editorService,
@@ -142,6 +142,12 @@ export interface SessionOptions {
     env?: Record<string, string>;
     spawn?: (cols: number, rows: number, output: Channel<string>) => Promise<import("@/bindings").TerminalInfo>;
     onExit?: (status: number | null, closed: boolean) => void;
+    /**
+     * The spawn opened the PTY in the desktop process (an SSH session: `ssh_open_terminal` is
+     * a desktop command). Even in a remote window the PTY's input, resize and close then go
+     * to the desktop (#9993), not to the remote server's terminal with the same id.
+     */
+    desktopPty?: boolean;
   };
   /**
    * Restored tabs only: the project root, used when `cwd` no longer exists
@@ -286,9 +292,13 @@ interface SortedDecorations {
  */
 export type Dispose = boolean | "release";
 
-function endPty(id: number, how: Dispose) {
-  if (how === "release") void commands.termRelease(id);
-  else if (how) void commands.termKill(id);
+/** `desktop`: the PTY lives in the desktop process (an SSH session), not the remote server (#9993). */
+function endPty(id: number, how: Dispose, desktop = false) {
+  if (how === "release") {
+    void (desktop ? callDesktop("term_release", { id }).catch(() => {}) : commands.termRelease(id));
+  } else if (how) {
+    void (desktop ? callDesktop("term_kill", { id }).catch(() => {}) : commands.termKill(id));
+  }
 }
 
 export class TerminalSession {
@@ -309,6 +319,8 @@ export class TerminalSession {
   /** The shell's `PATH`, `VIRTUAL_ENV` and `CONDA_PREFIX`, as shell integration reports them. */
   private shellEnv: Record<string, string> = {};
   private opts: SessionOptions;
+  /** The PTY was spawned by the desktop process (an SSH session): its controls bypass remote routing. */
+  private readonly desktopPty: boolean;
   private snapshot: SessionSnapshot;
   private ptyId: TerminalId | null = null;
   private opened = false;
@@ -369,6 +381,7 @@ export class TerminalSession {
 
   constructor(opts: SessionOptions) {
     this.opts = opts;
+    this.desktopPty = opts.command?.desktopPty === true;
     this.key = opts.key;
     this.snapshot = {
       status: "idle",
@@ -908,7 +921,9 @@ export class TerminalSession {
     if (this.disposed || this.ptyId === null) return;
     if (this.lastSize.cols === cols && this.lastSize.rows === rows) return;
     this.lastSize = { cols, rows };
-    void commands.termResize(this.ptyId, cols, rows);
+    void (this.desktopPty
+      ? callDesktop("term_resize", { id: this.ptyId, cols, rows }).catch(() => {})
+      : commands.termResize(this.ptyId, cols, rows));
   }
 
   /** Spawns the PTY with the current size. */
@@ -946,7 +961,7 @@ export class TerminalSession {
         const attachRows = this.opened ? rows : 0;
         const attached = await call(commands.termAttach(attachId, attachCols, attachRows, channel));
         if (this.disposed || generation !== this.generation) {
-          if (this.disposed && !this.opts.command?.onExit) endPty(attachId, this.onDispose);
+          if (this.disposed && !this.opts.command?.onExit) endPty(attachId, this.onDispose, this.desktopPty);
           return;
         }
         this.ptyId = attached.session.id;
@@ -996,8 +1011,8 @@ export class TerminalSession {
             ),
           );
       if (this.disposed || generation !== this.generation) {
-        if (!this.disposed) void commands.termKill(info.id);
-        else endPty(info.id, this.onDispose);
+        if (!this.disposed) endPty(info.id, true, this.desktopPty);
+        else endPty(info.id, this.onDispose, this.desktopPty);
         return;
       }
       this.ptyId = info.id;
@@ -1098,7 +1113,7 @@ export class TerminalSession {
       return;
     }
     this.writing = true;
-    void call(commands.termWrite(pty, data))
+    void (this.desktopPty ? callDesktop<string>("term_write", { id: pty, data }) : call(commands.termWrite(pty, data)))
       .catch((error) => {
         notifications().notify({
           level: "error",
@@ -1304,7 +1319,7 @@ export class TerminalSession {
     this.host.removeEventListener("mousedown", this.onMiddleClick);
     this.host.removeEventListener("wheel", this.onWheelZoom, { capture: true });
     // A session with an owner (`onExit`) is ended by that owner.
-    if (this.ptyId !== null && !this.opts.command?.onExit) endPty(this.ptyId, kill);
+    if (this.ptyId !== null && !this.opts.command?.onExit) endPty(this.ptyId, kill, this.desktopPty);
     this.ptyId = null;
     this.disposables.forEach((d) => d.dispose());
     this.term.dispose();
