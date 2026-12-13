@@ -18,6 +18,9 @@ const ST_TESTS_RE = /^Tests: succeeded (\d+), failed (\d+), canceled (\d+), igno
 const ST_POS_RE = /\(([\w.$-]+\.(?:scala|java|kt)):(\d+)\)\s*$/;
 const ST_FAILED_RE = /\*\*\* FAILED \*\*\*/;
 const ST_MARKER_RE = /\s+!!! (\w+) !!!/;
+// The reporter's closing lines after the last test (`Run completed in …`, the counts, the verdict).
+const ST_BOILERPLATE_RE =
+  /^(?:Run completed in |Total number of tests run:|Suites: completed|All tests passed\.|\*\*\* \d+ TESTS? FAILED \*\*\*)/;
 
 // MUnit's console: a suite's run (`Test run <suite> started` / `finished: <counts>`), and a line
 // per failing (`==> X`) and ignored/skipped (`==> i`, `==> s`) test. A passing test gets a
@@ -176,6 +179,12 @@ export function scalaParser(): TestOutputParser {
           failed: Number(m[2]),
           skipped: ignored + canceled + pending,
         });
+        failure = null;
+        return events;
+      }
+
+      // ScalaTest's reporter boilerplate after the last test: not the failure's own output.
+      if (ST_BOILERPLATE_RE.test(content)) {
         failure = null;
         return events;
       }

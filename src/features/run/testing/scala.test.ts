@@ -125,6 +125,8 @@ describe("scala (sbt) parser selection", () => {
     expect(frameworkFor(sbtCfg)).toBe("scala");
     expect(frameworkFor({ kind: "sbt", command: "./sbt", args: ["test"] })).toBe("scala");
     expect(frameworkFor({ kind: "shell", command: "sbt", args: ["testOnly", "calc.CalcSpec"] })).toBe("scala");
+    // The command fallback looks at the joined command, so `sbt -batch test` matches too.
+    expect(frameworkFor({ kind: "shell", command: "sbt", args: ["-batch", "test"] })).toBe("scala");
     // The gradle/maven paths are untouched.
     expect(frameworkFor({ kind: "gradle", command: "./gradlew", args: ["test"] })).toBe("jvm");
     expect(frameworkFor({ kind: "maven", command: "mvn", args: ["test"] })).toBe("jvm");
@@ -154,6 +156,27 @@ describe("scala: ScalaTest through sbt", () => {
     expect(failed.location).toEqual({ path: "CalcSpec.scala", line: 13, resolve: "name" });
     expect(nodeStatus(r.get("FailingSpec")!)).toBe("failed");
     expect(nodeStatus(r.get("CalcSpec")!)).toBe("passed");
+  });
+
+  it("keeps the reporter's closing lines out of the failure's output", () => {
+    const r = results(
+      createTestParser(sbtCfg),
+      `[info] CalcSpec:
+[info] - fails one *** FAILED ***
+[info]   org.scalatest.exceptions.TestFailedException was thrown. (CalcSpec.scala:13)
+[info] Run completed in 5 milliseconds.
+[info] Total number of tests run: 1
+[info] Suites: completed 1, aborted 0
+[info] *** 1 TEST FAILED ***`,
+    );
+    const failed = leaf(r, "CalcSpec", "fails one")!;
+    expect(failed.own).toBe("failed");
+    const output = failed.output.join("\n");
+    expect(output).toContain("TestFailedException");
+    expect(output).not.toContain("Run completed");
+    expect(output).not.toContain("Total number of tests run");
+    expect(output).not.toContain("Suites: completed");
+    expect(output).not.toContain("TEST FAILED");
   });
 
   it("reads the ScalaTest summary", () => {

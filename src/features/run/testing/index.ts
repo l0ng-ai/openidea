@@ -145,7 +145,7 @@ export function frameworkFor(config: FrameworkConfig): Framework {
   if (/(^|[/\\\s])(phpunit|pest)(\.phar|\.bat)?(\s|$)/.test(cmd)) return "phpunit";
   if (/\bgo\s+test\b/.test(cmd)) return "go";
   if (/(^|[/\\\s])swift(\.exe)?\s+test(\s|$)/.test(cmd)) return "swift";
-  if (/(^|[/\\\s])sbt(\.cmd|\.bat|\.sh)?$/i.test(config.command)) return "scala";
+  if (/(^|[/\\\s])sbt(\.cmd|\.bat|\.sh)?(\s|$)/i.test(cmd)) return "scala";
   if (/\b(gradlew?|mvnw?)\b/.test(cmd)) return "jvm";
   return "auto";
 }
