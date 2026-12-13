@@ -69,7 +69,11 @@ export function smoothScrollIntoView(view: EditorView, pos: number, options: Smo
     if (view.state.doc !== doc || view.state.selection !== selection) return stop();
     const now = at();
     if (now === null) return stop();
-    if (top === undefined) top = now;
+    if (top === undefined) {
+      // Reading the caret can flush a pending layout and adjust scrollTop in the same frame.
+      top = now;
+      scrollTop = scroller.scrollTop;
+    }
     if (Math.abs(now - top) > 0.5) return settle();
     if (scroller.scrollTop !== scrollTop || quiet >= RESTING_FRAMES) return stop();
     frame = requestAnimationFrame(() => rest(top, scrollTop, quiet + 1));

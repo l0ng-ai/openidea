@@ -82,6 +82,21 @@ describe("smoothScrollIntoView", () => {
     expect(dispatch).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps tracking a jump when the first caret measurement adjusts the scroll position", () => {
+    const tops = [0, 4000];
+    const { view, scrollDOM, dispatch } = fakeView(tops);
+    const measure = view.coordsAtPos.bind(view);
+    vi.spyOn(view, "coordsAtPos").mockImplementationOnce((pos) => {
+      scrollDOM.scrollTop -= 22;
+      return measure(pos);
+    });
+    smoothScrollIntoView(view, 1, { smooth: false });
+    frames.shift()!(0);
+    tops[1] = 4020;
+    while (frames.length) frames.shift()!(16);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
   it("leaves the scroll to the user once they scroll, even as lines arrive in the same frame", () => {
     const tops = [0, 4000];
     const { view, scrollDOM, dispatch } = fakeView(tops);
