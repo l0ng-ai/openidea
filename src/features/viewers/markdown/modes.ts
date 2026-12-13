@@ -2,13 +2,11 @@
 import type { MarkdownDefaultViewMode } from "@/bindings";
 import { currentMarkdownDefaultViewMode, useMarkdownDefaultViewMode } from "@/platform/languageSettings";
 import { isMdxPath } from "../fileKinds";
-import { createLayoutModes, modeOf, type LayoutMode, type LayoutModesState } from "../layoutModes";
+import { createLayoutModes, type LayoutMode, type LayoutModesState } from "../layoutModes";
 
 export type MarkdownLayoutMode = LayoutMode | "live";
 
 const MARKDOWN_MODES: readonly MarkdownLayoutMode[] = ["editor", "live", "split", "preview"];
-
-export { modeOf };
 
 const markdown = createLayoutModes<MarkdownLayoutMode>("openidea.markdown.defaultMode", MARKDOWN_MODES, "split");
 
