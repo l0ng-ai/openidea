@@ -221,7 +221,7 @@ GET https://example.test/items?timestamp={{ts}}&signature={{sig}}
 - 对 URL 和请求体调用 `tryGetSubstituted()`，对请求头调用 `tryGetSubstitutedValue()`。返回的是即将发出的内容，`Authorization: Basic user password` 已经是 Base64。
 - `crypto` 和 `crypto.hmac` 的 `sha1`、`sha256`、`sha384`、`sha512`、`md5`：`updateWithText`、`updateWithHex`、`updateWithBase64`、`withTextSecret`、`withHexSecret`、`withBase64Secret`、`digest().toHex()` 和 `digest().toBase64()`。`encoding` 只接受 `UTF-8` 或 `UTF8`（不区分大小写）。
 
-JavaScript 引擎对每个脚本单独限制为 500 毫秒和 64 MB。请求前脚本的源码、原生变量、日志、预览和加密运算另共用 64 MB 的额度。每次预览中，重复引用即使结果为空也会消耗额度。每次调用结束后会释放临时空间。该额度不限制最终请求的准备或文件上传。脚本抛出异常、超时或内存不足时，请求不会发送，历史记录里也不会增加条目。错误以 `pre-request script:` 开头，并包含出错前 `client.log` 写下的行。
+JavaScript 引擎对每个脚本单独限制为 500 毫秒和 64 MB。请求前脚本的源码、原生变量、日志、预览和加密运算另共用 64 MB 的额度。每次预览中，重复引用即使结果为空也会消耗额度。每次调用结束后会释放临时空间。该额度不限制最终请求的准备或文件上传。脚本抛出异常、超时或内存不足时，请求不会发送，历史记录里也不会增加条目。第一行只显示以 `pre-request script:` 开头的错误信息。如果脚本在出错前输出了日志，第二行会显示 `client.log output:`，随后逐行显示日志内容。
 
 成功结束的脚本日志会随这次交换保存，和响应处理脚本的日志一样。**测试** 标签页把它们放在 **请求前脚本** 一节，位于处理脚本结果之上，并且只在有日志时显示。没有请求前日志、也没有处理脚本结果时，标签页显示 **没有测试**。
 
