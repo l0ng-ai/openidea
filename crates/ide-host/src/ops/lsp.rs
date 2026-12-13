@@ -703,26 +703,26 @@ impl LineMap {
     /// it, whose `to` side is `range` with `anchor` the arithmetic landing.
     fn classify(&self, line: u32) -> Mapped {
         let target = line as usize;
-        let last = self.to.len().saturating_sub(1) as u32;
+        let last = self.to.len().saturating_sub(1);
         let (mut o, mut n) = (0usize, 0usize);
         for op in &self.ops {
             let (old_len, new_len) = (op.old_range().len(), op.new_range().len());
             if target < o + old_len {
                 let offset = target - o;
                 return if op.tag() == similar::DiffTag::Equal {
-                    Mapped::Exact((n + offset).min(last))
+                    Mapped::Exact((n + offset).min(last) as u32)
                 } else {
                     // A deleted line's `to` side is the line that replaced it:
                     // the one starting where the segment would.
-                    let range = n..(n + new_len.max(1));
-                    let anchor = (n + offset.min(new_len.saturating_sub(1))).min(last);
+                    let range = n as u32..(n + new_len.max(1)) as u32;
+                    let anchor = (n + offset.min(new_len.saturating_sub(1))).min(last) as u32;
                     Mapped::Segment { anchor, range }
                 };
             }
             o += old_len;
             n += new_len;
         }
-        Mapped::Segment { anchor: last, range: last..last + 1 }
+        Mapped::Segment { anchor: last as u32, range: last as u32..last as u32 + 1 }
     }
 }
 
@@ -996,7 +996,7 @@ async fn mapped_working_goto(project: &crate::Project, doc: DocId, path: &Path, 
 /// no longer shows is dropped from the list, not pointed at a stand-in line.
 fn map_revision_references(refs: &mut References, revision: &str, working: &str, path: &Path) {
     let lines = LineMap::new(revision, working);
-    let one = |location: &mut Location| -> bool {
+    let mut one = |location: &mut Location| -> bool {
         if location.path.as_ref() != path {
             return true;
         }
