@@ -847,3 +847,302 @@ fn removing_a_file_seen_through_a_link_prunes_no_folder_there() {
     crate::backend_changes::put_back(&*backend, plan, &BTreeMap::new(), None).unwrap();
     assert!(base.join("outside/empty").is_dir());
 }
+
+/// The agent puts a link out of the checkout where `lib` is; `outside` holds its own `x.txt`.
+#[cfg(unix)]
+async fn after_replacing_lib(base: &Path) -> (AgentManager, String, PathBuf, PathBuf) {
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("x.txt"), "outside\n").unwrap();
+    let (mgr, id, wc) = after_a_turn(base, |wc| {
+        std::fs::remove_dir_all(wc.join("lib")).unwrap();
+        std::os::unix::fs::symlink(&outside, wc.join("lib")).unwrap();
+    })
+    .await;
+    (mgr, id, wc, outside)
+}
+
+#[cfg(unix)]
+fn assert_outside_kept(outside: &Path, case: &str) {
+    assert_eq!(std::fs::read_to_string(outside.join("x.txt")).unwrap(), "outside\n", "{case}");
+    assert_eq!(std::fs::read_dir(outside).unwrap().count(), 1, "{case}");
+}
+
+/// Neither a working-copy lock nor what a rollback set aside is left behind.
+#[cfg(unix)]
+fn assert_left_clean(wc: &Path, case: &str) {
+    assert!(status(wc).iter().all(|line| line.as_bytes().get(2) != Some(&b'L')), "{case}: {:?}", status(wc));
+    let stashed = std::fs::read_dir(wc).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".open"));
+    assert!(!stashed, "{case}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_a_folder_replaced_by_a_link_puts_the_folder_back() {
+    if !have_svn() {
+        return;
+    }
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        for steps in [vec![None], vec![Some(vec!["lib".to_owned()])], vec![Some(vec!["lib".to_owned()]), None]] {
+            let case = format!("{view:?} {steps:?}");
+            let tmp = tempfile::tempdir().unwrap();
+            let base = dunce::canonicalize(tmp.path()).unwrap();
+            let (mgr, id, wc, outside) = after_replacing_lib(&base).await;
+            // The link itself is a row, to ask for.
+            assert!(rows(mgr.changes(&id).await.unwrap()).iter().any(|row| row.0 == "lib"), "{case}");
+            for paths in steps {
+                mgr.rollback_changes(&id, paths, view).await.unwrap_or_else(|e| panic!("{case}: {}", e.message));
+                assert!(!wc.join("lib").is_symlink(), "{case}");
+                // The user's edit of `lib/x.txt` from before the task is back with the folder.
+                assert_as_before(&wc, &case);
+                assert_outside_kept(&outside, &case);
+                assert_left_clean(&wc, &case);
+            }
+            mgr.shutdown();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn one_file_of_a_folder_replaced_by_a_link_is_not_rolled_back_alone() {
+    if !have_svn() {
+        return;
+    }
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (mgr, id, wc, outside) = after_replacing_lib(&base).await;
+        let was = status(&wc);
+        let one = Some(vec!["lib/x.txt".to_owned()]);
+        assert!(mgr.rollback_changes(&id, one, view).await.is_err(), "{view:?}");
+        assert_eq!(std::fs::read_link(wc.join("lib")).unwrap(), outside, "{view:?}");
+        assert_eq!(status(&wc), was, "{view:?}");
+        assert_outside_kept(&outside, "one file");
+        assert_left_clean(&wc, "one file");
+        mgr.shutdown();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_link_the_user_had_before_the_task_stays() {
+    if !have_svn() {
+        return;
+    }
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("x.txt"), "outside\n").unwrap();
+        let link = |wc: &Path| {
+            std::fs::remove_dir_all(wc.join("lib")).unwrap();
+            std::os::unix::fs::symlink(&outside, wc.join("lib")).unwrap();
+        };
+        let edit = |wc: &Path| std::fs::write(wc.join("a.txt"), "base\nuser\nagent\n").unwrap();
+        let (mgr, id, wc) = after_a_turn_with(&base, link, edit).await;
+        let was = status(&wc);
+        mgr.rollback_changes(&id, None, view).await.unwrap();
+        assert_eq!(std::fs::read_link(wc.join("lib")).unwrap(), outside, "{view:?}");
+        assert_eq!(std::fs::read_to_string(wc.join("a.txt")).unwrap(), "base\nuser\n", "{view:?}");
+        assert_eq!(status(&wc), was, "{view:?}");
+        assert_outside_kept(&outside, "user's link");
+        assert_left_clean(&wc, "user's link");
+        mgr.shutdown();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_the_agent_adds_to_a_folder_is_removed_alone() {
+    if !have_svn() {
+        return;
+    }
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("x.txt"), "outside\n").unwrap();
+        let add = |wc: &Path| std::os::unix::fs::symlink(&outside, wc.join("new")).unwrap();
+        let (mgr, id, wc) = after_a_turn(&base, add).await;
+        mgr.rollback_changes(&id, None, view).await.unwrap_or_else(|e| panic!("{view:?}: {}", e.message));
+        assert!(wc.join("new").symlink_metadata().is_err(), "{view:?}");
+        assert_as_before(&wc, "new link");
+        assert_outside_kept(&outside, "new link");
+        assert_left_clean(&wc, "new link");
+        mgr.shutdown();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_revert_leaves_the_folder_link_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have_svn() {
+        return;
+    }
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (mgr, id, wc, outside) = after_replacing_lib(&base).await;
+        // svn, except that it refuses to revert.
+        let wrapper = base.join("svn-wrapper");
+        std::fs::write(
+            &wrapper,
+            "#!/bin/sh\nif [ \"$1\" = revert ]; then echo 'svn: E155004: locked' >&2; exit 1; fi\nexec svn \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config_dir = Some(base.join("svn-config"));
+        let settings = ide_svn::Settings { executable: Some(wrapper), config_dir, ..Default::default() };
+        let provider = ide_svn::Provider::new(Arc::new(ide_svn::SvnContext::new(settings)));
+        mgr.set_working_copy_hook(Arc::new(move |folder| provider.discover(folder)));
+        let was = status(&wc);
+        assert!(mgr.rollback_changes(&id, None, view).await.is_err(), "{view:?}");
+        assert_eq!(std::fs::read_link(wc.join("lib")).unwrap(), outside, "{view:?}");
+        assert_eq!(status(&wc), was, "{view:?}");
+        assert_outside_kept(&outside, "refused");
+        assert_left_clean(&wc, "refused");
+        mgr.shutdown();
+    }
+}
+
+/// The agent writes through the user's own link, and later turns follow the one that made a link.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_is_only_taken_away_by_rolling_back_what_made_it() {
+    if !have_svn() {
+        return;
+    }
+    // Writing through the user's link changes what it points at, never the link.
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let link = |wc: &Path| {
+            std::fs::remove_dir_all(wc.join("lib")).unwrap();
+            std::os::unix::fs::symlink(&outside, wc.join("lib")).unwrap();
+        };
+        let through = |wc: &Path| std::fs::write(wc.join("lib/x.txt"), "agent\n").unwrap();
+        let (mgr, id, wc) = after_a_turn_with(&base, link, through).await;
+        let _ = mgr.rollback_changes(&id, None, view).await;
+        assert_eq!(std::fs::read_link(wc.join("lib")).unwrap(), outside, "{view:?}");
+        assert_eq!(std::fs::read_to_string(outside.join("x.txt")).unwrap(), "agent\n", "{view:?}");
+        assert_left_clean(&wc, "written through");
+        mgr.shutdown();
+    }
+
+    // The last turn did not make the link: rolling it back leaves it. The whole task did.
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let (mgr, id, wc, outside) = after_replacing_lib(&base).await;
+    one_turn(&mgr, &id, Some("more"), || std::fs::write(wc.join("a.txt"), "base\nuser\nagent\n").unwrap()).await;
+    mgr.rollback_changes(&id, None, AgentChangesView::LastTurn).await.unwrap();
+    assert_eq!(std::fs::read_link(wc.join("lib")).unwrap(), outside);
+    assert_eq!(std::fs::read_to_string(wc.join("a.txt")).unwrap(), "base\nuser\n");
+    mgr.rollback_changes(&id, None, AgentChangesView::SinceStart).await.unwrap();
+    assert_as_before(&wc, "two turns");
+    assert_outside_kept(&outside, "two turns");
+    assert_left_clean(&wc, "two turns");
+    mgr.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_the_user_had_removed_stays_removed_when_its_folder_returns() {
+    if !have_svn() {
+        return;
+    }
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let remove = |wc: &Path| std::fs::remove_file(wc.join("lib/y.txt")).unwrap();
+        let link = |wc: &Path| {
+            std::fs::remove_dir_all(wc.join("lib")).unwrap();
+            std::os::unix::fs::symlink(&outside, wc.join("lib")).unwrap();
+        };
+        let (mgr, id, wc) = after_a_turn_with(&base, remove, link).await;
+        mgr.rollback_changes(&id, None, view).await.unwrap_or_else(|e| panic!("{view:?}: {}", e.message));
+        assert!(!wc.join("lib").is_symlink() && wc.join("lib/x.txt").is_file(), "{view:?}");
+        assert!(!wc.join("lib/y.txt").exists(), "{view:?}");
+        assert_eq!(std::fs::read_to_string(wc.join("lib/x.txt")).unwrap(), "x\nuser\n", "{view:?}");
+        assert_eq!(status(&wc), ["!       lib/y.txt", "M       a.txt", "M       lib/x.txt"], "{view:?}");
+        assert_left_clean(&wc, "removed before");
+        mgr.shutdown();
+    }
+}
+
+/// The user's own link to a folder, which the agent points elsewhere, comes back as theirs.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_link_the_agent_retargets_goes_back_to_the_users() {
+    use std::os::unix::fs::symlink;
+    if !have_svn() {
+        return;
+    }
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (mine, other) = (base.join("mine"), base.join("other"));
+        for dir in [&mine, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let link = |wc: &Path| {
+            std::fs::remove_dir_all(wc.join("lib")).unwrap();
+            symlink(&mine, wc.join("lib")).unwrap();
+        };
+        let retarget = |wc: &Path| {
+            std::fs::remove_file(wc.join("lib")).unwrap();
+            symlink(&other, wc.join("lib")).unwrap();
+        };
+        let (mgr, id, wc) = after_a_turn_with(&base, link, retarget).await;
+        let listed = rows(mgr.changes(&id).await.unwrap());
+        let result = mgr.rollback_changes(&id, None, view).await;
+        let now = std::fs::read_link(wc.join("lib")).ok();
+        // It is a link still, theirs where the status shows the link itself.
+        if listed.iter().any(|row| row.0 == "lib") && result.is_ok() {
+            assert_eq!(now.as_ref(), Some(&mine), "{view:?}");
+        }
+        assert!(now.is_some(), "{view:?}");
+        assert_left_clean(&wc, "retargeted");
+        mgr.shutdown();
+    }
+}
+
+/// Failing after svn put the folder back (no copy of the user's edit is left) takes it away
+/// again; rewinding the conversation asks for the link to be rolled back first.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_that_cannot_finish_leaves_the_folder_link_as_it_was() {
+    if !have_svn() {
+        return;
+    }
+    for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (mgr, id, wc, outside) = after_replacing_lib(&base).await;
+        let was = status(&wc);
+
+        let refused = mgr.rollback(&id, 0, true).await.unwrap_err();
+        assert!(refused.message.contains("link"), "{view:?}: {}", refused.message);
+        assert_eq!(status(&wc), was, "{view:?}");
+
+        for entry in std::fs::read_dir(base.join("data/store")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|kind| kind == "before" || kind == "turn") {
+                std::fs::remove_dir_all(path).unwrap();
+            }
+        }
+        assert!(mgr.rollback_changes(&id, None, view).await.is_err(), "{view:?}");
+        assert_eq!(std::fs::read_link(wc.join("lib")).unwrap(), outside, "{view:?}");
+        assert_eq!(status(&wc), was, "{view:?}");
+        assert_outside_kept(&outside, "no copies");
+        assert_left_clean(&wc, "no copies");
+        mgr.shutdown();
+    }
+}

@@ -1472,6 +1472,10 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
+    pub(crate) fn is_link(&self) -> bool {
+        self.link
+    }
+
     /// A file's `bytes`, or with `link` the target a link names.
     pub(crate) fn new(link: bool, bytes: Vec<u8>) -> Self {
         Self { link, bytes, dir: None }
@@ -2146,6 +2150,10 @@ pub(crate) struct TurnStart {
     /// alike, so their copies are named apart.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub links: BTreeSet<String>,
+    /// The links at or above what a working copy's status listed then (`svn`): a link among
+    /// them was there as the turn began, not put there by it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub linked: BTreeSet<String>,
     /// The files that changed while the turn ran, recorded as it ended (`None` while it runs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<BTreeSet<String>>,
@@ -2184,7 +2192,7 @@ impl TurnStart {
     }
 
     /// The copy saved of `rel` as the turn began.
-    fn saved_copy(&self, rel: &str, dir: &Path) -> Option<Entry> {
+    pub(crate) fn saved_copy(&self, rel: &str, dir: &Path) -> Option<Entry> {
         self.saved.contains(rel).then_some(())?;
         let copy = dir.join(self.copy_name(rel)?);
         // What was saved is the kind it was: a file's copy isn't read as a link kept under the same name.
@@ -2213,7 +2221,8 @@ pub(crate) fn start_turn(cwd: &Path, dir: &Path) -> IdeResult<TurnStart> {
     // Read status with the same repository settings as at the turn's end.
     let CheckoutSnapshot { before, untracked } = snapshot_with_untracked(cwd)?;
     let (saved, links) = save_checkpoint_copies(&at.base, &before, &untracked, dir, turn_copy_name)?;
-    Ok(TurnStart { head, heads, before, saved, links, missing: BTreeSet::new(), changed: None, stamped: true })
+    let (missing, linked) = Default::default();
+    Ok(TurnStart { head, heads, before, saved, links, missing, linked, changed: None, stamped: true })
 }
 
 /// Removes the copies in `dir` that none of `turns` uses any more.

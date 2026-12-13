@@ -4797,9 +4797,7 @@ impl AgentManager {
         let (restamped, restored) = checkout(&self.shared, at.cwd().to_path_buf(), move |wc| {
             if let Some(wc) = wc {
                 let (touched, selected) = (touched.as_deref(), rel_paths.as_deref());
-                let planned = backend_changes::plan_restore(wc, &before, saved.as_deref(), touched, selected)?;
-                let restored: Vec<String> = planned.iter().map(|file| file.rel.clone()).collect();
-                return Ok((backend_changes::put_back(wc, planned, &before, saved.as_deref())?, restored));
+                return backend_changes::roll_back_task(wc, &before, saved.as_deref(), touched, selected);
             }
             let (changes, rev) = match view {
                 AgentChangesView::Group => (at.grouped_changes(&before)?.uncommitted, worktree::head_commit(at.cwd())?),
@@ -4863,16 +4861,14 @@ impl AgentManager {
                     None => worktree::changed_in_turn(&cwd, &turn)?.1,
                 },
             };
+            if let Some(wc) = wc {
+                let (selected, saved) = (rel_paths.as_deref(), saved.as_deref());
+                return backend_changes::roll_back_turn(wc, &turn, &dir, &changed, selected, &before, saved);
+            }
             if let Some(rel_paths) = rel_paths {
                 changed.retain(|rel| rel_paths.contains(rel));
             }
-            match wc {
-                Some(wc) => {
-                    let planned = backend_changes::rewind(wc, &turn, &dir, &changed)?;
-                    backend_changes::put_back(wc, planned, &before, saved.as_deref())
-                }
-                None => worktree::put_back(worktree::rewind(&cwd, &turn, &dir, &changed)?, &before, saved.as_deref()),
-            }
+            worktree::put_back(worktree::rewind(&cwd, &turn, &dir, &changed)?, &before, saved.as_deref())
         })
         .await?;
         if !restamped.is_empty() {

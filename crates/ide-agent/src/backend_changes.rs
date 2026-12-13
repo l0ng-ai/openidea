@@ -65,6 +65,146 @@ pub(crate) fn own_copies(inherited: &Path, own: &Path) -> IdeResult<()> {
     Ok(())
 }
 
+/// The folder in the working copy root where a rollback keeps the links it takes out of the way.
+const ASIDE: &str = ".openidea-revert-";
+
+/// The outermost link at or above `rel`.
+fn link_at(root: &Path, rel: &str) -> Option<String> {
+    let ends = rel.match_indices('/').map(|(end, _)| end).chain([rel.len()]);
+    ends.map(|end| &rel[..end]).find(|at| root.join(at).is_symlink()).map(str::to_owned)
+}
+
+/// The links at or above what `files` lists.
+fn linked(root: &Path, files: &[FileStatus]) -> BTreeSet<String> {
+    files.iter().filter_map(|status| link_at(root, &status.rel_path)).collect()
+}
+
+/// Whether svn has something at `path`, whatever is there on disk.
+fn versioned(wc: &dyn Backend, path: &Path) -> IdeResult<bool> {
+    let Some(folder) = path.parent() else { return Ok(false) };
+    Ok(wc.versioned_files(folder)?.iter().any(|file| file == path))
+}
+
+/// Of the links the task made among `listed`, those this rollback takes away: the ones asked
+/// for that lead to a folder, or have files listed below them (a link to a file with nothing
+/// below it is written over like any file). `was_link` tells the ones that were links already,
+/// which stay. A file behind a link is not rolled back without it.
+fn made_links(
+    wc: &dyn Backend,
+    listed: &BTreeSet<String>,
+    selected: Option<&[String]>,
+    was_link: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let asked = |rel: &str| selected.is_none_or(|selected| selected.iter().any(|path| path == rel));
+    let made = listed.iter().filter(|rel| link_at(wc.root(), rel).as_ref() == Some(rel) && !was_link(rel));
+    made.filter(|link| {
+        let path = wc.root().join(link);
+        let leads = path.is_dir() || !path.exists() || listed.iter().any(|rel| rel != *link && within(rel, link));
+        asked(link) && leads
+    })
+    .cloned()
+    .collect()
+}
+
+/// Takes `links` out of the way, has svn put back what it has where they stood, and runs `roll`.
+/// The links are deleted once that succeeds, and put back where they were when it fails.
+fn without_links<T>(wc: &dyn Backend, links: &[String], roll: impl FnOnce() -> IdeResult<T>) -> IdeResult<T> {
+    if links.is_empty() {
+        return roll();
+    }
+    // In the working copy, for a rename to move them; not removed with what may still be in it.
+    let aside = tempfile::Builder::new().prefix(ASIDE).tempdir_in(wc.root())?.keep();
+    // Where each link is, where it waits, and whether svn has something in its place.
+    let mut parked: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
+    let result = (|| {
+        for (i, link) in links.iter().enumerate() {
+            let (path, waits) = (wc.root().join(link), aside.join(i.to_string()));
+            let restore = versioned(wc, &path)?;
+            std::fs::rename(&path, &waits)?;
+            parked.push((path.clone(), waits, restore));
+            if restore {
+                wc.discard(&[path])?;
+            }
+        }
+        roll()
+    })();
+    for (path, waits, restored) in &parked {
+        if result.is_ok() {
+            // Windows removes a link to a folder as a folder. Neither follows the link.
+            let _ = std::fs::remove_file(waits).or_else(|_| std::fs::remove_dir(waits));
+        } else {
+            // What svn put back was not there before: it makes way for the link again.
+            if *restored && !path.is_symlink() {
+                let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+            }
+            let _ = std::fs::rename(waits, path);
+        }
+    }
+    // Only when empty: a link that could not go back stays here.
+    let _ = std::fs::remove_dir(&aside);
+    result
+}
+
+/// The files to restamp in a task's baseline after a rollback.
+type Restamped = Vec<(String, Stamp)>;
+
+/// Rolls the task's changes among `selected` (all with `None`) back to how it found them: the
+/// files to restamp, and those put back.
+pub(crate) fn roll_back_task(
+    wc: &dyn Backend,
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+    touched: Option<&BTreeSet<String>>,
+    selected: Option<&[String]>,
+) -> IdeResult<(Restamped, Vec<String>)> {
+    let listed: BTreeSet<String> = changes(wc, before, saved, touched)?.into_iter().map(|c| c.rel_path).collect();
+    let was_link =
+        |rel: &str| saved.and_then(|dir| worktree::saved_copy(dir, rel)).is_some_and(|entry| entry.is_link());
+    let links = made_links(wc, &listed, selected, was_link);
+    // What was below a link goes back with its folder, the user's own changes there included.
+    let below = |rel: &str| links.iter().any(|link| within(rel, link));
+    let mine = before.keys().filter(|rel| *rel != UNREAD && below(rel.trim_start_matches(MISSING)));
+    let mine: Vec<String> = mine.map(|rel| rel.trim_start_matches(MISSING).to_owned()).collect();
+    let touched = touched.map(|touched| touched.iter().chain(&mine).cloned().collect::<BTreeSet<_>>());
+    let selected = selected.map(|selected| {
+        let below = listed.iter().chain(&mine).filter(|rel| below(rel));
+        selected.iter().chain(below).cloned().collect::<Vec<_>>()
+    });
+    without_links(wc, &links, || {
+        let planned = plan_restore(wc, before, saved, touched.as_ref(), selected.as_deref())?;
+        let restored = planned.iter().map(|file| file.rel.clone()).chain(links.iter().cloned()).collect();
+        Ok((put_back(wc, planned, before, saved)?, restored))
+    })
+}
+
+/// Puts the files among `changed` (and `selected`) back as the turn `start` began; those to
+/// restamp in the task's baseline.
+pub(crate) fn roll_back_turn(
+    wc: &dyn Backend,
+    start: &TurnStart,
+    dir: &Path,
+    changed: &BTreeSet<String>,
+    selected: Option<&[String]>,
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+) -> IdeResult<Vec<(String, Stamp)>> {
+    let was_link =
+        |rel: &str| start.linked.contains(rel) || start.saved_copy(rel, dir).is_some_and(|entry| entry.is_link());
+    let links = made_links(wc, changed, selected, was_link);
+    let below = |rel: &str| links.iter().any(|link| within(rel, link));
+    let mut rels: BTreeSet<String> = changed.clone();
+    if let Some(selected) = selected {
+        rels.retain(|rel| selected.contains(rel) || below(rel));
+    }
+    // What the user had changed there as the turn began goes back with the folder.
+    rels.extend(start.before.keys().filter(|rel| below(rel)).cloned());
+    rels.retain(|rel| !links.contains(rel));
+    without_links(wc, &links, || {
+        let planned = rewind(wc, start, dir, &rels)?;
+        put_back(wc, planned, before, saved)
+    })
+}
+
 /// The working copy's status as files, the way Git lists them. A folder row stands for no file
 /// of its own unless the folder itself was copied or moved (an empty or very large unversioned
 /// folder and a property change are left out), and what was deleted is listed by its files.
@@ -77,6 +217,9 @@ fn read_status(wc: &dyn Backend) -> IdeResult<(Vec<FileStatus>, BTreeSet<String>
     let mut out = Vec::new();
     let mut deleted = Vec::new();
     for status in wc.status()? {
+        if status.rel_path.starts_with(ASIDE) {
+            continue;
+        }
         // A folder `svn rm` took can come as a plain entry: it is only gone from disk.
         if status.unstaged == Some(ChangeKind::Deleted) && (status.dir || !is_there(&status.path.0)) {
             deleted.push(status.path.0);
@@ -102,12 +245,6 @@ fn read_status(wc: &dyn Backend) -> IdeResult<(Vec<FileStatus>, BTreeSet<String>
         }
     }
     Ok((out, missing))
-}
-
-/// The files already changed, stamped. One `status` and no file contents: a turn reads this
-/// as it starts and as it ends.
-pub(crate) fn snapshot(wc: &dyn Backend) -> IdeResult<BTreeMap<String, Stamp>> {
-    Ok(stamped(status_files(wc)?))
 }
 
 /// The unversioned files among `files`: their copies are saved after the others'.
@@ -338,6 +475,14 @@ pub(crate) fn keep_task_start(
     let (new_in_turn, new_in_task) = (new_here(&statuses, &start.before), new_here(&statuses, before));
     for rel in changed.iter().filter(|rel| !before.contains_key(*rel)) {
         let path = wc.root().join(rel);
+        // Nothing below a link the turn made is copied: svn has it, for when the link goes. The
+        // link itself is new only where svn has nothing.
+        if let Some(link) = link_at(wc.root(), rel).filter(|link| !start.linked.contains(link)) {
+            if link == *rel && !versioned(wc, &path)? {
+                out.push((rel.clone(), None));
+            }
+            continue;
+        }
         // A folder made here has no content to copy: that it wasn't there is what is kept.
         if is_folder(&path) {
             if new_in_task.contains(rel) {
@@ -378,15 +523,22 @@ pub(crate) fn keep_task_start(
 pub(crate) fn start_turn(wc: &dyn Backend, dir: &Path) -> IdeResult<TurnStart> {
     let (files, missing) = read_status(wc)?;
     let untracked = untracked(&files);
+    let linked = linked(wc.root(), &files);
     let before = stamped(files);
     let (saved, links) =
         worktree::save_checkpoint_copies(wc.root(), &before, &untracked, dir, worktree::turn_copy_name)?;
-    Ok(TurnStart { before, saved, links, missing, stamped: true, ..Default::default() })
+    Ok(TurnStart { before, saved, links, missing, linked, stamped: true, ..Default::default() })
 }
 
 /// The files that changed since the turn `start` began.
 pub(crate) fn changed_in_turn(wc: &dyn Backend, start: &TurnStart) -> IdeResult<(Vec<String>, BTreeSet<String>)> {
-    let changed = worktree::changed_between(&start.before, &snapshot(wc)?);
+    let files = status_files(wc)?;
+    // A link the turn made may only show by what svn reads through it.
+    let made = linked(wc.root(), &files);
+    let mut changed = worktree::changed_between(&start.before, &stamped(files));
+    changed.extend(made.difference(&start.linked).filter(|link| !start.before.contains_key(*link)).cloned());
+    changed.sort();
+    changed.dedup();
     let all = changed.iter().cloned().collect();
     Ok((changed, all))
 }
@@ -453,6 +605,11 @@ pub(crate) fn rewind(
     let mut out = Vec::new();
     for rel in rels {
         let path = wc.root().join(rel);
+        if path.is_symlink() && path.is_dir() && !start.linked.contains(rel) && versioned(wc, &path)? {
+            return Err(IdeError::invalid(format!(
+                "{rel} is now a link where there was a folder; roll it back in the Changes view first"
+            )));
+        }
         // A folder is only here when it was copied or moved to: not one to write.
         let content = match is_folder(&path) {
             true if start.before.contains_key(rel) => continue,
