@@ -10780,3 +10780,52 @@ async fn acp_client_approval_returns_when_model_stops_offering_native_bypass() {
     );
     mgr.shutdown();
 }
+
+#[tokio::test]
+async fn restoring_tasks_does_not_read_provider_secrets() {
+    #[derive(Default)]
+    struct Reads(std::sync::atomic::AtomicUsize);
+    impl EnvSecrets for Reads {
+        fn get(&self, _: &str) -> Option<String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some("resolved".into())
+        }
+        fn set(&self, _: &str, _: &str) -> IdeResult<()> {
+            unreachable!()
+        }
+        fn delete(&self, _: &str) {
+            unreachable!()
+        }
+        fn keys(&self, _: &str) -> Vec<String> {
+            vec![]
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(dir, agent.clone());
+    let task = idle_task(&mgr, "saved").await;
+    shut_down(&mgr, &agent).await;
+    let agents = dir.join("agents");
+    provider::set_builtin_env(&agents, None, "claude", [("EXAMPLE".into(), String::new())].into()).unwrap();
+    let reads = Arc::new(Reads::default());
+    let restored = AgentManager::new(
+        AgentPaths {
+            project_root: dir.to_path_buf(),
+            store_dir: dir.join("store"),
+            worktrees_dir: dir.join("worktrees"),
+            models_file: dir.join("models.json"),
+            cli_dir: dir.join("agent-cli"),
+            custom_agents_dir: Some(agents),
+            home_dir: Some(dir.to_path_buf()),
+            env_secrets: Some(reads.clone()),
+            catalogs: Arc::default(),
+        },
+        tokio::runtime::Handle::current(),
+    );
+    assert!(restored.has_task(&task.id));
+    assert!(restored.has_provider("claude"));
+    assert_eq!(reads.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(restored.shared.spec("claude").unwrap().env.contains(&("EXAMPLE".into(), "resolved".into())));
+}
