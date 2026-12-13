@@ -655,6 +655,21 @@ describe("keymap", () => {
         expect(saved.defaultPrevented).toBe(true);
         expect(save).toHaveBeenCalledOnce();
 
+        // A CodeMirror TextField inside a dialog (e.g. CommitMessageField) must not trigger
+        // background editor actions on Ctrl+Enter (#9509).
+        const dialog = document.body.appendChild(document.createElement("div"));
+        dialog.setAttribute("role", "dialog");
+        const dialogField = dialog.appendChild(document.createElement("div"));
+        dialogField.className = "cm-editor";
+        const dialogContent = dialogField.appendChild(document.createElement("div"));
+        dialogContent.tabIndex = 0;
+        dialogContent.focus();
+        const dialogCommit = press(dialogContent, { key: "Enter", code: "Enter", ctrlKey: true });
+        await Promise.resolve();
+        expect(split).not.toHaveBeenCalled();
+        expect(dialogCommit.defaultPrevented).toBe(false);
+        dialog.remove();
+
         const editor = document.body.appendChild(document.createElement("div"));
         editor.className = "cm-editor";
         const content = editor.appendChild(document.createElement("div"));
