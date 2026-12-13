@@ -31,6 +31,7 @@
   const progressListeners = [];
   const fileDropListeners = [];
   const fileDragStateListeners = [];
+  const beforeMoveListeners = new Set();
   const editorListeners = {
     target: [],
     viewport: [],
@@ -150,7 +151,26 @@
   window.addEventListener("message", (e) => {
     const m = e.data;
     if (e.source !== window.parent || !m || m.tag !== TAG) return;
-    if (m.theme) applyTheme(m.theme);
+    if (typeof m.prepareMove === "string") {
+      // The parent keeps this document alive until the checkpoint has completed.
+      const parent = window.parent;
+      const reply = (ok, error) =>
+        parent.postMessage(
+          {
+            tag: TAG,
+            movePrepared: m.prepareMove,
+            ok,
+            ...(ok ? {} : { error: String(error?.message || error || "The plugin could not preserve its view.") }),
+          },
+          "*",
+        );
+      if (beforeMoveListeners.size === 0) reply(true);
+      else
+        Promise.all([...beforeMoveListeners].map((fn) => Promise.resolve().then(fn))).then(
+          () => reply(true),
+          (error) => reply(false, error),
+        );
+    } else if (m.theme) applyTheme(m.theme);
     else if (m.fontZoomDelta === -1 || m.fontZoomDelta === 0 || m.fontZoomDelta === 1)
       stepFrameFontZoom(m.fontZoomDelta);
     else if (typeof m.reply === "number") {
@@ -301,6 +321,12 @@
     /** From the plugin's code (`host::post_view_message`, or `host::post_tab_message` inside a web tab). */
     onMessage: (fn) => {
       if (typeof fn === "function") listeners.push(fn);
+    },
+    /** Flush transient view state before its frame moves to another window. Reject to keep the current window. */
+    onBeforeMove: (fn) => {
+      if (typeof fn !== "function") return () => {};
+      beforeMoveListeners.add(fn);
+      return () => beforeMoveListeners.delete(fn);
     },
     get theme() {
       return theme;
