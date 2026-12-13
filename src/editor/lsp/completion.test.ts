@@ -1150,6 +1150,27 @@ describe("sort suggestions alphabetically", () => {
     expect(sortAlphabetically(result(["zeta", "Alpha", "beta"]), "al").options.map((o) => o.label)).toEqual(["Alpha"]);
   });
 
+  it("lists names that start with what was typed before matches in their middle", () => {
+    const sorted = sortAlphabetically(
+      result(["audio", "bdi", "datalist", "details", "dialog", "div", "linearGradient"]),
+      "di",
+    );
+    expect(sorted.options.map((o) => o.label)).toEqual([
+      "dialog",
+      "div",
+      "datalist",
+      "details",
+      "audio",
+      "bdi",
+      "linearGradient",
+    ]);
+    expect(
+      sortAlphabetically(result(["blockquote", "button", "feGaussianBlur", "feTurbulence"]), "bu").options.map(
+        (o) => o.label,
+      ),
+    ).toEqual(["button", "blockquote", "feGaussianBlur", "feTurbulence"]);
+  });
+
   it("orders by the declaration's distance, nearest first", () => {
     const opts = [
       { label: "a_global", sortText: "12.9999.a_global", distance: 900 },

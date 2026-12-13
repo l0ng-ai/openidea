@@ -1102,8 +1102,11 @@ export function sortByNearest(result: CompletionResult, typed: string): Completi
 
 /**
  * Code Completion › Sort suggestions alphabetically: the source's options are
- * filtered here (prefix, substring, then subsequence) and listed by name;
- * typing on re-filters the same options while the source's `validFor` holds.
+ * filtered here (prefix, substring, then subsequence); names that start with
+ * what was typed come before names whose first letters only line up with it and
+ * those before names that match in their middle (`di` lists `div`, then
+ * `datalist`, then `audio`), each group by name; typing on re-filters the same
+ * options while the source's `validFor` holds.
  */
 export function sortAlphabetically(result: CompletionResult, typed: string): CompletionResult {
   if (result.filter === false) return result;
@@ -1113,8 +1116,20 @@ export function sortAlphabetically(result: CompletionResult, typed: string): Com
     if (m) matched.set(o, o.displayLabel ? [] : m);
   }
   const name = (c: Completion) => c.displayLabel ?? c.label;
+  // Where the match lands in the name: a contiguous run at the first character
+  // (`di` → `div`) is what the name starts with; then a gapped match that still
+  // begins there (`di` → `datalist`); then matches in the middle (`di` → `audio`).
+  const depth = (c: Completion) => {
+    const m = matched.get(c);
+    if (!m?.length) return 3;
+    if (m[0] !== 0) return 2;
+    return m.length === 2 ? 0 : 1;
+  };
   const options = [...matched.keys()].sort(
-    (a, b) => name(a).localeCompare(name(b), undefined, { sensitivity: "base" }) || name(a).localeCompare(name(b)),
+    (a, b) =>
+      depth(a) - depth(b) ||
+      name(a).localeCompare(name(b), undefined, { sensitivity: "base" }) ||
+      name(a).localeCompare(name(b)),
   );
   const { validFor } = result;
   return {
