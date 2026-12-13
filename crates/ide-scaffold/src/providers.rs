@@ -79,6 +79,8 @@ fn spring_select(meta: &Value, key: &str, id: &str, label: &str, segmented: bool
     Some(choice(id, label, options, default, segmented))
 }
 
+const SPRING_ACCEPT: &str = "application/vnd.initializr.v2.2+json";
+
 fn spring_fields(meta: &Value) -> Vec<Field> {
     let mut out: Vec<Field> = [
         ("language", "language", "Language:", true),
@@ -91,8 +93,12 @@ fn spring_fields(meta: &Value) -> Vec<Field> {
     .into_iter()
     .filter_map(|(key, id, label, segmented)| spring_select(meta, key, id, label, segmented))
     .collect();
-    let groups = meta
-        .pointer("/dependencies/values")
+    out.push(dependencies("dependencies", "Dependencies:", spring_groups(meta)));
+    out
+}
+
+fn spring_groups(meta: &Value) -> Vec<DependencyGroup> {
+    meta.pointer("/dependencies/values")
         .and_then(Value::as_array)
         .map(|groups| {
             groups
@@ -113,9 +119,7 @@ fn spring_fields(meta: &Value) -> Vec<Field> {
                 })
                 .collect()
         })
-        .unwrap_or_default();
-    out.push(dependencies("dependencies", "Dependencies:", groups));
-    out
+        .unwrap_or_default()
 }
 
 fn quarkus_fields(streams: &Value, extensions: &Value) -> Vec<Field> {
@@ -232,7 +236,7 @@ fn micronaut_fields(options: &Value, features: &Value) -> Vec<Field> {
 pub(crate) fn fields(provider: Provider, values: &Values, cancel: &CancellationToken) -> IdeResult<Vec<Field>> {
     match provider {
         Provider::SpringInitializr => {
-            let meta = get_json(&spring_server(values), "application/vnd.initializr.v2.2+json", cancel)?;
+            let meta = get_json(&spring_server(values), SPRING_ACCEPT, cancel)?;
             Ok(spring_fields(&meta))
         }
         Provider::Quarkus => {
@@ -339,6 +343,59 @@ pub(crate) fn download_url(provider: Provider, values: &Values) -> String {
     }
 }
 
+/// Resolve the wizard's dependency ids to the artifacts managed by this exact Boot version.
+/// No project-supplied server URL or build file contents go to Initializr.
+pub fn spring_starters(version: &str, cancel: &CancellationToken) -> IdeResult<Vec<DependencyGroup>> {
+    if version.is_empty()
+        || version.len() > 64
+        || !version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+    {
+        return Err(IdeError::invalid("Invalid Spring Boot version"));
+    }
+    let url = format!("{SPRING_DEFAULT}/dependencies?bootVersion={version}");
+    let resolved = get_json(&url, SPRING_ACCEPT, cancel)?;
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let meta = get_json(SPRING_DEFAULT, SPRING_ACCEPT, cancel)?;
+    starter_groups(&meta, &resolved, version)
+}
+
+fn starter_groups(meta: &Value, resolved: &Value, version: &str) -> IdeResult<Vec<DependencyGroup>> {
+    if resolved["bootVersion"].as_str() != Some(version) {
+        return Err(IdeError::invalid("Initializr returned a different Spring Boot version"));
+    }
+    let mut groups = spring_groups(meta);
+    let mut seen = std::collections::HashSet::new();
+    for group in &mut groups {
+        group.items.retain_mut(|item| {
+            let dep = &resolved["dependencies"][&item.id];
+            let artifact = str_of(dep, "artifactId");
+            // A direct, managed starter needs no additional BOM, repository or build plugin.
+            if item.name.is_empty()
+                || dep["groupId"] != "org.springframework.boot"
+                || dep["scope"] != "compile"
+                || !dep["bom"].is_null()
+                || !dep["version"].is_null()
+                || !dep["repository"].is_null()
+                || !artifact
+                    .strip_prefix("spring-boot-starter-")
+                    .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+                || !seen.insert(artifact)
+            {
+                return false;
+            }
+            item.id = artifact.to_owned();
+            true
+        });
+    }
+    groups.retain(|g| !g.items.is_empty());
+    if groups.is_empty() {
+        return Err(IdeError::invalid("No compatible Spring Boot starters were returned"));
+    }
+    Ok(groups)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,5 +500,25 @@ mod tests {
         assert_eq!(options.len(), 1);
         let FieldKind::Dependencies { groups } = &fields[1].kind else { panic!() };
         assert_eq!(groups[0].items.len(), 1);
+    }
+
+    #[test]
+    fn starters_use_version_specific_managed_coordinates_only() {
+        let meta = serde_json::json!({"dependencies":{"values":[{"name":"Web","values":[
+            {"id":"web","name":"Spring Web"},{"id":"alias","name":"Alias"},
+            {"id":"bad","name":"Malformed"},{"id":"extra","name":"Extra"},{"id":"removed","name":"Removed"}
+        ]}]}});
+        let web = serde_json::json!({"groupId":"org.springframework.boot","artifactId":"spring-boot-starter-webmvc","scope":"compile"});
+        let deps = serde_json::json!({"bootVersion":"4.0.0","dependencies":{
+            "web":web,"alias":web,
+            "bad":{"groupId":"org.springframework.boot","artifactId":"spring-boot-starter-x</artifactId>","scope":"compile"},
+            "extra":{"groupId":"org.springframework.boot","artifactId":"spring-boot-starter-extra","scope":"compile","bom":"extra"}
+        }});
+        let groups = starter_groups(&meta, &deps, "4.0.0").unwrap();
+        assert_eq!(groups[0].items.len(), 1);
+        assert_eq!(groups[0].items[0].id, "spring-boot-starter-webmvc");
+        assert_eq!(groups[0].items[0].name, "Spring Web");
+        assert!(starter_groups(&meta, &deps, "3.5.0").is_err());
+        assert!(starter_groups(&meta, &serde_json::json!({"bootVersion":"4.0.0"}), "4.0.0").is_err());
     }
 }

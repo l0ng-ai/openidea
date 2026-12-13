@@ -75,6 +75,9 @@ describe("selectionMarks", () => {
     });
     // Token backgrounds stay at the font's height: they are on every token.
     expect(inlineTokenBackground).not.toHaveProperty("paddingBlock");
+    // `clone` on every token span makes a long soft-wrapped line slow to lay out (#9884).
+    expect(inlineTokenBackground).not.toHaveProperty("boxDecorationBreak");
+    expect(inlineTokenBackground).not.toHaveProperty("WebkitBoxDecorationBreak");
     expect(inlineFramedFallback("var(--fill)", "var(--frame)")).toMatchObject({
       background: "var(--fill)",
       outline: "1px solid var(--frame)",

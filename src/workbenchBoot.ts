@@ -6,7 +6,6 @@ import { loadSettings, useProject } from "./platform/project";
 import { logStartupAfterFirstPaint, markStartup } from "./platform/startupTiming";
 import { mountWindowRoot } from "./windowBoot";
 import { activateWorkbench } from "./workbench/activate";
-import { installFullscreenEscapeGuard } from "./workbench/fullscreenEscape";
 import { Workbench } from "./workbench/Workbench";
 import { setDeferredFeatures } from "./workbench/mobile/deferredFeatures";
 
@@ -21,8 +20,6 @@ export async function initializeWorkbenchWindow(options: { phone?: boolean } = {
     }
     markStartup("settings");
   }
-  // Before the features' and the dispatcher's key handlers: it wraps the Escape they see.
-  installFullscreenEscapeGuard();
   activateWorkbench();
   // `vite build --mode perf` is a production bundle for the performance harness (`perf/`).
   const perfBuild = import.meta.env.MODE === "perf";

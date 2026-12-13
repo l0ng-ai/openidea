@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -142,9 +143,10 @@ struct HistoryState {
     entries: Vec<HistoryEntry>,
     /// Latest recorded [`HistoryEntry::version`] per path, for deduplication (absent after a deletion).
     last: HashMap<PathBuf, (String, Option<String>)>,
-    /// Blobs the watcher wrote without fsync ([`LocalHistory::record_external`]), in memory
-    /// only. A durable snapshot reusing one, or a "Deleted" entry pointing at one, flushes it.
-    unflushed: HashSet<String>,
+    /// Blobs the watcher wrote without fsync ([`LocalHistory::record_external`]) and when, in
+    /// memory only. A durable snapshot reusing one flushes it; a "Deleted" entry pointing at one
+    /// flushes it within [`UNFLUSHED_WINDOW`] of the write and otherwise forgets it.
+    unflushed: HashMap<String, Instant>,
 }
 
 impl HistoryState {
@@ -157,7 +159,7 @@ impl HistoryState {
                 last.insert(e.path.to_path_buf(), e.version());
             }
         }
-        Self { entries, last, unflushed: HashSet::new() }
+        Self { entries, last, unflushed: HashMap::new() }
     }
 }
 
@@ -170,6 +172,9 @@ pub const ORIGINAL: &str = "Original";
 /// Files larger than this are not snapshotted automatically (watcher, deletes, VCS).
 const AUTO_SNAPSHOT_LIMIT: u64 = 2 * 1024 * 1024;
 const DAY_MS: f64 = 86_400_000.0;
+/// How long after an unsynced blob write a "Deleted" entry still fsyncs the blob. Linux's default
+/// dirty-page expiry: an older blob has most likely been written back already.
+const UNFLUSHED_WINDOW: Duration = Duration::from_secs(30);
 
 fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
@@ -315,25 +320,27 @@ impl LocalHistory {
                 state.unflushed.remove(id);
             } else {
                 ide_vfs::write_atomic_unsynced(&blob, bytes)?;
-                state.unflushed.insert(id.to_owned());
+                state.unflushed.insert(id.to_owned(), Instant::now());
             }
-        } else if durable && state.unflushed.remove(id) {
+        } else if durable && state.unflushed.remove(id).is_some() {
             ide_vfs::sync_file(&blob)?;
         }
         Ok(())
     }
 
-    /// With the history lock held: fsyncs the blob if the watcher left it unflushed. Returns
-    /// `false` when it was already flushed or the flush failed (it stays remembered then).
-    fn flush_blob(&self, state: &mut HistoryState, id: &str) -> bool {
-        if !state.unflushed.remove(id) {
+    /// With the history lock held: fsyncs the blob if the watcher left it unflushed within
+    /// [`UNFLUSHED_WINDOW`]; an older one is forgotten, as if writeback had flushed it. Returns
+    /// `false` when nothing was fsynced or the flush failed (it stays remembered then).
+    fn flush_blob(&self, state: &mut HistoryState, id: &str, now: Instant) -> bool {
+        let Some(written) = state.unflushed.remove(id) else { return false };
+        if now.saturating_duration_since(written) >= UNFLUSHED_WINDOW {
             return false;
         }
         match ide_vfs::sync_file(&self.blob_path(id)) {
             Ok(()) => true,
             Err(e) => {
                 tracing::debug!("local history: cannot flush blob {id}: {e}");
-                state.unflushed.insert(id.to_owned());
+                state.unflushed.insert(id.to_owned(), written);
                 false
             }
         }
@@ -404,8 +411,8 @@ impl LocalHistory {
 
     /// The watcher saw `path` change outside the IDE: the snapshot of an "External change"
     /// batch, written without fsync so a 500-file batch costs the writes, not one fsync per
-    /// blob. The blobs are remembered as unflushed and flushed when a durable snapshot or a
-    /// "Deleted" entry points at them, so a crash can only lose the newest watcher snapshots.
+    /// blob. The blobs are remembered as unflushed and flushed when a durable snapshot, or a
+    /// "Deleted" entry within [`UNFLUSHED_WINDOW`] of the write, points at them.
     pub fn record_external(&self, path: &Path) -> IdeResult<bool> {
         self.snapshot_file(path, "External change", false, false)
     }
@@ -564,9 +571,11 @@ impl LocalHistory {
             .filter(|e| e.label != DELETED && !e.path.exists())
             .map(|e| HistoryEntry { timestamp_ms: now_ms(), label: DELETED.into(), ..e.clone() })
             .collect();
+        // One reading for the batch: a slow flush must not age the blobs after it out of the window.
+        let now = Instant::now();
         for entry in gone {
             for (id, _) in entry.blobs() {
-                self.flush_blob(&mut state, id);
+                self.flush_blob(&mut state, id, now);
             }
             self.append(&mut state, entry)?;
         }
@@ -711,8 +720,12 @@ impl LocalHistory {
         ide_vfs::write_atomic(&self.index_path(), text.as_bytes())?;
 
         let referenced: HashSet<&str> = kept.iter().flat_map(HistoryEntry::blobs).map(|(id, _)| id).collect();
-        let unflushed: HashSet<String> =
-            state.unflushed.iter().filter(|id| referenced.contains(id.as_str())).cloned().collect();
+        let unflushed: HashMap<String, Instant> = state
+            .unflushed
+            .iter()
+            .filter(|(id, _)| referenced.contains(id.as_str()))
+            .map(|(id, written)| (id.clone(), *written))
+            .collect();
         for shard in fs::read_dir(self.dir.join("blobs"))?.flatten() {
             let Ok(files) = fs::read_dir(shard.path()) else { continue };
             let mut remaining = 0usize;
@@ -1302,6 +1315,37 @@ mod tests {
         }
     }
 
+    fn unflushed_ids(h: &LocalHistory) -> HashSet<String> {
+        h.state.lock().unflushed.keys().cloned().collect()
+    }
+
+    #[test]
+    fn a_watcher_deleted_entry_flushes_only_blobs_written_within_the_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
+        let (young, old) = (root.join("young.txt"), root.join("old.txt"));
+        fs::write(&young, "young").unwrap();
+        fs::write(&old, "old").unwrap();
+        assert!(h.record_external(&young).unwrap());
+        assert!(h.record_external(&old).unwrap());
+        let (young_id, old_id) = (h.list(&young).unwrap()[0].id.clone(), h.list(&old).unwrap()[0].id.clone());
+        let written = Instant::now().checked_sub(UNFLUSHED_WINDOW + Duration::from_secs(1)).unwrap();
+        h.state.lock().unflushed.insert(old_id.clone(), written);
+
+        // Without its blob file an attempted fsync fails and the blob stays remembered.
+        for id in [&young_id, &old_id] {
+            fs::remove_file(h.blob_path(id)).unwrap();
+        }
+        fs::remove_file(&young).unwrap();
+        fs::remove_file(&old).unwrap();
+        h.note_removed(&[young.clone(), old.clone()]).unwrap();
+        assert_eq!(h.list(&young).unwrap()[0].label, DELETED);
+        assert_eq!(h.list(&old).unwrap()[0].label, DELETED);
+        assert_eq!(unflushed_ids(&h), HashSet::from([young_id]), "only the young blob's fsync was tried");
+    }
+
     #[test]
     fn a_watcher_deleted_entry_flushes_the_blob_it_points_at() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1313,7 +1357,7 @@ mod tests {
 
         assert!(h.record_external(&a).unwrap());
         let id = h.list(&a).unwrap()[0].id.clone();
-        assert_eq!(h.state.lock().unflushed, HashSet::from([id.clone()]));
+        assert_eq!(unflushed_ids(&h), HashSet::from([id.clone()]));
 
         fs::remove_file(&a).unwrap();
         h.note_removed(std::slice::from_ref(&a)).unwrap();
@@ -1335,9 +1379,9 @@ mod tests {
 
         assert!(h.record_external(&a).unwrap());
         let id = h.list(&a).unwrap()[0].id.clone();
-        assert_eq!(h.state.lock().unflushed, HashSet::from([id.clone()]));
+        assert_eq!(unflushed_ids(&h), HashSet::from([id.clone()]));
         h.apply_retention(Retention::default()).unwrap();
-        assert_eq!(h.state.lock().unflushed, HashSet::from([id.clone()]), "retention keeps the memory");
+        assert_eq!(unflushed_ids(&h), HashSet::from([id.clone()]), "retention keeps the memory");
 
         h.record_event(&a, "one", "Before refactoring: Move").unwrap();
         assert!(h.state.lock().unflushed.is_empty(), "the durable snapshot flushed the blob it reused");
@@ -1368,7 +1412,7 @@ mod tests {
         fs::write(&b, "one").unwrap();
         assert!(h.record_external(&b).unwrap());
         assert_eq!(fs::metadata(&blob).unwrap().len(), 3, "the watcher rewrote the short blob");
-        assert_eq!(h.state.lock().unflushed, HashSet::from([id.clone()]), "the repair is itself unsynced");
+        assert_eq!(unflushed_ids(&h), HashSet::from([id.clone()]), "the repair is itself unsynced");
 
         h.record_event(&a, "one", "Before refactoring: Move").unwrap();
         assert!(h.state.lock().unflushed.is_empty(), "the durable store flushed the repaired blob");

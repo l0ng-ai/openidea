@@ -1,0 +1,190 @@
+import declaredExample from "../../../fixtures/rust-cargo-targets/examples/aa/bb.rs?raw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EditorView } from "@codemirror/view";
+import { iconAreaExtension } from "@/editor/core/cm/iconArea";
+import { emitLocalIdeEvent, type CargoTarget, type RunConfig } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
+import { deferred } from "@/test/deferred";
+import { cargoTargetsForFile, invalidateCargoTargets, loadCargoTargets, watchCargoTargets } from "./cargoTargets";
+import { activate } from "./index";
+import { runGutter } from "./runGutter";
+import { useRun } from "./store";
+
+const { isTauri, runCargoTargets, cancelRequest } = vi.hoisted(() => ({
+  isTauri: vi.fn(() => false),
+  runCargoTargets: vi.fn(),
+  cancelRequest: vi.fn(async () => {}),
+}));
+
+vi.mock("@/platform/ipc", async (importOriginal) => {
+  const ipc = await importOriginal<typeof import("@/platform/ipc")>();
+  return {
+    ...ipc,
+    isTauri,
+    commands: {
+      ...ipc.commands,
+      runCargoTargets,
+      cancelRequest,
+      runConfigs: async () => ({ status: "ok", data: [] }),
+    },
+  };
+});
+
+const ROOT = "/work/app";
+
+describe("runGutter", () => {
+  beforeEach(() => {
+    useProject.setState({ project: { name: "app", root: ROOT, trusted: true, isGit: false, settings: {} } as never });
+    useRun.setState({ configs: [] });
+  });
+  afterEach(() => {
+    useProject.setState({ project: null });
+    useRun.setState({ configs: [] });
+    invalidateCargoTargets();
+    isTauri.mockReturnValue(false);
+    runCargoTargets.mockReset();
+    cancelRequest.mockClear();
+  });
+
+  it("rescans when the run configurations load after the editor opened", async () => {
+    const path = `${ROOT}/src/bin/tool/main.rs`;
+    const view = new EditorView({
+      doc: "fn main() {}\n",
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "rust", uiMode: null, readOnly: false })],
+    });
+    const run = () => view.dom.querySelector('[role="button"][aria-label^="Run"]');
+    try {
+      await new Promise((r) => setTimeout(r, 20));
+      expect(run()).toBeNull();
+      const tool: RunConfig = {
+        id: "cargo:run:tool",
+        name: "cargo run tool",
+        kind: "cargo",
+        command: "cargo",
+        args: ["run", "--bin", "tool"],
+        cwd: null,
+        env: {},
+        detected: true,
+        isTest: false,
+        debugAdapter: "codelldb",
+      };
+      useRun.setState({ configs: [tool] });
+      await expect.poll(run).not.toBeNull();
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("refreshes the declared example's marker when Cargo metadata is loaded and invalidated", async () => {
+    isTauri.mockReturnValue(true);
+    runCargoTargets.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        targets: [{ kind: "example", name: "bb", packageName: "cargo-targets", manifestPath: `${ROOT}/Cargo.toml` }],
+        complete: true,
+      },
+    });
+    const path = `${ROOT}/examples/aa/bb.rs`;
+    const view = new EditorView({
+      doc: declaredExample,
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "rust", uiMode: null, readOnly: false })],
+    });
+    const marker = () => view.dom.querySelector('[role="button"][aria-label^="Run"]');
+    try {
+      await expect.poll(marker).not.toBeNull();
+      expect(runCargoTargets).toHaveBeenCalledWith(path, expect.any(Number));
+      runCargoTargets.mockResolvedValueOnce({ status: "ok", data: { targets: [], complete: true } });
+      invalidateCargoTargets();
+      await expect.poll(marker).toBeNull();
+    } finally {
+      view.destroy();
+    }
+  });
+  it("cancels stale metadata requests when project roots change or the last view closes", async () => {
+    const stopFeature = activate();
+    isTauri.mockReturnValue(true);
+    const path = `${ROOT}/examples/aa/bb.rs`;
+    const stale = deferred<unknown>();
+    const replacement = deferred<unknown>();
+    runCargoTargets.mockReturnValueOnce(stale.promise).mockReturnValueOnce(replacement.promise);
+    const stop = watchCargoTargets(path, vi.fn());
+    const stopSplitView = watchCargoTargets(path, vi.fn());
+    try {
+      await expect.poll(() => runCargoTargets.mock.calls.length).toBe(1);
+      const staleDone = loadCargoTargets(path);
+      stopSplitView();
+      expect(cancelRequest).not.toHaveBeenCalled();
+
+      emitLocalIdeEvent({ type: "projectRootsChanged", root: ROOT });
+      await expect.poll(() => runCargoTargets.mock.calls.length).toBe(2);
+      expect(cancelRequest).toHaveBeenNthCalledWith(1, runCargoTargets.mock.calls[0]![1]);
+      stale.resolve({ status: "ok", data: { targets: [], complete: true } });
+      await staleDone;
+      expect(cargoTargetsForFile(path)).toBeUndefined();
+
+      const replacementDone = loadCargoTargets(path);
+      stop();
+      expect(cancelRequest).toHaveBeenNthCalledWith(2, runCargoTargets.mock.calls[1]![1]);
+      replacement.resolve({ status: "ok", data: null });
+      await replacementDone;
+    } finally {
+      stopSplitView();
+      stop();
+      stopFeature();
+    }
+  });
+
+  it("refreshes an open Rust file's targets when another project root is attached or detached", async () => {
+    const stopFeature = activate();
+    isTauri.mockReturnValue(true);
+    const path = `${ROOT}/src/main.rs`;
+    const bin: CargoTarget = { kind: "bin", name: "app", packageName: "app", manifestPath: `${ROOT}/Cargo.toml` };
+    const example: CargoTarget = {
+      kind: "example",
+      name: "shared",
+      packageName: "linked",
+      manifestPath: "/work/linked/Cargo.toml",
+    };
+    runCargoTargets
+      .mockResolvedValueOnce({ status: "ok", data: { targets: [bin], complete: true } })
+      .mockResolvedValueOnce({ status: "ok", data: { targets: [bin, example], complete: true } })
+      .mockResolvedValueOnce({ status: "ok", data: { targets: [bin], complete: true } });
+    const stopView = watchCargoTargets(path, vi.fn());
+    try {
+      await loadCargoTargets(path);
+      expect(cargoTargetsForFile(path)).toEqual([bin]);
+
+      emitLocalIdeEvent({ type: "projectRootsChanged", root: ROOT });
+      await expect.poll(() => cargoTargetsForFile(path)).toEqual([bin, example]);
+
+      emitLocalIdeEvent({ type: "projectRootsChanged", root: ROOT });
+      await expect.poll(() => cargoTargetsForFile(path)).toEqual([bin]);
+      expect(runCargoTargets).toHaveBeenCalledTimes(3);
+    } finally {
+      stopView();
+      stopFeature();
+    }
+  });
+
+  it("retries unavailable and partial Cargo metadata", async () => {
+    isTauri.mockReturnValue(true);
+    const path = `${ROOT}/examples/aa/bb.rs`;
+    const target = { kind: "example", name: "bb", packageName: "cargo-targets", manifestPath: `${ROOT}/Cargo.toml` };
+    runCargoTargets
+      .mockRejectedValueOnce(new Error("request failed"))
+      .mockResolvedValueOnce({ status: "ok", data: null })
+      .mockResolvedValueOnce({ status: "ok", data: { targets: [target], complete: false } })
+      .mockResolvedValueOnce({ status: "ok", data: { targets: [], complete: true } });
+    await loadCargoTargets(path);
+    await loadCargoTargets(path);
+    expect(cargoTargetsForFile(path)).toBeUndefined();
+    await loadCargoTargets(path);
+    expect(cargoTargetsForFile(path)).toEqual([target]);
+    await loadCargoTargets(path);
+    await loadCargoTargets(path);
+    expect(cargoTargetsForFile(path)).toEqual([]);
+    expect(runCargoTargets).toHaveBeenCalledTimes(4);
+  });
+});

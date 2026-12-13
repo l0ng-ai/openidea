@@ -350,4 +350,38 @@ runtimeClasspath - Runtime classpath of source set 'main'.
             "--console=plain -q :app:dependencies --configuration=review.tools --offline"
         );
     }
+
+    #[test]
+    fn saved_reports_are_the_ones_the_external_libraries_reader_sees() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle"), "").unwrap();
+        std::fs::write(root.join("build.gradle"), "").unwrap();
+        let model = gradle::load(root).unwrap();
+        let cache = root.join(".cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let report = GradleReport {
+            project: ":".into(),
+            configuration: "runtimeClasspath".into(),
+            dependencies: parse_report("+--- com.example:resolved:2.5\n"),
+        };
+        save_gradle_report(root, &cache, &model, &report).unwrap();
+        let seen = crate::dependency_coordinates(
+            root,
+            &crate::BuildModel { maven: None, gradle: vec![model.clone()], sbt: Vec::new() },
+            &cache,
+        );
+        assert_eq!(seen.len(), 1);
+        assert_eq!((seen[0].group_id.as_str(), seen[0].artifact_id.as_str()), ("com.example", "resolved"));
+        // A changed build file drops the report for every reader (the new script declares
+        // another dependency; the report of the old one is stale).
+        std::fs::write(root.join("build.gradle"), "implementation 'com.example:other:3.0'\n").unwrap();
+        let stale = crate::dependency_coordinates(
+            root,
+            &crate::BuildModel { maven: None, gradle: vec![model], sbt: Vec::new() },
+            &cache,
+        );
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].artifact_id, "other");
+    }
 }

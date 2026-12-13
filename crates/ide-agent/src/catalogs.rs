@@ -876,7 +876,7 @@ impl crate::AgentManager {
     /// Return cached choices immediately and schedule discovery when eligible.
     pub fn refresh_models(&self, provider: &str, force: bool, model: Option<&str>) -> IdeResult<AgentModelCatalog> {
         // Settings and environment secrets can change while this window is open.
-        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        self.shared.replace_providers(self.shared.paths.provider_specs());
         let spec = self.shared.spec(provider).ok_or_else(|| IdeError::invalid(format!("unknown agent {provider}")))?;
         Ok(self.shared.paths.catalogs.request(&self.shared, spec, force, model).0)
     }
@@ -938,13 +938,10 @@ async fn discover(
                 )),
                 config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
                 levels: found
-                    .efforts
+                    .settings
                     .into_iter()
-                    .map(|(model, option)| {
-                        let levels = option
-                            .map(|o| config::options_of(&serde_json::json!({ "configOptions": [o] })))
-                            .unwrap_or_default();
-                        (model, levels)
+                    .map(|(model, options)| {
+                        (model, config::options_of(&serde_json::json!({ "configOptions": options })))
                     })
                     .collect(),
             })

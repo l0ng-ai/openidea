@@ -1,6 +1,9 @@
 //! Maven / Gradle tool windows (the build model and its background sync) and
 //! Build › Build Project (compiling with the project's build system).
 mod source_encoding;
+mod starters;
+pub use starters::SpringStarters;
+pub(crate) use starters::StarterSession;
 pub(super) mod workspace;
 
 use super::dependencies::{MavenCentralArtifacts, MavenCentralGroups, MavenCentralVersions};
@@ -33,6 +36,13 @@ const MAVEN_MODULE_CACHE_TTL: Duration = Duration::from_millis(250);
 type MavenModuleCache = HashMap<String, (Instant, Vec<ide_build::maven::ModulePom>)>;
 static MAVEN_MODULES: OnceLock<Mutex<MavenModuleCache>> = OnceLock::new();
 
+fn plan_settings(root: &Path, settings: &Settings) -> compile::PlanSettings {
+    compile::PlanSettings {
+        cmake: ide_run::cmake_profiles(root, &settings.cmake, &settings.toolchains).and_then(|p| p.into_iter().next()),
+        auto_discover_maven: settings.languages.java.maven.auto_discover,
+    }
+}
+
 fn maven_modules(
     project: &Project,
     settings: &Settings,
@@ -42,7 +52,7 @@ fn maven_modules(
         "{}\0{:?}\0{:?}\0{:?}\0{:?}",
         project.root.display(),
         project.build_cache_dir(),
-        settings.languages.java.maven.linked_projects,
+        (settings.languages.java.maven.auto_discover, &settings.languages.java.maven.linked_projects),
         options.profiles,
         options.jdk_version
     );
@@ -129,9 +139,18 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
     model
 }
 
+fn skip_maven_dir<'a>(root: &'a Path, settings: &'a Settings) -> impl Fn(&Path) -> bool + 'a {
+    let excludes = std::cell::LazyCell::new(|| ide_vfs::ExcludeMatcher::new(&settings.exclude_globs()));
+    move |dir| dir.strip_prefix(root).is_ok_and(|rel| excludes.is_match(rel))
+}
+
+pub(super) fn has_maven_projects(root: &Path, settings: &Settings) -> bool {
+    ide_build::maven::has_projects_skipping(root, &settings.languages.java.maven, skip_maven_dir(root, settings))
+}
+
 /// The build model as [`sync_options`] syncs it: a load that differs in the JDK or the linked
 /// projects finds its own last sync out of date.
-fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
+pub(super) fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
     ide_build::load_linked_with_jdk(
         root,
         cache,
@@ -139,6 +158,7 @@ fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
         &settings.languages.java.maven,
         &settings.languages.java.gradle,
         maven_jdk_version(root, settings),
+        skip_maven_dir(root, settings),
     )
 }
 
@@ -302,7 +322,9 @@ pub(crate) fn clear_stale_android_problems(
     builds: &[ide_build::ReportedBuild],
     sink: &ide_core::SharedSink,
 ) {
-    if builds.iter().any(|b| b.projects.iter().any(|p| p.android.is_some())) {
+    if !project.build_problems.started(GRADLE_PROBLEMS)
+        || builds.iter().any(|b| b.projects.iter().any(|p| p.android.is_some()))
+    {
         return;
     }
     let member = (root != project.root).then_some(root);
@@ -322,6 +344,9 @@ fn with_android(
     cache: &Path,
     settings: &Settings,
 ) -> compile::BuildPlan {
+    if plan.system != compile::BuildSystem::Gradle && !project.build_problems.started(GRADLE_PROBLEMS) {
+        return plan;
+    }
     let builds = ide_build::reported_gradle_builds(root, cache, &settings.languages.java.gradle);
     clear_stale_android_problems(project, root, &builds, &project.sink);
     if plan.system == compile::BuildSystem::Gradle {
@@ -363,8 +388,7 @@ fn load_project(project: &Project, config: &Path) -> IdeResult<BuildModel> {
 /// has none, so its build model is not loaded for them.
 pub(crate) fn load_source_encodings(project: &Project, config: &Path) -> IdeResult<()> {
     let scopes = workspace::scopes(project, config)?;
-    let maven = |s: &workspace::Scope| ide_build::maven::has_projects(&s.root, &s.settings.languages.java.maven);
-    if scopes.iter().any(maven) {
+    if scopes.iter().any(|s| has_maven_projects(&s.root, &s.settings)) {
         apply_source_encodings(project, &workspace::load_scopes(&project.root, &scopes));
     }
     Ok(())
@@ -767,13 +791,18 @@ pub async fn build_sync(
     let bridge_profiles = profiles.clone();
     let p = project.clone();
     let config = host.config_dir.clone();
+    let runtime = host.runtime.clone();
     let result = blocking(move || {
         // AGP needs the SDK to configure the build: one that changed since the project opened
         // (a build just linked, a new `local.properties`) counts for this sync already.
-        let android_changed = tool == BuildTool::Gradle && crate::android_env::apply(&p);
-        let scopes = workspace::scopes(&p, &config)?;
-        let selected: Vec<_> =
-            scopes.iter().filter(|scope| workspace::selected(scope, &p.root, tool, build_dir.as_deref())).collect();
+        // The language servers follow at once, however the sync ends.
+        if tool == BuildTool::Gradle && crate::android_env::apply_before_sync(&p) {
+            // So does the settings page, which shows the SDK in use.
+            p.sink.emit(IdeEvent::AndroidSdkChanged { root: p.root.clone().into() });
+            let p = p.clone();
+            runtime.spawn(async move { crate::android_env::restart_servers(&p).await });
+        }
+        let selected = workspace::selected_scopes(&p, &config, tool, build_dir.as_deref())?;
         if selected.is_empty() {
             return Err(IdeError::not_found("Build project is no longer linked"));
         }
@@ -804,9 +833,14 @@ pub async fn build_sync(
                 let _ = on_progress.send(p);
             };
             match tool {
-                BuildTool::Maven if current.maven.is_some() => {
-                    ide_build::sync_maven(root, cache, &options, &token, &progress)?
-                }
+                BuildTool::Maven if current.maven.is_some() => ide_build::sync_maven_skipping(
+                    root,
+                    cache,
+                    &options,
+                    &token,
+                    &progress,
+                    skip_maven_dir(root, settings),
+                )?,
                 BuildTool::Maven => {}
                 BuildTool::Gradle => {
                     for g in current
@@ -837,12 +871,11 @@ pub async fn build_sync(
         } else {
             Vec::new()
         };
-        let reconfigure = profiles_changed || offline_changed;
-        Ok::<_, IdeError>((model, reconfigure, updates, reimports, snapshots, android_changed))
+        Ok::<_, IdeError>((model, profiles_changed || offline_changed, updates, reimports, snapshots))
     })
     .await;
     let result = async {
-        let (mut model, reconfigure, updates, reimports, snapshots, android_changed) = result?;
+        let (mut model, reconfigure, updates, reimports, snapshots) = result?;
         if completion_token.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -853,7 +886,7 @@ pub async fn build_sync(
         project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
         if tool == BuildTool::Gradle {
             let p = project.clone();
-            tokio::spawn(async move { crate::android_env::after_gradle_sync(&p, android_changed).await });
+            tokio::spawn(async move { crate::android_env::after_gradle_sync(&p).await });
         }
         if tool == BuildTool::Maven
             && model.maven.is_some()
@@ -1042,9 +1075,12 @@ async fn refresh_library_archives(
         .unwrap_or_default()
     };
     for (doc, uri) in changed {
-        match lsp.virtual_document(&uri).await {
-            Ok(vd) => {
-                if let Err(e) = documents.replace_virtual(doc, &vd.text, &vd.encoding, vd.has_bom) {
+        match lsp.refresh_virtual(doc, &uri).await {
+            Ok(content) => {
+                let vd = content.document;
+                if let Err(e) =
+                    documents.replace_virtual_from(doc, &vd.text, &vd.encoding, vd.has_bom, content.provider)
+                {
                     tracing::debug!("refreshing {uri}: {e}");
                 }
             }
@@ -1143,6 +1179,8 @@ pub async fn gradle_dependencies(
         let cache = ide_build::gradle::cache_dir(&scope.cache, &gradle.dir);
         if let Err(e) = ide_build::save_gradle_report(&scope.root, &cache, gradle, &report) {
             tracing::debug!("keeping the dependencies report of {}: {e}", report.project);
+        } else {
+            project.libraries_flight.invalidate();
         }
         Ok(report.dependencies)
     })
@@ -1361,6 +1399,34 @@ pub async fn maven_dependency_completion(
     result
 }
 
+/// Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked.
+#[command(trust = trusted)]
+pub async fn maven_spring_starters(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    request: RequestId,
+) -> IdeResult<SpringStarters> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || starters::load(&project, &path, &cancel, ide_scaffold::spring_starters)).await;
+    host.end_request(request);
+    result
+}
+
+/// Update direct dependencies in one undoable edit against the POM the picker displayed.
+#[command(trust = trusted)]
+pub async fn maven_edit_starters(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    stamp: String,
+    selected: Vec<String>,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    blocking(move || starters::apply(&project, &path, &stamp, &selected)).await
+}
+
 /// Adds an `<exclusion>` of `exclusion` to the declaration of the direct dependency
 /// `dependency` of the Maven module `pom`, through the open document when there is one
 /// (saved). Returns the declaration; nothing changes when it already excludes it.
@@ -1506,7 +1572,7 @@ pub async fn build_run(
     let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
     let result = blocking(move || {
         let single = cmake.is_none() && ide_workspace::workspace::Workspace::load(&root)?.is_none();
-        if single {
+        if single && launch_project.build_problems.started(GRADLE_PROBLEMS) {
             let builds = ide_build::reported_gradle_builds(&root, &cache, &settings.languages.java.gradle);
             clear_stale_android_problems(&launch_project, &root, &builds, &sink);
         }
@@ -1549,7 +1615,7 @@ pub async fn build_run(
                         &model,
                         kind,
                         file.as_deref(),
-                        ide_run::cmake_profiles(&root, &settings.cmake, &settings.toolchains).as_deref(),
+                        Some(plan_settings(&root, &settings)),
                         None,
                         &token,
                     )?,
@@ -1594,8 +1660,9 @@ pub async fn build_run(
             }
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
+            let mut reader = ide_workspace::ProjectSettingsReader::new(&config_dir);
             for member in workspace.projects.iter().filter(|p| file.as_ref().is_none_or(|f| f.starts_with(p))) {
-                let settings = ide_workspace::SettingsStore::load(&config_dir, Some(member)).effective();
+                let settings = reader.effective(member);
                 let member_cache = workspace::cache_at(&root, &cache, member);
                 let model = with_profiles(load(member, &member_cache, &settings), &member_cache);
                 launch_caches.push(member_cache);
@@ -1605,7 +1672,7 @@ pub async fn build_run(
                         &model,
                         kind,
                         file.as_deref(),
-                        ide_run::cmake_profiles(member, &settings.cmake, &settings.toolchains).as_deref(),
+                        Some(plan_settings(member, &settings)),
                         None,
                         &token,
                     )?,
@@ -1630,7 +1697,7 @@ pub async fn build_run(
                 &model,
                 kind,
                 file.as_deref(),
-                ide_run::cmake_profiles(&root, &settings.cmake, &settings.toolchains).as_deref(),
+                Some(plan_settings(&root, &settings)),
                 Some(&cache),
                 &token,
             ) {
@@ -2316,6 +2383,67 @@ mod build_tool_settings_tests {
         }
     }
 
+    #[test]
+    fn build_project_does_not_fall_back_to_an_ignored_root_pom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.java.maven.auto_discover = false;
+        let plan = |settings: &Settings| {
+            let model = load(root, &root.join("cache"), settings);
+            compile::plan(
+                root,
+                &model,
+                BuildKind::Build,
+                None,
+                Some(plan_settings(root, settings)),
+                None,
+                &ide_core::CancellationToken::new(),
+            )
+        };
+        assert!(plan(&settings).is_err());
+        settings.languages.java.maven.linked_projects.push("pom.xml".into());
+        assert_eq!(plan(&settings).unwrap().system, compile::BuildSystem::Maven);
+    }
+
+    #[test]
+    fn maven_discovery_respects_exclusions_but_keeps_links_and_modules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        for dir in ["scratch/tool", "services/copy", "services/app", "services/app/child"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            let modules = if dir == "services/app" { "<modules><module>child</module></modules>" } else { "" };
+            let id = dir.rsplit('/').next().unwrap();
+            let pom = format!(
+                "<project><groupId>g</groupId><artifactId>{id}</artifactId><version>1</version>{modules}</project>"
+            );
+            std::fs::write(root.join(dir).join("pom.xml"), pom).unwrap();
+        }
+        let projects = |settings: &Settings| {
+            let model = load_synced(&root, &root.join("cache"), settings);
+            let mut dirs: Vec<_> = model.maven.unwrap().projects.into_iter().map(|p| p.dir).collect();
+            dirs.sort();
+            dirs
+        };
+        let mut settings = Settings::default();
+        settings.project_structure.excluded = vec!["scratch/".into(), "services/app/child".into()];
+        settings.files.exclude = vec!["copy".into()];
+        assert_eq!(projects(&settings), ["services/app", "services/app/child"]);
+        settings.languages.java.maven.linked_projects.push("scratch/tool/pom.xml".into());
+        assert_eq!(projects(&settings), ["scratch/tool", "services/app", "services/app/child"]);
+        settings.files.exclude.clear();
+        settings.languages.java.maven.linked_projects.clear();
+        settings.project_structure.excluded.clear();
+        assert_eq!(projects(&settings), ["scratch/tool", "services/app", "services/app/child", "services/copy"]);
+        settings.project_structure.excluded = vec!["scratch".into(), "services".into()];
+        assert!(!has_maven_projects(&root, &settings));
+        assert!(load_synced(&root, &root.join("cache"), &settings).maven.is_none());
+        settings.languages.java.maven.linked_projects.push("scratch/tool/pom.xml".into());
+        assert!(has_maven_projects(&root, &settings));
+        assert_eq!(projects(&settings), ["scratch/tool"]);
+    }
+
     /// Changing Project JDK updates the next Maven build without reopening the project.
     #[test]
     fn changing_project_jdk_updates_the_next_maven_build() {
@@ -2611,10 +2739,12 @@ ide_command::domain!(
     gradle_unlink_projects,
     maven_dependency_completion,
     maven_dependency_declaration,
+    maven_edit_starters,
     maven_exclude_dependency,
     maven_goto_declaration,
     maven_local_repository,
     maven_managed_declarations,
+    maven_spring_starters,
     sbt_sync,
     toolchain_check,
     toolchains_detect,

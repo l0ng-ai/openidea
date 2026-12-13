@@ -36,7 +36,14 @@ describe("installSwipe", () => {
       target: () => page,
       complete,
     });
-    return { page, complete, off };
+    return {
+      page,
+      complete,
+      off: () => {
+        off();
+        page.remove();
+      },
+    };
   };
 
   it("drags the element along and completes a long swipe from the edge", () => {
@@ -66,6 +73,85 @@ describe("installSwipe", () => {
     expect(touch("touchmove", 300, 300).defaultPrevented).toBe(false);
     off();
   });
+
+  it("does not turn a short drag held still into a flick", () => {
+    const { page, complete, off } = setUp();
+    touch("touchstart", 5, 300);
+    touch("touchmove", 25, 300);
+    vi.advanceTimersByTime(30);
+    touch("touchmove", 80, 300);
+    vi.advanceTimersByTime(300);
+    touch("touchend", 80, 300);
+    vi.advanceTimersByTime(400);
+    expect(complete).not.toHaveBeenCalled();
+    expect(page.style.translate).toBe("");
+    off();
+  });
+
+  it("lets a quick reversal cancel even after crossing the distance threshold", () => {
+    const { complete, off } = setUp();
+    touch("touchstart", 5, 300);
+    touch("touchmove", 245, 300);
+    vi.advanceTimersByTime(35);
+    touch("touchmove", 175, 300);
+    touch("touchend", 175, 300);
+    vi.advanceTimersByTime(400);
+    expect(complete).not.toHaveBeenCalled();
+    off();
+  });
+
+  it("cancels a swipe when a second finger joins", () => {
+    const { complete, off } = setUp();
+    touch("touchstart", 5, 300);
+    touch("touchmove", 205, 300);
+    const second = new Event("touchstart", { bubbles: true });
+    Object.defineProperty(second, "touches", { value: [{}, {}] });
+    document.body.dispatchEvent(second);
+    touch("touchend", 205, 300);
+    vi.advanceTimersByTime(400);
+    expect(complete).not.toHaveBeenCalled();
+    off();
+  });
+
+  it("ignores child transitions and cancels pending navigation when unmounted", () => {
+    const { page, complete, off } = setUp();
+    const child = page.appendChild(document.createElement("div"));
+    touch("touchstart", 5, 300);
+    touch("touchmove", 205, 300);
+    touch("touchend", 205, 300);
+    child.dispatchEvent(new Event("transitionend", { bubbles: true }));
+    expect(complete).not.toHaveBeenCalled();
+    off();
+    vi.advanceTimersByTime(400);
+    expect(complete).not.toHaveBeenCalled();
+    expect(page.style.translate).toBe("");
+  });
+
+  it("completes only once when the next touch ends during the slide", () => {
+    const { complete, off } = setUp();
+    touch("touchstart", 5, 300);
+    touch("touchmove", 205, 300);
+    touch("touchend", 205, 300);
+    touch("touchstart", 30, 300);
+    touch("touchend", 30, 300);
+    vi.advanceTimersByTime(400);
+    expect(complete).toHaveBeenCalledOnce();
+    off();
+  });
+
+  it("does not wait for a disabled animation", () => {
+    const { complete, off } = setUp();
+    document.documentElement.dataset.reduceMotion = "";
+    try {
+      touch("touchstart", 5, 300);
+      touch("touchmove", 205, 300);
+      touch("touchend", 205, 300);
+      expect(complete).toHaveBeenCalledOnce();
+    } finally {
+      delete document.documentElement.dataset.reduceMotion;
+      off();
+    }
+  });
 });
 
 describe("scrolledFromTop", () => {
@@ -77,6 +163,9 @@ describe("scrolledFromTop", () => {
     list.append(row);
     expect(scrolledFromTop(row, sheet)).toBe(false);
     list.scrollTop = 40;
+    expect(scrolledFromTop(row, sheet)).toBe(true);
+    list.scrollTop = 0;
+    sheet.scrollTop = 40;
     expect(scrolledFromTop(row, sheet)).toBe(true);
   });
 });

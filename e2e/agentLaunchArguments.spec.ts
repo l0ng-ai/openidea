@@ -48,7 +48,8 @@ test("applies and resets built-in ACP arguments without changing the executable 
   });
   const dialog = await openAgents(page);
   const launch = dialog.getByRole("region", { name: "Launch" });
-  await expect(launch.getByRole("textbox", { name: "Executable" })).toHaveValue("/opt/my tools/omp");
+  const executable = launch.getByRole("combobox", { name: "Executable" });
+  await expect(executable).toHaveValue("/opt/my tools/omp");
   const args = launch.getByRole("textbox", { name: "Additional arguments" });
   const apply = dialog.getByRole("button", { name: "Apply", exact: true });
 
@@ -67,7 +68,7 @@ test("applies and resets built-in ACP arguments without changing the executable 
   await apply.click();
   await expect(launch.getByText("'/opt/my tools/omp' acp", { exact: true })).toBeVisible();
   await expect(args).toHaveValue("");
-  await expect(launch.getByRole("textbox", { name: "Executable" })).toHaveValue("/opt/my tools/omp");
+  await expect(executable).toHaveValue("/opt/my tools/omp");
   await expect(launch.getByRole("textbox", { name: "Environment variables" })).toHaveValue("OMP_SETTING=value");
   expect(await ipcCalls(page, "agent_set_additional_args")).toEqual([
     { id: "omp", args: ["--label", "two words", ""] },

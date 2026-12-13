@@ -22,6 +22,21 @@ describe("startPointerDrag with a reordered macOS tap", () => {
     return { onStart, onEnd };
   };
 
+  it("leaves a finger moving across a phone row to scrolling and navigation", () => {
+    const source = document.body.appendChild(document.createElement("div"));
+    source.dataset.mobileShell = "";
+    const onStart = vi.fn();
+    startPointerDrag(
+      { button: 0, clientX: 0, clientY: 0, altKey: false, pointerType: "touch" },
+      source,
+      { type: "t", payload: "" },
+      { onStart },
+    );
+    fire("pointermove", 1, 40, 0);
+    fire("pointerup", 0, 40, 0);
+    expect(onStart).not.toHaveBeenCalled();
+  });
+
   it("never starts a drag from moves with no button held", () => {
     const { onStart, onEnd } = start();
     fire("pointermove", 0, 40, 0);

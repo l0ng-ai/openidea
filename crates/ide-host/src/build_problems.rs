@@ -60,6 +60,11 @@ impl BuildProblems {
         emit(sink, source, path, items);
     }
 
+    /// Whether a build has reported under `key`: without one there is nothing to [`clear`](Self::clear).
+    pub(crate) fn started(&self, key: &str) -> bool {
+        self.0.lock().contains_key(key)
+    }
+
     /// Clears the problems in files under `root`, or with `None` all of them: the builds there no
     /// longer report any, and one that is still going must not bring them back.
     pub(crate) fn clear(&self, root: Option<&Path>, key: &str, source: &str, sink: &SharedSink) {
@@ -107,7 +112,9 @@ mod tests {
             }]
         };
         let problems = BuildProblems::default();
+        assert!(!problems.started("gradle"));
         let run = problems.begin("gradle", "build", &sink);
+        assert!(problems.started("gradle"));
         problems.publish("gradle", run, "build", &sink, Path::new("/p/A.kt"), problem());
         let build = problems.begin("gradle", "build", &sink);
         // The older run goes on.

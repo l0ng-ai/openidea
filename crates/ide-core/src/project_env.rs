@@ -148,16 +148,15 @@ pub fn host_changed() {
 }
 
 /// `ANDROID_HOME` and `ANDROID_SDK_ROOT` as children started in `dir` get them from their project:
-/// for one that runs outside the project folder (a linked Gradle build).
+/// for one that runs outside the project folder (a linked Gradle build). It can be given values
+/// only: one the `.envrc` unsets takes the other's, or the IDE's own would name another SDK.
 pub fn android_vars(dir: &Path) -> Vec<(&'static str, OsString)> {
     let changes = for_dir(dir);
-    ANDROID_VARS
-        .into_iter()
-        .filter_map(|var| {
-            let (_, value) = changes.iter().find(|(k, _)| crate::process::same_key(k, var.as_ref()))?;
-            Some((var, value.clone()?))
-        })
-        .collect()
+    let named = ANDROID_VARS.into_iter().filter_map(|var| {
+        changes.iter().find(|(k, _)| crate::process::same_key(k, var.as_ref())).map(|(_, value)| (var, value.as_ref()))
+    });
+    let sdk = named.clone().find_map(|(_, value)| value);
+    named.filter_map(|(var, value)| Some((var, value.or(sdk)?.clone()))).collect()
 }
 
 /// Ends a [`begin_loading`] that read nothing new (an error): the last environment stays.
@@ -433,6 +432,11 @@ mod tests {
         let path: Vec<_> = std::env::split_paths(&get("PATH").unwrap()).collect();
         assert_eq!(path, [Path::new("/sdk").join("platform-tools")], "the .envrc unsets PATH");
         assert_eq!(android_vars(root), [("ANDROID_HOME", "/sdk".into()), ("ANDROID_SDK_ROOT", "/sdk".into())]);
+        set(root, vec![change("ANDROID_HOME", None), change("ANDROID_SDK_ROOT", Some("/b"))]);
+        assert_eq!(get("ANDROID_HOME"), None, "inside the project it is unset");
+        assert_eq!(android_vars(root), [("ANDROID_HOME", "/b".into()), ("ANDROID_SDK_ROOT", "/b".into())]);
+        set(root, vec![change("ANDROID_SDK_ROOT", Some("/b"))]);
+        assert_eq!(android_vars(root), [("ANDROID_SDK_ROOT", "/b".into())], "the other one is left alone");
         let before = for_dir(root);
         host_changed();
         assert!(!Arc::ptr_eq(&before, &for_dir(root)), "built again");

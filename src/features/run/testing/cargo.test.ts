@@ -202,6 +202,8 @@ describe("cargo reruns", () => {
     ["src/main.rs (my_tool)", ["--bin", "my[-_]tool"]],
     ["src/bin/my-tool.rs (my_tool)", ["--bin", "my[-_]tool"]],
     ["tests/my-api.rs (my_api-bb)", ["--test", "my[-_]api"]],
+    ["src/bin/my-tool/main.rs (my_tool-bb)", ["--bin", "my[-_]tool"]],
+    ["tests/my-api/main.rs (my_api-bb)", ["--test", "my[-_]api"]],
   ])("selects the target of %s without its package's name", (root, target) => {
     expect(rerun(["test", "-p", "x"], [[root, "t"]])).toEqual([["test", "-p", "x", ...target, "--", "t", "--exact"]]);
   });

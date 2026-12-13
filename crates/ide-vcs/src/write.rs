@@ -62,6 +62,14 @@ fn configured_ignore_revs(r: &Repo) -> Option<PathBuf> {
     config_file(r, repo.config_snapshot().string("blame.ignoreRevsFile")?.as_ref())
 }
 
+/// The mailmaps Git reads for this worktree: `.mailmap` at its root and the file `mailmap.file`
+/// names. Either may not exist.
+pub(crate) fn mailmap_files(r: &Repo, repo: &gix::Repository) -> Vec<PathBuf> {
+    let mut files = vec![r.root().join(".mailmap")];
+    files.extend(repo.config_snapshot().string("mailmap.file").and_then(|file| config_file(r, file.as_ref())));
+    files
+}
+
 /// The file a path-valued Git setting names, resolved as Git does: `~/` from the home directory,
 /// a relative path from the worktree root.
 fn config_file(r: &Repo, value: &BStr) -> Option<PathBuf> {
@@ -357,14 +365,13 @@ fn revision_blame(
         // A project can be opened below its Git root, and configuration can name files
         // outside the project. Their changes need not have reached any project watcher.
         let config = repo.config_snapshot();
-        let mut files = vec![
-            r.root().join(".mailmap"),
+        let mut files = mailmap_files(r, &repo);
+        files.extend([
             repo.common_dir().join("config"),
             repo.git_dir().join("config.worktree"),
             repo.common_dir().join("shallow"),
             repo.common_dir().join("info/grafts"),
-        ];
-        files.extend(config.string("mailmap.file").and_then(|file| config_file(r, file.as_ref())));
+        ]);
         for file in config.plumbing().strings("blame.ignoreRevsFile").into_iter().flatten() {
             files.extend(config_file(r, file.as_ref()));
         }

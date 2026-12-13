@@ -69,7 +69,7 @@ describe("attached project root icons", () => {
     expect(badgeOf(APP)).toBe("file-npm");
   });
 
-  it("uses the Maven module folder icon on an attached Maven root", async () => {
+  it("uses the generic module icon on an attached Maven root", async () => {
     initProjectTree(WORKSPACE, "Workspace", [APP, MAVEN, PY]);
     seedTypes([
       [APP, "node"],
@@ -78,7 +78,7 @@ describe("attached project root icons", () => {
     ]);
     render(<ProjectView />);
     await waitFor(() => expect(contentOf(MAVEN)).not.toBeNull());
-    expect(iconOf(MAVEN)).toBe("maven-module");
+    expect(iconOf(MAVEN)).toBe("module");
     expect(badgeOf(MAVEN)).toBeNull();
     expect(iconOf(PY)).toBe("module");
     expect(badgeOf(PY)).toBe("file-python");

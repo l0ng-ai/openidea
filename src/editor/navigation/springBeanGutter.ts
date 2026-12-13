@@ -6,7 +6,7 @@
  * the bean model changed (other files edited, a re-import) and when a server settles. The
  * injection points of one line (a constructor's parameters) share one icon.
  */
-import type { Extension, Text } from "@codemirror/state";
+import type { Extension } from "@codemirror/state";
 import { GutterMarker } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
 import { locationItems } from "@/editor/lsp/navigation";
@@ -14,19 +14,8 @@ import { commands, type SpringBeanMarker, type SpringBeanTarget } from "@/platfo
 import { tx } from "@/platform/i18n";
 import { gutterIconMarkup } from "@/ui";
 import { openTargets } from "./implementationGutter";
-import { lspMarkerGutter, type PlacedMarker } from "./lspMarkerGutter";
+import { lspMarkerGutter, placeByName } from "./lspMarkerGutter";
 import styles from "./LineMarkers.module.css";
-
-/** Markers on lines of `doc`, left to right within a line. */
-export function placeBeans(doc: Text, markers: readonly SpringBeanMarker[]): PlacedMarker<SpringBeanMarker>[] {
-  return markers
-    .filter((m) => m.range.start.line < doc.lines && m.targets.length)
-    .sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.col - b.range.start.col)
-    .map((marker) => {
-      const line = doc.line(marker.range.start.line + 1);
-      return { marker, pos: line.from + Math.min(marker.range.start.col, line.length) };
-    });
-}
 
 /** The markers' names, as the tooltip and the chooser title name them. */
 const names = (markers: readonly SpringBeanMarker[]) => markers.map((m) => m.name).join(", ");
@@ -133,7 +122,7 @@ export function springBeanGutter(ctx: EditorDocContext): Extension {
   return lspMarkerGutter(ctx, {
     request: (request, doc) => commands.lspSpringBeanMarkers(request, doc),
     refreshKind: "springBeanMarkers",
-    place: placeBeans,
+    place: placeByName,
     // A constructor's parameters share one icon, as a field's beans do.
     kind: (marker) => marker.direction,
     marker: ([first, ...rest]) => new BeanMarker([first.marker, ...rest.map((p) => p.marker)]),

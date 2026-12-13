@@ -10,7 +10,7 @@ use crate::provider::ProviderSpec;
 use crate::{Shared, client_info};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -94,12 +94,21 @@ async fn run_once(
         } else {
             None
         };
-        let (resumed_id, new) = if let Some((id, response)) = resumed {
+        let (resumed_id, mut new) = if let Some((id, response)) = resumed {
             (Some(id), response)
         } else {
             (None, conn.request::<_, Value>("session/new", params, None).await.map_err(discovery_error)?)
         };
-        let session_id = new.get("sessionId").and_then(Value::as_str).or(resumed_id);
+        let session_owned = new.get("sessionId").and_then(Value::as_str).or(resumed_id).map(str::to_owned);
+        // Some agents (Junie) answer before their model provider is ready and publish the
+        // models in a later `config_option_update`.
+        if !has_model(&new)
+            && let Some(id) = session_owned.as_deref()
+            && let Some(update) = late_model_options(&updates, id).await
+        {
+            new["configOptions"] = update["configOptions"].clone();
+        }
+        let session_id = session_owned.as_deref();
         if negotiated.session("close") {
             session_to_close = session_id.map(str::to_owned);
         }
@@ -228,6 +237,27 @@ struct DiscoveryUpdates {
 struct DiscoveryConfig {
     session: Option<String>,
     options: Option<Value>,
+    /// The newest `config_option_update` of each session, whether or not it was awaited yet.
+    latest: HashMap<String, Value>,
+}
+
+fn has_model(response: &Value) -> bool {
+    config::options_of(response).iter().any(|o| o.category.as_deref() == Some("model"))
+}
+
+/// Waits briefly for a `config_option_update` of `session` that offers models.
+async fn late_model_options(updates: &DiscoveryUpdates, session: &str) -> Option<Value> {
+    tokio::time::timeout(CONFIG_UPDATE_TIMEOUT, async {
+        loop {
+            let notified = updates.changed.notified();
+            if let Some(update) = updates.config.lock().latest.get(session).filter(|u| has_model(u)).cloned() {
+                return update;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .ok()
 }
 
 impl ide_jsonrpc::Handler for DiscoveryUpdates {
@@ -243,6 +273,12 @@ impl ide_jsonrpc::Handler for DiscoveryUpdates {
             }
             Some("config_option_update") => {
                 let mut config = self.config.lock();
+                if let Some(session) = params.get("sessionId").and_then(Value::as_str)
+                    && update.get("configOptions").is_some_and(Value::is_array)
+                {
+                    config.latest.insert(session.to_owned(), update.clone());
+                    self.changed.notify_one();
+                }
                 if config.session.as_deref() == params.get("sessionId").and_then(Value::as_str)
                     && config.session.is_some()
                     && update.get("configOptions").is_some_and(Value::is_array)

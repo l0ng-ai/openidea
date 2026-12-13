@@ -186,4 +186,76 @@ fn server_environment_from_login_shell_and_devcontainer() {
         IdeEvent::Notify { level: NotifyLevel::Warning, title, .. } if title == "devcontainer.json was not applied")));
 
     runtime.block_on(host.shutdown());
+
+    // Another window's Android project: its SDK and `PATH` follow a reload from this one, which has
+    // no project of its own to reload.
+    let (sdk_a, sdk_b) = (tmp.join("sdk-a"), tmp.join("sdk-b"));
+    std::fs::create_dir_all(&sdk_a).unwrap();
+    std::fs::create_dir_all(&sdk_b).unwrap();
+    let export = |sdk: &Path, bin: &str| {
+        write(&rc, &format!("export ANDROID_HOME={}\nexport PATH={bin}:/usr/bin:/bin\n", sdk.display()));
+        runtime.block_on(ide_host::ops::env::env_reload(&host, "none")).unwrap();
+    };
+    export(&sdk_a, "/bin-a");
+    let android = tmp.join("android");
+    write(&android.join("build.gradle"), "plugins { id 'com.android.application' }");
+    host.trust.decide(&android, true, false).unwrap();
+    runtime.block_on(ide_host::ops::project::open(&host, "android", &android)).unwrap();
+    let child = || {
+        let out = ide_core::process::prepare(Command::new("/bin/sh").current_dir(&android))
+            .args(["-c", "printf '%s|%s|%s' \"$ANDROID_HOME\" \"$ANDROID_SDK_ROOT\" \"$PATH\""])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // The IDE's own tools come between `platform-tools` and the shell's `PATH`.
+    let follows = |sdk: &Path, bin: &str| {
+        let child = child();
+        child.starts_with(&format!("{0}|{0}|{0}/platform-tools:", sdk.display()))
+            && child.ends_with(&format!(":{bin}:/usr/bin:/bin"))
+    };
+    assert!(follows(&sdk_a, "/bin-a"), "{}", child());
+    // The settings page reads the SDK again on this event, sent once the new one is in place.
+    let told = || {
+        let root = dunce::canonicalize(&android).unwrap();
+        let count =
+            |e: &&IdeEvent| matches!(e, IdeEvent::ProjectRootsChanged { root: r } if AsRef::<Path>::as_ref(r) == root);
+        events.0.lock().iter().filter(count).count()
+    };
+    let before = told();
+    export(&sdk_b, "/bin-b");
+    assert_eq!(told(), before + 1);
+    assert!(follows(&sdk_b, "/bin-b"), "{}", child());
+    export(&sdk_b, "/bin-c");
+    assert_eq!(told(), before + 1, "the SDK stayed the same");
+    assert!(follows(&sdk_b, "/bin-c"), "the same SDK, another PATH: {}", child());
+    // From its own window, the reload names the variables that follow the SDK.
+    write(&rc, &format!("export ANDROID_HOME={}\nexport PATH=/bin-c:/usr/bin:/bin\n", sdk_a.display()));
+    let reloaded = runtime.block_on(ide_host::ops::env::env_reload(&host, "android")).unwrap();
+    for name in ["ANDROID_HOME", "ANDROID_SDK_ROOT", "PATH"] {
+        assert!(reloaded.changed.iter().any(|c| c == name), "{name} in {:?}", reloaded.changed);
+    }
+    // A sync applies a new `sdk.dir` first: the page hears of it even when the sync then fails.
+    write(&android.join("local.properties"), &format!("sdk.dir={}\n", sdk_b.display()));
+    let before = told();
+    let synced = runtime.block_on(ide_host::ops::build::build_sync(
+        &host,
+        "android",
+        ide_build::BuildTool::Gradle,
+        ide_core::RequestId(1),
+        false,
+        vec![],
+        Some("not-linked".into()),
+        ide_host::ops::Channel::new(|_: ide_build::SyncProgress| {}),
+    ));
+    assert!(synced.is_err());
+    assert_eq!(told(), before + 1);
+    // Restricted Mode gives the project no SDK, but the page still shows the detected one.
+    std::fs::remove_file(android.join("local.properties")).unwrap();
+    runtime.block_on(host.set_project_trust(&android, false, false)).unwrap();
+    export(&sdk_a, "/bin-c");
+    let before = told();
+    export(&sdk_b, "/bin-c");
+    assert_eq!(told(), before + 1);
+    host.close_project("android");
 }
