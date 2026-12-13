@@ -92,15 +92,15 @@ pub(crate) fn connect_remote(
 }
 
 /// What discovery found: ACP `availableCommands`, `configOptions` for the configured model,
-/// and each model's effort option by model value (`None`: none).
+/// and each model's settings (effort, ultracode) by model value.
 pub(crate) struct Discovered {
     pub commands: Vec<Value>,
     pub options: Value,
-    pub efforts: Vec<(String, Option<Value>)>,
+    pub settings: Vec<(String, Vec<Value>)>,
 }
 
-/// Discover the slash commands and the model, mode and effort options without a prompt,
-/// ACP session, or pending session file.
+/// Discover the slash commands and the model, mode, effort and ultracode options without a
+/// prompt, ACP session, or pending session file.
 pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discovered, String> {
     tokio::time::timeout(Duration::from_secs(5), async move {
         let spec = tokio::task::spawn_blocking(move || {
@@ -156,7 +156,7 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
         Ok(Discovered {
             commands: settings.commands.clone(),
             options: settings.options(),
-            efforts: settings.efforts_by_model(),
+            settings: settings.settings_by_model(),
         })
     })
     .await
@@ -643,7 +643,12 @@ impl Shim {
                         params.get("value"),
                     ),
                 };
-                let value = value.and_then(Value::as_str).ok_or_else(|| invalid("no value"))?.to_owned();
+                // A boolean option arrives as a JSON bool (ACP v2), or as its two value strings.
+                let value = match value {
+                    Some(Value::Bool(b)) if option == settings::ULTRACODE => b.to_string(),
+                    Some(Value::String(s)) => s.clone(),
+                    _ => return Err(invalid("no value")),
+                };
                 rt.block_on(session.set(&option, &value)).map_err(internal)?;
                 Ok(match method {
                     "session/set_mode" => json!({}),
@@ -978,6 +983,10 @@ impl Session {
                 let level = if value == "default" { Value::Null } else { json!(value) };
                 json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": level } })
             }
+            settings::ULTRACODE => json!({
+                "subtype": "apply_flag_settings",
+                "settings": { settings::ULTRACODE: value == "true" }
+            }),
             _ => return Err(format!("no setting {option}")),
         };
         proc.control(request).await?;
@@ -985,6 +994,11 @@ impl Session {
         match option {
             settings::MODE => st.settings.mode = value.to_owned(),
             settings::MODEL => st.settings.set_model(value),
+            settings::ULTRACODE => {
+                if let Some(u) = st.settings.ultracode.as_mut() {
+                    u.on = value == "true";
+                }
+            }
             _ => st.settings.effort = value.to_owned(),
         }
         Ok(())

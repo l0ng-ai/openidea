@@ -348,9 +348,10 @@ pub fn detect_cmake(
 
 /// Like [`detect_with_cmake`], skipping subdirectories for which `skip_dir` returns `true`
 /// (user-excluded folders, Project Structure excludes, and detected linked worktrees).
+/// Pass `None` for `excluded_poms` to skip Maven discovery entirely.
 pub fn detect_with_cmake_skipping(
     root: &Path,
-    excluded_poms: &[PathBuf],
+    excluded_poms: Option<&[PathBuf]>,
     cmake: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
     skip_dir: &dyn Fn(&Path) -> bool,
@@ -398,9 +399,9 @@ pub fn refresh_saved_cmake_profiles(saved: &mut [RunConfig], detected: &[RunConf
     }
 }
 
-/// Configurations of the Maven / Gradle builds a user linked in `dirs`, at any depth below `root` or outside it.
-pub fn detect_builds(root: &Path, dirs: &[PathBuf]) -> Vec<RunConfig> {
-    detect::detect_builds(root, dirs)
+/// Configurations of the Maven / Gradle builds a user linked explicitly, at any depth below `root` or outside it.
+pub fn detect_builds(root: &Path, maven: &[PathBuf], gradle: &[PathBuf]) -> Vec<RunConfig> {
+    detect::detect_builds(root, maven, gradle)
 }
 
 /// Reads `<root>/.openidea/run.toml`; a missing file yields no configs.

@@ -1986,6 +1986,26 @@ pub mod current {
         })
     }
 
+    pub fn fs_read_range(path: &str, offset: u64, max: u32) -> Result<crate::host::fs::ByteRange, Error> {
+        with(|s| {
+            check_external(s, "fs.read", path)?;
+            let bytes =
+                s.external_bytes.get(path).map(Vec::as_slice).or_else(|| s.external.get(path).map(String::as_bytes));
+            let Some(bytes) = bytes else {
+                return if path == PLUGIN_DIR || has_children(s, path) {
+                    Err(Error::Invalid(format!("{path}: not a file")))
+                } else {
+                    Err(Error::NotFound(path.into()))
+                };
+            };
+            let size = bytes.len() as u64;
+            let offset = offset.min(size);
+            let len = u64::from(max).min(16 << 20).min(size - offset);
+            let data = bytes[offset as usize..(offset + len) as usize].to_vec();
+            Ok(crate::host::fs::ByteRange { offset, data, size })
+        })
+    }
+
     pub fn fs_stat(path: &str) -> Result<FileStat, Error> {
         with(|s| {
             check_external(s, "fs.read", path)?;
@@ -4915,6 +4935,20 @@ mod tests {
         assert_eq!(diffs[0], (added, Some("src/new.rs".into())));
         assert_eq!((diffs[1].0.left.as_deref(), diffs[1].0.right.as_deref()), (Some("a"), Some("b")));
         assert_eq!(diffs.len(), 2);
+    }
+
+    #[test]
+    fn fs_read_range_slices_disk_bytes_with_the_read_grant() {
+        use host::fs::{ByteRange, read_range};
+
+        let mock = MockHost::install().with_capabilities(&["fs.read:/logs"]);
+        let path = "/logs/build.log";
+        mock.add_external_file(path, "abcd");
+        assert_eq!(read_range(path, 1, 2).unwrap(), ByteRange { offset: 1, data: b"bc".to_vec(), size: 4 });
+        assert_eq!(read_range(path, u64::MAX, 2).unwrap(), ByteRange { offset: 4, data: Vec::new(), size: 4 });
+        assert!(matches!(read_range("/logs", 0, 0), Err(Error::Invalid(_))));
+        assert!(matches!(read_range("/logs/missing", 0, 1), Err(Error::NotFound(_))));
+        assert_eq!(read_range("/other/log", 0, 1), Err(Error::Denied("fs.read:/other/log".into())));
     }
 
     #[test]

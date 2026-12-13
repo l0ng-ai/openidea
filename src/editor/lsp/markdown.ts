@@ -187,10 +187,13 @@ export async function highlightInto(el: HTMLElement, text: string, language: str
   el.replaceChildren(frag);
 }
 
-function highlightBlocks(root: HTMLElement, fallback: string | null) {
+type PrepareSignature = (code: HTMLElement, language: string | null) => void;
+
+function highlightBlocks(root: HTMLElement, fallback: string | null, prepareSignature?: PrepareSignature) {
   root.querySelectorAll<HTMLElement>("pre > code").forEach((code) => {
     const cls = [...code.classList].find((c) => c.startsWith("language-"));
     const lang = cls ? cls.slice("language-".length) : fallback;
+    if (code.parentElement === root.firstElementChild) prepareSignature?.(code, lang);
     const text = (code.textContent ?? "").replace(/\n+$/, "");
     code.textContent = text;
     void highlightInto(code, text, lang).then(() => wrapPlainNames(code));
@@ -269,16 +272,21 @@ function linkClickHandler(onLink?: DocLinkHandler) {
 }
 
 /** Renders markup into a `.cm-lsp-markdown` element. */
-export function renderMarkup(m: Markup, fallbackLanguage: string | null = null, onLink?: DocLinkHandler): HTMLElement {
+export function renderMarkup(
+  m: Markup,
+  fallbackLanguage: string | null = null,
+  onLink?: DocLinkHandler,
+  prepareSignature?: PrepareSignature,
+): HTMLElement {
   const dom = document.createElement("div");
   dom.className = `cm-lsp-markdown ${selectableText}`;
   dom.innerHTML = markupToHtml(m);
-  highlightBlocks(dom, fallbackLanguage);
+  highlightBlocks(dom, fallbackLanguage, prepareSignature);
   if (m.kind === "markdown" && !parser) {
     void loadMarkdown()
       .then(() => {
         dom.innerHTML = markupToHtml(m);
-        highlightBlocks(dom, fallbackLanguage);
+        highlightBlocks(dom, fallbackLanguage, prepareSignature);
       })
       .catch(() => {});
   }

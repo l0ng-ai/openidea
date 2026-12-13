@@ -4419,6 +4419,7 @@ dependencies = [
  "dunce",
  "encoding_rs",
  "ide-core",
+ "roxmltree",
  "serde",
  "serde_json",
  "specta",
@@ -4811,6 +4812,7 @@ dependencies = [
  "specta",
  "tempfile",
  "tracing",
+ "unicode-segmentation",
 ]
 
 [[package]]

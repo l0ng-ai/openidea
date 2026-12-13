@@ -536,10 +536,9 @@ impl Documents {
         Ok(loaded.with_code_insight_limit(defaults.max_code_insight_bytes))
     }
 
-    pub fn load_file_as(&self, path: &Path, encoding: &str) -> IdeResult<ide_vfs::LoadedText> {
-        let defaults = self.file_defaults();
-        Self::load_as(path, encoding, defaults.native_to_ascii_for(path))
-            .map(|loaded| loaded.with_code_insight_limit(defaults.max_code_insight_bytes))
+    pub fn load_file_as(&self, path: &Path, encoding: &str, native_to_ascii: bool) -> IdeResult<ide_vfs::LoadedText> {
+        Self::load_as(path, encoding, native_to_ascii)
+            .map(|loaded| loaded.with_code_insight_limit(self.max_code_insight_bytes()))
     }
 
     /// Loads `path` as the settings say. `true`: decoded in the encoding chosen for this
@@ -1176,7 +1175,7 @@ impl Documents {
     /// Writes the document with its original encoding, BOM and line ending.
     /// A clean document is not rewritten.
     pub fn save(&self, doc: DocId) -> IdeResult<()> {
-        self.with_doc(doc, |st| self.write(doc, st))
+        self.with_doc(doc, |st| self.write(doc, st)).map(|_| ())
     }
 
     /// An automatic save (switching tabs, the window losing focus): `false` when the file changed
@@ -1187,7 +1186,7 @@ impl Documents {
             if st.dirty && st.disk_conflict {
                 return Ok(false);
             }
-            self.write(doc, st).map(|()| true)
+            self.write(doc, st).map(|_| true)
         })
     }
 
@@ -1221,10 +1220,11 @@ impl Documents {
         });
     }
 
-    fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<()> {
+    /// The bytes written, `None` when the document needed no save.
+    fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<Option<Vec<u8>>> {
         {
             if !st.dirty || st.uri.is_some() {
-                return Ok(());
+                return Ok(None);
             }
             let (mtime, bytes) = Self::save_buffer(st, &st.path)?;
             st.synced(mtime, disk_len(&st.path));
@@ -1235,7 +1235,7 @@ impl Documents {
                     o.saved(doc, &st.path, &text, &bytes);
                 }
             }
-            Ok(())
+            Ok(Some(bytes))
         }
     }
 
@@ -1819,6 +1819,21 @@ impl Documents {
         self.sync_open_documents(false, |path| !is_watched(path));
     }
 
+    /// A file watcher dropped events: re-checks the open files it covers (under the path they
+    /// were opened with or its canonical form) the way their own events would have, so a
+    /// matching `(mtime, length)` stamp is not trusted.
+    pub fn on_events_dropped(&self, covers: impl Fn(&Path) -> bool) {
+        let paths: Vec<PathBuf> = self
+            .registry
+            .lock()
+            .docs
+            .values()
+            .filter(|entry| entry.keys.iter().any(|key| covers(key)))
+            .filter_map(|entry| entry.syncable_path.clone())
+            .collect();
+        self.reload_from_disk(&paths, false, false);
+    }
+
     fn sync_open_documents(&self, force_clean: bool, include: impl Fn(&Path) -> bool) {
         let slots: Vec<Slot> = self.registry.lock().docs.values().map(|e| e.slot.clone()).collect();
         let paths: Vec<PathBuf> = slots
@@ -1860,8 +1875,11 @@ impl Documents {
                 // Native-to-ascii properties documents and dirty documents keep the stamp
                 // dedup: the former's disk bytes legitimately differ from the buffer text,
                 // the latter, and a reported conflict, warn once per disk state.
+                // An unchanged empty file has nothing to compare; re-decoding it would drop the
+                // encoding and BOM that opening chose from the file defaults.
                 if unchanged
-                    && (st.disk_conflict
+                    && (meta.len() == 0
+                        || st.disk_conflict
                         || ((!force_clean || st.dirty)
                             && (dedup
                                 || st.dirty

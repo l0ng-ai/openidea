@@ -39,6 +39,11 @@ describe("introducedName", () => {
     expect(found.spans.map((s) => after.slice(s.from - 1, s.to + 1))).toEqual([" b ", "(b,", " b)"]);
   });
 
+  it("does not take the tail of a name that starts with a supplementary-plane letter", () => {
+    // The changed region starts inside 𠮷b; `b` alone is not a new name.
+    expect(introducedName("g(𠮷a);\n", "g(𠮷b);\nb(𠮷b);\n")).toBeNull();
+  });
+
   it("handles an extracted function placed after its call", () => {
     const before = "fn main() {\n    let x = 1 + 2;\n}\n";
     const after = "fn main() {\n    let x = fun_name();\n}\n\nfn fun_name() -> i32 {\n    1 + 2\n}\n";

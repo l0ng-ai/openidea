@@ -50,6 +50,7 @@ const JsonSchemasEditor = lazyPage("languages.jsonSchemas", () =>
   import("./JsonSchemasBody").then((m) => m.JsonSchemasEditor),
 );
 const DotnetPage = lazyPage("languages.dotnet", () => import("../languages/DotnetPage").then((m) => m.DotnetPage));
+const UnityPage = lazyPage("languages.unity", () => import("../languages/LanguagePages").then((m) => m.UnityPage));
 const ZigPage = lazyPage("languages.zig", () => import("../languages/LanguagePages").then((m) => m.ZigPage));
 const SwiftPage = lazyPage("languages.swift", () => import("../languages/LanguagePages").then((m) => m.SwiftPage));
 
@@ -413,6 +414,15 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     order: 405,
     keywords: ["typescript version", "tsdk", "tsserver", "node_modules", "vtsls", "tsserver log"],
     component: TypeScriptPage,
+  },
+  {
+    id: "languages.unity",
+    projectScope: true,
+    title: "Unity",
+    group: LANGUAGES_GROUP,
+    order: 405.5,
+    keywords: ["unity editor", "refresh assets", "auto refresh", "save", "play mode"],
+    component: UnityPage,
   },
   {
     id: "languages.swift",

@@ -1,0 +1,6 @@
+<!-- OpenIDEA: Spring event marker on a listener: navigate to its publishers (headphones), in the expui gutter style. -->
+<svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M2 8.5V7A5 5 0 0 1 12 7V8.5" stroke="#57965C" stroke-width="1.2" stroke-linecap="round"/>
+<rect x="1.4" y="7.5" width="2.8" height="4.8" rx="1.1" fill="#57965C"/>
+<rect x="9.8" y="7.5" width="2.8" height="4.8" rx="1.1" fill="#57965C"/>
+</svg>

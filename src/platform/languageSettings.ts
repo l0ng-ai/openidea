@@ -201,6 +201,8 @@ export interface LanguagesValid {
   flutter: { sdk: string };
   /** `Xcode.app` (or its `Contents/Developer`) the project's Apple tools use; empty = `xcode-select`'s. */
   swift: { xcode: string };
+  /** The running Unity Editor imports saved files. */
+  unity: { refreshOnSave: boolean };
   node: {
     runTarget: string;
     interpreter: string;
@@ -258,6 +260,7 @@ export interface LanguagesValid {
       userSettings: string;
       toolchains: string;
       localRepository: string;
+      autoDiscover: boolean;
       unlinkedProjects: string[];
       linkedProjects: string[];
       daemon: boolean;
@@ -354,6 +357,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   zig: { zig: "" },
   flutter: { sdk: "" },
   swift: { xcode: "" },
+  unity: { refreshOnSave: true },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
   php: { runTarget: "", interpreter: "", languageLevel: "", includePaths: [], stubs: [], phpstanConfig: "" },
   rust: { toolchain: "", stdlib: "", checkOnSave: true, checkOnTheFly: false, checkCommand: "check", rustfmtArgs: "" },
@@ -384,6 +388,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
       userSettings: "",
       toolchains: "",
       localRepository: "",
+      autoDiscover: true,
       unlinkedProjects: [],
       linkedProjects: [],
       daemon: false,
@@ -521,6 +526,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
   const zig = obj(l.zig);
   const flutter = obj(l.flutter);
   const swift = obj(l.swift);
+  const unity = obj(l.unity);
   const node = obj(l.node);
   const php = obj(l.php);
   const rust = obj(l.rust);
@@ -556,6 +562,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
     zig: { zig: text(zig.zig, d.zig.zig) },
     flutter: { sdk: text(flutter.sdk, d.flutter.sdk) },
     swift: { xcode: text(swift.xcode, d.swift.xcode) },
+    unity: { refreshOnSave: bool(unity.refreshOnSave, d.unity.refreshOnSave) },
     node: {
       runTarget: text(node.runTarget, ""),
       interpreter: text(node.interpreter, d.node.interpreter),
@@ -623,6 +630,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
         userSettings: text(maven.userSettings, d.java.maven.userSettings),
         toolchains: text(maven.toolchains, d.java.maven.toolchains),
         localRepository: text(maven.localRepository, d.java.maven.localRepository),
+        autoDiscover: bool(maven.autoDiscover, d.java.maven.autoDiscover),
         unlinkedProjects: folders(maven.unlinkedProjects),
         linkedProjects: folders(maven.linkedProjects),
         daemon: bool(maven.daemon, d.java.maven.daemon),

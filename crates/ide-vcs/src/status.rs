@@ -566,14 +566,23 @@ fn parse_porcelain_v2(out: &str, ignored: &IgnoredNames) -> Entries {
                 let mut parts = rest.splitn(fields, ' ');
                 let xy = parts.next().unwrap_or("..").as_bytes();
                 let Some(path) = parts.nth(fields - 2) else { continue };
+                let worktree = xy.get(1).copied().and_then(kind);
                 let e = map.entry(path.to_owned()).or_default();
                 e.staged = xy.first().copied().and_then(kind);
-                // Intent to add shows as `.A`; worktree renames are off, as with gitoxide.
-                e.unstaged = xy.get(1).copied().and_then(kind).filter(|k| *k != ChangeKind::Renamed);
+                // Intent to add shows as `.A`. Git pairs an intent-to-add file with a deleted one
+                // as a worktree rename (`.R`), which gitoxide (worktree renames off) reports as
+                // an addition and a deletion. The deleted source may get its own record too.
+                e.unstaged = match worktree {
+                    Some(ChangeKind::Renamed) => Some(ChangeKind::Added),
+                    other => other.or(e.unstaged),
+                };
                 if tag == "2" {
                     let from = records.next().unwrap_or_default();
                     if e.staged == Some(ChangeKind::Renamed) {
                         e.renamed_from = Some(from.to_owned());
+                    }
+                    if worktree == Some(ChangeKind::Renamed) {
+                        map.entry(from.to_owned()).or_default().unstaged = Some(ChangeKind::Deleted);
                     }
                 }
             }
@@ -758,6 +767,76 @@ mod tests {
         assert_eq!(from_git, show(gix_status(&repo, &ignored).unwrap()));
         assert!(from_git.0.iter().any(|l| l.starts_with("renamed with space.txt: Some(Renamed)")), "{from_git:?}");
         assert_eq!(from_git.1, ["conflict.txt"]);
+    }
+
+    /// The record shapes git printed for the test below, so the parser stays covered even where a
+    /// git version would not pair the files.
+    #[test]
+    fn porcelain_v2_worktree_rename_lists_the_source_as_deleted() {
+        let hash = "80c05672937255a517f4b7439a40d9038fc49d4b";
+        let rename = format!("2 .R N... 100644 100644 100644 {hash} {hash} R100 a.txt\0b.txt\0");
+        let staged = format!("1 M. N... 100644 100644 100644 {hash} {hash} b.txt\0");
+        for out in [rename.clone(), rename.clone() + &staged, staged + &rename] {
+            let (map, _) = parse_porcelain_v2(&out, &IgnoredNames::default());
+            assert_eq!(map["a.txt"].unstaged, Some(ChangeKind::Added), "{out:?}");
+            assert_eq!(map["b.txt"].unstaged, Some(ChangeKind::Deleted), "{out:?}");
+        }
+    }
+
+    /// An intent-to-add file that git pairs with a deleted tracked file comes out as a worktree
+    /// rename (`.R`); gitoxide, with worktree renames off, reports a new file and a deletion.
+    #[test]
+    fn git_and_gitoxide_agree_on_an_intent_to_add_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        git(dir, &["config", "user.name", "Test User"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+        let text = "some longer content\nthat is stable\nfor rename detection\n";
+        std::fs::write(dir.join("b.txt"), text).unwrap();
+        std::fs::write(dir.join("c.txt"), text.repeat(2)).unwrap();
+        std::fs::write(dir.join("g.txt"), text.repeat(4)).unwrap();
+        std::fs::write(dir.join("j.txt"), text.repeat(6)).unwrap();
+        commit_all(dir, "base");
+        // git lists this as `2 .R … R100 a.txt\0b.txt`.
+        std::fs::rename(dir.join("b.txt"), dir.join("a.txt")).unwrap();
+        git(dir, &["add", "-N", "a.txt"]);
+        // A source with a staged change has its own `1 M.` record, here before the rename's.
+        std::fs::write(dir.join("c.txt"), text.repeat(3)).unwrap();
+        git(dir, &["add", "c.txt"]);
+        std::fs::rename(dir.join("c.txt"), dir.join("e.txt")).unwrap();
+        git(dir, &["add", "-N", "e.txt"]);
+        // … and here after it.
+        std::fs::write(dir.join("g.txt"), text.repeat(5)).unwrap();
+        git(dir, &["add", "g.txt"]);
+        std::fs::rename(dir.join("g.txt"), dir.join("f.txt")).unwrap();
+        git(dir, &["add", "-N", "f.txt"]);
+        // A staged rename renamed again in the worktree: `2 R. k.txt←j.txt` and `2 .R l.txt←k.txt`.
+        git(dir, &["mv", "j.txt", "k.txt"]);
+        std::fs::rename(dir.join("k.txt"), dir.join("l.txt")).unwrap();
+        git(dir, &["add", "-N", "l.txt"]);
+
+        let repo = Repo::discover(dir).unwrap().expect("repository found");
+        let ignored = IgnoredNames::default();
+        let show = |(map, _): Entries| -> Vec<String> {
+            map.into_iter().map(|(k, e)| format!("{k}: {:?} {:?} {:?}", e.staged, e.unstaged, e.renamed_from)).collect()
+        };
+        let from_git = show(cli_status(&repo, &ignored).unwrap());
+        assert_eq!(
+            from_git,
+            [
+                "a.txt: None Some(Added) None",
+                "b.txt: None Some(Deleted) None",
+                "c.txt: Some(Modified) Some(Deleted) None",
+                "e.txt: None Some(Added) None",
+                "f.txt: None Some(Added) None",
+                "g.txt: Some(Modified) Some(Deleted) None",
+                "k.txt: Some(Renamed) Some(Deleted) Some(\"j.txt\")",
+                "l.txt: None Some(Added) None",
+            ]
+        );
+        assert_eq!(from_git, show(gix_status(&repo, &ignored).unwrap()));
     }
 
     /// A chmod-only change is a modification `git status` lists and `git commit`

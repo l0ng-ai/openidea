@@ -40,7 +40,7 @@ pub struct FileMatch {
     /// Path relative to the project root, as displayed.
     pub rel_path: String,
     pub score: u32,
-    /// Matched char indices within `rel_path`.
+    /// Matched UTF-16 indices within `rel_path`.
     pub indices: MatchIndices,
 }
 
@@ -60,7 +60,7 @@ pub struct SymbolMatch {
     #[specta(optional)]
     pub flavor: Option<ide_core::TypeFlavor>,
     pub score: u32,
-    /// Matched char indices within `name`.
+    /// Matched UTF-16 indices within `name`.
     pub indices: MatchIndices,
 }
 
@@ -328,6 +328,24 @@ impl ProjectIndex {
             data.slots_named(name).iter().filter_map(|&slot| data.files[slot as usize].as_ref()).collect();
         files.sort_by(|a, b| a.rel.len().cmp(&b.rel.len()).then_with(|| a.rel.cmp(&b.rel)));
         files.into_iter().map(|file| file.path.clone()).collect()
+    }
+
+    /// Exact source candidates for a bounded lookup. Refuse a crowded basename
+    /// before collecting paths: truncation could hide an ambiguous declaration.
+    pub fn source_candidates(&self, name: &str, limit: usize) -> Option<Vec<PathBuf>> {
+        let data = self.shared.data.read();
+        let slots = data.slots_named(name);
+        if slots.len() > limit {
+            return None;
+        }
+        Some(
+            slots
+                .iter()
+                .filter_map(|&slot| data.files[slot as usize].as_ref())
+                .filter(|file| !file.ignored)
+                .map(|file| file.path.clone())
+                .collect(),
+        )
     }
 
     /// Find exact basenames across the indexed workspace in O(matches) via the basename index.

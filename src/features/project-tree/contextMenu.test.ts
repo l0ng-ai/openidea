@@ -6,9 +6,9 @@ import { useBuildPresentation } from "@/platform/projectPresentation";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { useRemote } from "@/platform/remote";
 import { resolveMenuItems, type MenuItem } from "@/ui";
-import { registerMenuGroup } from "@/workbench/contributions";
+import { prepareMenuGroups, registerMenuGroup, type MenuGroupContext } from "@/workbench/contributions";
 import { effectiveRoots, markFolder, rootRole, validateProjectStructure } from "@/platform/languageSettings";
-import { contextMenuItems, keyLabel, revealLabel } from "./contextMenu";
+import { contextMenuItems, keyLabel, projectViewMenuGroupContext, revealLabel } from "./contextMenu";
 import { directoryRole } from "./markDirectory";
 import type { ProjectNode } from "./model";
 import { useProjectTree } from "./store";
@@ -746,4 +746,24 @@ it("does not offer removal on the attached primary", () => {
   expect(contextMenuItems([node("/b", true, true)])).toContainEqual(
     expect.objectContaining({ action: "project.detach" }),
   );
+});
+
+it("hands contributions the context their menu was prepared with", async () => {
+  const prepared = new WeakSet<MenuGroupContext>();
+  const off = registerMenuGroup({
+    id: "test.prepared",
+    menus: ["projectView"],
+    prepare: async (_menu, ctx) => void prepared.add(ctx),
+    items: (_menu, ctx) => (prepared.has(ctx) ? [{ label: "Prepared", run: () => undefined }] : []),
+  });
+  try {
+    const root = node(ROOT, true, true);
+    const contributionContext = projectViewMenuGroupContext([root]);
+    await prepareMenuGroups("projectView", contributionContext);
+    expect(labels(contextMenuItems([root], "center", { contributionContext }))).toContain("Prepared");
+    // The empty area's menu is built without preparing.
+    expect(labels(contextMenuItems([root]))).not.toContain("Prepared");
+  } finally {
+    off();
+  }
 });

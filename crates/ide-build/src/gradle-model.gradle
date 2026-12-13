@@ -3,7 +3,8 @@
 // Java language server reads the classpath itself, and resolving is the slow part of an import.
 import groovy.json.JsonOutput
 
-def canon = { File f -> f.canonicalPath }
+def seen = new java.util.concurrent.ConcurrentLinkedQueue()
+def canon = { File f -> seen << f.absolutePath; f.canonicalPath }
 // Init scripts also run in included builds and buildSrc, whose projects reuse `:`, `:core`…:
 // the identity path (`:lib:core`, `:buildSrc`) tells them apart and addresses their tasks
 // from the root build. Internal API, hence the fallback.
@@ -74,7 +75,32 @@ def describe = { Project p ->
         def target = java != null ? java.targetCompatibility : p.findProperty('targetCompatibility')
         m.java = lv != null ? lv.asInt() : (target?.majorVersion as Integer)
     } catch (ignored) {}
-    println '@openidea-model\t' + JsonOutput.toJson(m)
+    '@openidea-model\t' + JsonOutput.toJson(m)
 }
 
-gradle.projectsEvaluated { g -> g.rootProject.allprojects { describe(it) } }
+// Included builds and buildSrc don't get the root build's `-P` properties.
+def top = gradle
+while (top.parent != null) top = top.parent
+if (top.startParameter.projectProperties['openidea.isolated'] == null) {
+    gradle.projectsEvaluated { g -> g.rootProject.allprojects { println describe(it) } }
+    return
+}
+// Isolated Projects: the root project may not be asked for the others, and a reused configuration
+// cache skips configuration. Each project adds itself as it is evaluated, each build of the tree
+// describes its own once they all are, and the root project's `tasks` prints the lines, which the
+// cache stores with it.
+if (gradle.parent == null) gradle.ext.openideaModels = new java.util.concurrent.ConcurrentLinkedQueue()
+def models = top.ext.openideaModels
+def evaluated = new java.util.concurrent.ConcurrentLinkedQueue()
+gradle.afterProject { p ->
+    evaluated << p
+    if (p != p.rootProject || p.gradle.parent != null) return
+    def lines = p.providers.provider { models.join('\n') }
+    p.tasks.named('tasks') { doLast { println lines.get() } }
+}
+gradle.projectsEvaluated { g ->
+    // In the order of `allprojects`.
+    evaluated.sort().each { models << describe(it) }
+    // A reused configuration cache checks the paths again: a symbolic link may point elsewhere.
+    g.rootProject.providers.of(OpenideaCanonicalPaths) { it.parameters.paths = seen.toList() }.get()
+}

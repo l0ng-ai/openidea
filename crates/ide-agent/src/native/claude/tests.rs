@@ -596,6 +596,145 @@ async fn replay_multi_turn() {
     assert!(r.h.text(&r.session, "agent_message_chunk").contains("PEACH"));
 }
 
+/// A session's ultracode switch, as the recorded CLI reports it: listed because the CLI offers
+/// it, turned on and off with `apply_flag_settings`, and left as it was when the CLI refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ultracode_switch_follows_the_cli() {
+    // The recorded start of a session, then the switch turned on, refused, an effort change,
+    // and the switch turned off.
+    let mut process = load_fixture("simple").remove(0);
+    process.truncate(5);
+    let request = |id: &str, settings: Value| {
+        Frame::Shim(json!({"type": "control_request", "request_id": id,
+            "request": {"subtype": "apply_flag_settings", "settings": settings}}))
+    };
+    let answer = |id: &str| {
+        Frame::Cli(
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {}}}),
+        )
+    };
+    process.extend([
+        request("req_3", json!({ "ultracode": true })),
+        answer("req_3"),
+        request("req_4", json!({ "ultracode": false })),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "error", "request_id": "req_4", "error": "ultracode is not available for this session"}})),
+        request("req_5", json!({ "effortLevel": "high" })),
+        answer("req_5"),
+        request("req_6", json!({ "ultracode": false })),
+        answer("req_6"),
+    ]);
+    let cli = Arc::new(Replay {
+        processes: Mutex::new(VecDeque::from([process])),
+        sent: Arc::default(),
+        launched: Mutex::default(),
+        errors: Arc::default(),
+        kills: Mutex::default(),
+    });
+    let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let h = Harness::connect(cli.clone(), dir.path().into(), dir.path().join("p"), cwd.path().into(), Vec::new()).await;
+    let r = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await.unwrap();
+    let session = r["sessionId"].as_str().unwrap().to_owned();
+    let switch = |r: &Value| {
+        r["configOptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == "ultracode")
+            .map(|o| o["currentValue"].clone())
+    };
+    assert_eq!(switch(&r), Some(json!(false)), "{r}");
+
+    // The IDE sends a boolean option's value as a JSON bool.
+    let set = |config_id: &'static str, value: Value| {
+        let session = session.clone();
+        let h = &h;
+        async move {
+            h.request(
+                "session/set_config_option",
+                json!({ "sessionId": session, "configId": config_id, "value": value }),
+            )
+            .await
+        }
+    };
+    let r = set("ultracode", json!(true)).await.unwrap();
+    assert_eq!(switch(&r), Some(json!(true)));
+
+    // Refused by the CLI: an error, and the switch keeps its state.
+    let refused = set("ultracode", json!(false)).await;
+    assert!(
+        matches!(&refused, Err(RpcError::Server { message, .. }) if message.contains("not available")),
+        "{refused:?}"
+    );
+    let r = set("effort", json!("high")).await.unwrap();
+    assert_eq!(switch(&r), Some(json!(true)));
+
+    let r = set("ultracode", json!(false)).await.unwrap();
+    assert_eq!(switch(&r), Some(json!(false)));
+    assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+    // What reached the CLI, in order: a JSON bool for the switch, as for the effort level.
+    let sent: Vec<(String, Value)> = cli.sent.lock()[0]
+        .iter()
+        .skip(2)
+        .map(|m| (m["request_id"].as_str().unwrap().to_owned(), m["request"]["settings"].clone()))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("req_3".into(), json!({ "ultracode": true })),
+            ("req_4".into(), json!({ "ultracode": false })),
+            ("req_5".into(), json!({ "effortLevel": "high" })),
+            ("req_6".into(), json!({ "ultracode": false })),
+        ]
+    );
+}
+
+/// A Claude Code that doesn't offer ultracode for the session lists no switch and refuses the choice.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_ultracode_the_switch_is_not_listed() {
+    let mut process = load_fixture("simple").remove(0);
+    process.truncate(5);
+    // Claude Code that predates the field, and one that reports it unavailable.
+    for applied in [
+        json!({ "model": "claude-haiku-5-5", "effort": "medium" }),
+        json!({ "model": "claude-haiku-5-5", "ultracode": false, "ultracodeAvailable": false }),
+    ] {
+        if let Some(Frame::Cli(reply)) = process.get_mut(4) {
+            reply["response"]["response"] = json!({ "applied": applied });
+        }
+        let cli = Arc::new(Replay {
+            processes: Mutex::new(VecDeque::from([process.clone()])),
+            sent: Arc::default(),
+            launched: Mutex::default(),
+            errors: Arc::default(),
+            kills: Mutex::default(),
+        });
+        let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let h =
+            Harness::connect(cli.clone(), dir.path().into(), dir.path().join("p"), cwd.path().into(), Vec::new()).await;
+        let r = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await.unwrap();
+        assert!(!r["configOptions"].as_array().unwrap().iter().any(|o| o["id"] == "ultracode"), "{applied}: {r}");
+        // The choice is refused here, before anything reaches the CLI.
+        let refused = h
+            .request(
+                "session/set_config_option",
+                json!({ "sessionId": r["sessionId"].as_str().unwrap(), "configId": "ultracode", "value": true }),
+            )
+            .await;
+        assert!(
+            matches!(&refused, Err(RpcError::Server { message, .. }) if message == "ultracode has no value true"),
+            "{applied}: {refused:?}"
+        );
+        assert!(
+            cli.sent.lock()[0]
+                .iter()
+                .all(|m| m.pointer("/request/subtype").and_then(Value::as_str) != Some("apply_flag_settings")),
+            "{applied}"
+        );
+        assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_tool_approval() {
     let r = replay("tool_approval").await;
