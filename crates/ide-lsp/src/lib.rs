@@ -1652,6 +1652,7 @@ impl LspManager {
             caps: Arc::new(RwLock::new(caps)),
             watchers: Default::default(),
             documents: Default::default(),
+            opened_projects: Default::default(),
         };
         if !server.set_initializing(run.clone()) {
             Self::kill_peer(&server, &peer).await;
@@ -4545,7 +4546,23 @@ impl LspManager {
                     .collect()
             };
             drop(watchers);
+            let stale: Vec<PathBuf>;
             if s.name == roslyn::NAME {
+                // Once each: Roslyn watches the projects it has loaded. One opened before a project
+                // it references existed resolves the reference only when it reloads.
+                let mut opened = run.opened_projects.lock();
+                let mut new = roslyn::new_projects(&roots, created, ignored_created);
+                new.retain(|p| !opened.contains(p));
+                if !new.is_empty() {
+                    stale = roslyn::projects_referencing(&opened, &new);
+                    let uris: Vec<_> = new.iter().map(|p| uri::path_to_uri_string(p)).collect();
+                    if let Err(e) = run.peer.notify("project/open", json!({ "projects": uris })) {
+                        tracing::debug!("{}: project/open: {e}", s.name);
+                    }
+                    opened.extend(new);
+                    changes.extend(stale.iter().map(|p| (p, Change::Changed)));
+                }
+                drop(opened);
                 changes.extend(reload.iter().map(|p| (p, Change::Changed)));
                 // Roslyn built its project model when the server started, so a source file
                 // created outside the editor stays outside it (#9159): its declaration is
@@ -6406,6 +6423,7 @@ mod jdt_origin_tests {
             caps: Arc::new(RwLock::new(ServerCaps::parse(json!({})))),
             watchers: Default::default(),
             documents: Default::default(),
+            opened_projects: Default::default(),
         };
         assert!(server.mark_ready(generation, run.clone()));
         Target::new(server, run)

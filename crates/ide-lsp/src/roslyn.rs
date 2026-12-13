@@ -1,7 +1,8 @@
 //! Roslyn applies a changed `.editorconfig` at once, but reads a new one (as a severity quick fix
 //! creates) only when a project reloads. With `--autoLoadProjects` it loads the solution or the
 //! projects below its root, not the projects they reference from elsewhere (a sibling folder
-//! without a solution file), which are opened for it with `project/open`. It also writes XML
+//! without a solution file), which are opened for it with `project/open`. So are the projects
+//! created after it started, which it neither looks for nor watches. It also writes XML
 //! documentation comment stubs, through the Visual Studio protocol extension
 //! `textDocument/_vs_onAutoInsert`.
 
@@ -128,16 +129,7 @@ pub(crate) fn referenced_projects_outside(root: &Path) -> Vec<PathBuf> {
         if depth == MAX_REFERENCE_DEPTH {
             break;
         }
-        let Some(dir) = project.parent() else { continue };
-        let Ok(file) = std::fs::File::open(&project) else { continue };
-        let mut text = String::new();
-        if file.take(MAX_PROJECT_BYTES + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_PROJECT_BYTES
-        {
-            continue;
-        }
-        let Ok(doc) = roxmltree::Document::parse(&text) else { continue };
-        for include in project_references(&doc) {
-            let Some(path) = canonical_project(&dir.join(include.replace('\\', "/"))) else { continue };
+        for path in referenced_projects(&project).unwrap_or_default() {
             if seen.insert(path.clone()) {
                 if !path.starts_with(&root) {
                     outside.push(path.clone());
@@ -150,6 +142,37 @@ pub(crate) fn referenced_projects_outside(root: &Path) -> Vec<PathBuf> {
         }
     }
     outside
+}
+
+/// The projects below `roots` among the files just created. Git-ignored ones count only directly
+/// in a root, where Unity writes them: deeper ones are copies in caches and build output.
+pub(crate) fn new_projects(roots: &[PathBuf], created: &[PathBuf], ignored: &[PathBuf]) -> Vec<PathBuf> {
+    let below = |p: &&PathBuf| {
+        roots.iter().any(|root| p.strip_prefix(root).is_ok_and(|rel| !ide_vfs::is_generated_source(rel)))
+    };
+    let in_root = |p: &&PathBuf| roots.iter().any(|root| p.parent() == Some(root));
+    let created = created.iter().filter(below).chain(ignored.iter().filter(in_root));
+    created.filter(|p| is_project(p) && p.is_file()).cloned().collect()
+}
+
+/// The projects among `opened` that reference one of `new`.
+pub(crate) fn projects_referencing(opened: &BTreeSet<PathBuf>, new: &[PathBuf]) -> Vec<PathBuf> {
+    let new: Vec<_> = new.iter().filter_map(|p| canonical_project(p)).collect();
+    let references_new = |p: &&PathBuf| referenced_projects(p).is_some_and(|refs| refs.iter().any(|r| new.contains(r)));
+    opened.iter().filter(references_new).cloned().collect()
+}
+
+/// The existing projects that `project` references literally and unconditionally.
+fn referenced_projects(project: &Path) -> Option<Vec<PathBuf>> {
+    let dir = project.parent()?;
+    let mut text = String::new();
+    std::fs::File::open(project).ok()?.take(MAX_PROJECT_BYTES + 1).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > MAX_PROJECT_BYTES {
+        return None;
+    }
+    let doc = roxmltree::Document::parse(&text).ok()?;
+    let includes = project_references(&doc).into_iter();
+    Some(includes.filter_map(|include| canonical_project(&dir.join(include.replace('\\', "/")))).collect())
 }
 
 fn project_references<'doc>(doc: &'doc roxmltree::Document<'_>) -> Vec<&'doc str> {
