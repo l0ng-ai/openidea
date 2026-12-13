@@ -462,7 +462,8 @@ impl WorkingCopy {
         if inside.is_empty() {
             return Ok(Vec::new());
         }
-        self.refuse_through_links(&inside)?;
+        let mut link_cache = self.link_cache();
+        self.refuse_through_links(&inside, &mut link_cache)?;
         // svn follows a link it is asked about, so a link is read from its folder's listing.
         let (links, plain): (Vec<PathBuf>, Vec<PathBuf>) =
             inside.iter().cloned().partition(|p| *p != self.root && p.is_symlink());
@@ -504,8 +505,12 @@ impl WorkingCopy {
             entries.dedup_by(|a, b| a.path == b.path);
         }
         // svn reads a versioned folder's files through a link that took its place.
-        entries.retain(|e| self.link_above(Path::new(&e.path)).is_none());
+        entries.retain(|e| link_cache.link_above(Path::new(&e.path)).is_none());
         Ok(entries)
+    }
+
+    pub(crate) fn link_cache(&self) -> LinkCache<'_> {
+        LinkCache::new(&self.root)
     }
 
     /// The outermost folder between the root and `path` that is a link (a junction on Windows).
@@ -516,8 +521,8 @@ impl WorkingCopy {
 
     /// Refuses paths reached through a link: writing or removing them would change what the
     /// link points to.
-    pub(crate) fn refuse_through_links(&self, paths: &[PathBuf]) -> IdeResult<()> {
-        match paths.iter().find_map(|p| Some((p, self.link_above(p)?))) {
+    pub(crate) fn refuse_through_links(&self, paths: &[PathBuf], link_cache: &mut LinkCache<'_>) -> IdeResult<()> {
+        match paths.iter().find_map(|p| Some((p, link_cache.link_above(p)?))) {
             Some((path, link)) => Err(IdeError::invalid(format!(
                 "{} is behind the link {}; roll back or delete the link instead",
                 self.rel(path),
@@ -801,6 +806,37 @@ pub(crate) fn decode(bytes: &[u8], encoding: TextEncoding) -> String {
     encoding.charset.decode(bytes).0.into_owned()
 }
 
+/// Per-operation cache of whether directories inside the working copy are links, so each folder
+/// is checked once across a batch of paths.
+pub(crate) struct LinkCache<'a> {
+    root: &'a Path,
+    links: HashMap<PathBuf, bool>,
+}
+
+impl<'a> LinkCache<'a> {
+    pub(crate) fn new(root: &'a Path) -> Self {
+        Self { root, links: HashMap::new() }
+    }
+
+    pub(crate) fn link_above<'p>(&mut self, path: &'p Path) -> Option<&'p Path> {
+        let mut found = None;
+        for dir in path.ancestors().skip(1).take_while(|dir| *dir != self.root && dir.starts_with(self.root)) {
+            let is_link = match self.links.get(dir) {
+                Some(&cached) => cached,
+                None => {
+                    let cached = dir.is_symlink();
+                    self.links.insert(dir.to_path_buf(), cached);
+                    cached
+                }
+            };
+            if is_link {
+                found = Some(dir);
+            }
+        }
+        found
+    }
+}
+
 fn link_above<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
     path.ancestors()
         .skip(1)
@@ -837,6 +873,15 @@ mod tests {
         // The link itself is in the folder that holds it.
         assert_eq!(link_above(&root, &link), None);
         assert_eq!(link_above(&root, &root.join("real/a.txt")), None);
+
+        let mut cache = LinkCache::new(&root);
+        assert_eq!(cache.link_above(&link.join("a/b.txt")), Some(link.as_path()));
+        assert_eq!(cache.link_above(&link.join("a/c.txt")), Some(link.as_path()));
+        assert_eq!(cache.link_above(&link), None);
+        assert_eq!(cache.link_above(&root.join("real/a.txt")), None);
+        assert_eq!(cache.links.get(&link), Some(&true));
+        assert_eq!(cache.links.get(&root.join("new")), Some(&false));
+        assert_eq!(cache.links.get(&root.join("real")), Some(&false));
     }
 
     #[test]

@@ -667,6 +667,7 @@ impl WorkingCopy {
             let scope_canon = dunce::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
             let status_out =
                 self.run(&[args(["status", "--no-ignore", "--xml", "--"]), vec![target(scope)]].concat())?;
+            let mut link_cache = self.link_cache();
             let mut targets_to_delete: Vec<PathBuf> = xml::status(&status_out)?
                 .into_iter()
                 .filter(|e| {
@@ -681,7 +682,7 @@ impl WorkingCopy {
                         (Some(Ok(parent)), Some(name)) => parent.join(name),
                         _ => abs.clone(),
                     };
-                    (self.link_above(&abs).is_none() && canon != scope_canon && canon.starts_with(&scope_canon))
+                    (link_cache.link_above(&abs).is_none() && canon != scope_canon && canon.starts_with(&scope_canon))
                         .then_some(abs)
                 })
                 .collect();

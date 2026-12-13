@@ -464,9 +464,10 @@ impl WorkingCopy {
     /// their files are listed (an added, deleted or unversioned folder).
     pub(crate) fn status_of(&self, paths: &[PathBuf]) -> IdeResult<Vec<FileStatus>> {
         let mut entries = self.entries(paths)?;
+        let mut link_cache = self.link_cache();
         // svn reads a versioned folder's files through a link that took its place: the link is
         // the change, shown by its own row.
-        entries.retain(|e| self.link_above(Path::new(&e.path)).is_none());
+        entries.retain(|e| link_cache.link_above(Path::new(&e.path)).is_none());
         let parents = parents(&entries);
         let artifacts = self.conflict_files(&entries)?;
         // A committed folder gone from disk is one deletion, as when the IDE deletes it.
@@ -505,7 +506,7 @@ impl WorkingCopy {
                 })
             })
             .collect();
-        self.list_unversioned(rows, paths, &entries)
+        self.list_unversioned(rows, paths, &entries, &mut link_cache)
     }
 
     /// `rows` with each unversioned folder replaced by what it holds, as IntelliJ lists them, and
@@ -515,6 +516,7 @@ impl WorkingCopy {
         rows: Vec<FileStatus>,
         paths: &[PathBuf],
         entries: &[StatusEntry],
+        link_cache: &mut crate::workspace::LinkCache<'_>,
     ) -> IdeResult<Vec<FileStatus>> {
         let mut ignores = HashMap::new();
         let mut versioned = HashMap::new();
@@ -522,7 +524,7 @@ impl WorkingCopy {
         let mut out = Vec::with_capacity(rows.len());
         for path in paths {
             if path.symlink_metadata().is_err()
-                || self.link_above(path).is_some()
+                || link_cache.link_above(path).is_some()
                 || entries.iter().any(|e| Path::new(&e.path) == path.as_path())
             {
                 continue;
