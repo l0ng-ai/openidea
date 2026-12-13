@@ -5,7 +5,7 @@
  * - Inline and display KaTeX math with click-to-edit TeX input
  * - Preserved raw Markdown blocks (YAML front matter, HTML blocks, reference definitions)
  */
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -185,21 +185,26 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
   const trimmed = src.trim();
   const isDataUrl = /^data:image\//i.test(trimmed);
   const needsMdxRoot = isMdxPath(filePath) && trimmed.startsWith("/");
-  const directTarget = !trimmed || isDataUrl || needsMdxRoot ? null : resolveLink(filePath, trimmed);
-  const loadKey =
-    trimmed && !isDataUrl && (needsMdxRoot || directTarget?.kind === "file") ? `${filePath}\n${trimmed}` : "";
+  const directTarget = useMemo(
+    () => (!trimmed || isDataUrl || needsMdxRoot ? null : resolveLink(filePath, trimmed)),
+    [filePath, isDataUrl, needsMdxRoot, trimmed],
+  );
+  const directPath = directTarget?.kind === "file" ? directTarget.path : "";
+  const loadKey = trimmed && !isDataUrl && (needsMdxRoot || Boolean(directPath)) ? `${filePath}\n${trimmed}` : "";
 
   useEffect(() => {
     if (!loadKey) return;
     let alive = true;
+    const setResult = (next: { key: string; url: string | null; error: string | null }) => {
+      if (!alive) return;
+      setLoadedImage((prev) =>
+        prev && prev.key === next.key && prev.url === next.url && prev.error === next.error ? prev : next,
+      );
+    };
     const loadAbs = (absPath: string) => {
       void imageUrl(absPath).then(
-        (url) => {
-          if (alive) setLoadedImage({ key: loadKey, url, error: null });
-        },
-        () => {
-          if (alive) setLoadedImage({ key: loadKey, url: null, error: trimmed });
-        },
+        (url) => setResult({ key: loadKey, url, error: null }),
+        () => setResult({ key: loadKey, url: null, error: trimmed }),
       );
     };
 
@@ -212,20 +217,20 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
         }
         const target = resolveLink(filePath, trimmed);
         if (target?.kind === "file") loadAbs(target.path);
-        else setLoadedImage({ key: loadKey, url: null, error: trimmed });
+        else setResult({ key: loadKey, url: null, error: trimmed });
       });
       return () => {
         alive = false;
       };
     }
 
-    if (directTarget?.kind === "file") {
-      loadAbs(directTarget.path);
+    if (directPath) {
+      loadAbs(directPath);
     }
     return () => {
       alive = false;
     };
-  }, [loadKey, needsMdxRoot, directTarget, filePath, trimmed]);
+  }, [loadKey, needsMdxRoot, directPath, filePath, trimmed]);
 
   const activeLoaded = loadedImage && loadedImage.key === loadKey ? loadedImage : null;
   const resolvedUrl = isDataUrl ? trimmed : (activeLoaded?.url ?? null);
@@ -258,7 +263,13 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
           className={styles.image}
           onDoubleClick={startEditing}
           onError={() => {
-            if (loadKey) setLoadedImage({ key: loadKey, url: null, error: src });
+            if (loadKey) {
+              setLoadedImage((prev) =>
+                prev && prev.key === loadKey && prev.url === null && prev.error === src
+                  ? prev
+                  : { key: loadKey, url: null, error: src },
+              );
+            }
           }}
         />
       ) : (

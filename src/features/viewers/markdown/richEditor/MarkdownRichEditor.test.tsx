@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
+import { imageUrl } from "../../previewImages";
 import { useLiveMarkdown } from "../live";
 import { MarkdownRichEditor } from "./MarkdownRichEditor";
 
@@ -10,6 +11,10 @@ vi.mock("../mermaid", () => ({
   renderMermaidSvg: vi.fn(async (src: string) => ({
     svg: `<svg data-test-mermaid="1"><text>${src.trim()}</text></svg>`,
   })),
+}));
+
+vi.mock("../../previewImages", () => ({
+  imageUrl: vi.fn(),
 }));
 
 const PATH = "/project/docs/guide.md";
@@ -135,6 +140,47 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
       expect(img?.getAttribute("src")).toBe(pixel);
       expect(rendered.container.querySelector('[data-test-mermaid="1"]')).not.toBeNull();
     });
+  });
+
+  it("loads a local relative image once without re-triggering imageUrl in a render loop", async () => {
+    const svgDataUrl = "data:image/svg+xml;base64,PHN2Zy8+";
+    const resolved = Promise.resolve(svgDataUrl);
+    vi.mocked(imageUrl).mockReturnValue(resolved);
+
+    const doc = "![Architecture](./diagram.svg)\n";
+    const { rendered } = mountBackedEditor(doc);
+
+    await waitFor(() => {
+      const img = rendered.container.querySelector<HTMLImageElement>("img:not(.ProseMirror-separator)");
+      expect(img?.alt).toBe("Architecture");
+      expect(img?.getAttribute("src")).toBe(svgDataUrl);
+    });
+
+    // Allow any stray microtasks/effects to settle and ensure imageUrl is not re-invoked.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+
+    expect(imageUrl).toHaveBeenCalledTimes(1);
+    expect(imageUrl).toHaveBeenCalledWith("/project/docs/diagram.svg");
+  });
+
+  it("renders a fallback once when a local relative image fails to load", async () => {
+    vi.mocked(imageUrl).mockRejectedValue(new Error("ENOENT"));
+
+    const doc = "![Missing](./missing.png)\n";
+    const { rendered } = mountBackedEditor(doc);
+
+    await waitFor(() => {
+      expect(rendered.container.textContent).toContain("Missing (./missing.png)");
+    });
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+
+    expect(imageUrl).toHaveBeenCalledTimes(1);
+    expect(imageUrl).toHaveBeenCalledWith("/project/docs/missing.png");
   });
 
   it("disables formatting mutations in read-only mode", () => {
