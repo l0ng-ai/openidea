@@ -189,15 +189,6 @@
   margin: var(--space-2) var(--space-1) 0;
   line-height: 1.4;
 }
-.hosts {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.hosts > button {
-  width: 100%;
-}
 /* Scanning: the camera runs behind the webview, so everything but the viewfinder, its hint
    and Cancel goes transparent. */
 :global(html[data-phone-scanning]),
@@ -227,4 +218,27 @@
   background: var(--bg-popup);
   color: var(--fg);
   text-align: center;
+}
+.row {
+  display: flex;
+  align-items: center;
+}
+.row > .project {
+  flex: 1;
+  min-width: 0;
+}
+.rowAction {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-inline-end: var(--space-2);
+}
+/* A recent project nothing has open: listed, but quieter than the open ones. */
+.closed .projectName {
+  color: var(--fg-muted);
+  font-weight: 500;
+}
+.closed .project > svg:first-child {
+  color: var(--fg-subtle);
 }

@@ -234,6 +234,16 @@ fn roots_overlap(a: &std::path::Path, b: &std::path::Path) -> bool {
 const EXIT_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Host {
+    const RETAINED_PREFIX: &str = "phone-held-";
+
+    pub fn is_retained(key: &str) -> bool {
+        key.starts_with(Self::RETAINED_PREFIX)
+    }
+
+    fn is_project_window(key: &str) -> bool {
+        !Self::is_retained(key) && !mcp::BackgroundProjects::is_key(key)
+    }
+
     /// Windows whose current project has this root. A project served without a window
     /// has none.
     pub(crate) fn windows_for_root(&self, root: &std::path::Path) -> Vec<String> {
@@ -241,7 +251,7 @@ impl Host {
             .projects
             .read()
             .iter()
-            .filter(|(w, p)| p.root == root && !mcp::BackgroundProjects::is_key(w))
+            .filter(|(w, p)| p.root == root && Self::is_project_window(w))
             .map(|(w, _)| w.clone())
             .collect();
         windows.sort();
@@ -439,12 +449,46 @@ impl Host {
         unique(self.projects.read().values().cloned())
     }
 
-    /// The project of `window` (or of the window owning it).
     /// The windows that have a project open.
     pub fn windows(&self) -> Vec<String> {
         self.projects.read().keys().cloned().collect()
     }
 
+    /// Keep the existing project alive without forwarding events to an inactive view.
+    /// Like a window, the holder is released with `close_project_detached`.
+    pub fn retain_project(&self, project: &Arc<Project>) -> String {
+        let holder = format!("{}{}", Self::RETAINED_PREFIX, project.views.key());
+        let mut projects = self.projects.write();
+        if !projects.contains_key(&holder) && project.views.attach(&holder, Arc::new(ide_core::NullSink)) {
+            projects.insert(holder.clone(), project.clone());
+        }
+        holder
+    }
+
+    /// A disconnected phone can leave dirty documents behind without an editor to save them.
+    /// Keep the view alive if autosave fails or would overwrite a change on disk.
+    pub async fn close_retained_project(&self, holder: &str) -> IdeResult<()> {
+        if !Self::is_retained(holder) {
+            return Err(IdeError::invalid("expected a retained project"));
+        }
+        let Ok(project) = self.project(holder) else { return Ok(()) };
+        self.blocking(move || {
+            for doc in project.documents.open_documents() {
+                if project.documents.is_dirty(doc)? {
+                    project.documents.autosave(doc)?;
+                }
+            }
+            if project.documents.has_unsaved_changes() {
+                return Err(IdeError::unavailable(format!("{} has unsaved changes", project.root.display())));
+            }
+            Ok(())
+        })
+        .await?;
+        self.close_project_detached(holder);
+        Ok(())
+    }
+
+    /// The project of `window` (or of the window owning it).
     pub fn project(&self, window: &str) -> IdeResult<Arc<Project>> {
         self.projects
             .read()
@@ -1058,6 +1102,63 @@ mod tests {
         assert!(project.upgrade().is_none(), "the closed project is dropped");
         host.open_project("main", &root).unwrap();
         host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_project_is_shared_while_another_window_shows_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+        assert!(!ops::project::project_shared(&host, "main"));
+        host.open_project("mobile-a-main", &root).unwrap();
+        assert!(ops::project::project_shared(&host, "main"));
+        assert!(ops::project::project_shared(&host, "mobile-a-main"));
+        host.close_project("mobile-a-main");
+        assert!(!ops::project::project_shared(&host, "main"));
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retained_project_survives_switch_and_disconnect_until_explicit_close() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let (a, b) = (base.join("a"), base.join("b"));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let phone = "mobile-a-main";
+        let first = host.open_project(phone, &a).unwrap();
+        let held_a = host.retain_project(&first);
+        assert!(ops::project::project_shared(&host, phone));
+        let second = host.open_project(phone, &b).unwrap();
+        let held_b = host.retain_project(&second);
+        assert!(Arc::ptr_eq(&host.open_project(phone, &a).unwrap(), &first));
+        assert_eq!(host.retain_project(&first), held_a);
+        host.close_project(phone);
+        assert_eq!(first.views.windows(), [held_a.as_str()]);
+        assert_eq!(host.projects().len(), 2);
+        let file = a.join("notes.txt");
+        std::fs::write(&file, "initial").unwrap();
+        let doc = first.documents.open(&file).unwrap().id;
+        first.documents.replace_all(doc, "from phone").unwrap();
+        host.close_retained_project(&held_a).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "from phone");
+        assert!(first.closed.is_cancelled());
+        assert!(!second.closed.is_cancelled());
+        assert_eq!(host.retain_project(&first), held_a);
+        assert!(host.project(&held_a).is_err());
+        let file = b.join("notes.txt");
+        std::fs::write(&file, "initial").unwrap();
+        let doc = second.documents.open(&file).unwrap().id;
+        second.documents.replace_all(doc, "from phone").unwrap();
+        std::fs::write(&file, "external edit").unwrap();
+        assert!(host.close_retained_project(&held_b).await.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "external edit");
+        assert!(host.project(&held_b).unwrap().documents.is_dirty(doc).unwrap());
+        host.close_project(&held_b);
     }
 
     async fn minimal_debug_adapter<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
