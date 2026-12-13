@@ -46,6 +46,7 @@ function runsOnPhone(cmd: string): boolean {
 
 let served = new Set<string>();
 let activeSession: PhoneSession | undefined;
+let closing = new Set<Promise<unknown>>();
 
 // Only a reload triggered by a lost workbench connection should reconnect on its own.
 const reconnectKey = "openidea.phone.reconnect";
@@ -85,6 +86,7 @@ const discoveryCommands = new Set(["find_files", "find_files_named", "run_config
 /** Sends this window's commands to the desktop of `session` from now on. */
 export function routeToDesktop(session: PhoneSession) {
   activeSession = session;
+  closing = new Set();
   served = new Set(session.commands);
   let subscription: Promise<void> | undefined;
   let projectVersion = 0;
@@ -108,7 +110,15 @@ export function routeToDesktop(session: PhoneSession) {
       });
     }
     if (cmd === "open_project" && served.has("mobile_close_project")) {
-      return desktopInvoke(cmd, { ...args, keepOpen: true }, options);
+      // The picker can reopen a project while its desktop window is still saving.
+      const open = () => desktopInvoke(cmd, { ...args, keepOpen: true }, options);
+      if (!closing.size) return open();
+      const version = projectVersion;
+      return Promise.allSettled(closing).then(() => {
+        if (version !== projectVersion || activeSession !== session)
+          throw { kind: "cancelled", message: "Project changed", data: null };
+        return open();
+      });
     }
     const request = desktopInvoke(cmd, args, options);
     if (cmd === "agent_subscribe" || cmd === "agent_subscribe_mobile")
@@ -149,5 +159,12 @@ export async function allowHost(location: string): Promise<string> {
 
 /** Closes project `location` in every desktop window that shows it, once the phone has confirmed. */
 export async function closeOnDesktop(location: string): Promise<void> {
-  await desktopInvoke("mobile_close_project", { location });
+  const pending = closing;
+  const close = desktopInvoke("mobile_close_project", { location });
+  pending.add(close);
+  try {
+    await close;
+  } finally {
+    pending.delete(close);
+  }
 }

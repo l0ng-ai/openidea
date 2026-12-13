@@ -45,7 +45,7 @@ import styles from "./PhoneGate.module.css";
 
 type Screen =
   | { kind: "loading" }
-  | { kind: "connections" }
+  | { kind: "connections"; error?: string }
   | { kind: "pair"; error?: string; back?: () => void }
   | { kind: "connecting"; desktop: string }
   | { kind: "offline"; desktop: string; host: boolean; error: string; path?: string }
@@ -121,10 +121,11 @@ export function PhoneGate({
     desktopsNow.current = status.desktops;
     setHosts(status.hosts);
   };
-  const chooseConnection = (status: PhoneStatus) => {
+  const chooseConnection = (status: PhoneStatus, error?: string) => {
     updateHistory(status);
-    if (status.desktops.length || status.hosts.length) showConnections();
-    else setScreen({ kind: "pair" });
+    last.current = null;
+    forgetPhoneProject();
+    setScreen(status.desktops.length || status.hosts.length ? { kind: "connections", error } : { kind: "pair", error });
   };
 
   useEffect(() => {
@@ -156,9 +157,20 @@ export function PhoneGate({
   const forget = async (name: string, host: boolean) => {
     last.current = null;
     forgetPhoneProject();
-    if (host) await phoneHostForget(name);
-    else await phoneForget(name);
-    chooseConnection(await phoneStatus());
+    setScreen({ kind: "loading" });
+    let error: string | undefined;
+    try {
+      if (host) await phoneHostForget(name);
+      else await phoneForget(name);
+    } catch (e) {
+      // The backend may already have disconnected before saving the updated list failed.
+      error = phoneError(e);
+    }
+    try {
+      chooseConnection(await phoneStatus(), error);
+    } catch (e) {
+      setScreen({ kind: "connections", error: error ?? phoneError(e) });
+    }
   };
   const pairAnother = (back: () => void) => setScreen({ kind: "pair", back });
 
@@ -174,6 +186,11 @@ export function PhoneGate({
               <T>Connections</T>
             </h1>
           </header>
+          {screen.error && (
+            <p className={styles.error} role="alert">
+              {screen.error}
+            </p>
+          )}
           <div className={styles.scroll}>
             <Computers desktops={desktops} onConnect={connect} onPair={() => pairAnother(showConnections)} />
             {hosts.length > 0 && (

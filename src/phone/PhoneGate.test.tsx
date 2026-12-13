@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { PhoneGate } from "./PhoneGate";
-import { phoneConnect, phoneHostConnect, phoneStatus } from "./route";
+import { phoneConnect, phoneHostConnect, phoneHostForget, phoneStatus } from "./route";
 
 vi.mock("@tauri-apps/api/event", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/event")>()),
@@ -12,6 +12,8 @@ vi.mock("./route", async (original) => ({
   phoneStatus: vi.fn(),
   phoneConnect: vi.fn(),
   phoneHostConnect: vi.fn(),
+  phoneHostForget: vi.fn(),
+  routeToDesktop: vi.fn(),
 }));
 
 const desktops = [
@@ -63,4 +65,26 @@ it("starts with pairing when there are no saved connections", async () => {
   mount();
   await screen.findByText("Pair with Your Computer");
   expect(phoneConnect).not.toHaveBeenCalled();
+});
+
+it("refreshes connections and reports a host forget failure after disconnecting", async () => {
+  vi.mocked(phoneStatus)
+    .mockResolvedValueOnce({ desktops: [], hosts: ["box"], connected: false })
+    .mockResolvedValue({ desktops, hosts: [], connected: false });
+  vi.mocked(phoneHostConnect).mockResolvedValue({
+    id: "host",
+    desktop: "box",
+    host: true,
+    commands: [],
+    os: "linux",
+    home: "/",
+  });
+  vi.mocked(phoneHostForget).mockRejectedValue(new Error("Cannot save hosts"));
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Forget This Host" }));
+  await screen.findByText("Cannot save hosts");
+  expect(screen.getByText("Connections")).toBeTruthy();
+  expect(screen.queryByText("Direct Connections")).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(2);
 });

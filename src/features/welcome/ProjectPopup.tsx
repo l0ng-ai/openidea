@@ -135,7 +135,7 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
     <Popup open anchor={anchor} onClose={onClose} role="dialog" aria-label="Projects" className={styles.popup}>
       <div
         ref={listRef}
-        tabIndex={-1}
+        tabIndex={phone ? 0 : -1}
         data-autofocus
         onKeyDown={onKeyDown}
         className={styles.inner}

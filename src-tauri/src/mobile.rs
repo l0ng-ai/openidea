@@ -48,8 +48,6 @@ const HOST_ALLOW_COMMAND: &str = "mobile_host_allow";
 const OPEN_PROJECTS_COMMAND: &str = "window_open_projects";
 /// A phone closes project `location` in every desktop window that shows it.
 const CLOSE_COMMAND: &str = "mobile_close_project";
-/// Outside the RPC window namespace, one silent view per project across switches and reconnects.
-const HELD_PREFIX: &str = "phone-held-";
 /// How long a phone's close waits for the desktop windows to leave the project.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -201,7 +199,7 @@ async fn serve(app: AppHandle, session: Session) {
             let state = app.state::<AppState>();
             let project = c.host.project(&c.window)?;
             if keep {
-                c.host.retain_project(&project, &format!("{HELD_PREFIX}{}", project.views.key()));
+                c.host.retain_project(&project);
             }
             if let Err(e) = state.record_project(&project) {
                 tracing::warn!("cannot record {}: {}", project.root.display(), e.message);
@@ -263,7 +261,7 @@ fn open_projects(app: &AppHandle, window: &str) -> Vec<OpenProject> {
         .host
         .windows()
         .into_iter()
-        .filter(|w| scope_of(w).is_some() || w.starts_with(HELD_PREFIX))
+        .filter(|w| scope_of(w).is_some() || ide_host::Host::is_retained(w))
         .collect::<Vec<_>>();
     mobile.extend(phones);
     mobile.sort();
@@ -303,7 +301,7 @@ async fn close_on_desktop(app: &AppHandle, location: &str) -> IdeResult<()> {
         .host
         .windows()
         .into_iter()
-        .find(|w| w.starts_with(HELD_PREFIX) && window_location(&state, w).as_deref() == Some(location));
+        .find(|w| ide_host::Host::is_retained(w) && window_location(&state, w).as_deref() == Some(location));
     let route = crate::menu::MenuRoute { action: "file.closeProject".into(), arg: Some(location.into()) };
     for window in showing() {
         app.emit_to(window.as_str(), crate::menu::MENU_EVENT, &route).map_err(|e| IdeError::internal(e.to_string()))?;
@@ -315,27 +313,8 @@ async fn close_on_desktop(app: &AppHandle, location: &str) -> IdeResult<()> {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // Keep the last view until the desktop has finished saving. A disconnected phone
-    // can leave dirty documents behind with no editor to save them.
     if let Some(held) = held {
-        if let Ok(project) = state.host.project(&held)
-            && project.documents.has_unsaved_changes()
-        {
-            tokio::task::spawn_blocking(move || {
-                for doc in project.documents.open_documents() {
-                    if project.documents.is_dirty(doc)? {
-                        project.documents.autosave(doc)?;
-                    }
-                }
-                if project.documents.has_unsaved_changes() {
-                    return Err(IdeError::unavailable(format!("{} has unsaved changes", project.root.display())));
-                }
-                Ok(())
-            })
-            .await
-            .map_err(|e| IdeError::internal(e.to_string()))??;
-        }
-        state.host.close_project_detached(&held);
+        state.host.close_retained_project(&held).await?;
         state.mobile.projects_changed();
     }
     Ok(())
