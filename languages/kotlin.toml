@@ -16,7 +16,9 @@ fun main() {
 name = "kotlin-lsp"
 command = "kotlin-lsp"
 args = ["--stdio"]
-root-markers = ["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle", "pom.xml"]
+# `workspace.json`: the project model kotlin-lsp imports without Gradle or Maven (written by build-tool
+# plugins); at the repository root it wins over a nested build file below it.
+root-markers = ["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle", "pom.xml", "workspace.json"]
 install-hint = "Install JetBrains Kotlin LSP in Settings › Languages & Frameworks › Language Servers (https://github.com/Kotlin/kotlin-lsp), or with Homebrew: brew install JetBrains/utils/kotlin-lsp"
 
 [[language-servers]]

@@ -523,6 +523,24 @@ mod tests {
     }
 
     #[test]
+    fn kotlin_lsp_is_rooted_at_a_workspace_json_above_a_nested_build_file() {
+        let languages = ide_language::LanguageRegistry::load(None).unwrap();
+        let kotlin = languages.get(&ide_core::LanguageId::new("kotlin")).unwrap();
+        let markers = &kotlin.language_servers.iter().find(|s| s.name == "kotlin-lsp").unwrap().root_markers;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let module = root.join("plugins/a");
+        let file = module.join("src/main/kotlin/A.kt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(module.join("pom.xml"), "<project/>").unwrap();
+        // Maven or Gradle files only: rooted at the build file, as before.
+        assert_eq!(find_root(root, &file, markers), Some(module.clone()));
+        // A root `workspace.json` (kotlin-lsp's JSON import) is the outermost marker.
+        std::fs::write(root.join("workspace.json"), "{}").unwrap();
+        assert_eq!(find_root(root, &file, markers), Some(root.to_path_buf()));
+    }
+
+    #[test]
     fn marked_root_needs_a_marker() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
