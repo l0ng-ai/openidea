@@ -14,6 +14,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import clsx from "clsx";
+import { PhoneRecoveryBanner } from "@/phone/PhoneRecoveryBanner";
 import { T } from "@/ui/T";
 import { Icon } from "@/ui";
 import { backFromPopup, isPopupOpen, topPopupElement } from "@/ui/popupState";
@@ -482,6 +483,7 @@ export function MobileShell() {
           </button>
         </header>
       )}
+      {import.meta.env.VITE_OPENIDEA_PHONE && <PhoneRecoveryBanner />}
       {page === "git" && <GitSwitcher windows={windows} view={gitView} />}
       <ToolWindowAsPage.Provider value={true}>
         <main className={styles.pages}>
