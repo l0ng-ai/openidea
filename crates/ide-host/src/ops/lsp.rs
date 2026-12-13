@@ -844,20 +844,23 @@ async fn mapped_working_goto(project: &crate::Project, doc: DocId, path: &Path, 
 /// while the editor opens the working copy: translate them through the file's
 /// own diff, as [`revision_targets`] does for a jump.
 fn map_revision_references(refs: &mut References, revision: &str, working: &str, path: &Path) {
-    fn one(location: &mut Location, revision: &str, working: &str, path: &Path) {
+    // One diff of the file's two texts, shared by every hit: re-running it per
+    // location would diff the whole file again for each result.
+    let lines = LineMap::new(revision, working);
+    fn one(location: &mut Location, lines: &LineMap, path: &Path) {
         if location.path.as_ref() != path {
             return;
         }
-        let line = LineMap::new(revision, working).map(location.range.start.line);
+        let line = lines.map(location.range.start.line);
         let delta = i64::from(line) - i64::from(location.range.start.line);
         location.range.start.line = line;
         location.range.end.line = (i64::from(location.range.end.line) + delta).max(0) as u32;
     }
     for location in &mut refs.locations {
-        one(location, revision, working, path);
+        one(location, &lines, path);
     }
     for hit in &mut refs.classified {
-        one(&mut hit.location, revision, working, path);
+        one(&mut hit.location, &lines, path);
     }
 }
 
@@ -879,12 +882,16 @@ async fn revision_references(
     on_partial: &super::Channel<References>,
 ) -> IdeResult<References> {
     let project = host.project(window)?;
-    let vd = crate::ops::vcs::revision_virtual_document(host, window, uri, None).await?;
     let path = crate::ops::vcs::revision_blob_path(uri)?;
     let Some(target) = project.documents.by_path(&path) else {
         return Ok(References::default());
     };
-    let revision = vd.text;
+    // The pane already holds the blob's text as an open document: exactly what
+    // it shows, decoded the way its encoding was reloaded. Reading it here (as
+    // [`revision_targets`] does) keeps the search on the text the user sees.
+    let Some(revision) = project.documents.text_of(std::path::Path::new(uri)).filter(|t| !t.is_empty()) else {
+        return Ok(References::default());
+    };
     let working = working_text(&project, &path);
     let partial = |mut refs: References| {
         if let Some(working) = &working {
@@ -892,7 +899,7 @@ async fn revision_references(
         }
         let _ = on_partial.send(refs);
     };
-    let mut result = project
+    let outcome = project
         .lsp
         .revision_references(
             target,
@@ -904,14 +911,17 @@ async fn revision_references(
             cancel,
             Some(&partial),
         )
-        .await?;
+        .await;
+    // The search is over, with or without an answer: the working copy goes
+    // back at once, as a click's jump does, instead of leaving the servers
+    // on the revision until the next request or edit needs it. `check_busy`
+    // keeps a concurrent revision search on its text — the last one out
+    // restores.
+    project.lsp.restore_revision_path(&path, true, None);
+    let mut result = outcome?;
     if let Some(working) = &working {
         map_revision_references(&mut result, &revision, working, &path);
     }
-    // The search is over and its answer is in hand: the working copy goes
-    // back at once, as a click's jump does, instead of leaving the servers
-    // on the revision until the next request or edit needs it.
-    project.lsp.restore_revision_path(&path, false, None);
     Ok(result)
 }
 

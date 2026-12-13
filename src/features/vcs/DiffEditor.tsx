@@ -40,7 +40,6 @@ import {
   type DocumentAttachment,
   type WorkingCopyTarget,
 } from "@/editor/api";
-import { findUsages } from "@/features/code-insight/usages";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
 import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
 import { useDocMeta } from "@/editor/core/model/document";
@@ -1967,7 +1966,7 @@ function TwoPaneDiff({
         label: "Find Usages",
         shortcut: shortcutLabel("find.usages"),
         run: () =>
-          void findUsages({
+          void executeAction("find.usages", {
             doc: attachment.doc,
             path: attachment.path,
             line: line.number - 1,
@@ -2013,9 +2012,13 @@ function TwoPaneDiff({
         );
       }
     }
+    // A deleted row's original-text widget sits outside the main document: the
+    // position beside it is the replacement, not what was clicked. The same
+    // guard the commit-lines inclusion above uses.
+    const originalRow = e.target instanceof Element && !!e.target.closest(".cm-diffChunkRows-deleted");
     const groups = [
       ...(hit ? contribs.map((c) => c.contextMenuItems?.({ side: hit.side, line }) ?? []) : []),
-      findUsagesItems(hit, pos),
+      ...(originalRow ? [] : findUsagesItems(hit, pos)),
       inclusion,
       blameItems(viewer, pane),
     ].filter((g) => g.length);
