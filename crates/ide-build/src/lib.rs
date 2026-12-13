@@ -214,6 +214,10 @@ pub struct DependencyCoordinate {
     pub group_id: String,
     pub artifact_id: String,
     pub version: String,
+    /// The coordinate comes from a report read before the last build file change (#9888):
+    /// what the build resolved last, kept as a fallback. The version stays the resolved
+    /// one so jar lookups still find it; consumers mark it stale in what they show.
+    pub stale: bool,
 }
 
 /// The external libraries of `model`, sorted and deduplicated: Maven dependencies
@@ -248,6 +252,7 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Pat
                 group_id: d.group_id.clone(),
                 artifact_id: d.artifact_id.clone(),
                 version: version.to_owned(),
+                stale: false,
             });
         }
     }
@@ -255,8 +260,11 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Pat
         // What the Dependency Analyzer resolved for this build (its cached `dependencies`
         // reports): BOM-managed coordinates, Gradle's conflict selections and the transitive
         // dependencies of the reported configurations.
-        let reports = gradle_deps::gradle_reports(root, &gradle::cache_dir(build_cache, &g.dir), g);
+        let (reports, stale) = gradle_deps::gradle_reports(root, &gradle::cache_dir(build_cache, &g.dir), g);
         let mut reported = std::collections::HashSet::new();
+        let mut current: std::collections::HashSet<(String, String, String)> = std::collections::HashSet::new();
+        let mut stale_kept: std::collections::HashSet<(String, String, String, String)> =
+            std::collections::HashSet::new();
         for report in &reports {
             // An explicit request can be replaced, substituted or unresolved. The script
             // is a fallback only for declarations the analyzer has not seen.
@@ -265,7 +273,13 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Pat
                     reported.insert((report.project.as_str(), dep.group.as_str(), dep.name.as_str()));
                 }
             }
-            report_gradle_dependencies(report, &mut out);
+            report_gradle_dependencies(report, &mut out, false, &mut current, &mut stale_kept);
+        }
+        // Reports read before the last build file change stay as the fallback (#9888):
+        // the BOM-managed coordinates of the last analysis remain listed, marked stale,
+        // until a fresh analysis replaces them.
+        for report in &stale {
+            report_gradle_dependencies(report, &mut out, true, &mut current, &mut stale_kept);
         }
         for p in &g.projects {
             let Some(build_file) = p.build_file.as_deref() else { continue };
@@ -282,10 +296,32 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Pat
                     if !version.starts_with("latest.")
                         && !reported.contains(&(p.path.as_str(), group_id.as_str(), artifact_id.as_str()))
                     {
-                        out.push(DependencyCoordinate { gradle: true, group_id, artifact_id, version });
+                        current.insert((group_id.clone(), artifact_id.clone(), version.clone()));
+                        // The scan still resolves what the stale report kept: that
+                        // coordinate is current again, don't also list it stale.
+                        stale_kept.remove(&(p.path.clone(), group_id.clone(), artifact_id.clone(), version.clone()));
+                        out.push(DependencyCoordinate { gradle: true, group_id, artifact_id, version, stale: false });
                     }
                 }
             }
+        }
+        // Coordinates only the stale reports still resolve, marked stale. A coordinate the
+        // scan of a later project resolved is current again; skip it entirely instead of
+        // listing the same coordinate twice, once unmarked and once stale.
+        for (_, group_id, artifact_id, version) in stale_kept {
+            let group_id = group_id.as_str();
+            let artifact_id = artifact_id.as_str();
+            let version = version.as_str();
+            if current.contains(&(group_id.to_owned(), artifact_id.to_owned(), version.to_owned())) {
+                continue;
+            }
+            out.push(DependencyCoordinate {
+                gradle: true,
+                group_id: group_id.to_owned(),
+                artifact_id: artifact_id.to_owned(),
+                version: version.to_owned(),
+                stale: true,
+            });
         }
     }
     out.sort();
@@ -298,8 +334,26 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Pat
 /// own modules, constraints and unresolved entries. Report coordinates are exact versions,
 /// so they complement the script scan and repair what it cannot know (BOM management,
 /// `->` selections) and extend it with the transitive dependencies of the configuration.
-fn report_gradle_dependencies(report: &gradle_deps::GradleReport, out: &mut Vec<DependencyCoordinate>) {
-    fn walk(d: &gradle_deps::GradleDependency, out: &mut Vec<DependencyCoordinate>) {
+/// A stale report (read before the last build file change) records its coordinates in
+/// `stale_kept` instead of listing them, as `(project, group, artifact, version)`; they are
+/// listed marked stale once the current scan has had its say, skipping the ones it still
+/// resolves. `current` collects the coordinates listed unmarked, so a coordinate a stale
+/// report shares with a fresh one or the scan is never also listed stale.
+fn report_gradle_dependencies(
+    report: &gradle_deps::GradleReport,
+    out: &mut Vec<DependencyCoordinate>,
+    stale: bool,
+    current: &mut std::collections::HashSet<(String, String, String)>,
+    stale_kept: &mut std::collections::HashSet<(String, String, String, String)>,
+) {
+    fn walk(
+        d: &gradle_deps::GradleDependency,
+        out: &mut Vec<DependencyCoordinate>,
+        stale: bool,
+        current: &mut std::collections::HashSet<(String, String, String)>,
+        stale_kept: &mut std::collections::HashSet<(String, String, String, String)>,
+        project: &str,
+    ) {
         if !d.project && !d.constraint && !d.unresolved && !d.group.is_empty() {
             // A substitution can change the entire coordinate (`g:old:1 -> g:new:2`).
             let selected = d.selected.as_deref().or(d.requested.as_deref()).unwrap_or_default();
@@ -309,20 +363,31 @@ fn report_gradle_dependencies(report: &gradle_deps::GradleReport, out: &mut Vec<
                 _ => (d.group.as_str(), d.name.as_str(), selected),
             };
             if !version.is_empty() && !version.contains('+') && !version.starts_with("latest.") {
-                out.push(DependencyCoordinate {
-                    gradle: true,
-                    group_id: group.to_owned(),
-                    artifact_id: name.to_owned(),
-                    version: version.to_owned(),
-                });
+                if stale {
+                    // A dynamic request's selection floats with the registry; a kept one
+                    // would certainly be wrong.
+                    let floating = d.requested.as_deref().is_some_and(|r| r.contains('+') || r.starts_with("latest."));
+                    if !floating && !current.contains(&(group.to_owned(), name.to_owned(), version.to_owned())) {
+                        stale_kept.insert((project.to_owned(), group.to_owned(), name.to_owned(), version.to_owned()));
+                    }
+                } else {
+                    current.insert((group.to_owned(), name.to_owned(), version.to_owned()));
+                    out.push(DependencyCoordinate {
+                        gradle: true,
+                        group_id: group.to_owned(),
+                        artifact_id: name.to_owned(),
+                        version: version.to_owned(),
+                        stale: false,
+                    });
+                }
             }
         }
         for child in &d.children {
-            walk(child, out);
+            walk(child, out, stale, current, stale_kept, project);
         }
     }
     for dep in &report.dependencies {
-        walk(dep, out);
+        walk(dep, out, stale, current, stale_kept, &report.project);
     }
 }
 
@@ -743,12 +808,58 @@ mod tests {
             ]
         );
 
-        // Editing a build file invalidates the reports; the scan remains.
+        // Editing a build file invalidates the reports: the scan remains and the kept
+        // report only adds stale fallback coordinates (issue #9888). The stale ones
+        // carry their resolved version plus the stale flag — not a marked-up version
+        // string, so jar lookups by that version still work.
         std::fs::write(root.join("build.gradle"), "implementation 'com.example:plain:1.0'\n").unwrap();
-        let names: Vec<_> = dependency_coordinates(root, &model, &cache)
+        let listed: Vec<_> = dependency_coordinates(root, &model, &cache)
             .into_iter()
-            .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
+            .map(|c| format!("{}:{}:{}{}", c.group_id, c.artifact_id, c.version, if c.stale { "@stale" } else { "" }))
             .collect();
-        assert_eq!(names, ["com.example:plain:1.0"]);
+        assert_eq!(
+            listed,
+            [
+                "com.example:bare:2.5@stale",
+                "com.example:plain:1.0",
+                "com.example:platform:1.0@stale",
+                "org.other:transitive:9.2@stale",
+            ]
+        );
+    }
+
+    /// Issue #9888: a BOM-managed build loses its External Libraries whenever a build file
+    /// is edited, because the reports were dropped instead of kept as a fallback. The kept
+    /// (stale) report extends the script scan with fixed coordinates only, flagged stale.
+    #[test]
+    fn a_stale_report_extends_the_script_scan_as_a_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("build.gradle"), "implementation 'com.example:plain:1.0'\n").unwrap();
+        let model = BuildModel { maven: None, gradle: gradle::load(root).into_iter().collect(), sbt: Vec::new() };
+        let cache = root.join(".cache");
+        save_report(
+            root,
+            "runtimeClasspath",
+            "+--- com.example:plain:1.0\n\
+             +--- com.example:bare: -> 2.5\n\
+             |    \\--- org.other:transitive:9.1 -> 9.2\n\
+             \\--- org.dynamic:lib:2.+ -> 2.1\n",
+        );
+        // The edit that invalidates the report; the script now asks for another version.
+        std::fs::write(root.join("build.gradle"), "implementation 'com.example:plain:2.0'\n").unwrap();
+        let listed: Vec<_> = dependency_coordinates(root, &model, &cache)
+            .into_iter()
+            .map(|c| format!("{}:{}:{}{}", c.group_id, c.artifact_id, c.version, if c.stale { "@stale" } else { "" }))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                "com.example:bare:2.5@stale",     // kept from the report, marked stale
+                "com.example:plain:1.0@stale",    // the version the report resolved last
+                "com.example:plain:2.0",          // the new script declaration
+                "org.other:transitive:9.2@stale", // transitive, with the selected version
+            ]
+        );
     }
 }

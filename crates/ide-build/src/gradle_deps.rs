@@ -178,13 +178,18 @@ struct ReportCache {
     /// The build files the reports were read with ([`sync::hash_gradle_files`]).
     hash: String,
     reports: Vec<GradleReport>,
+    /// Reports read before the last build file change, as the fallback for readers that
+    /// must not run Gradle ([`gradle_reports`]). Replaced per project and configuration
+    /// as fresh analyses arrive, so they never accumulate.
+    #[serde(default)]
+    stale: Vec<GradleReport>,
 }
 
 const REPORT_CACHE: &str = "gradle-dependencies.json";
 
 /// Keeps `report` with the build's other reports (`cache_dir` is the build's cache
 /// directory), replacing an earlier one of the same project and configuration. Reports
-/// read before a build file changed are dropped.
+/// read before a build file changed are kept as the stale fallback.
 pub fn save_gradle_report(
     root: &Path,
     cache_dir: &Path,
@@ -195,21 +200,55 @@ pub fn save_gradle_report(
     static SAVING: Mutex<()> = Mutex::new(());
     let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
     let hash = sync::hash_gradle_files(&gradle::build_files(root, model));
-    let mut cache = sync::read_cache::<ReportCache>(cache_dir, REPORT_CACHE)
-        .filter(|c| c.hash == hash)
-        .unwrap_or_else(|| ReportCache { hash, reports: Vec::new() });
-    cache.reports.retain(|r| (&r.project, &r.configuration) != (&report.project, &report.configuration));
+    let mut cache = sync::read_cache::<ReportCache>(cache_dir, REPORT_CACHE).unwrap_or_else(|| ReportCache {
+        hash: hash.clone(),
+        reports: Vec::new(),
+        stale: Vec::new(),
+    });
+    if cache.hash != hash {
+        // The build files changed: what was read for the old files becomes the fallback
+        // for the new ones, minus what this fresh report replaces.
+        let retiring: Vec<GradleReport> = cache
+            .reports
+            .drain(..)
+            .filter(|r| (&r.project, &r.configuration) != (&report.project, &report.configuration))
+            .collect();
+        cache.stale.extend(retiring);
+        cache.hash = hash;
+    } else {
+        cache.reports.retain(|r| (&r.project, &r.configuration) != (&report.project, &report.configuration));
+    }
+    // This fresh report replaces the kept stale one for its project and configuration
+    // whatever the build files did — an unchanged-hash refresh would otherwise keep the
+    // superseded stale report forever. Stale reports of other keys stay.
+    cache.stale.retain(|r| (&r.project, &r.configuration) != (&report.project, &report.configuration));
+    cache.stale.retain(|r| !r.dependencies.is_empty());
     cache.reports.push(report.clone());
     sync::write_cache(cache_dir, REPORT_CACHE, &cache)
 }
 
-/// The reports kept for the build, unless a build file changed since they were read.
-pub fn gradle_reports(root: &Path, cache_dir: &Path, model: &gradle::GradleModel) -> Vec<GradleReport> {
-    let Some(cache) = sync::read_cache::<ReportCache>(cache_dir, REPORT_CACHE) else { return Vec::new() };
-    if cache.hash != sync::hash_gradle_files(&gradle::build_files(root, model)) {
-        return Vec::new();
+/// The reports kept for the build, as `(fresh, stale)`: those read with the current build
+/// files, and those read before the last change, kept as the fallback readers show when
+/// they must not run Gradle (issue #9888: a BOM-managed build would otherwise lose its
+/// External Libraries on every build file edit).
+pub fn gradle_reports(
+    root: &Path,
+    cache_dir: &Path,
+    model: &gradle::GradleModel,
+) -> (Vec<GradleReport>, Vec<GradleReport>) {
+    let Some(cache) = sync::read_cache::<ReportCache>(cache_dir, REPORT_CACHE) else { return (Vec::new(), Vec::new()) };
+    let hash = sync::hash_gradle_files(&gradle::build_files(root, model));
+    if cache.hash == hash {
+        return (cache.reports, cache.stale);
     }
-    cache.reports
+    // The build files changed since the reports were read: they are the stale fallback
+    // until a fresh analysis replaces them (the next save persists the retirement).
+    let mut stale = cache.stale;
+    for report in cache.reports {
+        stale.retain(|r| (&r.project, &r.configuration) != (&report.project, &report.configuration));
+        stale.push(report);
+    }
+    (Vec::new(), stale)
 }
 
 #[cfg(test)]
@@ -296,7 +335,7 @@ runtimeClasspath - Runtime classpath of source set 'main'.
         std::fs::write(root.join("settings.gradle"), "include 'app'").unwrap();
         std::fs::write(root.join("build.gradle"), "").unwrap();
         let model = gradle::load(root).unwrap();
-        assert!(gradle_reports(root, &cache, &model).is_empty());
+        assert!(gradle_reports(root, &cache, &model).0.is_empty());
         let report = |project: &str, configuration: &str, version: &str| GradleReport {
             project: project.into(),
             configuration: configuration.into(),
@@ -307,16 +346,22 @@ runtimeClasspath - Runtime classpath of source set 'main'.
         // Reading a report again replaces what was read before.
         save_gradle_report(root, &cache, &model, &report(":app", "runtimeClasspath", "2.0")).unwrap();
         assert_eq!(
-            gradle_reports(root, &cache, &model),
+            gradle_reports(root, &cache, &model).0,
             [report(":app", "compileClasspath", "1.0"), report(":app", "runtimeClasspath", "2.0")]
         );
         // A comment changes nothing Gradle reads; a dependency does.
         std::fs::write(root.join("build.gradle"), "// notes").unwrap();
-        assert_eq!(gradle_reports(root, &cache, &model).len(), 2);
+        assert_eq!(gradle_reports(root, &cache, &model).0.len(), 2);
         std::fs::write(root.join("build.gradle"), "dependencies { implementation 'org.a:b:3.0' }").unwrap();
-        assert!(gradle_reports(root, &cache, &model).is_empty());
+        // The dependency change retires the reports to the stale fallback.
+        let (fresh, stale) = gradle_reports(root, &cache, &model);
+        assert!(fresh.is_empty());
+        assert_eq!(stale.len(), 2);
         save_gradle_report(root, &cache, &model, &report(":", "compileClasspath", "3.0")).unwrap();
-        assert_eq!(gradle_reports(root, &cache, &model), [report(":", "compileClasspath", "3.0")]);
+        let (fresh, stale) = gradle_reports(root, &cache, &model);
+        assert_eq!(fresh, [report(":", "compileClasspath", "3.0")]);
+        // The fresh analysis replaced the stale report of the same project and configuration.
+        assert_eq!(stale, [report(":app", "compileClasspath", "1.0"), report(":app", "runtimeClasspath", "2.0")]);
     }
 
     #[cfg(unix)]
@@ -373,15 +418,41 @@ runtimeClasspath - Runtime classpath of source set 'main'.
         );
         assert_eq!(seen.len(), 1);
         assert_eq!((seen[0].group_id.as_str(), seen[0].artifact_id.as_str()), ("com.example", "resolved"));
-        // A changed build file drops the report for every reader (the new script declares
-        // another dependency; the report of the old one is stale).
+        // A changed build file keeps the report as the stale fallback: the new script
+        // declaration is listed, and so is what the build resolved last, marked stale —
+        // with its resolved version and the stale flag, not a marked-up version string.
         std::fs::write(root.join("build.gradle"), "implementation 'com.example:other:3.0'\n").unwrap();
         let stale = crate::dependency_coordinates(
+            root,
+            &crate::BuildModel { maven: None, gradle: vec![model.clone()], sbt: Vec::new() },
+            &cache,
+        );
+        let listed: Vec<_> = stale
+            .iter()
+            .map(|c| format!("{}:{}:{}{}", c.group_id, c.artifact_id, c.version, if c.stale { "@stale" } else { "" }))
+            .collect();
+        assert_eq!(listed, ["com.example:other:3.0", "com.example:resolved:2.5@stale"]);
+
+        // Re-running the same configuration without another edit replaces the kept stale
+        // report: the fresh coordinates stay, no stale duplicates linger.
+        let report = GradleReport {
+            project: ":".into(),
+            configuration: "runtimeClasspath".into(),
+            dependencies: parse_report("+--- com.example:resolved:2.6\n"),
+        };
+        save_gradle_report(root, &cache, &model, &report).unwrap();
+        let refreshed = crate::dependency_coordinates(
             root,
             &crate::BuildModel { maven: None, gradle: vec![model], sbt: Vec::new() },
             &cache,
         );
-        assert_eq!(stale.len(), 1);
-        assert_eq!(stale[0].artifact_id, "other");
+        assert_eq!(refreshed.len(), 2);
+        assert!(refreshed.iter().all(|c| !c.stale), "{refreshed:?}");
+        assert!(
+            refreshed
+                .iter()
+                .any(|c| (&*c.group_id, &*c.artifact_id, &*c.version) == ("com.example", "resolved", "2.6")),
+            "{refreshed:?}"
+        );
     }
 }

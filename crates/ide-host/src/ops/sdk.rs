@@ -346,6 +346,7 @@ fn build_libraries(
                 group: c.group_id,
                 artifact: c.artifact_id,
                 version: c.version,
+                stale: c.stale,
             })
             .collect();
         if cancel.is_cancelled() {

@@ -2809,6 +2809,7 @@ fn build_dependencies_resolve_to_local_jars() {
         group: g.into(),
         artifact: a.into(),
         version: v.into(),
+        stale: false,
     };
     let deps = [
         dep(false, "junit", "junit", "4.13"),

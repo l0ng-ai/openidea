@@ -1916,6 +1916,7 @@ fn library_groups(
             group: c.group_id,
             artifact: c.artifact_id,
             version: c.version,
+            stale: c.stale,
         })
         .collect();
     // A project in an excluded folder is left out whole, as the walk from `excludes_root` would.

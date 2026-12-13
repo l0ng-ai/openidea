@@ -72,6 +72,10 @@ pub struct BuildDependency {
     pub group: String,
     pub artifact: String,
     pub version: String,
+    /// The coordinate comes from a report read before the last build file change:
+    /// its jar is still looked up by the version it resolved, and the group is
+    /// shown marked stale.
+    pub stale: bool,
 }
 
 /// The project's SDK and dependency library groups. Runs the
@@ -1044,6 +1048,13 @@ pub(crate) fn jdk_name(home: &Path) -> Option<String> {
 
 // ------------------------------------------------------------------ maven / gradle
 
+/// A group whose dependency comes from a kept (stale) report: the jar the version
+/// resolved is still offered, and the name says so.
+fn marked_stale(mut group: LibraryGroup) -> LibraryGroup {
+    group.name.push_str(" (stale)");
+    group
+}
+
 pub fn dependency_groups(root: &Path, s: &Settings, deps: &[BuildDependency]) -> Vec<LibraryGroup> {
     if deps.is_empty() {
         return Vec::new();
@@ -1076,7 +1087,8 @@ pub fn dependency_groups(root: &Path, s: &Settings, deps: &[BuildDependency]) ->
         .into_iter()
         .filter_map(|d| {
             let mut folders = stamp(&version_folders(d, maven_repo.as_deref(), gradle_home.as_deref()));
-            let library = dependency_library(d, maven_repo.as_deref(), gradle_home.as_deref(), &mut folders);
+            let library = dependency_library(d, maven_repo.as_deref(), gradle_home.as_deref(), &mut folders)
+                .map(|g| if d.stale { marked_stale(g) } else { g });
             if library.is_none() {
                 now.extend(folders);
             }
@@ -1147,6 +1159,7 @@ pub fn published_version_catalog(root: &Path, s: &Settings, coordinates: &str) -
         group: parts.next()?.to_owned(),
         artifact: parts.next()?.to_owned(),
         version: parts.next()?.to_owned(),
+        stale: false,
     };
     if parts.next().is_some() || !valid_coordinate(&d) {
         return None;
@@ -2220,7 +2233,13 @@ mod go_cache_tests {
         let jar = root.join("m2/g/a/1/a-1.jar");
         std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
         std::fs::write(jar, "").unwrap();
-        let deps = [BuildDependency { gradle: false, group: "g".into(), artifact: "a".into(), version: "1".into() }];
+        let deps = [BuildDependency {
+            gradle: false,
+            group: "g".into(),
+            artifact: "a".into(),
+            version: "1".into(),
+            stale: false,
+        }];
         let cancel = CancellationToken::new();
         let (tx, rx) = mpsc::channel();
         std::thread::scope(|scope| {
@@ -2280,8 +2299,13 @@ mod go_cache_tests {
         std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
         std::fs::write(&jar, b"jar").unwrap();
 
-        let deps =
-            [BuildDependency { gradle: true, group: "com.acme".into(), artifact: "lib".into(), version: "1.0".into() }];
+        let deps = [BuildDependency {
+            gradle: true,
+            group: "com.acme".into(),
+            artifact: "lib".into(),
+            version: "1.0".into(),
+            stale: false,
+        }];
         let groups = dependency_groups(root, &s, &deps);
         assert_eq!(groups.len(), 1, "{groups:?}");
         assert_eq!(groups[0].name, "Gradle: com.acme:lib:1.0");
@@ -2312,6 +2336,7 @@ mod go_cache_tests {
             group: group.into(),
             artifact: artifact.into(),
             version: "1.0".into(),
+            stale: false,
         };
         let deps = [
             dep(true, "com.acme", "lib"),
