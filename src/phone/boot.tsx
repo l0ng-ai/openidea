@@ -25,7 +25,9 @@ export function bootPhone(): void {
 
 function PhoneApp() {
   const [Workbench, setWorkbench] = useState<ComponentType | null>(null);
-  const [picking, setPicking] = useState(true);
+  // Unmount the workbench in the same render that would show its desktop Welcome screen.
+  const hasProject = useProject((s) => s.project !== null);
+  const picking = !hasProject || !Workbench;
   const startup = useRef<Promise<ComponentType> | null>(null);
   // Fetch the workbench code while the phone connects or shows its picker. Activating it
   // needs a project and its route, so that still happens in opened().
@@ -39,7 +41,6 @@ function PhoneApp() {
       try {
         await closeProject();
         forgetPhoneProject();
-        setPicking(true);
         return true;
       } catch (error) {
         maybeEditorService()?.cancelClose?.();
@@ -112,12 +113,11 @@ function PhoneApp() {
       });
     const view = await startup.current;
     setWorkbench(() => view);
-    setPicking(false);
   };
   return (
     <>
-      <PhoneGate visible={picking} onPicking={() => setPicking(true)} onOpened={opened} />
-      {!picking && Workbench && <Workbench />}
+      <PhoneGate visible={picking} onOpened={opened} />
+      {!picking && <Workbench />}
     </>
   );
 }
