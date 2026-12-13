@@ -97,16 +97,6 @@ fn redact_transport_error(error: Option<String>, resolved_url: &str) -> Option<S
     Some(out)
 }
 
-/// MCP sees only the error line. Logs stay in the IDE; a script may have logged a secret.
-fn agent_script_error(error: IdeError) -> IdeError {
-    if error.message.starts_with("pre-request script:") {
-        let first = error.message.lines().next().unwrap_or(error.message.as_str());
-        IdeError::new(error.kind, first)
-    } else {
-        error
-    }
-}
-
 fn redact_urls(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -150,9 +140,12 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             let index = index as u32;
             let env = call.opt_str("env")?;
             let text = crate::ops::fs::fs_read_text(&call.host(), call.window(), path.clone()).await?;
-            let blocks = ide_http::parse::requests(&text)?;
-            let block =
-                blocks.get(index as usize).ok_or_else(|| IdeError::not_found(format!("no request #{}", index + 1)))?;
+            let parsed = ide_http::parse::parse(&text)?;
+            let raw =
+                parsed.requests.get(index as usize).ok_or_else(|| IdeError::not_found(format!("no request #{}", index + 1)))?;
+
+            let block = &raw.block;
+            let has_pre_script = !raw.pre_scripts.is_empty();
 
             // An include is read and sent as the request body: keep it inside the project.
             let includes = ide_http::body_files(&text, index);
@@ -177,7 +170,14 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                         &globals_prepare,
                         &cancel_prepare,
                     )
-                    .map_err(agent_script_error)
+                    .map_err(|error| {
+                        // Even later preparation errors can quote script-substituted secrets.
+                        if has_pre_script && error.kind != ide_core::error::ErrorKind::Cancelled {
+                            IdeError::invalid("Could not prepare the request with a pre-request script; run it in the IDE to see why")
+                        } else {
+                            error
+                        }
+                    })
                 })
                 .await?;
             let subject = prepared

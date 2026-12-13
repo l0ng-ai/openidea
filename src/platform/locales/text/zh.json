@@ -1587,6 +1587,7 @@
   "Cannot create scratch buffer": "无法创建临时缓冲区",
   "Cannot create scratch file": "无法创建临时文件",
   "Cannot create the HTTP request file": "无法创建 HTTP 请求文件",
+  "Could not prepare the request with a pre-request script; run it in the IDE to see why": "无法准备带有请求前脚本的请求，请在 IDE 中运行该请求以查看原因",
   "Cannot generate the HTTP request": "无法生成 HTTP 请求",
   "Cannot duplicate the data source": "无法复制数据源",
   "Cannot execute": "无法执行",

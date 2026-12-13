@@ -234,3 +234,19 @@ async fn the_copied_curl_command_sends_the_same_bytes() {
         assert_eq!(seen[0].1, expected, "{command}");
     }
 }
+
+#[test]
+fn unsaved_body_preview_and_request_use_the_project_root() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("payload.txt"), "project").unwrap();
+    let text = r#"< {% request.variables.set("preview", request.body.tryGetSubstituted()); %}
+POST https://example.test/
+X-Preview: {{preview}}
+
+< ./payload.txt
+"#;
+    let input = RunInput { text, index: 0, file: None, root: Some(dir.path()), env: None };
+    let request = ide_http::prepare(&input, &Default::default()).unwrap();
+    assert_eq!(request.headers[0].1, "project");
+    assert_eq!(request.body.unwrap().to_bytes(), b"project");
+}
