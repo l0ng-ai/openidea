@@ -120,6 +120,9 @@ fn policy_slot() -> &'static RwLock<Option<Arc<dyn PluginPolicy>>> {
 }
 
 /// Installs the host's authorization policy for plugin project generators.
+///
+/// Stored in a process-global slot intended to be set once by the IDE host;
+/// calling it again replaces the previous policy.
 pub fn set_plugin_policy(policy: Arc<dyn PluginPolicy>) {
     if let Ok(mut guard) = policy_slot().write() {
         *guard = Some(policy);
@@ -188,7 +191,11 @@ fn validate_remote_host(host: &str) -> Option<String> {
     let valid = !host.is_empty()
         && host.len() <= 253
         && host.split('.').all(|label| {
-            !label.is_empty() && label.len() <= 63 && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         });
     valid.then(|| host.to_ascii_lowercase())
 }
@@ -220,6 +227,9 @@ pub fn parse_plugin_generator(source: &str) -> Result<ParsedGenerator, String> {
             "invalid generator id {:?}: expected lowercase ASCII, digits, `-` or `_` (not `xcode`)",
             def.id
         ));
+    }
+    if SOURCES.iter().any(|(builtin_id, _)| *builtin_id == def.id) {
+        return Err(format!("generator id {:?} conflicts with a built-in project generator", def.id));
     }
     if def.name.trim().is_empty() {
         return Err(format!("generator {:?} has an empty name", def.id));
@@ -672,6 +682,16 @@ args = ["init", "{{name}}"]
             "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://[::1]/a.json\"\nvalue-key = \"id\"\n"
         );
         assert!(parse_plugin_generator(&with_ipv6).is_err());
+
+        for bad_host in ["-example.com", "example-.com", "sub.-bad.example.com"] {
+            let with_bad_host = format!(
+                "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://{bad_host}/a.json\"\nvalue-key = \"id\"\n"
+            );
+            assert!(parse_plugin_generator(&with_bad_host).is_err(), "expected {bad_host:?} to be rejected");
+        }
+
+        let builtin_conflict = "id = \"java\"\nname = \"Shadow\"\ngroup = \"Java\"\nicon = \"folder\"\n";
+        assert!(parse_plugin_generator(builtin_conflict).is_err());
 
         let with_service = format!("{base}\n[service]\nprovider = \"dotnet-new\"\n");
         assert!(parse_plugin_generator(&with_service).is_err());
