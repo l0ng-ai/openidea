@@ -12,6 +12,7 @@ import { GutterMarker, type EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { onEditorEvent, type EditorDocContext } from "@/editor/api";
 import { featureBackoff } from "@/editor/lsp/availability";
+import { affectsMarkers } from "@/editor/navigation/implementationGutter";
 import { withDocument } from "@/editor/lsp/files";
 import { lspRequest } from "@/editor/lsp/lsp";
 import { comparePos, offsetToPos, posToOffset } from "@/editor/lsp/positions";
@@ -56,10 +57,15 @@ function qualifierOf(call: SyntaxNode): SyntaxNode | null | false {
   return last?.name === "this" ? null : last?.name === "Identifier" ? last : false;
 }
 
-/** The method a call is directly in; null inside a lambda or a nested type's body, as in IDEA. */
+/**
+ * The method a call is directly in; null inside a lambda or a nested type, as in IDEA, where an
+ * anonymous class holds its constructor arguments too.
+ */
 function enclosingMethod(call: SyntaxNode): SyntaxNode | null {
   for (let n = call.parent; n; n = n.parent) {
     if (n.name === "MethodDeclaration") return n;
+    if (n.name === "ArgumentList" && n.parent?.name === "ObjectCreationExpression" && n.parent.getChild("ClassBody"))
+      return null;
     if (
       CLASS_BODIES.has(n.name) ||
       n.name === "LambdaExpression" ||
@@ -124,9 +130,13 @@ function resolvesToMethod(state: EditorState, path: string, c: RecursiveCallCand
   return target.path === path && offset >= c.method.from && offset <= c.method.to;
 }
 
-/** Whether a definition of this document is a type's declaration (up to its name), not a variable's. */
-function declaresType(state: EditorState, target: Location): boolean {
+/**
+ * Whether a definition of this document is a type's declaration (up to its name), not a variable's;
+ * undefined where the parser has not reached yet.
+ */
+function declaresType(state: EditorState, target: Location): boolean | undefined {
   const offset = posToOffset(state.doc, target.range.start);
+  if (offset >= syntaxTree(state).length) return undefined;
   for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(offset, 1); n; n = n.parent)
     if (TYPE_DECLARATIONS.has(n.name)) return offset <= (n.getChild("Definition")?.to ?? -1);
   return false;
@@ -163,8 +173,9 @@ async function namesType(
 ): Promise<boolean | undefined> {
   let unknown = false;
   for (const t of targets) {
+    // Where the parser has not reached in this document, its outline answers as another file's does.
     // oxlint-disable-next-line no-await-in-loop -- a qualifier has one definition; the loop rarely runs twice
-    const type = t.path === path ? declaresType(state, t) : await outlinedType(t, outlines, wanted);
+    const type = (t.path === path ? declaresType(state, t) : undefined) ?? (await outlinedType(t, outlines, wanted));
     if (type) return true;
     if (type === undefined) unknown = true;
   }
@@ -272,19 +283,22 @@ export function recursionGutter(ctx: EditorDocContext): Extension {
     refreshKind: "inheritance",
     // The lines shown move, and the parser reaches lines it had not parsed yet.
     refreshOn: (u) => u.viewportChanged || syntaxTree(u.state) !== syntaxTree(u.startState),
-    // Another Java file edited, saved, created or removed can declare an overload or a class a call resolves to.
+    // Another file changing can declare an overload or a class a call resolves to: the events Code Vision
+    // counts follow, this document's own edits refresh through the view.
     watch: (stale) => {
-      const java = (path: string) => path.endsWith(".java") && path !== ctx.path;
-      const offEditor = onEditorEvent((e) => {
-        if ((e.type === "docChanged" || e.type === "docSaved") && java(e.path)) stale();
-      });
-      const offFiles = onIdeEvent("fsChanged", (e) => {
-        if ([...e.created, ...e.modified, ...e.removed].some(java)) stale();
-      });
-      return () => {
-        offEditor();
-        offFiles();
-      };
+      const offs = [
+        onEditorEvent((e) => {
+          if ((e.type === "docChanged" && e.doc !== ctx.doc) || e.type === "docClosed") stale();
+        }),
+        onIdeEvent("docPatched", (e) => {
+          if (e.doc !== ctx.doc) stale();
+        }),
+        onIdeEvent("workspaceEditApplied", stale),
+        onIdeEvent("fsChanged", (e) => {
+          if (affectsMarkers([...e.created, ...e.modified, ...e.removed])) stale();
+        }),
+      ];
+      return () => offs.forEach((off) => off());
     },
     backoff,
     place: (doc, calls) => calls.map((p) => ({ marker: p, pos: posToOffset(doc, p) })),

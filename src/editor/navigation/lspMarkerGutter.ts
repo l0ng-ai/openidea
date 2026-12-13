@@ -266,10 +266,16 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
       const request = (this.request = nextRequestId());
       try {
         const markers = await lspRequest(
-          () => options.request(request, ctx.doc, { view, memo: this.memo, wanted: () => !stale() }),
+          () =>
+            options.request(request, ctx.doc, {
+              view,
+              memo: this.memo,
+              // A tab switched away from stops asking; it resumes once shown again.
+              wanted: () => !stale() && view.dom.isConnected,
+            }),
           () => !stale(),
         );
-        if (stale()) return;
+        if (stale() || (this.skipped = !view.dom.isConnected)) return;
         this.show(options.place(text, markers ?? []));
       } catch (e) {
         if (stale()) return;

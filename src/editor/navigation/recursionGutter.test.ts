@@ -35,8 +35,8 @@ vi.mock("@/editor/lsp/availability", async (importOriginal) => ({
 import { java } from "@codemirror/lang-java";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { codeFolding, foldEffect } from "@codemirror/language";
-import { _emitEditorEvent } from "@/editor/api";
+import { codeFolding, foldEffect, syntaxTree } from "@codemirror/language";
+import { _emitEditorEvent, viewShown } from "@/editor/api";
 import { iconAreaExtension, iconAreaSource } from "@/editor/core/cm/iconArea";
 import { clearBackoffs } from "@/editor/lsp/availability";
 import { foregroundStarted } from "@/editor/lsp/foreground";
@@ -144,17 +144,13 @@ describe("recursion gutter", () => {
     useProject.setState({ settings });
   });
 
-  function open(language = "java", doc = 1, source = SOURCE) {
+  function open(language = "java", doc = 1, source = SOURCE, parsed = true) {
     const ctx = { doc, path: PATH, language, virtual: false } as Parameters<typeof recursionGutter>[0];
-    view = new EditorView({
-      state: completedSyntaxState(
-        EditorState.create({
-          doc: source,
-          extensions: [java(), codeFolding(), recursionGutter(ctx), iconAreaExtension],
-        }),
-      ),
-      parent: document.body,
+    const state = EditorState.create({
+      doc: source,
+      extensions: [java(), codeFolding(), recursionGutter(ctx), iconAreaExtension],
     });
+    view = new EditorView({ state: parsed ? completedSyntaxState(state) : state, parent: document.body });
   }
   const setEditor = (editor: Record<string, unknown>) =>
     useProject.setState({
@@ -275,7 +271,7 @@ describe("recursion gutter", () => {
     await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledTimes(2), { timeout: 2000 });
     ide.listeners.get("fsChanged")!({ created: ["/p/Other.java"], modified: [], removed: [] });
     await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledTimes(3), { timeout: 2000 });
-    ide.listeners.get("fsChanged")!({ created: ["/p/notes.txt"], modified: [], removed: [] });
+    ide.listeners.get("fsChanged")!({ created: ["/p/target/classes/A.class"], modified: [], removed: [] });
     _emitEditorEvent({ type: "docSaved", doc: 1, path: PATH });
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(ipc.lspGotos).toHaveBeenCalledTimes(3);
@@ -314,6 +310,77 @@ describe("recursion gutter", () => {
     setEditor({ tabSize: 7 });
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(ipc.lspGotos).toHaveBeenCalledOnce();
+  });
+
+  it("reads the outline for a class the parser has not reached", async () => {
+    const filler = Array.from({ length: 6000 }, (_, i) => `  void m${i}() { int x = ${i}; }`);
+    const source = ["class A {", "  static void f() { Sub.f(); }", ...filler, "}", "class Sub extends A {}"].join("\n");
+    const subLine = filler.length + 3;
+    ipc.lspGotos.mockImplementation(async (_r, _d, _k, positions: Pos[]) => ({
+      status: "ok",
+      data: positions.map((p) => [p.col === 20 ? loc({ line: subLine, col: 6 }) : loc({ line: 1, col: 14 })]),
+    }));
+    // This document's outline has Sub where the parser has not reached.
+    const range = { start: { line: subLine, col: 0 }, end: { line: subLine, col: 22 } };
+    const selection_range = { start: { line: subLine, col: 6 }, end: { line: subLine, col: 9 } };
+    ipc.docOutline.mockResolvedValue({
+      status: "ok",
+      data: [{ name: "Sub", kind: "class", range, selection_range, children: [] }],
+    });
+    open("java", 1, source, false);
+    expect(syntaxTree(view!.state).length).toBeLessThan(view!.state.doc.length);
+    await vi.waitFor(() => expect(icons()).toHaveLength(1), { timeout: 3000 });
+  });
+
+  it("stops asking in a tab switched away from, and resumes once shown again", async () => {
+    let release: (value: unknown) => void = () => {};
+    const calls = Array.from({ length: 26 }, () => "    f(n); f(n); f(n); f(n); f(n);");
+    ipc.lspGotos.mockImplementationOnce(
+      (_r, _d, _k, positions: Pos[]) =>
+        new Promise(
+          (resolve) =>
+            (release = () => resolve({ status: "ok", data: positions.map(() => [loc({ line: 1, col: 13 })]) })),
+        ),
+    );
+    ipc.lspGotos.mockImplementation(async (_r, _d, _k, positions: Pos[]) => ({
+      status: "ok",
+      data: positions.map(() => [loc({ line: 1, col: 13 })]),
+    }));
+    open("java", 1, ["class A {", "  static int f(int n) {", ...calls, "    return 0;", "  }", "}"].join("\n"));
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledOnce(), { timeout: 2000 });
+    const parent = view!.dom.parentElement!;
+    view!.dom.remove();
+    release(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(ipc.lspGotos).toHaveBeenCalledOnce();
+    parent.appendChild(view!.dom);
+    view!.dispatch({ effects: viewShown.of(null) });
+    await vi.waitFor(() => expect(icons()).toHaveLength(26), { timeout: 3000 });
+    // Nothing was asked while hidden; the answer that came back then was not kept.
+    expect(ipc.lspGotos.mock.calls.slice(1).map((c) => (c[3] as Pos[]).length)).toEqual([60, 60, 10]);
+  });
+
+  it("marks no call among an anonymous class's constructor arguments, as IDEA", async () => {
+    const source = ["class A {", "  int f() {", "    new B(f()) {};", "    new B(f());", "    return 0;", "  }", "}"];
+    ipc.lspGotos.mockImplementation(async (_r, _d, _k, positions: Pos[]) => ({
+      status: "ok",
+      data: positions.map(() => [loc({ line: 1, col: 6 })]),
+    }));
+    open("java", 1, source.join("\n"));
+    await vi.waitFor(() => expect(icons()).toHaveLength(1), { timeout: 2000 });
+    expect(iconLines()).toEqual([3]);
+  });
+
+  it("asks again after a backend patch or a workspace edit, not for build output", async () => {
+    await showAll();
+    ide.listeners.get("docPatched")!({ doc: 2, baseVersion: 0, version: 1, changes: [] });
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledTimes(2), { timeout: 2000 });
+    ide.listeners.get("workspaceEditApplied")!({});
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledTimes(3), { timeout: 2000 });
+    ide.listeners.get("docPatched")!({ doc: 1, baseVersion: 0, version: 1, changes: [] });
+    ide.listeners.get("fsChanged")!({ created: ["/p/build/tmp/X.java"], modified: [], removed: [] });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(ipc.lspGotos).toHaveBeenCalledTimes(3);
   });
 
   it("marks nothing when the server resolves the call elsewhere or not at all", async () => {
