@@ -975,9 +975,14 @@ export class EditorController implements SlotHost {
 
   onBlur(slot: EditorSlot) {
     setContext("editorTextFocus", false);
-    if (!this.autoSave()) return;
-    const save = () => void slot.model.save("auto").catch(() => {});
-    saveOnBlur(() => !!slot.view?.hasFocus, save);
+    if (!this.autoSave() || this.closeSession || this.closeRequests) return;
+    saveOnBlur(
+      () => !!slot.view?.hasFocus,
+      () => {
+        // A close prompt may have taken focus while this blur was queued.
+        if (!this.closeSession && !this.closeRequests) void slot.model.save("auto").catch(() => {});
+      },
+    );
   }
 
   onSelection(slot: EditorSlot, navigatedFrom?: { line: number; col: number }, vimOnlyJump = false) {
