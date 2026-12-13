@@ -26,6 +26,7 @@ import {
   type BranchUpdateTarget,
 } from "./branchOps";
 import { branchRebaseProblem } from "./branchRebase";
+import { copyWithHint } from "./copyRepositoryPath";
 import { gitBranchContextActions } from "./gitPluginActions";
 import type { CommonBranch } from "./repoBranches";
 import { currentRepo, currentRepoRoot, focusRepo, useVcs, vcsKindOf } from "./store";
@@ -33,6 +34,14 @@ import { openWorktree } from "./openWorktree";
 import { tx } from "@/platform/i18n";
 
 type Run = (fn: () => unknown) => () => void;
+
+function copyBranchNameItem(name: string, run: Run): MenuItem {
+  return {
+    label: "Copy Branch Name",
+    icon: "copy",
+    run: run(() => copyWithHint(name)),
+  };
+}
 
 function pullBranchItems(branch: string, cur: string | null, run: Run, repositories?: readonly string[]): MenuItem[] {
   return [
@@ -174,6 +183,7 @@ export function branchMenu(
       ...trackedActions,
       { kind: "separator" },
       { label: "Rename…", run: run(() => renameBranch(b)) },
+      copyBranchNameItem(b.name, run),
       favoriteItem,
       history,
       ...extensionItems,
@@ -229,6 +239,7 @@ export function branchMenu(
   items.push(
     { kind: "separator" },
     ...(b.remote ? [] : [{ label: "Rename…", run: run(() => renameBranch(b)) }]),
+    copyBranchNameItem(b.name, run),
     favoriteItem,
     {
       label: "Delete",
@@ -352,6 +363,7 @@ export function commonBranchMenu(
       pushBranchItem(b.name, run, roots),
       { kind: "separator" },
       rename,
+      copyBranchNameItem(b.name, run),
       ...extensionItems,
     ];
   const { heads } = useVcs.getState();
@@ -412,17 +424,26 @@ export function commonBranchMenu(
     },
   ];
   if (!b.remote)
-    items.push({ kind: "separator" }, update, pushBranchItem(b.name, run, roots), { kind: "separator" }, rename, {
-      label: "Delete",
-      danger: true,
-      icon: "trash",
-      run: run(() => deleteInRepos(b.name, roots)),
-    });
+    items.push(
+      { kind: "separator" },
+      update,
+      pushBranchItem(b.name, run, roots),
+      { kind: "separator" },
+      rename,
+      copyBranchNameItem(b.name, run),
+      {
+        label: "Delete",
+        danger: true,
+        icon: "trash",
+        run: run(() => deleteInRepos(b.name, roots)),
+      },
+    );
   else
     items.push(
       { kind: "separator" },
       ...pullBranchItems(b.name, current, run, roots),
       { kind: "separator" },
+      copyBranchNameItem(b.name, run),
       {
         label: "Delete",
         danger: true,
