@@ -154,9 +154,13 @@ async function collectDroppedFiles(
   const out: DroppedWebFile[] = [];
   for (const path of paths.slice(0, MAX_INSPECTED_PATHS)) {
     if (out.length >= MAX_DROPPED_FILES) break;
-    // oxlint-disable-next-line no-await-in-loop -- stops once MAX_DROPPED_FILES readable files are collected
-    const file = await readOne(path);
-    if (file) out.push(file);
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- stops on cancellation or once MAX_DROPPED_FILES are collected
+      const file = await readOne(path);
+      if (file) out.push(file);
+    } catch (err) {
+      if (isCancelled(err)) break;
+    }
   }
   return out;
 }
@@ -164,20 +168,11 @@ async function collectDroppedFiles(
 async function readRemoteHostDroppedFiles(server: string, paths: readonly string[]): Promise<DroppedWebFile[]> {
   const service = maybeRemoteHostService();
   if (!service) return [];
-  try {
-    return await collectDroppedFiles(paths, async (remotePath) => {
-      try {
-        const data = await service.readRemoteFile(server, remotePath, MAX_DROPPED_FILE_BYTES);
-        if (!data || data.byteLength > MAX_DROPPED_FILE_BYTES) return null;
-        return { name: droppedFileName(remotePath, true), data };
-      } catch (err) {
-        if (isCancelled(err)) throw err;
-        return null;
-      }
-    });
-  } catch {
-    return [];
-  }
+  return collectDroppedFiles(paths, async (remotePath) => {
+    const data = await service.readRemoteFile(server, remotePath, MAX_DROPPED_FILE_BYTES);
+    if (!data || data.byteLength > MAX_DROPPED_FILE_BYTES) return null;
+    return { name: droppedFileName(remotePath, true), data };
+  });
 }
 
 function prepareTransferPayload(files: readonly DroppedWebFile[]): {

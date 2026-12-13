@@ -694,4 +694,33 @@ describe("WebView file drop host handling", () => {
     await waitFor(() => expect(posted.some((p) => "fileDrop" in p.message)).toBe(true));
     expect(readFileBytes).toHaveBeenCalledWith("/project/a.txt");
   });
+
+  it("preserves already-collected Remote Host files while stopping remaining reads on cancellation", async () => {
+    const readRemoteFile = vi.fn(async (_server: string, remotePath: string) => {
+      if (remotePath === "/srv/first.txt") return Uint8Array.of(1, 2);
+      if (remotePath === "/srv/second.txt") {
+        throw new ipcModule.IpcError({ kind: "cancelled", message: "Cancelled", data: null });
+      }
+      return Uint8Array.of(9);
+    });
+    provideRemoteHostService({ readRemoteFile });
+
+    const view = mountWebView();
+    const { frame, posted, send } = await setupFrame(view.container);
+    document.elementFromPoint = () => frame;
+    send({ fileDrop: true });
+
+    const drag = dragSession({
+      type: REMOTE_FILES_DRAG,
+      payload: JSON.stringify({ server: "prod", paths: ["/srv/first.txt", "/srv/second.txt", "/srv/third.txt"] }),
+    });
+    expect(drag.drop(50, 50)).toBe(true);
+    await waitFor(() => expect(posted.some((p) => "fileDrop" in p.message)).toBe(true));
+
+    expect(readRemoteFile).toHaveBeenCalledTimes(2);
+    expect(readRemoteFile).not.toHaveBeenCalledWith("prod", "/srv/third.txt", MAX_DROPPED_FILE_BYTES);
+    expect(posted.find((p) => "fileDrop" in p.message)!.message.fileDrop).toEqual([
+      { name: "first.txt", data: Uint8Array.of(1, 2) },
+    ]);
+  });
 });
