@@ -16,16 +16,23 @@ pub async fn env_reload(host: &Arc<Host>, window: &str) -> IdeResult<EnvReloaded
     let sink = host.window_sink(window);
     let h = host.clone();
     host.blocking(move || {
-        h.environment.reload(root.as_deref(), &sink, || {
+        // What Settings › Android says of each project: an `.envrc` or a project that gets no SDK
+        // changes it without `apply` storing another one.
+        let statuses: Vec<_> =
+            h.projects().into_iter().filter(|p| !p.light).map(|p| (crate::android_env::status(&p), p)).collect();
+        let reloaded = h.environment.reload(root.as_deref(), &sink, || {
             // The login shell is every project's: their Android SDK and `PATH` follow it.
             ide_core::project_env::host_changed();
             for project in h.projects() {
-                // Settings › Android shows the SDK in use: it reads it again on this event.
-                if crate::android_env::apply(&project) {
-                    project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
-                }
+                crate::android_env::apply(&project);
             }
-        })
+        })?;
+        for (before, project) in statuses {
+            if crate::android_env::status(&project) != before {
+                project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+            }
+        }
+        Ok(reloaded)
     })
     .await
 }

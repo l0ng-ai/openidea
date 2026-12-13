@@ -751,6 +751,8 @@ pub async fn build_sync(
         // (a build just linked, a new `local.properties`) counts for this sync already.
         // The language servers follow at once, however the sync ends.
         if tool == BuildTool::Gradle && crate::android_env::apply(&p) {
+            // So does the settings page, which shows the SDK in use.
+            p.sink.emit(IdeEvent::ProjectRootsChanged { root: p.root.clone().into() });
             let p = p.clone();
             runtime.spawn(async move { crate::android_env::restart_servers(&p).await });
         }

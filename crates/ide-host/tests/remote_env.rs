@@ -235,5 +235,27 @@ fn server_environment_from_login_shell_and_devcontainer() {
     for name in ["ANDROID_HOME", "ANDROID_SDK_ROOT", "PATH"] {
         assert!(reloaded.changed.iter().any(|c| c == name), "{name} in {:?}", reloaded.changed);
     }
+    // A sync applies a new `sdk.dir` first: the page hears of it even when the sync then fails.
+    write(&android.join("local.properties"), &format!("sdk.dir={}\n", sdk_b.display()));
+    let before = told();
+    let synced = runtime.block_on(ide_host::ops::build::build_sync(
+        &host,
+        "android",
+        ide_build::BuildTool::Gradle,
+        ide_core::RequestId(1),
+        false,
+        vec![],
+        Some("not-linked".into()),
+        ide_host::ops::Channel::new(|_: ide_build::SyncProgress| {}),
+    ));
+    assert!(synced.is_err());
+    assert_eq!(told(), before + 1);
+    // Restricted Mode gives the project no SDK, but the page still shows the detected one.
+    std::fs::remove_file(android.join("local.properties")).unwrap();
+    runtime.block_on(host.set_project_trust(&android, false, false)).unwrap();
+    export(&sdk_a, "/bin-c");
+    let before = told();
+    export(&sdk_b, "/bin-c");
+    assert_eq!(told(), before + 1);
     host.close_project("android");
 }
