@@ -55,6 +55,10 @@ const WIDGET_INLINE_BLOCKS: Record<string, { count: number; why: string }> = {
   "src/editor/core/cm/codeLens.ts": { count: 1, why: "inline code lens widget" },
   "src/editor/core/cm/stickyScroll.ts": { count: 1, why: "sticky header, outside the lines" },
   "src/editor/lsp/diagnostics.ts": { count: 1, why: "the zero-width diagnostic point's ::after" },
+  "src/features/viewers/markdown/livePreview/theme.ts": {
+    count: 4,
+    why: "atomic Live Preview widgets (bullet, horizontal rule, fence badge, inline math)",
+  },
 };
 
 it("keeps inline-block to widgets in CodeMirror code, never to text marks", { timeout: 30_000 }, () => {
