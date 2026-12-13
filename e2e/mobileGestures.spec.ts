@@ -24,6 +24,9 @@ test("an edge swipe reveals More behind Project and can be cancelled", async ({ 
   await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("More").tap();
+  await button("Edit Tab Bar").tap();
+  await page.getByRole("main").getByRole("button", { name: "Project", exact: true }).tap();
+  await button("Done").tap();
   await button("Project").tap();
   const project = page.getByRole("region", { name: "Project", exact: true });
   await expect(project).toBeInViewport({ ratio: 0.95 });
@@ -75,25 +78,23 @@ test("cancelling a tab drag at the edge leaves the saved order intact", async ({
   await touch.move(170, y);
   await expect.poll(async () => (await tabs.first().boundingBox())!.x).toBeGreaterThan(130);
   await touch.cancel();
-  await expect(tabs).toHaveText(["Agents", "Editor", "Git", "Database", "More"]);
+  await expect(tabs).toHaveText(["Agents", "Project", "Git", "Database", "More"]);
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
   await touch.down(12, y);
   await touch.move(170, y);
   await touch.up();
-  await expect(tabs).toHaveText(["Editor", "Git", "Agents", "Database", "More"]);
+  await expect(tabs).toHaveText(["Project", "Git", "Agents", "Database", "More"]);
 });
 
 test("a tap reopens the current file and swiping back keeps its existing tab", async ({ page }) => {
   await page.goto("/");
   const bar = page.getByRole("navigation", { name: "Tool Windows" });
-  await bar.getByRole("button", { name: "More" }).tap();
-  await page.getByRole("button", { name: "Project", exact: true }).tap();
+  await bar.getByRole("button", { name: "Project", exact: true }).tap();
   const file = page.getByRole("treeitem", { name: "settings.gradle.kts" });
   await file.tap();
   const editor = page.locator("[data-editor-area]");
   await expect(editor).toBeInViewport({ ratio: 0.95 });
-  await bar.getByRole("button", { name: "More" }).tap();
-  await page.getByRole("button", { name: "Project", exact: true }).tap();
+  await bar.getByRole("button", { name: "Project", exact: true }).tap();
   await file.tap();
   await expect(editor).toBeInViewport({ ratio: 0.95 });
   // WebKit may leave a compatibility mouse press behind after the touch has ended.
@@ -106,7 +107,8 @@ test("a tap reopens the current file and swiping back keeps its existing tab", a
   await expect(page.locator('body > div[aria-hidden="true"]', { hasText: "settings.gradle.kts" })).toHaveCount(0);
   await touch.up();
   await expect(file).toBeVisible();
-  await bar.getByRole("button", { name: "Editor" }).tap();
+  await bar.getByRole("button", { name: "More" }).tap();
+  await page.getByRole("button", { name: "Editor", exact: true }).tap();
   await expect(editor.getByText("settings.gradle.kts", { exact: true }).first()).toBeVisible();
 });
 
