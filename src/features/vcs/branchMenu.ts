@@ -26,7 +26,6 @@ import {
   type BranchUpdateTarget,
 } from "./branchOps";
 import { branchRebaseProblem } from "./branchRebase";
-import { copyWithHint } from "./copyRepositoryPath";
 import { gitBranchContextActions } from "./gitPluginActions";
 import type { CommonBranch } from "./repoBranches";
 import { currentRepo, currentRepoRoot, focusRepo, useVcs, vcsKindOf } from "./store";
@@ -35,11 +34,11 @@ import { tx } from "@/platform/i18n";
 
 type Run = (fn: () => unknown) => () => void;
 
-function copyBranchNameItem(name: string, run: Run): MenuItem {
+function copyBranchNameItem(names: string | readonly string[], run: Run): MenuItem {
   return {
     label: "Copy Branch Name",
     icon: "copy",
-    run: run(() => copyWithHint(name)),
+    run: run(() => executeAction("vcs.copySelectedBranchName", names)),
   };
 }
 
@@ -239,7 +238,7 @@ export function branchMenu(
   items.push(
     { kind: "separator" },
     ...(b.remote ? [] : [{ label: "Rename…", run: run(() => renameBranch(b)) }]),
-    copyBranchNameItem(b.name, run),
+    copyBranchNameItem(selected.length ? selected.flatMap((s) => (s.branch ? [s.branch.name] : [])) : b.name, run),
     favoriteItem,
     {
       label: "Delete",
@@ -462,6 +461,8 @@ export function inRepo(root: string, items: MenuItem[]): MenuItem[] {
     });
   return items.map((item): MenuItem => {
     if (item.kind === "separator" || item.kind === "header") return item;
+    // Copying a branch name needs only the name string and must not switch repository focus.
+    if ("label" in item && item.label === "Copy Branch Name") return item;
     if (item.kind === "action") {
       if (isGitActionArgument(item.arg)) return item;
       return {

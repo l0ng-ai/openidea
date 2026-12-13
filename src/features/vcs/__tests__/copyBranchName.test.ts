@@ -61,4 +61,13 @@ describe("Copy Branch Name", () => {
   it("is IntelliJ's Vcs.CopyCurrentBranchName", () => {
     expect(IDEA_ACTIONS["Vcs.CopyCurrentBranchName"]).toBe("vcs.copyBranchName");
   });
+
+  it("copies one or multiple deduplicated selected branch names via vcs.copySelectedBranchName", async () => {
+    await executeAction("vcs.copySelectedBranchName", "origin/main");
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("origin/main"));
+
+    writeText.mockClear();
+    await executeAction("vcs.copySelectedBranchName", ["feature/a", "feature/b", "feature/a"]);
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("feature/a\nfeature/b"));
+  });
 });
