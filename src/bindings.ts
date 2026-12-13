@@ -15827,8 +15827,10 @@ export type NavigationFiles = {
 	paths: IpcPath[],
 	indexing: boolean,
 	extensions: string[],
+	/**  File names indexed whatever their extension, exact or with `*` / `?` (API 1.24). */
+	filenames: string[],
 	/**
-	 *  In-scope files matching `extensions`; `paths` holds the first
+	 *  In-scope files matching `extensions` or `filenames`; `paths` holds the first
 	 *  `MAX_NAVIGATION_FILES` of them by path.
 	 */
 	total: number,
