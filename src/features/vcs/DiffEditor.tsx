@@ -1965,7 +1965,11 @@ function TwoPaneDiff({
       {
         label: "Find Usages",
         shortcut: shortcutLabel("find.usages"),
-        run: () =>
+        run: () => {
+          // Closing the menu moves focus off the pane; the action's `when`
+          // would then refuse to run. Focus first — the context keys follow
+          // the focusin synchronously.
+          pane.view.focus();
           void executeAction("find.usages", {
             doc: attachment.doc,
             path: attachment.path,
@@ -1973,7 +1977,8 @@ function TwoPaneDiff({
             col: pos - line.from,
             word: word ? pane.view.state.sliceDoc(word.from, word.to) : null,
             view: pane.view,
-          }),
+          });
+        },
       },
     ];
   };

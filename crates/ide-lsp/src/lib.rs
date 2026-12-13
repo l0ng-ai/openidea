@@ -162,12 +162,23 @@ struct RevisionBusy<'a> {
 
 impl Drop for RevisionBusy<'_> {
     fn drop(&mut self) {
-        let mut busy = self.lsp.revision_busy.lock();
-        match busy.get_mut(&self.path) {
-            Some(n) if *n > 1 => *n -= 1,
-            _ => {
-                busy.remove(&self.path);
+        let last = {
+            let mut busy = self.lsp.revision_busy.lock();
+            match busy.get_mut(&self.path) {
+                Some(n) if *n > 1 => {
+                    *n -= 1;
+                    false
+                }
+                _ => {
+                    busy.remove(&self.path);
+                    true
+                }
             }
+        };
+        // Nothing holds the text now: honour a restore that was refused while
+        // this request (or a sibling) was running.
+        if last && self.lsp.pending_restore.lock().remove(&self.path) {
+            self.lsp.restore_revision_path(&self.path, false, None);
         }
     }
 }
@@ -450,6 +461,9 @@ pub struct LspManager {
     /// Files with a revision request in flight: the swap must survive the
     /// request, even when it comes from another document of the same file.
     revision_busy: Mutex<HashMap<PathBuf, usize>>,
+    /// Files whose restore was refused while a revision request still held
+    /// them; the last request to finish puts the working copy back.
+    pending_restore: Mutex<HashSet<PathBuf>>,
     /// The last version a file was sent at with a revision's text: a late report
     /// for it describes the revision, not the working copy.
     revision_versions: Mutex<HashMap<PathBuf, i32>>,
@@ -807,6 +821,7 @@ impl LspManager {
             swapped: Mutex::new(HashMap::new()),
             served: Mutex::new(HashMap::new()),
             revision_busy: Mutex::new(HashMap::new()),
+            pending_restore: Mutex::new(HashSet::new()),
             revision_versions: Mutex::new(HashMap::new()),
             apply_edit_hook: RwLock::new(None),
             applied_edits: tokio::sync::broadcast::channel(64).0,
@@ -2835,8 +2850,14 @@ impl LspManager {
 
     pub fn restore_revision_path(&self, path: &Path, check_busy: bool, caller: Option<DocId>) -> bool {
         if check_busy && self.revision_busy.lock().contains_key(path) {
+            // Someone still needs the text: the last revision request to end
+            // performs this restore (see `RevisionBusy`).
+            if self.swapped.lock().contains_key(path) {
+                self.pending_restore.lock().insert(path.to_path_buf());
+            }
             return false;
         }
+        self.pending_restore.lock().remove(path);
         let Some(state) = self.swapped.lock().remove(path) else { return false };
         let mut docs = self.docs.lock();
         let client = docs.values().find(|d| d.path == path).map_or(0, |d| self.editor_version(path, d.version));
