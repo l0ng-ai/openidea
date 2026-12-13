@@ -81,6 +81,27 @@ fn web_tabs_open_update_message_events_close_and_serve_page() {
     assert!(!split.focus);
     assert_eq!(split.placement, TabPlacement::SplitRight);
 
+    // 3b. SplitLeft and BesideRight placements round-trip cleanly through WIT to host events.
+    events.lock().unwrap().clear();
+    host.run_command(ID, "open-split-left", Some("ch:left=#left"), win("main")).unwrap();
+    let split_left = events.lock().unwrap().iter().find_map(|(w, e)| match e {
+        PluginEvent::OpenWebTab { tab, .. } if w.as_deref() == Some("main") => Some(tab.clone()),
+        _ => None,
+    });
+    let split_left = split_left.expect("split-left OpenWebTab emitted");
+    assert!(split_left.focus);
+    assert_eq!(split_left.placement, TabPlacement::SplitLeft);
+
+    events.lock().unwrap().clear();
+    host.run_command(ID, "open-beside-right", Some("th:C123:1700.2=Thread Beside"), win("main")).unwrap();
+    let beside_right = events.lock().unwrap().iter().find_map(|(w, e)| match e {
+        PluginEvent::OpenWebTab { tab, .. } if w.as_deref() == Some("main") => Some(tab.clone()),
+        _ => None,
+    });
+    let beside_right = beside_right.expect("beside-right OpenWebTab emitted");
+    assert!(!beside_right.focus);
+    assert_eq!(beside_right.placement, TabPlacement::BesideRight);
+
     // 4. Updating a tab works both inside a window and from a windowless background call.
     events.lock().unwrap().clear();
     host.run_command(ID, "update", Some("ch:C123=#backend (read)"), Invocation::default()).unwrap();

@@ -924,7 +924,7 @@ export class DocModel {
       for (const slot of this.slots) {
         const old = slot.handle;
         if (!old) continue;
-        slot.handle = { ...old, ctx: this.ctx() };
+        slot.handle = { ...old, ctx: this.ctx(), tabPath: undefined };
         next.delete(old);
         next.add(slot.handle);
         if (active === old) active = slot.handle;

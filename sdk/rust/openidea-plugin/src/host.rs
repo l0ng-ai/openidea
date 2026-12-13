@@ -1548,8 +1548,12 @@ mod imp {
     fn tab_placement_to(placement: crate::views::TabPlacement) -> wit::views::TabPlacement {
         match placement {
             crate::views::TabPlacement::Active => wit::views::TabPlacement::Active,
+            crate::views::TabPlacement::SplitLeft => wit::views::TabPlacement::SplitLeft,
             crate::views::TabPlacement::SplitRight => wit::views::TabPlacement::SplitRight,
             crate::views::TabPlacement::SplitBottom => wit::views::TabPlacement::SplitBottom,
+            crate::views::TabPlacement::BesideLeft => wit::views::TabPlacement::BesideLeft,
+            crate::views::TabPlacement::BesideRight => wit::views::TabPlacement::BesideRight,
+            crate::views::TabPlacement::BesideBottom => wit::views::TabPlacement::BesideBottom,
         }
     }
 
