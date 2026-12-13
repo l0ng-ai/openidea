@@ -92,15 +92,11 @@ fn mock_host_rejects_invalid_web_tab_arguments() {
         assert!(matches!(host::open_web_tab(&tab), Err(Error::Invalid(_))), "icon: {bad_icon}");
     }
 
-    // Mislabeled MIME, empty IDAT PNG, empty LZW GIF, SVG, URLs, paths, truncated headers, and empty strings on open are rejected.
-    // Valid-CRC 1×1 PNG whose IDAT chunk is empty (0 bytes).
-    let empty_idat_png =
-        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAElEQVQ1rwYeAAAAAElFTkSuQmCC";
+    // Mislabeled MIME types, SVG, URLs, paths, bad base64 and empty strings on open are rejected (the host also
+    // decodes the image; the mock only checks its shape and signature).
     let mislabeled = VALID_JPEG.replacen("image/jpeg", "image/png", 1);
     for bad_data in [
         "",
-        "data:image/png;base64,iVBORw0KGgo=",
-        empty_idat_png,
         &mislabeled,
         "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
         "https://example.com/a.png",

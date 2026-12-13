@@ -83,15 +83,17 @@ export interface RegisteredWebTabDecl {
   resolvedIcon: string;
 }
 
-/** Plain JSON stored in `EditorInput.data` so restored sessions can hydrate immediately. */
+/**
+ * Plain JSON stored in `EditorInput.data` so restored sessions can hydrate immediately. Runtime
+ * icon markup and image data stay in live state only: they are not saved with the session, and a
+ * restored tab shows its declared icon until the plugin opens or updates it again.
+ */
 export interface PluginWebTabInputData {
   pluginId: string;
   tabId: string;
   key: string;
   title: string;
   icon?: string | null;
-  iconSvg?: string | null;
-  iconData?: string | null;
   params?: string | null;
   badge?: TabBadge | null;
   badgeTooltip?: string | null;
@@ -169,15 +171,13 @@ export function getWebTabDecl(pluginId: string, tabId: string): RegisteredWebTab
 
 export const useWebTabs = create<{ tabs: Record<string, WebTabState> }>(() => ({ tabs: {} }));
 
-export function webTabInputData(pluginId: string, tab: WebTab, iconSvg: string | null = null): PluginWebTabInputData {
+export function webTabInputData(pluginId: string, tab: WebTab): PluginWebTabInputData {
   return {
     pluginId,
     tabId: tab.tabId,
     key: tab.key,
     title: tab.title,
     icon: tab.icon ?? null,
-    iconSvg: iconSvg ?? null,
-    iconData: tab.iconData ?? null,
     params: tab.params ?? null,
     badge: tab.badge ?? null,
     badgeTooltip: tab.badgeTooltip ?? null,
@@ -216,13 +216,12 @@ export function ensureWebTabState(inputKey: string, data: PluginWebTabInputData)
     key: data.key,
     title: data.title,
     icon: optString(data.icon),
-    iconSvg: optString(data.iconSvg),
-    iconData: optString(data.iconData),
+    iconSvg: null,
+    iconData: null,
     params: optString(data.params),
     badge: optTabBadge(data.badge),
     badgeTooltip: optString(data.badgeTooltip),
   };
-  if (state.iconSvg) registerWebTabSvgIcon(state.pluginId, state.iconSvg);
   useWebTabs.setState((s) => (s.tabs[inputKey] ? s : { tabs: { ...s.tabs, [inputKey]: state } }));
   return state;
 }

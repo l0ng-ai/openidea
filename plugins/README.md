@@ -3302,6 +3302,10 @@ and overflow menu label. To customize a tab's leading icon per instance:
   takes precedence over `icon` while set; pass `""` in `web-tab-patch` to clear
   it and fall back to `icon` or the declaration's icon.
 
+Package SVG and `icon-data` icons are not saved with the editor session: after
+a restart, a restored tab shows the declaration's icon until the plugin opens
+or updates it again.
+
 #### Custom run configuration forms
 
 With API 1.20 (`engines.openidea = "^1.20"`), `[[contributes.runConfigTypes]]`

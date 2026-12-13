@@ -186,8 +186,6 @@ describe("plugin webTabs (API 1.23)", () => {
           key: "ch:C123",
           title: "#backend-alerts",
           icon: "bell",
-          iconSvg: null,
-          iconData: null,
           params: JSON.stringify({ kind: "channel", id: "C123" }),
           badge: "accent",
           badgeTooltip: "2 mentions",
@@ -228,6 +226,7 @@ describe("plugin webTabs (API 1.23)", () => {
         key: "ch:left",
         title: "#left",
         icon: null,
+        iconData: null,
         params: null,
         badge: null,
         badgeTooltip: null,
@@ -248,6 +247,7 @@ describe("plugin webTabs (API 1.23)", () => {
         key: "ch:bottom",
         title: "#bottom",
         icon: null,
+        iconData: null,
         params: null,
         badge: null,
         badgeTooltip: null,
@@ -274,6 +274,7 @@ describe("plugin webTabs (API 1.23)", () => {
           key: `th:${placement}`,
           title: placement,
           icon: null,
+          iconData: null,
           params: null,
           badge: null,
           badgeTooltip: null,
@@ -742,6 +743,35 @@ describe("plugin webTabs (API 1.23)", () => {
       badge: null,
       badgeTooltip: null,
     });
+  });
+
+  it("keeps runtime icon markup and image data out of the saved session", () => {
+    const { plugin, openInput } = setupWebTabPlugin();
+    handleRuntimeEvent({
+      type: "openWebTab",
+      pluginId: plugin.id,
+      tab: {
+        tabId: "conversation",
+        key: "dm:avatar",
+        title: "@alex",
+        icon: "web/icons/brand.svg",
+        iconData: VALID_1X1_PNG,
+        params: null,
+        badge: null,
+        badgeTooltip: null,
+        focus: true,
+        placement: "active",
+      },
+      iconSvg: BRAND_SVG,
+    });
+    const [input] = openInput.mock.lastCall as unknown as [EditorInput];
+    expect(JSON.stringify(input.data)).not.toContain("<svg");
+    expect(JSON.stringify(input.data)).not.toContain("data:image");
+    expect(pluginWebTabIcon(input)).toBe(VALID_1X1_PNG);
+
+    // After a restart only the saved data is left: the tab shows its declared icon.
+    act(() => clearWebTabs());
+    expect(pluginWebTabIcon(input)).toBe("review-comment");
   });
 
   it("keeps plain-text accessible names, tooltips, and icons across Tabs, HiddenTabsPopup, and overflow menu", () => {

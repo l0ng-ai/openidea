@@ -1024,7 +1024,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
         {
           kind: PLUGIN_WEB_TAB_EDITOR_KIND,
           key: webTabInputKey(e.pluginId, e.tab.tabId, e.tab.key),
-          data: webTabInputData(e.pluginId, e.tab, e.iconSvg),
+          data: webTabInputData(e.pluginId, e.tab),
         },
         beside ? { focus: e.tab.focus, beside, singleton: true, refreshData: true } : { focus: e.tab.focus, edge },
       );

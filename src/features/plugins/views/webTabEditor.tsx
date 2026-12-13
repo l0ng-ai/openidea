@@ -56,10 +56,10 @@ export function pluginWebTabIcon(input: EditorInput): string {
   const pluginId = live?.pluginId ?? data?.pluginId;
   const tabId = live?.tabId ?? data?.tabId;
 
-  const iconData = resolveWebTabIconData(live ? live.iconData : data?.iconData);
+  const iconData = resolveWebTabIconData(live?.iconData);
   if (iconData) return iconData;
 
-  const iconSvg = live ? live.iconSvg : data?.iconSvg;
+  const iconSvg = live?.iconSvg;
   if (pluginId && iconSvg) {
     const ext = registerWebTabSvgIcon(pluginId, iconSvg);
     if (ext) return ext;
