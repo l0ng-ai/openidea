@@ -8182,7 +8182,6 @@
   "netcoredbg is not installed": "netcoredbg yüklü değil",
   ".NET Project requires the local machine": ".NET Projesi için yerel makine gerekiyor",
   "Invalid .NET project path": "Geçersiz .NET proje yolu",
-  ".NET launch profile '{profile_name}' is missing or is not a Project profile": ".NET başlatma profili '{profile_name}' eksik veya Project profili değil",
   ".NET output resolution timed out": ".NET çıktı çözümlemesi zaman aşımına uğradı",
   ".NET build output is missing; run dotnet build before debugging": ".NET derleme çıktısı eksik; hata ayıklamadan önce dotnet build çalıştırın",
   "Cannot paste clipboard media": "Pano medyası yapıştırılamıyor",

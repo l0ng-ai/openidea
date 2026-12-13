@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 const CONSOLE: &str = r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFrameworks>net10.0; net9.0</TargetFrameworks></PropertyGroup></Project>"#;
 const PROFILES: &str = r#"{
-  // Only Project profiles can be run with dotnet.
+  // Project profiles use `dotnet run`; Executable profiles launch their configured host directly.
   "profiles": {
     "http": {"commandName":"Project", "applicationUrl":"http://localhost:5165", "commandLineArgs":"--message \"hello world\"", "workingDirectory":"work", "environmentVariables":{"DEMO":"profile"}},
     "https": {"commandName":"Project", "environmentVariables":{"DEMO":"https"}},
@@ -199,7 +199,7 @@ async fn executable_profile_runs_and_debugs_a_library_through_its_host() {
     let project_dir = root.join("src/Game");
     let host = project_dir.join("tools/Editor.exe");
     assert_eq!(resolved.cwd.as_deref().map(PathBuf::from), Some(project_dir.join("work")));
-    assert_eq!(resolved.env["GAME_DIR"], project_dir.to_string_lossy());
+    assert_eq!(PathBuf::from(&resolved.env["GAME_DIR"]), project_dir);
     assert_eq!(resolved.env["MODE"], "override");
     assert_eq!(resolved.env["DOTNET_LAUNCH_PROFILE"], "host");
     assert_eq!(

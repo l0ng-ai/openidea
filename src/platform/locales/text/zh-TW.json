@@ -6772,7 +6772,6 @@
   ".NET Project requires the local machine": ".NET 專案需要在本機執行",
   "Select a .NET project": "請選擇 .NET 專案",
   "Invalid .NET project path": ".NET 專案路徑無效",
-  ".NET launch profile '{profile_name}' is missing or is not a Project profile": ".NET 啟動設定「{profile_name}」不存在或不是 Project 型別",
   ".NET output resolution timed out": ".NET 建置產物路徑查詢逾時",
   ".NET build output is missing; run dotnet build before debugging": ".NET 建置產物不存在，請在偵錯前執行 dotnet build",
   "Cannot paste clipboard media": "無法貼上剪貼簿媒體",

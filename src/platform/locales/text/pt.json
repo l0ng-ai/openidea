@@ -5563,7 +5563,6 @@
   ".NET Project requires the local machine": "O Projeto .NET requer a máquina local",
   "Select a .NET project": "Selecione um projeto .NET",
   "Invalid .NET project path": "Caminho de projeto .NET inválido",
-  ".NET launch profile '{profile_name}' is missing or is not a Project profile": "O perfil de inicialização .NET '{profile_name}' está ausente ou não é um perfil de Projeto",
   ".NET output resolution timed out": "A resolução de saída do .NET atingiu o tempo limite",
   ".NET build output is missing; run dotnet build before debugging": "A saída de build do .NET está ausente; execute dotnet build antes de depurar",
   "Cannot paste clipboard media": "Não é possível colar mídia da área de transferência",

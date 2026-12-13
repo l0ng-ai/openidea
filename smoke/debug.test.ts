@@ -30,6 +30,7 @@ import { executeAction } from "@/platform/actions";
 import { call, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { useBuildModel } from "@/platform/buildModel";
 import { openProject, useProject } from "@/platform/project";
+import { activate as activateBuild } from "@/features/build";
 import { activate as activateBuildTools } from "@/features/build-tools";
 import { useBuild } from "@/features/build-tools/store";
 import { activate as activateDebugger } from "@/features/debugger";
@@ -289,7 +290,7 @@ beforeAll(() => {
           : e.type,
     ),
   );
-  const disposers = [activateWorkbench(), activateBuildTools(), activateRun(), activateDebugger()];
+  const disposers = [activateWorkbench(), activateBuildTools(), activateBuild(), activateRun(), activateDebugger()];
   deactivate = () => disposers.reverse().forEach((d) => d());
 });
 afterAll(() => deactivate?.());

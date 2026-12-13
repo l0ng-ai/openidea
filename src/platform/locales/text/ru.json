@@ -7156,7 +7156,6 @@
   ".NET Project requires the local machine": "Для проекта .NET требуется локальная машина",
   "Select a .NET project": "Выберите проект .NET",
   "Invalid .NET project path": "Недопустимый путь к проекту .NET",
-  ".NET launch profile '{profile_name}' is missing or is not a Project profile": "Профиль запуска .NET '{profile_name}' отсутствует или не является профилем проекта",
   ".NET output resolution timed out": "Истекло время ожидания определения выходных файлов .NET",
   ".NET build output is missing; run dotnet build before debugging": "Отсутствуют выходные файлы сборки .NET; выполните dotnet build перед отладкой",
   "Cannot paste clipboard media": "Не удалось вставить медиаданные из буфера обмена",
