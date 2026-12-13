@@ -1100,9 +1100,11 @@ export function ProjectView() {
         paths = nodes.filter((n) => !n.root).map((n) => n.path);
         outNodes = nodes.filter((n) => !n.group && !n.root);
         if (!nodes.length) return cleanup();
+        const dragPaths = nodes.map((n) => (n.dir ? `${n.path}/` : n.path));
         files = dragSession({
           type: FILES_DRAG,
-          payload: nodes.map((n) => (n.dir ? `${n.path}/` : n.path)).join("\n"),
+          payload: dragPaths.join("\n"),
+          paths: dragPaths,
         });
         // WebKit will not autoscroll a hidden axis, so the overlay thumb stays put
         // instead of tracking the autoscroll/keep() fight (#7155).

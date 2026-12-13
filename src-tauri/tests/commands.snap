@@ -741,6 +741,7 @@ remote_list                                  always             project_host bin
 remote_mkdir                                 trusted            project_host bindings async
 remote_of                                    always             project_host bindings sync
 remote_open                                  always             project_host bindings async
+remote_read_bytes                            trusted            project_host bindings async
 remote_rename                                trusted            project_host bindings async
 remote_resolve_root                          always             project_host bindings async
 remote_stop_backend                          always             desktop      bindings async
