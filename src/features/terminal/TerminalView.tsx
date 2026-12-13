@@ -7,6 +7,7 @@ import { ToolWindowHeader, useOwnToolWindowHeader } from "@/workbench/toolwindow
 import { usePlatform } from "@/platform/platformInfo";
 import { commands, isTauri } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
+import { sshLabel, type SshConfigValid } from "@/platform/remoteSettings";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
   Badge,
@@ -358,6 +359,19 @@ function availableShells(): Promise<string[]> {
 }
 
 /** "zsh", or "bash (/opt/homebrew/bin/bash)" when several shells share a name. */
+/** The saved SSH connections, one click each; "SSH Session…" below them leads to editing. */
+export function sshItems(configs: readonly SshConfigValid[]): MenuItem[] {
+  return configs
+    .filter((c) => c.host.trim())
+    .map((c) => ({
+      kind: "action",
+      action: "ssh.startSession",
+      arg: c.id,
+      label: c.name.trim() || sshLabel(c),
+      verbatim: true,
+    }));
+}
+
 export function shellItems(paths: string[]): MenuItem[] {
   const name = (p: string) =>
     p
@@ -470,6 +484,7 @@ function GroupTabs({ group }: { group: string }) {
   const renameTarget = renaming && tabs.find((t) => t.id === renaming.id);
   const sessionItems: MenuItem[] = [
     ...shellItems(shells),
+    ...sshItems(workflowSettings().ssh.configs),
     { kind: "action", action: "ssh.startSession", label: "SSH Session…" },
     { kind: "separator" },
     { kind: "action", action: "file.settings", arg: "tools.terminal", label: "Settings", icon: "settings" },
