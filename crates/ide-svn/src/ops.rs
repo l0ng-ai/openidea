@@ -689,7 +689,9 @@ impl WorkingCopy {
             targets_to_delete.sort_by_key(|p| std::cmp::Reverse(p.as_os_str().len()));
             for path in targets_to_delete {
                 let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-                if meta.file_type().is_symlink() || meta.file_type().is_file() {
+                if meta.file_type().is_symlink() {
+                    let _ = crate::backend::remove_link(&path);
+                } else if meta.file_type().is_file() {
                     let _ = std::fs::remove_file(&path);
                 } else if meta.file_type().is_dir() && !contains_nested_vcs(&path) {
                     let _ = std::fs::remove_dir_all(&path);

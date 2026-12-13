@@ -8,6 +8,7 @@ use ide_core::error::ErrorKind;
 use ide_vcs::{Backend, ChangeKind};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A folder outside the working copy holding `x.txt`.
 fn outside(r: &Repo) -> PathBuf {
@@ -175,4 +176,43 @@ fn a_link_to_a_folder_can_be_added_committed_and_rolled_back() {
         assert_eq!(std::fs::read_link(&link).unwrap(), target, "{place}: the old target is back");
         assert!(kept(&target), "{place}");
     }
+}
+
+#[test]
+fn a_refused_rollback_leaves_the_link_in_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(r) = common::repo() else { return };
+    let wc = r.checkout("wc");
+    let file = common::write(&wc, "lib/x.txt", "base\n");
+    r.svn(wc.root(), &["add", "-q", "lib"]);
+    r.svn(wc.root(), &["commit", "-q", "-m", "add lib"]);
+    let out = outside(&r);
+    std::fs::remove_file(&file).unwrap();
+    let lib = wc.root().join("lib");
+    std::fs::remove_dir(&lib).unwrap();
+    symlink(&out, &lib).unwrap();
+    // svn, except that it refuses to revert.
+    let wrapper = r.base.join("svn-wrapper");
+    let real = which("svn").unwrap();
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = revert ]; then echo 'svn: E155004: locked' >&2; exit 1; fi\nexec '{}' \"$@\"\n",
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings {
+        executable: Some(wrapper),
+        config_dir: Some(config_dir().to_path_buf()),
+        ..ide_svn::Settings::default()
+    }));
+    let refusing = ide_svn::WorkingCopy::discover(wc.root(), ctx).unwrap().unwrap();
+
+    assert!(refusing.discard(std::slice::from_ref(&lib)).is_err());
+    assert_eq!(std::fs::read_link(&lib).unwrap(), out);
+    assert!(kept(&out));
+    let left: Vec<_> = std::fs::read_dir(wc.root()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(!left.iter().any(|name| name.to_string_lossy().starts_with(".openidea")), "{left:?}");
 }

@@ -172,10 +172,15 @@ struct Leftovers {
     /// What svn never tracked in added folders: where it is, and where it goes (its own place,
     /// or for a moved folder, the same place in the folder it was moved from).
     carry: Vec<(PathBuf, PathBuf)>,
-    /// Where `carry` waits while svn reverts (svn deletes a moved folder's whole tree).
+    /// Links standing where versioned items were: out of the way while svn reverts, removed
+    /// once it has.
+    links: Vec<PathBuf>,
+    /// Where `carry` and `links` wait while svn reverts (svn deletes a moved folder's whole tree).
     stash: Option<PathBuf>,
     /// Where each parked item of `carry` was before it was parked.
     origins: Vec<PathBuf>,
+    /// The parked `links`, and where each was.
+    parked_links: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Leftovers {
@@ -188,7 +193,7 @@ impl Leftovers {
         self.carry.dedup_by(|a, b| a.0 == b.0);
         let carried: Vec<PathBuf> = self.carry.iter().map(|(from, _)| from.clone()).collect();
         self.carry.retain(|(from, _)| !carried.iter().any(|c| from.starts_with(c) && c != from));
-        if self.carry.is_empty() {
+        if self.carry.is_empty() && self.links.is_empty() {
             return Ok(());
         }
         let stash = tempfile::Builder::new().prefix(".openidea-revert-").tempdir_in(wc_root)?.keep();
@@ -202,6 +207,14 @@ impl Leftovers {
             let origin = std::mem::replace(&mut self.carry[i].0, parked);
             self.origins.push(origin);
         }
+        for (i, link) in std::mem::take(&mut self.links).into_iter().enumerate() {
+            let parked = stash.join(format!("link-{i}"));
+            if let Err(e) = std::fs::rename(&link, &parked) {
+                self.put_back();
+                return Err(e.into());
+            }
+            self.parked_links.push((parked, link));
+        }
         Ok(())
     }
 
@@ -214,6 +227,9 @@ impl Leftovers {
             let _ = std::fs::rename(parked, origin);
         }
         self.origins.clear();
+        for (parked, origin) in self.parked_links.drain(..) {
+            let _ = std::fs::rename(parked, origin);
+        }
         if let Some(stash) = self.stash.take() {
             // Only when empty: anything that could not go back stays here, not deleted.
             let _ = std::fs::remove_dir(stash);
@@ -233,6 +249,9 @@ impl Leftovers {
                 }
                 let _ = std::fs::rename(parked, to);
             }
+        }
+        for (parked, _) in &self.parked_links {
+            let _ = remove_link(parked);
         }
         // Anything that found its place taken stays in the stash, not deleted.
         if let Some(stash) = &self.stash {
@@ -275,13 +294,18 @@ impl Listings {
 }
 
 /// Removes the link itself (Windows removes a link to a folder as a folder).
-fn remove_link(path: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_link(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
 }
 
 fn remove(path: &Path) {
-    let _ =
-        if path.is_dir() && !path.is_symlink() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    let _ = if path.is_symlink() {
+        remove_link(path)
+    } else if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
 }
 
 fn unsupported(what: &str) -> IdeError {
@@ -1012,20 +1036,18 @@ impl WorkingCopy {
             }
         }
         // A link standing where a versioned item was: svn would write a folder's files into what
-        // it points to. The link goes first, then svn puts the item back.
+        // it points to. The link is moved aside first, then svn puts the item back.
         let links: Vec<PathBuf> = entries
             .iter()
             .filter(|e| e.item == "obstructed")
             .map(|e| PathBuf::from(&e.path))
             .filter(|p| p.is_symlink())
             .collect();
-        for link in &links {
-            remove_link(link)?;
-        }
         alone.retain(|path| !links.contains(path));
-        whole.extend(links);
+        whole.extend(links.iter().cloned());
         // What the added items leave behind once reverted; read before svn forgets them.
         let mut leftovers = self.added_leftovers(&added)?;
+        leftovers.links = links;
         leftovers.stash_away(self.wc_root())?;
         let reverted: Vec<PathBuf> = whole.iter().chain(&alone).cloned().collect();
         let whole = outermost(whole);
@@ -2094,6 +2116,29 @@ impl Backend for WorkingCopy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_a_link_to_a_folder_keeps_what_it_points_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (real, link) = (tmp.path().join("real"), tmp.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("x.txt"), "kept").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // A junction, which needs no privilege.
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([&link, &real])
+                .status()
+                .unwrap()
+                .success()
+        );
+        remove(&link);
+        assert!(link.symlink_metadata().is_err());
+        assert_eq!(std::fs::read_to_string(real.join("x.txt")).unwrap(), "kept");
+    }
 
     #[test]
     fn rewrites_svn_diffs_in_git_form() {
