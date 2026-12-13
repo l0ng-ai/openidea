@@ -285,6 +285,14 @@ describe("toggle case", () => {
     expect(show(v)).toBe("one [TWO] three");
   });
 
+  it("toggles a word just once for multiple carets and maps the other selections", () => {
+    const v = make("s|tr|aße w|orld", history());
+    toggleCase(v);
+    expect(show(v)).toBe("[STRASSE] [WORLD]");
+    expect(undo(v)).toBe(true);
+    expect(show(v)).toBe("s|tr|aße w|orld");
+  });
+
   it("decides once for all carets", () => {
     const v = make("[abc] [Def]");
     toggleCase(v);
@@ -329,6 +337,12 @@ describe("cycle case", () => {
     const v = make("let n = a - b|;");
     cycleCase(v);
     expect(show(v)).toBe("let n = a - [B];");
+  });
+
+  it("cycles an identifier only once when two carets share it", () => {
+    const v = make("f|oo|_bar a|-name");
+    cycleCase(v);
+    expect(show(v)).toBe("[FOO_BAR] [aName]");
   });
 
   it("moves each caret to the next style", () => {
