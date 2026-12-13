@@ -60,9 +60,9 @@ export function PhoneGate({
   onPicking: () => void;
   onOpened: (project: ProjectInfo) => Promise<void>;
 }) {
-  const showing = useRef(visible);
-  showing.current = visible;
   const [screen, setScreen] = useState<Screen>({ kind: "loading" });
+  const showing = useRef<Screen | null>(null);
+  showing.current = visible ? screen : null;
   // The paired desktops, the one used last first.
   const [desktops, setDesktops] = useState<PairedDesktop[]>([]);
   const desktopsNow = useRef(desktops);
@@ -108,7 +108,12 @@ export function PhoneGate({
   };
   useEffect(() => registerPhoneHostOpener(hosts, (host, path) => reach(host, true, path)));
   const connect = (desktop: string) => reach(desktop, false);
-  const refreshHosts = () => void phoneStatus().then((s) => setHosts(s.hosts));
+  const allowAndConnect = async (location: string) => {
+    const name = await allowHost(location);
+    setHosts((saved) => (saved.includes(name) ? saved : [...saved, name]));
+    // SSH setup can outlast the picker or the desktop connection that requested it.
+    if (showing.current === screen && !lastPhoneProject()) void reach(name, true);
+  };
   const refreshDesktops = () => void phoneStatus().then((s) => setDesktops(s.desktops));
 
   const showConnections = () => {
@@ -263,7 +268,7 @@ export function PhoneGate({
           onForget={() => forget(screen.session.id, false)}
           onConnections={showConnections}
           onForgetHost={() => forget(screen.session.desktop, true)}
-          onAllowed={refreshHosts}
+          onAllow={allowAndConnect}
         />
       )}
     </div>
@@ -386,7 +391,7 @@ function ProjectsScreen({
   onForgetHost,
   initialError,
   onHost,
-  onAllowed,
+  onAllow,
 }: {
   visible: boolean;
   session: PhoneSession;
@@ -400,7 +405,7 @@ function ProjectsScreen({
   onForgetHost: () => void;
   initialError?: string;
   onHost: (name: string) => void;
-  onAllowed: () => void;
+  onAllow: (location: string) => Promise<void>;
 }) {
   const t = useTx();
   const [groups, setGroups] = useState<ReturnType<typeof groupProjects> | null>(null);
@@ -604,7 +609,7 @@ function ProjectsScreen({
           </div>
         )}
         {!session.host && projects && (
-          <DirectHosts projects={projects} saved={hosts} labels={hostLabels} onHost={onHost} onAllowed={onAllowed} />
+          <DirectHosts projects={projects} saved={hosts} labels={hostLabels} onHost={onHost} onAllow={onAllow} />
         )}
         {!session.host && (
           <Computers current={session.id} desktops={desktops} onConnect={onComputer} onPair={onPairAnother} />
@@ -636,13 +641,13 @@ function DirectHosts({
   saved,
   labels,
   onHost,
-  onAllowed,
+  onAllow,
 }: {
   projects: RecentProject[];
   saved: string[];
   labels: ReadonlyMap<string, string>;
   onHost: (name: string) => void;
-  onAllowed: () => void;
+  onAllow: (location: string) => Promise<void>;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -655,8 +660,7 @@ function DirectHosts({
   const allow = (name: string, location: string) => {
     setBusy(name);
     setError(null);
-    allowHost(location)
-      .then(onAllowed)
+    onAllow(location)
       .catch((e: unknown) => setError(phoneError(e)))
       .finally(() => setBusy(null));
   };
