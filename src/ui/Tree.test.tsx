@@ -237,6 +237,23 @@ describe("Tree keyboard navigation", () => {
     expect(onActivate).toHaveBeenLastCalledWith(expect.objectContaining({ id: "README.md" }), expect.anything());
   });
 
+  it("does not reactivate a cleared or inherited Jump to Source shortcut", () => {
+    const initial = useKeymap.getState();
+    try {
+      const { key, onActivate } = setup({ jumpToSourceAction: "project.open" });
+      key("End");
+      useKeymap.setState({ overrides: { "view.jumpToSource": ["Ctrl+F8"] } });
+      key("F4");
+      useKeymap.setState({ overrides: { "project.open": [] } });
+      key("ArrowDown", { metaKey: true });
+      expect(onActivate).not.toHaveBeenCalled();
+      key("Enter");
+      expect(onActivate).toHaveBeenCalledOnce();
+    } finally {
+      useKeymap.setState(initial);
+    }
+  });
+
   it("F4 and ⌘↓ go to onJumpToSource instead of activating when the tree has one", () => {
     const onJumpToSource = vi.fn();
     const { key, onActivate } = setup({ onJumpToSource });

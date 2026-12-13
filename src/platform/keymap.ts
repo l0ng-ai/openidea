@@ -15,6 +15,7 @@
 import { create } from "zustand";
 import { executeAction, executeActionFrom, getAction, isActionEnabled, isActionKeyEnabled } from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
+import { dispatchOverrides, shortcutFamilies, shortcutOverride, shortcutParent } from "./keymaps/shortcutInheritance";
 import { intellijMacos } from "./keymaps/intellij-macos";
 import { intellijClassicMacos } from "./keymaps/intellij-classic-macos";
 import { intellijWindows } from "./keymaps/intellij-windows";
@@ -255,7 +256,12 @@ function platformPreset(preset: string): Keymap {
 
 export function bindingsFor(actionId: string): string[] {
   const { preset, overrides, extensions } = useKeymap.getState();
-  return overrides[actionId] ?? platformPreset(preset)[actionId] ?? usableExtensionBindings(extensions)[actionId] ?? [];
+  return (
+    shortcutOverride(actionId, overrides) ??
+    platformPreset(preset)[actionId] ??
+    usableExtensionBindings(extensions)[actionId] ??
+    []
+  );
 }
 
 let bindingsCache: {
@@ -283,9 +289,10 @@ function cachedBindings() {
   const base: Keymap = { ...usableExtensionBindings(extensions), ...platformPreset(preset) };
   // Keep overridden actions after preset/extension entries even when the action id already exists in the preset,
   // so user overrides win over preset bindings on the same keystroke.
+  const dispatch = dispatchOverrides(overrides);
   const entries: Array<[string, string[]]> = [
-    ...Object.entries(base).filter(([id]) => !Object.hasOwn(overrides, id)),
-    ...Object.entries(overrides),
+    ...Object.entries(base).filter(([id]) => !shortcutFamilies.has(id) && !Object.hasOwn(dispatch, id)),
+    ...Object.entries(dispatch),
   ];
   const pairs = entries.flatMap(([id, keys]) => keys.map((k) => [normalizeBinding(k), id] as [string, string]));
   const hasWheel = pairs.some(([binding, id]) => isWheelBinding(binding) && supportsWheelShortcut(id));
@@ -320,7 +327,8 @@ function usableExtensionBindings(extensions: Keymap | undefined = {}): Keymap {
     extensionCache.overrides === overrides
   )
     return extensionCache.usable;
-  const builtIn: Keymap = { ...platformPreset(preset), ...overrides };
+  const builtIn: Keymap = { ...platformPreset(preset), ...dispatchOverrides(overrides) };
+  for (const id of shortcutFamilies.keys()) delete builtIn[id];
   const taken = new Set(Object.values(builtIn).flatMap((keys) => keys.map(normalizeBinding)));
   const usable: Keymap = {};
   for (const [id, keys] of Object.entries(extensions)) {
@@ -532,8 +540,12 @@ export function primaryKeyBinding(actionId: string): string | undefined {
   return bindingsFor(actionId).find((b) => !isMouseBinding(b) && !isPageSwipe(b));
 }
 
-export function shortcutLabel(actionId: string): string | undefined {
-  const b = primaryKeyBinding(actionId);
+export function hasShortcutOverride(actionId: string): boolean {
+  return shortcutOverride(actionId, useKeymap.getState().overrides) !== undefined;
+}
+
+export function shortcutLabel(actionId: string, fallback?: string): string | undefined {
+  const b = primaryKeyBinding(actionId) ?? (fallback && !hasShortcutOverride(actionId) ? fallback : undefined);
   return b ? formatBinding(b) : undefined;
 }
 
@@ -1073,8 +1085,6 @@ export function installKeyboardDispatcher(
     // in the project view instead of reaching the Git log's Edit Commit
     // Message. An unmatching `keyWhen` fails the enablement check below, and
     // when no `keyWhen` matches, the preset/override order decides as before.
-    const { overrides } = useKeymap.getState();
-    const isOverridden = (id: string) => Object.hasOwn(overrides, id);
     const keyWhenMatches = (id: string) => {
       const action = getAction(id);
       return !!action?.keyWhen && evaluateWhen(action.keyWhen, ctx);
@@ -1086,7 +1096,7 @@ export function installKeyboardDispatcher(
     const presetFallback: string[] = [];
     for (const id of ordered) {
       const specific = keyWhenMatches(id);
-      if (isOverridden(id)) (specific ? overridePreferred : overrideFallback).push(id);
+      if (hasShortcutOverride(id)) (specific ? overridePreferred : overrideFallback).push(id);
       else (specific ? presetPreferred : presetFallback).push(id);
     }
     for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
@@ -1299,11 +1309,12 @@ export function presetBindings(preset: string, id: string): string[] {
 
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
-/** Sets the full binding list of `id`; drops the override when it equals the preset. */
+/** For linked actions the presence of an override matters even when its keys match the preset. */
 export function withBindings(draft: KeymapDraft, id: string, bindings: readonly string[]): Keymap {
   const list = [...new Set(bindings.map(normalizeBinding))];
   const overrides = { ...draft.overrides };
-  if (sameList(list, presetBindings(draft.preset, id))) delete overrides[id];
+  if (!shortcutParent(id) && !shortcutFamilies.has(id) && sameList(list, presetBindings(draft.preset, id)))
+    delete overrides[id];
   else overrides[id] = list;
   return overrides;
 }

@@ -3,6 +3,7 @@
  * (plugins' default shortcuts count as the preset's), add / remove / reset,
  * conflict detection with `when` overlap, and shortcut search.
  */
+import { shortcutFamilies, shortcutOverride, shortcutParent } from "@/platform/keymaps/shortcutInheritance";
 import { allActions, type Action } from "@/platform/actions";
 import { evaluateWhen, type ContextKeys } from "@/platform/context";
 import {
@@ -28,7 +29,7 @@ export function keymapSearchLabels(): string[] {
 }
 
 export function resolveBindings(draft: KeymapDraft, id: string): string[] {
-  return draft.overrides[id]?.map(normalizeBinding) ?? presetBindings(draft.preset, id);
+  return shortcutOverride(id, draft.overrides)?.map(normalizeBinding) ?? presetBindings(draft.preset, id);
 }
 
 /** Hidden actions with shortcuts stay configurable even after their bindings are removed. */
@@ -36,6 +37,7 @@ export function isKeymapAction(action: Action, draft: KeymapDraft): boolean {
   return (
     !action.hidden ||
     !!action.keymap ||
+    !!shortcutParent(action.id, draft.overrides) ||
     action.id in draft.overrides ||
     presetBindings(draft.preset, action.id).length > 0
   );
@@ -169,15 +171,23 @@ export function findConflicts(
   actions: readonly Pick<Action, "id" | "title" | "category" | "when" | "keyWhen">[],
 ): Conflict[] {
   const b = normalizeBinding(binding);
-  const self = actions.find((x) => x.id === actionId);
-  const selfWhen = effectiveKeyWhen(self);
+  // A parent only dispatches in the contexts of children that still follow it.
+  const scopes = shortcutFamilies.has(actionId)
+    ? actions.filter((a) => shortcutParent(a.id, draft.overrides) === actionId).map(effectiveKeyWhen)
+    : [effectiveKeyWhen(actions.find((a) => a.id === actionId))];
   const out: Conflict[] = [];
   for (const other of actions) {
-    if (other.id === actionId) continue;
+    const parent = shortcutParent(other.id, draft.overrides);
+    if (other.id === actionId || shortcutFamilies.has(other.id)) continue;
+    if (parent && (parent === actionId || parent === shortcutParent(actionId))) continue;
     for (const ob of resolveBindings(draft, other.id)) {
       const kind = ob === b ? "same" : ob.startsWith(b + " ") || b.startsWith(ob + " ") ? "prefix" : null;
-      if (!kind || !whensOverlap(selfWhen, effectiveKeyWhen(other))) continue;
-      out.push({ actionId: other.id, title: other.title, category: other.category, binding: ob, kind });
+      if (!kind || !scopes.some((when) => whensOverlap(when, effectiveKeyWhen(other)))) continue;
+      // Remove a shared assignment once, without pinning overrides on its children.
+      const shared = parent && resolveBindings(draft, parent).includes(ob) && actions.find((a) => a.id === parent);
+      const { id, title, category } = shared || other;
+      if (!out.some((c) => c.actionId === id && c.binding === ob))
+        out.push({ actionId: id, title, category, binding: ob, kind });
     }
   }
   return out.sort((x, y) => (x.kind === y.kind ? x.title.localeCompare(y.title) : x.kind === "same" ? -1 : 1));

@@ -168,6 +168,7 @@ function InstanceTree({
 
   return (
     <Tree<PaneNode>
+      jumpToSourceAction="debug.memory.jumpToSource"
       className={styles.tree}
       aria-label={label}
       roots={roots}

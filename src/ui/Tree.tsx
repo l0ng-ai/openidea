@@ -35,7 +35,7 @@ import { acquirePopup } from "./popupState";
 import styles from "./Tree.module.css";
 import { T } from "./T";
 import { setContext } from "@/platform/context";
-import { isMacHost, registerKeyClaim } from "@/platform/keymap";
+import { hasShortcutOverride, isMacHost, registerKeyClaim } from "@/platform/keymap";
 import { useGivenTx } from "@/platform/i18n";
 import { useTreeReorder, type TreeReorder } from "./treeReorder";
 import { startPointerDrag, type DragData } from "./pointerDrag";
@@ -145,6 +145,8 @@ export interface TreeProps<T> {
    * whose activation opens a diff pass this to open the file itself.
    */
   onJumpToSource?: (node: T, selection: ReadonlySet<string>) => void;
+  /** A customized keymap action replaces the local F4 / ⌘↓ fallback. */
+  jumpToSourceAction?: string;
   /** Nodes Next / Previous Occurrence stops at (`TreeHandle.selectOccurrence`); default: leaves. */
   isOccurrence?: (node: T) => boolean;
   onContextMenu?: (node: T | null, selection: Set<string>, e: MouseEvent) => void;
@@ -716,7 +718,7 @@ export function Tree<T>(props: TreeProps<T>) {
     const range = e.shiftKey && multiSelect;
     // Jump to Source (F4 / ⌘↓): the tree's own handler, else it activates like Enter.
     if (e.key === "F4" || (e.key === "ArrowDown" && e.metaKey && !e.shiftKey && !e.altKey)) {
-      if (!row) return;
+      if (!row || (props.jumpToSourceAction && hasShortcutOverride(props.jumpToSourceAction))) return;
       endSearch();
       if (onJumpToSource) {
         if (!row.loading) onJumpToSource(row.node, selected);

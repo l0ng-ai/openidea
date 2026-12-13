@@ -4,6 +4,8 @@
   "Install PHPantom in Settings › Languages & Frameworks › Language Servers": "在设置 › 语言和框架 › 语言服务器中安装 PHPantom",
   "Install Phpactor in Settings › Languages & Frameworks › Language Servers (it runs on PHP)": "在设置 › 语言和框架 › 语言服务器中安装 Phpactor（需要 PHP 才能运行）",
   "Install Phoxite in Settings › Languages & Frameworks › Language Servers": "在设置 › 语言和框架 › 语言服务器中安装 Phoxite",
+  "Inherited from {action}": "继承自 {action}",
+  "Stop Inheriting Shortcuts": "解除快捷键继承",
   "Inherited": "继承的成员",
   "The program is no longer paused at the evaluation frame": "程序已不再暂停于求值栈帧",
   "java-analyzer can assign fields and array elements only in the stopped thread's top frame": "java-analyzer 只能在暂停线程的顶层栈帧中对字段和数组元素赋值",

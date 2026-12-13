@@ -971,6 +971,7 @@ export function registerDebugActions(): () => void {
       icon: "edit-source",
       keywords: ["memory", "class", "instances"],
       when: "projectOpen",
+      keyWhen: "debugMemoryFocus",
       run: ({ arg }) => {
         const s = activeSession();
         const name =

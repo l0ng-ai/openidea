@@ -1388,6 +1388,7 @@ export function ProjectView() {
         speedSearchAbove
         aria-label="Project"
         focusContext="projectViewFocus"
+        jumpToSourceAction="project.open"
         handleRef={setTreeHandle}
         roots={model.roots}
         getKey={getKey}

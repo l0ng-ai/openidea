@@ -6,7 +6,7 @@ import { executeAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily } from "@/platform/fonts";
 import { isImeKey } from "@/platform/ime";
-import { formatBinding, hostBinding } from "@/platform/keymap";
+import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { basename, useProject } from "@/platform/project";
 import { call, commands, isTauri, type Scope, type Variable } from "@/platform/ipc";
 import {
@@ -627,7 +627,7 @@ function FramesPane({ session }: { session: DebugSession }) {
                 showContextMenu(e, [
                   {
                     label: "Jump to Source",
-                    shortcut: "F4",
+                    shortcut: shortcutLabel("debug.jumpToSource", "F4"),
                     disabled: !item.frame.path,
                     run: () => void revealFrame(item.frame, true),
                   },

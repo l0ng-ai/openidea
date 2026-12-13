@@ -172,6 +172,48 @@ describe("keymap", () => {
     let uninstall = () => {};
     afterEach(() => uninstall());
 
+    it("dispatches inherited shortcuts to the focused child with override priority", () => {
+      const initial = useKeymap.getState();
+      const parent = vi.fn();
+      const project = vi.fn();
+      const diff = vi.fn();
+      const breakpoint = vi.fn();
+      const dispose = [
+        registerAction({ id: "view.jumpToSource", title: "Parent", run: parent }),
+        registerAction({ id: "project.open", title: "Project", when: "projectViewFocus", run: project }),
+        registerAction({ id: "diff.jumpToSource", title: "Diff", when: "diffEditorFocus", run: diff }),
+        registerAction({ id: "debug.toggleBreakpoint", title: "Breakpoint", keyWhen: "!popupOpen", run: breakpoint }),
+      ];
+      const overrides = { "view.jumpToSource": ["Ctrl+F8", "Ctrl+K Ctrl+I", "Alt+Button2"] };
+      const press = (code: string) =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { code, key: code, ctrlKey: true }));
+      try {
+        useKeymap.setState({ preset: "intellij-windows", overrides });
+        uninstall = installKeyboardDispatcher(window);
+        expect(effectiveBindings()).toContainEqual(["Alt+Button2", "project.open"]);
+        expect(effectiveBindings()).not.toContainEqual(["F4", "project.open"]);
+        setContext("projectViewFocus", true);
+        press("F8");
+        expect(project).toHaveBeenCalledOnce();
+        expect(breakpoint).not.toHaveBeenCalled();
+        clearContext("projectViewFocus");
+        setContext("diffEditorFocus", true);
+        press("KeyK");
+        press("KeyI");
+        expect(diff).toHaveBeenCalledOnce();
+        useKeymap.setState({ overrides: { ...overrides, "diff.jumpToSource": [] } });
+        press("F8");
+        expect(diff).toHaveBeenCalledOnce();
+        expect(breakpoint).toHaveBeenCalledOnce();
+        expect(parent).not.toHaveBeenCalled();
+      } finally {
+        clearContext("projectViewFocus");
+        clearContext("diffEditorFocus");
+        dispose.forEach((fn) => fn());
+        useKeymap.setState(initial);
+      }
+    });
+
     it("runs bound actions and chords", async () => {
       const single = vi.fn();
       const chord = vi.fn();
