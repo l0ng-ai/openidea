@@ -320,7 +320,15 @@ export function activate(): () => void {
         hidden: true,
         run: async ({ arg }) => {
           const a = arg as
-            | { program?: unknown; args?: unknown; name?: unknown; cwd?: unknown; spawn?: unknown; keepOpen?: unknown }
+            | {
+                program?: unknown;
+                args?: unknown;
+                name?: unknown;
+                cwd?: unknown;
+                spawn?: unknown;
+                keepOpen?: unknown;
+                ssh?: unknown;
+              }
             | undefined;
           const spawn =
             typeof a?.spawn === "function" ? (a.spawn as NonNullable<SessionOptions["command"]>["spawn"]) : undefined;
@@ -335,6 +343,7 @@ export function activate(): () => void {
             args,
             spawn,
             keepOpen: a.keepOpen === true,
+            ssh: a.ssh === true,
           });
           toolWindowService().show(WINDOW, true);
           focusActiveSoon();

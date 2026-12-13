@@ -91,6 +91,8 @@ export interface SessionSnapshot {
   appTitle: string | null;
   /** A command is running (shell integration's OSC 133 C … D), or the session runs a non-shell program. */
   commandRunning: boolean;
+  /** An SSH connection's shell: its titles come from the remote host. */
+  ssh?: boolean;
   /**
    * The running program's own progress report (OSC 9;4, #3831): "active" while it
    * shows itself as working, "cleared" once it reports being done, null while it
@@ -140,6 +142,7 @@ export interface SessionOptions {
      */
     keepOpen?: boolean;
     env?: Record<string, string>;
+    ssh?: boolean;
     spawn?: (cols: number, rows: number, output: Channel<string>) => Promise<import("@/bindings").TerminalInfo>;
     onExit?: (status: number | null, closed: boolean) => void;
   };
@@ -924,6 +927,7 @@ export class TerminalSession {
       exitCode: null,
       appTitle: null,
       commandRunning: !!custom && !custom.shell,
+      ssh: custom?.ssh,
       progress: null,
     });
     if (!isTauri()) {

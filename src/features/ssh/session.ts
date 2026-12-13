@@ -145,6 +145,7 @@ export async function startSshSession(id: string, cwd: string | null = null) {
   }
   await executeAction("terminal.runCommand", {
     name: config.name.trim() || sshLabel(config) || config.id,
+    ssh: true,
     spawn: (cols: number, rows: number, output: Channel<string>) => openSshTerminal(config, cwd, cols, rows, output),
   });
 }
