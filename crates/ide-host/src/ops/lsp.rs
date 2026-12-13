@@ -4432,7 +4432,7 @@ mod revision_tests {
         map_revision_references(&mut refs, revision, working, &path);
         // Line 1 ("b") moved down by the inserted line; the other file's hit stands.
         assert_eq!(refs.locations[0].range.start.line, 2);
-        assert_eq!(refs.locations[0].range.end.line, 4);
+        assert_eq!(refs.locations[0].range.end.line, 2);
         assert_eq!(refs.locations[1].range.start.line, 1);
     }
 }
