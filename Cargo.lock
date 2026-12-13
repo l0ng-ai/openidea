@@ -4424,6 +4424,7 @@ dependencies = [
  "serde_json",
  "specta",
  "tempfile",
+ "toml 0.9.12+spec-1.1.0",
  "tracing",
  "zip",
 ]
@@ -4699,6 +4700,7 @@ dependencies = [
  "hyper-util",
  "ide-agent",
  "ide-analysis",
+ "ide-android",
  "ide-build",
  "ide-command",
  "ide-core",
