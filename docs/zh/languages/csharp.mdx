@@ -85,10 +85,10 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 ## 运行
 
-对找到的每个 C#、F# 和 Visual Basic 项目（`.csproj`、`.fsproj`、`.vbproj`，包括通过 `.sln` / `.slnx` 找到的），如果输出类型是 `Exe` 或 `WinExe`，或者使用了 `Microsoft.NET.Sdk.Web`，OpenIDEA 会生成运行配置：
+OpenIDEA 会为找到的 C#、F# 和 Visual Basic 项目（`.csproj`、`.fsproj`、`.vbproj`，包括通过 `.sln` / `.slnx` 找到的）生成运行配置：
 
-- **&lt;项目&gt; (.NET Project)**：`dotnet run --project <路径> --no-launch-profile`。
-- **&lt;项目&gt;: &lt;启动配置&gt;**：`Properties/launchSettings.json`（Visual Basic 为 `My Project/launchSettings.json`，与 `dotnet run` 读取的位置一致）中每个启动配置各一个，以 `--launch-profile` 运行，并应用该配置中的环境变量、工作目录、命令行参数以及 `applicationUrl`（作为 `ASPNETCORE_URLS`）。
+- **&lt;项目&gt; (.NET Project)**：对生成可执行程序的项目运行 `dotnet run --project <路径> --no-launch-profile`。
+- **&lt;项目&gt;: &lt;启动配置&gt;**：`Properties/launchSettings.json`（Visual Basic 为 `My Project/launchSettings.json`）中每个已支持的启动配置各一个，并应用配置中的环境变量、工作目录、命令行参数以及 `applicationUrl`（作为 `ASPNETCORE_URLS`）。即使项目是类库，`Executable` 配置也会直接启动 `executablePath` 指定的程序，支持调试托管应用，但不使用 `dotnet watch`。相对工作目录以项目目录为基准，相对可执行文件路径以工作目录为基准。`Executable` 配置支持展开 `$(MSBuildProjectDirectory)`、`$(MSBuildProjectFullPath)` 和 `$(ProjectDir)`。
 
 **.NET 项目** 运行配置类型包含项目、**目标框架**、**启动配置** 和 **程序实参** 等字段，运行前会先构建项目。
 
