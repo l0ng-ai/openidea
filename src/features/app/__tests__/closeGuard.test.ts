@@ -77,6 +77,41 @@ describe("decideClose", () => {
     expect(d.waitForProcesses).toHaveBeenCalledOnce();
   });
 
+  it.each(["cancel", "discard"])(
+    "holds blur autosave through the process prompt and releases on %s",
+    async (choice) => {
+      const { d } = deps([]);
+      const events: string[] = [];
+      d.prepareClose = async () => {
+        events.push("prepare");
+        return {
+          dirty: 0,
+          discard: async () => {
+            events.push("discard");
+          },
+          cancel: () => events.push("cancel"),
+          commit: () => events.push("commit"),
+        };
+      };
+      let first = true;
+      d.ask = async () => {
+        events.push("prompt");
+        const button = first && choice === "discard" ? "terminate" : choice;
+        first = false;
+        return { button, checked: false };
+      };
+      d.terminate = async () => {
+        events.push("stop");
+      };
+      await decideClose({ ...base, confirmTerminate: true, processes: ["server"], dirty: 1 }, d);
+      expect(events).toEqual(
+        choice === "cancel"
+          ? ["prepare", "prompt", "cancel"]
+          : ["prepare", "prompt", "prompt", "discard", "stop", "commit"],
+      );
+    },
+  );
+
   it("does not stop anything when the terminate prompt is cancelled", async () => {
     const { d } = deps([{ button: "cancel", checked: false }]);
     d.terminate = vi.fn(async () => {});

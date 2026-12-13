@@ -136,68 +136,69 @@ export interface CloseDeps {
 
 /** Asks whatever must be asked; resolves true when the window may close. */
 export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<boolean> {
-  if (!input.quitting && input.windows <= 1 && input.confirmExit) {
-    const r = await deps.ask({
-      title: t("app.exit.title"),
-      body: t("app.exit.body"),
-      buttons: [{ id: "exit", label: t("app.exit.confirm"), primary: true }],
-      checkbox: t("app.exit.dontAsk"),
-    });
-    if (r.button !== "exit") return false;
-    if (r.checked) await deps.disableConfirmExit().catch(() => {});
-  }
-  let terminateNames: readonly string[] = [];
-  if (input.confirmTerminate && input.processes.length > 0) {
-    const names = input.processes;
-    const r = await deps.ask({
-      title:
-        names.length === 1
-          ? t("app.terminateProcesses.titleOne", { name: names[0]! })
-          : t("app.terminateProcesses.titleMany", { count: names.length }),
-      body:
-        names.length === 1
-          ? t("app.terminateProcesses.bodyOne", { name: names[0]! })
-          : t("app.terminateProcesses.bodyMany", { count: names.length, names: names.join(", ") }),
-      buttons: [{ id: "terminate", label: t("app.terminateProcesses.terminate"), primary: true }],
-      checkbox: t("app.terminateProcesses.dontAsk"),
-      icon: "warning",
-    });
-    if (r.button !== "terminate") return false;
-    if (r.checked) await deps.disableConfirmTerminate().catch(() => {});
-    // Terminated after the save question below, so cancelling that keeps the processes alive.
-    terminateNames = names;
-  }
-  const activeAgents = input.agentTasks ?? [];
   let armedAgentIds: string[] = [];
-  if (input.confirmTerminateAgents && activeAgents.length > 0) {
-    const names = activeAgents.map((t) => t.title);
-    const r = await deps.ask({
-      title:
-        activeAgents.length === 1
-          ? t("app.terminateAgents.titleOne", { name: names[0]! })
-          : t("app.terminateAgents.titleMany", { count: activeAgents.length }),
-      body:
-        activeAgents.length === 1
-          ? t("app.terminateAgents.bodyOne", { name: names[0]! })
-          : t("app.terminateAgents.bodyMany", { count: activeAgents.length, names: names.join(", ") }),
-      buttons: [
-        { id: "resumeOnReopen", label: t("app.terminateAgents.resumeOnReopen") },
-        { id: "pause", label: t("app.terminateAgents.pause"), primary: true },
-      ],
-      checkbox: t("app.terminateAgents.dontAsk"),
-      icon: "warning",
-    });
-    if (r.button !== "pause" && r.button !== "resumeOnReopen") return false;
-    if (r.checked) await deps.disableConfirmTerminateAgents?.().catch(() => {});
-    if (r.button === "resumeOnReopen") {
-      armedAgentIds = activeAgents.map((t) => t.id);
-      await deps.armAutoResumeAgents?.(armedAgentIds, true).catch(() => {});
-    }
-  }
   let session: EditorCloseSession | undefined;
   let authorized = false;
   try {
+    // The first prompt can blur the editor before we ask about unsaved changes.
     session = await deps.prepareClose?.();
+    if (!input.quitting && input.windows <= 1 && input.confirmExit) {
+      const r = await deps.ask({
+        title: t("app.exit.title"),
+        body: t("app.exit.body"),
+        buttons: [{ id: "exit", label: t("app.exit.confirm"), primary: true }],
+        checkbox: t("app.exit.dontAsk"),
+      });
+      if (r.button !== "exit") return false;
+      if (r.checked) await deps.disableConfirmExit().catch(() => {});
+    }
+    let terminateNames: readonly string[] = [];
+    if (input.confirmTerminate && input.processes.length > 0) {
+      const names = input.processes;
+      const r = await deps.ask({
+        title:
+          names.length === 1
+            ? t("app.terminateProcesses.titleOne", { name: names[0]! })
+            : t("app.terminateProcesses.titleMany", { count: names.length }),
+        body:
+          names.length === 1
+            ? t("app.terminateProcesses.bodyOne", { name: names[0]! })
+            : t("app.terminateProcesses.bodyMany", { count: names.length, names: names.join(", ") }),
+        buttons: [{ id: "terminate", label: t("app.terminateProcesses.terminate"), primary: true }],
+        checkbox: t("app.terminateProcesses.dontAsk"),
+        icon: "warning",
+      });
+      if (r.button !== "terminate") return false;
+      if (r.checked) await deps.disableConfirmTerminate().catch(() => {});
+      // Terminated after the save question below, so cancelling that keeps the processes alive.
+      terminateNames = names;
+    }
+    const activeAgents = input.agentTasks ?? [];
+    if (input.confirmTerminateAgents && activeAgents.length > 0) {
+      const names = activeAgents.map((t) => t.title);
+      const r = await deps.ask({
+        title:
+          activeAgents.length === 1
+            ? t("app.terminateAgents.titleOne", { name: names[0]! })
+            : t("app.terminateAgents.titleMany", { count: activeAgents.length }),
+        body:
+          activeAgents.length === 1
+            ? t("app.terminateAgents.bodyOne", { name: names[0]! })
+            : t("app.terminateAgents.bodyMany", { count: activeAgents.length, names: names.join(", ") }),
+        buttons: [
+          { id: "resumeOnReopen", label: t("app.terminateAgents.resumeOnReopen") },
+          { id: "pause", label: t("app.terminateAgents.pause"), primary: true },
+        ],
+        checkbox: t("app.terminateAgents.dontAsk"),
+        icon: "warning",
+      });
+      if (r.button !== "pause" && r.button !== "resumeOnReopen") return false;
+      if (r.checked) await deps.disableConfirmTerminateAgents?.().catch(() => {});
+      if (r.button === "resumeOnReopen") {
+        armedAgentIds = activeAgents.map((t) => t.id);
+        await deps.armAutoResumeAgents?.(armedAgentIds, true).catch(() => {});
+      }
+    }
     const dirty = input.dirty + (session?.dirty ?? 0);
     if (input.saveConfirmed) await deps.saveAll();
     else if (dirty > 0) {
