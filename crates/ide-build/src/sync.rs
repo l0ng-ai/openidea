@@ -726,7 +726,9 @@ pub fn sync_gradle_model(
         return Ok(());
     }
     let stamp = cache_dir.join(ISOLATED_FAILED);
-    match isolated_failed.then(|| isolated_failed_stamp(root, &model.dir, &cache.projects)).flatten() {
+    // The projects as `isolated_projects_failed` reads them: a failed sync keeps the last Android modules.
+    let reported = if cache.projects.is_empty() { &cache.last_android } else { &cache.projects };
+    match isolated_failed.then(|| isolated_failed_stamp(root, &model.dir, reported)).flatten() {
         Some(text) => std::fs::write(&stamp, text)?,
         None => {
             let _ = std::fs::remove_file(&stamp);
@@ -947,6 +949,46 @@ mod tests {
         let unlinked = ide_core::settings::GradleSettings { linked_projects: Some(vec![]), ..Default::default() };
         assert!(crate::load_linked(root, &cache, None, &Default::default(), &unlinked).gradle.is_empty());
         assert!(crate::gradle_source_roots(root, &cache, &unlinked, &Default::default()).is_empty());
+    }
+
+    /// The last Android modules a failed sync keeps count the same when it records that Isolated
+    /// Projects failed and when the next one reads it: that one goes straight to the fallback.
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_isolated_android_build_is_tried_isolated_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        // Included by a computed name: only the report lists `:app`, whose script is hashed too.
+        std::fs::write(root.join("settings.gradle"), "include(*names)").unwrap();
+        std::fs::write(root.join("gradle.properties"), "org.gradle.isolated-projects=true\n").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle"), "plugins { id 'com.android.application' }").unwrap();
+        let cache = root.join("cache");
+        let launcher = root.join("gradlew");
+        let runs = root.join("runs");
+        let options = SyncOptions {
+            env: BTreeMap::from([("GRADLE_USER_HOME".into(), root.join("gradle-home").to_string_lossy().into_owned())]),
+            ..Default::default()
+        };
+        // One character per Gradle run: `i` with Isolated Projects kept, `f` the fallback.
+        let sync = |script: &str| {
+            let _ = std::fs::remove_file(&runs);
+            let log = "case \"$*\" in *-Popenidea.isolated=true*) printf i >> runs;; *) printf f >> runs;; esac";
+            std::fs::write(&launcher, format!("#!/bin/sh\n{log}\n{script}\n")).unwrap();
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+            sync_gradle(root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+            std::fs::read_to_string(&runs).unwrap()
+        };
+        let app = serde_json::json!({
+            "path": ":app", "dir": root.join("app"),
+            "android": {"type": "application", "buildTypes": [{"name": "debug"}]},
+        });
+        assert_eq!(sync(&format!("printf '%s\\n' '@openidea-model\t{app}'")), "i");
+        assert_eq!(sync("exit 1"), "if");
+        assert_eq!(sync("exit 1"), "f");
+        std::fs::write(root.join("app/build.gradle"), "plugins { id 'com.android.library' }").unwrap();
+        assert_eq!(sync("exit 1"), "if", "tried again once a build file changed");
     }
 
     #[cfg(unix)]
