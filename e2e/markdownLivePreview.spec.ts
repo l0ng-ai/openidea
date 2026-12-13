@@ -39,6 +39,7 @@ const LIVE_SAMPLE = [
 ].join("\n");
 
 const EVIDENCE = process.env.EVIDENCE;
+const LINE_END_KEY = process.platform === "darwin" ? "Meta+ArrowRight" : "End";
 
 test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", async ({ workbench: page }) => {
   await openFromTree(page, "README.md");
@@ -85,7 +86,7 @@ test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", as
   await expect(rich).not.toContainText("# Getting started");
 
   // Edit heading text directly in place and verify no raw syntax appears.
-  await page.keyboard.press("Meta+ArrowRight");
+  await page.keyboard.press(LINE_END_KEY);
   await page.keyboard.type(" with TipTap");
   await expect(heading).toHaveText("Getting started with TipTap");
 
@@ -106,7 +107,7 @@ test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", as
   const tableBar = rich.getByRole("toolbar", { name: "Table actions" });
   await expect(tableBar).toBeVisible();
 
-  await page.keyboard.press("Meta+ArrowRight");
+  await page.keyboard.press(LINE_END_KEY);
   await page.keyboard.type(" edited");
 
   if (EVIDENCE) {
