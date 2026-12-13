@@ -305,6 +305,66 @@ it("confirmLeave does not ask about processes or agent tasks another window keep
   expect(asked).toHaveLength(0);
 });
 
+it("counts untitled buffers when leaving a project another window keeps open", async () => {
+  const service = await import("@/workbench/contributions");
+  const { confirmLeave } = await import("../closeGuard");
+  const spy = vi.spyOn(service, "maybeEditorService").mockReturnValue({
+    dirtyDocumentIds: () => [7],
+    untitledDirtyDocumentIds: () => [7],
+    saveAll: vi.fn(async () => {}),
+  } as never);
+  try {
+    // Only the project's last window carries its drafts away: this one would leave them behind.
+    // Save with the Save As cancelled keeps the project open.
+    const shared = deps([{ button: "save", checked: false }]);
+    shared.d.projectShared = vi.fn(async () => true);
+    await expect(confirmLeave(shared.d, "openidea", true)).resolves.toBe(false);
+    expect(shared.asked[0]?.body).toContain("1");
+    expect(shared.d.saveAll).toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("Don't Save leaves a shared project without saving or closing its documents", async () => {
+  const service = await import("@/workbench/contributions");
+  const { commands } = await import("@/platform/ipc");
+  const { confirmLeave } = await import("../closeGuard");
+  const editorSaveAll = vi.fn(async () => {});
+  const spy = vi.spyOn(service, "maybeEditorService").mockReturnValue({
+    dirtyDocumentIds: () => [7],
+    untitledDirtyDocumentIds: () => [7],
+    saveAll: editorSaveAll,
+  } as never);
+  const docClose = vi.spyOn(commands, "docClose");
+  try {
+    const shared = deps([{ button: "discard", checked: false }]);
+    shared.d.projectShared = vi.fn(async () => true);
+    await expect(confirmLeave(shared.d, "openidea", true)).resolves.toBe(true);
+    expect(shared.asked).toHaveLength(1);
+    expect(shared.d.saveAll).not.toHaveBeenCalled();
+    expect(editorSaveAll).not.toHaveBeenCalled();
+    expect(docClose).not.toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+    docClose.mockRestore();
+  }
+});
+
+it("Close Project of a remote window does not ask whether the project is shared", async () => {
+  const remote = await import("@/platform/remote");
+  const { confirmLeave } = await import("../closeGuard");
+  const spy = vi.spyOn(remote, "isRemoteWindow").mockReturnValue(true);
+  try {
+    const { d } = deps([]);
+    d.projectShared = vi.fn(async () => true);
+    await expect(confirmLeave(d, "openidea", false)).resolves.toBe(true);
+    expect(d.projectShared).not.toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it("counts untitled buffers only when leaving for Welcome, and stays when one isn't saved", async () => {
   const service = await import("@/workbench/contributions");
   const { confirmLeave } = await import("../closeGuard");

@@ -538,9 +538,14 @@ export async function confirmLeave(
   saveConfirmed = false,
 ): Promise<boolean> {
   if (!(await closeDocumentWindows())) return false;
-  const stopsProject = !saveConfirmed && !isRemoteWindow() && !(await isShared(deps));
+  const local = !saveConfirmed && !isRemoteWindow();
+  const shared = local && (await isShared(deps));
+  const stopsProject = local && !shared;
   const confirmTerminate = stopsProject && workflowSettings().run.confirmTerminate;
   const confirmTerminateAgents = stopsProject && confirmTerminateAgentsEnabled(useProject.getState().settings);
+  // Only a project's last window carries its untitled buffers away: leaving a project another window
+  // has open would leave them there without a tab, so they count as for Welcome.
+  const keep = keepUntitled && !shared;
   return decideClose(
     {
       quitting: false,
@@ -551,8 +556,8 @@ export async function confirmLeave(
       confirmTerminateAgents,
       agentTasks: confirmTerminateAgents ? await agentTasksForClose(deps) : [],
       saveConfirmed,
-      keepUntitled,
-      dirty: dirtyDocumentIds(keepUntitled).size,
+      keepUntitled: keep,
+      dirty: dirtyDocumentIds(keep).size,
       project,
     },
     deps,
