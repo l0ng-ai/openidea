@@ -2023,7 +2023,7 @@ function TwoPaneDiff({
     const originalRow = e.target instanceof Element && !!e.target.closest(".cm-diffChunkRows-deleted");
     const groups = [
       ...(hit ? contribs.map((c) => c.contextMenuItems?.({ side: hit.side, line }) ?? []) : []),
-      ...(originalRow ? [] : findUsagesItems(hit, pos)),
+      ...(originalRow ? ([] as MenuItem[]) : findUsagesItems(hit, pos)),
       inclusion,
       blameItems(viewer, pane),
     ].filter((g) => g.length);
