@@ -3,6 +3,7 @@ import type { EditorState } from "@codemirror/state";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import type {
   JupyterServer,
+  NotebookCell,
   NotebookCellDoc,
   NotebookSnapshot,
   NotebookEdit,
@@ -155,6 +156,21 @@ function conflictsWithReload(before: NotebookSnapshot, after: NotebookSnapshot, 
     if (edit.type === "insertCell") return changed(edit.after);
     return changed(edit.cell) || (edit.type === "moveCell" && changed(edit.before));
   });
+}
+
+/**
+ * Whether the cell a source edit targets changed between the snapshot the edit was queued
+ * against and the refetched one: rebasing would resend stale typing over that change (a
+ * second window of the project, another program). Outputs and execution counts are
+ * ignored — a kernel run between the versions leaves the cell's content stable, so typing
+ * in a running cell still rebases.
+ */
+function conflictsWithRebase(before: NotebookSnapshot, after: NotebookSnapshot, cell: string): boolean {
+  const stale = before.cells.find((entry) => entry.id === cell);
+  const fresh = after.cells.find((entry) => entry.id === cell);
+  if (!stale || !fresh) return true;
+  const strip = ({ outputs: _outputs, executionCount: _count, ...content }: NotebookCell) => content;
+  return JSON.stringify(strip(stale)) !== JSON.stringify(strip(fresh));
 }
 
 /** One session/queue per file; tabs and mounted React views do not own its lifetime. */
@@ -498,11 +514,22 @@ export class NotebookSession {
                 item.edit.type === "redo"
               )
                 throw error;
+              const stale = snapshot;
               // oxlint-disable-next-line no-await-in-loop -- out-of-sync recovery refetches the snapshot before rebasing; the queue stays blocked meanwhile.
               snapshot = await this.backend.get(snapshot.id);
               this.accept(snapshot);
-              // Semantic stable-id rebase, once. Missing/deleted targets remain pending
-              // with an actionable backend error rather than silently dropping user intent.
+              // Semantic stable-id rebase, once. A source edit whose target cell the
+              // refetch shows changed or deleted (a second window of the project took
+              // the reload, another program wrote or removed the file) raises the Save
+              // conflict instead of resending stale text over it; non-source edits keep
+              // the actionable backend error rather than silently dropping user intent.
+              if (item.edit.type === "setSource" && conflictsWithRebase(stale, snapshot, item.edit.cell)) {
+                this.reloadConflict = true;
+                throw new Error(
+                  tx("A notebook cell changed on disk. Copy your pending edits, then reload the notebook from disk."),
+                  { cause: error },
+                );
+              }
               // oxlint-disable-next-line no-await-in-loop -- the rebased edit must commit before the next queued edit is processed.
               const result = await this.backend.edit(snapshot.id, snapshot.version, item.edit);
               item.committed = true;

@@ -473,16 +473,91 @@ describe("shared notebook mutation session", () => {
     await session.close();
   });
 
-  it("rebases stable-cell source intent after an OutOfSync response", async () => {
+  it("rebases stable-cell source intent over kernel run updates", async () => {
     const m = model();
     const session = new NotebookSession("/p/a.ipynb", m.backend, true);
     await session.load();
-    m.replace({ ...snapshot(), version: 4, cells: [{ ...snapshot().cells[0]!, source: "other split changed this" }] });
+    // A kernel run between the OutOfSync versions touches outputs and the execution
+    // count only; the cell's own content is stable, so typing still rebases.
+    m.replace({
+      ...snapshot(),
+      version: 4,
+      cells: [{ ...snapshot().cells[0]!, executionCount: 1, outputs: [{ type: "stream", text: "ran" }] }],
+    });
     session.edit({ type: "setSource", cell: "cell-a", source: "retained user intent" });
     await session.flush();
     expect(m.read().cells[0]!.source).toBe("retained user intent");
+    expect(m.read().cells[0]!.executionCount).toBe(1);
     expect(session.getState().snapshot?.version).toBe(5);
     expect(session.getState().pending).toBe(0);
+    await session.close();
+  });
+
+  it("raises the reload conflict instead of resending typing over a cell another window took", async () => {
+    // Two windows of one project share one backend document; only the window whose
+    // reloadExternal hands out the snapshot sees another program's change (#9968).
+    const m = model();
+    const reloadExternal = vi.fn(async () => {
+      if (m.read().cells[0]!.source === "external") return null;
+      const taken = {
+        ...m.read(),
+        version: m.read().version + 1,
+        cells: m.read().cells.map((cell) => ({ ...cell, source: "external" })),
+      };
+      m.replace(taken);
+      return structuredClone(taken);
+    });
+    m.backend.reloadExternal = reloadExternal;
+    const first = new NotebookSession("/p/a.ipynb", m.backend, true);
+    const second = new NotebookSession("/p/a.ipynb", m.backend, true);
+    const edit = vi.spyOn(m.backend, "edit");
+    await first.load();
+    await second.load();
+    changedOnDisk("/p/a.ipynb");
+    await vi.waitFor(() => expect(first.cells()[0]!.source).toBe("external"));
+    expect(second.cells()[0]!.source).toBe("original");
+    // Typing in the stale window queues its stale text; the rebase must not resend it
+    // over the taken change.
+    second.edit({ type: "setSource", cell: "cell-a", source: "stale!" });
+    await expect(second.flush()).rejects.toThrow("changed on disk");
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(m.read().cells[0]!.source).toBe("external");
+    expect(second.pendingSources()).toEqual([{ cell: "cell-a", source: "stale!" }]);
+    expect(second.cells()[0]!.source).toBe("stale!");
+    expect(second.isDirty()).toBe(true);
+    await expect(second.save()).rejects.toThrow("changed on disk");
+    expect(m.read().cells[0]!.source).toBe("external");
+    // Only an explicit discard (reload from disk) clears the conflict.
+    m.backend.reload = async () => structuredClone(m.read());
+    await second.discard();
+    expect(second.cells()[0]!.source).toBe("external");
+    expect(second.isDirty()).toBe(false);
+    expect(second.getState().error).toBeNull();
+    await Promise.all([first.close(), second.close()]);
+  });
+
+  it("raises the reload conflict when the refetch shows the target cell deleted", async () => {
+    // A deleted target is a changed target: `conflictsWithRebase` treats a missing
+    // cell like a changed one, so typing into a cell another program removed also
+    // raises the conflict instead of being resent.
+    const m = model();
+    const edit = vi.spyOn(m.backend, "edit");
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    m.replace({ ...snapshot(), version: 4, cells: [] });
+    session.edit({ type: "setSource", cell: "cell-a", source: "typed into a gone cell" });
+    await expect(session.flush()).rejects.toThrow("changed on disk");
+    // The stale text was not resent and stays as a draft until an explicit discard.
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(m.read().cells).toHaveLength(0);
+    expect(m.read().version).toBe(4);
+    expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: "typed into a gone cell" }]);
+    expect(session.isDirty()).toBe(true);
+    // Only an explicit discard (reload from disk) clears the conflict.
+    m.backend.reload = async () => structuredClone(m.read());
+    await session.discard();
+    expect(session.isDirty()).toBe(false);
+    expect(session.getState().error).toBeNull();
     await session.close();
   });
 
