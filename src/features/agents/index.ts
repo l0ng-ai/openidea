@@ -114,7 +114,15 @@ function trackAgentButtonSetting(): () => void {
 /** A lightweight editor window has agents only once it shows a conversation. */
 const agentsHere = () => !auxiliaryWindow() || useAgents.getState().loaded;
 
-const AGENT_KINDS = new Set([SESSION_KIND, SWARM_KIND, COMPARE_KIND, CHANGES_KIND, HOME_KIND, AUTOMATIONS_KIND]);
+const AGENT_KINDS = new Set([
+  SESSION_KIND,
+  SWARM_KIND,
+  COMPARE_KIND,
+  CHANGES_KIND,
+  HOME_KIND,
+  AUTOMATIONS_KIND,
+  OBSERVABILITY_KIND,
+]);
 
 /** Agents off: the agent tabs close, restored ones included; their tasks are kept for when agents are back on. */
 function closeAgentTabs(): () => void {
