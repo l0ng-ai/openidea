@@ -16,10 +16,6 @@ pub async fn env_reload(host: &Arc<Host>, window: &str) -> IdeResult<EnvReloaded
     let sink = host.window_sink(window);
     let h = host.clone();
     host.blocking(move || {
-        // What Settings › Android says of each project: an `.envrc` or a project that gets no SDK
-        // changes it without `apply` storing another one.
-        let statuses: Vec<_> =
-            h.projects().into_iter().filter(|p| !p.light).map(|p| (crate::android_env::status(&p), p)).collect();
         let reloaded = h.environment.reload(root.as_deref(), &sink, || {
             // The login shell is every project's: their Android SDK and `PATH` follow it.
             ide_core::project_env::host_changed();
@@ -27,10 +23,10 @@ pub async fn env_reload(host: &Arc<Host>, window: &str) -> IdeResult<EnvReloaded
                 crate::android_env::apply(&project);
             }
         })?;
-        for (before, project) in statuses {
-            if crate::android_env::status(&project) != before {
-                project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
-            }
+        // The SDK Settings › Android shows may come from the login shell or an `.envrc` even where
+        // `apply` stored nothing new: an open page asks again (no file is read for the others).
+        for project in h.projects().into_iter().filter(|p| !p.light) {
+            project.sink.emit(IdeEvent::AndroidSdkChanged { root: project.root.clone().into() });
         }
         Ok(reloaded)
     })

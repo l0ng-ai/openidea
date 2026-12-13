@@ -207,6 +207,35 @@ pub fn reported_gradle_projects(
         .collect()
 }
 
+/// Whether the linked Gradle build `dir` of `root` is an Android build: its last sync reported an
+/// Android module or, when that sync can't tell or `trust_sync` is off (a build script may have
+/// changed since: before a sync), one of its scripts names an Android plugin.
+pub fn gradle_build_is_android(root: &Path, cache_dir: &Path, dir: &str, trust_sync: bool) -> bool {
+    match sync::reported_android(&gradle::cache_dir(cache_dir, dir)) {
+        Some(true) => true,
+        Some(false) if trust_sync => false,
+        _ => android::build_names_android_plugin(&root.join(dir)),
+    }
+}
+
+/// The `android-<level>` platform folders the Android modules of the last Gradle sync compile
+/// against. Reads no manifest, unlike [`android_modules`].
+pub fn android_compile_platforms(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<String> {
+    let mut platforms: Vec<String> = Vec::new();
+    for p in reported_gradle_projects(root, cache_dir, settings) {
+        if let Some(platform) = p.android.as_ref().and_then(|a| a.compile_sdk.as_deref()).map(android::platform_dir)
+            && !platforms.contains(&platform)
+        {
+            platforms.push(platform);
+        }
+    }
+    platforms
+}
+
 /// The Android modules of the last Gradle sync, with their selected build variants.
 pub fn android_modules(
     root: &Path,

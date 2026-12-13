@@ -205,7 +205,7 @@ describe("Android settings page", () => {
     await act(async () => {});
     expect(screen.getByText("/sdk-a")).toBeInTheDocument();
     status.current = { ...answer, path: "/sdk-b" };
-    act(() => listeners.get("projectRootsChanged")?.());
+    act(() => listeners.get("androidSdkChanged")?.());
     expect(await screen.findByText("/sdk-b")).toBeInTheDocument();
   });
 

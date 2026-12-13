@@ -750,9 +750,9 @@ pub async fn build_sync(
         // AGP needs the SDK to configure the build: one that changed since the project opened
         // (a build just linked, a new `local.properties`) counts for this sync already.
         // The language servers follow at once, however the sync ends.
-        if tool == BuildTool::Gradle && crate::android_env::apply(&p) {
+        if tool == BuildTool::Gradle && crate::android_env::apply_before_sync(&p) {
             // So does the settings page, which shows the SDK in use.
-            p.sink.emit(IdeEvent::ProjectRootsChanged { root: p.root.clone().into() });
+            p.sink.emit(IdeEvent::AndroidSdkChanged { root: p.root.clone().into() });
             let p = p.clone();
             runtime.spawn(async move { crate::android_env::restart_servers(&p).await });
         }

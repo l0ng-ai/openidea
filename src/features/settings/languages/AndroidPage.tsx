@@ -48,11 +48,11 @@ export function AndroidPage() {
         if (request === latest.current) setStatus({ root, sdk, value });
       });
   }, [root, sdk, attempt]);
-  // A Gradle sync may change the compile SDKs the project needs, its trust whether it gets the SDK;
-  // Reload Environment, an edited local.properties or an sdkmanager run happen outside this window.
+  // A Gradle sync or Reload Environment may change the SDK or what it lacks, the trust whether it is
+  // applied; an edited local.properties or an sdkmanager run happen outside this window.
   useEffect(() => {
     const again = () => setAttempt((n) => n + 1);
-    const disposers = [onIdeEvent("projectRootsChanged", again), onIdeEvent("projectTrustChanged", again)];
+    const disposers = [onIdeEvent("androidSdkChanged", again), onIdeEvent("projectTrustChanged", again)];
     window.addEventListener("focus", again);
     return () => {
       for (const dispose of disposers) dispose();
@@ -107,7 +107,7 @@ export function AndroidPage() {
           label="Android SDK location"
           placeholder={detected ? tildify(detected) : tx("Detected automatically")}
           title="Select Android SDK Folder"
-          hint="Gradle, kotlin-lsp, runs and terminals of a trusted Android project get it as ANDROID_HOME and ANDROID_SDK_ROOT, with platform-tools on PATH. Empty uses, in order: ANDROID_HOME or ANDROID_SDK_ROOT from the project's .envrc (the IDE then sets neither variable and adds nothing to PATH), sdk.dir in local.properties, ANDROID_HOME or ANDROID_SDK_ROOT, then the default location. Changing it restarts the Kotlin and Java language servers."
+          hint="SDK used by Gradle, the language servers, runs and terminals of a trusted Android project (ANDROID_HOME, ANDROID_SDK_ROOT). Empty detects it from the project's .envrc, local.properties, the environment or the default location."
         />
         {root && (
           <Row

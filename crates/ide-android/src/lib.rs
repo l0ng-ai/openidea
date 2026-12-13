@@ -71,20 +71,21 @@ pub enum SdkSource {
     Default,
 }
 
-/// The project's Android SDK: `setting` (relative to `project`), then `sdk.dir` of
-/// `<project>/local.properties`, then the environment, then the default folder. Only an
-/// existing folder counts, except an explicit setting or `sdk.dir`, which are kept so a
-/// missing SDK can be reported where it was configured.
+/// The project's Android SDK: `setting` (relative to `project`), then `properties_sdk` (the
+/// `sdk.dir` of a `local.properties` the caller read, relative to `project`), then the
+/// environment, then the default folder. Only an existing folder counts, except an explicit
+/// setting or `sdk.dir`, which are kept so a missing SDK can be reported where it was configured.
 pub fn resolve_sdk(
     setting: &str,
     project: &Path,
+    properties_sdk: Option<PathBuf>,
     env: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Option<(PathBuf, SdkSource)> {
     let setting = setting.trim();
     if !setting.is_empty() {
         return Some((project.join(expand_home(setting, &env)), SdkSource::Setting));
     }
-    if let Some(dir) = std::fs::read_to_string(project.join("local.properties")).ok().and_then(|t| sdk_dir(&t)) {
+    if let Some(dir) = properties_sdk {
         return Some((project.join(dir), SdkSource::LocalProperties));
     }
     let from_env = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
@@ -476,32 +477,38 @@ mod tests {
             "LOCALAPPDATA" => Some(home.join("AppData/Local").into_os_string()),
             _ => None,
         };
+        let props = || {
+            std::fs::read_to_string(project.join("local.properties")).ok().and_then(|t| sdk_dir(&t)).map(PathBuf::from)
+        };
         // No setting, no local.properties: the environment.
-        assert_eq!(resolve_sdk("", &project, env), Some((env_sdk.clone(), SdkSource::Environment("ANDROID_HOME"))));
+        assert_eq!(
+            resolve_sdk("", &project, props(), env),
+            Some((env_sdk.clone(), SdkSource::Environment("ANDROID_HOME")))
+        );
         let root_only = |k: &str| if k == "ANDROID_SDK_ROOT" { Some(env_sdk.clone().into_os_string()) } else { None };
         assert_eq!(
-            resolve_sdk("", &project, root_only),
+            resolve_sdk("", &project, props(), root_only),
             Some((env_sdk.clone(), SdkSource::Environment("ANDROID_SDK_ROOT"))),
             "named after the variable that set it"
         );
         // A missing environment folder falls through to the default install.
         let stale = |k: &str| if k == "ANDROID_HOME" { Some("/nonexistent/sdk".into()) } else { env(k) };
         if !cfg!(windows) {
-            assert_eq!(resolve_sdk("", &project, stale), Some((default.clone(), SdkSource::Default)));
+            assert_eq!(resolve_sdk("", &project, props(), stale), Some((default.clone(), SdkSource::Default)));
         }
         // No SDK anywhere.
-        assert_eq!(resolve_sdk("", &project, no_env), None);
+        assert_eq!(resolve_sdk("", &project, props(), no_env), None);
         // sdk.dir only in local.properties, kept even when it does not exist (reported as missing).
         let missing = dir.path().join("nonexistent").join("from-properties");
         // Escaped as Android Studio writes it (`C\:\\Users\\…` on Windows).
         let escaped = missing.display().to_string().replace('\\', "\\\\").replace(':', "\\:");
         std::fs::write(project.join("local.properties"), format!("sdk.dir={escaped}\n")).unwrap();
-        assert_eq!(resolve_sdk("", &project, env), Some((missing.clone(), SdkSource::LocalProperties)));
+        assert_eq!(resolve_sdk("", &project, props(), env), Some((missing.clone(), SdkSource::LocalProperties)));
         // The setting wins, relative to the project, `~` expanded.
-        assert_eq!(resolve_sdk(" sdk ", &project, env), Some((project.join("sdk"), SdkSource::Setting)));
-        assert_eq!(resolve_sdk("~/x", &project, env), Some((home.join("x"), SdkSource::Setting)));
+        assert_eq!(resolve_sdk(" sdk ", &project, props(), env), Some((project.join("sdk"), SdkSource::Setting)));
+        assert_eq!(resolve_sdk("~/x", &project, props(), env), Some((home.join("x"), SdkSource::Setting)));
         let native = if cfg!(windows) { home.join("x") } else { project.join("~\\x") };
-        assert_eq!(resolve_sdk("~\\x", &project, env), Some((native, SdkSource::Setting)));
+        assert_eq!(resolve_sdk("~\\x", &project, props(), env), Some((native, SdkSource::Setting)));
     }
 
     #[test]

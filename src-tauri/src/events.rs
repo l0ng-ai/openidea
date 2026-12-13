@@ -166,7 +166,7 @@ fn attention_windows<'a>(labels: impl Iterator<Item = &'a String>, owner: Option
 /// The project events its Settings window follows too, although it shows no documents: what a page
 /// says of the project (the Android SDK in use) changes with them.
 fn concerns_settings(event: &IdeEvent) -> bool {
-    matches!(event, IdeEvent::ProjectRootsChanged { .. } | IdeEvent::ProjectTrustChanged { .. })
+    matches!(event, IdeEvent::AndroidSdkChanged { .. } | IdeEvent::ProjectTrustChanged { .. })
 }
 
 /// Sends `event` to `peers` (failures ignored: a window may be closing) and then to `owner`,
@@ -312,9 +312,10 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_window_hears_of_changed_roots_and_trust_only() {
+    fn the_settings_window_hears_of_the_android_sdk_and_trust_only() {
         let root = || IpcPath::from("/p");
-        assert!(concerns_settings(&IdeEvent::ProjectRootsChanged { root: root() }));
+        assert!(concerns_settings(&IdeEvent::AndroidSdkChanged { root: root() }));
+        assert!(!concerns_settings(&IdeEvent::ProjectRootsChanged { root: root() }));
         assert!(concerns_settings(&IdeEvent::ProjectTrustChanged { root: root(), trusted: true }));
         assert!(!concerns_settings(&IdeEvent::VcsChanged { root: root() }));
         assert!(!concerns_settings(&diagnostics("/p/a.rs", "rust-analyzer", "unused")));
