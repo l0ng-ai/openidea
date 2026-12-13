@@ -47,11 +47,6 @@ export function smoothScrollIntoView(view: EditorView, pos: number, options: Smo
     for (const el of inputs) for (const type of USER_SCROLLS) el.removeEventListener(type, stop);
   };
   const { doc, selection } = view.state;
-  // Where the position is in the document; null once it is no longer drawn.
-  const at = () => {
-    const caret = view.coordsAtPos(pos);
-    return caret && caret.top - view.documentTop;
-  };
   const settle = () => {
     if (stopped) return;
     view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: "center" }) });
@@ -67,10 +62,17 @@ export function smoothScrollIntoView(view: EditorView, pos: number, options: Smo
     if (stopped) return;
     // A changed document may no longer hold `pos`.
     if (view.state.doc !== doc || view.state.selection !== selection) return stop();
-    const now = at();
-    if (now === null) return stop();
+    const caret = view.coordsAtPos(pos);
+    if (!caret) return stop();
+    const now = caret.top - view.documentTop;
     if (top === undefined) {
-      // Reading the caret can flush a pending layout and adjust scrollTop in the same frame.
+      // Measuring a wrapped line can adjust scrollTop and leave the drawn caret off center.
+      const middle = scroller.getBoundingClientRect().top + scroller.clientHeight / 2;
+      const offset = (caret.top + caret.bottom) / 2 - middle;
+      if (Math.abs(offset) > 1) {
+        scroller.scrollTop += offset;
+        step();
+      }
       top = now;
       scrollTop = scroller.scrollTop;
     }
