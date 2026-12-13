@@ -95,13 +95,39 @@ pub(crate) fn defs() -> &'static [Arc<Def>] {
 
 struct PluginEntry {
     seq: u64,
-    _plugin_id: String,
+    plugin_id: String,
     def: Arc<Def>,
 }
 
 fn plugin_entries() -> &'static RwLock<Vec<PluginEntry>> {
     static ENTRIES: OnceLock<RwLock<Vec<PluginEntry>>> = OnceLock::new();
     ENTRIES.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+/// Authorization policy enforced before running plugin-contributed project generators
+/// or fetching their `[[remote-fields]]`. Without a policy installed by the plugin host,
+/// plugin generators cannot execute programs or perform network requests.
+pub trait PluginPolicy: Send + Sync {
+    /// Verifies `process:<program>` for `plugin_id` and returns the pinned executable path.
+    fn resolve_program(&self, plugin_id: &str, program: &str) -> Result<std::path::PathBuf, String>;
+    /// Returns whether `plugin_id` holds a `net:<host>` grant covering `host`.
+    fn allow_net(&self, plugin_id: &str, host: &str) -> bool;
+}
+
+fn policy_slot() -> &'static RwLock<Option<Arc<dyn PluginPolicy>>> {
+    static POLICY: OnceLock<RwLock<Option<Arc<dyn PluginPolicy>>>> = OnceLock::new();
+    POLICY.get_or_init(|| RwLock::new(None))
+}
+
+/// Installs the host's authorization policy for plugin project generators.
+pub fn set_plugin_policy(policy: Arc<dyn PluginPolicy>) {
+    if let Ok(mut guard) = policy_slot().write() {
+        *guard = Some(policy);
+    }
+}
+
+pub(crate) fn plugin_policy() -> Option<Arc<dyn PluginPolicy>> {
+    policy_slot().read().ok()?.clone()
 }
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -160,9 +186,13 @@ fn validate_plugin_program(gen_id: &str, section: &str, raw: &str) -> Result<Str
 pub fn parse_plugin_generator(source: &str) -> Result<ParsedGenerator, String> {
     let def: Def = toml::from_str(source).map_err(|e| format!("invalid project generator TOML: {e}"))?;
     if def.id.trim().is_empty()
+        || def.id == "xcode"
         || !def.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
     {
-        return Err(format!("invalid generator id {:?}: expected lowercase ASCII, digits, `-` or `_`", def.id));
+        return Err(format!(
+            "invalid generator id {:?}: expected lowercase ASCII, digits, `-` or `_` (not `xcode`)",
+            def.id
+        ));
     }
     if def.name.trim().is_empty() {
         return Err(format!("generator {:?} has an empty name", def.id));
@@ -218,7 +248,7 @@ pub fn parse_plugin_generator(source: &str) -> Result<ParsedGenerator, String> {
 pub fn register_plugin_generator(plugin_id: &str, generator: ParsedGenerator) -> u64 {
     let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut guard) = plugin_entries().write() {
-        guard.push(PluginEntry { seq, _plugin_id: plugin_id.to_owned(), def: Arc::new(generator.def) });
+        guard.push(PluginEntry { seq, plugin_id: plugin_id.to_owned(), def: Arc::new(generator.def) });
     }
     seq
 }
@@ -230,11 +260,21 @@ pub fn unregister_plugin_generator(seq: u64) {
     }
 }
 
-pub(crate) fn def(id: &str) -> Option<Arc<Def>> {
+pub(crate) fn def_entry(id: &str) -> Option<(Option<String>, Arc<Def>)> {
     if let Some(d) = defs().iter().find(|d| d.id == id) {
-        return Some(Arc::clone(d));
+        return Some((None, Arc::clone(d)));
     }
-    plugin_entries().read().ok()?.iter().find(|e| e.def.id == id).map(|e| Arc::clone(&e.def))
+    plugin_entries()
+        .read()
+        .ok()?
+        .iter()
+        .find(|e| e.def.id == id)
+        .map(|e| (Some(e.plugin_id.clone()), Arc::clone(&e.def)))
+}
+
+#[cfg(test)]
+pub(crate) fn def(id: &str) -> Option<Arc<Def>> {
+    def_entry(id).map(|(_, d)| d)
 }
 
 pub(crate) fn when_map(when: &When) -> BTreeMap<String, Vec<String>> {

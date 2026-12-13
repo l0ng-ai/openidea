@@ -286,11 +286,11 @@ fn a_failing_version_command_does_not_meet_a_minimum() {
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
     let search = Toolchain { search: bin.path().as_os_str().to_owned(), goroot: None };
     let def = |min: &str| -> RequireDef { toml::from_str(&format!("program = \"fake-dotnet\"\n{min}")).unwrap() };
-    let req = requirement(&def(r#"min = "8.0""#), &Values::new(), &search);
+    let req = requirement(&def(r#"min = "8.0""#), &Values::new(), &search, None);
     assert!(!req.satisfied);
     assert_eq!(req.found, None);
     // Only a minimum asks for a usable version; the program alone is found.
-    assert!(requirement(&def(""), &Values::new(), &search).satisfied);
+    assert!(requirement(&def(""), &Values::new(), &search, None).satisfied);
 }
 
 fn failing_def(steps: &str) -> Def {

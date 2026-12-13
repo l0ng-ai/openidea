@@ -11,7 +11,8 @@ mod providers;
 mod template;
 
 pub use catalog::{
-    ParsedGenerator, catalog, parse_plugin_generator, register_plugin_generator, unregister_plugin_generator,
+    ParsedGenerator, PluginPolicy, catalog, parse_plugin_generator, register_plugin_generator, set_plugin_policy,
+    unregister_plugin_generator,
 };
 pub use engine::{Emit, create, free_name, name_error, needs_program, options, requirements, target_taken};
 pub use model::{

@@ -571,6 +571,23 @@ impl PluginHost {
             policy_pins.read().get(&(plugin.to_owned(), cap.to_string())).cloned()
         }));
         let ledger = Arc::new(Mutex::new(Ledger::load(&plugins_dir)));
+        struct ScaffoldPolicy {
+            pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>,
+            ledger: Arc<Mutex<Ledger>>,
+        }
+        impl ide_scaffold::PluginPolicy for ScaffoldPolicy {
+            fn resolve_program(&self, plugin_id: &str, program: &str) -> Result<PathBuf, String> {
+                let cap = Capability::Process(program.to_owned()).to_string();
+                let pin = self.pins.read().get(&(plugin_id.to_owned(), cap.clone())).cloned().ok_or_else(|| {
+                    format!("`{cap}` is not granted for plugin `{plugin_id}`; approve it in Settings › Plugins")
+                })?;
+                pin.verify().map(Path::to_path_buf)
+            }
+            fn allow_net(&self, plugin_id: &str, host: &str) -> bool {
+                self.ledger.lock().has_capability(plugin_id, &Capability::Net(host.to_owned()))
+            }
+        }
+        ide_scaffold::set_plugin_policy(Arc::new(ScaffoldPolicy { pins: pins.clone(), ledger: ledger.clone() }));
         let shared = api::Shared::new(
             sink.clone(),
             plugins_dir.join(".data"),

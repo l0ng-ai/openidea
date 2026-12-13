@@ -164,6 +164,11 @@ impl Ledger {
         self.grants.get(subject)
     }
 
+    /// Returns whether any grant recorded for `plugin_id` covers `cap`.
+    pub fn has_capability(&self, plugin_id: &str, cap: &Capability) -> bool {
+        self.grants.values().any(|g| g.plugin_id == plugin_id && g.has(cap))
+    }
+
     pub fn remove(&mut self, subject: &Subject) -> Option<Grant> {
         self.grants.remove(subject)
     }

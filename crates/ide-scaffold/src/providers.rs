@@ -398,6 +398,8 @@ fn starter_groups(meta: &Value, resolved: &Value, version: &str) -> IdeResult<Ve
     Ok(groups)
 }
 
+const MAX_REMOTE_FIELD_BYTES: u64 = 4 << 20;
+
 fn is_truthy(v: Option<&Value>) -> bool {
     match v {
         Some(Value::Bool(b)) => *b,
@@ -424,13 +426,7 @@ pub(crate) fn parse_remote_choices(meta: &Value, def: &RemoteFieldDef) -> Vec<Ch
         let raw_label =
             def.label_key.as_deref().map(|k| str_of(item, k).trim()).filter(|s| !s.is_empty()).unwrap_or(value);
         let is_promoted = def.promoted_key.as_deref().is_some_and(|k| is_truthy(item.get(k)));
-        let label = if raw_label == value {
-            if is_promoted { format!("{value} (promoted)") } else { value.to_owned() }
-        } else if is_promoted {
-            format!("{raw_label} ({value})")
-        } else {
-            format!("{raw_label} — {value}")
-        };
+        let label = if raw_label == value { value.to_owned() } else { format!("{raw_label} ({value})") };
         let opt = ChoiceOption { value: value.to_owned(), label };
         if is_promoted {
             promoted.push(opt);
@@ -452,17 +448,56 @@ fn fallback_choices(defs: &[OptionDef]) -> Vec<ChoiceOption> {
         .collect()
 }
 
-/// Fetches dynamic choice fields declared via `[[remote-fields]]`, falling back to
-/// their static `fallback` options when offline or on error.
-pub(crate) fn remote_fields(defs: &[RemoteFieldDef], cancel: &CancellationToken) -> Vec<Field> {
+fn net_allowed(owner: Option<&str>, url: &str) -> bool {
+    let Some(plugin_id) = owner else {
+        return true;
+    };
+    let Some(policy) = crate::catalog::plugin_policy() else {
+        return false;
+    };
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    parsed.host_str().is_some_and(|host| policy.allow_net(plugin_id, host))
+}
+
+/// Fetches dynamic choice fields declared via `[[remote-fields]]`, enforcing `net:<host>`
+/// grants for plugin generators, capping response size, propagating cancellation, and
+/// falling back to static `fallback` options when denied or offline.
+pub(crate) fn remote_fields(
+    defs: &[RemoteFieldDef],
+    owner: Option<&str>,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<Field>> {
     let mut out = Vec::with_capacity(defs.len());
     for def in defs {
-        let options = match get_json(&def.url, "application/json", cancel) {
-            Ok(meta) => {
-                let parsed = parse_remote_choices(&meta, def);
-                if parsed.is_empty() { fallback_choices(&def.fallback) } else { parsed }
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let options = if !net_allowed(owner, &def.url) {
+            fallback_choices(&def.fallback)
+        } else {
+            let fetched = http()
+                .and_then(|h| {
+                    h.accept("application/json").get_text_limited(&def.url, Some(MAX_REMOTE_FIELD_BYTES), cancel)
+                })
+                .and_then(|text| {
+                    serde_json::from_str::<Value>(&text)
+                        .map_err(|e| IdeError::new(ide_core::error::ErrorKind::Protocol, format!("{}: {e}", def.url)))
+                });
+            match fetched {
+                Ok(meta) => {
+                    let parsed = parse_remote_choices(&meta, def);
+                    if parsed.is_empty() { fallback_choices(&def.fallback) } else { parsed }
+                }
+                Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || cancel.is_cancelled() => {
+                    return Err(IdeError::cancelled());
+                }
+                Err(_) => fallback_choices(&def.fallback),
             }
-            Err(_) => fallback_choices(&def.fallback),
         };
         let default = options.first().map(|o| o.value.clone()).unwrap_or_default();
         out.push(Field {
@@ -475,7 +510,7 @@ pub(crate) fn remote_fields(defs: &[RemoteFieldDef], cancel: &CancellationToken)
             remember: def.remember,
         });
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -626,5 +661,11 @@ mod tests {
         let choices = parse_remote_choices(&payload, &def);
         let values: Vec<&str> = choices.iter().map(|c| c.value.as_str()).collect();
         assert_eq!(values, ["v2", "v3", "v1"]);
+
+        // Cancelled token propagates cancellation instead of returning fallback success.
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err = remote_fields(&[def], None, &cancel).unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
     }
 }
