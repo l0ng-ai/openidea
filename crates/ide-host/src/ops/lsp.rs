@@ -866,6 +866,7 @@ fn map_revision_references(refs: &mut References, revision: &str, working: &str,
 /// the file already read that way. The working document not being open leaves
 /// nothing to swap and no results; the ordinary path would only ask the servers
 /// with a URI they reject.
+#[allow(clippy::too_many_arguments)]
 async fn revision_references(
     host: &Host,
     window: &str,
