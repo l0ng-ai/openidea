@@ -818,7 +818,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("real")).unwrap();
-        let link = root.join("new/link");
+        // Joined part by part: `mklink` reads a `/` in a Windows path as a switch.
+        let link = root.join("new").join("link");
         std::fs::create_dir_all(root.join("new")).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("real"), &link).unwrap();
