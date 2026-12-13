@@ -1003,7 +1003,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       });
       return true;
     case "openWebTab": {
-      upsertWebTab(e.pluginId, e.tab);
+      upsertWebTab(e.pluginId, e.tab, e.iconSvg);
       const edge =
         e.tab.placement === "splitLeft"
           ? "left"
@@ -1031,7 +1031,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     }
     case "updateWebTab":
-      patchWebTab(e.pluginId, e.tabId, e.key, e.patch);
+      patchWebTab(e.pluginId, e.tabId, e.key, e.patch, e.iconSvg);
       return true;
     case "closeWebTab":
       void maybeEditorService()?.closeInput?.(webTabInputKey(e.pluginId, e.tabId, e.key));
