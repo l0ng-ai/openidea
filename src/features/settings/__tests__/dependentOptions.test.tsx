@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useProject } from "@/platform/project";
 import { PageContext } from "../components/context";
 import { DEFAULT_SETTINGS } from "../model/schema";
-import { openSettings } from "../model/staging";
+import { openSettings, stagedValue, useSettingsDialog } from "../model/staging";
 import { MCP_SERVER_PAGE } from "../pages/mcpServer";
 import { BEHAVIOR_PAGES } from "../pages/behavior";
 import { OptionsPage } from "../pages/OptionsPage";
@@ -120,5 +120,41 @@ describe("dependent options of a checkbox", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Use project colors in main toolbar" }));
     expect(slider).toBeDisabled();
     expect(input).toBeDisabled();
+  });
+
+  it("shows the sticky folders toggle and row count", () => {
+    const appearance = BEHAVIOR_PAGES.find((p) => p.id === "appearance")!;
+    expect(pageLabels(appearance.id)).toEqual(
+      expect.arrayContaining(["Show sticky folders while scrolling", "Maximum number of folders"]),
+    );
+
+    const settings = structuredClone(DEFAULT_SETTINGS);
+    useProject.setState({ settings, project: null });
+    openSettings(appearance.id);
+    render(
+      <PageContext.Provider value={APPEARANCE_CONTEXT}>
+        <OptionsPage spec={appearance} />
+      </PageContext.Provider>,
+    );
+
+    const toggle = screen.getByRole("checkbox", { name: "Show sticky folders while scrolling" });
+    const input = screen.getByRole("textbox", { name: "Maximum number of folders" });
+    expect(toggle).not.toBeChecked();
+    expect(input).toBeDisabled();
+    expect(input).toHaveValue("5");
+
+    fireEvent.click(toggle);
+    expect(input).toBeEnabled();
+
+    fireEvent.change(input, { target: { value: "8" } });
+    fireEvent.blur(input);
+    expect(stagedValue(useSettingsDialog.getState(), "global", "appearance.treeStickyScrollMaxRows")).toBe(8);
+
+    fireEvent.change(input, { target: { value: "21" } });
+    fireEvent.blur(input);
+    expect(input).toHaveValue("8");
+    fireEvent.change(input, { target: { value: "0" } });
+    fireEvent.blur(input);
+    expect(input).toHaveValue("8");
   });
 });

@@ -520,7 +520,7 @@ impl Shim {
         cmd.current_dir(&self.config.cwd)
             .envs(ide_core::process::shell_env_in(&self.config.cwd))
             .envs(self.config.env.iter().map(|(key, value)| (key, value)));
-        ide_core::process::prepare(&mut cmd);
+        ide_core::process::prepare_tool(&mut cmd, None);
         let out = cmd.arg("--version").output().ok()?;
         let text = ide_core::output_encoding::decode_tool_output(&out.stdout);
         text.split_whitespace().next().filter(|v| out.status.success() && !v.is_empty()).map(str::to_owned)

@@ -735,6 +735,9 @@ function paintBlocks(
   });
 }
 
+const noTheme = () => "";
+const noSubscription = () => () => {};
+
 export function Markdown({
   text,
   streaming = false,
@@ -770,8 +773,14 @@ export function Markdown({
   const paintedScope = useRef(`${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`);
   /** The last drawing of each mermaid block, stood in while a changed one renders. */
   const diagrams = useRef<Node[]>([]);
-  // Diagrams are drawn in the active theme's colours: a theme change redraws them.
-  const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
+  // Only diagrams need redrawing on theme changes. Reading computed styles while
+  // mounting every reply in a long history forces repeated style recalculation.
+  const mayHaveDiagram = /mermaid/i.test(text);
+  const theme = useSyncExternalStore(
+    mayHaveDiagram ? subscribeTheme : noSubscription,
+    mayHaveDiagram ? themeKey : noTheme,
+    noTheme,
+  );
   useLayoutEffect(() => {
     images.current.onLoaded = onDiagramDrawn;
   }, [onDiagramDrawn]);
