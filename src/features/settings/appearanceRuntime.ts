@@ -118,9 +118,11 @@ export function applyBackgroundImage(bg: BackgroundImageValid, root: HTMLElement
     bgPath = "";
     bgLoad++;
     for (const name of [...BG_VARS, ...BG_LAYOUT_VARS]) root.style.removeProperty(name);
+    delete root.dataset.backgroundImageScope;
     setBackgroundUrl(root, null);
     return;
   }
+  root.dataset.backgroundImageScope = bg.scope;
   const fill = FILLS[bg.fill];
   root.style.setProperty("--background-image-opacity", String(bg.opacity / 100));
   root.style.setProperty("--background-image-size", fill.size);
