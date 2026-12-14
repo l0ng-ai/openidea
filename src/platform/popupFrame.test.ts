@@ -85,7 +85,7 @@ it("routes replies and transferables through the popup's own helper and switches
   const docked = vi.spyOn(guest.contentWindow!, "postMessage").mockImplementation(() => {});
   const message = { tag: "openidea-view", text: "docked" };
   postToFrame(guest, message);
-  expect(docked).toHaveBeenLastCalledWith(message, "*", []);
+  expect(docked).toHaveBeenLastCalledWith(message, "*");
 
   doc.body.append(guest);
   const detached = vi.spyOn(guest.contentWindow!, "postMessage").mockImplementation(() => {});
@@ -107,7 +107,7 @@ it("routes replies and transferables through the popup's own helper and switches
   document.body.append(guest);
   const redocked = vi.spyOn(guest.contentWindow!, "postMessage").mockImplementation(() => {});
   postToFrame(guest, message);
-  expect(redocked).toHaveBeenLastCalledWith(message, "*", []);
+  expect(redocked).toHaveBeenLastCalledWith(message, "*");
   expect(guest.getAttribute("sandbox")).toBe("allow-scripts");
 });
 

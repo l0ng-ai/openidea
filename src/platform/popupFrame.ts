@@ -69,8 +69,10 @@ export function bindFrameMessages(
 export function postToFrame(frame: HTMLIFrameElement | null, message: unknown, transfer: Transferable[] = []): void {
   if (!frame?.isConnected) return;
   const host = frame.ownerDocument.defaultView as PopupWindow | null;
-  if (host === window) frame.contentWindow?.postMessage(message, "*", transfer);
-  else host?.__openideaToolWindowBridge?.post(frame, message, transfer);
+  if (host === window) {
+    if (transfer.length) frame.contentWindow?.postMessage(message, "*", transfer);
+    else frame.contentWindow?.postMessage(message, "*");
+  } else host?.__openideaToolWindowBridge?.post(frame, message, transfer);
 }
 
 /** Preserve a plugin's transient state while its current parent can still exchange messages with it. */

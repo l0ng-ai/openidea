@@ -36,7 +36,6 @@ describe("html bodies in the app", () => {
         expect(post).toHaveBeenCalledWith(
           { tag: FRAME_TAG, document: expect.stringContaining("<p>chart</p><script>draw()</script>") },
           "*",
-          [],
         );
       });
       const documentCall = post.mock.calls.find(([message]) => typeof message?.document === "string")!;
