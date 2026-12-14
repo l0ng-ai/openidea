@@ -27,6 +27,7 @@ mod gradle_linkage;
 mod groovy_excluded_classpath;
 mod ij_svn_roots;
 mod ilspy;
+mod java_analyzer_encoding;
 mod java_build;
 mod jdtls_excluded_checkout;
 mod light_edit;
@@ -38,6 +39,7 @@ mod nav_inheritance;
 #[cfg(windows)]
 mod network_images;
 mod open_project;
+mod plugin_agent_limits;
 mod plugin_clipboard;
 mod plugin_code_semantics;
 mod plugin_commit;

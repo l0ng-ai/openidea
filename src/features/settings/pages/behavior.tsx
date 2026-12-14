@@ -23,6 +23,7 @@ import { useLabelMatch, useSearchQuery, useSetting } from "../components/context
 import {
   IDLE_LIMITS,
   PROJECT_COLOR_STRENGTH,
+  TREE_STICKY_MAX_ROWS,
   type Antialiasing,
   type BackgroundImageAnchor,
   type BackgroundImageFill,
@@ -387,6 +388,39 @@ function ProjectColorsOption() {
   );
 }
 
+/**
+ * The sticky folders switch and the most folders the stack holds.
+ */
+function TreeStickyOption() {
+  const [on, setOn] = useSetting<boolean>("appearance.treeStickyScroll");
+  const [maxRows, setMaxRows] = useSetting<number>("appearance.treeStickyScrollMaxRows");
+  const id = useId();
+  return (
+    <>
+      <Toggle
+        label="Show sticky folders while scrolling"
+        hint="Folders that contain the top row stay pinned in the Project view"
+        checked={on}
+        onChange={setOn}
+      />
+      <Indented>
+        <Row label="Maximum number of folders" htmlFor={id} disabled={!on}>
+          <NumberInput
+            id={id}
+            value={maxRows}
+            min={TREE_STICKY_MAX_ROWS.min}
+            max={TREE_STICKY_MAX_ROWS.max}
+            integer
+            disabled={!on}
+            aria-label="Maximum number of folders"
+            onChange={setMaxRows}
+          />
+        </Row>
+      </Indented>
+    </>
+  );
+}
+
 /** The project window switchers side by side: the top tab row and the left sidebar rail. */
 function ProjectWindowToggles() {
   return (
@@ -425,6 +459,7 @@ function UiOptionsGrid() {
             label="Use smaller indents in trees"
             hint="Project, Structure, Commit and other tool window trees indent less per level"
           />
+          <TreeStickyOption />
           <BoundToggle k="appearance.menuIcons" label="Display icons in menu items" />
           {supportsMnemonics && <BoundToggle k="appearance.menuMnemonics" label="Enable mnemonics in menu" />}
           <BoundToggle
@@ -1078,6 +1113,8 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Enable mnemonics in menu",
               "Use smaller indents in trees",
               "tree indent",
+              "Show sticky folders while scrolling",
+              "Maximum number of folders",
             ],
             component: UiOptionsGrid,
           },

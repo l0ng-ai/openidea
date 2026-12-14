@@ -1,4 +1,4 @@
-package openidea:plugin@1.23.0;
+package openidea:plugin@1.24.0;
 
 /// Workbench events, delivered in batches to `event-handler.handle`.
 interface events {
@@ -56,6 +56,8 @@ interface events {
     /// redefined, `error` the failure message when the reload failed (or the "JVM contains
     /// obsolete methods" note), so an agent plugin refreshes that JVM without redefining the
     /// classes again.
+    /// API 1.24 also delivers `agent-limits-changed` (JSON {provider}) through `other` when
+    /// an agent provider's cached usage limits change or are cleared; it requires `agents.limits`.
     /// Kinds: `file-opened`, `file-saved`, `document-changed` (versioned UTF-16
     /// replacements from explicit path subscriptions), `websocket-ready`
     /// (a host-owned connection has messages to drain), `caret-moved`, `files-changed` (batched disk changes
@@ -63,10 +65,11 @@ interface events {
     /// changed), `vcs-changed` (a repository's state changed: commit,
     /// checkout, fetch…), `action-performed` (an IDE action ran),
     /// `project-closed` (a project closed), `project-tree-expanded` (Project tree folders expanded),
-    /// `run-started`, `run-exited`, `java-classes-redefined` (Java HotSwap reloaded classes), and
+    /// `run-started`, `run-exited`, `java-classes-redefined` (Java HotSwap reloaded classes),
+    /// `agent-limits-changed` (an agent provider's usage limits changed or were cleared), and
     /// `scheduled` (the `on-schedule` period elapsed); later IDEs add more,
     /// and an IDE that doesn't know one fails with `invalid`.
-    /// Requires `events` (`events.input` for `action-performed`).
+    /// Requires `events` (`events.input` for `action-performed`, `agents.limits` for `agent-limits-changed`).
     subscribe: func(kind: string) -> result<_, error>;
     /// Options for file path subscriptions (API 1.18).
     record subscription-options {

@@ -187,13 +187,21 @@ fn run_with_env_capture(
     } else {
         Command::new(&program)
     };
-    command.args(args).current_dir(cwd).envs(env).envs(encoding.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null());
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    // Its own group: `mvnw` / `gradlew` start the JVM as a child, and cancelling kills both.
-    ide_core::process::prepare(ide_core::process::own_group(&mut command));
+    command.args(args).current_dir(cwd);
     if clear_env {
+        ide_core::process::prepare(&mut command);
         command.env_clear().envs(env).envs(encoding.env);
+        #[cfg(windows)]
+        ide_core::process::prepare_windows_path(&mut command, false);
+    } else {
+        command.envs(env).envs(encoding.env);
+        ide_core::process::prepare_tool(&mut command, Some(cancel));
     }
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    // Its own group: `mvnw` / `gradlew` start the JVM as a child, and cancelling kills both.
+    ide_core::process::own_group(&mut command).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child =
         command.spawn().map_err(|e| IdeError::unavailable(format!("cannot start {}: {e}", program.display())))?;
     let (tx, rx) = line_queue();

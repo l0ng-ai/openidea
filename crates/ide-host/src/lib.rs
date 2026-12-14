@@ -113,7 +113,7 @@ pub struct Host {
     pub(crate) subversion: Option<bool>,
     pub(crate) mcp_executable: Arc<RwLock<Option<PathBuf>>>,
     pub mcp: mcp::McpService,
-    plugin_host: RwLock<std::sync::Weak<plugins::PluginHost>>,
+    plugin_host: Arc<RwLock<std::sync::Weak<plugins::PluginHost>>>,
     /// Every `Diagnostics` event the host ever emitted, per file and producer:
     /// the snapshot plugins read (`problems`), independent of windows and reports.
     pub diagnostics: Arc<diagnostics_store::DiagnosticsStore>,
@@ -331,7 +331,7 @@ impl Host {
         let automations = automations::AutomationService::new(&data_dir, boot_override);
         let global_sink = (sink_for)("main");
         let host = Self {
-            plugin_host: RwLock::default(),
+            plugin_host: Arc::default(),
             local_desktop: false,
             local_database_tunnels: false,
             vcs_providers: Vec::new(),
@@ -710,6 +710,11 @@ impl Host {
             plugins.set_active_file(window, None, None);
         }
         self.terminals.drop_viewer(window);
+        // A disappearing window may not have closed its individual notebook tabs.
+        let (notebooks, views, leaving) = (project.notebooks.clone(), project.views.clone(), window.to_owned());
+        self.runtime.spawn(async move {
+            notebooks.close_window(&leaving, &views).await;
+        });
         // What the window started for itself (a plugin's PTYs) ends with its view.
         let own = self.terminals.detach_key(window);
         if !own.is_empty() {

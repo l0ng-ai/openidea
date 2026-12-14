@@ -20,6 +20,11 @@ vi.mock("@/platform/ipc", async (original) => {
       vcsBranchInfo: () => ok({ upstream: null }),
       vcsConfigGet: () => ok(null),
       vcsCommitFiles: () => ok([{ path: "src/a.ts", kind: "modified", oldPath: null }]),
+      vcsCommitsChanges: () =>
+        ok([
+          { path: "src/old.ts", kind: "modified", oldPath: null, before: "base", after: "tip" },
+          { path: "src/other.ts", kind: "modified", oldPath: null, before: "base", after: "tip" },
+        ]),
       vcsLogDetails: () => api.details(),
       vcsInvalidateLogSignatures: (...args: unknown[]) => api.invalidate(...args),
       vcsLogDetailsBatch: async (_repo: string, ids: string[]) => ({
@@ -622,6 +627,24 @@ describe("commit details", () => {
     });
     expect(await screen.findByText("Full body loaded on demand")).toBeInTheDocument();
     expect(screen.getByText(/Signature.*Verified/)).toBeInTheDocument();
+  });
+
+  it("keeps the file when both selected history commits predate its rename", async () => {
+    const commits = [c("tip", ["middle"]), c("middle", ["base"])].map((revision) => ({
+      ...revision,
+      repo: "/repo",
+      historyPath: "src/old.ts",
+    }));
+    useGitLog.setState({
+      commits,
+      selected: commitKey(commits[0]!),
+      selection: commits.map(commitKey),
+      filters: { ...emptyFilters(), path: "/repo/src/new.ts" },
+    });
+    useLogOptions.setState({ showOnlyAffected: true });
+    render(<CommitDetails commits={commits} />);
+    expect(await screen.findByText("old.ts")).toBeInTheDocument();
+    expect(screen.queryByText("other.ts")).toBeNull();
   });
 
   it("compares real merge parents and retains renamed files under affected-path filtering", async () => {

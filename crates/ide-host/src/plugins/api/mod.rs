@@ -100,6 +100,14 @@ pub trait PluginWorkspace: Send + Sync {
     ) -> Result<String, HostError> {
         Err(HostError::Failed("agent task unavailable".into()))
     }
+    /// Latest usage-limit windows reported by `provider` for the configured account (API 1.24).
+    fn agent_usage_limits(
+        &self,
+        _client: Option<&str>,
+        _provider: &str,
+    ) -> Result<Vec<ide_plugin::AgentUsageLimit>, HostError> {
+        Ok(Vec::new())
+    }
 
     /// Roots of the open projects.
     fn projects(&self) -> Vec<PathBuf>;
@@ -2620,6 +2628,16 @@ impl HostApi for PluginApi {
             .sink
             .emit(Some(client), PluginEvent::OpenAgentTask { task_id: task_id.clone(), prompt: prompt.to_owned() });
         Ok(task_id)
+    }
+    fn agent_usage_limits(
+        &self,
+        client: Option<&str>,
+        provider: &str,
+    ) -> Result<Vec<ide_plugin::AgentUsageLimit>, HostError> {
+        let Some(ws) = self.shared.workspace() else {
+            return Ok(Vec::new());
+        };
+        ws.agent_usage_limits(client, provider)
     }
     fn console_rules(&self, rules: Vec<ide_plugin::ConsoleRule>) -> Result<(), HostError> {
         let rules = super::console_rules::normalize(rules).map_err(HostError::Invalid)?;
