@@ -320,7 +320,8 @@ it("counts untitled buffers when leaving a project another window keeps open", a
     shared.d.projectShared = vi.fn(async () => true);
     await expect(confirmLeave(shared.d, "openidea", true)).resolves.toBe(false);
     expect(shared.asked[0]?.body).toContain("1");
-    expect(shared.d.saveAll).toHaveBeenCalled();
+    // Untitled buffers are saved too: Save As asks for their paths.
+    expect(shared.d.saveAll).toHaveBeenCalledWith(undefined);
   } finally {
     spy.mockRestore();
   }
