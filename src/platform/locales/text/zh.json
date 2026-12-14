@@ -14119,5 +14119,6 @@
   "1 configuration is already in this list.": "列表中已有 1 个配置。",
   "{existingCount} configurations are already in this list.": "列表中已有 {existingCount} 个配置。",
   "No run configurations found in {file}": "在 {file} 中未找到运行配置",
-  "No new run configurations from {file}": "没有来自 {file} 的新运行配置"
+  "No new run configurations from {file}": "没有来自 {file} 的新运行配置",
+  "Editor view": "编辑器视图"
 }
