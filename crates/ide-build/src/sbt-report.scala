@@ -1,14 +1,12 @@
 import sbt._, Keys._, sbt.plugins.JvmPlugin
-import sbt.librarymanagement.{Configuration, ModuleID, UpdateReport}
+import sbt.librarymanagement.{ModuleID, UpdateReport}
 
 // The report plugin OpenIDEA adds to a build's definition (from a temporary folder, through
 // `--addPluginSbtFile`) while an sbt import runs. The keys live in a package object so the
 // command parser can resolve them. Every project gets a structure line and a dependency line
 // (allRequirements), and the build-level `openideaReport` prints the lines of all projects of
 // the build, aggregated by the root or not (as IntelliJ's structure extractor does), without
-// compiling anything. The structure line also lists the project's test tasks — the test task of
-// every configuration that is or extends `test`, as a task path scoped with the configuration's
-// identifier (`Test/testOnly`, `MyIT/testOnly` for a custom `myit` configuration).
+// compiling anything. The structure line also lists the project's own scoped testOnly tasks.
 package object openidea {
   val openideaReportLine = taskKey[String]("this project's structure line")
   val openideaDepsLine = taskKey[String]("this project's dependency line")
@@ -38,11 +36,6 @@ object OpenIdeaReport extends AutoPlugin {
     out
   }
 
-  // A configuration is a test one when it is `test` or extends one (a custom configuration
-  // like an IntegrationTest usually extends `test`); sbt's configuration graph is acyclic.
-  private def isTestConfig(config: Configuration): Boolean =
-    config.name == "test" || config.extendsConfigs.exists(isTestConfig)
-
   override def projectSettings = Seq(
     openideaReportLine := {
       val id = quoted(thisProject.value.id)
@@ -54,13 +47,18 @@ object OpenIdeaReport extends AutoPlugin {
       val mainRes = json((Compile / unmanagedResourceDirectories).value)
       val testRes = json((Test / unmanagedResourceDirectories).value)
       val tgt = quoted(target.value.getAbsolutePath)
-      // The test task of every configuration that is or extends `test`, as a task path scoped
-      // with the configuration's identifier. The configurations are evaluated per configuration
-      // scope, since sbt defines a project's keys only in the standard scopes.
+      // A configuration extending Test can delegate testOnly to Test. Inspect the exact
+      // scope without running the task, including tasks installed on non-Test configurations.
+      val data = settingsData.value
+      val projectRef = thisProjectRef.value
       val testTasks = configuration.?.all(ScopeFilter(configurations = inAnyConfiguration)).value
         .flatten
-        .filter(isTestConfig)
+        .filter { c =>
+          val scope = Scope(Select(projectRef), Select(ConfigKey(c.name)), Zero, Zero)
+          data.getDirect(scope, testOnly.key).isDefined
+        }
         .map(c => s"${c.id}/testOnly")
+        .distinct
         .sorted
         .map(quoted)
         .mkString("[", ",", "]")

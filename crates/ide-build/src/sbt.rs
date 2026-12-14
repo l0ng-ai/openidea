@@ -315,7 +315,7 @@ pub struct ReportedSbtProject {
     #[serde(default)]
     pub test_res: Vec<String>,
     /// The project's test tasks as task paths scoped with the configuration's identifier
-    /// (`Test/testOnly`, and `MyIT/testOnly` for a custom configuration extending `test`);
+    /// (`Test/testOnly`, and `MyIT/testOnly` for a custom configuration with test settings);
     /// empty in caches from before they were read.
     #[serde(default)]
     pub test_tasks: Vec<String>,

@@ -130,7 +130,8 @@ pub fn apply_sbt_cache(root: &Path, cache_dir: &Path, build: &mut crate::sbt::Sb
     build.synced_at = Some(cache.at_ms);
     // A successful sync from before the projects reported their test tasks has not seen which
     // task runs a custom configuration's tests, so it offers a reload.
-    build.stale = cache.hash != hash_sbt_files(&crate::sbt::build_files(&root.join(&build.dir))) || !cache.test_tasks;
+    build.stale = cache.hash != hash_sbt_files(&crate::sbt::build_files(&root.join(&build.dir)))
+        || (cache.error.is_none() && !cache.test_tasks);
 }
 
 /// The projects of the last sbt sync of `cache_dir`, memoised on the cache file's mtime and
@@ -1900,7 +1901,14 @@ mod tests {
         let root = dunce::canonicalize(temp.path()).unwrap();
         let files = [
             ("project/build.properties", "sbt.version=1.10.7\n"),
-            ("build.sbt", "lazy val MyIT = config(\"myit\").extend(Test)\nlazy val core = project.configs(MyIT)\n"),
+            (
+                "build.sbt",
+                "lazy val MyIT = config(\"myit\").extend(Test)\n\
+                 lazy val Alias = config(\"alias\").extend(Test)\n\
+                 lazy val Checks = config(\"checks\").extend(Runtime)\n\
+                 lazy val core = project.configs(MyIT, Alias, Checks)\n\
+                 .settings(inConfig(MyIT)(Defaults.testSettings), inConfig(Checks)(Defaults.testSettings))\n",
+            ),
         ];
         for (rel, text) in files {
             let path = root.join(rel);
@@ -1916,7 +1924,13 @@ mod tests {
         let projects = reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""));
         let core = projects.iter().find(|p| p.id == "core").expect("core reported");
         // The configuration's identifier scopes the task path, as sbt's shell resolves it.
-        assert_eq!(core.test_tasks, ["MyIT/testOnly", "Test/testOnly"], "core reported {:?}", core.test_tasks);
+        // Alias delegates to Test. Checks defines its own task despite extending Runtime.
+        assert_eq!(
+            core.test_tasks,
+            ["Checks/testOnly", "MyIT/testOnly", "Test/testOnly"],
+            "core reported {:?}",
+            core.test_tasks
+        );
         for p in projects.iter().filter(|p| p.id != "core") {
             assert_eq!(p.test_tasks, ["Test/testOnly"], "{} reported {:?}", p.id, p.test_tasks);
         }
@@ -2109,6 +2123,9 @@ mod tests {
         old.test_tasks = false;
         write_cache(&dir, SBT_CACHE, &old).unwrap();
         assert!(state().1, "a cache from before the test tasks were read is stale");
+        old.error = Some("build failed".into());
+        write_cache(&dir, SBT_CACHE, &old).unwrap();
+        assert!(!state().1, "a failed sync waits for a build edit before offering another reload");
     }
 
     #[cfg(unix)]
