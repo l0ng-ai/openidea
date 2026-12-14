@@ -485,7 +485,7 @@ mod imp {
             let _ = unsafe { builder.AddFontFile(&file) };
         }
         let set = unsafe { builder.CreateFontSet() }.ok()?;
-        unsafe { factory3.CreateFontCollectionFromFontSet(&set) }.ok()
+        unsafe { factory3.CreateFontCollectionFromFontSet(&set) }.ok().map(Into::into)
     }
 
     #[cfg(test)]
