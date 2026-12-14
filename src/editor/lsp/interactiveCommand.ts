@@ -1,9 +1,12 @@
-import type { CodeAction, CommandForm, FormAnswer, IdeError } from "@/bindings";
+import type { CodeAction, CommandForm, FormAnswer, FormField, FormFieldType, IdeError } from "@/bindings";
 import { commands, IpcError, nextRequestId } from "@/platform/ipc";
 import { editorService } from "@/workbench/contributions";
-import { promptInput } from "@/workbench/inputDialogs";
+import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { ask } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
+import { choosePath } from "@/platform/choosePath";
+
+import { ipcPath, pathToFileUri } from "@/platform/paths";
 import { lspRequest } from "./lsp";
 
 type Result<T> = { status: "ok"; data: T } | { status: "error"; error: IdeError };
@@ -40,6 +43,147 @@ async function request<T>(title: string, run: (id: number) => Promise<Result<T>>
   }
 }
 
+/** The field's `default`/`formAnswers` value as the picker's initial item, or null. */
+function initialOf(form: CommandForm, field: FormField): string | null {
+  return form.formAnswers.find((a) => a.id === field.id)?.value ?? field.default ?? null;
+}
+
+/**
+ * The entries of a lazyEnum field for `query` (`interactive/listEnum`), fetched through the
+ * interactive server of the document. An unreachable server resolves empty rather than failing
+ * the dialog; a cancelled one stops the fetch quietly.
+ */
+async function fetchEnumEntries(
+  title: string,
+  doc: number,
+  server: number,
+  type: Extract<FormFieldType, { kind: "lazyEnum" }>,
+  query: string,
+  signal: AbortSignal,
+): Promise<{ key: string; label: string; description?: string | null }[]> {
+  try {
+    const entries = await request(
+      title,
+      (r) =>
+        commands.lspResolveEnum(r, doc, server, {
+          source: type.source,
+          config: type.config ?? null,
+          query,
+        }),
+      signal,
+    );
+    return entries.map((e) => ({ key: e.value, label: e.description || e.value }));
+  } catch (e) {
+    if (e instanceof IpcError && e.kind === "cancelled") throw e;
+    return [];
+  }
+}
+
+/** A file or directory the field asks for, as the document URI the server expects. Null when cancelled. */
+async function pickFileUri(field: FormField, type: Extract<FormFieldType, { kind: "file" }>): Promise<string | null> {
+  const FILE = 1;
+  const DIRECTORY = 2;
+  const directory = !(type.type & FILE) && !!(type.type & DIRECTORY);
+  const picked = await choosePath({
+    directory,
+    title: field.description,
+    filters: !directory && type.filters?.length ? [{ name: field.description, extensions: type.filters }] : undefined,
+  });
+  return picked ? pathToFileUri(ipcPath(picked)) : null;
+}
+
+/**
+ * One answer for `field` of `form`: the input kind's own control (text field, picker, file
+ * chooser) with the server's validation. Re-asks while the server rejects the answer; null
+ * when the user cancels.
+ */
+async function collectAnswer(
+  title: string,
+  doc: number,
+  server: number,
+  form: CommandForm,
+  field: FormField,
+): Promise<{ form: CommandForm; value: string } | null> {
+  const type = field.type;
+  const submit = async (value: string, signal?: AbortSignal): Promise<CommandForm | null> => {
+    const answers = form.formAnswers.filter((a) => a.id !== field.id);
+    answers.push({ id: field.id, value });
+    return request(title, (r) => commands.lspResolveCommand(r, doc, server, form.command, answers), signal);
+  };
+  if (type.kind === "string") {
+    let next: CommandForm | null = form;
+    const value = await promptInput({
+      title: field.description,
+      label: field.description,
+      initial: initialOf(form, field) ?? "",
+      error: field.error ?? undefined,
+      validate: (v) => (field.required && !v.trim() ? tx("Value must not be empty") : null),
+      submit: async (value, signal) => {
+        next = await submit(value, signal);
+        return next?.formFields.find((f) => f.id === field.id)?.error ?? null;
+      },
+    });
+    return value !== null && next ? { form: next, value } : null;
+  }
+  let error = field.error ?? null;
+  // The last answer the server rejected, so the file correction round can pre-fill it.
+  let correction: string | null = null;
+  for (;;) {
+    let value: string | null = null;
+    if (type.kind === "enum") {
+      const items = type.entries.map((e: { value: string; description: string }) => ({
+        key: e.value,
+        label: e.description || e.value,
+      }));
+      const picked =
+        // oxlint-disable-next-line no-await-in-loop -- a rejected answer re-asks the same field; the next round only exists after this one is validated
+        await pickItems({
+          title: field.description,
+          items,
+          multiple: false,
+          filter: true,
+          error: error ?? undefined,
+          verbatim: true,
+        });
+      value = picked?.[0] ?? null;
+    } else if (type.kind === "lazyEnum") {
+      // oxlint-disable-next-line no-await-in-loop -- the correction round re-asks after the server rejects this answer
+      const chosen = await pickItems({
+        title: field.description,
+        items: [],
+        multiple: false,
+        verbatim: true,
+        error: error ?? undefined,
+        fetch: (query, signal) => fetchEnumEntries(title, doc, server, type, query, signal),
+      });
+      value = chosen?.[0] ?? null;
+    } else if (type.kind === "file") {
+      value = error
+        ? // A rejected URI is corrected as text; the picker cannot show the server's error.
+          // oxlint-disable-next-line no-await-in-loop -- the correction round re-asks after the server rejects this answer
+          await promptInput({
+            title: field.description,
+            label: field.description,
+            initial: correction ?? initialOf(form, field) ?? "",
+            error,
+            validate: (v) => (field.required && !v.trim() ? tx("Value must not be empty") : null),
+          })
+        : // oxlint-disable-next-line no-await-in-loop -- the correction round re-asks after the server rejects this answer
+          await pickFileUri(field, type);
+    }
+    if (value === null) return null;
+    // oxlint-disable-next-line no-await-in-loop -- the validation answers the round's prompt; the loop only continues on a rejection
+    const next = await submit(value);
+    if (!next) return null;
+    error = next.formFields.find((f) => f.id === field.id)?.error ?? null;
+    if (!error) return { form: next, value };
+    // The server still asks this field (an invalid answer): the form holds the correction round.
+    if (!next.formFields.some((f) => f.id === field.id)) return { form: next, value };
+    form = next;
+    correction = value;
+  }
+}
+
 /** Interactive resolution starts on invocation only, never while rendering a preview. */
 export async function runInteractiveCodeAction(doc: number, selected: CodeAction): Promise<boolean> {
   let action = selected;
@@ -54,27 +198,10 @@ export async function runInteractiveCodeAction(doc: number, selected: CodeAction
     while (form?.formFields.length) {
       const current: CommandForm = form;
       const field = current.formFields[0]!;
-      let next: CommandForm | null = current;
       // oxlint-disable-next-line no-await-in-loop -- each prompt's answers feed the next form request; user prompts must be sequential
-      const value = await promptInput({
-        title: field.description,
-        label: field.description,
-        initial: current.formAnswers.find((a) => a.id === field.id)?.value ?? field.default ?? "",
-        error: field.error ?? undefined,
-        validate: (v) => (field.required && !v.trim() ? tx("Value must not be empty") : null),
-        submit: async (value, signal) => {
-          const submitted = current.formAnswers.filter((a) => a.id !== field.id);
-          submitted.push({ id: field.id, value });
-          next = await request(
-            action.title,
-            (r) => commands.lspResolveCommand(r, doc, action.server, current.command, submitted),
-            signal,
-          );
-          return next?.formFields.find((f) => f.id === field.id)?.error ?? null;
-        },
-      });
-      if (value === null) return false;
-      form = next;
+      const collected = await collectAnswer(action.title, doc, action.server, current, field);
+      if (!collected) return false;
+      form = collected.form;
     }
     if (form) {
       answers = form.formAnswers;

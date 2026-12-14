@@ -67,7 +67,7 @@ X-API-KEY: {{{{api_key}}}}
 "#
     );
     let file = dir.path().join("api.http");
-    let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(dir.path()), env: Some("dev") };
+    let input = RunInput::new(&text, 0, Some(&file), Some(dir.path()), Some("dev"));
     let (exchange, _) =
         tokio::time::timeout(Duration::from_secs(5), ide_http::run(input, &HashMap::new(), &CancellationToken::new()))
             .await
@@ -86,7 +86,7 @@ async fn a_script_error_sends_nothing_and_records_no_history() {
     let history = History::new(dir.path().join("history"));
     let text = format!("< {{%\nclient.log(\"secret\");\nthrow new Error(\"no key\");\n%}}\nGET http://{addr}/nope\n");
     let file = dir.path().join("a.http");
-    let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(dir.path()), env: None };
+    let input = RunInput::new(&text, 0, Some(&file), Some(dir.path()), None);
     match ide_http::run(input, &HashMap::new(), &CancellationToken::new()).await {
         Ok((exchange, _)) => {
             history.add(&exchange).unwrap();
@@ -111,7 +111,7 @@ fn a_script_file_outside_the_project_or_missing_is_one_message() {
     let file = root.join("a.http");
     let check = |script: &str| {
         let text = format!("< {{%\nclient.log(\"ran\");\n%}}\n< {script}\nGET http://localhost/\n");
-        let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(&root), env: None };
+        let input = RunInput::new(&text, 0, Some(&file), Some(&root), None);
         match ide_http::prepare_run(&input, &HashMap::new(), &CancellationToken::new()) {
             Err(error) => error,
             Ok(_) => panic!("expected a path error"),
@@ -133,7 +133,7 @@ fn a_variable_in_the_script_path_is_an_error_and_the_script_does_not_run() {
     std::fs::create_dir_all(&root).unwrap();
     let text = "< {%\nclient.log(\"ran\");\n%}\n< {{dir}}/sign.js\nGET http://localhost/\n";
     let file = root.join("a.http");
-    let input = RunInput { text, index: 0, file: Some(&file), root: Some(&root), env: None };
+    let input = RunInput::new(text, 0, Some(&file), Some(&root), None);
     let err = match ide_http::prepare_run(&input, &HashMap::new(), &CancellationToken::new()) {
         Err(error) => error,
         Ok(_) => panic!("expected a path error"),
@@ -155,7 +155,7 @@ async fn stop_during_a_loop_cancels_before_500ms_with_no_connection() {
         tokio::time::sleep(Duration::from_millis(50)).await;
         cancel_task.cancel();
     });
-    let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(dir.path()), env: None };
+    let input = RunInput::new(&text, 0, Some(&file), Some(dir.path()), None);
     let started = Instant::now();
     let err = ide_http::run(input, &HashMap::new(), &cancel).await.unwrap_err();
     assert!(started.elapsed() < Duration::from_millis(450), "{:?}", started.elapsed());
@@ -202,7 +202,7 @@ X-Token: {{{{token}}}}
     let file = dir.path().join("a.http");
     let mut globals = HashMap::new();
     let cancel = CancellationToken::new();
-    let first = RunInput { text: &text, index: 0, file: Some(&file), root: Some(dir.path()), env: None };
+    let first = RunInput::new(&text, 0, Some(&file), Some(dir.path()), None);
     let (exchange, delta) =
         tokio::time::timeout(Duration::from_secs(5), ide_http::run(first, &globals, &cancel)).await.unwrap().unwrap();
     let script = exchange.script.as_ref().unwrap();
@@ -211,7 +211,7 @@ X-Token: {{{{token}}}}
     delta.apply(&mut globals);
     assert_eq!(globals.get("token").map(String::as_str), Some("from-handler"));
 
-    let second = RunInput { text: &text, index: 1, file: Some(&file), root: Some(dir.path()), env: None };
+    let second = RunInput::new(&text, 1, Some(&file), Some(dir.path()), None);
     let (exchange, _) =
         tokio::time::timeout(Duration::from_secs(5), ide_http::run(second, &globals, &cancel)).await.unwrap().unwrap();
     assert_eq!(exchange.response.as_ref().map(|response| response.status), Some(200));
@@ -222,7 +222,7 @@ X-Token: {{{{token}}}}
 /// Prepares request `index` of `text`, saved as `a.http` in `dir`.
 fn prepare_in(dir: &std::path::Path, text: &str, index: u32) -> ide_core::IdeResult<ide_http::exec::PreparedRequest> {
     let file = dir.join("a.http");
-    ide_http::prepare(&RunInput { text, index, file: Some(&file), root: Some(dir), env: None }, &HashMap::new())
+    ide_http::prepare(&RunInput::new(text, index, Some(&file), Some(dir), None), &HashMap::new())
 }
 
 fn prepare_error(dir: &std::path::Path, text: &str) -> String {
@@ -257,8 +257,10 @@ fn a_script_block_right_after_the_headers_is_not_executed() {
 
 #[test]
 fn a_script_without_a_request_reports_why_the_file_lists_nothing() {
-    let error = ide_http::parse::requests("###\n< {% client.log(1); %}\n").unwrap_err();
-    assert!(error.message.contains("no request below it (line 2)"), "{}", error.message);
+    for text in ["###\n< {% client.log(1); %}\n", "###\n< {% client.log(1); %}\nrun #login\n"] {
+        let error = ide_http::parse::requests(text).unwrap_err();
+        assert!(error.message.contains("no request below it (line 2)"), "{text}: {}", error.message);
+    }
 }
 
 #[test]
@@ -337,7 +339,8 @@ async fn a_request_that_cannot_be_built_fails_instead_of_becoming_an_exchange() 
     let file = dir.path().join("a.http");
     for request in ["GET http://[invalid", "GET ftp://example.test/", "GET http://127.0.0.1:9/\nX-Bad: a\u{1}b"] {
         let text = format!("< {{% client.global.set(\"nonce\", \"new\"); %}}\n{request}\n");
-        let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(dir.path()), env: None };
+        let input = RunInput::new(&text, 0, Some(&file), Some(dir.path()), None);
+        // A preparation error stops a `run`; a transport error on an exchange would not.
         let Err(error) = ide_http::run(input, &HashMap::new(), &CancellationToken::new()).await else {
             panic!("{request}: became an exchange");
         };
@@ -414,7 +417,7 @@ POST https://example.test/
 {{v}}|{{n}}|{{u}}|{{o}}|{{g}}
 "#;
     let file = dir.path().join("a.http");
-    let input = RunInput { text, index: 0, file: Some(&file), root: Some(dir.path()), env: None };
+    let input = RunInput::new(text, 0, Some(&file), Some(dir.path()), None);
     let run = ide_http::prepare_run(&input, &HashMap::new(), &CancellationToken::new()).unwrap();
     assert_eq!(run.request.body.unwrap().display(), r#"true|||{"a":1}|true"#);
     assert_eq!(run.pre_result.unwrap().logs, ["logged"]);
@@ -478,7 +481,7 @@ fn cancellation_interrupts_native_substitution() {
             text.push_str(&format!("@v{i} = {}\n", format!("{{{{v{}}}}}", i - 1).repeat(20)));
         }
         text.push_str("GET https://example.test/{{v7}}");
-        let input = RunInput { text: &text, index: 0, file: None, root: None, env: None };
+        let input = RunInput::new(&text, 0, None, None, None);
         let _ = send.send(ide_http::prepare_run(&input, &HashMap::new(), &worker).err().map(|e| e.kind));
     });
     std::thread::sleep(Duration::from_millis(10));
@@ -492,7 +495,7 @@ fn large_uploads_are_outside_the_script_budget() {
     let file = dir.path().join("a.http");
     std::fs::File::create(dir.path().join("large")).unwrap().set_len(65 << 20).unwrap();
     let text = "POST https://example.test/\n\n< large";
-    let input = RunInput { text, index: 0, file: Some(&file), root: Some(dir.path()), env: None };
+    let input = RunInput::new(text, 0, Some(&file), Some(dir.path()), None);
     assert!(ide_http::curl(&input, &HashMap::new()).unwrap().contains("@large"));
     ide_http::prepare_run(&input, &HashMap::new(), &CancellationToken::new()).unwrap();
     let err = prepare_error(dir.path(), &format!("< {{% request.body.tryGetSubstituted(); %}}\n{text}"));

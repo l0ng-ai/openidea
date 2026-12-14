@@ -124,6 +124,14 @@ describe("commit plan and rollback with renames", () => {
     expect(rollbackPlan([added], true).discard).toEqual(["/p/added.ts"]);
   });
 
+  it("unstages intent-to-add and edited staged additions without restoring empty or stale index content", () => {
+    const intent = fs("new.ts", { unstaged: "added" });
+    const staged = fs("edited.ts", { staged: "added", unstaged: "modified" });
+    const paths = [intent.path, staged.path];
+    expect(rollbackPlan([intent, staged], false)).toEqual({ unstage: paths, discard: [] });
+    expect(rollbackPlan([intent, staged], true)).toEqual({ unstage: paths, discard: paths });
+  });
+
   it("keeps a Subversion working copy's added file unless asked to delete it (Review #3 High 2)", () => {
     useVcs.setState({ roots: ["/p/app", "/p/wc"], kinds: { "/p/app": "git", "/p/wc": "subversion" } });
     try {
@@ -132,9 +140,13 @@ describe("commit plan and rollback with renames", () => {
       const modified = fs("wc/m.txt", { unstaged: "modified" });
       expect(rollbackPlan([added, modified], false)).toEqual({ unstage: ["/p/wc/new.txt"], discard: ["/p/wc/m.txt"] });
       expect(rollbackPlan([added], true)).toEqual({ unstage: [], discard: ["/p/wc/new.txt"] });
-      // Git's intent-to-add has the same shape and rolls back as before: discarded (PR review).
+      // The same status in Git has an index entry even when the user also wants to delete the file.
       const intent = fs("app/n.ts", { unstaged: "added" });
-      expect(rollbackPlan([intent], false)).toEqual({ unstage: [], discard: ["/p/app/n.ts"] });
+      expect(rollbackPlan([intent, added], false)).toEqual({ unstage: [intent.path, added.path], discard: [] });
+      expect(rollbackPlan([intent, added], true)).toEqual({
+        unstage: [intent.path],
+        discard: [intent.path, added.path],
+      });
     } finally {
       useVcs.setState({ roots: [], kinds: {} });
     }

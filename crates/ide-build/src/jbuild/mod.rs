@@ -970,7 +970,7 @@ fn diagnostic(reply: &Reply) -> Option<BuildMessage> {
 pub enum Target<'p> {
     /// What the launch of the module at this folder runs: its main (or test) classes and the
     /// reactor projects they depend on.
-    Launch { module: &'p Path, test: bool },
+    Launch { module: &'p Path, test: bool, include_provided: bool },
     /// Build Module: the main and test classes of the module holding this file or folder, and
     /// the reactor projects they depend on.
     Module(&'p Path),
@@ -1010,7 +1010,7 @@ impl JavaBuild<'_> {
         cancel: &CancellationToken,
         on_event: &(dyn Fn(BuildEvent) + Sync),
     ) -> IdeResult<Built> {
-        self.build(Target::Launch { module, test }, kind, cancel, on_event)
+        self.build(Target::Launch { module, test, include_provided: false }, kind, cancel, on_event)
     }
 
     /// The Maven reactor or Gradle build of the module holding `path`, and the module's folder.
@@ -1028,11 +1028,11 @@ impl JavaBuild<'_> {
 
     /// The classpath a launch of `module` runs with when it doesn't build (Before launch: no
     /// build): the outputs of the last build, `None` when the module was never built here.
-    pub fn recorded_launch(&self, module: &Path, test: bool) -> Option<Vec<PathBuf>> {
+    pub fn recorded_launch(&self, module: &Path, test: bool, include_provided: bool) -> Option<Vec<PathBuf>> {
         let top = self.reactor_of(module)?;
         let record = model::load_record(&model::reactor_dir(self.cache, &top.key()))?;
         let project = record.model.projects.iter().find(|p| p.dir == module)?;
-        let paths = class_paths(project, test);
+        let paths = class_paths(project, test, include_provided);
         paths.first().is_some_and(|p| p.exists()).then_some(paths)
     }
 
@@ -1226,8 +1226,13 @@ impl JavaBuild<'_> {
                     messages.push(message);
                 } else if nest.done.insert((l.module.clone(), tests)) {
                     nest.building.push(top.key());
-                    let built =
-                        self.build_in(Target::Launch { module: &l.module, test: tests }, kind, cancel, &nested, nest);
+                    let built = self.build_in(
+                        Target::Launch { module: &l.module, test: tests, include_provided: false },
+                        kind,
+                        cancel,
+                        &nested,
+                        nest,
+                    );
                     nest.building.pop();
                     match built? {
                         Built::Done(outputs) => {
@@ -1396,7 +1401,10 @@ impl JavaBuild<'_> {
             };
             for p in reactor_model.projects.iter().filter(|p| p.packaging != "pom") {
                 let pom = dir.join("poms").join(format!("{}.{}.pom", p.group_id, p.artifact_id));
-                let reason = |test| match select(Target::Launch { module: &p.dir, test }, &reactor_model) {
+                let reason = |test| match select(
+                    Target::Launch { module: &p.dir, test, include_provided: false },
+                    &reactor_model,
+                ) {
                     Err(reason) => Some(format!("the IDE doesn't build it ({reason})")),
                     Ok((projects, _)) => unsupported(&projects, self.ignored_maven_compile_goals)
                         .map(|reason| format!("the IDE doesn't build it ({reason})")),
@@ -1828,11 +1836,11 @@ fn select<'m>(target: Target, model: &'m ReactorModel) -> Result<(Sets<'m>, Vec<
         }
     };
     match target {
-        Target::Launch { module, test } => {
+        Target::Launch { module, test, include_provided } => {
             let Some(project) = model.projects.iter().find(|p| p.dir == module) else {
                 return Err(format!("the build has no Java project at {}", module.display()));
             };
-            Ok((launch_projects(model, project, test), class_paths(project, test)))
+            Ok((launch_projects(model, project, test), class_paths(project, test, include_provided)))
         }
         Target::Module(path) => {
             let Some(project) = project_at(path) else {
@@ -1906,7 +1914,7 @@ fn launch_projects<'a>(model: &'a ReactorModel, target: &'a ProjectModel, test: 
 }
 
 /// The launch classpath: the target's class folders, then its runtime classpath.
-fn class_paths(target: &ProjectModel, test: bool) -> Vec<PathBuf> {
+fn class_paths(target: &ProjectModel, test: bool, include_provided: bool) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     let mut push = |p: &PathBuf| {
         if !out.contains(p) {
@@ -1919,8 +1927,19 @@ fn class_paths(target: &ProjectModel, test: bool) -> Vec<PathBuf> {
         }
         push(&target.main.output);
     }
-    for entry in &target.set(test).runtime_classpath {
-        push(entry);
+    if include_provided && !test && target.gradle_path.is_none() {
+        // Maven records the entire graph in dependency order on the test classpath.
+        // Keep the main compile and runtime entries, including provided, in that order.
+        let main: HashSet<_> = target.main.classpath.iter().chain(&target.main.runtime_classpath).collect();
+        for entry in &target.test.runtime_classpath {
+            if main.contains(entry) {
+                push(entry);
+            }
+        }
+    } else {
+        for entry in &target.set(test).runtime_classpath {
+            push(entry);
+        }
     }
     out
 }

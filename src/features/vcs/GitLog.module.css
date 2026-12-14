@@ -1001,6 +1001,10 @@
   color: var(--fg-muted);
 }
 
+/* Keep the rail on its own layer so Android WebView doesn't repaint header tiles over it. */
+:global(:root[data-form-factor="phone"]) .branchesTools {
+  transform: translateZ(0);
+}
 :global(:root[data-form-factor="phone"]) .branchesBar {
   height: var(--h-header);
 }
