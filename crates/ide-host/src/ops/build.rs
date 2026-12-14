@@ -2011,12 +2011,15 @@ pub async fn build_dotnet_t4(
     clear: Vec<std::path::PathBuf>,
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<BuildResult> {
-    let program = ide_tools::Tools::new(&host.local_data_dir)
-        .info("t4", &[])
-        .ok()
-        .and_then(|t| t.path)
-        .map(ide_core::IpcPath::into_path_buf)
-        .ok_or_else(|| IdeError::missing_tool("t4"))?;
+    let data = host.local_data_dir.clone();
+    let program = blocking(move || {
+        ide_tools::Tools::new(&data)
+            .info("t4", &[])?
+            .path
+            .map(ide_core::IpcPath::into_path_buf)
+            .ok_or_else(|| IdeError::missing_tool("t4"))
+    })
+    .await?;
     let plan = move |file: &Path| compile::t4_plan(&program, file);
     run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
 }

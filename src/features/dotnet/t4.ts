@@ -4,6 +4,7 @@
  * directive (`.txt` without one). Errors show in the Build window and as editor diagnostics.
  */
 import { executeAction } from "@/platform/actions";
+import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { maybeEditorService } from "@/workbench/contributions";
 
@@ -31,7 +32,8 @@ async function missingTool(): Promise<boolean> {
 export async function runT4(arg?: unknown): Promise<void> {
   const file = typeof arg === "string" && arg ? arg : (maybeEditorService()?.activePath() ?? null);
   if (!file || !isT4Template(file)) return;
-  if (await missingTool()) return void (await executeAction("tools.promptInstall", { name: T4_TOOL }));
+  if (await missingTool())
+    return void (await executeAction("tools.promptInstall", { name: T4_TOOL, refactoring: tx`Run T4 Template` }));
   await executeAction("build.dotnetT4", {
     file,
     rerun: T4_RUN,
