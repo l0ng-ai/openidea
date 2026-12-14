@@ -747,7 +747,7 @@ async function closeThisWindow(): Promise<void> {
 
 /**
  * LightEdit: closing its last editor tab closes the window, through the close guard.
- * The last window returns to Welcome unless "Close the window instead of showing the
+ * On macOS the last window returns to Welcome unless "Close the window instead of showing the
  * Welcome screen" is on.
  */
 export function installLightEditAutoClose(closeWindow: () => Promise<void> = closeThisWindow): () => void {

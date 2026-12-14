@@ -371,7 +371,7 @@ function freezeInput(): () => void {
   };
 }
 
-async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
+async function onCloseRequested(deps: CloseDeps): Promise<boolean | "quit"> {
   if (closing) return false;
   closing = true;
   let forgot = false;
@@ -400,6 +400,13 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   try {
     const ctx = await commands.windowCloseContext();
     quitting = ctx.quitting;
+    // A paired phone can share the last desktop project. Only Quit knows that
+    // its processes and agent tasks will stop even though another viewer exists.
+    if (!quitting && !ctx.batch && ctx.windows === 1 && !isMacHost() && hasSession(useProject.getState())) {
+      const quit = await confirmQuit(deps);
+      await cancel();
+      return quit ? "quit" : false;
+    }
     // In a quit or multi-tab close, windows check in parallel; only a window that needs to ask
     // acquires the prompt turn and comes forward so prompts still run one at a time.
     if (quitting || ctx.batch) {
@@ -578,13 +585,11 @@ async function guardsSession(): Promise<boolean> {
   return !ctx || ctx.windows > 1;
 }
 
-/** Quit: confirm once (if enabled), then let the backend close every window. */
-export async function quitApp(deps: CloseDeps = defaultDeps): Promise<void> {
-  if (!isTauri()) return;
+async function confirmQuit(deps: CloseDeps): Promise<boolean> {
   // The prompt guards losing a project or LightEdit session; on the Welcome screen there is none.
   if (confirmExitEnabled(useProject.getState().settings) && (await guardsSession())) {
     // Each window asks about its own processes as the backend closes it.
-    const ok = await decideClose(
+    return decideClose(
       {
         quitting: false,
         windows: 1,
@@ -596,9 +601,13 @@ export async function quitApp(deps: CloseDeps = defaultDeps): Promise<void> {
       },
       { ...raisingBeforeAsk(deps), prepareClose: undefined },
     );
-    if (!ok) return;
   }
-  await commands.appQuit();
+  return true;
+}
+
+/** Quit: confirm once (if enabled), then let the backend close every window. */
+export async function quitApp(deps: CloseDeps = defaultDeps): Promise<void> {
+  if (isTauri() && (await confirmQuit(deps))) await commands.appQuit();
 }
 
 export function installCloseGuard(deps: CloseDeps = defaultDeps): () => void {
@@ -630,7 +639,10 @@ export function installCloseGuard(deps: CloseDeps = defaultDeps): () => void {
         for (const doc of payload.documents) if (!own.has(doc)) dirtyDocs.delete(doc);
       });
       const off = await getCurrentWindow().onCloseRequested(async (event) => {
-        if (!(await onCloseRequested(deps))) event.preventDefault();
+        const result = await onCloseRequested(deps);
+        if (result !== true) event.preventDefault();
+        // Let the first guard relinquish `closing` before Quit requests the close again.
+        if (result === "quit") await commands.appQuit().catch(deps.onSaveFailed);
       });
       const stop = () => {
         off();
