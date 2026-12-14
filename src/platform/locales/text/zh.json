@@ -13650,5 +13650,9 @@
   "Shorten it to {0} characters and try again.": "请缩短到 {0} 个字符以内再试。",
   "The prompt changed while it was being optimized.": "优化期间提示词已被修改。",
   "The agent did not reply with an optimized prompt": "Agent 没有返回优化后的提示词",
-  "Has the coding agent rewrite the prompt in the message box so it is clearer and more actionable, without changing what it asks for.": "让编码 Agent 重写消息框中的提示词，使其更清晰、更易执行，同时不改变原本的要求。"
+  "Has the coding agent rewrite the prompt in the message box so it is clearer and more actionable, without changing what it asks for.": "让编码 Agent 重写消息框中的提示词，使其更清晰、更易执行，同时不改变原本的要求。",
+  "Cancel Prompt Optimization": "取消优化提示词",
+  "Optimize Prompt requires an agent with a read-only mode": "优化提示词需要支持只读模式的智能体",
+  "Select an available model to optimize the prompt": "请选择可用的模型以优化提示词",
+  "The rewrite changed a reference, command or image placeholder.": "改写后的内容更改了引用、命令或图片占位符。"
 }

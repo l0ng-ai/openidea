@@ -6813,5 +6813,9 @@
   "The prompt is too long to optimize": "The prompt is too long to optimize",
   "The agent did not reply with an optimized prompt": "The agent did not reply with an optimized prompt",
   "Prompt not replaced": "Prompt not replaced",
-  "The prompt changed while it was being optimized.": "The prompt changed while it was being optimized."
+  "The prompt changed while it was being optimized.": "The prompt changed while it was being optimized.",
+  "Cancel Prompt Optimization": "Cancel Prompt Optimization",
+  "Optimize Prompt requires an agent with a read-only mode": "Optimize Prompt requires an agent with a read-only mode",
+  "Select an available model to optimize the prompt": "Select an available model to optimize the prompt",
+  "The rewrite changed a reference, command or image placeholder.": "The rewrite changed a reference, command or image placeholder."
 }

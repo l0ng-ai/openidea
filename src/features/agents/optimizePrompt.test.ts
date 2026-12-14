@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentConfigOption, AgentProvider, AgentTask } from "@/bindings";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentConfigOption, AgentTask } from "@/bindings";
 import {
   canOptimizePrompt,
+  cancelOptimization,
+  registerOptimizer,
   MAX_OPTIMIZE_CHARS,
   optimizePrompt,
   optimizedPromptOf,
@@ -9,7 +11,7 @@ import {
   optimizerAgent,
   undoOptimization,
 } from "./optimizePrompt";
-import { composerDraft, updateComposer, useAgents, type Draft } from "./store";
+import { composerDraft, updateComposer, useAgents } from "./store";
 
 const backend = vi.hoisted(() => ({
   create: vi.fn(),
@@ -66,10 +68,23 @@ const modelOption = (current: string | null): AgentConfigOption => ({
   via: "option",
 });
 
-const provider = (id: string, installed = true, config: AgentConfigOption[] = []) =>
-  ({ id, name: id, installed, config }) as AgentProvider;
-
-const draft = (id: string): Draft => ({ provider: id, config: {}, isolation: "local", base: null });
+const modeOption: AgentConfigOption = {
+  ...modelOption("ask"),
+  id: "mode",
+  category: "mode",
+  values: ["ask", "read-only"].map((value) => ({ value, name: value, description: null })),
+};
+const target = { provider: "codex", config: [modelOption("smart"), modeOption] };
+const agent = {
+  provider: "codex",
+  projectRoot: "/p",
+  config: [
+    { id: "model", value: "smart" },
+    { id: "mode", value: "read-only" },
+  ],
+};
+let unregister: (() => void) | undefined;
+afterEach(() => unregister?.());
 
 describe("optimizePromptPrompt", () => {
   it("carries the draft and the rules that keep its meaning", () => {
@@ -106,38 +121,36 @@ describe("optimizedPromptOf", () => {
 });
 
 describe("optimizerAgent", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    useAgents.setState({
-      providers: [provider("claude"), provider("codex")],
-      tasks: new Map([["t1", task("t1", "claude", { config: [modelOption("smart")] })]]),
-      draft: draft("codex"),
+  it("uses exactly the displayed recipient, model and an explicit read-only mode", () => {
+    expect(optimizerAgent(target, "/p")).toEqual(agent);
+    expect(optimizerAgent({ ...target, provider: "another" }, "/other")).toEqual({
+      ...agent,
+      provider: "another",
+      projectRoot: "/other",
     });
   });
 
-  it("uses the agent and model of the composer's own task", () => {
-    expect(optimizerAgent("t1")).toEqual({ provider: "claude", config: [{ id: "model", value: "smart" }] });
+  it("never falls back to a different model, an ask mode or another composer", () => {
+    for (const config of [
+      [modelOption(null), modeOption],
+      [modelOption("gone"), modeOption],
+      [modelOption("smart"), { ...modeOption, values: modeOption.values.slice(0, 1) }],
+    ]) {
+      expect(optimizerAgent({ ...target, config }, "/p")).toBeNull();
+    }
+    updateComposer("edit:1", { text: "draft" });
+    expect(canOptimizePrompt("edit:1")).toBe(false);
   });
 
-  it("uses the New Task draft's agent and model for the home composer", () => {
-    useAgents.setState({ providers: [provider("codex", true, [modelOption("fast")])] });
-    expect(optimizerAgent("home")).toEqual({ provider: "codex", config: [{ id: "model", value: "fast" }] });
-  });
-
-  it("is null without an installed agent", () => {
-    useAgents.setState({ providers: [provider("claude", false)] });
-    expect(optimizerAgent("t1")).toBeNull();
-  });
-});
-
-describe("canOptimizePrompt", () => {
-  it("needs text in the composer", () => {
-    updateComposer("c1", { text: "  " });
-    expect(canOptimizePrompt("c1")).toBe(false);
-    updateComposer("c1", { text: "do it" });
-    expect(canOptimizePrompt("c1")).toBe(true);
-    useAgents.setState({ lastComposer: "c1" });
+  it("does not send a hidden composer or a shell command from Find Action", () => {
+    let visible = false;
+    unregister = registerOptimizer("home", agent, () => visible);
+    updateComposer("home", { text: "draft" });
+    expect(canOptimizePrompt(undefined)).toBe(false);
+    visible = true;
     expect(canOptimizePrompt(undefined)).toBe(true);
+    updateComposer("home", { text: "!echo hello" });
+    expect(canOptimizePrompt(undefined)).toBe(false);
   });
 });
 
@@ -165,11 +178,11 @@ describe("optimizePrompt", () => {
     backend.cancel.mockImplementation(() => ok(null));
     backend.remove.mockImplementation(() => ok(null));
     useAgents.setState({
-      providers: [provider("claude")],
-      tasks: new Map([["t1", task("t1", "claude", { config: [modelOption("smart")] })]]),
+      tasks: new Map(),
+      composers: new Map(),
       unread: new Set(),
-      draft: draft("claude"),
     });
+    unregister = registerOptimizer("t1", agent, () => true);
     updateComposer("t1", { text: "add logout" });
   });
 
@@ -185,15 +198,84 @@ describe("optimizePrompt", () => {
       prompt: { text: string };
     };
     expect(request).toMatchObject({
-      provider: "claude",
-      config: [{ id: "model", value: "smart" }],
+      ...agent,
       ephemeral: true,
+      promptOptimization: true,
     });
     expect(request.prompt.text).toContain("add logout");
     expect(composerDraft("t1").text).toBe("Add a logout button to Settings and check the menu shows it.");
     expect(backend.remove).toHaveBeenCalledWith("new", false, false);
     expect(backend.cancel).not.toHaveBeenCalled();
     expect(backend.notify).not.toHaveBeenCalled();
+  });
+
+  it("keeps attachments local and restores the whole draft on undo", async () => {
+    const draft = {
+      text: "see @a.ts [Image #1] /review",
+      files: [
+        { path: "/p/a.ts", rel: "a.ts" },
+        { path: "/secret", rel: "secret", attached: true },
+      ],
+      images: [{ inlineNumber: 1, name: null, mimeType: "image/png", data: "private" }],
+    };
+    updateComposer("t1", draft);
+    createdTask("ready", "Check @a.ts [Image #1] /review");
+    await optimizePrompt("t1");
+    expect(backend.create).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: expect.objectContaining({ images: [], files: [] }) }),
+    );
+    expect(composerDraft("t1")).toMatchObject({ ...draft, text: "Check @a.ts [Image #1] /review" });
+    undoOptimization("t1");
+    expect(composerDraft("t1")).toMatchObject(draft);
+  });
+
+  it.each(["Check @a.ts", "Check [Image #1]", "!echo @a.ts [Image #1]"])(
+    "rejects an unsafe rewrite: %s",
+    async (answer) => {
+      updateComposer("t1", {
+        text: "see @a.ts [Image #1]",
+        images: [{ inlineNumber: 1, name: null, mimeType: "image/png", data: "private" }],
+      });
+      const original = composerDraft("t1");
+      createdTask("ready", answer);
+      await optimizePrompt("t1");
+      expect(composerDraft("t1")).toBe(original);
+    },
+  );
+
+  it("keeps the whole path of a file mention with spaces", async () => {
+    updateComposer("t1", { text: "Read @my docs.txt", files: [{ path: "/p/my docs.txt", rel: "my docs.txt" }] });
+    createdTask("ready", "Read @my notes.txt");
+    await optimizePrompt("t1");
+    expect(composerDraft("t1").text).toBe("Read @my docs.txt");
+  });
+
+  it("discards a reply after the recipient changes", async () => {
+    createdTask("ready");
+    const pending = optimizePrompt("t1");
+    unregister?.();
+    unregister = registerOptimizer("t1", { ...agent, provider: "other" }, () => true);
+    await pending;
+    expect(composerDraft("t1").text).toBe("add logout");
+  });
+
+  it("discards a reply after a change to attachments alone", async () => {
+    createdTask("ready");
+    const pending = optimizePrompt("t1");
+    updateComposer("t1", { files: [{ path: "/p/a", rel: "a", attached: true }] });
+    await pending;
+    expect(composerDraft("t1").text).toBe("add logout");
+  });
+
+  it("cancels and deletes a turn even if creation was still pending", async () => {
+    backend.create.mockImplementation(() => ok(task("new", "codex", { status: "starting" })));
+    const pending = optimizePrompt("t1");
+    cancelOptimization("t1");
+    await pending;
+    expect(backend.cancel).toHaveBeenCalledWith("new", null);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
+    expect(backend.notify).not.toHaveBeenCalled();
+    expect(composerDraft("t1").text).toBe("add logout");
   });
 
   it("puts the previous draft back on undo", async () => {

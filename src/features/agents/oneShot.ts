@@ -1,8 +1,4 @@
-/**
- * One hidden agent turn: a prompt goes in, the agent's final reply comes out. The task is
- * created unsent-to-nobody (the prompt is its first message), runs quietly so it never
- * raises unread marks or steals focus, and is deleted afterwards.
- */
+/** An ephemeral turn, cancelled on abort or timeout and deleted after reading its reply. */
 import type { AgentConfigChoice, AgentEntry, AgentTask } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -12,11 +8,14 @@ import { cancelTask, deleteTask, runQuietly, useAgents } from "./store";
 const TIMEOUT_MS = 180_000;
 
 /** Resolves when the task's turn ends; rejects when it can't produce an answer. */
-function turnEnd(task: string): Promise<void> {
+function turnEnd(task: string, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const off = useAgents.subscribe(check);
     const timer = setTimeout(() => settle(tx("The agent did not answer in time")), TIMEOUT_MS);
+    const abort = () => settle("cancelled");
+    signal.addEventListener("abort", abort);
     function settle(error?: string) {
+      signal.removeEventListener("abort", abort);
       off();
       clearTimeout(timer);
       if (error === undefined) resolve();
@@ -38,7 +37,8 @@ function turnEnd(task: string): Promise<void> {
           return settle(tx("The agent task was archived"));
       }
     }
-    check();
+    if (signal.aborted) abort();
+    else check();
   });
 }
 
@@ -57,7 +57,11 @@ export async function runOneShot({
   prompt,
   provider,
   config,
+  projectRoot,
+  signal,
 }: {
+  projectRoot: string;
+  signal: AbortSignal;
   prompt: string;
   provider: string;
   config: AgentConfigChoice[];
@@ -67,7 +71,8 @@ export async function runOneShot({
   try {
     const created = await call(
       commands.agentCreate({
-        projectRoot: null,
+        projectRoot,
+        promptOptimization: true,
         prompt: { text: prompt, files: [], images: [] },
         provider,
         config,
@@ -82,7 +87,7 @@ export async function runOneShot({
     useAgents.setState((s) => ({
       tasks: s.tasks.has(created.id) ? s.tasks : new Map(s.tasks).set(created.id, created),
     }));
-    await turnEnd(created.id);
+    await turnEnd(created.id, signal);
     return lastReply(await call(commands.agentEntries(created.id, null)));
   } finally {
     if (task) {

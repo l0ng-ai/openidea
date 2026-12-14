@@ -59,7 +59,15 @@ import {
 import { sendPaths, sendSelection, trackEditorCopies } from "./references";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
-import { canOptimizePrompt, composerKeyOf, optimizePrompt } from "./optimizePrompt";
+import {
+  cancelOptimization,
+  canOptimizePrompt,
+  canUndoOptimization,
+  composerKeyOf,
+  isOptimizing,
+  optimizePrompt,
+  undoOptimization,
+} from "./optimizePrompt";
 import { focusedSession, inputSession } from "./sessionFocus";
 import { cycleFocusedEffort } from "./effortFocus";
 import { clearAgentTabFontZoom } from "./fontZoom";
@@ -621,10 +629,25 @@ export function activate(): () => void {
         icon: "optimize-prompt",
         keywords: ["agent", "prompt", "optimize", "improve", "rewrite", "ai"],
         enabled: ({ arg }) => canOptimizePrompt(arg),
-        indicatesRunning: true,
         run: async ({ arg }) => {
           await optimizePrompt(composerKeyOf(arg));
         },
+      },
+      {
+        id: "agents.cancelOptimizePrompt",
+        title: "Cancel Prompt Optimization",
+        category: "Agents",
+        icon: "stop",
+        enabled: ({ arg }) => isOptimizing(composerKeyOf(arg)),
+        run: ({ arg }) => cancelOptimization(composerKeyOf(arg)),
+      },
+      {
+        id: "agents.undoOptimizePrompt",
+        title: "Undo Prompt Optimization",
+        category: "Agents",
+        icon: "undo",
+        enabled: ({ arg }) => canUndoOptimization(composerKeyOf(arg)),
+        run: ({ arg }) => undoOptimization(composerKeyOf(arg)),
       },
       {
         id: "agents.showToolWindow",

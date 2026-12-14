@@ -128,7 +128,14 @@ import { age, branchLabel } from "./model";
 import { ImagePreview } from "./ImagePreview";
 import { imageSrc } from "./imageActions";
 import { useAgentSettings } from "@/platform/agentSettings";
-import { clearOptimization, undoOptimization, useLastOptimization } from "./optimizePrompt";
+import {
+  optimizerAgent,
+  readOnlyChoice,
+  registerOptimizer,
+  useLastOptimization,
+  useOptimizing,
+  type OptimizationTarget,
+} from "./optimizePrompt";
 import styles from "./Composer.module.css";
 import { isImeKey } from "@/platform/ime";
 import { ipcPath } from "@/platform/paths";
@@ -247,6 +254,8 @@ export interface ComposerProps {
   history: readonly string[];
   /** Settings; Shift+Tab cycles the mode one. */
   config: readonly AgentConfigOption[];
+  /** The exact agent and picker settings shown in a single-recipient composer. */
+  optimization?: OptimizationTarget;
   onConfig?: (option: string, value: string) => void;
   /** `now`: send even while the agent works, into its turn (by default ⌘↵). */
   onSubmit: (now: boolean) => void;
@@ -1724,12 +1733,21 @@ export function Composer(props: ComposerProps) {
   // Edit › Start Dictation, when this system has one (macOS Dictation, Windows voice typing).
   const dictation = getAction(DICTATION);
   const canDictate = settings.dictationButton && !!dictation && isActionEnabled(dictation);
-  // The last rewrite of this draft stays undoable until the text is edited again.
+  const target = !isRemoteWindow() && !isWebMode() && props.optimization;
+  const optimizer = target ? optimizerAgent(target, projectRoot) : null;
+  const optimizing = useOptimizing(id);
   const optimization = useLastOptimization(id);
-  const canUndoOptimize = optimization !== null && text === optimization.after;
-  useEffect(() => {
-    if (optimization && text !== optimization.after) clearOptimization(id);
-  }, [optimization, text, id]);
+  const canUndoOptimize = !!optimization && draft === optimization.after;
+  useLayoutEffect(() => {
+    if (!optimizer || props.readOnly || props.disabled) return;
+    return registerOptimizer(id, optimizer, () => !!hostRef.current?.getClientRects().length);
+  }, [id, optimizer, props.readOnly, props.disabled]);
+  const optimizationUnavailable =
+    target && !optimizer
+      ? readOnlyChoice(target.config)
+        ? "Select an available model to optimize the prompt"
+        : "Optimize Prompt requires an agent with a read-only mode"
+      : null;
   const ownAddAnchor = useRef<HTMLButtonElement>(null);
   const addAnchor = props.addContextRef ?? ownAddAnchor;
   const insertMention = () => {
@@ -2144,23 +2162,32 @@ export function Composer(props: ComposerProps) {
         </div>
         <div className={styles.actions}>
           <span className={styles.spacer} />
-          <IconButton
-            icon={canUndoOptimize ? "undo" : "optimize-prompt"}
-            title={canUndoOptimize ? "Undo Prompt Optimization" : "Optimize Prompt"}
-            className={styles.composerButton}
-            disabled={props.readOnly || !text.trim()}
-            action={canUndoOptimize ? undefined : "agents.optimizePrompt"}
-            actionArg={id}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={
-              canUndoOptimize
-                ? () => {
-                    undoOptimization(id);
-                    viewRef.current?.focus();
-                  }
-                : undefined
-            }
-          />
+          {(target || optimizing) && (
+            <IconButton
+              icon={optimizing ? "stop" : canUndoOptimize ? "undo" : "optimize-prompt"}
+              title={
+                optimizing
+                  ? "Cancel Prompt Optimization"
+                  : canUndoOptimize
+                    ? "Undo Prompt Optimization"
+                    : (optimizationUnavailable ?? "Optimize Prompt")
+              }
+              className={styles.composerButton}
+              aria-busy={optimizing || undefined}
+              disabled={
+                !optimizing && (props.readOnly || props.disabled || !text.trim() || text.startsWith("!") || !optimizer)
+              }
+              action={
+                optimizing
+                  ? "agents.cancelOptimizePrompt"
+                  : canUndoOptimize
+                    ? "agents.undoOptimizePrompt"
+                    : "agents.optimizePrompt"
+              }
+              actionArg={id}
+              onMouseDown={(e) => e.preventDefault()}
+            />
+          )}
           {props.actions}
         </div>
       </div>

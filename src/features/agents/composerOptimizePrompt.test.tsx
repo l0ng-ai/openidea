@@ -4,6 +4,21 @@ import { registerActions } from "@/platform/actions";
 import { Composer } from "./Composer";
 import { updateComposer } from "./store";
 
+const optimization = {
+  provider: "codex",
+  config: ["model", "mode"].map((category) => {
+    const value = category === "model" ? "smart" : "read-only";
+    return {
+      id: category,
+      category,
+      name: category,
+      description: null,
+      current: value,
+      values: [{ value, name: value, description: null }],
+      via: "option" as const,
+    };
+  }),
+};
 const KEY = "composer-optimize-test";
 let dispose: (() => void) | undefined;
 
@@ -17,6 +32,7 @@ function renderComposer() {
   render(
     <Composer
       id={KEY}
+      optimization={optimization}
       placeholder="Reply"
       root="/p"
       projectRoot="/p"
@@ -51,12 +67,34 @@ describe("composer optimize prompt", () => {
     expect(screen.getByRole("button", { name: "Optimize Prompt" })).toBeDisabled();
   });
 
+  it("explains why a provider without read-only mode is disabled", () => {
+    registerOptimize();
+    updateComposer(KEY, { text: "add logout" });
+    render(
+      <Composer
+        id={KEY}
+        optimization={{ ...optimization, config: optimization.config.slice(0, 1) }}
+        placeholder="Reply"
+        root="/p"
+        projectRoot="/p"
+        commands={[]}
+        history={[]}
+        config={[]}
+        onSubmit={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Optimize Prompt requires an agent with a read-only mode" }),
+    ).toBeDisabled();
+  });
+
   it("is disabled while the composer is read-only", () => {
     registerOptimize();
     updateComposer(KEY, { text: "add logout" });
     render(
       <Composer
         id={KEY}
+        optimization={optimization}
         placeholder="Reply"
         root="/p"
         projectRoot="/p"
