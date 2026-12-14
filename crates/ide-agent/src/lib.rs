@@ -1080,6 +1080,8 @@ struct TaskState {
     auto_title: Option<String>,
     /// [`NewAgentTask::ephemeral`].
     ephemeral: bool,
+    /// The original selection for a draft rewrite. These tasks are never restored.
+    prompt_optimization: Option<Vec<AgentConfigChoice>>,
     /// See `TaskFile::pending_native_fork`: cleared once a session is established.
     pending_native_fork: Option<ForkStart>,
     needs_handoff: bool,
@@ -1107,6 +1109,13 @@ struct TaskState {
 }
 
 impl TaskState {
+    fn require_interactive(&self) -> IdeResult<()> {
+        if self.prompt_optimization.is_some() {
+            return Err(IdeError::invalid("Prompt optimization does not accept interactive changes."));
+        }
+        Ok(())
+    }
+
     fn change_status(&mut self, status: AgentStatus, error: Option<String>) {
         self.task.retry = None;
         if matches!(status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::Archived) {
@@ -2343,6 +2352,21 @@ impl AgentManager {
             .shared
             .spec(&req.provider)
             .ok_or_else(|| IdeError::invalid(format!("unknown agent {}", req.provider)))?;
+        if req.prompt_optimization
+            && (!req.ephemeral
+                || req.idle
+                || req.swarm
+                || seat.is_some()
+                || automation_meta.is_some()
+                || req.isolation != Isolation::Local
+                || !req.prompt.files.is_empty()
+                || !req.prompt.images.is_empty()
+                || req.config.len() != 2)
+        {
+            return Err(IdeError::invalid(
+                "Prompt optimization requires an ephemeral text-only task with a model and mode.",
+            ));
+        }
         let mut prompt = clean(req.prompt).ok_or_else(|| IdeError::invalid("describe the task first"))?;
         prompt.target_config.clear();
         prompt.target_provider = None; // The new task's provider is selected by the create request.
@@ -2559,6 +2583,9 @@ impl AgentManager {
         let handle = Task::restore(file, self.shared.clone());
         {
             let mut s = handle.state.lock();
+            if req.prompt_optimization {
+                s.prompt_optimization = Some(s.wanted.clone());
+            }
             s.busy = !req.idle;
             if !req.idle {
                 s.pending_prompt = Some(prompt.clone());
@@ -2896,6 +2923,7 @@ impl AgentManager {
     /// approval ceiling are re-verified right before dispatch.
     pub async fn prompt_scheduled(&self, id: &str, prompt: AgentPrompt, mut meta: ScheduledTurnMeta) -> IdeResult<()> {
         let task = self.task(id)?;
+        task.state.lock().require_interactive()?;
         task.verify_worktree_cwd_confined()?;
         if prompt.target_provider.is_some() {
             meta.extra_choices.extend(prompt.target_config.iter().cloned());
@@ -2918,6 +2946,7 @@ impl AgentManager {
         scheduled: Option<ScheduledTurnMeta>,
     ) -> IdeResult<()> {
         let task = self.task(id)?;
+        task.state.lock().require_interactive()?;
         task.verify_worktree_cwd_confined()?;
         let prompt = clean(prompt).ok_or_else(|| IdeError::invalid("empty message"))?;
         if let Some(provider) = &prompt.target_provider
@@ -2993,6 +3022,7 @@ impl AgentManager {
         }
         let cwd = {
             let s = task.state.lock();
+            s.require_interactive()?;
             if s.task.status == AgentStatus::Archived {
                 return Err(IdeError::invalid("the task is archived"));
             }
@@ -3073,6 +3103,7 @@ impl AgentManager {
             .cloned();
         let (target, change) = {
             let mut s = task.state.lock();
+            s.require_interactive()?;
             let busy = s.busy;
             let archived = s.task.status == AgentStatus::Archived;
             if let Some(pending) = &mut s.pending_model
@@ -5533,6 +5564,7 @@ impl Task {
                 title_renamed: file.title_renamed,
                 auto_title: file.auto_title,
                 ephemeral: file.ephemeral,
+                prompt_optimization: None,
                 pending_native_fork: file.pending_native_fork,
                 needs_handoff: file.needs_handoff,
                 applied_files,
@@ -7246,10 +7278,17 @@ impl Task {
             content
         };
         let mut content = with_shell(self.content(&live, prompt).await);
-        self.state.lock().history.conversation.main.seal();
+        {
+            let mut s = self.state.lock();
+            if let Some(selection) = &s.prompt_optimization {
+                config::verify_optimization(selection, &s.task.config).map_err(Failure::from)?;
+            }
+            s.history.conversation.main.seal();
+        }
         let mut result: Result<Value, RpcError> =
             live.peer.request("session/prompt", json!({ "sessionId": live.session, "prompt": content }), None).await;
         if live.driver == provider::Driver::Copilot
+            && self.state.lock().prompt_optimization.is_none()
             && !self.shared.shut_down_since(epoch)
             && !self.turn_started.load(Ordering::Acquire)
             && let Err(RpcError::Server { code, ref message, .. }) = result
@@ -7551,10 +7590,21 @@ impl Task {
         {
             self.shared.paths.catalogs.copilot_catalogs().seed_from_saved(&spec, &saved_catalog);
         }
-        let memory_delivery = self.memory_delivery(spec.driver, &base_id);
+        let optimizing = self.state.lock().prompt_optimization.is_some();
+        let memory_delivery = if optimizing { None } else { self.memory_delivery(spec.driver, &base_id) };
+        let disabled_servers = || {
+            let mut off: Vec<_> = self.shared.effective_mcp_servers().into_iter().map(|s| s.name).collect();
+            off.extend([BUILTIN_SERVER.to_owned(), mcp::BUILTIN_MCP_NAME.to_owned()]);
+            off
+        };
         if spec.driver == provider::Driver::Acp && provider::is_copilot_provider(&base_id) {
             let mcp_overrides = self.state.lock().task.session_mcp_overrides();
-            for name in self.shared.mcp_servers_off_for_session(&base_id, &mcp_overrides) {
+            let off = if optimizing {
+                disabled_servers()
+            } else {
+                self.shared.mcp_servers_off_for_session(&base_id, &mcp_overrides)
+            };
+            for name in off {
                 spec.args.push("--disable-mcp-server".into());
                 spec.args.push(name);
             }
@@ -7616,7 +7666,7 @@ impl Task {
             let s = self.state.lock();
             (s.task.session_mcp_overrides(), s.task.project_root.clone().map(|p| p.0))
         };
-        let mcp_nonce = if remote.is_some() || mcp_overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false) {
+        let mcp_nonce = if optimizing || remote.is_some() || mcp_overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false) {
             None
         } else {
             McpSessionNonceGuard::issue(&self.shared.mcp_session_nonces, &self.id, &raw_peer).ok()
@@ -7624,6 +7674,13 @@ impl Task {
         let (mut mcp_servers, roots, skills_delivery, memory_delivery, cwd_s) = match &remote {
             Some(remote) => {
                 (McpForSession { servers: Vec::new(), off: Vec::new() }, Vec::new(), None, None, remote.cwd.clone())
+            }
+            None if optimizing => {
+                // No IDE tools, project MCP servers, skills, memory or additional workspace roots.
+                let off = disabled_servers();
+                let cwd_s =
+                    dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
+                (McpForSession { servers: Vec::new(), off }, Vec::new(), None, None, cwd_s)
             }
             None => {
                 let mcp_servers = self.shared.mcp_servers_for_session(
@@ -7847,7 +7904,10 @@ impl Task {
             config::merge_update(&mut reported, config);
         }
         let known = !reported.is_empty();
-        if known {
+        if optimizing && !known {
+            return Err(SessionOpenError::no_fallback("The agent did not report its model and read-only mode."));
+        }
+        if known && !optimizing {
             self.shared.remember(provider_id, Some(&reported), None, model_of(&reported).as_deref());
         }
         let (mut options, mut wanted, ceiling_active, effective_perm_mode, is_judge) = {
@@ -8001,6 +8061,11 @@ impl Task {
                         }
                         model_options = true;
                     } else {
+                        if optimizing {
+                            return Err(SessionOpenError::no_fallback(
+                                "The agent did not confirm the selected model and read-only mode.",
+                            ));
+                        }
                         if o.category.as_deref() == Some("model") {
                             if o.current.as_deref() != Some(choice.value.as_str()) {
                                 // Some agents acknowledge the model switch without listing settings.
@@ -8032,7 +8097,7 @@ impl Task {
                         choice.id, choice.value
                     )));
                 }
-                Err(e) if pending || explicit || handoff || required_ceiling_opt => {
+                Err(e) if optimizing || pending || explicit || handoff || required_ceiling_opt => {
                     return Err(SessionOpenError::no_fallback(self.describe(e)));
                 }
                 Err(e) => tracing::warn!("agent task {}: setting {} to {} failed: {e}", self.id, o.id, choice.value),
@@ -8072,6 +8137,9 @@ impl Task {
                 let TaskState { task, wanted, .. } = &mut *s;
                 pending.apply(wanted, &task.config);
             }
+            if let Some(selection) = &s.prompt_optimization {
+                config::verify_optimization(selection, &options).map_err(SessionOpenError::no_fallback)?;
+            }
             if let Some(discovery) = adopted_discovery.take() {
                 discovery.consume().map_err(SessionOpenError::no_fallback)?;
             }
@@ -8093,7 +8161,9 @@ impl Task {
             remembered
         };
         let model = model_of(&remembered).filter(|_| model_options);
-        self.shared.remember(provider_id, Some(&remembered), None, model.as_deref());
+        if !optimizing {
+            self.shared.remember(provider_id, Some(&remembered), None, model.as_deref());
+        }
         self.persist_soon_for_epoch(epoch);
         self.emit_task();
         stop_on_err.hand_off();
@@ -8384,7 +8454,7 @@ impl Task {
             }
         };
         if task_changed {
-            if kind == "prompt_suggestions_update" {
+            if kind == "prompt_suggestions_update" || self.state.lock().prompt_optimization.is_some() {
                 self.emit_task();
                 return;
             }
@@ -8486,7 +8556,8 @@ impl Task {
     /// Blocks the calling (blocking-pool) thread until the user answers. `rpc_id` is the
     /// request's JSON-RPC id.
     fn ask_permission(self: &Arc<Self>, params: &Value, rpc_id: Option<Value>, epoch: u64) -> Value {
-        if self.shared.shut_down_since(epoch) {
+        // Reject before consulting command policies or the session's automatic approvals.
+        if self.shared.shut_down_since(epoch) || self.state.lock().prompt_optimization.is_some() {
             return json!({ "outcome": { "outcome": "cancelled" } });
         }
         let id = self.next_permission.fetch_add(1, Ordering::Relaxed);
@@ -8690,7 +8761,7 @@ impl Task {
         if let Some(raw) = raw {
             elicitation::in_schema_order(&mut form, raw);
         }
-        if self.shared.shut_down_since(epoch) {
+        if self.shared.shut_down_since(epoch) || self.state.lock().prompt_optimization.is_some() {
             return Ok(elicitation::answer(&form, None).0);
         }
         let id = self.next_permission.fetch_add(1, Ordering::Relaxed);

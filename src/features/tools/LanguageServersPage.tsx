@@ -42,7 +42,7 @@ import {
   ToolSettings,
   useLanguageChoices,
 } from "./ServerSettings";
-import { runningServer, serverChoiceToggles, serverChoiceValue } from "./serverChoice";
+import { runningServer, serverChoiceToggles, serverChoiceValue, VUE_HYBRID_SERVERS } from "./serverChoice";
 import { serverKey, type ServerEntry } from "./serverConfig";
 import {
   cancelInstall,
@@ -94,16 +94,19 @@ function languageEntry(name: string, tools: ToolInfo[]): LanguageEntry {
   // When there is a primary server with fallbacks for this language, an additional
   // server (e.g. Ruff) does not satisfy that chain. Require >1 chain member in this
   // language so a shared server's alternatives from another language do not drop
-  // this language's standalone primary server (e.g. YAML + phpantom, Vue/CSS + vtsls).
+  // this language's standalone primary server (e.g. YAML + phpantom, CSS + vtsls).
   const serverNames = new Set(servers.map((t) => t.name));
   const alternatives = servers.filter((t) => t.alternatives.filter((a) => serverNames.has(a)).length > 1);
-  const primaryServers = alternatives.length ? alternatives : servers;
+  const required = name === "Vue" ? servers.filter((t) => VUE_HYBRID_SERVERS.has(t.name)) : [];
+  const primaryServers = required.length ? required : alternatives.length ? alternatives : servers;
   const debuggers = tools.filter((t) => t.kind === "debugger");
   const noServer = primaryServers.length > 0 && !primaryServers.some(available);
   const noDebugger = debuggers.length > 0 && !debuggers.some(available);
-  const missing = [noServer && firstToInstall(primaryServers), noDebugger && firstToInstall(debuggers)].filter(
-    (t): t is ToolInfo => !!t,
-  );
+  const missing = [
+    ...required.filter((t) => !available(t)),
+    !required.length && noServer && firstToInstall(primaryServers),
+    noDebugger && firstToInstall(debuggers),
+  ].filter((t): t is ToolInfo => !!t);
   const state = !missing.length ? "ready" : noServer && (noDebugger || !debuggers.length) ? "none" : "partial";
   return { name, tools, missing, state };
 }
