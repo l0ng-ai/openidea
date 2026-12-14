@@ -243,6 +243,8 @@ struct State {
     chosen: Vec<(String, String)>,
     tr: Translator,
     turn: Option<Turn>,
+    /// Claude is working without a client prompt to own the turn.
+    autonomous: bool,
     /// A stop that came while no turn ran.
     cancel_at: Option<Instant>,
     /// When the usage limit the CLI last reported as reached resets.
@@ -492,6 +494,7 @@ impl Shim {
                 chosen: Vec::new(),
                 tr: Translator::new(id, cwd.clone(), self.subagents.load(Ordering::Acquire)),
                 turn: None,
+                autonomous: false,
                 cancel_at: None,
                 limit_resets_ms: None,
                 terminal_only: Vec::new(),
@@ -520,7 +523,7 @@ impl Shim {
         cmd.current_dir(&self.config.cwd)
             .envs(ide_core::process::shell_env_in(&self.config.cwd))
             .envs(self.config.env.iter().map(|(key, value)| (key, value)));
-        ide_core::process::prepare(&mut cmd);
+        ide_core::process::prepare_tool(&mut cmd, None);
         let out = cmd.arg("--version").output().ok()?;
         let text = ide_core::output_encoding::decode_tool_output(&out.stdout);
         text.split_whitespace().next().filter(|v| out.status.success() && !v.is_empty()).map(str::to_owned)
@@ -1107,16 +1110,13 @@ impl Session {
     fn cancel(&self) {
         let proc = {
             let mut st = self.st.lock();
-            match st.turn.as_mut() {
-                Some(t) => {
-                    t.cancelled = true;
-                    st.proc.clone()
-                }
-                None => {
-                    st.cancel_at = Some(Instant::now());
-                    None
-                }
+            if let Some(turn) = st.turn.as_mut() {
+                turn.cancelled = true;
+            } else if !st.autonomous {
+                st.cancel_at = Some(Instant::now());
+                return;
             }
+            st.proc.clone()
         };
         if let (Some(proc), Some(shim)) = (proc, self.shim()) {
             shim.rt.spawn(async move {
@@ -1221,6 +1221,17 @@ impl Session {
         {
             let mut st = self.st.lock();
             let st = &mut *st;
+            if st.turn.is_none()
+                && let Some(running) = autonomous_state(&msg)
+                && running != st.autonomous
+            {
+                st.autonomous = running;
+                let state = if running { "running" } else { "idle" };
+                updates.push(Update {
+                    session: self.id.clone(),
+                    update: json!({ "sessionUpdate": SESSION_STATE_UPDATE, "state": state }),
+                });
+            }
             match kind {
                 "system" => match msg.get("subtype").and_then(Value::as_str) {
                     Some("compact_boundary") => {
@@ -1257,11 +1268,6 @@ impl Session {
                         if state == Some("idle") && st.turn.as_ref().is_some_and(|t| t.cancelled) {
                             // A stopped turn whose result never came (stopped before it started).
                             finished = st.turn.take().map(|t| (t, TurnEnd::Stop("cancelled")));
-                        } else if let Some(state) = autonomous_state(&msg, st.turn.is_some()) {
-                            updates.push(Update {
-                                session: self.id.clone(),
-                                update: json!({ "sessionUpdate": SESSION_STATE_UPDATE, "state": state }),
-                            });
                         }
                     }
                     _ => updates.extend(st.tr.on_message(&msg)),
@@ -1571,15 +1577,20 @@ fn join_answers(items: &[&str]) -> String {
         .join(", ")
 }
 
-/// The state a session without a client prompt reported: an autonomous turn the agent
-/// started itself (a background task woke it), or its end.
-fn autonomous_state(msg: &Value, turn_active: bool) -> Option<&'static str> {
-    if turn_active {
+/// Some CLI versions omit `session_state_changed`. A background notification alone
+/// needn't wake Claude, but a new model request does. Its result also ends a stopped turn.
+fn autonomous_state(msg: &Value) -> Option<bool> {
+    if msg.get("parent_tool_use_id").is_some_and(|id| !id.is_null()) {
         return None;
     }
-    match msg.get("state").and_then(Value::as_str) {
-        Some("running") => Some("running"),
-        Some("idle") => Some("idle"),
+    match (msg["type"].as_str()?, msg["subtype"].as_str()) {
+        ("system", Some("session_state_changed")) => match msg["state"].as_str()? {
+            "running" => Some(true),
+            "idle" => Some(false),
+            _ => None,
+        },
+        ("system", Some("status")) if msg["status"] == "requesting" => Some(true),
+        ("result", _) if msg["origin"]["kind"] != "human" => Some(false),
         _ => None,
     }
 }

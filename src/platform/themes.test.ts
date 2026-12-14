@@ -54,6 +54,14 @@ describe("built-in palettes", () => {
     expect(schemeTokens(id).get("--bg-editor")).not.toContain("var(");
   });
 
+  it.each(BUILTIN_THEMES)("keeps selected text visible on the current line in $id", ({ id }) => {
+    const tokens = schemeTokens(id);
+    for (const selection of ["--bg-editor-selection", "--bg-editor-selection-inactive"]) {
+      expect(tokens.get(selection)).toBeDefined();
+      expect(tokens.get(selection)).not.toBe(tokens.get("--bg-current-line"));
+    }
+  });
+
   it("rejects unknown ids and retains legacy fallbacks", () => {
     expect(isBuiltinTheme("not-a-theme")).toBe(false);
     expect(resolveThemeId({ theme: "bad" }, true)).toBe("light");

@@ -1719,6 +1719,7 @@ async fn rename_and_logout_use_their_app_server_actions() {
         replay_transcript(Scenario::Command("/logout"), command_transcript(&[("account/logout", json!({}))])).await;
     let session = session_of(&results, "new");
     assert_eq!(sent(&frames, "account/logout").len(), 1);
+    assert!(client.of(&session).iter().any(|u| u["sessionUpdate"] == crate::LIMITS_UPDATE && u["signedOut"] == true));
     assert_eq!(client.text(&session, "agent_message_chunk"), "Logged out from Codex account.");
 }
 
@@ -2332,6 +2333,7 @@ impl Handler for TerminalServer {
             "config/read" => Ok(json!({"layers": []})),
             "thread/start" => Ok(json!({"thread": {"id": "s", "turns": []}, "cwd": "/w"})),
             "skills/list" => Ok(json!({"data": []})),
+            "turn/interrupt" => Ok(json!({})),
             "thread/unsubscribe" => Ok(json!({})),
             m if m.starts_with("thread/backgroundTerminals/") && !self.supported => {
                 Err((codes::INVALID_REQUEST, format!("Invalid request: unknown variant `{m}`")))
@@ -2386,16 +2388,21 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_turn_codex_starts_after_its_own_turn_is_reported_as_running() {
+async fn an_autonomous_codex_turn_is_running_and_stoppable() {
     let server = TerminalServer::new(Vec::new(), true);
     let client = Arc::new(Client::default());
-    let (native, acp) = terminal_session(server, client.clone()).await;
+    let (native, acp) = terminal_session(server.clone(), client.clone()).await;
     native.notify("turn/started", json!({"threadId": "s", "turn": {"id": "t1"}})).unwrap();
     until("the autonomous turn to start", || {
         client.of("s").iter().any(|u| u["sessionUpdate"] == crate::SESSION_STATE_UPDATE && u["state"] == "running")
     })
     .await;
-    native.notify("turn/completed", json!({"threadId": "s", "turn": {"id": "t1", "status": "completed"}})).unwrap();
+    acp.notify("session/cancel", json!({"sessionId": "s"})).unwrap();
+    until("an interrupt for the autonomous turn", || {
+        server.calls_of("turn/interrupt") == [json!({"threadId": "s", "turnId": "t1"})]
+    })
+    .await;
+    native.notify("turn/completed", json!({"threadId": "s", "turn": {"id": "t1", "status": "interrupted"}})).unwrap();
     until("the autonomous turn to end", || {
         client.of("s").iter().any(|u| u["sessionUpdate"] == crate::SESSION_STATE_UPDATE && u["state"] == "idle")
     })

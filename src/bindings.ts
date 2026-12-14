@@ -1176,14 +1176,19 @@ export const commands = {
 	 *  Sends request `index` of `text` (the editor buffer of `path`) and records
 	 *  the exchange in the response history. Cancel with `cancel_request(request)`.
 	 */
-	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env })),
+	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[]) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env, envPath, overrides })),
 	/**  A pasted `curl …` command as `.http` request text; `None` when it isn't one. */
 	httpFromCurl: (command: string) => __TAURI_INVOKE<string | null>("http_from_curl", { command }),
 	httpHistory: () => typedError<HttpHistoryEntry[], IdeError>(__TAURI_INVOKE("http_history")),
 	httpHistoryClear: () => typedError<null, IdeError>(__TAURI_INVOKE("http_history_clear")),
 	httpHistoryGet: (id: string) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_history_get", { id })),
 	/**  The requests of an `.http` file (gutter run icons, Run All). */
-	httpRequests: (text: string) => __TAURI_INVOKE<HttpRequestBlock[]>("http_requests", { text }),
+	httpRequests: (text: string) => typedError<HttpRequestBlock[], IdeError>(__TAURI_INVOKE("http_requests", { text })),
+	/**
+	 *  Expands the `run` directive at `index` into the requests it sends. Does not send them.
+	 *  File reads happen on the blocking pool.
+	 */
+	httpRunSteps: (request: RequestId, path: string | null, text: string, index: number) => typedError<RunStep[], IdeError>(__TAURI_INVOKE("http_run_steps", { request, path, text, index })),
 	/**
 	 *  Where `{{name}}` is defined in the environment files that apply to request file `path`
 	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
@@ -1247,7 +1252,7 @@ export const commands = {
 	 *  A Maven module is built by the IDE's Java build, except for a `debug` launch the language
 	 *  server serves: java-debug's HotSwap reloads the classes the language server compiles.
 	 */
-	javaResolveLaunch: (module: string, test: boolean, debug: boolean, policy: BuildPolicy, request: RequestId, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, debug, policy, request, onEvent })),
+	javaResolveLaunch: (module: string, test: boolean, debug: boolean, policy: BuildPolicy, request: RequestId, includeProvided: boolean, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, debug, policy, request, includeProvided, onEvent })),
 	/**
 	 *  Downloads the latest `vendor` JDK of Java `version` into `location` (default:
 	 *  [`jdk_download_location`]), streaming progress through `on_event`; cancellable
@@ -4279,6 +4284,11 @@ export type AgentLimit = {
 	resetsMs: number | null,
 };
 
+/**  Payload delivered to `agent-limits-changed` event subscribers (API 1.24). */
+export type AgentLimitsChangedEvent = {
+	provider: string,
+};
+
 /**  Output and completion of an interactive sign-in PTY started by the IDE. */
 export type AgentLoginEvent = { type: "output"; data: string } | { type: "exited"; code: number | null };
 
@@ -6084,6 +6094,10 @@ export type AppearanceSettings_Deserialize = {
 	compactMode?: boolean,
 	/**  IDEA "Use smaller indents in trees": tool window trees indent less per level. */
 	smallTreeIndents?: boolean,
+	/**  Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling. */
+	treeStickyScroll?: boolean,
+	/**  Most folders the sticky stack holds (1-20). */
+	treeStickyScrollMaxRows?: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling?: boolean,
 	fullPathInTitle?: boolean,
@@ -6174,6 +6188,10 @@ export type AppearanceSettings_Serialize = {
 	compactMode: boolean,
 	/**  IDEA "Use smaller indents in trees": tool window trees indent less per level. */
 	smallTreeIndents: boolean,
+	/**  Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling. */
+	treeStickyScroll: boolean,
+	/**  Most folders the sticky stack holds (1-20). */
+	treeStickyScrollMaxRows: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling: boolean,
 	fullPathInTitle: boolean,
@@ -8951,7 +8969,8 @@ export type DbTablePage = {
 export type DbTableSize = {
 	name: string,
 	dataBytes: number,
-	indexBytes: number,
+	/**  Some MySQL-compatible engines report NULL for INDEX_LENGTH. */
+	indexBytes: number | null,
 	totalBytes: number,
 };
 
@@ -10537,7 +10556,12 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
  *  A Java debug session redefined classes through HotSwap (API 1.23):
  *  JSON `{session, config, classes, error}` (`Event::Other`).
  */
-"java-classes-redefined" | "scheduled" | 
+"java-classes-redefined" | 
+/**
+ *  An agent provider's cached usage limits changed or were cleared (API 1.24):
+ *  JSON `{provider}` (`Event::Other`, requires `agents.limits`).
+ */
+"agent-limits-changed" | "scheduled" | 
 /**  A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing. */
 "timer";
 
@@ -12068,6 +12092,11 @@ export type HttpExchange_Deserialize = {
 	 *  or when reading history written before scripts existed.
 	 */
 	script?: HttpScriptResult | null,
+	/**
+	 *  Pre-request script logs. Absent when the request had no pre-request script,
+	 *  or when reading history written before the field existed.
+	 */
+	preScript?: HttpPreScriptResult | null,
 };
 
 /**  One request with its outcome. */
@@ -12080,6 +12109,11 @@ export type HttpExchange_Serialize = {
 	 *  or when reading history written before scripts existed.
 	 */
 	script?: HttpScriptResult | null,
+	/**
+	 *  Pre-request script logs. Absent when the request had no pre-request script,
+	 *  or when reading history written before the field existed.
+	 */
+	preScript?: HttpPreScriptResult | null,
 };
 
 export type HttpHistoryEntry = {
@@ -12097,6 +12131,14 @@ export type HttpHistoryEntry = {
 	error: string | null,
 };
 
+/**
+ *  Logs from the pre-request scripts of one request. No tests and no error:
+ *  a script error prevents the request from being sent.
+ */
+export type HttpPreScriptResult = {
+	logs: string[],
+};
+
 /**  One request of a file, as shown by the gutter and the Run All list. */
 export type HttpRequestBlock = {
 	/**  0-based index among the file's requests. */
@@ -12110,6 +12152,8 @@ export type HttpRequestBlock = {
 	/**  First and last line (0-based, inclusive) of the block, separator excluded. */
 	startLine: number,
 	endLine: number,
+	/**  `"request"` or `"run"`. */
+	kind: string,
 };
 
 export type HttpResponse = {
@@ -14127,6 +14171,8 @@ export type LogcatLine = {
 export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" | 
 /**  An import or classpath update may have changed inheritance search results. */
 "inheritance" | 
+/**  A Java import completed. The resolved libraries may have changed. */
+"javaClasspath" | 
 /**  The Dart server published a document's Flutter outline. */
 "flutterOutline" | 
 /**  Spring bean markers of open documents may have changed. */
@@ -15226,6 +15272,8 @@ export type NewAgentTask_Deserialize = {
 	 *  restart, and the agent keeps no session history of its own for it.
 	 */
 	ephemeral?: boolean,
+	/**  Restrict this ephemeral task to rewriting a draft with a verified model and read-only mode. */
+	promptOptimization?: boolean,
 	/**  Starts a swarm: the task becomes its coordinator. */
 	swarm?: boolean,
 };
@@ -15258,6 +15306,8 @@ export type NewAgentTask_Serialize = {
 	 *  restart, and the agent keeps no session history of its own for it.
 	 */
 	ephemeral: boolean,
+	/**  Restrict this ephemeral task to rewriting a draft with a verified model and read-only mode. */
+	promptOptimization?: boolean,
 	/**  Starts a swarm: the task becomes its coordinator. */
 	swarm?: boolean,
 };
@@ -15551,8 +15601,8 @@ export type PatchSource =
 { from: "staging"; entries: StagingPatchEntry[]; reverse: boolean } | 
 /**  Changes made by these commits (oldest first). */
 { from: "commits"; commits: string[]; reverse: boolean } | 
-/**  Selected files between two revisions, including both paths of a rename. */
-{ from: "revisions"; before: string; after: string; paths: string[] };
+/**  Selected files between revisions. A null endpoint denotes the working tree. */
+{ from: "revisions"; before: string | null; after: string | null; paths: string[] };
 
 export type PatchTarget = "project" | "repository";
 
@@ -17966,6 +18016,17 @@ export type RunStarted = {
 };
 
 /**
+ *  One request a `run` expands to. `file` is the file that contains the request.
+ *  `overrides` are closest-to-the-user first: an outer `(@…)` wins over an inner one.
+ */
+export type RunStep = {
+	file: IpcPath,
+	text: string,
+	index: number,
+	overrides: ([string, string])[],
+};
+
+/**
  *  Build, Execution, Deployment › Run Targets: run configurations on another machine
  *  or in a container.
  */
@@ -19050,6 +19111,8 @@ export type StackFrame_Deserialize = {
 	missingSource?: string | null,
 	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */
 	module?: string | null,
+	/**  The adapter supplied this file through DAP `source`. Open it read-only. */
+	adapterSource?: boolean,
 	/**  `path` is C# ILSpy decompiled from `module` (a read-only cache file). */
 	decompiled?: boolean,
 };
@@ -19073,6 +19136,8 @@ export type StackFrame_Serialize = {
 	missingSource?: string | null,
 	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */
 	module?: string | null,
+	/**  The adapter supplied this file through DAP `source`. Open it read-only. */
+	adapterSource?: boolean,
 	/**  `path` is C# ILSpy decompiled from `module` (a read-only cache file). */
 	decompiled?: boolean,
 };
@@ -20111,7 +20176,7 @@ export type TextAttributesOverride_Deserialize = {
 	background?: string | null,
 	bold?: boolean | null,
 	italic?: boolean | null,
-	/**  `underline` | `wave` | `strikeout` | `none`. */
+	/**  `underline` | `boldUnderline` | `boldDotted` | `wave` | `strikeout` | `none`. */
 	effect?: string | null,
 	effectColor?: string | null,
 	/**  IDEA's `ERROR_STRIPE_COLOR`: the diff overview-lane marker of a change type. */
@@ -20124,7 +20189,7 @@ export type TextAttributesOverride_Serialize = {
 	background?: string | null,
 	bold?: boolean | null,
 	italic?: boolean | null,
-	/**  `underline` | `wave` | `strikeout` | `none`. */
+	/**  `underline` | `boldUnderline` | `boldDotted` | `wave` | `strikeout` | `none`. */
 	effect?: string | null,
 	effectColor?: string | null,
 	/**  IDEA's `ERROR_STRIPE_COLOR`: the diff overview-lane marker of a change type. */
@@ -20556,7 +20621,7 @@ compileErrors: boolean };
 export type UnityPackage = 
 /**  Also when the project takes it from a folder, a fork or an untagged revision. */
 "installed" | "missing" | 
-/**  Added from a tag older than the version the IDE needs. */
+/**  Added from a tag older than the version the IDE offers. */
 "outdated" | 
 /**  The manifest is missing or invalid. */
 "unreadable";
@@ -21072,7 +21137,9 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
 	ok: boolean,
 } } | 
 /**  A Java debug session redefined classes through HotSwap (API 1.23). */
-{ kind: "javaClassesRedefined"; value: JavaClassesRedefined } | { kind: "scheduled" } | 
+{ kind: "javaClassesRedefined"; value: JavaClassesRedefined } | 
+/**  An agent provider's cached usage limits changed or were cleared (API 1.24). */
+{ kind: "agentLimitsChanged"; value: AgentLimitsChangedEvent } | { kind: "scheduled" } | 
 /**  A timer this plugin set with `events.schedule` fired (API 1.21): its id. */
 { kind: "timer"; value: string };
 

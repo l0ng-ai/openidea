@@ -8,6 +8,8 @@
  * Exclude with Preserve Case, Esc closes. `FindPanel` is the bar itself, for
  * any CodeMirror view (the diff viewer's sides); `FindBar` is it on an editor pane.
  */
+import { useFormFactor } from "@/platform/formFactor";
+import { useTouchEditing } from "../cm/touchReadMode";
 import { SearchHistoryMenu } from "@/ui/SearchHistoryMenu";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { create } from "zustand";
@@ -647,7 +649,9 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
     { kind: "separator" },
     { label: "Scroll to Results During Typing", checked: scrollToResults, run: () => invoke("find.scrollToResults") },
   ];
-  const canReplace = !!opts.search && !invalid;
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const editing = useTouchEditing((s) => s.editing);
+  const canReplace = !!opts.search && !invalid && (!phone || editing);
 
   return (
     <div className={styles.findContainer}>

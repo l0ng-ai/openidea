@@ -799,6 +799,8 @@ impl CodexShim {
             }
             BuiltinCommand::Logout => {
                 self.call("account/logout", Value::Null).await?;
+                self.state.lock().rate_limits = None;
+                self.emit(session, json!({ "sessionUpdate": crate::LIMITS_UPDATE, "limits": [], "signedOut": true }));
                 self.say(session, "Logged out from Codex account.");
             }
             BuiltinCommand::Goal => self.goal_command(session, &command.rest).await?,

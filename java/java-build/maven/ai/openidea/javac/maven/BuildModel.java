@@ -8,6 +8,7 @@ import java.io.Writer;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -118,8 +119,23 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
         if (output == null) return;
         for (MavenProject project : session.getProjects()) {
             File dir = new File(output, project.getGroupId() + "." + project.getArtifactId());
+            relativizeTargets(project.getResources(), project.getBuild().getOutputDirectory());
+            relativizeTargets(project.getTestResources(), project.getBuild().getTestOutputDirectory());
             project.getBuild().setOutputDirectory(new File(dir, "classes").getAbsolutePath());
             project.getBuild().setTestOutputDirectory(new File(dir, "test-classes").getAbsolutePath());
+        }
+    }
+
+    // Maven already interpolated ${project.build.outputDirectory} in targetPath. Make those
+    // targets relative so the resources plugin follows the redirected output directory.
+    private static void relativizeTargets(List<Resource> resources, String output) {
+        Path root = new File(output).toPath().normalize();
+        for (Resource resource : resources) {
+            if (resource.getTargetPath() == null) continue;
+            Path target = new File(resource.getTargetPath()).toPath().normalize();
+            if (target.isAbsolute() && target.startsWith(root)) {
+                resource.setTargetPath(target.equals(root) ? null : root.relativize(target).toString());
+            }
         }
     }
 

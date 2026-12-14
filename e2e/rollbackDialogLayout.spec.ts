@@ -141,3 +141,33 @@ test("a selected submodule can restore the parent index and checkout separately"
   expect(await ipcCalls(page, "vcs_unstage")).toEqual([]);
   expect(await ipcCalls(page, "vcs_discard")).toEqual([]);
 });
+
+test("Rollback unstages intent-to-add before any requested deletion", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  const path = "/dev/acme-api/NewFile.java";
+  const dialog = page.getByRole("dialog", { name: "Rollback Changes", exact: true });
+  for (const remove of [false, true]) {
+    await page.evaluate(async (path) => {
+      const { handlers, calls } = window.__ipc;
+      calls.length = 0;
+      handlers.vcs_unstage = () => null;
+      handlers.vcs_discard = () => null;
+      const module = "/src/features/vcs/changeOps.tsx";
+      const { showRollbackDialog } = await import(/* @vite-ignore */ module);
+      showRollbackDialog([{ path, relPath: "NewFile.java", staged: null, unstaged: "added", renamedFrom: null }]);
+    }, path);
+    await expect(dialog.getByRole("status")).toHaveText("1 added");
+    const checkbox = dialog.getByRole("checkbox", { name: "Delete local copies of added files" });
+    await expect(checkbox).toBeEnabled();
+    await expect(checkbox).not.toBeChecked();
+    if (remove) await checkbox.check();
+    await dialog.getByRole("button", { name: "Rollback", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    const unstage = { cmd: "vcs_unstage", args: { paths: [path] } };
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__ipc.calls.filter(({ cmd }) => cmd === "vcs_unstage" || cmd === "vcs_discard")),
+      )
+      .toEqual(remove ? [unstage, { cmd: "vcs_discard", args: { paths: [path] } }] : [unstage]);
+  }
+});
