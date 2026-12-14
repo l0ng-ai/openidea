@@ -15,6 +15,7 @@
 //!
 //! Saved snapshots open too: V8 `.cpuprofile` files and cProfile / profile `pstats` files.
 
+pub mod dotnet_diag;
 mod formats;
 mod jvm;
 mod live;
