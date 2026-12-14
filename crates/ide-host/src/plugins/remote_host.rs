@@ -59,9 +59,18 @@ pub struct AuthRequest {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub enum AuthOperation {
-    Begin { path: String },
-    Wait { id: u64, timeout_ms: u32 },
-    Close { id: u64 },
+    Begin {
+        path: String,
+        #[serde(default)]
+        port: u16,
+    },
+    Wait {
+        id: u64,
+        timeout_ms: u32,
+    },
+    Close {
+        id: u64,
+    },
     Clear,
 }
 
@@ -132,15 +141,43 @@ pub fn package_digest(dir: &Path, files: &[PathBuf]) -> IdeResult<String> {
     Ok(ledger::package_hash(dir, &all)?)
 }
 
-/// Whether a plugin event means something to a remote window (the desktop
-/// owns the plugin list, themes and consent). The desktop checks it again on
-/// arrival: a server may send anything, and only what acts on the remote project
-/// passes. A command may only be another plugin command, which runs on the server.
-pub fn forwarded(event: &PluginEvent) -> bool {
-    if let PluginEvent::ExecuteCommand { id, .. } = event {
-        return plugin_command(id);
+fn sanitize_web_tab_svg(icon: Option<&str>, icon_svg: &mut Option<String>) -> bool {
+    let Some(raw) = icon_svg.as_deref() else {
+        return true;
+    };
+    if !icon.is_some_and(ide_plugin::is_web_tab_svg_path) || raw.len() > super::icons::MAX_SVG {
+        return false;
     }
-    matches!(
+    let Ok(clean) = super::icons::sanitize_svg(raw) else {
+        return false;
+    };
+    if clean.len() > super::icons::MAX_SVG {
+        return false;
+    }
+    *icon_svg = Some(clean);
+    true
+}
+
+/// Validates a remote [`PluginEvent`] and re-sanitizes any embedded SVG markup before delivery.
+/// Returns `None` for events a remote server must not trigger on the desktop.
+pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
+    match &mut event {
+        PluginEvent::ExecuteCommand { id, .. } => return plugin_command(id).then_some(event),
+        PluginEvent::OpenWebTab { tab, icon_svg, .. } => {
+            return (ide_plugin::validate_web_tab(tab).is_ok() && sanitize_web_tab_svg(tab.icon.as_deref(), icon_svg))
+                .then_some(event);
+        }
+        PluginEvent::UpdateWebTab { tab_id, key, patch, icon_svg, .. } => {
+            let valid_id = !tab_id.trim().is_empty() && tab_id.len() <= 64 && !tab_id.chars().any(char::is_control);
+            return (valid_id
+                && ide_plugin::validate_web_tab_key(key).is_ok()
+                && ide_plugin::validate_web_tab_patch(patch).is_ok()
+                && sanitize_web_tab_svg(patch.icon.as_deref(), icon_svg))
+            .then_some(event);
+        }
+        _ => {}
+    }
+    let ok = matches!(
         event,
         PluginEvent::RunTargetsChanged
             | PluginEvent::WindowRequest { .. }
@@ -168,6 +205,8 @@ pub fn forwarded(event: &PluginEvent) -> bool {
             | PluginEvent::OpenTerminal { .. }
             | PluginEvent::OpenLocation { .. }
             | PluginEvent::OpenLogTab { .. }
+            | PluginEvent::CloseWebTab { .. }
+            | PluginEvent::WebTabMessage { .. }
             | PluginEvent::CopyToClipboard { .. }
             | PluginEvent::OpenUrl { .. }
             | PluginEvent::PromptRequested { .. }
@@ -179,7 +218,17 @@ pub fn forwarded(event: &PluginEvent) -> bool {
             | PluginEvent::CommitRequested { .. }
             | PluginEvent::ClipboardRequested { .. }
             | PluginEvent::EndpointsChanged { .. }
-    )
+    );
+    ok.then_some(event)
+}
+
+/// Whether a plugin event means something to a remote window (the desktop
+/// owns the plugin list, themes and consent). The desktop checks it again on
+/// arrival via [`sanitize_forwarded`]: a server may send anything, and only
+/// what acts on the remote project passes. A command may only be another plugin
+/// command, which runs on the server.
+pub fn forwarded(event: &PluginEvent) -> bool {
+    sanitize_forwarded(event.clone()).is_some()
 }
 
 /// `plugin.<plugin id>.<command id>`, as the workbench names plugin commands.
@@ -323,7 +372,7 @@ impl RemotePlugins {
         let peer: Arc<dyn PeerHandle> = peer;
         let sink_peer = peer.clone();
         let sink = move |client: Option<&str>, event: PluginEvent| {
-            if forwarded(&event)
+            if let Some(event) = sanitize_forwarded(event)
                 && let Some(p) = sink_peer.current()
             {
                 let _ = p.notify(EVENT_NOTIFICATION, PluginEventMessage { window: client.map(str::to_owned), event });
@@ -546,9 +595,23 @@ impl ClientLoopbacks {
     }
 }
 impl super::auth::Service for ClientLoopbacks {
-    fn begin(&self, plugin: &str, _window: &str, path: &str) -> Result<(u64, String), ide_plugin::HostError> {
-        serde_json::from_value(self.request(plugin, AuthOperation::Begin { path: path.into() }, None)?)
-            .map_err(|e| ide_plugin::HostError::Failed(e.to_string()))
+    fn begin_on(
+        &self,
+        plugin: &str,
+        _window: &str,
+        path: &str,
+        port: u16,
+    ) -> Result<(u64, String), ide_plugin::HostError> {
+        let (id, uri): (u64, String) =
+            serde_json::from_value(self.request(plugin, AuthOperation::Begin { path: path.into(), port }, None)?)
+                .map_err(|e| ide_plugin::HostError::Failed(e.to_string()))?;
+        if port != 0 && !uri.contains(&format!(":{port}/")) {
+            self.close(plugin, id);
+            return Err(ide_plugin::HostError::Failed(format!(
+                "desktop OpenIDEA does not support fixed OAuth loopback port {port}; update desktop OpenIDEA"
+            )));
+        }
+        Ok((id, uri))
     }
     fn wait(
         &self,
@@ -600,11 +663,11 @@ impl PluginHost {
         let owner = format!("remote:{window}:{}", request.plugin);
         let service = self.shared.loopbacks.read().clone();
         let result = match request.operation {
-            AuthOperation::Begin { path } => {
+            AuthOperation::Begin { path, port } => {
                 if self.shared.client_closed(window) {
                     return Err(ide_plugin::HostError::Cancelled);
                 }
-                serde_json::to_value(service.begin(&owner, window, &path)?)
+                serde_json::to_value(service.begin_on(&owner, window, &path, port)?)
             }
             AuthOperation::Wait { id, timeout_ms } => serde_json::to_value(service.wait(
                 &owner,

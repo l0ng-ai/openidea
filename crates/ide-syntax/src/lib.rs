@@ -31,7 +31,7 @@ mod xml_comments;
 #[cfg(test)]
 mod tests;
 
-pub use jvm::{JvmPresentation, JvmTypeKind, jvm_type_header};
+pub use jvm::{JvmPresentation, JvmTypeKind, JvmTypeNames, jvm_type_header};
 pub use tree::SyntaxTree;
 pub use types::*;
 
@@ -204,6 +204,19 @@ impl StructureService {
             Some(text) => self.run(&Snapshot::text(snap.language, &text), cancel, nodes::syntax_errors),
             None => Ok(errors),
         }
+    }
+
+    /// Every local declaration visible at `pos`, nearest scope first.
+    ///
+    /// Completion ranks candidates by how near their declaration is; `locals` answers for one
+    /// identifier the document already holds, so it cannot serve names not yet typed.
+    pub fn scope_declarations(
+        &self,
+        snap: &Snapshot,
+        pos: Pos,
+        cancel: &CancellationToken,
+    ) -> StructureResult<Vec<LocalSymbol>> {
+        self.run(snap, cancel, |cx| locals::scope_declarations(cx, pos))
     }
 
     /// Scope analysis for the identifier at `pos` (`locals.scm`).

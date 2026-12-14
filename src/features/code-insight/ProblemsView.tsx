@@ -15,7 +15,7 @@ import { basename, relativeDir, useProject } from "@/platform/project";
 import { diagnosticInspection, producerOf, type InspectionRef } from "@/platform/inspections";
 import { problemControls } from "@/platform/inspectionControls";
 import { editorService, maybeEditorService, useOccurrenceNavigator } from "@/workbench/contributions";
-import { useToolWindowLayout } from "@/workbench/toolwindows/store";
+import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import {
   EmptyState,
   Icon,
@@ -318,7 +318,7 @@ export function ProblemsView() {
   const options = useProblemsOptions();
   const current = useCurrentPath();
   const root = useProject((s) => s.project?.root ?? "");
-  const sideDocked = useToolWindowLayout((s) => (s.placements.problems?.anchor ?? "bottom") !== "bottom");
+  const sideDocked = useToolWindowPanelAnchor("problems", "bottom") !== "bottom";
   const previewMinimum = sideDocked ? "25%" : 120;
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [lead, setLead] = useState<Node | null>(null);

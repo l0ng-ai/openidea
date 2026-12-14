@@ -6,6 +6,7 @@ import { scrollFocusedTreeToCenter } from "@/ui/Tree";
 import { isDistractionFree, setDistractionFree } from "../distractionFree";
 import { focusEditor } from "../focus";
 import { chooseItem, promptInput } from "../inputDialogs";
+import { toggleMaximizeActiveView } from "../maximizeActiveView";
 import { confirm } from "../messages";
 import {
   deleteLayout,
@@ -28,12 +29,16 @@ import {
   hideToolWindow,
   jumpToLastToolWindow,
   lastUsedToolWindow,
+  openInActionId,
+  openInEnabled,
   resizeActiveToolWindow,
+  setToolWindowOpenIn,
   setToolWindowViewMode,
   toolWindowsRestorable,
   useToolWindowLayout,
   toggleMaximizeToolWindow,
   viewModeOf,
+  type ToolWindowSlot,
 } from "./store";
 
 /**
@@ -315,12 +320,22 @@ export function installToolWindowActions(): () => void {
         if (id) toggleMaximizeToolWindow(id);
       },
     },
-    // IDEA's DockPinnedMode / DockUnpinnedMode / UndockMode (Float and Window are separate OS windows, not here).
+    {
+      id: "window.maximizeActiveView",
+      title: "Maximize Active View",
+      description:
+        "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.",
+      category: "Window",
+      keywords: ["maximize", "restore", "editor", "tool window", "split", "toggle", "squeeze", "pane"],
+      run: toggleMaximizeActiveView,
+    },
     ...(
       [
         ["dockPinned", "Dock Pinned"],
         ["dockUnpinned", "Dock Unpinned"],
         ["undock", "Undock"],
+        ["float", "Float"],
+        ["window", "Window"],
       ] as const
     ).map(([mode, title]): Action => ({
       id: `toolwindow.viewMode.${mode}`,
@@ -334,6 +349,32 @@ export function installToolWindowActions(): () => void {
       run: ({ arg }) => {
         const id = viewModeTarget(arg);
         if (id) setToolWindowViewMode(id, mode);
+      },
+    })),
+    // Stripe button › Open In (Settings › Appearance › Choose where tool windows open).
+    ...(
+      [
+        [null, "Open Tool Window Where Its Button Is"],
+        ["left", "Open Tool Window in Left Top"],
+        ["left-split", "Open Tool Window in Left Bottom"],
+        ["bottom", "Open Tool Window in Bottom Left"],
+        ["bottom-split", "Open Tool Window in Bottom Right"],
+        ["right-split", "Open Tool Window in Right Bottom"],
+        ["right", "Open Tool Window in Right Top"],
+      ] as const satisfies ReadonlyArray<readonly [ToolWindowSlot | null, string]>
+    ).map(([slot, title]): Action => ({
+      id: openInActionId(slot),
+      title,
+      category: "Window",
+      keywords: ["tool window", "open in", "area"],
+      enabled: () => openInEnabled(),
+      toggled: () => {
+        const id = viewModeTarget();
+        return !!id && (useToolWindowLayout.getState().placements[id]?.openIn ?? null) === slot;
+      },
+      run: ({ arg }) => {
+        const id = viewModeTarget(arg);
+        if (id) setToolWindowOpenIn(id, slot);
       },
     })),
     ...(["left", "right", "up", "down"] as const).map((dir): Action => ({

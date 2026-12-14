@@ -15,6 +15,8 @@ import { useEditorPrefs } from "@/platform/editorSettings";
 import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import { shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, useProject } from "@/platform/project";
+import type { RootFolder } from "@/platform/languageSettings";
+import { currentRoots, useEffectiveRoots, type ProjectFileSet } from "@/platform/projectRoots";
 import { notifications, useOccurrenceNavigator } from "@/workbench/contributions";
 import {
   EmptyState,
@@ -51,9 +53,12 @@ import styles from "./UsagesView.module.css";
 
 import {
   UsageAccessFilter,
+  UsageScopeSelect,
   filterUsageAccess,
   supportsUsageAccess,
   useUsageAccessOptions,
+  currentUsageFileSet,
+  useUsageFileSet,
   type UsageAccessOptions,
 } from "./UsageAccessFilter";
 
@@ -158,19 +163,31 @@ export function toggleExcludedUsages(excluded: ReadonlySet<string>, usages: read
 }
 
 /** The search's file groups as the tree shows them (access filter applied, files left empty dropped). */
-function shownGroups(groups: readonly UsageGroup[], options: UsageAccessOptions): UsageGroup[] {
-  return groups.map((g) => ({ ...g, usages: filterUsageAccess(g.usages, options) })).filter((g) => g.usages.length > 0);
+function shownGroups(
+  groups: readonly UsageGroup[],
+  options: UsageAccessOptions,
+  fileSet: ProjectFileSet,
+  roots: readonly RootFolder[],
+): UsageGroup[] {
+  return groups
+    .map((g) => ({ ...g, usages: filterUsageAccess(g.usages, options, fileSet, roots) }))
+    .filter((g) => g.usages.length > 0);
 }
 
 function exportedGroups(
   groups: readonly UsageGroup[],
   options: UsageAccessOptions,
+  fileSet: ProjectFileSet,
+  roots: readonly RootFolder[],
   excluded: ReadonlySet<string>,
 ): UsageGroup[] {
-  return shownGroups(groups, options)
+  return shownGroups(groups, options, fileSet, roots)
     .map((g) => ({ ...g, usages: g.usages.filter((u) => !excluded.has(usageKey(u))) }))
     .filter((g) => g.usages.length > 0);
 }
+
+/** The file set a search is limited to; result-only searches (Safe Delete's usages) have none. */
+const setOf = (search: UsageSearch) => (search.rerun === null ? "all" : currentUsageFileSet(search.scope));
 
 /** Export to Text File: the tree as shown (access filter applied), indented four spaces a level, without excluded usages. */
 export function usagesReportText(
@@ -178,8 +195,10 @@ export function usagesReportText(
   root: string,
   options: UsageAccessOptions,
   excluded: ReadonlySet<string>,
+  fileSet: ProjectFileSet = setOf(search),
+  roots: readonly RootFolder[] = currentRoots(),
 ): string {
-  const files = exportedGroups(search.groups, options, excluded);
+  const files = exportedGroups(search.groups, options, fileSet, roots, excluded);
   const total = usageCount(files);
   const note = search.note ? `  ${search.note}` : "";
   const lines = [
@@ -203,7 +222,8 @@ export function canExportUsages(): boolean {
   return (
     !!search &&
     !search.loading &&
-    exportedGroups(search.groups, useUsageAccessOptions.getState(), excludedIn(search)).length > 0
+    exportedGroups(search.groups, useUsageAccessOptions.getState(), setOf(search), currentRoots(), excludedIn(search))
+      .length > 0
   );
 }
 
@@ -248,10 +268,18 @@ export function UsagesView() {
     keys: new Set(),
   });
   const accessOptions = useUsageAccessOptions();
+  const storedSet = useUsageFileSet(search?.scope);
+  const fileSet = search?.rerun === null ? "all" : storedSet;
+  const effectiveRoots = useEffectiveRoots();
   const allUsages = useMemo(() => search?.groups.flatMap((g) => g.usages) ?? [], [search?.groups]);
   const files = useMemo<Node[]>(
-    () => shownGroups(search?.groups ?? [], accessOptions).map((g) => ({ kind: "file", key: g.path, group: g })),
-    [search?.groups, accessOptions],
+    () =>
+      shownGroups(search?.groups ?? [], accessOptions, fileSet, effectiveRoots).map((g) => ({
+        kind: "file",
+        key: g.path,
+        group: g,
+      })),
+    [search?.groups, accessOptions, fileSet, effectiveRoots],
   );
   const roots = useMemo<Node[]>(() => (files.length ? [{ kind: "summary", key: SUMMARY_KEY }] : []), [files.length]);
   const searchId = search?.id ?? null;
@@ -323,7 +351,7 @@ export function UsagesView() {
             <T>Found usages</T>
           </span>
           <span className={styles.count}>
-            {!supportsUsageAccess(allUsages) || (accessOptions.read && accessOptions.write)
+            {fileSet === "all" && (!supportsUsageAccess(allUsages) || (accessOptions.read && accessOptions.write))
               ? total
               : `${files.reduce((n, f) => n + (f.kind === "file" ? f.group.usages.length : 0), 0)} / ${total}`}{" "}
             {tx(total === 1 ? "result" : "results")}
@@ -386,14 +414,16 @@ export function UsagesView() {
         />
       </div>
       <div className={styles.body} onKeyDown={onKeyDown}>
-        {!search.loading && !search.error && search.scope === "project" && (
+        {!search.error && search.rerun !== null && (
           <div className={styles.summary}>
-            <T>Usages in Project Files</T>
-            {search.searchLibraries && (
-              <button type="button" className={styles.link} onClick={() => search.searchLibraries?.()}>
-                {tx("Search in Project and Libraries")}
-              </button>
-            )}
+            <label htmlFor="usages-scope">
+              <T>Scope</T>
+            </label>
+            <UsageScopeSelect
+              id="usages-scope"
+              scope={search.scope}
+              onScope={(scope) => (scope === "libraries" ? search.searchLibraries : search.searchProject)?.()}
+            />
           </div>
         )}
         {(search.loading || search.error) && (
@@ -413,7 +443,7 @@ export function UsagesView() {
         )}
         <UsagesSplit preview={<UsagesPreview node={visibleLead} />}>
           <Tree<Node>
-            key={`${search.id}:${accessOptions.read}:${accessOptions.write}`}
+            key={`${search.id}:${accessOptions.read}:${accessOptions.write}:${fileSet}`}
             aria-label="Usages"
             handleRef={tree}
             roots={roots}
@@ -459,7 +489,7 @@ export function UsagesView() {
             }}
             empty={
               !search.loading && !search.error ? (
-                <EmptyState>{total ? tx("No usages match the access filters") : <T>No usages found</T>}</EmptyState>
+                <EmptyState>{total ? tx("No usages match the filters") : <T>No usages found</T>}</EmptyState>
               ) : undefined
             }
           />

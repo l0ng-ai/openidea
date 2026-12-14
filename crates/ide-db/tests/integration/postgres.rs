@@ -193,6 +193,37 @@ async fn manager(tmp: &tempfile::TempDir) -> Option<DbManager> {
     Some(db)
 }
 
+#[tokio::test]
+async fn table_sizes_report_postgres_data_and_indexes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let schema = format!("oi_sizes_{}'pg", uuid::Uuid::new_v4().simple());
+    let qualified = format!("\"{schema}\"");
+    let c = CancellationToken::new();
+    assert!(db.connected_table_sizes("p", &schema).await.is_err());
+    for sql in [
+        format!("CREATE SCHEMA {qualified}"),
+        format!("CREATE TABLE {qualified}.orders (id integer PRIMARY KEY, note text)"),
+        format!("INSERT INTO {qualified}.orders SELECT i, repeat('note', 64) FROM generate_series(1, 100) AS i"),
+        format!("CREATE INDEX ON {qualified}.orders (note)"),
+        format!("CREATE VIEW {qualified}.orders_view AS SELECT * FROM {qualified}.orders"),
+        format!("CREATE TABLE {qualified}.partitioned (id integer) PARTITION BY RANGE (id)"),
+    ] {
+        db.execute("p", &sql, 1, &c).await?;
+    }
+    let sizes = db.connected_table_sizes("p", &schema).await?;
+    assert_eq!(sizes.len(), 1, "{sizes:?}");
+    let size = &sizes[0];
+    assert_eq!(size.name, "orders");
+    assert!(size.data_bytes > 0 && size.index_bytes > 0);
+    assert_eq!(size.total_bytes, size.data_bytes + size.index_bytes);
+    let relation = format!("{qualified}.orders").replace('\'', "''");
+    let expected = db.execute("p", &format!("SELECT pg_total_relation_size('{relation}')"), 1, &c).await?;
+    assert_eq!(expected.rows[0][0].as_deref(), Some(size.total_bytes.to_string().as_str()));
+    db.execute("p", &format!("DROP SCHEMA {qualified} CASCADE"), 1, &c).await?;
+    Ok(())
+}
+
 async fn create_schemas(db: &DbManager) {
     let c = CancellationToken::new();
     for (schema, tag) in [("oi_a", "from a"), ("oi_b", "from b")] {

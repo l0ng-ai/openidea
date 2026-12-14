@@ -369,11 +369,12 @@ const lintTheme = EditorView.theme({
   ".cm-lintRange.cm-lsp-unnecessary": {
     textDecoration: "none",
     background: "none",
-    color: "var(--fg-unused, var(--fg-faint))",
+    // Over any syntax or semantic colour, however specific its rule (IDEA's Unused symbol).
+    color: "var(--fg-unused, var(--fg-faint)) !important",
     fontWeight: "var(--fg-unused-bold, inherit)",
     fontStyle: "var(--fg-unused-italic, inherit)",
   },
-  ".cm-lintRange.cm-lsp-unnecessary *": { color: "var(--fg-unused, var(--fg-faint))" },
+  ".cm-lintRange.cm-lsp-unnecessary *": { color: "var(--fg-unused, var(--fg-faint)) !important" },
   ".cm-lintRange.cm-lsp-deprecated": {
     textDecoration: "var(--fg-deprecated-effect, line-through var(--fg-deprecated, var(--fg-muted)))",
     WebkitTextDecoration: "var(--fg-deprecated-effect, line-through var(--fg-deprecated, var(--fg-muted)))",

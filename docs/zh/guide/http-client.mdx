@@ -152,6 +152,17 @@ Laravel 和 Symfony 的路由也会建立索引，来源是声明路由的 PHP �
 
 使用任何 PHP 语言服务器时都可用。
 
+### ASP.NET Core
+
+ASP.NET Core 的路由也会建立索引，来源是声明路由的 C# 文件和 Razor Pages（跳过 `bin`、`obj` 以及排除的文件夹）：
+
+- 控制器：控制器和操作上的 `[Route]`（支持 `[controller]`、`[action]` 和 `[area]` 标记），`[HttpGet("…")]` / `[HttpPost]` / `[HttpPut]` / `[HttpDelete]` / `[HttpPatch]` / `[HttpHead]` / `[HttpOptions]`、`[AcceptVerbs]`、`[Area]`、`[ActionName]` 和 `[NonAction]`；项目中基类控制器的路由和操作会被继承。partial 控制器的各部分会合并读取。没有特性路由的控制器使用所在项目中第一个能匹配它的 `MapControllerRoute`、`MapAreaControllerRoute` 或 `MapDefaultControllerRoute` 模式（模式中含 `{controller}` 和 `{action}`，或在 `defaults` 中指定它们），例如 `/Home/Index`；可选参数不写进 URL。
+- Minimal API：`MapGet` / `MapPost` / `MapPut` / `MapDelete` / `MapPatch` / `MapMethods`，加上 `MapGroup` 的前缀：赋给变量的、链式调用的（`app.MapGroup("/api").MapGet(…)`），或传给方法的（`app.MapGroup("/todos").MapTodoEndpoints()`、`Register(app.MapGroup("/api"))`）。
+- Razor Pages：`Pages` 或 `Areas/<area>/Pages` 下页面的 `@page`（及其模板），作为 `GET`。
+- 模板可以是 `const string`，或字面量与常量的 `+`。模板或前缀只有运行时才能确定的路由（内插字符串、方法调用）不会列出，以免显示错误的 URL。
+- 路由参数写成 `{name}`（`{id:int}`、`{id?}` 和 `{**path}` 变成 `{id}` 和 `{path}`）。这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，并在 `.http` 文件里参与补全。
+- 每个路由旁都有 **在 HTTP 客户端中打开** 边栏图标，会随输入跟随文件更新；请求发往项目 `Properties/launchSettings.json` 中的 `applicationUrl`（其 `http://` 地址），没有该文件时发往 `http://localhost:5000`。
+
 插件可以提供其他框架的端点，这些端点旁会有 **在 HTTP 客户端中打开** 边栏图标。
 
 ### Feign 导航
@@ -164,10 +175,35 @@ Laravel 和 Symfony 的路由也会建立索引，来源是声明路由的 PHP �
 
 导航读取本地源码和模块配置，包括未保存的修改。暂不支持自定义源码目录、组合或别名注解、继承映射、动态映射路径、`@RequestLine`、Ant/正则路径模式和运行时服务发现。
 
+## 响应处理脚本
+
+请求之后可以运行 JavaScript 处理脚本（JetBrains HTTP Client 的子集）：
+
+```http
+POST {{auth_domain}}/api/v1/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=password&username={{auth_login}}&password={{auth_password}}
+
+> {%
+    client.test("Request executed successfully", function() {
+        client.assert(response.status === 201, "Response status is not 201");
+    });
+    client.global.set("access_token", response.body.access_token);
+%}
+
+### next
+GET https://api.example.com/v1/features
+Authorization: Bearer {{access_token}}
+```
+
+脚本中支持：`client.global.set` / `get` / `clear` / `clearAll` / `isEmpty`、`client.test`、`client.assert`、`client.log`、`client.exit`、`console.log`，以及 `response.status`、`response.body`（JSON 内容类型时解析为对象）、`response.headers.valueOf` / `valuesOf`、`response.contentType.mimeType` / `charset`。内联 `> {% … %}` 和 `> file.js` 都可以。全局变量在项目会话内有效（关闭项目或重启 IDE 后清空），查找顺序是环境变量 → 全局变量 → 文件 `@vars`。
+
 ## 暂不支持
 
-- JavaScript 响应处理脚本（`> {% ... %}`、`> handler.js`）和请求前脚本。处理脚本行能被识别，但会跳过。
+- 请求前脚本（`< {% … %}`）。
 - 用 `>>` / `>>!` 保存响应，以及 `<>` 引用之前的响应（会跳过）。
 - 在 `.http` 文件中发送 WebSocket、gRPC 和 GraphQL 请求。GraphQL 在 `.graphql` 文件中有单独的支持。
 - 按请求配置 SSL、客户端证书、关闭重定向和 Cookie 存储。
 - 与 cURL 互相转换。
+- XML 的 DOM API、Crypto API、shell `exec`、ES 模块 `import`，以及服务工具窗口中的测试标签页。

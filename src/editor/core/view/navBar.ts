@@ -97,7 +97,7 @@ export function siblingSegment(path: string, chain: readonly OutlineItem[], inde
 export function iconOf(x: NavSegment | NavChild): string {
   if (x.kind === "dir") return "root" in x && x.root ? "module" : "folder";
   if (x.kind === "file") return fileIconName(x.label);
-  return `symbol-${badgeKind(x.item.kind)}`;
+  return `symbol-${badgeKind(x.item.kind, x.path, x.item.flavor)}`;
 }
 
 /** Next active segment for ←/→ (clamped). */

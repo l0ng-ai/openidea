@@ -77,12 +77,8 @@ vi.mock("../store", async (importOriginal) => {
 
 import { gitTabs } from "../gitTabs";
 import { useVcs } from "../store";
-import {
-  SvnCompareWithBranchDialog,
-  SvnConfigureBranchesDialog,
-  SvnSwitchUrlDialog,
-  SvnWorkingCopiesPanel,
-} from "../svnPanels";
+import { SvnCompareWithBranchDialog, SvnConfigureBranchesDialog, SvnSwitchUrlDialog } from "../svnPanels";
+import { SvnWorkingCopiesPanel } from "../svnWorkingCopies";
 
 const WC_ROOT = "/work/svn-app";
 const REPO_ROOT = "https://svn.example.com/repos/app";

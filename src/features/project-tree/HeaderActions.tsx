@@ -4,6 +4,7 @@ import { useProject } from "@/platform/project";
 import { userScopes } from "@/platform/scopes";
 import { useEditorPrefs } from "@/platform/editorSettings";
 import { isPluginProjectViewPane, projectViewPanes, useProjectViewPanes } from "@/workbench/projectViewPanes";
+import { openFileNestingDialog } from "./FileNestingDialog";
 import {
   VIEW_MODES,
   hasVisibleSelection,
@@ -162,6 +163,8 @@ export function useProjectHeaderMenu(): MenuItem[] {
           ? [option("showUnityMeta", "Show Meta Files"), option("showUnityGenerated", "Show Generated Files")]
           : []),
         ...APPEARANCE_OPTIONS.map(([key, label]) => option(key, label)),
+        { kind: "separator" },
+        { id: "project.fileNesting", label: "File Nesting…", run: openFileNestingDialog },
       ],
     },
     {

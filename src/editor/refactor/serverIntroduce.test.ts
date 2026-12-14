@@ -39,6 +39,11 @@ describe("introducedName", () => {
     expect(found.spans.map((s) => after.slice(s.from - 1, s.to + 1))).toEqual([" b ", "(b,", " b)"]);
   });
 
+  it("does not take the tail of a name that starts with a supplementary-plane letter", () => {
+    // The changed region starts inside 𠮷b; `b` alone is not a new name.
+    expect(introducedName("g(𠮷a);\n", "g(𠮷b);\nb(𠮷b);\n")).toBeNull();
+  });
+
   it("handles an extracted function placed after its call", () => {
     const before = "fn main() {\n    let x = 1 + 2;\n}\n";
     const after = "fn main() {\n    let x = fun_name();\n}\n\nfn fun_name() -> i32 {\n    1 + 2\n}\n";
@@ -65,6 +70,32 @@ describe("introducedName", () => {
   it("is null without a new name used twice", () => {
     expect(introducedName("a + b", "(a + b)")).toBeNull();
     expect(introducedName("x", "x")).toBeNull();
+  });
+
+  it("picks the declared variable, not a repeated type argument (postfix .var)", () => {
+    // A whole-statement `.var` has no use of the new name — only the declaration.
+    // The two `Object` type arguments must not be mistaken for it.
+    const before = "    new HashMap<>();\n";
+    const after = "    HashMap<Object, Object> hashMap = new HashMap<>();\n";
+    const found = introducedName(before, after)!;
+    expect(found?.name).toBe("hashMap");
+    expect(spansText(after, found.spans)).toEqual(["hashMap"]);
+    // Nested generics and repeated element types too.
+    const after2 = "    Map<String, List<String>> map = new HashMap<>();\n";
+    expect(introducedName("    new HashMap<>();\n", after2)?.name).toBe("map");
+  });
+
+  it("does not take a comparison's `<` for type arguments", () => {
+    // The new method's declaration follows `n < 3`: it is still found.
+    const before = "  void f(int n) {\n    print(n * 2);\n    if (n < 3) return;\n  }\n";
+    const after =
+      "  void f(int n) {\n    extracted(n);\n    if (n < 3) return;\n  }\n\n" +
+      "  private void extracted(int n) {\n    print(n * 2);\n  }\n";
+    const found = introducedName(before, after)!;
+    expect(found.name).toBe("extracted");
+    expect(spansText(after, found.spans)).toEqual(["extracted", "extracted"]);
+    // A `.var` on a comparison: the declared name, not the operand after `<`.
+    expect(introducedName("    a < b;\n", "    boolean less = a < b;\n")?.name).toBe("less");
   });
 });
 

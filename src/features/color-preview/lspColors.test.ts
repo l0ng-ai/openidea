@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
+import { vue } from "@codemirror/lang-vue";
+import { syntaxTree } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, screen } from "@testing-library/react";
 import type { DocumentColor } from "@/platform/ipc";
@@ -14,6 +16,14 @@ vi.mock("@/platform/ipc", async (original) => ({
 }));
 const menu = vi.hoisted(() => vi.fn());
 vi.mock("@/ui", async (original) => ({ ...(await original<typeof import("@/ui")>()), showContextMenu: menu }));
+// The production budget is a time limit; a loaded test machine can exceed it on a long Vue file.
+vi.mock("./gutter", async (original) => {
+  const { ensureSyntaxTree } = await import("@codemirror/language");
+  return {
+    ...(await original<typeof import("./gutter")>()),
+    parseUpTo: (state: EditorState, pos: number) => void ensureSyntaxTree(state, pos, 10_000),
+  };
+});
 const { lspColorPreview, serverOnlyColors } = await import("./lspColors");
 const { disposeColorPicker } = await import("./ColorPicker");
 const { mapColors } = await import("./providerSwatch");
@@ -110,6 +120,30 @@ it("drops server colors the built-in literal preview already shows at the same r
   expect(serverOnlyColors(state, "css", [wider])).toEqual([wider]);
   // Two servers reporting one range show one swatch.
   expect(serverOnlyColors(state, "css", [tailwind, { ...tailwind, server: 8 }])).toEqual([tailwind]);
+});
+
+it("drops a server color on a style literal of a Vue file the parser hasn't reached yet", () => {
+  // A long template: the initial parse stops well before the style block (#9019).
+  const template = Array.from(
+    { length: 1500 },
+    (_, i) => `    <div class="row-${i}"><span>{{ item${i} }}</span></div>`,
+  );
+  const doc = [
+    "<template>",
+    "  <section>",
+    ...template,
+    "  </section>",
+    "</template>",
+    "<style>",
+    ".b { background: #ffffff; }",
+    "</style>",
+  ].join("\n");
+  const state = EditorState.create({ doc, extensions: vue() });
+  const line = state.doc.lines - 2;
+  // Precondition: the tree doesn't cover the style rule yet.
+  expect(syntaxTree(state).length).toBeLessThan(state.doc.line(line + 1).from);
+  const white = color(line, 17, 24, [1, 1, 1]);
+  expect(serverOnlyColors(state, "vue", [white])).toEqual([]);
 });
 
 it("keeps the server's swatch for the second literal on a line", () => {

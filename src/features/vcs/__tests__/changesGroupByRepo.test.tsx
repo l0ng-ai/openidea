@@ -79,6 +79,12 @@ describe("Group By › Repository in the changes tree", () => {
     expect(groupByItems()).toEqual({ Directory: false, Repository: true, "Staging State": false });
   });
 
+  it("marks each repository row with its colour, as the branches popup does", () => {
+    const { container } = render(<ChangesTree mode="commit" />);
+    const colours = [...container.querySelectorAll<HTMLElement>("[data-repo-color]")];
+    expect(colours.map((c) => c.style.background)).toEqual(["var(--project-color-1)", "var(--project-color-2)"]);
+  });
+
   it("is not offered with one repository", () => {
     useVcs.setState({ roots: ["/p"], status: [change("/p/src/App.kt")] });
     render(<ChangesTree mode="commit" />);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
 import { detectRunTargets, goFuzzConfig, jsNamePattern, targetConfig, type RunTarget } from "./targets";
+import { testConfigFor } from "./context";
 
 const cfg = (over: Partial<RunConfig> & { id: string; kind: string }): RunConfig => ({
   name: over.id,
@@ -40,6 +41,13 @@ describe("detectRunTargets", () => {
     ]);
     expect(pick(detectRunTargets("#[test]\nfn x() {}", "crates/a/src/foo/bar.rs"))).toEqual([[1, "test", "foo/bar/x"]]);
     expect(detectRunTargets("fn main() {}", "src/lib.rs")).toEqual([]);
+    // Cargo's multi-file binaries and examples at a package root (`""`); their other files are modules.
+    const at = (path: string, roots = [""]) => pick(detectRunTargets("fn main() {}", path, false, false, false, roots));
+    expect(at("src/bin/tool/main.rs")).toEqual([[0, "main", ""]]);
+    expect(at("examples/demo/main.rs")).toEqual([[0, "main", ""]]);
+    expect(at("examples/demo/main.rs", [])).toEqual([]);
+    expect(at("examples/demo/util.rs")).toEqual([]);
+    expect(at("src/examples/demo/main.rs")).toEqual([]);
   });
 
   it("js/ts: describe chains and test names", () => {
@@ -580,5 +588,169 @@ describe("Go declaration and callback scopes", () => {
     expect(() =>
       detectRunTargets('func TestBroken(t *testing.T) { t.Run("\\UFFFFFFFF", nil) }', "broken_test.go"),
     ).not.toThrow();
+  });
+});
+
+describe("scala test targets", () => {
+  const scalatest = [
+    "package com.acme.calc", // 0
+    "", // 1
+    "import org.scalatest.funsuite.AnyFunSuite", // 2
+    "", // 3
+    "class CalcTest extends AnyFunSuite {", // 4
+    '  test("adds numbers") {', // 5
+    "    assert(1 + 1 === 2)", // 6
+    "  }", // 7
+    "", // 8
+    '  // test("commented out")', // 9
+    "", // 10
+    '  val note = "test(\\"not a test\\")"', // 11
+    "", // 12
+    "  def helper(): Unit = {}", // 13
+    "", // 14
+    '  test("subs numbers") {', // 15
+    "    assert(1 - 1 === 0)", // 16
+    "  }", // 17
+    "}", // 18
+  ].join("\n");
+  const rel = "src/test/scala/CalcTest.scala";
+  const munitSrc = [
+    "package com.acme", // 0
+    "", // 1
+    "class MUnitTest extends munit.FunSuite {", // 2
+    '  test("adds numbers") { assertEquals(1 + 1, 2) }', // 3
+    "}", // 4
+  ].join("\n");
+  const junitSrc = [
+    "package com.acme", // 0
+    "import org.junit.Test", // 1
+    "", // 2
+    "class JUnitScalaTest {", // 3
+    "  @Test def adds(): Unit = {}", // 4
+    "  @Test", // 5
+    "  def subs(): Unit = {}", // 6
+    "  def helper(): Unit = {}", // 7
+    "}", // 8
+  ].join("\n");
+
+  it("finds ScalaTest suites and tests, not comments, strings or plain defs", () => {
+    const targets = detectRunTargets(scalatest, rel);
+    expect(pick(targets)).toEqual([
+      [4, "suite", "CalcTest"],
+      [5, "test", "CalcTest/adds numbers"],
+      [15, "test", "CalcTest/subs numbers"],
+    ]);
+    expect(targets.map((t) => t.className)).toEqual([
+      "com.acme.calc.CalcTest",
+      "com.acme.calc.CalcTest",
+      "com.acme.calc.CalcTest",
+    ]);
+  });
+
+  it("finds MUnit suites and tests", () => {
+    expect(pick(detectRunTargets(munitSrc, "src/test/scala/MUnitTest.scala"))).toEqual([
+      [2, "suite", "MUnitTest"],
+      [3, "test", "MUnitTest/adds numbers"],
+    ]);
+  });
+
+  it("finds JUnit @Test defs and marks them", () => {
+    const targets = detectRunTargets(junitSrc, "src/test/scala/JUnitScalaTest.scala");
+    expect(pick(targets)).toEqual([
+      [3, "suite", "JUnitScalaTest"],
+      [4, "test", "JUnitScalaTest/adds"],
+      [6, "test", "JUnitScalaTest/subs"],
+    ]);
+    expect(targets.filter((t) => t.kind === "test").every((t) => t.junit)).toBe(true);
+  });
+
+  it("uses declarations instead of guessing from the filename", () => {
+    expect(detectRunTargets("package a\nclass CalcTest {\n  def x: Int = 1\n}", rel)).toEqual([]);
+    expect(
+      detectRunTargets('package a\nclass Helper extends AnyFunSuite {\n  test("x") {}\n}', rel)[0]?.className,
+    ).toBe("a.Helper");
+  });
+
+  it("reads the package of a package object", () => {
+    const src = ["package object calc", "", "class CalcTest {", '  test("adds") {}', "}"].join("\n");
+    expect(detectRunTargets(src, rel).map((t) => t.className)).toEqual(["calc.CalcTest", "calc.CalcTest"]);
+  });
+
+  it("quotes ScalaTest names inside the sbt command and rejects command separators", () => {
+    const root = cfg({ id: "sbt:test", kind: "sbt", args: ["test"] });
+    const one = (name: string) => {
+      const src = scalatest.replace('"adds numbers"', JSON.stringify(name));
+      return targetConfig(detectRunTargets(src, rel)[1]!, rel, [root], src);
+    };
+    expect(one('two "quotes"')?.args).toEqual(['testOnly com.acme.calc.CalcTest -- -t "two \\"quotes\\""']);
+    expect(one("first; second")).toBeNull();
+  });
+
+  it("runs a file, its suite and one test on the project's sbt test configuration", () => {
+    const root = cfg({ id: 'sbt:task:["",root]:test', kind: "sbt", command: "sbt", args: ["test"] });
+    const core = cfg({ id: 'sbt:task:["core",core]:test', kind: "sbt", command: "sbt", args: ["core/test"] });
+    // The file: a suite glob of the build owning it, in the owning project's task.
+    expect(testConfigFor(rel, [root], undefined, scalatest)!.args).toEqual(["testOnly *CalcTest"]);
+    expect(testConfigFor("core/src/test/scala/CalcTest.scala", [core], undefined, scalatest)!.args).toEqual([
+      "core/testOnly *CalcTest",
+    ]);
+    const target = (src: string, relPath: string, path: string) =>
+      detectRunTargets(src, relPath).find((t) => t.path.join("/") === path)!;
+    // The suite: its class, unfiltered.
+    expect(targetConfig(target(scalatest, rel, "CalcTest"), rel, [root], scalatest)!.args).toEqual([
+      "testOnly com.acme.calc.CalcTest",
+    ]);
+    // One test: the framework's filter, after sbt's `--`.
+    expect(targetConfig(target(scalatest, rel, "CalcTest/adds numbers"), rel, [root], scalatest)!.args).toEqual([
+      'testOnly com.acme.calc.CalcTest -- -t "adds numbers"',
+    ]);
+    expect(
+      targetConfig(
+        target(munitSrc, "src/test/scala/MUnitTest.scala", "MUnitTest/adds numbers"),
+        "src/test/scala/MUnitTest.scala",
+        [root],
+        munitSrc,
+      )!.args,
+    ).toEqual(['testOnly com.acme.MUnitTest -- "com.acme.MUnitTest.adds numbers"']);
+    // A ScalaTest file that merely mentions another framework in a comment stays ScalaTest.
+    const mentioning = scalatest.replace(
+      "import org.scalatest.funsuite.AnyFunSuite",
+      "// Ported from the munit suite; org.scalatest stays.\nimport org.scalatest.funsuite.AnyFunSuite",
+    );
+    expect(targetConfig(target(mentioning, rel, "CalcTest/adds numbers"), rel, [root], mentioning)!.args).toEqual([
+      'testOnly com.acme.calc.CalcTest -- -t "adds numbers"',
+    ]);
+    expect(
+      targetConfig(
+        target(junitSrc, "src/test/scala/JUnitScalaTest.scala", "JUnitScalaTest/adds"),
+        "src/test/scala/JUnitScalaTest.scala",
+        [root],
+        junitSrc,
+      )!.args,
+    ).toEqual(['testOnly com.acme.JUnitScalaTest -- "--tests=^adds$"']);
+    // A file whose framework says nothing: one test cannot be selected, so only the suite runs.
+    const bare = ["class CalcTest {", '  test("adds numbers") {', "  }", "}"].join("\n");
+    expect(detectRunTargets(bare, rel).some((t) => t.kind === "test")).toBe(true);
+    expect(targetConfig(target(bare, rel, "CalcTest/adds numbers"), rel, [root], bare)).toBeNull();
+    // sbt wins over Gradle for Scala files when the project has both.
+    const gradle = cfg({ id: "gradle:test", kind: "gradle", command: "./gradlew", args: ["test"] });
+    expect(testConfigFor(rel, [gradle, root], undefined, scalatest)!.args).toEqual(["testOnly *CalcTest"]);
+    // Gradle runs a JUnit Scala method by its name…
+    expect(
+      targetConfig(
+        target(junitSrc, "src/test/scala/JUnitScalaTest.scala", "JUnitScalaTest/adds"),
+        "src/test/scala/JUnitScalaTest.scala",
+        [gradle],
+        junitSrc,
+      )!.args,
+    ).toEqual(["test", "--tests", "com.acme.JUnitScalaTest.adds"]);
+    // …but a framework test name is not a method: one test has no Gradle run of its own.
+    expect(targetConfig(target(scalatest, rel, "CalcTest/adds numbers"), rel, [gradle], scalatest)).toBeNull();
+    // Its suite still does.
+    expect(targetConfig(target(scalatest, rel, "CalcTest"), rel, [gradle], scalatest)!.args).toEqual([
+      "test",
+      "--tests",
+      "com.acme.calc.CalcTest",
+    ]);
   });
 });

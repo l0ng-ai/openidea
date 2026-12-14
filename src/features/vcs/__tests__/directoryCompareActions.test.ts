@@ -71,12 +71,28 @@ describe("directory compare actions", () => {
     }
   });
 
+  it("compares three selected files against the middle one as their base", async () => {
+    await getAction("diff.compareFiles")!.run({
+      ctx: { projectOpen: true },
+      arg: ["/p/a.txt", "/p/base.txt", "/p/b.txt"],
+    });
+    expect(mocks.openDiff).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: "/p/b.txt",
+        left: expect.objectContaining({ path: "/p/a.txt" }),
+        middle: expect.objectContaining({ path: "/p/base.txt" }),
+      }),
+    );
+  });
+
   it("does not compare a selected directory as a file", async () => {
     const unselect = provideProjectViewSelection(() => ["/p/left", "/p/b.txt"]);
     try {
       await getAction("diff.compareFiles")!.run({ ctx: { projectOpen: true } });
       expect(mocks.openDiff).not.toHaveBeenCalled();
-      expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Select two files to compare" }));
+      expect(mocks.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Select two or three files to compare" }),
+      );
     } finally {
       unselect();
     }

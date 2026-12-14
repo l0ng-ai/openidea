@@ -10,6 +10,7 @@ name = "openidea-server"
 path = "src/bin/server.rs"
 
 [dependencies]
+aho-corasick = "1"
 encoding_rs.workspace = true
 ide-command.workspace = true
 ide-core.workspace = true
@@ -17,12 +18,14 @@ ide-mcp.workspace = true
 futures.workspace = true
 tokio-tungstenite.workspace = true
 ide-text.workspace = true
+similar = { version = "2.7", default-features = false }
 ide-vfs.workspace = true
 regex-syntax.workspace = true
 regex-lite = "0.1"
 ide-workspace.workspace = true
 ide-language.workspace = true
 blake3.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 ide-index.workspace = true
 ide-syntax.workspace = true
 ide-search.workspace = true
@@ -35,6 +38,7 @@ ide-heap.workspace = true
 ide-jvm-attach.workspace = true
 ide-jvm-inspect.workspace = true
 ide-streams.workspace = true
+ide-android.workspace = true
 ide-build.workspace = true
 ide-analysis.workspace = true
 ide-coverage.workspace = true
@@ -87,13 +91,16 @@ zip.workspace = true
 quick-xml = "0.42"
 
 [dev-dependencies]
+ide-pair = { workspace = true, features = ["testing"] }
 ide-heap = { workspace = true, features = ["testing"] }
 ide-ssh = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "test-util"] }
 criterion = { version = "0.5", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["fs", "process"] }
+ide-pair.workspace = true
+rustix = { version = "1.1", features = ["fs", "process", "system"] }
+rustls.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

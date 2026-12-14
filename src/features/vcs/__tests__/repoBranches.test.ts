@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { Branch } from "@/bindings";
 import { useI18n } from "@/platform/i18n";
 import {
+  branchRepositoryRoots,
   buildMultiRepoRows,
   commonBranches,
   currentRepoFor,
   preferredRepoRow,
   repoColorIndex,
+  repoColorOf,
   repoHeadLabel,
   widgetShowsRepo,
   type RepoEntry,
@@ -308,6 +310,7 @@ describe("buildMultiRepoRows with repositories on different branches", () => {
       "repo ology-gateway [dev] c3",
       "---",
       "v Recent Branches in ology-collect",
+      "  ology-collect:release/1.0",
       "  ology-collect:dev",
       "> Local Branches in ology-collect",
       "> Remote Branches in ology-collect",
@@ -318,7 +321,7 @@ describe("buildMultiRepoRows with repositories on different branches", () => {
   it("groups the current repository's branches by prefix, opening the current branch's folder", () => {
     const expanded = new Map([["repo:local", true]]);
     const rows = summary(buildMultiRepoRows({ ...input, expanded, current: "/p/ology-collect", query: "" }));
-    expect(rows.slice(6, 11)).toEqual([
+    expect(rows.slice(7, 12)).toEqual([
       "v Local Branches in ology-collect",
       "  ology-collect:main",
       "  v release",
@@ -351,6 +354,7 @@ describe("buildMultiRepoRows with repositories on different branches", () => {
     const rows = summary(buildMultiRepoRows({ ...input, expanded, current: "/elsewhere", query: "" }));
     expect(rows.slice(4)).toEqual([
       "v Recent Branches in ology-collect",
+      "  ology-collect:release/1.0",
       "  ology-collect:dev",
       "> Local Branches in ology-collect",
       "> Remote Branches in ology-collect",
@@ -374,6 +378,32 @@ describe("buildMultiRepoRows with repositories on different branches", () => {
 describe("repository colours and heads", () => {
   it("gives up to nine repositories distinct colours, then cycles", () => {
     expect(Array.from({ length: 10 }, (_, i) => repoColorIndex(i))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 1]);
+  });
+
+  it("colours a repository with its branches popup row's colour, its linked worktrees too", () => {
+    const roots = ["/p", "/p/a", "/p/a-wt", "/p/b"];
+    const branchRoots = { "/p/a-wt": "/p/a" };
+    const popupRepos = branchRepositoryRoots(roots, branchRoots, "/p/a-wt").map((root) => ({ ...repo(root), root }));
+    const rows = buildMultiRepoRows({
+      repos: popupRepos,
+      branches: {},
+      actions: [],
+      expanded: new Map<string, boolean>(),
+      sync: true,
+      query: "",
+      current: "/p/b",
+    });
+    const popup = new Map(rows.flatMap((r) => (r.type === "repo" ? [[r.repo.root, r.color] as const] : [])));
+    expect(roots.map((r) => repoColorOf(r, roots, branchRoots))).toEqual([
+      popup.get("/p"),
+      popup.get("/p/a-wt"),
+      popup.get("/p/a-wt"),
+      popup.get("/p/b"),
+    ]);
+    expect(roots.map((r) => repoColorOf(r, roots, branchRoots))).toEqual([1, 2, 2, 3]);
+    expect(repoColorOf("/p", ["/p"], {})).toBeNull();
+    expect(repoColorOf("/p/a-wt", ["/p/a", "/p/a-wt"], branchRoots)).toBeNull();
+    expect(repoColorOf("/elsewhere", roots, branchRoots)).toBeNull();
   });
 
   it("names a detached HEAD by its short commit", () => {

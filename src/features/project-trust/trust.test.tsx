@@ -63,7 +63,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   dispose();
-  useRemote.setState({ session: null });
+  useRemote.setState({ session: null, lost: null });
 });
 
 function remoteSession() {
@@ -106,6 +106,21 @@ it("answers a remote open's prompt while the window is already opening the proje
   } finally {
     useProject.setState({ openingPath: null });
   }
+});
+
+it("discards a remote attachment trust decision after the connection is lost", async () => {
+  remoteSession();
+  render(<OverlayHost />);
+  const opening = confirmProjectTrust("/srv/new", "current", true, () => !useRemote.getState().lost).then(
+    () => "trusted",
+    () => "cancelled",
+  );
+  await screen.findByRole("dialog");
+  useRemote.setState({ lost: "box" });
+  fireEvent.click(screen.getByRole("button", { name: "Trust Project" }));
+  expect(await opening).toBe("cancelled");
+  expect(decide).not.toHaveBeenCalled();
+  expect(remoteDecide).not.toHaveBeenCalled();
 });
 
 it("trusts a remote project's folder on this machine too", async () => {

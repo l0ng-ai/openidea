@@ -6,12 +6,17 @@
 //!   for NUnit and MSTest).
 //! - Microsoft.Testing.Platform: the test application's server mode (`testing/discoverTests`),
 //!   which reports each test's type, method, display name and source location.
+//!
+//! What a project listed is kept in the project's cache with its assembly's modification time, so
+//! the window shows it again at once after a restart and, unless it is refreshed, lists only the
+//! projects whose assembly changed since (a build), without building them again.
 
 use ide_core::cli_process::{CliTool, Decoding};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use specta::Type;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -58,8 +63,111 @@ fn dotnet(dir: &Path) -> Command {
     command
 }
 
-/// Builds `project` (Debug, `framework` or its first one) and lists the tests of its assembly.
-pub fn discover(project: &Path, framework: &str, cancel: &CancellationToken) -> IdeResult<DotnetTestDiscovery> {
+/// A project's last listing: its assembly (and when it was written) and the tests it listed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedDiscovery {
+    target_path: String,
+    modified_ms: u64,
+    mtp: bool,
+    tests: Vec<DiscoveredTest>,
+}
+
+/// What discovery does for a project, given its last listing and its assembly now.
+#[derive(Debug, PartialEq)]
+enum Plan {
+    /// The assembly is the one listed last time.
+    Cached,
+    /// The assembly was rebuilt (by a build): list its tests without building.
+    List,
+    /// Build the project, then list its tests.
+    Build,
+}
+
+fn plan(cached: Option<&CachedDiscovery>, modified_ms: Option<u64>, refresh: bool) -> Plan {
+    match (cached, modified_ms) {
+        _ if refresh => Plan::Build,
+        (Some(cached), Some(modified)) if cached.modified_ms == modified => Plan::Cached,
+        (Some(_), Some(_)) => Plan::List,
+        _ => Plan::Build,
+    }
+}
+
+fn modified_ms(path: &Path) -> Option<u64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    u64::try_from(modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
+}
+
+fn cache_key(project: &Path, framework: &str) -> String {
+    format!("{}|{framework}", project.display())
+}
+
+fn read_cache(file: &Path) -> BTreeMap<String, CachedDiscovery> {
+    std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn update_cache(file: &Path, key: String, entry: Option<CachedDiscovery>) {
+    let mut cache = read_cache(file);
+    match entry {
+        Some(entry) => cache.insert(key, entry),
+        None => cache.remove(&key),
+    };
+    let Ok(bytes) = serde_json::to_vec(&cache) else { return };
+    let tmp = file.with_extension("json.tmp");
+    if file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+        && std::fs::write(&tmp, bytes).is_ok()
+        && std::fs::rename(&tmp, file).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// Lists `project`'s tests, reusing its last listing (kept in `cache`) while its assembly is
+/// unchanged and listing a rebuilt assembly without building; `refresh` builds it first.
+pub fn discover(
+    project: &Path,
+    framework: &str,
+    cache: &Path,
+    refresh: bool,
+    cancel: &CancellationToken,
+) -> IdeResult<DotnetTestDiscovery> {
+    let key = cache_key(project, framework);
+    let cached = read_cache(cache).remove(&key);
+    let modified = cached.as_ref().and_then(|c| modified_ms(Path::new(&c.target_path)));
+    match (plan(cached.as_ref(), modified, refresh), cached, modified) {
+        (Plan::Cached, Some(cached), _) => {
+            return Ok(DotnetTestDiscovery { target_path: cached.target_path, error: None, tests: cached.tests });
+        }
+        (Plan::List, Some(cached), Some(modified)) => {
+            let assembly = Path::new(&cached.target_path);
+            let tests = if cached.mtp { mtp_tests(assembly, cancel)? } else { vstest_tests(assembly, cancel)? };
+            let target_path = cached.target_path.clone();
+            update_cache(cache, key, Some(CachedDiscovery { modified_ms: modified, tests: tests.clone(), ..cached }));
+            return Ok(DotnetTestDiscovery { target_path, error: None, tests });
+        }
+        _ => {}
+    }
+    let (found, mtp) = build_and_list(project, framework, cancel)?;
+    let entry = match (&found.error, modified_ms(Path::new(&found.target_path))) {
+        (None, Some(modified_ms)) => Some(CachedDiscovery {
+            target_path: found.target_path.clone(),
+            modified_ms,
+            mtp,
+            tests: found.tests.clone(),
+        }),
+        _ => None,
+    };
+    update_cache(cache, key, entry);
+    Ok(found)
+}
+
+/// Builds `project` (Debug, `framework` or its first one) and lists the tests of its assembly;
+/// also whether the assembly is a Microsoft.Testing.Platform application.
+fn build_and_list(
+    project: &Path,
+    framework: &str,
+    cancel: &CancellationToken,
+) -> IdeResult<(DotnetTestDiscovery, bool)> {
     let dir = project.parent().ok_or_else(|| IdeError::invalid("Invalid .NET project path"))?;
     let mut build = dotnet(dir);
     build.arg("build").arg(project).args([
@@ -76,10 +184,8 @@ pub fn discover(project: &Path, framework: &str, cancel: &CancellationToken) -> 
     }
     let output = DOTNET.run(build, BUILD_TIMEOUT, Some(cancel))?;
     if !output.success {
-        return Ok(DotnetTestDiscovery {
-            error: Some(build_errors(&format!("{}\n{}", output.stdout, output.stderr))),
-            ..Default::default()
-        });
+        let error = Some(build_errors(&format!("{}\n{}", output.stdout, output.stderr)));
+        return Ok((DotnetTestDiscovery { error, ..Default::default() }, false));
     }
     let json: Value = serde_json::from_str(output.stdout.trim())
         .map_err(|_| IdeError::invalid(format!("Unexpected dotnet build output: {}", output.stdout.trim())))?;
@@ -89,16 +195,14 @@ pub fn discover(project: &Path, framework: &str, cancel: &CancellationToken) -> 
         // A multi-targeting project has no TargetPath of its own: list its first framework's tests.
         let first = property("TargetFrameworks").split(';').map(str::trim).find(|f| !f.is_empty()).map(str::to_owned);
         return match first {
-            Some(first) if framework.is_empty() => discover(project, &first, cancel),
+            Some(first) if framework.is_empty() => build_and_list(project, &first, cancel),
             _ => Err(IdeError::invalid("The project has no build output")),
         };
     }
-    let tests = if property("IsTestingPlatformApplication").eq_ignore_ascii_case("true") {
-        mtp_tests(Path::new(&target_path), cancel)?
-    } else {
-        vstest_tests(Path::new(&target_path), cancel)?
-    };
-    Ok(DotnetTestDiscovery { target_path, error: None, tests })
+    let mtp = property("IsTestingPlatformApplication").eq_ignore_ascii_case("true");
+    let tests =
+        if mtp { mtp_tests(Path::new(&target_path), cancel)? } else { vstest_tests(Path::new(&target_path), cancel)? };
+    Ok((DotnetTestDiscovery { target_path, error: None, tests }, mtp))
 }
 
 /// The build's `error` lines (each once), or the end of its output when it printed none.
@@ -328,6 +432,49 @@ impl Rpc<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn listing(modified_ms: u64) -> CachedDiscovery {
+        CachedDiscovery {
+            target_path: "/p/bin/Debug/net9.0/Shop.Tests.dll".into(),
+            modified_ms,
+            mtp: false,
+            tests: vec![DiscoveredTest {
+                class_name: "Shop.OrderTests".into(),
+                method: "Totals".into(),
+                ..Default::default()
+            }],
+        }
+    }
+
+    #[test]
+    fn discovery_reuses_an_unchanged_assemblys_listing_and_relists_a_rebuilt_one() {
+        assert_eq!(plan(Some(&listing(5)), Some(5), false), Plan::Cached);
+        // A build wrote the assembly again: list it, no second build.
+        assert_eq!(plan(Some(&listing(5)), Some(9), false), Plan::List);
+        // Refresh, nothing listed yet, or the assembly is gone: build.
+        assert_eq!(plan(Some(&listing(5)), Some(5), true), Plan::Build);
+        assert_eq!(plan(None, None, false), Plan::Build);
+        assert_eq!(plan(Some(&listing(5)), None, false), Plan::Build);
+    }
+
+    #[test]
+    fn a_listing_survives_a_restart_while_its_assembly_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let assembly = dir.path().join("Shop.Tests.dll");
+        std::fs::write(&assembly, b"MZ").unwrap();
+        let cache = dir.path().join("cache").join("dotnet-tests.json");
+        let project = dir.path().join("missing").join("Shop.Tests.csproj");
+        let stored = CachedDiscovery {
+            target_path: assembly.display().to_string(),
+            modified_ms: modified_ms(&assembly).unwrap(),
+            ..listing(0)
+        };
+        update_cache(&cache, cache_key(&project, ""), Some(stored.clone()));
+        // No dotnet runs: the project doesn't even exist, only its listing does.
+        let found = discover(&project, "", &cache, false, &CancellationToken::new()).unwrap();
+        assert_eq!((found.target_path, found.error, found.tests), (stored.target_path, None, stored.tests));
+        assert_eq!(read_cache(&cache).len(), 1);
+    }
 
     #[test]
     fn vstest_names_keep_namespace_nested_class_and_cases() {

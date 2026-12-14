@@ -74,14 +74,18 @@ brew install --cask l0ng-ai/tap/openidea
 WebAssembly 组件运行；主题、图标主题和语言无需编写代码。
 
 在“设置 › 插件”中安装，或用 `openidea-plugin new` 创建自己的插件：参见
-[编写 OpenIDEA 插件](https://openidea.sh/zh/plugins)和[官方插件](plugins/official)。插件 API 目前仍是预览版。
+[编写 OpenIDEA 插件](https://openidea.sh/zh/plugins)。插件 API 目前仍是预览版。
 
 ## 社区
 
 - [Discord](https://discord.gg/AsZqMgxZm)：提问、反馈和版本发布消息。
+- QQ 群（群号 `959996167`），扫码加入：
+
+  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ 群二维码" width="200">
+
 - 微信群，扫码加入：
 
-  <img src=".github/assets/wechat-group-6.png" alt="微信群二维码" width="200">
+  <img src=".github/assets/wechat-group-7.png" alt="微信群二维码" width="200">
 
 - 参与贡献：参见 [CONTRIBUTING.md](CONTRIBUTING.md) 和[贡献者文档](https://openidea.sh/zh/contribute/setup)。
 

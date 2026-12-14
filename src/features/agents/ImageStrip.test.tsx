@@ -1,5 +1,7 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { commands } from "@/platform/ipc";
+import { bindMobileImages, clearMobileImages, originalImages } from "./mobileImages";
 import { registerAction } from "@/platform/actions";
 import { copyImageAction } from "./imageActions";
 import { ImageStrip } from "./ImageStrip";
@@ -72,4 +74,164 @@ it("leaves the copy action available for retry after native clipboard failure", 
   expect(mocks.notify).toHaveBeenCalledOnce();
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy Image" })));
   expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+});
+
+it("moves focus into the preview and back to the thumbnail on Escape", () => {
+  const behind = vi.fn();
+  document.addEventListener("keydown", behind);
+  try {
+    render(<ImageStrip images={[image]} />);
+    const thumbnail = screen.getByRole("img").closest("button")!;
+    thumbnail.focus();
+    fireEvent.click(thumbnail);
+    const dialog = screen.getByRole("dialog", { name: "preview.png" });
+    expect(dialog).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(thumbnail).toHaveFocus();
+    expect(behind).not.toHaveBeenCalled();
+  } finally {
+    document.removeEventListener("keydown", behind);
+  }
+});
+
+function setRect(el: Element, rect: { left: number; top: number; width: number; height: number }) {
+  const full = {
+    x: rect.left,
+    y: rect.top,
+    left: rect.left,
+    top: rect.top,
+    right: rect.left + rect.width,
+    bottom: rect.top + rect.height,
+    width: rect.width,
+    height: rect.height,
+    toJSON: () => ({}),
+  };
+  vi.spyOn(el, "getBoundingClientRect").mockReturnValue(full as DOMRect);
+  Object.defineProperty(el, "offsetWidth", { configurable: true, value: rect.width });
+  Object.defineProperty(el, "offsetHeight", { configurable: true, value: rect.height });
+}
+
+function parseTranslate(el: HTMLElement): { x: number; y: number } {
+  const match = /translate\((-?\d+)px,\s*(-?\d+)px\)/.exec(el.style.transform);
+  expect(match, `expected translate transform, got "${el.style.transform}"`).not.toBeNull();
+  return { x: Number(match![1]), y: Number(match![2]) };
+}
+
+it("keeps a large preview inside the viewport when the thumbnail is in the middle", async () => {
+  const origW = window.innerWidth;
+  const origH = window.innerHeight;
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+  Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, value: 1440 });
+  Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 900 });
+  try {
+    render(<ImageStrip images={[image]} />);
+    const thumbnail = screen.getByRole("img").closest("button")!;
+    setRect(thumbnail, { left: 680, top: 415, width: 170, height: 95 });
+    fireEvent.click(thumbnail);
+    const dialog = screen.getByRole("dialog", { name: "preview.png" });
+    setRect(dialog, { left: 0, top: 0, width: 960, height: 630 });
+    await act(async () => {
+      fireEvent.load(dialog.querySelector("img")!);
+      await Promise.resolve();
+    });
+    const { x, y } = parseTranslate(dialog);
+    expect(x).toBeGreaterThanOrEqual(12);
+    expect(x + 960).toBeLessThanOrEqual(1440 - 12);
+    expect(y).toBeGreaterThanOrEqual(12);
+    expect(y + 630).toBeLessThanOrEqual(900 - 12);
+    expect(dialog.style.opacity).toBe("");
+  } finally {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: origW });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: origH });
+    Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, value: origW });
+    Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: origH });
+  }
+});
+
+it("places beside the thumbnail when neither above nor below fits but a side does", async () => {
+  const origW = window.innerWidth;
+  const origH = window.innerHeight;
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+  Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, value: 1440 });
+  Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 900 });
+  try {
+    render(<ImageStrip images={[image]} />);
+    const thumbnail = screen.getByRole("img").closest("button")!;
+    setRect(thumbnail, { left: 260, top: 415, width: 160, height: 95 });
+    fireEvent.click(thumbnail);
+    const dialog = screen.getByRole("dialog", { name: "preview.png" });
+    setRect(dialog, { left: 0, top: 0, width: 960, height: 630 });
+    await act(async () => {
+      fireEvent.load(dialog.querySelector("img")!);
+      await Promise.resolve();
+    });
+    const { x, y } = parseTranslate(dialog);
+    // Placed to the right of the thumbnail (260 + 160 + 6 = 426), vertically centered without clipping.
+    expect(x).toBe(426);
+    expect(y).toBeGreaterThanOrEqual(12);
+    expect(y + 630).toBeLessThanOrEqual(900 - 12);
+  } finally {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: origW });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: origH });
+    Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, value: origW });
+    Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: origH });
+  }
+});
+
+it("fetches a nearby thumbnail once and resolves the original only on demand", async () => {
+  const attachment = { ...image, data: "" };
+  const ref = { entry: 53, index: 0, hash: "hash", width: 1024, height: 512 };
+  bindMobileImages(
+    "A",
+    "child",
+    [{ type: "user", text: "look", attachments: ["preview.png"], images: [attachment] }],
+    [ref],
+    53,
+  );
+  let intersect!: (near: boolean) => void;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: (records: { isIntersecting: boolean }[]) => void) {
+        intersect = (near) => callback([{ isIntersecting: near }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const read = vi.spyOn(commands, "agentEntryImage").mockImplementation(async (_task, _child, _ref, thumbnail) => ({
+    status: "ok" as const,
+    data: thumbnail ? "tiny" : image.data,
+  }));
+  try {
+    render(<ImageStrip images={[attachment]} />);
+    expect(read).not.toHaveBeenCalled();
+    act(() => intersect(true));
+    await waitFor(() => expect(screen.getByRole("img")).toHaveAttribute("src", "data:image/png;base64,tiny"));
+    expect(read).toHaveBeenCalledExactlyOnceWith("A", "child", expect.objectContaining(ref), true);
+    act(() => intersect(false));
+    act(() => intersect(true));
+    await waitFor(() => expect(screen.getByRole("img")).toHaveAttribute("src", "data:image/png;base64,tiny"));
+    expect(read).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("img"));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog").querySelector("img")).toHaveAttribute(
+        "src",
+        "data:image/png;base64," + image.data,
+      ),
+    );
+    expect(read).toHaveBeenLastCalledWith("A", "child", expect.objectContaining(ref), false);
+    expect(await originalImages([attachment])).toEqual([image]);
+    expect(read).toHaveBeenCalledTimes(2);
+    clearMobileImages();
+    await originalImages([attachment]);
+    expect(read).toHaveBeenCalledTimes(3);
+  } finally {
+    clearMobileImages();
+    read.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });

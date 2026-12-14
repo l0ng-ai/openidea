@@ -32,9 +32,10 @@ import { useLogOptions } from "../logOptions";
 import { canUpdateBranch, useBranchesPane, type BranchTarget } from "../logPaneActions";
 import { reloadLog, scopedLogRepositories, setLogBranches, setLogFilters, useGitLog } from "../logStore";
 import { branchesByRepo } from "../multiRoot";
-import { branchRepositoryRoots, commonBranches } from "../repoBranches";
+import { branchRepositoryRoots, commonBranches, repoColorOf } from "../repoBranches";
 import { currentRepo, loadBranches, repoName, sameBranches, useVcs, useVcsKind } from "../store";
 import { useBranchWorktrees } from "../worktrees";
+import { RepoSwatch } from "../RepoColor";
 import { useLogRepositories, useReadOnlyLog } from "./logHooks";
 
 // --- branches ---------------------------------------------------------------
@@ -110,6 +111,7 @@ export function BranchesPanel() {
   const observations = useVcs((s) => s.unfetched);
   const logRepositories = useLogRepositories();
   const branchRoots = useVcs((s) => s.branchRoots);
+  const projectRoots = useVcs((s) => s.roots);
   const availableRepositories = useMemo(
     () => branchRepositoryRoots(logRepositories, branchRoots),
     [logRepositories, branchRoots],
@@ -388,13 +390,17 @@ export function BranchesPanel() {
     });
   }, [filterBranches, branchTargets, repositories, merged, refRows, refs]);
   const filterKey = filterKeys.join("\n");
-  const [shownKey, setShownKey] = useState(filterKey);
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(filterKeys));
-  if (shownKey !== filterKey) {
-    // The filter changed elsewhere (Show Log, the filter bar): highlight it.
-    setShownKey(filterKey);
-    setSelected(new Set(filterKeys));
-  }
+  // A new Branch filter can resolve to exactly the same rows (dev and refs/heads/dev).
+  // Keep a manual selection only until either the filter or its highlighted rows change.
+  const [manual, setManual] = useState<{
+    branches: readonly string[];
+    key: string;
+    rows: ReadonlySet<string>;
+  } | null>(null);
+  if (manual && (manual.branches !== filterBranches || manual.key !== filterKey)) setManual(null);
+  const selected = useMemo(() => manual?.rows ?? new Set(filterKeys), [manual, filterKeys]);
+  // filterTo records per-repository targets for selections made in the pane, even across remounts.
+  const pickedInPane = manual !== null || branchTargets?.some((target) => target.repo);
   const targets = useMemo(
     (): BranchTarget[] =>
       refs.filter((r) => selected.has(r.key)).map(({ ref, branch, repo }) => ({ ref, branch, repo })),
@@ -550,6 +556,10 @@ export function BranchesPanel() {
                       : "branch"
                     : "folder"
           }
+          renderIcon={(n) => {
+            const slot = n.kind === "repository" && n.repo ? repoColorOf(n.repo, projectRoots, branchRoots) : null;
+            return slot === null ? undefined : <RepoSwatch slot={slot} className={styles.repositoryColor} />;
+          }}
           getDetail={(n) => {
             const sync =
               n.branch && !n.branch.remote
@@ -563,7 +573,7 @@ export function BranchesPanel() {
           getTooltip={(n) => mergedRefTooltip(n, (r) => repoName(branchRoots[r] ?? r))}
           selected={selected}
           onSelectionChange={(sel, _lead, reason) => {
-            setSelected(sel);
+            setManual({ branches: filterBranches, key: filterKey, rows: sel });
             if (!branchClickFilters || reason === "contextMenu") return;
             filterTo(refs.filter((r) => sel.has(r.key)));
           }}
@@ -595,10 +605,13 @@ export function BranchesPanel() {
               showTagContextMenu(e, n.ref, repo ?? currentRepository);
               return;
             }
-            // The menu acts on the whole selection when the right-clicked branch is part of it.
+            // The menu acts on the whole selection when the right-clicked branch is part of it. A filter
+            // set elsewhere highlights its branch in each repository's group: only this row's repository acts.
             const picked: BranchTarget[] =
               n && selected.has(n.key)
-                ? targets.map((target) => ({ ...target, repo: target.repo ?? repo }))
+                ? targets
+                    .filter((target) => pickedInPane || merged || target.repo === repo)
+                    .map((target) => ({ ...target, repo: target.repo ?? repo }))
                 : n?.ref
                   ? expand(n, scopedRepo).map((target) => ({ ...target, repo: target.repo ?? repo }))
                   : [];

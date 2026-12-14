@@ -23,10 +23,10 @@ OpenIDEA 插件可以为 IDE 增加命令、编辑器功能、工具窗口、主
 
 ## 两种插件
 
-| 类型       | 包含                                                                                         | 需要代码 | 示例                                                                                                                                                                                         |
-| ---------- | -------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 纯数据插件 | 清单和数据文件：主题、图标主题、语言定义、菜单、快捷键、设置、文件模板、代码片段、运行检测器 | 否       | [harbor-night](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/harbor-night)、[material-icons](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/material-icons) |
-| 代码插件   | 以上内容，外加一个 WebAssembly 组件（`wasm = "dist/plugin.wasm"`）                           | 是       | [string-tools](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/string-tools)、[git-toolbox](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/git-toolbox)       |
+| 类型       | 包含                                                                                         | 需要代码 |
+| ---------- | -------------------------------------------------------------------------------------------- | -------- |
+| 纯数据插件 | 清单和数据文件：主题、图标主题、语言定义、菜单、快捷键、设置、文件模板、代码片段、运行检测器 | 否       |
+| 代码插件   | 以上内容，外加一个 WebAssembly 组件（`wasm = "dist/plugin.wasm"`）                           | 是       |
 
 插件一启用，声明的贡献就生效，不需要先加载代码：命令出现在 **查找操作** 里、主题可以应用、设置页已经存在。代码只在第一次需要时才加载（执行了它的命令、打开了它声明的语言的文件等），空闲 5 分钟后再卸载。
 
@@ -36,15 +36,15 @@ OpenIDEA 插件可以为 IDE 增加命令、编辑器功能、工具窗口、主
 
 |                |                                                  |
 | -------------- | ------------------------------------------------ |
-| 最新已发布 API | **1.21.0**，随 OpenIDEA 0.1.58 发布              |
-| 开发中         | `main` 分支上的 **1.22.0**，计划随下一个版本发布 |
+| 最新已发布 API | **1.22.0**，随 OpenIDEA 0.1.59 发布              |
+| 开发中         | `main` 分支上的 **1.23.0**，计划随下一个版本发布 |
 | WIT 包名       | `openidea:plugin@<version>`                      |
 
 在清单里用 `engines.openidea` 声明插件需要的 API，例如 `engines.openidea = "^1.4"`。
 
 ## 插件从哪里来
 
-- **插件市场：** **设置 › 插件** 先列出已安装的插件，再列出官方插件和[社区登记仓库](https://github.com/l0ng-ai/openidea-plugins)中的社区插件。见 [发布到市场](/zh/plugins/publishing/marketplace)。
+- **插件市场：** **设置 › 插件** 先列出已安装的插件，再列出[社区登记仓库](https://github.com/l0ng-ai/openidea-plugins)中的插件。见 [发布到市场](/zh/plugins/publishing/marketplace)。
 - **磁盘：** 在 **设置 › 插件** 的齿轮菜单中选择 **从磁盘安装插件…**（文件夹）或 **从插件包文件安装…**（`.oiplugin` 或 `.zip`）。
 - **链接的文件夹：** `openidea-plugin link` 让 IDE 直接加载你正在开发的文件夹，无需安装。
 - **项目插件：** 放在 `<project>/.openidea/plugins/<name>/` 下的插件包，只在受信任的项目中、且你批准其权限后才会加载。
@@ -55,14 +55,14 @@ OpenIDEA 插件可以为 IDE 增加命令、编辑器功能、工具窗口、主
   <Card title="快速开始" href="/zh/plugins/quickstart">
     几分钟内生成、构建并运行一个插件。
   </Card>
-  <Card title="示例插件" href="/zh/plugins/examples">
-    逐个了解 `plugins/official` 里的插件。
-  </Card>
   <Card title="架构与沙箱" href="/zh/plugins/architecture">
     插件代码如何运行、受到哪些限制。
   </Card>
   <Card title="Manifest" href="/zh/plugins/manifest">
     `plugin.toml` 的每个字段。
+  </Card>
+  <Card title="发布到市场" href="/zh/plugins/publishing/marketplace">
+    通过登记仓库上架你的插件。
   </Card>
 </CardGroup>
 

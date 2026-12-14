@@ -26,6 +26,7 @@ import {
   useEditorRegistry,
   type EditorDocContext,
 } from "@/editor/api";
+import { onPhoneReconnect, usePhoneRecovery } from "@/phone/session";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
 import { DocSync, type Scheduler, frameScheduler } from "../sync/DocSync";
 import type { DocBackend, DocDirtyEvent, LanguageInfo } from "../backend";
@@ -149,9 +150,9 @@ const REFRESH_DELAY = 450;
 /**
  * Languages whose stream mode works from word lists, so the grammar's highlights are drawn
  * over it: Kotlin declaration roles, Shell commands, function names and `local`, F#
- * functions, types and members.
+ * functions, types and members, Scala keywords, types and definitions.
  */
-const GRAMMAR_SUPPLEMENTED = new Set(["kotlin", "shellscript", "fsharp", "fsharp.signature"]);
+const GRAMMAR_SUPPLEMENTED = new Set(["kotlin", "scala", "shellscript", "fsharp", "fsharp.signature"]);
 function bannerFor(info: DocumentInfo): Banner {
   // Virtual documents (library classes) get their own notice from the editor area.
   if (info.uri) return null;
@@ -284,9 +285,11 @@ export function saveCleanupChanges(
 }
 
 export class DocModel {
-  readonly doc: DocId;
+  doc: DocId;
   /** File path, or the URI of a virtual (read-only, language-server provided) document. */
   path: string;
+  /** Every spelling of the path the document is open under (a symlink gives a file two), `path` included. */
+  readonly paths = new Set<string>();
   readonly virtual: boolean;
   readonly sync: DocSync;
   readonly slots = new Set<EditorSlot>();
@@ -313,6 +316,9 @@ export class DocModel {
    * release must drop the local model and backend ref without autosave / keep-dirty.
    */
   handoffRelease = false;
+  private ownerGeneration = 0;
+  /** Opens under another spelling of the path whose caller has not attached yet (see `acquire`). */
+  joining = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private saving: Promise<void> = Promise.resolve();
   private backendDirty: DocDirtyEvent | null = null;
@@ -350,7 +356,6 @@ export class DocModel {
     };
     this.detectedIndent = info.readOnly && !info.text.length ? null : detectIndent(info.text.slice(0, 200_000));
     this.meta.indent = this.effectiveIndent();
-    useDocMeta.setState({ [this.path]: this.meta });
     this.sync = new DocSync(
       info.version,
       info.text,
@@ -375,6 +380,7 @@ export class DocModel {
           });
         },
         onSynced: () => this.applyBackendClean(),
+        keepLocalOnResync: () => isUntitledUri(this.path),
         onDiscarded: (reason) => {
           logError(`document ${this.path}: unsaved edits replaced by the file's content`, reason);
           manager.notify({
@@ -387,7 +393,6 @@ export class DocModel {
       },
       manager.scheduler,
     );
-    this.scheduleRefresh(0);
   }
 
   getMeta(): DocMeta {
@@ -396,7 +401,33 @@ export class DocModel {
 
   setMeta(patch: Partial<DocMeta>) {
     this.meta = { ...this.meta, ...patch };
-    if (!this.closed) useDocMeta.setState({ [this.path]: this.meta });
+    if (!this.closed && this.paths.size) useDocMeta.setState(this.perPath(this.meta));
+  }
+
+  private perPath<T>(value: T): Record<string, T> {
+    return Object.fromEntries([...this.paths].map((path) => [path, value]));
+  }
+
+  /** The document is also open under `path`, another spelling of its path. */
+  addPath(path: string) {
+    if (this.paths.has(path)) return;
+    this.paths.add(path);
+    useDocMeta.setState({ [path]: this.meta });
+    if (path === this.path) return;
+    const outline = useOutline.getState()[this.path];
+    if (outline) useOutline.setState({ [path]: outline });
+  }
+
+  resume(info: DocumentInfo) {
+    const changed = this.doc !== info.id;
+    this.doc = info.id;
+    this.backendDirty = null;
+    this.setMeta({ doc: info.id, encoding: info.encoding, hasBom: info.hasBom, lineEnding: info.lineEnding });
+    this.onBackendReadOnly(info.readOnly);
+    if (changed) for (const slot of this.slots) slot.syncContributions(true);
+    this.sync.resume(info);
+    this.onBackendDirty({ type: "docDirty", doc: info.id, version: info.version, dirty: info.dirty });
+    this.scheduleRefresh(0);
   }
 
   onBackendDirty(event: DocDirtyEvent) {
@@ -441,7 +472,19 @@ export class DocModel {
     return this.manager.settings()?.editor;
   }
 
+  private takeOwnership() {
+    this.ownerGeneration++;
+    this.handoffRelease = false;
+  }
+
+  /** A new view can open and close again while an earlier release waits for edits to sync. */
+  releaseGuard() {
+    const generation = this.ownerGeneration;
+    return () => generation === this.ownerGeneration && !this.closed && !this.inUse();
+  }
+
   addSlot(slot: EditorSlot) {
+    this.takeOwnership();
     this.slots.add(slot);
     // An attachment can load and refresh the document before its first editor opens.
     if (this.meta.language === "go" && this.slots.size === 1 && !this.initialFolds) this.scheduleRefresh(0);
@@ -455,9 +498,13 @@ export class DocModel {
     this.slots.delete(slot);
     if (this.lastFocused === slot) this.lastFocused = null;
     if (!this.inUse()) this.manager.release(this);
+    // The handoff covered only the tab that moved: while another tab or attached view still shows
+    // the document, its later release saves or keeps the changes as usual.
+    else this.handoffRelease = false;
   }
 
   attach(target: DocAttachmentTarget) {
+    this.takeOwnership();
     this.attachments.add(target);
   }
 
@@ -466,9 +513,9 @@ export class DocModel {
     if (!this.inUse()) this.manager.release(this);
   }
 
-  /** Shown by a tab or an attached view. */
+  /** Shown by a tab or an attached view, or handed to one by an open under another spelling. */
   inUse(): boolean {
-    return this.slots.size > 0 || this.attachments.size > 0;
+    return this.slots.size > 0 || this.attachments.size > 0 || this.joining > 0;
   }
 
   /** The slot to apply programmatic edits through. */
@@ -616,6 +663,11 @@ export class DocModel {
     this.applySettings();
   }
 
+  /** The file's language id. */
+  get languageId(): string {
+    return this.meta.language;
+  }
+
   setIndent(indent: { tabSize: number; insertSpaces: boolean }) {
     this.indentOverride = indent;
     this.applySettings();
@@ -631,7 +683,7 @@ export class DocModel {
       compartments.wrap.reconfigure(wrapExtension(editor, this.path, this.softWrapOverride)),
       compartments.sticky.reconfigure(stickyExtension(editor, this.meta.language)),
       compartments.font.reconfigure(fontExtension(editor)),
-      compartments.comments.reconfigure(commentTokens(this.info, this.meta.language)),
+      compartments.comments.reconfigure(commentTokens(this.info, this.meta.language, this.path)),
       compartments.folding.reconfigure(foldingFor(editor)),
       compartments.caret.reconfigure(caretFor(editor)),
       compartments.distractionFree.reconfigure(distractionFreeExtension(editor)),
@@ -734,7 +786,7 @@ export class DocModel {
       for (const s of this.slots) s.reconfigure([setSyntaxHighlights.of(highlights.value)]);
     }
     if (outline.status === "fulfilled") {
-      useOutline.setState({ [this.path]: outline.value });
+      useOutline.setState(this.perPath(outline.value));
       const lines = methodLines(outline.value);
       for (const s of this.slots) s.reconfigure([setMethodLines.of(lines)]);
     }
@@ -781,10 +833,13 @@ export class DocModel {
 
   save(reason: "explicit" | "auto" | "exact"): Promise<void> {
     const run = async () => {
-      // `dirty` can lag behind the buffer: a dropped backend event (a file opened under two path
-      // spellings has only one model receiving them) or a reused model. Only a buffer with
-      // nothing left to send is a real no-op — otherwise Ctrl+S would silently write nothing.
+      // `dirty` can lag behind the buffer: a dropped backend event or a reused model. Only a buffer
+      // with nothing left to send is a real no-op — otherwise Ctrl+S would silently write nothing.
       if (this.closed || this.meta.readOnly || (!this.meta.dirty && this.sync.idle)) return;
+      if (usePhoneRecovery.getState().current) {
+        if (reason === "auto") return;
+        throw new Error(tx("Server disconnected"));
+      }
       const slot = this.primarySlot();
       if (reason === "explicit") {
         for (const p of _saveParticipants()) {
@@ -818,15 +873,21 @@ export class DocModel {
         });
         if (changes.length) slot.dispatchLocal({ changes, userEvent: "input.save" });
       }
-      await this.sync.whenIdle();
+      const draft = isUntitledUri(this.path);
+      const synced = draft ? await this.sync.flushDraft() : await this.sync.whenIdle();
       if (this.closed) return;
-      if (isUntitledUri(this.path)) {
+      if (draft) {
         // An untitled buffer has no path to write to: autosave is a no-op and
         // an explicit save asks for one (Save As re-points the buffer, or stays
         // dirty on Cancel).
         if (reason === "auto") return;
+        if (!synced) throw new Error(tx("Untitled files were not saved"));
         await this.manager.saveAs(this);
         return;
+      }
+      if (usePhoneRecovery.getState().current) {
+        if (reason === "auto") return;
+        throw new Error(tx("Server disconnected"));
       }
       const backend = this.manager.backend;
       const version = this.sync.serverVersion;
@@ -847,9 +908,12 @@ export class DocModel {
 
   /** Save As turned this untitled buffer into the file `info` points at. */
   retarget(info: DocumentInfo) {
-    const old = this.path;
+    const old = [...this.paths];
+    const previous = this.path;
     if (!this.backendDirty?.dirty || this.backendDirty.version < info.version) this.markClean(info.version);
     this.path = info.path;
+    this.paths.clear();
+    this.paths.add(info.path);
     this.info = languageInfo(info.language);
     this.editorconfig = info.editorconfig ?? null;
     this.meta = {
@@ -863,10 +927,31 @@ export class DocModel {
     };
     useDocMeta.setState((s) => {
       const next = { ...s };
-      delete next[old];
+      for (const path of old) delete next[path];
       next[info.path] = this.meta;
       return next;
     }, true);
+    useOutline.setState((s) => {
+      const next = { ...s };
+      const outline = next[previous];
+      for (const path of old) delete next[path];
+      if (outline) next[info.path] = outline;
+      return next;
+    }, true);
+    // Save As keeps the views mounted. Publish their new paths together, including
+    // the active handle that the native window title follows.
+    useEditorRegistry.setState(({ editors, active }) => {
+      const next = new Set(editors);
+      for (const slot of this.slots) {
+        const old = slot.handle;
+        if (!old) continue;
+        slot.handle = { ...old, ctx: this.ctx(), tabPath: undefined };
+        next.delete(old);
+        next.add(slot.handle);
+        if (active === old) active = slot.handle;
+      }
+      return { editors: next, active };
+    });
     _emitEditorEvent({ type: "docSaved", doc: this.doc, path: this.path });
   }
 
@@ -887,18 +972,30 @@ export interface ManagerHost {
   saveAs?(model: DocModel): Promise<boolean>;
 }
 
+/** An event that arrived while a document was opening, applied to its model once registered. */
+type OpeningEvent = { doc: DocId; version: number; apply: (model: DocModel) => void };
+
 export class DocumentManager {
   readonly workspaceHistory = new WorkspaceHistory(
     async () => {
-      await Promise.all([...this.byPath.values()].map((m) => m.sync.whenIdle()));
+      await Promise.all([...this.byId.values()].map((m) => m.sync.whenIdle()));
     },
     (n) => this.notify(n),
   );
+  /** Every spelling of an open document's path; a file open under two (a symlink) has one model for both. */
   readonly byPath = new Map<string, DocModel>();
+  /** One model per backend document. */
   readonly byId = new Map<DocId, DocModel>();
-  /** Every model sharing a backend document; a file open under two path spellings has more than one. */
-  private readonly byDoc = new Map<DocId, Set<DocModel>>();
   private opening = new Map<string, Promise<DocModel>>();
+  /** A document's model from its first `doc_open` reply until it is registered, for opens racing under another spelling. */
+  private readonly creating = new Map<DocId, Promise<DocModel>>();
+  /**
+   * One list per first open of a path, from its `doc_open` request until its model is registered:
+   * the versioned events of that time, which another window's edits send before the model exists.
+   */
+  private readonly openingEvents = new Set<OpeningEvent[]>();
+  /** Language id → the indentation picker's last choice for that language's files. */
+  private readonly chosenIndents = new Map<string, { tabSize: number; insertSpaces: boolean }>();
   contributionsVersion = 0;
   private disposers: Array<() => void> = [];
 
@@ -918,8 +1015,14 @@ export class DocumentManager {
 
   start() {
     this.disposers.push(
+      onPhoneReconnect({
+        pause: () => {
+          for (const model of this.byId.values()) model.sync.pause();
+        },
+        resume: (signal) => this.resumeDocuments(signal),
+      }),
       this.workspaceHistory.start(),
-      this.backend.onPatched((e) => this.modelsOf(e.doc).forEach((m) => m.sync.remote(e))),
+      this.backend.onPatched((e) => this.deliver(e.doc, e.version, (m) => m.sync.remote(e))),
       this.backend.onLanguage?.((e) => this.modelsOf(e.doc).forEach((m) => m.setLanguage(e.language, e.uiMode))) ??
         (() => {}),
       this.backend.onEncoding?.((e) =>
@@ -929,7 +1032,7 @@ export class DocumentManager {
       ) ?? (() => {}),
       this.backend.onReadOnly?.((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendReadOnly(e.readOnly))) ??
         (() => {}),
-      this.backend.onDirty((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendDirty(e))),
+      this.backend.onDirty((e) => this.deliver(e.doc, e.version, (m) => m.onBackendDirty(e))),
     );
     let prev = useEditorRegistry.getState().contributions;
     this.disposers.push(
@@ -937,45 +1040,109 @@ export class DocumentManager {
         if (s.contributions === prev) return;
         prev = s.contributions;
         this.contributionsVersion++;
-        for (const m of this.byPath.values()) for (const slot of m.slots) slot.syncContributions();
+        for (const m of this.byId.values()) for (const slot of m.slots) slot.syncContributions();
       }),
     );
     void loadLanguageInfos(this.backend);
   }
 
+  /** The desktop may retain a shared document or mint a new id after a host restart. */
+  async resumeDocuments(signal: AbortSignal) {
+    const models = [...this.byId.values()];
+    const events: OpeningEvent[] = [];
+    this.openingEvents.add(events);
+    try {
+      const snapshots = await Promise.all(
+        models.map(async (model) => {
+          const info = await this.backend.snapshot(model.doc).catch(() => null);
+          if (signal.aborted || model.closed) return null;
+          if (info?.path === model.path) return info;
+          return isUntitledUri(model.path)
+            ? this.backend.openUntitled(model.path)
+            : model.virtual
+              ? this.backend.openVirtual(model.path)
+              : this.backend.open(model.path);
+        }),
+      );
+      if (signal.aborted) return;
+      for (const [i, model] of models.entries()) {
+        const info = snapshots[i];
+        if (model.closed || !info) continue;
+        if (
+          info.path !== model.path ||
+          !model.sync.canResume(info, model.getMeta().dirty) ||
+          (info.readOnly && !model.sync.idle)
+        )
+          throw new Error("Cannot safely resume document");
+      }
+      for (const model of models) if (!model.closed) this.byId.delete(model.doc);
+      for (const [i, model] of models.entries()) {
+        const info = snapshots[i];
+        if (model.closed || !info) continue;
+        this.byId.set(info.id, model);
+        model.resume(info);
+        for (const e of events) if (e.doc === info.id && e.version >= info.version) e.apply(model);
+      }
+    } finally {
+      this.openingEvents.delete(events);
+    }
+  }
+
   stop() {
+    this.opening.clear();
     this.disposers.splice(0).forEach((d) => d());
-    this.byDoc.clear();
   }
 
   get(path: string): DocModel | undefined {
     return this.byPath.get(path);
   }
 
+  /**
+   * The indentation picker's choice in `path`: every file of its language takes it, those open now
+   * and those opened later in this window, as a change to that language's Code Style would reach them.
+   */
+  setIndent(path: string, indent: { tabSize: number; insertSpaces: boolean }) {
+    const language = this.byPath.get(path)?.languageId;
+    if (language === undefined) return;
+    this.chosenIndents.set(language, indent);
+    for (const model of this.byId.values()) if (model.languageId === language) model.setIndent(indent);
+  }
+
+  /** A new model takes the indent chosen for its language. */
+  private withChosenIndent(model: DocModel): DocModel {
+    const indent = this.chosenIndents.get(model.languageId);
+    if (indent) model.setIndent(indent);
+    return model;
+  }
+
   private modelsOf(doc: DocId): DocModel[] {
-    const models = this.byDoc.get(doc);
-    return models ? [...models] : [];
+    const model = this.byId.get(doc);
+    return model ? [model] : [];
   }
 
-  private remember(model: DocModel) {
+  private deliver(doc: DocId, version: number, apply: (model: DocModel) => void) {
+    this.modelsOf(doc).forEach(apply);
+    for (const events of this.openingEvents) events.push({ doc, version, apply });
+  }
+
+  private remember(model: DocModel, requested = model.path) {
     this.byId.set(model.doc, model);
-    const models = this.byDoc.get(model.doc) ?? new Set<DocModel>();
-    models.add(model);
-    this.byDoc.set(model.doc, models);
+    // Publish metadata and start the outline only after the open has survived a project switch.
+    for (const path of [model.path, requested]) {
+      if (!this.byPath.has(path)) this.addPath(model, path);
+    }
+    model.scheduleRefresh(0);
   }
 
-  private forgetModel(model: DocModel) {
-    const models = this.byDoc.get(model.doc);
-    if (!models) return;
-    models.delete(model);
-    if (!models.size) this.byDoc.delete(model.doc);
+  private addPath(model: DocModel, path: string) {
+    this.byPath.set(path, model);
+    model.addPath(path);
   }
 
   /** Registers a backend document opened outside `acquire` (a minted untitled buffer). */
   adopt(info: DocumentInfo): DocModel {
-    const model = new DocModel(this, info);
+    const model = this.withChosenIndent(new DocModel(this, info));
     void model.loadLanguage();
-    this.byPath.set(model.path, model);
     this.remember(model);
     _emitEditorEvent({ type: "docOpened", doc: model.doc, path: model.path, language: info.language });
     return model;
@@ -989,7 +1156,7 @@ export class DocumentManager {
   /** Save As re-pointed `model` from its untitled URI to a real file path. */
   retarget(model: DocModel, info: DocumentInfo) {
     if (model.path === info.path) return;
-    this.byPath.delete(model.path);
+    for (const path of model.paths) if (this.byPath.get(path) === model) this.byPath.delete(path);
     this.byPath.set(info.path, model);
     model.retarget(info);
   }
@@ -1005,6 +1172,8 @@ export class DocumentManager {
     }
     let p = this.opening.get(path);
     if (!p) {
+      const events: OpeningEvent[] = [];
+      this.openingEvents.add(events);
       p = (async () => {
         const catalog = loadLanguageInfos(this.backend);
         void catalog
@@ -1021,19 +1190,62 @@ export class DocumentManager {
               : this.backend.open(path),
           catalog,
         ]);
+        const checkOpening = (created?: DocModel) => {
+          if (this.opening.get(path) === p) return;
+          created?.dispose();
+          void this.backend.close(info.id).catch((e) => logError("Closing a cancelled document open", e));
+          throw new Error("The project changed while opening the document");
+        };
+        checkOpening();
         const raced = this.byPath.get(path);
         if (raced) {
           void this.backend.close(info.id);
           return raced;
         }
-        const model = new DocModel(this, info);
-        // The first slot must include the lazy mode, not briefly render plain text.
-        await model.loadLanguage();
-        this.byPath.set(path, model);
-        this.remember(model);
-        _emitEditorEvent({ type: "docOpened", doc: model.doc, path, language: info.language });
-        return model;
-      })().finally(() => this.opening.delete(path));
+        // The host opens every spelling of a path (a symlink) as one document: they share its model,
+        // which holds one reference to it. This open keeps its own until the model is known to stay,
+        // as the last view of it may close meanwhile.
+        for (let shared = this.byId.get(info.id) ?? this.creating.get(info.id); shared;) {
+          // oxlint-disable-next-line no-await-in-loop -- waits for the one model this document has, then rechecks it
+          const model = await Promise.resolve(shared).catch(() => null);
+          checkOpening();
+          if (model && !model.closed) {
+            void this.backend.close(info.id);
+            this.addPath(model, path);
+            // Kept for the caller, which attaches in the continuations of this open: all of them
+            // run before the next task. One that never attaches leaves it to release as usual.
+            model.joining++;
+            setTimeout(() => {
+              model.joining--;
+              this.release(model);
+            });
+            return model;
+          }
+          const next = this.byId.get(info.id) ?? this.creating.get(info.id);
+          if (next === shared) break;
+          shared = next;
+        }
+        const created = (async () => {
+          const model = this.withChosenIndent(new DocModel(this, info));
+          // The first slot must include the lazy mode, not briefly render plain text.
+          await model.loadLanguage();
+          checkOpening(model);
+          this.remember(model, path);
+          // In arrival order; what the opened text already has (an older dirty state too) is skipped.
+          for (const e of events) if (e.doc === model.doc && e.version >= info.version) e.apply(model);
+          _emitEditorEvent({ type: "docOpened", doc: model.doc, path: model.path, language: info.language });
+          return model;
+        })();
+        this.creating.set(info.id, created);
+        try {
+          return await created;
+        } finally {
+          if (this.creating.get(info.id) === created) this.creating.delete(info.id);
+        }
+      })().finally(() => {
+        this.openingEvents.delete(events);
+        if (this.opening.get(path) === p) this.opening.delete(path);
+      });
       this.opening.set(path, p);
     }
     return p;
@@ -1042,9 +1254,10 @@ export class DocumentManager {
   /** Called when the last slot of a model goes away. */
   release(model: DocModel) {
     if (model.closed || model.inUse()) return;
+    const canRelease = model.releaseGuard();
     // Defer so that "close tab + reopen in split" in one tick keeps the model.
     queueMicrotask(async () => {
-      if (model.inUse() || model.closed) return;
+      if (!canRelease()) return;
       const handoff = model.handoffRelease;
       model.handoffRelease = false;
       const files = this.settings()?.files;
@@ -1060,9 +1273,9 @@ export class DocumentManager {
       // cover them. An untitled buffer was asked about when its tab closed.
       // Handoff to an aux editor: the sibling window already references the same document.
       if (!handoff && model.getMeta().dirty && !isUntitledUri(model.path)) return;
-      if (model.inUse()) return;
+      if (!canRelease()) return;
       await model.sync.whenIdle();
-      if (model.inUse() || model.closed) return;
+      if (!canRelease()) return;
       this.forget(model);
       try {
         await this.backend.close(model.doc);
@@ -1075,36 +1288,37 @@ export class DocumentManager {
   /**
    * The project closed or another one replaced it: its backend documents are gone, including
    * those kept open without a tab for their unsaved changes (the leave guard already saved or
-   * discarded them). Untitled buffers follow the window and stay.
+   * discarded them). Keep untitled models only when the backend supplies no
+   * carried draft identities, as in older or in-memory backends.
    */
-  releaseProjectDocuments() {
-    for (const model of [...this.byPath.values()]) if (!isUntitledUri(model.path)) this.forget(model);
+  releaseProjectDocuments(keepUntitled = true) {
+    for (const path of this.opening.keys()) if (!keepUntitled || !isUntitledUri(path)) this.opening.delete(path);
+    for (const model of [...this.byId.values()]) if (!keepUntitled || !isUntitledUri(model.path)) this.forget(model);
   }
 
   private forget(model: DocModel) {
     model.dispose();
-    this.byPath.delete(model.path);
-    this.byId.delete(model.doc);
-    this.forgetModel(model);
+    for (const path of model.paths) if (this.byPath.get(path) === model) this.byPath.delete(path);
+    if (this.byId.get(model.doc) === model) this.byId.delete(model.doc);
     useDocMeta.setState((s) => {
       const next = { ...s };
-      delete next[model.path];
+      for (const path of model.paths) delete next[path];
       return next;
     }, true);
     useOutline.setState((s) => {
       const next = { ...s };
-      delete next[model.path];
+      for (const path of model.paths) delete next[path];
       return next;
     }, true);
     _emitEditorEvent({ type: "docClosed", doc: model.doc, path: model.path });
   }
 
   applySettings() {
-    for (const m of this.byPath.values()) m.applySettings();
+    for (const m of this.byId.values()) m.applySettings();
   }
 
   resetRenderedDocs() {
-    for (const model of this.byPath.values()) {
+    for (const model of this.byId.values()) {
       model.renderedDocsOverride = null;
       model.applySettings();
     }
@@ -1114,7 +1328,7 @@ export class DocumentManager {
   async saveAll(reason: "explicit" | "auto", skipUntitled = false) {
     const errors: unknown[] = [];
     await Promise.all(
-      [...this.byPath.values()]
+      [...this.byId.values()]
         .filter((m) => !(skipUntitled && isUntitledUri(m.path)))
         .map((m) =>
           m.save(reason).catch((e) => {

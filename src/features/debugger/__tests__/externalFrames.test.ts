@@ -139,6 +139,25 @@ describe("external .NET frames", () => {
     );
   });
 
+  it("opens a decompiled frame read-only at its line and says where it came from", async () => {
+    const decompiled: StackFrame = {
+      id: 5,
+      name: "Ext.Calc.Twice()",
+      path: "/cache/OpenIDEA/dotnet-decompiled/lib.pdb/0A1BFFFFFFFF/Ext/Calc.cs",
+      line: 8,
+      column: 2,
+      presentationHint: null,
+      module: "Lib.dll",
+      decompiled: true,
+    };
+    ipc.debugStackTrace.mockResolvedValueOnce(ipc.ok([decompiled, own]));
+    await stop();
+    expect(ipc.debugFetchSource).not.toHaveBeenCalled();
+    expect(opened.library).toEqual([[decompiled.path, { line: 8, col: 2 }, { focus: false, scroll: "visible" }]]);
+    expect(opened.files).toEqual([]);
+    expect(frameSourceNote(session())).toBe("Decompiled from Lib.dll by ILSpy: it has no symbols or source.");
+  });
+
   it("names the file of a frame whose symbols give no download", async () => {
     const lost: StackFrame = {
       ...external,

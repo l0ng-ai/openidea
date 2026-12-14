@@ -62,6 +62,8 @@ export interface SyntaxDecorationQuery {
   epoch: number;
 }
 
+const syntaxTheme = EditorView.theme(syntaxTokenTheme());
+
 const setMarks = StateEffect.define<DecorationSet>();
 export const syntaxDecorationsRefresh = StateEffect.define<null>();
 
@@ -186,7 +188,7 @@ export function syntaxDecorationExtensions(
     marksField,
     Prec.highest(EditorView.decorations.from(marksField)),
     previewHighlights.of((state) => state.field(marksField, false) ?? Decoration.none),
-    EditorView.theme(syntaxTokenTheme()),
+    syntaxTheme,
     ViewPlugin.fromClass(
       class {
         private generation = 0;

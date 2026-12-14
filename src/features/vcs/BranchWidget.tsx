@@ -68,6 +68,7 @@ import { useBranchWorktrees } from "./worktrees";
 import { BranchSync } from "./BranchSync";
 import { summarizeBranchSync, type BranchSyncSummary } from "./branchSyncState";
 import { FetchButton } from "./FetchButton";
+import { RepoSwatch } from "./RepoColor";
 import { showBranchSync } from "./SyncCommitsPopup";
 import { outgoingCount, outgoingDestination, type SyncDirection } from "./syncCommits";
 import styles from "./BranchWidget.module.css";
@@ -1165,11 +1166,7 @@ function RepoRowView({
     case "repo":
       return (
         <span className={styles.row} data-row-key={row.key}>
-          <span
-            className={styles.repoColor}
-            style={{ background: `var(--project-color-${row.color})` }}
-            aria-hidden="true"
-          />
+          <RepoSwatch slot={row.color} className={styles.repoColor} />
           {vcsIcon(vcsKindOf(row.repo.root)) && (
             <Icon name="subversion" size={14} className={styles.rowIcon} label={tx("Subversion")} />
           )}

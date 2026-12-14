@@ -3,6 +3,7 @@
 //! ones in [`wsl`]).
 
 pub mod container_tunnel;
+pub mod delve;
 pub mod deploy;
 pub mod devcontainer;
 pub mod docker;

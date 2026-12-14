@@ -266,14 +266,8 @@ test("a second click on a Git Log toolbar button closes its popup", async ({ wor
   await branch.click();
   await expect(branchPopup).toBeHidden();
 
-  // The menus: User, Date, the filters that don't fit (Paths), then the toolbar's own dropdowns.
-  for (const [name, item] of [
-    ["User", "Author <author@example.com>"],
-    ["Date", "Last 7 Days"],
-    ["More Filters", "Paths"],
-    ["Graph Options", "By Commit Date"],
-    ["View Options", "Tag Names"],
-  ] as const) {
+  // The menus: User, Date, Paths (fits at desktop width), then the toolbar's own dropdowns.
+  const checkToggle = async (name: string, item: string) => {
     const button = toolbar.getByRole("button", { name, exact: true });
     const row = page.getByRole("menuitem", { name: item }).or(page.getByRole("menuitemcheckbox", { name: item }));
     await button.click();
@@ -288,7 +282,19 @@ test("a second click on a Git Log toolbar button closes its popup", async ({ wor
     await expect(row).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(row).toBeHidden();
+  };
+  for (const [name, item] of [
+    ["User", "Author <author@example.com>"],
+    ["Date", "Last 7 Days"],
+    ["Paths", "Select…"],
+    ["Graph Options", "By Commit Date"],
+    ["View Options", "Tag Names"],
+  ] as const) {
+    await checkToggle(name, item);
   }
+  // When narrowed so Paths moves into overflow, More Filters toggles the same way.
+  await page.setViewportSize({ width: 600, height: 550 });
+  await checkToggle("More Filters", "Paths");
 });
 
 test("Git Log keeps filters and actions inside the commit pane at the minimum window width", async ({
@@ -614,6 +620,9 @@ test("the Paths filter replaces the repository filter and can be cleared from ov
   const acme = page.getByRole("menuitemcheckbox", { name: "acme-api" });
   await expect(acme).toHaveAttribute("aria-checked", "true");
   await acme.click();
+  // The menu stays open on a repository row; Escape closes it before the toolbar is used again.
+  await expect(acme).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Escape");
   await overflow.click();
   await page.getByRole("menuitem", { name: "Paths: tools", exact: true }).click();
   await expect(acme).toHaveAttribute("aria-checked", "false");
@@ -685,8 +694,16 @@ test("the Git Log path tree resizes and keeps selected paths reachable in a shor
 
   const toolbar = page.getByRole("toolbar", { name: "Log filters" });
   const openTree = async () => {
-    await toolbar.getByRole("button", { name: "More Filters" }).click();
-    await page.getByRole("menuitem", { name: /^Paths:/ }).click();
+    const filter = toolbar.getByRole("button", { name: /^Paths(:|$)/ });
+    // Right after a resize the filter may still move into More Filters.
+    const clicked = await filter.click({ timeout: 2000 }).then(
+      () => true,
+      () => false,
+    );
+    if (!clicked) {
+      await toolbar.getByRole("button", { name: "More Filters" }).click();
+      await page.getByRole("menuitem", { name: /^Paths:/ }).click();
+    }
     await page.getByRole("menuitem", { name: "Select in Tree…" }).click();
   };
   await openTree();
@@ -739,4 +756,97 @@ test("the Git Log path tree resizes and keeps selected paths reachable in a shor
   });
   expect(applied).toContain(`/dev/acme-api/${longName}`);
   expect(applied).not.toContain("/dev/acme-api/entry-9.ts");
+});
+
+test("Git Log keeps Paths visible at desktop width and searches repositories across many roots", async ({
+  workbench: page,
+}) => {
+  const names = [
+    "acme-api",
+    "acme-web",
+    "acme-worker",
+    "acme-docs",
+    "acme-cli",
+    "acme-sdk",
+    "acme-mobile",
+    "acme-desktop",
+    "acme-admin",
+    "acme-billing",
+    "acme-search",
+    "acme-analytics",
+    "acme-slack",
+    "acme-perf",
+    "acme-oauth",
+    "acme-sync",
+    "acme-gateway",
+    "acme-infra",
+  ];
+  await page.evaluate(async (names) => {
+    const storeModule = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ storeModule);
+    const roots = names.map((n) => `/dev/${n}`);
+    const branch = (name: string) => ({
+      name,
+      current: true,
+      remote: false,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      lastCommitMs: 0,
+      commit: "",
+    });
+    window.__ipc.handlers.vcs_branches = ({ repo }) => [branch(`${String(repo).split("/").pop()}-main`)];
+    useVcs.setState({ roots, branches: [branch("acme-api-main")] });
+  }, names);
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const toolbar = page.getByRole("toolbar", { name: "Log filters" });
+  const pathsButton = toolbar.getByRole("button", { name: "Paths", exact: true });
+  await expect(pathsButton).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "More Filters" })).toHaveCount(0);
+
+  await pathsButton.click();
+  const menu = page.getByRole("menu", { name: "Filter by Paths" });
+  const search = page.getByRole("textbox", { name: "Search repositories" });
+  await expect(search).toBeFocused();
+
+  // Select None stays pinned in view even when 18 repositories scroll.
+  const selectNone = menu.getByRole("menuitem", { name: "Select None", exact: true });
+  await expect(selectNone).toBeInViewport({ ratio: 1 });
+  await selectNone.click();
+  await expect(selectNone).toHaveCount(0);
+
+  // Pick two repositories via search without closing the popup.
+  await search.fill("slack");
+  await expect(menu.getByRole("menuitemcheckbox", { name: "acme-slack" })).toBeVisible();
+  await expect(menu.getByRole("menuitemcheckbox", { name: "acme-api" })).toHaveCount(0);
+  await search.press("Enter");
+  await expect(menu.getByRole("menuitemcheckbox", { name: "acme-slack" })).toHaveAttribute("aria-checked", "true");
+
+  await search.fill("perf");
+  await expect(menu.getByRole("menuitemcheckbox", { name: "acme-perf" })).toBeVisible();
+  await search.press("Enter");
+  await expect(menu.getByRole("menuitemcheckbox", { name: "acme-perf" })).toHaveAttribute("aria-checked", "true");
+
+  // All stays pinned at the bottom too.
+  await expect(menu.getByRole("menuitem", { name: "All", exact: true })).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+
+  const branches = page.getByRole("tree", { name: "Branches", exact: true });
+  await expect(branches.getByText("acme-slack-main", { exact: true })).toBeVisible();
+  await expect(branches.getByText("acme-perf-main", { exact: true })).toBeVisible();
+  await expect(branches.getByText("acme-api-main", { exact: true })).toHaveCount(0);
+
+  // When the active multi-repo chip overflows a narrower pane, More Filters stays highlighted and lists it.
+  await page.setViewportSize({ width: 1440, height: 760 });
+  const overflow = toolbar.getByRole("button", { name: "More Filters", exact: true });
+  await expect(overflow).toBeVisible();
+  await overflow.click();
+  await expect(page.getByRole("menuitem", { name: "Paths: acme-slack, acme-perf", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // With a typical full-width commit pane (~780px), the active multi-repo Paths chip stays on the bar too.
+  await page.setViewportSize({ width: 1680, height: 760 });
+  await expect(toolbar.getByRole("button", { name: "Paths: acme-slack, acme-perf", exact: true })).toBeVisible();
 });

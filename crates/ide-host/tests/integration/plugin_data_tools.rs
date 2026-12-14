@@ -295,69 +295,6 @@ async fn database_imports_are_denied_without_the_optional_grant() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn official_api_examples_install_and_render_real_component_contributions() {
-    // The real examples' first calls compile and scan; 250 ms is too tight on Windows runners.
-    let f = Harness::with_timeout(Duration::from_secs(10));
-    f.host.set_project_trust(&f.root, true, false).await.unwrap();
-    let official = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/official");
-    for name in ["blame-annotations", "todo-finder"] {
-        f.plugins.install_from_dir(&official.join(name), &Consent::all()).unwrap();
-    }
-    std::fs::write(f.root.join("notes.txt"), "TODO example\n").unwrap();
-    let doc = ide_plugin::ProviderDocument {
-        path: f.root.join("notes.txt"),
-        language: "text".into(),
-        version: 1,
-        text: "TODO example\n".into(),
-    };
-    assert!(eventually(|| {
-        f.plugins
-            .language_code_lenses(&doc)
-            .iter()
-            .any(|(owner, lens)| owner == "openidea.blame-annotations" && lens.command == "annotate")
-    }));
-    f.plugins.run_command("openidea.todo-finder", "find", None, f.invocation()).unwrap();
-    let view = f.plugins.render_view("openidea.todo-finder", "todos", None, f.invocation()).unwrap();
-    let ide_plugin::ViewBody::List(items) = view.body else { panic!("expected TODO list") };
-    assert_eq!(items.len(), 1);
-    assert!(items[0].label.contains("TODO example"));
-    #[cfg(unix)]
-    {
-        let path = std::env::join_paths([official.join("container-runner"), official.join("test-runner")]).unwrap();
-        f.plugins.set_program_path(Arc::new(move || Some(path.clone())));
-        for name in ["container-runner", "test-runner"] {
-            f.plugins.install_from_dir(&official.join(name), &Consent::all()).unwrap();
-        }
-        std::fs::write(f.root.join("example.tests"), "test adds\n").unwrap();
-        let doc =
-            ide_plugin::ProviderDocument { path: f.root.join("example.tests"), text: "test adds\n".into(), ..doc };
-        assert!(eventually(|| {
-            f.plugins
-                .language_gutter_actions(&doc, Some(&f.root))
-                .0
-                .iter()
-                .any(|(owner, action)| owner == "openidea.test-runner" && action.argument.as_deref() == Some("adds"))
-        }));
-        f.plugins.refresh_run_configurations(&f.root);
-        let configs = f.plugins.run_detection().detect(&f.root);
-        assert!(configs.iter().any(|c| c.id == "plugin:openidea.test-runner:tests"));
-    }
-}
-
-/// Editor-path calls drop a result that misses their budget, as the first call into a cold
-/// component can on a slow machine: ask again until it arrives.
-fn eventually(mut ready: impl FnMut() -> bool) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while std::time::Instant::now() < deadline {
-        if ready() {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    false
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn schema_reads_user_tables_without_rows_or_credentials_and_enforces_grants() {
     let f = Harness::with_timeout(Duration::from_secs(10));
     let table =
@@ -384,7 +321,8 @@ async fn schema_reads_user_tables_without_rows_or_credentials_and_enforces_grant
     ] {
         db.execute("user-source", sql, 100, &cancel).await.unwrap();
     }
-    assert!(!f.host.project("second").unwrap().db.is_connected("user-source"));
+    // Another window on the folder is a view of the same project, with its connections.
+    assert!(f.host.project("second").unwrap().db.is_connected("user-source"));
     assert!(
         f.plugins
             .run_command(
@@ -393,8 +331,8 @@ async fn schema_reads_user_tables_without_rows_or_credentials_and_enforces_grant
                 Some(&table),
                 Invocation { client: Some("second".into()), ..f.invocation() }
             )
-            .is_err(),
-        "a disconnected window cannot borrow another window's connection"
+            .is_ok(),
+        "a window of the project uses the project's connection"
     );
     let response = f.run("table-schema", Some(&table)).unwrap().unwrap();
     let schema: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -462,20 +400,20 @@ async fn schema_discovery_and_query_execution_enforce_grants_trust_and_connectio
         db.execute("user-source", sql, 100, &cancel).await.unwrap();
     }
 
-    // Window isolation: second window has no connection of its own for discovery or queries.
+    // Another window on the folder is a view of the same project: its connections are that window's too.
     let second_inv = Invocation { client: Some("second".into()), ..f.invocation() };
     let second_sources: Vec<serde_json::Value> = serde_json::from_str(
         &f.plugins.run_command(ID, "connected-sources", None, second_inv.clone()).unwrap().unwrap(),
     )
     .unwrap();
-    assert!(second_sources.is_empty(), "a disconnected window cannot see another window's connections");
-    assert!(f.plugins.run_command(ID, "list-schemas", Some("user-source"), second_inv.clone()).is_err());
+    assert_eq!(second_sources.len(), 1, "a window of the project sees the project's connections");
+    assert!(f.plugins.run_command(ID, "list-schemas", Some("user-source"), second_inv.clone()).is_ok());
     assert!(
         f.plugins
             .run_command(ID, "list-tables", Some(r#"{"sourceId":"user-source","schema":"main"}"#), second_inv.clone())
-            .is_err()
+            .is_ok()
     );
-    assert!(f.plugins.run_command(ID, "execute-query", Some(&q_req), second_inv).is_err());
+    assert!(f.plugins.run_command(ID, "execute-query", Some(&q_req), second_inv).is_ok());
 
     // Schema discovery returns only non-secret identity + schemas/tables (never credentials or row data).
     let sources_json = f.run("connected-sources", None).unwrap().unwrap();

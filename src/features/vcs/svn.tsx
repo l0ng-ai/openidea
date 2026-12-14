@@ -4,7 +4,6 @@
  * working copy does goes through the Git feature's own actions and `vcs_*` commands, routed
  * by the root's `vcsKind`.
  */
-import type { SvnProperty } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { promptText } from "./dialogs";
@@ -108,16 +107,4 @@ export async function svnRelocate(repo: string | null) {
 export function showSvnProperties(path: string) {
   if (!repoOf(path)) return;
   openSvnPropertiesDiffDialog(path);
-}
-
-/** What to set (a value) and delete (`null`) to turn `before` into `after`. */
-export function svnPropertyChanges(
-  before: readonly SvnProperty[],
-  after: readonly SvnProperty[],
-): { name: string; value: string | null }[] {
-  const kept = new Map(after.map((p) => [p.name.trim(), p.value]));
-  const had = new Map(before.map((p) => [p.name, p.value]));
-  const deleted = before.filter((p) => !kept.has(p.name)).map((p) => ({ name: p.name, value: null }));
-  const set = [...kept].filter(([name, value]) => had.get(name) !== value).map(([name, value]) => ({ name, value }));
-  return [...deleted, ...set];
 }

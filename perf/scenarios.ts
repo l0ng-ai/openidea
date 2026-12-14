@@ -788,31 +788,50 @@ const tabs: Scenario = {
  * Chromium anchors scrolling on its own (WebKit doesn't), so anchoring is turned off
  * here: rows that take their real height only once scrolled into view would jump.
  */
+const AGENT_TURNS = 150;
+
+/** Waits until the shown conversation stops mounting rows (its background history loading is done). */
+async function waitForStableRows(h: Harness, selector: string) {
+  const count = () => h.page.locator(selector).count();
+  let last = -1;
+  for (let stable = 0, i = 0; stable < 3 && i < 100; i++) {
+    // oxlint-disable-next-line no-await-in-loop -- each sample is compared with the previous one
+    await h.page.waitForTimeout(100);
+    // oxlint-disable-next-line no-await-in-loop -- sampled in order
+    const now = await count();
+    stable = now === last ? stable + 1 : 0;
+    last = now;
+  }
+}
+
 const agentTabs: Scenario = {
   id: "agentTabs",
   title: "Switch between and scroll long agent conversations",
   async run(h) {
     await h.page.addStyleTag({ content: "* { overflow-anchor: none !important; }" });
-    await h.page.evaluate(() =>
-      (
-        window as never as { __openideaPerf: { runAction(id: string, arg?: unknown): Promise<boolean> } }
-      ).__openideaPerf.runAction("agents.openSampleConversations", { tasks: 2, turns: 150 }),
+    await h.page.evaluate(
+      (turns) =>
+        (
+          window as never as { __openideaPerf: { runAction(id: string, arg?: unknown): Promise<boolean> } }
+        ).__openideaPerf.runAction("agents.openSampleConversations", { tasks: 2, turns }),
+      AGENT_TURNS,
     );
     // The conversation shown: its requests end with its task's title.
     const SHOWN = "[data-editor-focus] [data-message]";
     const title = (n: number) => `(Sample task ${n})`;
-    // Visit each conversation to let it finish painting and laying out its history.
+    // Visit each conversation to let it finish painting and laying out the history it loads up front
+    // (background loading stops at a cap; earlier turns load on scrolling up).
     for (const n of [1, 2]) {
       // oxlint-disable-next-line no-await-in-loop -- visit conversations in order so each history is laid out before the next
       await h.page.getByRole("tab", { name: `Sample task ${n}` }).click();
       // oxlint-disable-next-line no-await-in-loop -- wait for this tab's conversation to attach before it can settle
       await h.page
         .locator(SHOWN, { hasText: title(n) })
-        .filter({ hasText: "Turn 0:" })
+        .filter({ hasText: `Turn ${AGENT_TURNS - 1}:` })
         .first()
         .waitFor({ state: "attached", timeout: 30_000 });
       // oxlint-disable-next-line no-await-in-loop -- settle wait belongs to this tab's visit, before the next tab
-      await h.page.waitForTimeout(300);
+      await waitForStableRows(h, SHOWN);
     }
     // WebKit restyles a hidden conversation in full when it is shown again (Chromium keeps its
     // style): what bounds that there is the history's DOM, and rows skipping rendering off screen.
@@ -821,7 +840,10 @@ const agentTabs: Scenario = {
       const rows = [...conversation.querySelector("[data-message]")!.parentElement!.children];
       return {
         conversationNodes: conversation.querySelectorAll("*").length,
-        rowsAlwaysRendered: rows.filter((r) => getComputedStyle(r).contentVisibility !== "auto").length,
+        // Rows near the view (`data-near`) render on purpose; the rest must be able to skip rendering.
+        rowsAlwaysRendered: rows.filter(
+          (r) => !r.hasAttribute("data-near") && getComputedStyle(r).contentVisibility !== "auto",
+        ).length,
       };
     }, "[data-editor-focus]");
 

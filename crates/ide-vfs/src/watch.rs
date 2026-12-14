@@ -10,6 +10,11 @@
 //! used up, a file system without change notifications), the same directories
 //! are polled instead.
 
+#[cfg(any(windows, test))]
+mod recursive_set;
+#[cfg(windows)]
+pub use recursive_set::RecursiveWatchSet;
+
 use crate::FsBatch;
 use crate::rules::{ExcludeMatcher, GitignoreStack};
 use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink};
@@ -174,12 +179,7 @@ impl Watcher {
     /// (including the ignored-file bucket). Excluded files and paths outside
     /// a flat watch need a different source of notifications.
     pub fn covers_file(&self, path: &Path) -> bool {
-        let Ok(rel) = path.strip_prefix(&self.root) else { return false };
-        !rel.as_os_str().is_empty()
-            && (self.inner.state.mode != WatchMode::Flat || path.parent() == Some(self.root.as_path()))
-            && EventFilter::git_internal(rel).is_none()
-            && !crate::encoding::is_atomic_temp(path)
-            && !self.excludes.read().is_excluded(rel)
+        covers_file(&self.root, self.inner.state.mode == WatchMode::Flat, &self.excludes, path)
     }
 
     /// Repository enclosing the watched root, if any.
@@ -280,6 +280,30 @@ fn is_change_event(event: &Event) -> bool {
     !matches!(event.kind, EventKind::Access(_))
 }
 
+fn covers_file(root: &Path, flat: bool, excludes: &SharedExcludes, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else { return false };
+    !rel.as_os_str().is_empty()
+        && (!flat || path.parent() == Some(root))
+        && EventFilter::git_internal(rel).is_none()
+        && !crate::encoding::is_atomic_temp(path)
+        && !excludes.read().is_excluded(rel)
+}
+
+/// The files one watcher reports on, as [`Watcher::covers_file`] decides; it follows later
+/// exclude changes.
+#[derive(Clone, Debug)]
+pub struct WatchScope {
+    root: PathBuf,
+    flat: bool,
+    excludes: SharedExcludes,
+}
+
+impl WatchScope {
+    pub fn covers_file(&self, path: &Path) -> bool {
+        covers_file(&self.root, self.flat, &self.excludes, path)
+    }
+}
+
 fn io_error(msg: String) -> IdeError {
     IdeError::new(ide_core::error::ErrorKind::Io, msg)
 }
@@ -311,6 +335,9 @@ enum PathChange {
 #[derive(Default)]
 struct QueuedChanges {
     paths: BTreeMap<PathBuf, Vec<PathChange>>,
+    /// The OS dropped events. The event's own path is still queued (FSEvents can flag a
+    /// subdirectory, kept as modified); inotify's overflow has none, so this alone keeps it.
+    rescan: bool,
 }
 
 impl QueuedChanges {
@@ -326,6 +353,7 @@ impl QueuedChanges {
 /// classifies it. A rename with both paths keeps from/removal and to/creation apart; one
 /// without a peer is left for the batch to resolve by the path's existence.
 fn queue_changes(filter: &EventFilter, event: &Event, out: &mut QueuedChanges) {
+    out.rescan |= event.need_rescan();
     // `classify` drops `.git/info/exclude` as VCS noise (the index handles it), but
     // `batch_detailed` needs the event to reload repo-level ignore rules. Keep it queued;
     // classification at batch time still drops it from the reported paths.
@@ -435,6 +463,7 @@ fn watcher_error(what: &str, error: notify::Error) -> IdeError {
 #[derive(Default)]
 struct PendingEvents {
     changes: BTreeMap<PathBuf, Vec<PathChange>>,
+    rescan: bool,
     first: Option<Instant>,
     last: Option<Instant>,
     received: usize,
@@ -442,13 +471,14 @@ struct PendingEvents {
 
 impl PendingEvents {
     fn is_empty(&self) -> bool {
-        self.changes.is_empty()
+        self.changes.is_empty() && !self.rescan
     }
 
     fn add(&mut self, changes: QueuedChanges, now: Instant) {
         self.first.get_or_insert(now);
         self.last = Some(now);
         self.received += 1;
+        self.rescan |= changes.rescan;
         for (path, kinds) in changes.paths {
             let queued = self.changes.entry(path).or_default();
             for kind in kinds {
@@ -468,9 +498,11 @@ impl PendingEvents {
     /// repetitions removed. A rename is emitted as `Modify(Name(Any))` so its existence
     /// check stays in the batch, and a transient path stays a create+remove pair.
     fn into_events(self) -> Vec<Event> {
-        self.changes
+        // The batch reads the dropped-events flag off the events themselves.
+        let rescan = self.rescan.then(|| Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan));
+        rescan
             .into_iter()
-            .flat_map(|(path, changes)| {
+            .chain(self.changes.into_iter().flat_map(|(path, changes)| {
                 changes
                     .into_iter()
                     .flat_map(|kind| {
@@ -494,7 +526,7 @@ impl PendingEvents {
                         vec![event.add_path(path.clone())]
                     })
                     .collect::<Vec<_>>()
-            })
+            }))
             .collect()
     }
 }
@@ -525,7 +557,7 @@ impl DirState {
     fn enqueue(&self, event: Event) {
         let mut changes = QueuedChanges::default();
         queue_changes(&self.filter, &event, &mut changes);
-        if changes.paths.is_empty() {
+        if changes.paths.is_empty() && !changes.rescan {
             return;
         }
         self.queue.lock().add(changes, Instant::now());
@@ -573,6 +605,9 @@ impl DirState {
             let coalesced = received.saturating_sub(queued);
             let events = events.into_events();
             let (mut batch, rule_dirs) = self.filter.batch_detailed(&events);
+            if let Some(scope) = &mut batch.rescan {
+                scope.flat = self.mode == WatchMode::Flat;
+            }
             if self.mode == WatchMode::PerDirectory {
                 self.update_watches(&mut batch, &rule_dirs);
                 // Again once polling: a refused directory was not read, and
@@ -610,8 +645,7 @@ impl DirState {
                 self.watch_tree(path, true, &mut discovered);
             }
         }
-        // Ignored paths are index-only, but their directories still need watches
-        // and scans for files that arrived before registration.
+        // Ignored directories still need watches and scans for files that arrived before registration.
         for path in &batch.ignored {
             match path.symlink_metadata() {
                 Ok(meta) if meta.is_dir() => {
@@ -650,6 +684,28 @@ impl DirState {
             batch.ignored.extend(discovered.ignored);
             batch.ignored.sort();
             batch.ignored.dedup();
+        }
+        if !discovered.ignored_changes.created.is_empty() {
+            let ignored = &mut batch.ignored_changes;
+            let known: HashSet<_> = [
+                &batch.created,
+                &batch.modified,
+                &batch.removed,
+                &batch.generated.created,
+                &batch.generated.modified,
+                &batch.generated.removed,
+                &ignored.created,
+                &ignored.modified,
+                &ignored.removed,
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            // Keep an OS transition when the scan finds the same path.
+            discovered.ignored_changes.created.retain(|path| !known.contains(path));
+            ignored.created.extend(discovered.ignored_changes.created);
+            ignored.created.sort();
+            ignored.created.dedup();
         }
     }
 
@@ -834,6 +890,16 @@ enum Change {
     Vcs,
 }
 
+impl crate::PathChanges {
+    fn push_change(&mut self, change: Change, path: PathBuf) {
+        match change {
+            Change::Created => self.created.push(path),
+            Change::Removed => self.removed.push(path),
+            _ => self.modified.push(path),
+        }
+    }
+}
+
 fn merge(prev: Option<Change>, next: Change) -> Change {
     use Change::*;
     match (prev, next) {
@@ -954,8 +1020,7 @@ impl EventFilter {
         if parent_ok { !self.excludes.read().is_match(rel) } else { !self.excludes.read().is_excluded(rel) }
     }
 
-    /// Files found before a new directory gained its watch need the same
-    /// index-only routing as ignored paths reported by the OS.
+    /// Report arrivals that predate their watches, including ignored files for language servers.
     fn report_discovered(&self, path: &Path, is_dir: bool, found: &mut FsBatch) {
         let Ok(rel) = path.strip_prefix(&self.root) else { return };
         if Self::git_internal(rel).is_some()
@@ -966,6 +1031,9 @@ impl EventFilter {
         }
         if self.gitignore.is_ignored(path, is_dir) {
             found.ignored.push(path.to_path_buf());
+            if !is_dir {
+                found.ignored_changes.created.push(path.to_path_buf());
+            }
         } else {
             found.created.push(path.to_path_buf());
         }
@@ -1090,21 +1158,24 @@ impl EventFilter {
                     if change != Change::Modified {
                         excluded_dirs.extend(path.parent().map(Path::to_path_buf));
                     }
-                    if !is_dir && crate::is_generated_source(rel) {
-                        let generated = &mut batch.generated;
-                        match change {
-                            Change::Created => generated.created.push(path.clone()),
-                            Change::Removed => generated.removed.push(path.clone()),
-                            _ => generated.modified.push(path.clone()),
-                        }
+                    let generated = !is_dir && crate::is_generated_source(rel);
+                    if generated {
+                        batch.generated.push_change(change, path.clone());
                     }
                     if ignored {
+                        // Generated files already have a transition. Deleted entries lack metadata.
+                        if !is_dir && !generated {
+                            batch.ignored_changes.push_change(change, path.clone());
+                        }
                         batch.ignored.push(path);
                     }
                     continue;
                 }
                 if ignored {
                     // Also report the directory itself for subtree arrivals/removals.
+                    if change == Change::Removed {
+                        batch.ignored_changes.push_change(change, path.clone());
+                    }
                     batch.ignored.push(path.clone());
                 }
             }
@@ -1116,6 +1187,11 @@ impl EventFilter {
         }
         batch.excluded_dirs = excluded_dirs.into_iter().collect();
         batch.ignore_rules = rule_dirs.into_iter().collect();
+        batch.rescan = events.clone().any(Event::need_rescan).then(|| WatchScope {
+            root: self.root.clone(),
+            flat: false,
+            excludes: self.excludes.clone(),
+        });
         let rule_dirs = batch.ignore_rules.clone();
         (batch, rule_dirs)
     }
@@ -1252,6 +1328,7 @@ mod tests {
         assert_eq!(left.excluded_dirs, right.excluded_dirs);
         assert_eq!(left.ignored, right.ignored);
         assert_eq!(left.ignore_rules, right.ignore_rules);
+        assert_eq!(left.rescan.is_some(), right.rescan.is_some());
     }
 
     #[test]
@@ -1344,6 +1421,37 @@ mod tests {
             assert!(!expected.modified.contains(&root.join("file.ignored")));
             assert_same_batch(&expected, &compact.batch(&pending.into_events()));
         }
+    }
+
+    /// How FSEvents reports events it dropped ("rescan: user dropped").
+    fn dropped(root: &Path) -> Event {
+        Event::new(EventKind::Other).add_path(root.to_path_buf()).set_flag(notify::event::Flag::Rescan)
+    }
+
+    #[test]
+    fn dropped_events_still_reach_the_consumer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let filter = EventFilter::new(root.clone(), &[]);
+        let batch = filter.batch(&[dropped(&root)]);
+        assert!(!batch.is_empty(), "nothing would re-read the files whose events were dropped");
+        let scope = batch.rescan.expect("dropped events are flagged");
+        assert!(scope.covers_file(&root.join("src/a.rs")));
+        assert!(!scope.covers_file(&root.join(".git/HEAD")));
+        assert!(filter.batch(&[ev(EventKind::Other, vec![root])]).rescan.is_none());
+    }
+
+    #[test]
+    fn dropped_events_survive_the_debounce_queue() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let filter = EventFilter::new(root.clone(), &[]);
+        let mut pending = PendingEvents::default();
+        // Nothing but the flag: still something to deliver.
+        push_event(&mut pending, &filter, &Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan));
+        assert!(!pending.is_empty());
+        push_event(&mut pending, &filter, &dropped(&root));
+        assert!(filter.batch(&pending.into_events()).rescan.is_some());
     }
 
     const TRANSIENT_PATHS: &[&str] = &["fresh.txt", "src/fresh.rs", "src/tasks/fresh.py"];
@@ -1623,6 +1731,7 @@ mod tests {
         let mut expected = vec![api.join("OwnersApi.java"), test.join("T.java"), gradle.join("G.java")];
         expected.sort();
         assert_eq!(batch.generated.created, expected);
+        assert_eq!(batch.ignored_changes.created, vec![root.join("build/classes/G.class")]);
         // The index still hears of ignored files.
         assert!(batch.ignored.contains(&gradle.join("G.java")));
 
@@ -2289,7 +2398,7 @@ mod tests {
     }
 
     #[test]
-    fn ignored_subtree_arrivals_and_removals_are_index_only() {
+    fn ignored_subtree_arrivals_and_removals_stay_out_of_worktree_events() {
         for polled in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             let root = dunce::canonicalize(tmp.path()).unwrap();
@@ -2301,18 +2410,29 @@ mod tests {
             let state = quiet_directory_state(&root, polled);
             state.watch_tree(&root, false, &mut FsBatch::default());
 
-            for dir in ["local/new", "pkg/gen/new"] {
+            let subtrees = [("local/new", false), ("pkg/gen/new", false), ("pkg/gen/generated-sources", true)];
+            for (dir, generated) in subtrees {
                 let subtree = root.join(dir);
                 let inner = subtree.join("inner");
                 let file = inner.join("Widget.rs");
+                let modified = inner.join("Modified.rs");
                 std::fs::create_dir_all(&inner).unwrap();
                 std::fs::write(&file, "struct Widget;").unwrap();
-                // Only the subtree arrival is delivered; its existing files
-                // predate their watches and must be discovered by the scan.
-                let (mut batch, dirs) =
-                    state.filter.batch_detailed(&[ev(EventKind::Create(CreateKind::Folder), vec![subtree.clone()])]);
+                std::fs::write(&modified, "struct Modified;").unwrap();
+                // Widget predates its watch. The OS reported the other file as modified.
+                let (mut batch, dirs) = state.filter.batch_detailed(&[
+                    ev(EventKind::Create(CreateKind::Folder), vec![subtree.clone()]),
+                    ev(EventKind::Modify(ModifyKind::Any), vec![modified.clone()]),
+                ]);
                 state.update_watches(&mut batch, &dirs);
-                assert_eq!(batch.ignored, vec![subtree.clone(), inner.clone(), file.clone()]);
+                assert_eq!(batch.ignored, vec![subtree.clone(), inner.clone(), modified.clone(), file.clone()]);
+                assert_eq!(batch.ignored_changes.created, vec![file]);
+                if generated {
+                    assert_eq!(batch.generated.modified, vec![modified]);
+                    assert!(batch.ignored_changes.modified.is_empty());
+                } else {
+                    assert_eq!(batch.ignored_changes.modified, vec![modified]);
+                }
                 assert!(batch.created.is_empty() && batch.modified.is_empty() && batch.removed.is_empty());
                 assert!(state.watched.lock().contains(&inner), "polled={polled}, {dir}");
 
@@ -2459,6 +2579,17 @@ mod tests {
         assert!(wait_for(&batches, |b| all_paths(b).contains(&file)), "{:?}", batches.lock());
         // root, a, c, new, new/inner
         assert_eq!(inner.state.watched.lock().len(), 5);
+    }
+
+    #[test]
+    fn a_pathless_overflow_event_reaches_the_batch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let batches: Arc<Mutex<Vec<FsBatch>>> = Arc::default();
+        let inner = start_limited::<1>(&root, batches.clone()).unwrap();
+        // inotify's Q_OVERFLOW: no path, only the flag.
+        inner.state.enqueue(Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan));
+        assert!(wait_for(&batches, |b| b.iter().any(|b| b.rescan.is_some())), "{:?}", batches.lock());
     }
 
     /// The fallback used when the OS watcher cannot start.

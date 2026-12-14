@@ -8,6 +8,11 @@
 //!   NuGet symbol servers before launch, cached, and copied beside their DLLs (a framework folder
 //!   that isn't writable is reported and skipped). netcoredbg treats every module whose PDB
 //!   loads as user code, so leaving the PDBs out is what keeps Just My Code on.
+//! - Decompiled: an assembly the servers have no PDB for (or all of them, offline) gets one
+//!   from ILSpy (`ilspycmd -genpdb`), whose sequence points are against decompiled C# it embeds.
+//!   Placed the same way, so netcoredbg steps through it and binds breakpoints by the PDB's
+//!   relative document names (`Ext/Calc.cs`); frames open the embedded text, extracted to the
+//!   cache, and breakpoints set there are sent with the relative name.
 //! - Source Link: a frame whose recorded path isn't on disk is mapped through its PDB's Source
 //!   Link JSON to a URL; `fetch_source` downloads it into the cache, opened read-only.
 
@@ -44,6 +49,8 @@ pub(crate) struct DotnetState {
     links: HashMap<PathBuf, Option<Arc<Map<String, Value>>>>,
     /// Symbols are being fetched for this session (Just My Code off).
     external: bool,
+    /// DLL → the folder its decompiled sources were extracted to (`None`: not decompiled).
+    decompiled: HashMap<PathBuf, Option<PathBuf>>,
 }
 
 static CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -55,6 +62,19 @@ pub fn set_cache_root(dir: PathBuf) {
 
 pub(crate) fn cache_root() -> Option<PathBuf> {
     CACHE.get().cloned().or_else(|| dirs::cache_dir().map(|c| c.join("OpenIDEA")))
+}
+
+type FindDecompiler = Box<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+static DECOMPILER: std::sync::OnceLock<FindDecompiler> = std::sync::OnceLock::new();
+
+/// How to find ILSpy's `ilspycmd` (asked at each launch, so a later install counts), set once
+/// by the host: the first call wins, later ones are ignored.
+pub fn set_decompiler(find: FindDecompiler) {
+    let _ = DECOMPILER.set(find);
+}
+
+fn decompiler() -> Option<PathBuf> {
+    DECOMPILER.get().and_then(|find| find())
 }
 
 // --- PE / PDB ---------------------------------------------------------------------------
@@ -287,6 +307,14 @@ pub(crate) fn annotate(s: &Session, raw: &[Value], frames: &mut [StackFrame]) {
         if frame.path.as_deref().is_some_and(|p| p.exists()) {
             continue;
         }
+        if let Some((dll, root)) = module.as_ref().and_then(|dll| Some((dll, decompiled_root(s, &cache, dll)?)))
+            && let Some(path) = relative_inside(&root, doc).filter(|p| p.is_file())
+        {
+            frame.path = Some(path.into());
+            frame.decompiled = true;
+            frame.module = dll.file_name().map(|n| n.to_string_lossy().into_owned());
+            continue;
+        }
         let url = module.and_then(|dll| {
             let docs = s.dotnet.lock().links.get(&dll).cloned();
             let docs = match docs {
@@ -394,6 +422,13 @@ pub(crate) struct PrefetchReport {
     /// PDBs put beside their DLLs (taken back when Just My Code is on again).
     pub placed: Vec<PathBuf>,
     pub missing: Vec<String>,
+    /// DLLs left without a PDB (none on the servers, or offline), for ILSpy.
+    pub unplaced: Vec<PathBuf>,
+    /// DLLs given an ILSpy PDB, and those ILSpy failed on.
+    pub decompiled: Vec<String>,
+    pub not_decompiled: Vec<String>,
+    /// ilspycmd isn't installed.
+    pub no_decompiler: bool,
     pub offline: bool,
     /// Framework folders the PDBs couldn't be written to.
     pub read_only: BTreeSet<PathBuf>,
@@ -453,8 +488,12 @@ async fn place_symbols(
                 report.loaded += 1;
                 report.placed.push(t.dll.with_file_name(&t.info.pdb));
             }
-            Ok(false) => report.missing.push(t.info.pdb),
-            Err(PlaceError::Offline) => {}
+            Ok(false) => {
+                report.missing.push(t.info.pdb);
+                report.unplaced.push(t.dll);
+            }
+            Err(PlaceError::Offline) => report.unplaced.push(t.dll),
+            Err(PlaceError::Failed) => {}
             Err(PlaceError::ReadOnly) => {
                 report.read_only.insert(t.dll.parent().map(Path::to_path_buf).unwrap_or_default());
             }
@@ -467,6 +506,8 @@ async fn place_symbols(
 enum PlaceError {
     Offline,
     ReadOnly,
+    /// ILSpy couldn't make a PDB.
+    Failed,
 }
 
 async fn place_one(
@@ -597,11 +638,176 @@ pub(crate) async fn prefetch(s: &Arc<Session>, program: &Path) {
         return;
     }
     say(s, &format!("Loading symbols for {} external assemblies…\n", found.len()));
-    let report = place_symbols(&client, &cache, SYMBOL_SERVERS, found).await;
+    let mut report = place_symbols(&client, &cache, SYMBOL_SERVERS, found).await;
+    // Framework PDBs are always on Microsoft's server; decompiling CoreLib would take minutes.
+    let unplaced: Vec<PathBuf> =
+        std::mem::take(&mut report.unplaced).into_iter().filter(|d| !in_framework(d)).collect();
+    if !unplaced.is_empty() {
+        match decompiler() {
+            Some(ilspy) => {
+                say(s, &format!("Decompiling {} assemblies without symbols with ILSpy…\n", unplaced.len()));
+                place_decompiled(&ilspy, &cache, unplaced, DECOMPILE_TIMEOUT, &mut report).await;
+            }
+            None => report.no_decompiler = true,
+        }
+    }
     record_placed(&cache, &report.placed);
     for line in report_lines(&report) {
         say(s, &line);
     }
+}
+
+// --- decompiled -------------------------------------------------------------------------
+
+const DECOMPILE_PARALLEL: usize = 4;
+/// An assembly ILSpy hasn't finished by then is left without symbols (stepped over).
+const DECOMPILE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Where ILSpy's PDB for an assembly is cached, inside the symbol servers' entry for it.
+fn decompiled_pdb(cache: &Path, info: &DebugInfo) -> Option<PathBuf> {
+    let entry = cache.join("dotnet-symbols").join(info.pdb.to_ascii_lowercase()).join(info.key.as_deref()?);
+    Some(entry.join("decompiled").join(&info.pdb))
+}
+
+const SOURCES: &str = "dotnet-decompiled";
+
+/// Where its embedded sources are extracted: `<cache>/dotnet-decompiled/<pdb>/<key>/<document>`.
+fn decompiled_sources(cache: &Path, info: &DebugInfo) -> Option<PathBuf> {
+    Some(cache.join(SOURCES).join(info.pdb.to_ascii_lowercase()).join(info.key.as_deref()?))
+}
+
+/// The document name netcoredbg knows a decompiled source by (the PDB's relative name; a full
+/// path elsewhere doesn't bind), for a breakpoint set in an extracted file.
+pub(crate) fn breakpoint_document(path: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(cache_root()?.join(SOURCES)).ok()?;
+    let parts: Vec<_> = rest.components().skip(2).map(|c| c.as_os_str().to_string_lossy()).collect();
+    (!parts.is_empty()).then(|| PathBuf::from(parts.join("/")))
+}
+
+/// A relative PDB document name under `root`; `None` for absolute or `..` names.
+fn relative_inside(root: &Path, doc: &str) -> Option<PathBuf> {
+    let mut path = root.to_path_buf();
+    for part in doc.split(['/', '\\']) {
+        if part.is_empty() || part == "." || part == ".." || part.contains(':') {
+            return None;
+        }
+        path.push(part);
+    }
+    Some(path)
+}
+
+/// The folder holding `dll`'s decompiled sources when the PDB beside it is ILSpy's, extracting
+/// them the first time.
+fn decompiled_root(s: &Session, cache: &Path, dll: &Path) -> Option<PathBuf> {
+    if let Some(known) = s.dotnet.lock().decompiled.get(dll) {
+        return known.clone();
+    }
+    let root = (|| {
+        let info = debug_info(&std::fs::read(dll).ok()?)?;
+        let generated = std::fs::read(decompiled_pdb(cache, &info)?).ok()?;
+        if std::fs::read(dll.with_file_name(&info.pdb)).ok()? != generated {
+            return None;
+        }
+        let root = decompiled_sources(cache, &info)?;
+        if !root.is_dir() {
+            extract_sources(&generated, &root)?;
+        }
+        Some(root)
+    })();
+    s.dotnet.lock().decompiled.insert(dll.to_owned(), root.clone());
+    root
+}
+
+/// Writes `pdb`'s embedded sources under `root` (all at once: a half-written folder never shows).
+fn extract_sources(pdb: &[u8], root: &Path) -> Option<()> {
+    let parent = root.parent()?;
+    std::fs::create_dir_all(parent).ok()?;
+    let tmp = tempfile::tempdir_in(parent).ok()?;
+    for (doc, text) in crate::portable_pdb::embedded_sources(pdb)? {
+        let Some(path) = relative_inside(tmp.path(), &doc) else { continue };
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&path, text).ok()?;
+    }
+    // Another session may have extracted it meanwhile: theirs is the same.
+    let _ = std::fs::rename(tmp.keep(), root);
+    root.is_dir().then_some(())
+}
+
+/// Gives `dlls` ILSpy's PDB (generated once per assembly identity, cached) beside them.
+async fn place_decompiled(
+    ilspy: &Path,
+    cache: &Path,
+    dlls: Vec<PathBuf>,
+    limit: Duration,
+    report: &mut PrefetchReport,
+) {
+    use futures::StreamExt;
+    let results: Vec<(PathBuf, Result<PathBuf, PlaceError>)> = futures::stream::iter(dlls)
+        .map(|dll| async move {
+            let r = decompile_one(ilspy, cache, &dll, limit).await;
+            (dll, r)
+        })
+        .buffer_unordered(DECOMPILE_PARALLEL)
+        .collect()
+        .await;
+    for (dll, r) in results {
+        let name = dll.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match r {
+            Ok(pdb) => {
+                report.placed.push(pdb);
+                report.decompiled.push(name);
+            }
+            Err(PlaceError::ReadOnly) => {
+                report.read_only.insert(dll.parent().map(Path::to_path_buf).unwrap_or_default());
+            }
+            Err(_) => report.not_decompiled.push(name),
+        }
+    }
+    report.decompiled.sort();
+    report.not_decompiled.sort();
+}
+
+async fn decompile_one(ilspy: &Path, cache: &Path, dll: &Path, limit: Duration) -> Result<PathBuf, PlaceError> {
+    let info = std::fs::read(dll).ok().and_then(|b| debug_info(&b)).ok_or(PlaceError::Failed)?;
+    let cached = decompiled_pdb(cache, &info).ok_or(PlaceError::Failed)?;
+    if !cached.is_file() {
+        let dir = cached.parent().ok_or(PlaceError::Failed)?;
+        std::fs::create_dir_all(dir).map_err(|_| PlaceError::Failed)?;
+        let out = tempfile::tempdir_in(dir).map_err(|_| PlaceError::Failed)?;
+        let mut c = std::process::Command::new(ilspy);
+        c.arg("-genpdb").arg("-o").arg(out.path()).arg(dll);
+        c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        ide_core::process::prepare(&mut c);
+        // Dropping the future on timeout kills ilspycmd.
+        let output = tokio::time::timeout(limit, tokio::process::Command::from(c).kill_on_drop(true).output()).await;
+        match output {
+            Err(_) => {
+                tracing::debug!("ilspycmd -genpdb {}: no result after {limit:?}", dll.display());
+                return Err(PlaceError::Failed);
+            }
+            Ok(Ok(o)) if o.status.success() => {}
+            Ok(Ok(o)) => {
+                tracing::debug!("ilspycmd -genpdb {}: {}", dll.display(), String::from_utf8_lossy(&o.stderr));
+                return Err(PlaceError::Failed);
+            }
+            Ok(Err(e)) => {
+                tracing::debug!("ilspycmd -genpdb {}: {e}", dll.display());
+                return Err(PlaceError::Failed);
+            }
+        }
+        let pdb = std::fs::read_dir(out.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdb")))
+            .ok_or(PlaceError::Failed)?;
+        std::fs::rename(pdb, &cached).map_err(|_| PlaceError::Failed)?;
+    }
+    let beside = dll.with_file_name(&info.pdb);
+    let bytes = std::fs::read(&cached).map_err(|_| PlaceError::Failed)?;
+    write_atomic(&beside, &bytes).map_err(|_| PlaceError::ReadOnly)?;
+    Ok(beside)
 }
 
 fn placed_file(cache: &Path) -> PathBuf {
@@ -655,10 +861,25 @@ pub(crate) fn report_lines(r: &PrefetchReport) -> Vec<String> {
         out.push(format!("Loaded symbols for {} assemblies.\n", r.loaded));
     }
     if !r.missing.is_empty() {
+        // Some may be decompiled below: only the others are stepped over.
+        let skipped = if r.decompiled.is_empty() {
+            ": their code is stepped over."
+        } else {
+            ". Those not decompiled below are stepped over."
+        };
+        out.push(format!("No symbols on the symbol servers for {}{skipped}\n", r.missing.join(", ")));
+    }
+    if !r.decompiled.is_empty() {
         out.push(format!(
-            "No symbols on the symbol servers for {}: their code is stepped over.\n",
-            r.missing.join(", ")
+            "Decompiled {} with ILSpy: their code is stepped through as decompiled C#.\n",
+            r.decompiled.join(", ")
         ));
+    }
+    if !r.not_decompiled.is_empty() {
+        out.push(format!("ILSpy couldn't decompile {}: their code is stepped over.\n", r.not_decompiled.join(", ")));
+    }
+    if r.no_decompiler {
+        out.push("Install ILSpy (ilspycmd, Settings › Languages & Frameworks › Language Servers) to step through assemblies without symbols as decompiled C#.\n".into());
     }
     if r.offline {
         out.push(

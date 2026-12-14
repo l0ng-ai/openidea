@@ -44,6 +44,7 @@ pub const SESSION_NONCE_HEADER: &str = "x-openidea-mcp-nonce";
 /// Environment variable passed to `--mcp-stdio` holding the per-session capability nonce.
 pub const SESSION_NONCE_ENV: &str = "OPENIDEA_MCP_NONCE";
 /// The command-line flag that runs the executable as the stdio bridge.
+pub const SWARM_STDIO_FLAG: &str = "--swarm-mcp-stdio";
 pub const STDIO_FLAG: &str = "--mcp-stdio";
 
 /// Mints a fresh 256-bit OS CSPRNG hex capability nonce for a single live agent session.
@@ -73,6 +74,24 @@ pub enum ToolCallError {
     /// The tool ran and failed, or couldn't run: a result with `isError`.
     Failed(String),
 }
+
+/// A private MCP endpoint. Each bearer credential identifies a live member session.
+pub trait SessionTools: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn accepts(&self, credential: &str) -> bool;
+    fn tools(&self) -> Vec<Tool>;
+    fn call(
+        &self,
+        credential: &str,
+        name: &str,
+        arguments: serde_json::Value,
+        cancel: CancellationToken,
+    ) -> Result<String, ToolCallError>;
+}
+
+/// A stdio bridge with these variables connects only to its private loopback endpoint.
+pub const SWARM_PORT_ENV: &str = "OPENIDEA_SWARM_MCP_PORT";
+pub const SWARM_TOKEN_ENV: &str = "OPENIDEA_SWARM_MCP_TOKEN";
 
 /// Where the tools come from (the IDE host). Calls block; the server runs
 /// them off its async threads.

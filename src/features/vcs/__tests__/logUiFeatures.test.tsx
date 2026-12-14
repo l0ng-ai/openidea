@@ -328,6 +328,73 @@ describe("log controls", () => {
     expect(rows[0]!.querySelector<HTMLElement>('[class*="colRepository"]')!.style.width).toBe("130px");
   });
 
+  it("fits the Repository column to the longest repository name until it is dragged", async () => {
+    // The test canvas measures 8px a character; the colour square adds 13px.
+    useVcs.setState({ root: "/p", roots: ["/p/api", "/p/billing-service-platform"] });
+    useLogOptions.setState({ showColumnHeaders: true, showRepository: true });
+    render(<LogView />);
+    const header = await screen.findByText("Repository");
+    expect(header.style.width).toBe(`${"billing-service-platform".length * 8 + 13}px`);
+    act(() => useVcs.setState({ roots: ["/p/api", "/p/web"] }));
+    expect(screen.getByText("Repository").style.width).toBe("100px");
+    act(() => useVcs.setState({ roots: ["/p/api", `/p/${"x".repeat(60)}`] }));
+    expect(screen.getByText("Repository").style.width).toBe("300px");
+    act(() => useLogOptions.setState({ columnWidths: { repository: 120 } }));
+    expect(screen.getByText("Repository").style.width).toBe("120px");
+  });
+
+  it("fits the Repository column again when the UI font size changes", async () => {
+    const context = document.createElement("canvas").getContext("2d")!;
+    // Measure in proportion to the font size, so a new `--fs-ui` gives a new width.
+    const measure = vi
+      .spyOn(context, "measureText")
+      .mockImplementation((text: string) => ({ width: text.length * parseFloat(context.font) }) as TextMetrics);
+    document.documentElement.style.setProperty("--fs-ui", "8px");
+    const observe = vi.spyOn(MutationObserver.prototype, "observe");
+    const styleObservers = () =>
+      observe.mock.calls.filter(
+        ([target, init]) => target === document.documentElement && init?.attributeFilter?.includes("style"),
+      ).length;
+    try {
+      useVcs.setState({ root: "/p", roots: ["/p/api", "/p/billing-service-platform"] });
+      api.commits = [c("a"), c("b"), c("c")].map((commit) => ({ ...commit, repo: "/p/api" }));
+      useLogOptions.setState({ showColumnHeaders: true, showRepository: true });
+      render(<LogView />);
+      const header = await screen.findByText("Repository");
+      const cells = () =>
+        within(screen.getByRole("listbox", { name: "Commits" }))
+          .getAllByRole("option")
+          .map((row) => row.querySelector<HTMLElement>('[class*="colRepository"]')!.style.width);
+      expect(header.style.width).toBe(`${"billing-service-platform".length * 8 + 13}px`);
+      await waitFor(() => expect(cells().length).toBeGreaterThan(1));
+      expect(new Set(cells())).toEqual(new Set([header.style.width]));
+      // The header and every row share one observer.
+      expect(styleObservers()).toBe(1);
+      act(() => document.documentElement.style.setProperty("--fs-ui", "10px"));
+      const wide = `${"billing-service-platform".length * 10 + 13}px`;
+      await waitFor(() => expect(screen.getByText("Repository").style.width).toBe(wide));
+      expect(new Set(cells())).toEqual(new Set([wide]));
+    } finally {
+      document.documentElement.style.removeProperty("--fs-ui");
+      observe.mockRestore();
+      measure.mockRestore();
+    }
+  });
+
+  it("shows each commit's repository colour in the Repository column", async () => {
+    useVcs.setState({ roots: ["/repo", "/other"] });
+    const tip = { ...c("tip"), repo: "/other" };
+    api.commits = [tip];
+    useLogOptions.setState({ showRepository: true });
+    render(<LogView />);
+    const rows = await within(screen.getByRole("listbox", { name: "Commits" })).findAllByRole("option");
+    const cells = rows.map((row) => row.querySelector<HTMLElement>('[class*="colRepository"]')!);
+    expect(
+      cells.map((cell) => [cell.title, cell.querySelector<HTMLElement>("[data-repo-color]")?.style.background]),
+    ).toEqual(cells.map((cell) => [cell.title, `var(--project-color-${cell.title === "/repo" ? 1 : 2})`]));
+    expect(cells.map((cell) => cell.title)).toContain("/other");
+  });
+
   it("without headers, a row strip on a leading Commit cell resizes the Repository column", async () => {
     useVcs.setState({ roots: ["/repo", "/other"] });
     const tip = { ...c("tip"), repo: "/repo" };

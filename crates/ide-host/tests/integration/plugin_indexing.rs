@@ -56,6 +56,7 @@ fn method() -> SymbolTag {
         range: Range::new(Pos::new(0, 4), Pos::new(0, 8)),
         definition: true,
         bases: Vec::new(),
+        flavor: None,
     }
 }
 const SOURCE: &str = "def source:item\nref mapping:item\n";

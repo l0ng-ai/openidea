@@ -22,7 +22,7 @@ import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppea
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands, type DocumentColor } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { colorGutter, colorMarkers, limitSwatches, lineSwatches } from "./gutter";
+import { colorGutter, colorMarkers, limitSwatches, lineSwatches, parseUpTo } from "./gutter";
 import { pluginSwatches } from "./pluginColors";
 import { ProviderSwatch, mapColors } from "./providerSwatch";
 import styles from "./ColorPreview.module.css";
@@ -41,11 +41,18 @@ function colorsShown(state: EditorState, settings?: unknown): boolean {
   return gutterIconsOn(state, "colors", editorPrefs(settings));
 }
 
+/** How long checking a server's answer may parse the document up to its last color. */
+const PARSE_BUDGET_MS = 200;
+
 /**
  * The server colors without a built-in swatch for the same text, one per range when several
  * servers (CSS and Tailwind) report it.
  */
 export function serverOnlyColors(state: EditorState, language: string, list: DocumentColor[]): DocumentColor[] {
+  // A style block below a long template may not be parsed yet: without it the built-in swatch
+  // there would appear only later, next to this color's (#9019).
+  const last = Math.max(-1, ...list.map((c) => c.range.end.line));
+  if (last >= 0) parseUpTo(state, state.doc.line(Math.min(last + 1, state.doc.lines)).to, PARSE_BUDGET_MS);
   const scanned = new Set<number>();
   const taken = new Set<string>();
   return list.filter((color) => {

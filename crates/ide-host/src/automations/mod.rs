@@ -2005,6 +2005,7 @@ impl AutomationService {
                     memory_overrides: auto.memory_overrides.clone(),
                     idle: false,
                     ephemeral: false,
+                    swarm: false,
                 },
                 title,
                 task_meta,
@@ -2770,30 +2771,31 @@ impl AutomationService {
         }
     }
 
-    pub async fn route_entries(
+    pub(crate) async fn route_entries<T: Send + 'static>(
         &self,
         host: &Host,
         window: &str,
         task: String,
         subagent: Option<String>,
-    ) -> IdeResult<Vec<AgentEntry>> {
+        select: impl FnOnce(&[AgentEntry]) -> T + Send + 'static,
+    ) -> IdeResult<T> {
         let local = self.authorized_local_manager(host, window, &task, false)?;
         if let Some(mgr) = &local
             && mgr.has_live_session_or_permission(&task)
         {
             let m = mgr.clone();
-            return host.blocking(move || m.entries(&task, subagent)).await;
+            return host.blocking(move || m.read_entries(&task, subagent, select)).await;
         }
         if let Some(ep) = self.authorized_peer_endpoint(host, window, &task, false)?
             && let Ok(entries) = peer::peer_entries(&ep, task.clone(), subagent.clone()).await
         {
-            return Ok(entries);
+            return host.blocking(move || Ok(select(&entries))).await;
         }
         if let Some(mgr) = local {
-            return host.blocking(move || mgr.entries(&task, subagent)).await;
+            return host.blocking(move || mgr.read_entries(&task, subagent, select)).await;
         }
         let agents = host.project(window)?.agents.clone();
-        host.blocking(move || agents.entries(&task, subagent)).await
+        host.blocking(move || agents.read_entries(&task, subagent, select)).await
     }
 
     pub fn route_respond(

@@ -139,7 +139,9 @@
                   "en/languages/csharp",
                   "en/languages/rust",
                   "en/languages/swift",
-                  "en/languages/sql"
+                  "en/languages/sql",
+                  "en/languages/wgsl",
+                  "en/languages/asm"
                 ]
               },
               {
@@ -157,7 +159,7 @@
             "groups": [
               {
                 "group": "Get started",
-                "pages": ["en/plugins/index", "en/plugins/quickstart", "en/plugins/examples"]
+                "pages": ["en/plugins/index", "en/plugins/quickstart"]
               },
               {
                 "group": "Concepts",
@@ -369,7 +371,9 @@
                   "zh/languages/csharp",
                   "zh/languages/rust",
                   "zh/languages/swift",
-                  "zh/languages/sql"
+                  "zh/languages/sql",
+                  "zh/languages/wgsl",
+                  "zh/languages/asm"
                 ]
               },
               {
@@ -387,7 +391,7 @@
             "groups": [
               {
                 "group": "开始",
-                "pages": ["zh/plugins/index", "zh/plugins/quickstart", "zh/plugins/examples"]
+                "pages": ["zh/plugins/index", "zh/plugins/quickstart"]
               },
               {
                 "group": "概念",
@@ -483,7 +487,9 @@
   },
   "redirects": [
     { "source": "/en/plugins", "destination": "/plugins" },
-    { "source": "/zh/home", "destination": "/zh" }
+    { "source": "/zh/home", "destination": "/zh" },
+    { "source": "/en/plugins/examples", "destination": "/en/plugins/index" },
+    { "source": "/zh/plugins/examples", "destination": "/zh/plugins/index" }
   ],
   "footer": {
     "socials": {

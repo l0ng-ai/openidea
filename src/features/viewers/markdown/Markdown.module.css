@@ -58,6 +58,7 @@
   min-width: 0;
 }
 .preview {
+  composes: surface from "../../../styles/BackgroundImage.module.css";
   contain: strict;
   flex: 1;
   min-height: 0;
@@ -72,7 +73,8 @@
   /* The preview sits on the editor background, so its text comes from the
      editor scheme: with a light UI theme + dark editor scheme, the UI's
      --fg would be black-on-black here. */
-  background: var(--bg-editor, var(--bg-app));
+  --background-image-surface: var(--bg-editor, var(--bg-app));
+  background-color: var(--background-image-surface);
   color: var(--fg-editor, var(--fg));
   font-family: var(--font-ui);
   font-size: calc(var(--markdown-preview-font-size, 14px) + var(--markdown-font-zoom, 0px));
@@ -362,12 +364,6 @@
   overflow-x: auto;
   overflow-y: hidden;
   text-align: var(--mermaid-align, center);
-}
-.preview :global(.mermaid-output svg[data-natural-width]) {
-  display: block;
-  margin: 0 var(--mermaid-margin-right, auto) 0 var(--mermaid-margin-left, auto);
-  width: calc(min(var(--diagram-width), 100%) * var(--markdown-zoom-scale, 1));
-  height: auto;
 }
 .preview :global(.mermaid-output[data-zoomed="true"]) {
   overflow: hidden;

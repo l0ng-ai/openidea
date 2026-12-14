@@ -56,6 +56,8 @@ pub(crate) struct Hop {
     pub host_key_policy: HostKeyPolicy,
     pub known_hosts: Option<PathBuf>,
     pub agent: Agent,
+    /// `UseKeychain yes` (macOS `ssh`): encrypted keys' passphrases come from the login Keychain.
+    pub use_keychain: bool,
     /// `LocalForward` / `RemoteForward` of the config (the target's; jump hosts forward nothing).
     pub forwards: Vec<PortForward>,
     /// `KexAlgorithms`, `HostKeyAlgorithms`, `Ciphers` and `MACs` of the config.
@@ -219,6 +221,7 @@ struct RawConfig {
     host_key_policy: Option<HostKeyPolicy>,
     user_known_hosts_file: Option<String>,
     identity_agent: Option<String>,
+    use_keychain: Option<bool>,
     forwards: Vec<PortForward>,
     clear_forwardings: bool,
     algorithms: AlgorithmConfig,
@@ -573,6 +576,12 @@ fn parse_config_file(
                     out.identity_agent = Some(strip_quotes(value).to_owned());
                 }
             }
+            "usekeychain" => {
+                if out.use_keychain.is_none() {
+                    out.use_keychain =
+                        Some(matches!(strip_quotes(value).to_ascii_lowercase().as_str(), "yes" | "true"));
+                }
+            }
             "userknownhostsfile" => {
                 if out.user_known_hosts_file.is_none()
                     && let Some(first) = split_args(value).into_iter().next()
@@ -663,6 +672,7 @@ fn config_hop(
         host_key_policy,
         known_hosts,
         agent,
+        use_keychain: raw.use_keychain.unwrap_or(false),
         forwards,
         algorithms,
     };
@@ -729,6 +739,7 @@ pub(crate) fn resolve_hops(target: &SshTarget, config: Option<&Path>) -> IdeResu
                 host_key_policy: HostKeyPolicy::Ask,
                 known_hosts: None,
                 agent: Agent::Default,
+                use_keychain: false,
                 forwards: Vec::new(),
                 // Legacy servers are reached through the host's algorithm lists in
                 // `~/.ssh/config`, whichever way the configuration signs in.
@@ -830,6 +841,26 @@ mod tests {
         let hops = resolve_hops(&target, Some(&config)).unwrap();
         assert_eq!(hops.iter().map(Hop::label).collect::<Vec<_>>(), ["u@db-bastion:22"]);
         assert!(resolve_hops(&SshTarget::default(), None).is_err());
+    }
+
+    #[test]
+    fn use_keychain_follows_the_first_matching_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        std::fs::write(
+            &config,
+            "Host mac\n  UseKeychain yes\n\nHost off\n  UseKeychain no\n\nHost *\n  UseKeychain yes\n",
+        )
+        .unwrap();
+        let keychain = |host: &str| {
+            let target = SshTarget { host: host.into(), auth: SshAuth::OpenSsh, ..Default::default() };
+            resolve_hops(&target, Some(&config)).unwrap()[0].use_keychain
+        };
+        assert!(keychain("mac"));
+        assert!(!keychain("off"));
+        assert!(keychain("other"));
+        let target = SshTarget { host: "mac".into(), auth: SshAuth::Password, ..Default::default() };
+        assert!(!resolve_hops(&target, Some(&config)).unwrap()[0].use_keychain);
     }
 
     #[test]

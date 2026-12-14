@@ -1,6 +1,5 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTx } from "@/platform/i18n";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import { useWorkflowSettings, type LogLevelColorsValid } from "@/platform/workflowSettings";
@@ -8,8 +7,10 @@ import { AnsiStream, spanStyle, stripAnsi, type Span } from "./ansi";
 import { IconButton } from "./Button";
 import { logLineColor } from "./logColors";
 import { Toggle } from "./Checkbox";
+import { PopupDocument } from "./popupDocument";
 import { copySelectionOnKeyDown } from "./selectableText";
 import { useConsoleSelection } from "./useConsoleSelection";
+import { useConsoleVirtualizer } from "./useConsoleVirtualizer";
 import styles from "./LogPane.module.css";
 
 export interface LogLine {
@@ -109,6 +110,8 @@ function LogStream(
   const scroller = useRef<HTMLDivElement>(null);
   /** Holds the mounted rows: Select All and Copy cover the whole buffer from it. */
   const inner = useRef<HTMLDivElement>(null);
+  // A detached tool window moves the mounted pane into its own document, which has its own selection.
+  const ownerDoc = useContext(PopupDocument) ?? document;
   // Scroll to End: follows new output; scrolling up turns it off, back to the end turns it on.
   const [follow, setFollow] = useState(true);
   const source = useRef({ start: props.start, on });
@@ -153,7 +156,8 @@ function LogStream(
   }, []);
 
   const { rangeExtractor, selecting } = useConsoleSelection(scroller, () => setFollow(false));
-  const virtualizer = useVirtualizer({
+  const virtualizer = useConsoleVirtualizer({
+    following: () => follow,
     rangeExtractor,
     count: lines.length,
     getScrollElement: () => scroller.current,
@@ -186,11 +190,11 @@ function LogStream(
   // Rows are virtualized, so "everything" is a selection of the rows container, not of the mounted rows.
   const selectAll = () => {
     const el = inner.current;
-    if (el) window.getSelection()?.selectAllChildren(el);
+    if (el) el.ownerDocument.getSelection()?.selectAllChildren(el);
   };
   const allSelected = () => {
     const el = inner.current;
-    const sel = window.getSelection();
+    const sel = el?.ownerDocument.getSelection();
     return (
       !!el &&
       !!sel &&
@@ -207,14 +211,14 @@ function LogStream(
   useEffect(() => {
     const onSelectStart = (e: Event) => {
       const el = scroller.current;
-      if (e.target !== document.body || !el || !el.contains(document.activeElement)) return;
+      if (e.target !== ownerDoc.body || !el || !el.contains(ownerDoc.activeElement)) return;
       e.preventDefault();
       const rows = inner.current;
-      if (rows) window.getSelection()?.selectAllChildren(rows);
+      if (rows) ownerDoc.getSelection()?.selectAllChildren(rows);
     };
-    document.addEventListener("selectstart", onSelectStart, true);
-    return () => document.removeEventListener("selectstart", onSelectStart, true);
-  }, []);
+    ownerDoc.addEventListener("selectstart", onSelectStart, true);
+    return () => ownerDoc.removeEventListener("selectstart", onSelectStart, true);
+  }, [ownerDoc]);
 
   return (
     <div className={styles.pane}>

@@ -1,4 +1,5 @@
-import { render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
@@ -6,14 +7,33 @@ vi.mock("@/platform/ipc", async (original) => {
     ...real,
     commands: {
       ...real.commands,
-      vcsFileAt: async (_path: string, rev: string) => ({
+      vcsFileAt: async (path: string, rev: string) => ({
         status: "ok",
-        data: `const value = ${rev === "merge" ? 3 : rev === "left" ? 1 : 2};\n`,
+        data: path.endsWith("long.ts")
+          ? LINES.map((line, i) =>
+              (rev === "left" && i === 1) || (rev === "right" && i === 7) ? `${line} // ${rev}` : line,
+            ).join("\n")
+          : `const value = ${rev === "merge" ? 3 : rev === "left" ? 1 : 2};\n`,
       }),
     },
   };
 });
 import { GitMergeDiff } from "../GitMergeDiff";
+import { focusedDiffNavigator } from "../diffNavigator";
+const LINES = Array.from({ length: 10 }, (_, i) => `const line${i} = ${i};`);
+const input = (path: string) => ({
+  kind: "git-merge-diff",
+  key: `merge:${path}`,
+  data: {
+    repo: "/repo",
+    path,
+    revision: "merge",
+    parents: [
+      { rev: "left", path },
+      { rev: "right", path },
+    ],
+  },
+});
 describe("historical merge comparison", () => {
   it("shows and highlights both parents and the immutable result without an editable worktree pane", async () => {
     const { container, unmount } = render(
@@ -37,5 +57,26 @@ describe("historical merge comparison", () => {
     expect(container.querySelectorAll('.cm-content[contenteditable="false"]')).toHaveLength(3);
     expect(container.querySelectorAll(".cm-diffLine-modified").length).toBeGreaterThanOrEqual(3);
     unmount();
+  });
+
+  it("moves between differences from the toolbar and the diff navigator (F7 / Shift+F7)", async () => {
+    const { container, unmount } = render(<GitMergeDiff input={input("long.ts")} />);
+    await waitFor(() => expect(container.querySelectorAll(".cm-editor")).toHaveLength(3));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("1 of 2 differences"));
+    const middle = () => {
+      const view = EditorView.findFromDOM(container.querySelectorAll<HTMLElement>(".cm-editor")[1]!)!;
+      return view.state.doc.lineAt(view.state.selection.main.head).number;
+    };
+    expect(middle()).toBe(2);
+    expect(container.contains(document.activeElement)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: /Next Difference/ }));
+    expect(screen.getByRole("status").textContent).toBe("2 of 2 differences");
+    expect(middle()).toBe(8);
+    fireEvent.focus(container.querySelector(".cm-content")!);
+    act(() => focusedDiffNavigator()!.prev());
+    expect(screen.getByRole("status").textContent).toBe("1 of 2 differences");
+    expect(middle()).toBe(2);
+    unmount();
+    expect(focusedDiffNavigator()).toBeNull();
   });
 });

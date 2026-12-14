@@ -63,6 +63,7 @@ import {
   revealPath,
   setViewMode,
   setViewOption,
+  segmentTarget,
   showIndividualFolders,
   useProjectTree,
 } from "./store";
@@ -79,7 +80,7 @@ function nodesFrom(arg: unknown): ProjectNode[] {
   return paths.map((p) => {
     const key = model.keyOfPath.get(p);
     const n = key ? model.byKey.get(key) : undefined;
-    if (n && n.path === p) return n;
+    if (n) return segmentTarget(n, p);
     const dir = useProjectTree.getState().listings.has(p);
     return {
       key: p,
@@ -119,9 +120,15 @@ function showProjectView(focus: boolean) {
   }
 }
 
+/** The active tab's own spelling of its file's path: a file opened through a symlink is revealed there. */
+function activeTabPath(): string | null {
+  const editor = maybeEditorService();
+  return editor?.activeInput?.()?.path ?? editor?.activePath() ?? null;
+}
+
 /** Selects `path` (default: the active editor's file) in the project view. */
 export function selectInProjectView(path?: string | null, focus = true, expand = false) {
-  const target = path ?? maybeEditorService()?.activePath() ?? null;
+  const target = path ?? activeTabPath();
   if (!target) return false;
   // Hidden from the Project pane (Show Scratches and Consoles off), a scratch shows in its own pane.
   if (!modeShows(target))
@@ -162,7 +169,7 @@ export function selectInTargets(path: string): MenuItem[] {
       performOnSelect: true,
     },
     ...menuGroupItems("selectIn", { paths: [path] }),
-    ...(getAction("navigate.navigationBar") && maybeEditorService()?.activePath() === path
+    ...(getAction("navigate.navigationBar") && activeTabPath() === path
       ? [{ kind: "action" as const, action: "navigate.navigationBar", label: "Navigation Bar" }]
       : []),
     ...(canRevealInFileManager()
@@ -283,7 +290,7 @@ export function registerProjectActions(): () => void {
           return void selectInProjectView(path, true, !!opts?.expand);
         }
         const lead = leadNode();
-        const target = maybeEditorService()?.activePath() ?? (lead?.virtualFolder ? null : lead?.path);
+        const target = activeTabPath() ?? (lead?.virtualFolder ? null : lead?.path);
         if (target) showSelectIn(target);
       },
     },

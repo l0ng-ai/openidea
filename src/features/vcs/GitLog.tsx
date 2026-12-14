@@ -21,7 +21,8 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { LocalChangesView, StashContent, tabItems, useStashTabCounts } from "./CommitView";
 import styles from "./GitLog.module.css";
 import { WorktreesPanel } from "./WorktreesPanel";
-import { SvnIncomingPanel, SvnWorkingCopiesPanel } from "./svnPanels";
+import { SvnIncomingPanel } from "./svnIncoming";
+import { SvnWorkingCopiesPanel } from "./svnWorkingCopies";
 import { closeSvnUpdate, isSvnUpdateTab, SvnUpdateInfo, useSvnUpdates } from "./svnUpdateInfo";
 
 /** Closes a Subversion update's Update Info tab, showing the Log if it was shown. */

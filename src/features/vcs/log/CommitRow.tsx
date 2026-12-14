@@ -8,6 +8,7 @@ import { IssueText } from "../issueLinks";
 import { type LogOptions } from "../logOptions";
 import { selectedCommits } from "../logStore";
 import { commitKey, commitRepo } from "../multiRoot";
+import { RepoColor } from "../RepoColor";
 import { repoName, useVcs } from "../store";
 import { CommitMessage, RefLabels } from "./CommitMessage";
 import { GraphCell } from "./GraphCell";
@@ -15,7 +16,7 @@ import { RowResizeHandle } from "./RowResizeHandle";
 import { authorLabel } from "../model";
 import { commitMenu } from "./commitMenu";
 import { SUBJECT_COLUMN, columnSequence, type LogColumn } from "./shared";
-import { REPOSITORY_WIDTH, columnPrev } from "./useColumnResize";
+import { columnPrev, useRepositoryWidth } from "./useColumnResize";
 
 function CommitRowView({
   id,
@@ -107,6 +108,7 @@ function CommitRowView({
     />
   );
   const repository = opts.showRepository && !!commitRepo(c) && useVcs.getState().roots.length > 1;
+  const repositoryWidth = useRepositoryWidth(opts);
   // The header's neighbours: an id without a shown column (a hidden one) is skipped.
   const visibleIds = columnSequence(opts.columnOrder, columns).filter(
     (cid) => cid === SUBJECT_COLUMN.id || columns.some((col) => col.id === cid),
@@ -200,11 +202,8 @@ function CommitRowView({
       }}
     >
       {repository && (
-        <span
-          className={styles.colRepository}
-          style={{ width: opts.columnWidths.repository ?? REPOSITORY_WIDTH }}
-          title={commitRepo(c)!}
-        >
+        <span className={styles.colRepository} style={{ width: repositoryWidth }} title={commitRepo(c)!}>
+          <RepoColor root={commitRepo(c)!} className={styles.repositoryColor} />
           {repoName(commitRepo(c)!)}
         </span>
       )}

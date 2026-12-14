@@ -66,6 +66,11 @@ impl EventSink for RecordingSink {
     }
 }
 
+/// `inner`, recording the diagnostics that pass through it.
+pub fn recording(store: Arc<DiagnosticsStore>, inner: SharedSink) -> SharedSink {
+    Arc::new(RecordingSink { inner, store })
+}
+
 /// Wraps a sink factory so every sink it creates records diagnostics.
 pub fn recording_sink_factory(store: Arc<DiagnosticsStore>, inner: crate::SinkFactory) -> crate::SinkFactory {
     Box::new(move |window| {

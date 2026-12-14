@@ -2,6 +2,7 @@ import DOMPurify from "dompurify";
 import { Marked } from "marked";
 import { mathExtension } from "@/editor/lsp/markdownMath";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
+import { releaseDetached } from "@/platform/detachedDocument";
 import { mimeText, object, own } from "./outputs";
 
 export const OUTPUT_CSP =
@@ -143,7 +144,10 @@ export function sanitizedSvgUrl(source: string): string {
     RETURN_DOM_FRAGMENT: true,
   });
   const svg = clean.querySelector("svg");
-  if (!svg) return "";
+  if (!svg) {
+    releaseDetached(clean);
+    return "";
+  }
   for (const node of [svg, ...svg.querySelectorAll("*")]) {
     if (!Object.hasOwn(SVG_TAGS, node.localName.toLowerCase())) {
       node.remove();
@@ -180,7 +184,9 @@ export function sanitizedSvgUrl(source: string): string {
     }
   }
   svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`;
+  const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`;
+  releaseDetached(svg);
+  return url;
 }
 
 function htmlRoot(html: string, markdown = false): HTMLElement {
@@ -230,13 +236,15 @@ const CSS_COLOR = /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%/]+\)|[a-z]+)$/i;
 
 export function staticOutputDocument(html: string, palette?: OutputPalette): string {
   const root = htmlRoot(html);
+  const body = root.innerHTML;
+  releaseDetached(root);
   const safe = (c: string, fallback: string) => (CSS_COLOR.test(c.trim()) ? c.trim() : fallback);
   const fg = safe(palette?.fg ?? "", "#222");
   const bg = safe(palette?.bg ?? "", "white");
   const border = safe(palette?.border ?? "", "#ddd");
   const headerBg = safe(palette?.headerBg ?? "", "transparent");
   const scheme = palette?.scheme ?? "light";
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${OUTPUT_CSP}"><style>body{margin:8px;font:13px system-ui,sans-serif;color:${fg};background:${bg};color-scheme:${scheme};overflow-wrap:anywhere}table{border-collapse:collapse;max-width:100%}th,td{padding:4px 8px;border:1px solid ${border};text-align:left}th{background:${headerBg}}pre{white-space:pre-wrap}img{max-width:100%;height:auto}</style></head><body>${root.innerHTML}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${OUTPUT_CSP}"><style>body{margin:8px;font:13px system-ui,sans-serif;color:${fg};background:${bg};color-scheme:${scheme};overflow-wrap:anywhere}table{border-collapse:collapse;max-width:100%}th,td{padding:4px 8px;border:1px solid ${border};text-align:left}th{background:${headerBg}}pre{white-space:pre-wrap}img{max-width:100%;height:auto}</style></head><body>${body}</body></html>`;
 }
 
 const markdown = new Marked({ gfm: true, breaks: false }).use(mathExtension());

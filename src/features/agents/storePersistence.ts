@@ -1,0 +1,238 @@
+/** LocalStorage persistence for agent drafts, composer drafts, stashes, and prompt history. */
+import type {
+  AgentConfigChoice,
+  AgentImage,
+  AgentMemoryOverrides,
+  AgentQueued,
+  AgentSkillMode,
+  Isolation,
+} from "@/bindings";
+import { canSend, type ComposerDraft, type FileRef } from "./composerModel";
+import type { CompareAttemptTarget, CompareJudgeTarget } from "./compareModel";
+
+/** New Task page settings (its text lives in the `HOME` composer). */
+export interface Draft {
+  projectRoot?: string | null;
+  provider: string;
+  /** Settings chosen for the next task, by option id (reset when the agent changes). */
+  config: Record<string, string>;
+  /** Thinking-level choices by model value for this provider. */
+  thoughtLevels?: Record<string, Record<string, string>>;
+  isolation: Isolation;
+  /** The user picked `isolation`: otherwise a task runs in the local checkout. */
+  isolationChosen?: boolean;
+  /** `null`: the current branch. */
+  base: string | null;
+  /** Existing managed worktree path to reuse instead of creating a new one (`isolation === "worktree"`). */
+  worktreePath?: string | null;
+  /** Per-session MCP server enable/disable overrides (`server_name` -> `enabled`) for the next task. */
+  mcpOverrides?: Record<string, boolean>;
+  /** Per-session skill modes (`skill name` -> mode) for the next task. */
+  skillOverrides?: Record<string, AgentSkillMode>;
+  /** Per-session memory overrides for the next task. */
+  memoryOverrides?: AgentMemoryOverrides;
+  /** The next task coordinates a swarm. */
+  swarm?: boolean;
+  /** Configured parallel model attempts (when length >= 2, Compare Models mode is active). */
+  compareTargets?: CompareAttemptTarget[];
+  /** Optional pre-configured Judge model for Compare Models mode. */
+  compareJudge?: CompareJudgeTarget | null;
+  /** True once the user explicitly chooses isolation while Compare Models mode is active. */
+  compareIsolationChosen?: boolean;
+}
+
+/** Composer key of the New Task page; sessions use their task id. */
+export const HOME = "home";
+
+export type SessionLocation = "editor" | "toolWindow";
+
+export interface QueuedEditState {
+  original: AgentQueued;
+  stashed: ComposerDraft | null;
+}
+
+export interface StashedPrompt {
+  id: string;
+  text: string;
+  files: FileRef[];
+  /** Retained in memory for the session; stripped from localStorage to respect quota. */
+  images?: AgentImage[];
+  savedAtMs: number;
+}
+
+export const DRAFT_KEY = "openidea.agents.draft.v2";
+const COMPOSER_DRAFTS_KEY = "openidea.agents.composers.v1";
+const STASHES_KEY = "openidea.agents.stashes.v1";
+const MAX_SAVED_DRAFTS = 50;
+const MAX_SAVED_DRAFT_CHARS = 120_000;
+export const MAX_STASHES = 50;
+export const HISTORY_KEY = "openidea.agents.history.v1";
+export const HISTORY_SIZE = 50;
+export const SESSION_LOCATION_KEY = "openidea.agents.sessionLocation.v1";
+export const PINNED_MODELS_KEY = "openidea.agents.pinnedModels.v1";
+
+export function load<T>(key: string, fallback: T): T {
+  try {
+    const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "null") as T | null;
+    return saved ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function save(key: string, value: unknown) {
+  try {
+    globalThis.localStorage?.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+interface SavedComposerDraft {
+  targetProvider?: string;
+  targetConfig?: AgentConfigChoice[];
+  text: string;
+  files: FileRef[];
+}
+
+/** Loads persisted text/file drafts from localStorage (images are omitted to respect storage quota). */
+export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
+  const saved = load<Record<string, SavedComposerDraft>>(COMPOSER_DRAFTS_KEY, {});
+  const out = new Map<string, ComposerDraft>();
+  if (!saved || typeof saved !== "object") return out;
+  for (const [key, entry] of Object.entries(saved)) {
+    if (!entry || typeof entry.text !== "string") continue;
+    const files = Array.isArray(entry.files)
+      ? entry.files.filter(
+          (f): f is FileRef => !!f && typeof f === "object" && typeof f.path === "string" && typeof f.rel === "string",
+        )
+      : [];
+    const draft: ComposerDraft = {
+      text: entry.text,
+      files,
+      images: [],
+      ...(typeof entry.targetProvider === "string" && { targetProvider: entry.targetProvider }),
+      ...(Array.isArray(entry.targetConfig) && {
+        targetConfig: entry.targetConfig.filter((c) => c && typeof c.id === "string" && typeof c.value === "string"),
+      }),
+    };
+    if (canSend(draft) && draft.text.length <= MAX_SAVED_DRAFT_CHARS) out.set(key, draft);
+    if (out.size >= MAX_SAVED_DRAFTS) break;
+  }
+  return out;
+}
+
+const COMPOSER_SAVE_DEBOUNCE_MS = 350;
+let pendingComposerDrafts: Map<string, ComposerDraft> | null = null;
+let composerSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
+  const entries: [string, SavedComposerDraft][] = [];
+  for (const [key, draft] of composers) {
+    if (
+      key.startsWith("edit:") ||
+      (!draft.text.trim() && !draft.files.some((f) => f.attached)) ||
+      draft.text.length > MAX_SAVED_DRAFT_CHARS
+    ) {
+      continue;
+    }
+    entries.push([
+      key,
+      { text: draft.text, files: draft.files, targetProvider: draft.targetProvider, targetConfig: draft.targetConfig },
+    ]);
+  }
+  const trimmed = entries.slice(-MAX_SAVED_DRAFTS);
+  save(COMPOSER_DRAFTS_KEY, Object.fromEntries(trimmed));
+}
+
+/** Immediately writes any debounced composer draft changes to localStorage. */
+export function flushComposerDrafts() {
+  if (composerSaveTimer !== null) {
+    clearTimeout(composerSaveTimer);
+    composerSaveTimer = null;
+  }
+  if (!pendingComposerDrafts) return;
+  const toSave = pendingComposerDrafts;
+  pendingComposerDrafts = null;
+  writeComposerDrafts(toSave);
+}
+
+export function scheduleSaveComposerDrafts(composers: Map<string, ComposerDraft>) {
+  pendingComposerDrafts = composers;
+  if (composerSaveTimer !== null) clearTimeout(composerSaveTimer);
+  composerSaveTimer = setTimeout(() => {
+    composerSaveTimer = null;
+    const toSave = pendingComposerDrafts;
+    pendingComposerDrafts = null;
+    if (toSave) writeComposerDrafts(toSave);
+  }, COMPOSER_SAVE_DEBOUNCE_MS);
+}
+
+export function saveComposerDraftsImmediate(composers: Map<string, ComposerDraft>) {
+  if (composerSaveTimer !== null) {
+    clearTimeout(composerSaveTimer);
+    composerSaveTimer = null;
+  }
+  pendingComposerDrafts = null;
+  writeComposerDrafts(composers);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushComposerDrafts);
+}
+
+export function saveStashes(stashes: readonly StashedPrompt[]) {
+  // Omit base64 images from localStorage to respect storage quota while keeping them in memory.
+  save(
+    STASHES_KEY,
+    stashes.map(({ images: _images, ...persisted }) => persisted),
+  );
+}
+
+export function loadSavedStashes(): StashedPrompt[] {
+  const saved = load<StashedPrompt[]>(STASHES_KEY, []);
+  if (!Array.isArray(saved)) return [];
+  return saved
+    .filter(
+      (s): s is StashedPrompt =>
+        !!s &&
+        typeof s === "object" &&
+        typeof s.id === "string" &&
+        typeof s.text === "string" &&
+        typeof s.savedAtMs === "number",
+    )
+    .map((s) => ({
+      id: s.id,
+      text: s.text,
+      files: Array.isArray(s.files)
+        ? s.files.filter(
+            (f): f is FileRef =>
+              !!f && typeof f === "object" && typeof f.path === "string" && typeof f.rel === "string",
+          )
+        : [],
+      savedAtMs: s.savedAtMs,
+    }))
+    .slice(0, MAX_STASHES);
+}
+
+const fallbackDraft: Draft = {
+  provider: "claude",
+  config: {},
+  isolation: "local",
+  base: null,
+};
+
+/**
+ * The saved New Task settings. A worktree is used only when the user picked it or models are
+ * being compared: drafts saved before that choice was recorded carried the old default
+ * (`worktree`) instead.
+ */
+export function savedDraft(saved: Partial<Draft>): Draft {
+  const { worktreePath: _ignored, ...rest } = saved;
+  const draft = { ...fallbackDraft, ...rest, worktreePath: null, swarm: false };
+  // Comparing models always runs in worktrees unless the user picked otherwise while comparing.
+  if ((draft.compareTargets?.length ?? 0) >= 2 && !draft.compareIsolationChosen) {
+    return { ...draft, isolation: "worktree" };
+  }
+  return draft.isolationChosen ? draft : { ...draft, isolation: "local" };
+}

@@ -38,6 +38,21 @@ export function repoColorIndex(index: number): number {
   return (index % REPO_COLORS) + 1;
 }
 
+/**
+ * Colour slot of `root` among the project's repositories: the one its row in the branches popup has
+ * (linked worktrees share it); null with a single repository or for a root outside them.
+ */
+export function repoColorOf(
+  root: string,
+  roots: readonly string[],
+  branchRoots: Readonly<Record<string, string>>,
+): number | null {
+  const repos = branchRepositoryRoots(roots, branchRoots).map((r) => branchRoots[r] ?? r);
+  if (repos.length < 2) return null;
+  const i = repos.indexOf(branchRoots[root] ?? root);
+  return i < 0 ? null : repoColorIndex(i);
+}
+
 /** Display name of a repository's HEAD: its branch, else the short commit. */
 export function repoHeadLabel(r: Pick<RepoEntry, "head" | "headCommit">): string {
   if (r.head) return r.head;
@@ -347,7 +362,7 @@ export function buildMultiRepoRows({
     const local = sortLocal(list, currentFavorites);
     const recentList = q || !showRecent ? [] : recentLocal(local, recent);
     const name = currentRepo.name;
-    const recentRows = branchRows(currentRepo, recentList, "recent", 1);
+    const recentRows = branchRows(currentRepo, recentList, "recent", 1, false);
     group(groups, "repo:recent", tx`Recent Branches in ${name}`, recentRows, true);
     group(
       groups,

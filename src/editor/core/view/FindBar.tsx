@@ -15,6 +15,7 @@ import clsx from "clsx";
 import type { EditorView } from "@codemirror/view";
 import { Button, IconButton, Menu, SearchField, T, type MenuItem } from "@/ui";
 import { SEARCH_CONTEXTS, rememberSearch } from "@/platform/search";
+import { charAround } from "@/platform/codePoints";
 import { editorController, useFindBars, useTabs } from "../controller";
 import {
   countMatches,
@@ -304,8 +305,8 @@ export function findWordAtCaret(target: FindTarget, forward: boolean): boolean {
     const line = state.doc.lineAt(from);
     let start = from - line.from;
     let end = start;
-    while (start > 0 && IDENTIFIER_CHAR.test(line.text[start - 1]!)) start--;
-    while (end < line.length && IDENTIFIER_CHAR.test(line.text[end]!)) end++;
+    while (start > 0 && IDENTIFIER_CHAR.test(charAround(line.text, start - 1))) start--;
+    while (end < line.length && IDENTIFIER_CHAR.test(charAround(line.text, end))) end++;
     from = line.from + start;
     to = line.from + end;
   }
@@ -487,7 +488,7 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
     if (changed && valid && opts.search && useFindPreferences.getState().scrollToResults) {
       const from = view.state.selection.main.from;
       view.dispatch({ selection: { anchor: from } });
-      findNext(view);
+      findNext(view, { includeCurrent: true });
     }
     recount(target);
   }, [opts, target, version, inChanges, replace]);

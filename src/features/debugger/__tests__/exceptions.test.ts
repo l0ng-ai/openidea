@@ -6,6 +6,7 @@ import {
   isFilterEnabled,
   mergeKnown,
   sanitizeChoices,
+  sanitizeConditions,
   sanitizeKnown,
 } from "../breakpoints/exceptions";
 
@@ -47,6 +48,19 @@ describe("exception breakpoints", () => {
     expect(sanitizeChoices({ a: true, b: "x", c: false })).toEqual({ a: true, c: false });
     expect(sanitizeChoices([1])).toEqual({});
     expect(sanitizeKnown({ x: [f("a"), { nope: 1 }], y: "z" })).toEqual({ x: [f("a")] });
+  });
+
+  it("drops netcoredbg filters cached under their ids, so the named ones show", () => {
+    const old = [{ ...f("all"), label: "all" }];
+    expect(sanitizeKnown({ netcoredbg: old, debugpy: [f("raised")] })).toEqual({ debugpy: [f("raised")] });
+    expect(sanitizeKnown({ netcoredbg: [f("all")] })).toEqual({ netcoredbg: [f("all")] });
+  });
+
+  it("sanitizes persisted conditions", () => {
+    expect(sanitizeConditions({ "netcoredbg:all": "System.Exception", b: true })).toEqual({
+      "netcoredbg:all": "System.Exception",
+    });
+    expect(sanitizeConditions("x")).toEqual({});
   });
 
   it("reads Any exception from the choices java-debug's filters were stored under", () => {

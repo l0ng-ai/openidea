@@ -147,7 +147,7 @@ impl Registry {
             return Err("project is on a remote host; connect to the MCP server on that host".into());
         }
         let projects = self.0.projects.read();
-        let open = || projects.iter().filter(|(w, p)| !p.light && !BackgroundProjects::is_key(w));
+        let open = || projects.iter().filter(|(w, p)| !p.light && Host::is_project_window(w));
         let mut windows: Vec<_> = open().filter(|(_, p)| p.root == root).map(|(w, p)| (w.clone(), p.clone())).collect();
         if windows.is_empty() {
             // A project attached to an open one: the window it is attached in.
@@ -205,8 +205,8 @@ impl ToolRegistry for Registry {
         // request that names no folder still means the only window.
         let open: Vec<_> = {
             let projects = self.0.projects.read();
-            let windows = projects.iter().filter(|(w, p)| !p.light && !BackgroundProjects::is_key(w));
-            windows.map(|(_, p)| p.clone()).collect()
+            let windows = projects.iter().filter(|(w, p)| !p.light && Host::is_project_window(w));
+            crate::unique(windows.map(|(_, p)| p.clone()))
         };
         // Attached projects are listed too, so a `projectPath` inside one names it.
         let attached: Vec<_> = open.iter().flat_map(|p| tool::attached_projects(&p.root)).collect();
@@ -369,15 +369,6 @@ impl ToolRegistry for Registry {
     }
 }
 
-impl Host {
-    fn mcp_windows(&self, root: &Path) -> Vec<String> {
-        let mut windows: Vec<_> =
-            self.projects.read().iter().filter(|(_, p)| p.root == root).map(|(w, _)| w.clone()).collect();
-        windows.sort();
-        windows
-    }
-}
-
 impl Registry {
     #[allow(clippy::too_many_arguments)]
     fn call_plugin(
@@ -414,7 +405,7 @@ impl Registry {
                 project.require_trust()?;
             }
             let invocation = ide_plugin::Invocation {
-                client: (!BackgroundProjects::is_key(&window)).then_some(window),
+                client: Host::is_project_window(&window).then_some(window),
                 workspace_root: Some(project.root.clone()),
                 ..Default::default()
             };

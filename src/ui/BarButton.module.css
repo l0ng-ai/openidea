@@ -24,7 +24,8 @@
 /* Status bar widget (StatusBar.Widget): UI font, secondary text, rounded hover. */
 .status {
   /* StatusBar.Widget.hoverInsets 3,4,1,4: the hover is 4px shorter than the bar. */
-  height: max(var(--h-statusbar) - 4px, var(--h-control-small));
+  --status-widget-height: max(var(--h-statusbar) - 4px, var(--h-control-small));
+  height: var(--status-widget-height);
   margin: 0;
   padding: 0 4px;
   color: var(--fg-secondary);

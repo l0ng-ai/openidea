@@ -1,8 +1,29 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index a16387f46d565aa3716de5650757b6d593683207..bd3ac08401a9b42e54a25511047212f29d5035ec 100644
+index a16387f46d565aa3716de5650757b6d593683207..0829e3151c67520af4839ef3144cd4bf7034d3dd 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -4131,7 +4131,7 @@ class DOMReader {
+@@ -3134,6 +3134,20 @@ class DocView {
+             hasSelection(dom, view.observer.selectionRange) && !(activeElt && dom.contains(activeElt));
+         if (!(focused || fromPointer || selectionNotFocus))
+             return;
++        // While the mouse selects in an editor that draws its own selection, moving the hidden DOM
++        // selection still costs WebKit a pass over every selected element: on long highlighted
++        // lines that took longer than a frame. It is set when the mouse selection ends, or before
++        // a key or input event reads it (MouseSelection.syncDOMSelection). Until then the DOM
++        // selection is recorded as it is, without reporting a change, as setting it would, so no
++        // selectionchange or flush reads it back.
++        let mouseSel = view.inputState.mouseSelection;
++        if (mouseSel && !mouseSel.dragging && !this.forceSelection && view.state.facet(nativeSelectionHidden)) {
++            view.observer.readSelectionRange();
++            view.observer.selectionChanged = false;
++            this.pointerSelectionPending = true;
++            return;
++        }
++        this.pointerSelectionPending = false;
+         if (view.inputState.androidSelection > -1) {
+             view.inputState.androidSelectionNeedsFlush = true;
+             return;
+@@ -4131,7 +4145,7 @@ class DOMReader {
                      if (tile && !tile.parent)
                          break;
                      this.findPointAtEnd(cur);
@@ -11,7 +32,16 @@ index a16387f46d565aa3716de5650757b6d593683207..bd3ac08401a9b42e54a25511047212f2
                          this.lineBreak();
                      }
                  }
-@@ -4886,6 +4886,15 @@ class MouseSelection {
+@@ -4878,6 +4892,8 @@ function dragScrollSpeed(dist) {
+ function dist(a, b) {
+     return Math.max(Math.abs(a.clientX - b.clientX), Math.abs(a.clientY - b.clientY));
+ }
++// Events that read the DOM selection: it must match the editor's before they run.
++const syncSelectionEvents = ["keydown", "beforeinput", "compositionstart"];
+ class MouseSelection {
+     constructor(view, startEvent, style, mustSelect) {
+         this.view = view;
+@@ -4886,12 +4902,26 @@ class MouseSelection {
          this.mustSelect = mustSelect;
          this.scrollSpeed = { x: 0, y: 0 };
          this.scrolling = -1;
@@ -27,7 +57,18 @@ index a16387f46d565aa3716de5650757b6d593683207..bd3ac08401a9b42e54a25511047212f2
          this.lastEvent = startEvent;
          this.scrollParents = scrollableParents(view.contentDOM);
          this.atoms = view.state.facet(atomicRanges).map(f => f(view));
-@@ -4907,7 +4916,15 @@ class MouseSelection {
+         let doc = view.contentDOM.ownerDocument;
+         doc.addEventListener("mousemove", this.move = this.move.bind(this));
+         doc.addEventListener("mouseup", this.up = this.up.bind(this));
++        this.syncDOMSelection = this.syncDOMSelection.bind(this);
++        for (let type of syncSelectionEvents)
++            view.contentDOM.addEventListener(type, this.syncDOMSelection, true);
++        this.pendingInput = null;
++        view.contentDOM.addEventListener("beforeinput", this.applyInput = this.applyInput.bind(this));
+         this.extend = startEvent.shiftKey;
+         this.multiple = view.state.facet(state.EditorState.allowMultipleSelections) && addsSelectionRange(view, startEvent);
+         this.dragging = isInPrimarySelection(view, startEvent) && getClickType(startEvent) == 1 ? null : false;
+@@ -4907,7 +4937,15 @@ class MouseSelection {
              return this.destroy();
          if (this.dragging || this.dragging == null && dist(this.startEvent, event) < 10)
              return;
@@ -44,7 +85,7 @@ index a16387f46d565aa3716de5650757b6d593683207..bd3ac08401a9b42e54a25511047212f2
          let sx = 0, sy = 0;
          let left = 0, top = 0, right = this.view.win.innerWidth, bottom = this.view.win.innerHeight;
          if (this.scrollParents.x)
-@@ -4926,13 +4943,15 @@ class MouseSelection {
+@@ -4926,18 +4964,61 @@ class MouseSelection {
          this.setScrollSpeed(sx, sy);
      }
      up(event) {
@@ -61,7 +102,53 @@ index a16387f46d565aa3716de5650757b6d593683207..bd3ac08401a9b42e54a25511047212f2
          this.setScrollSpeed(0, 0);
          let doc = this.view.contentDOM.ownerDocument;
          doc.removeEventListener("mousemove", this.move);
-@@ -6699,6 +6718,14 @@ class ViewState {
+         doc.removeEventListener("mouseup", this.up);
++        for (let type of syncSelectionEvents)
++            this.view.contentDOM.removeEventListener(type, this.syncDOMSelection, true);
++        this.view.contentDOM.removeEventListener("beforeinput", this.applyInput);
+         this.view.inputState.mouseSelection = this.view.inputState.draggedContent = null;
++        this.syncDOMSelection();
++    }
++    syncDOMSelection(event) {
++        let { view } = this, docView = view.docView;
++        if (!docView.pointerSelectionPending)
++            return;
++        docView.pointerSelectionPending = false;
++        // Focus moved to another control (a search field) while the button was held: setting the
++        // selection would pull it back. view.focus() sets the selection when the editor gets it again.
++        let active = view.root.activeElement;
++        if (!event && active && active != view.dom.ownerDocument.body && !view.dom.contains(active))
++            return;
++        docView.forceSelection = true;
++        if (view.updateState == 0 /* UpdateState.Idle */)
++            docView.updateSelection(false, true);
++        // The browser picks the range a text input replaces before beforeinput runs, so text that
++        // arrives without a key press (dictation, the character viewer) would land on the old range.
++        if (event && event.type == "beforeinput" && event.cancelable &&
++            (event.inputType == "insertText" || event.inputType == "insertReplacementText"))
++            this.pendingInput = event;
++    }
++    // Runs after the editor's own beforeinput handlers, so input they refuse (a read-only file)
++    // stays refused. The rest goes through the input handlers, as typed text does.
++    applyInput(event) {
++        if (event != this.pendingInput)
++            return;
++        this.pendingInput = null;
++        let { view } = this;
++        if (event.defaultPrevented || view.state.readOnly)
++            return;
++        let text = event.data != null ? event.data : event.dataTransfer && event.dataTransfer.getData("text/plain");
++        if (!text)
++            return;
++        event.preventDefault();
++        let { from, to } = view.state.selection.main, tr;
++        let insert = () => tr || (tr = view.state.update(view.state.replaceSelection(text), { userEvent: "input.type", scrollIntoView: true }));
++        if (!view.state.facet(inputHandler).some(h => h(view, from, to, text, insert)))
++            view.dispatch(insert());
+     }
+     setScrollSpeed(sx, sy) {
+         this.scrollSpeed = { x: sx, y: sy };
+@@ -6699,6 +6780,14 @@ class ViewState {
              }
              gaps.push(gap);
          };
@@ -76,7 +163,7 @@ index a16387f46d565aa3716de5650757b6d593683207..bd3ac08401a9b42e54a25511047212f2
          let checkLine = (line) => {
              if (line.length < doubleMargin || line.type != exports.BlockType.Text)
                  return;
-@@ -6735,11 +6762,10 @@ class ViewState {
+@@ -6735,11 +6824,10 @@ class ViewState {
                      }
                  let pxLeft = this.pixelViewport.left + horizOffset, pxRight = this.pixelViewport.right + horizOffset;
                  let left, right;
@@ -92,7 +179,20 @@ index a16387f46d565aa3716de5650757b6d593683207..bd3ac08401a9b42e54a25511047212f2
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -9840,7 +9866,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
+@@ -8826,7 +8914,12 @@ class EditorView {
+     */
+     focus() {
+         this.observer.ignore(() => {
++            const wasFocused = this.root.activeElement == this.contentDOM;
+             focusPreventScroll(this.contentDOM);
++            // Focusing another editor can reset its native selection while the observer
++            // still caches the old range. Read the new range before syncing the caret.
++            if (!wasFocused)
++                this.observer.clearSelectionRange();
+             this.docView.updateSelection();
+         });
+     }
+@@ -9840,7 +9933,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
@@ -104,10 +204,31 @@ index a16387f46d565aa3716de5650757b6d593683207..bd3ac08401a9b42e54a25511047212f2
                  }
              } : {}
 diff --git a/dist/index.js b/dist/index.js
-index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..49c6bdca9514132f27e84e992540996eea95114d 100644
+index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..346ab5994e07d28074051e9ffd3cdf7228c018ed 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -4127,7 +4127,7 @@ class DOMReader {
+@@ -3130,6 +3130,20 @@ class DocView {
+             hasSelection(dom, view.observer.selectionRange) && !(activeElt && dom.contains(activeElt));
+         if (!(focused || fromPointer || selectionNotFocus))
+             return;
++        // While the mouse selects in an editor that draws its own selection, moving the hidden DOM
++        // selection still costs WebKit a pass over every selected element: on long highlighted
++        // lines that took longer than a frame. It is set when the mouse selection ends, or before
++        // a key or input event reads it (MouseSelection.syncDOMSelection). Until then the DOM
++        // selection is recorded as it is, without reporting a change, as setting it would, so no
++        // selectionchange or flush reads it back.
++        let mouseSel = view.inputState.mouseSelection;
++        if (mouseSel && !mouseSel.dragging && !this.forceSelection && view.state.facet(nativeSelectionHidden)) {
++            view.observer.readSelectionRange();
++            view.observer.selectionChanged = false;
++            this.pointerSelectionPending = true;
++            return;
++        }
++        this.pointerSelectionPending = false;
+         if (view.inputState.androidSelection > -1) {
+             view.inputState.androidSelectionNeedsFlush = true;
+             return;
+@@ -4127,7 +4141,7 @@ class DOMReader {
                      if (tile && !tile.parent)
                          break;
                      this.findPointAtEnd(cur);
@@ -116,7 +237,16 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..49c6bdca9514132f27e84e992540996e
                          this.lineBreak();
                      }
                  }
-@@ -4882,6 +4882,15 @@ class MouseSelection {
+@@ -4874,6 +4888,8 @@ function dragScrollSpeed(dist) {
+ function dist(a, b) {
+     return Math.max(Math.abs(a.clientX - b.clientX), Math.abs(a.clientY - b.clientY));
+ }
++// Events that read the DOM selection: it must match the editor's before they run.
++const syncSelectionEvents = ["keydown", "beforeinput", "compositionstart"];
+ class MouseSelection {
+     constructor(view, startEvent, style, mustSelect) {
+         this.view = view;
+@@ -4882,12 +4898,26 @@ class MouseSelection {
          this.mustSelect = mustSelect;
          this.scrollSpeed = { x: 0, y: 0 };
          this.scrolling = -1;
@@ -132,7 +262,18 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..49c6bdca9514132f27e84e992540996e
          this.lastEvent = startEvent;
          this.scrollParents = scrollableParents(view.contentDOM);
          this.atoms = view.state.facet(atomicRanges).map(f => f(view));
-@@ -4903,7 +4912,15 @@ class MouseSelection {
+         let doc = view.contentDOM.ownerDocument;
+         doc.addEventListener("mousemove", this.move = this.move.bind(this));
+         doc.addEventListener("mouseup", this.up = this.up.bind(this));
++        this.syncDOMSelection = this.syncDOMSelection.bind(this);
++        for (let type of syncSelectionEvents)
++            view.contentDOM.addEventListener(type, this.syncDOMSelection, true);
++        this.pendingInput = null;
++        view.contentDOM.addEventListener("beforeinput", this.applyInput = this.applyInput.bind(this));
+         this.extend = startEvent.shiftKey;
+         this.multiple = view.state.facet(EditorState.allowMultipleSelections) && addsSelectionRange(view, startEvent);
+         this.dragging = isInPrimarySelection(view, startEvent) && getClickType(startEvent) == 1 ? null : false;
+@@ -4903,7 +4933,15 @@ class MouseSelection {
              return this.destroy();
          if (this.dragging || this.dragging == null && dist(this.startEvent, event) < 10)
              return;
@@ -149,7 +290,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..49c6bdca9514132f27e84e992540996e
          let sx = 0, sy = 0;
          let left = 0, top = 0, right = this.view.win.innerWidth, bottom = this.view.win.innerHeight;
          if (this.scrollParents.x)
-@@ -4922,13 +4939,15 @@ class MouseSelection {
+@@ -4922,18 +4960,61 @@ class MouseSelection {
          this.setScrollSpeed(sx, sy);
      }
      up(event) {
@@ -166,7 +307,53 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..49c6bdca9514132f27e84e992540996e
          this.setScrollSpeed(0, 0);
          let doc = this.view.contentDOM.ownerDocument;
          doc.removeEventListener("mousemove", this.move);
-@@ -6694,6 +6713,14 @@ class ViewState {
+         doc.removeEventListener("mouseup", this.up);
++        for (let type of syncSelectionEvents)
++            this.view.contentDOM.removeEventListener(type, this.syncDOMSelection, true);
++        this.view.contentDOM.removeEventListener("beforeinput", this.applyInput);
+         this.view.inputState.mouseSelection = this.view.inputState.draggedContent = null;
++        this.syncDOMSelection();
++    }
++    syncDOMSelection(event) {
++        let { view } = this, docView = view.docView;
++        if (!docView.pointerSelectionPending)
++            return;
++        docView.pointerSelectionPending = false;
++        // Focus moved to another control (a search field) while the button was held: setting the
++        // selection would pull it back. view.focus() sets the selection when the editor gets it again.
++        let active = view.root.activeElement;
++        if (!event && active && active != view.dom.ownerDocument.body && !view.dom.contains(active))
++            return;
++        docView.forceSelection = true;
++        if (view.updateState == 0 /* UpdateState.Idle */)
++            docView.updateSelection(false, true);
++        // The browser picks the range a text input replaces before beforeinput runs, so text that
++        // arrives without a key press (dictation, the character viewer) would land on the old range.
++        if (event && event.type == "beforeinput" && event.cancelable &&
++            (event.inputType == "insertText" || event.inputType == "insertReplacementText"))
++            this.pendingInput = event;
++    }
++    // Runs after the editor's own beforeinput handlers, so input they refuse (a read-only file)
++    // stays refused. The rest goes through the input handlers, as typed text does.
++    applyInput(event) {
++        if (event != this.pendingInput)
++            return;
++        this.pendingInput = null;
++        let { view } = this;
++        if (event.defaultPrevented || view.state.readOnly)
++            return;
++        let text = event.data != null ? event.data : event.dataTransfer && event.dataTransfer.getData("text/plain");
++        if (!text)
++            return;
++        event.preventDefault();
++        let { from, to } = view.state.selection.main, tr;
++        let insert = () => tr || (tr = view.state.update(view.state.replaceSelection(text), { userEvent: "input.type", scrollIntoView: true }));
++        if (!view.state.facet(inputHandler).some(h => h(view, from, to, text, insert)))
++            view.dispatch(insert());
+     }
+     setScrollSpeed(sx, sy) {
+         this.scrollSpeed = { x: sx, y: sy };
+@@ -6694,6 +6775,14 @@ class ViewState {
              }
              gaps.push(gap);
          };
@@ -181,7 +368,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..49c6bdca9514132f27e84e992540996e
          let checkLine = (line) => {
              if (line.length < doubleMargin || line.type != BlockType.Text)
                  return;
-@@ -6730,11 +6757,10 @@ class ViewState {
+@@ -6730,11 +6819,10 @@ class ViewState {
                      }
                  let pxLeft = this.pixelViewport.left + horizOffset, pxRight = this.pixelViewport.right + horizOffset;
                  let left, right;
@@ -197,7 +384,20 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..49c6bdca9514132f27e84e992540996e
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -9835,7 +9861,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
+@@ -8821,7 +8909,12 @@ class EditorView {
+     */
+     focus() {
+         this.observer.ignore(() => {
++            const wasFocused = this.root.activeElement == this.contentDOM;
+             focusPreventScroll(this.contentDOM);
++            // Focusing another editor can reset its native selection while the observer
++            // still caches the old range. Read the new range before syncing the caret.
++            if (!wasFocused)
++                this.observer.clearSelectionRange();
+             this.docView.updateSelection();
+         });
+     }
+@@ -9835,7 +9928,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {

@@ -77,6 +77,17 @@ function setup() {
 const setSearch = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
 
 describe("Find bar navigation", () => {
+  it("starts at the current line anchor, then moves off it on Enter", () => {
+    const { field, view } = setup();
+    act(() => useFindOptions.setState({ regexp: true }));
+    setSearch(field, "^");
+    expect(view.state.selection.main.head).toBe(0);
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(view.state.selection.main.head).toBe(4);
+    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    expect(view.state.selection.main.head).toBe(0);
+  });
+
   it.each([
     ["Next Occurrence", [4, 7]],
     ["Previous Occurrence", [8, 11]],
@@ -377,6 +388,14 @@ describe("Find Word at Caret", () => {
     const cyrillic = editor("привет мир привет", 2);
     findWordAtCaret(cyrillic.target, true);
     expect(selected(cyrillic.view)).toEqual([11, 17]);
+  });
+
+  it("reads a supplementary-plane letter as part of the word", () => {
+    // 𠮷 is a surrogate pair; the caret sits between it and 野.
+    const sup = editor("𠮷野 x 𠮷野", 2);
+    findWordAtCaret(sup.target, true);
+    expect(useFindOptions.getState().search).toBe("𠮷野");
+    expect(selected(sup.view)).toEqual([6, 9]);
   });
 
   it("does nothing without a word at the caret", () => {

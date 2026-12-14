@@ -79,8 +79,12 @@ export function testPath(project: string, className: string, method: string, tes
 const SEP = "\u0000";
 const methodId = (project: string, className: string, method: string) => testPath(project, className, method).join(SEP);
 
-/** Lists every test project's tests: each project is built, then its test assembly lists them. */
-export async function discover(): Promise<void> {
+/**
+ * Lists every test project's tests. A project whose test assembly is unchanged shows its last
+ * listing (kept across restarts), and one a build rewrote is listed again without building;
+ * `refresh` (Refresh Unit Tests) builds each project first.
+ */
+export async function discover(refresh = false): Promise<void> {
   stopDiscovery();
   const current = ++generation;
   if (!useRun.getState().loaded) await loadConfigs();
@@ -119,7 +123,9 @@ export async function discover(): Promise<void> {
     let patch: Partial<UnitTestProject>;
     try {
       // oxlint-disable-next-line no-await-in-loop -- projects build one at a time: they share referenced projects' outputs
-      const found = await call(commands.runDotnetDiscoverTests(project, config.params?.framework ?? "", request));
+      const found = await call(
+        commands.runDotnetDiscoverTests(project, config.params?.framework ?? "", refresh, request),
+      );
       patch = { targetPath: found.targetPath, error: found.error ?? null };
       if (!found.error) discovered.set(project, found.tests);
     } catch (e) {

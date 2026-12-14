@@ -1,0 +1,5 @@
+<!-- OpenIDEA: microphone (dictation) in the expui style. -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="5.5" y="1.5" width="5" height="8" rx="2.5" stroke="#6C707E"/>
+<path d="M3.5 7.5C3.5 9.98528 5.51472 12 8 12C10.4853 12 12.5 9.98528 12.5 7.5M8 12V14.5M5.5 14.5H10.5" stroke="#6C707E" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

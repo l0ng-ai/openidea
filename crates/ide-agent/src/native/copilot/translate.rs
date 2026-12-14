@@ -147,14 +147,16 @@ impl EventTranslator {
                         main_session.to_owned(),
                         json!({
                             "sessionUpdate": "subagent_update",
-                            "subagentId": sub_id,
+                            "sessionId": sub_id,
                             "title": title,
                             "description": desc,
-                            "prompt": prompt,
-                            "status": "running",
-                            "cancellable": false,
+                            "state": { "state": "running" },
                         }),
                     ));
+                    if let Some(prompt) = prompt.filter(|p| !p.is_empty()) {
+                        out.updates
+                            .push((main_session.to_owned(), subagent_message(call_id, main_session, &sub_id, prompt)));
+                    }
                     return out;
                 }
                 let info = describe_tool(tool_name, args);
@@ -165,6 +167,9 @@ impl EventTranslator {
                     "kind": info.kind,
                     "status": "in_progress",
                 });
+                if info.kind == "execute" {
+                    update["rawInput"] = args.clone();
+                }
                 if !info.locations.is_empty() {
                     update["locations"] = Value::Array(info.locations.clone());
                 }
@@ -202,16 +207,20 @@ impl EventTranslator {
                 let success = data.get("success").and_then(Value::as_bool).unwrap_or(true);
                 let result_text = extract_tool_result_text(data);
                 if let Some(sub_id) = self.subagents.remove(call_id) {
+                    let state = if success {
+                        json!({ "state": "idle", "stopReason": "end_turn" })
+                    } else {
+                        subagent_failed(result_text.as_deref())
+                    };
                     out.updates.push((
                         main_session.to_owned(),
-                        json!({
-                            "sessionUpdate": "subagent_update",
-                            "subagentId": sub_id,
-                            "status": if success { "done" } else { "failed" },
-                            "reply": result_text,
-                            "error": (!success).then(|| result_text.clone()).flatten(),
-                        }),
+                        json!({ "sessionUpdate": "subagent_update", "sessionId": sub_id, "state": state }),
                     ));
+                    if success && let Some(reply) = result_text.as_deref().filter(|r| !r.is_empty()) {
+                        let id = format!("{call_id}:reply");
+                        out.updates
+                            .push((main_session.to_owned(), subagent_message(&id, &sub_id, main_session, reply)));
+                    }
                     return out;
                 }
                 let Some(mut info) = self.tools.remove(call_id) else { return out };
@@ -246,10 +255,10 @@ impl EventTranslator {
                         main_session.to_owned(),
                         json!({
                             "sessionUpdate": "subagent_update",
-                            "subagentId": sub_id,
+                            "sessionId": sub_id,
                             "title": title,
                             "description": desc,
-                            "status": "running",
+                            "state": { "state": "running" },
                         }),
                     ));
                 }
@@ -262,9 +271,8 @@ impl EventTranslator {
                         main_session.to_owned(),
                         json!({
                             "sessionUpdate": "subagent_update",
-                            "subagentId": sub_id,
-                            "status": "failed",
-                            "error": str_of(data, "error").or_else(|| str_of(data, "message")),
+                            "sessionId": sub_id,
+                            "state": subagent_failed(str_of(data, "error").or_else(|| str_of(data, "message"))),
                         }),
                     ));
                 }
@@ -971,6 +979,22 @@ fn u32_of(v: &Value, key: &str) -> Option<u32> {
 
 /// The running entries of a `session.tasks.list` result, in the background-task shape the
 /// app shows (`task_id`, `task_type`, `description`).
+/// The `state` of a subagent that stopped with an error.
+fn subagent_failed(message: Option<&str>) -> Value {
+    json!({ "state": "idle", "stopReason": "error", "error": { "message": message } })
+}
+
+/// A message between the main session and a subagent: its task, or its answer.
+fn subagent_message(id: &str, sender: &str, recipient: &str, text: &str) -> Value {
+    json!({
+        "sessionUpdate": "session_message",
+        "messageId": id,
+        "senderSessionId": sender,
+        "recipientSessionId": recipient,
+        "content": [{ "type": "text", "text": text }],
+    })
+}
+
 pub(super) fn background_tasks(list: &Value) -> Vec<Value> {
     let tasks = list.get("tasks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     tasks

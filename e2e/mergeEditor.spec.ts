@@ -111,7 +111,7 @@ test("both merge dividers scroll all three panes and redraw their ribbons", asyn
   const positions = () => scrollers.evaluateAll((panes) => panes.map((pane) => pane.scrollTop));
   const left = host.getByRole("separator", { name: "Resize left merge pane" });
   const right = host.getByRole("separator", { name: "Resize right merge pane" });
-  const ribbons = host.locator(".cm-mergeBand");
+  const ribbons = host.locator(".cm-diffBand");
   await expect(ribbons).toHaveCount(2);
   const paths = () => ribbons.evaluateAll((bands) => bands.map((band) => band.getAttribute("d")));
 
@@ -275,21 +275,22 @@ test("accepting a deleted version delegates removal and staging to Git", async (
     .toEqual([{ command: "vcsAcceptConflictSide", args: [["/project/demo.ts"], "theirs"] }]);
 });
 
-test("a long side shows only the lines it changed against the base", async ({ page }) => {
+test("a long side marks only the lines and words it changed, without the base's text", async ({ page }) => {
   // Edits spread over a long file make the default diff give up and mark everything between them.
   const base = Array.from({ length: 2000 }, (_, i) => `"node_modules/pkg-${i}": "1.0.${i}",`);
-  const bump = (at: number) => lines(...base.map((l, i) => (i % 100 === at ? l.replace('"1.0.', '"2.0.') : l)));
+  const bumped = (l: string) => l.replace('"1.0.', '"2.0.');
+  const bump = (at: number) => lines(...base.map((l, i) => (i % 100 === at ? bumped(l) : l)));
   await mountMerge(page, [lines(...base), bump(3), bump(50)]);
   for (const [name, line] of [
     ["Your version", 3],
     ["Their version", 50],
   ] as const) {
-    const deleted = page
-      .getByRole("region", { name })
-      .locator(".cm-diffChunkRows-deleted")
-      .first()
-      .locator(".cm-diffChunkRow");
-    await expect(deleted).toHaveText([base[line]!]);
+    const pane = page.getByRole("region", { name });
+    await expect(pane.locator(".cm-mergeLine").first()).toHaveText(bumped(base[line]!));
+    await expect(pane.locator(".cm-mergeLine").first()).toHaveClass(/cm-mergeLine-modified/);
+    await expect(pane.locator(".cm-mergeWordLayer .cm-mergeWord-modified").first()).toBeVisible();
+    // IDEA shows only the side's own text: no rows of the base in between.
+    await expect(pane.locator(".cm-diffChunkRows, .cm-deletedChunk")).toHaveCount(0);
   }
 });
 

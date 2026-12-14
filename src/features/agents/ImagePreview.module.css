@@ -1,7 +1,24 @@
-.full {
+/* The clicked image thumbnail as a floating card; the card chrome itself (`.card`, `.cardHead`,
+   `.cardPath`) comes from ReferenceChip.module.css so previews of images and files match.
+   Unlike the hover cards, the card grows as large as the Dialog it replaces, bounded by the
+   viewport so it is never clipped. */
+.popup {
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  max-width: min(calc(100vw - 24px), 1000px);
+  max-height: calc(100vh - 24px);
+}
+.head {
+  flex: none;
+}
+.image {
   display: block;
+  width: auto;
+  height: auto;
+  min-height: 0;
   max-width: 100%;
-  max-height: 70vh;
+  max-height: min(75vh, calc(100vh - 64px));
   margin: 0 auto;
   object-fit: contain;
 }

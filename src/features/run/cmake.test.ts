@@ -107,7 +107,9 @@ it("sends explicit configure and build configurations to Build without creating 
     for (const c of [configure, build, target]) {
       // oxlint-disable-next-line no-await-in-loop -- asserts each build's call before the next iteration; startRun shares run state
       expect(await startRun(c)).toBeNull();
-      expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ arg: { cmake: c.id, activate: true } }));
+      expect(run).toHaveBeenLastCalledWith(
+        expect.objectContaining({ arg: { cmake: c.id, activate: true, title: c.name } }),
+      );
     }
     expect(useRun.getState().sessions).toHaveLength(0);
   } finally {
@@ -132,7 +134,12 @@ it("configures once the build directories CMake never described, as CLion reload
     ...config("cmake:profile:configure", "cmake", ["--preset", "dev"]),
     params: { [NEEDS_CONFIGURE]: "true" },
   };
-  const configs = [stale, config("cmake:profile:build", "cmake", ["--build", "out"])];
+  const nestedStale = {
+    ...config("cmake:build:configure:subproj", "cmake", ["-S", ".", "-B", "build"]),
+    module: "subproj",
+    params: { [NEEDS_CONFIGURE]: "true" },
+  };
+  const configs = [stale, nestedStale, config("cmake:profile:build", "cmake", ["--build", "out"])];
   reloadCMakeProjects("/reload", configs, start);
   reloadCMakeProjects("/reload", configs, start);
   expect(start).toHaveBeenCalledTimes(1);

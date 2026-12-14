@@ -23,6 +23,12 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-pr
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 uuid.workspace = true
+# Response-handler scripts (`> {% … %}`): JetBrains HTTP Client subset of client/response.
+rquickjs = { version = "0.14", default-features = true, features = ["classes", "properties"] }
+
+# rquickjs ships no prebuilt QuickJS bindings for Android: generate them (needs libclang).
+[target.'cfg(target_os = "android")'.dependencies]
+rquickjs = { version = "0.14", features = ["bindgen"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFError", "CFNumber", "CFString", "CFURL"] }

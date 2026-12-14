@@ -73,6 +73,17 @@ it("lists stashes from every root and applies the selected row in its own reposi
   expect(apply).toHaveBeenCalledWith(expect.objectContaining({ index: 0, id: "/p/front-stash" }), false, "/p/front");
 });
 
+it("marks each repository's stashes with the repository's colour", async () => {
+  const { container } = render(<StashesPanel />);
+  await screen.findByText("Second");
+  const colours = [...container.querySelectorAll<HTMLElement>("[data-repo-color]")];
+  // Roots in project order: front, then back.
+  expect(colours.map((c) => [c.closest('[role="treeitem"]')?.textContent, c.style.background])).toEqual([
+    ["front1", "var(--project-color-1)"],
+    ["back1", "var(--project-color-2)"],
+  ]);
+});
+
 it("keeps the selected stash when a refresh inserts a new entry above it", async () => {
   render(<StashesPanel />);
   const original = await screen.findByText("First");

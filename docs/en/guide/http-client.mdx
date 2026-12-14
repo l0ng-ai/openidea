@@ -152,6 +152,17 @@ Laravel and Symfony routes are indexed too, from the PHP and YAML files that dec
 
 This works with any PHP language server.
 
+### ASP.NET Core
+
+ASP.NET Core routes are indexed too, from the C# files and Razor Pages that declare them (`bin`, `obj` and excluded folders are skipped):
+
+- Controllers: `[Route]` on the controller and its actions with the `[controller]`, `[action]` and `[area]` tokens, `[HttpGet("…")]` / `[HttpPost]` / `[HttpPut]` / `[HttpDelete]` / `[HttpPatch]` / `[HttpHead]` / `[HttpOptions]`, `[AcceptVerbs]`, `[Area]`, `[ActionName]` and `[NonAction]`; a base controller's route and actions in the project are inherited. The parts of a partial controller are read together. A controller without attribute routes takes the first of its project's `MapControllerRoute`, `MapAreaControllerRoute` or `MapDefaultControllerRoute` patterns that reaches it (one naming `{controller}` and `{action}`, or setting them in its `defaults`), as in `/Home/Index`; optional parameters are left out of the URL.
+- Minimal APIs: `MapGet` / `MapPost` / `MapPut` / `MapDelete` / `MapPatch` / `MapMethods`, under the prefixes of `MapGroup`: assigned to a variable, chained (`app.MapGroup("/api").MapGet(…)`) or passed to a method (`app.MapGroup("/todos").MapTodoEndpoints()`, `Register(app.MapGroup("/api"))`).
+- Razor Pages: `@page` (with its template) of a page under `Pages` or `Areas/<area>/Pages`, as a `GET`.
+- A template may be a `const string` or a `+` of literals and constants. A route whose template or prefix is only known at runtime (an interpolated string, a method call) is left out rather than shown under a wrong URL.
+- Route parameters are written `{name}` (`{id:int}`, `{id?}` and `{**path}` become `{id}` and `{path}`). The routes show in the **Endpoints** tool window and the **Endpoints** tab of Search Everywhere, and complete in `.http` files.
+- Each route gets an **Open in HTTP Client** gutter icon, which follows the file as you type; the request goes to the `applicationUrl` of the project's `Properties/launchSettings.json` (its `http://` address), or `http://localhost:5000` without one.
+
 Plugins can contribute endpoints of other frameworks; they get an **Open in HTTP Client** gutter icon.
 
 ### Feign navigation
@@ -164,10 +175,35 @@ To see which Feign interfaces declare a request to a Spring endpoint, open the e
 
 Navigation reads local source and module configuration, including unsaved editor changes. Custom source sets, composed or aliased annotations, inherited mappings, dynamic mapping paths, `@RequestLine`, Ant/regex path patterns, and runtime service discovery are outside its scope.
 
+## Response handlers
+
+After a request you can run a JavaScript handler (JetBrains HTTP Client subset):
+
+```http
+POST {{auth_domain}}/api/v1/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=password&username={{auth_login}}&password={{auth_password}}
+
+> {%
+    client.test("Request executed successfully", function() {
+        client.assert(response.status === 201, "Response status is not 201");
+    });
+    client.global.set("access_token", response.body.access_token);
+%}
+
+### next
+GET https://api.example.com/v1/features
+Authorization: Bearer {{access_token}}
+```
+
+Supported in the handler: `client.global.set` / `get` / `clear` / `clearAll` / `isEmpty`, `client.test`, `client.assert`, `client.log`, `client.exit`, `console.log`, and `response.status`, `response.body` (parsed JSON when the content type is JSON), `response.headers.valueOf` / `valuesOf`, `response.contentType.mimeType` / `charset`. Inline `> {% … %}` and `> file.js` both work. Globals live for the project session (cleared when the project closes or the IDE restarts) and resolve after environment variables, before file `@vars`.
+
 ## Not supported
 
-- JavaScript response handlers (`> {% ... %}`, `> handler.js`) and pre-request scripts. Handler lines are recognized and skipped.
+- Pre-request scripts (`< {% … %}`).
 - Saving responses with `>>` / `>>!`, and `<>` references to previous responses (skipped).
 - WebSocket, gRPC and GraphQL requests in `.http` files. GraphQL has its own support in `.graphql` files.
 - Per-request SSL options, client certificates, turning off redirects, and cookie jars.
 - Importing from or exporting to cURL.
+- DOM APIs for XML bodies, Crypto API, shell `exec`, ES module `import`, and a Tests tab in Services.

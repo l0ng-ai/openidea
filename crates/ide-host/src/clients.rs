@@ -1,0 +1,237 @@
+//! The clients of a persistent `openidea-server` (`daemon`): desktop windows on any of the host's
+//! projects, and paired phones connected to the host directly (`phones`).
+//!
+//! A desktop client names itself in `initialize` (`client`), and the server knows its windows as
+//! `<client>|<window>`, so windows of different desktops never meet. A client that gives no
+//! name (an earlier version) uses its window names as they are, and a new one replaces it. A
+//! phone names only windows of its own scope (`mobile-<device>-…`). A window's events go to the
+//! client that names it.
+
+use crate::Host;
+use crate::rpc::{EventMessage, PeerHandle};
+use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink};
+use ide_jsonrpc::Peer;
+use parking_lot::{Mutex, RwLock};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Between a desktop client's name and its window's in the server's window names.
+const SEPARATOR: char = '|';
+const NAME_MAX: usize = 128;
+
+/// Who a connection is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientKind {
+    /// Connected, not yet initialized.
+    Pending,
+    /// A desktop's window (`Some`: the name it gave), or an earlier desktop that gives none.
+    Desktop(Option<String>),
+    /// A paired phone, by the scope of its windows.
+    Phone(String),
+}
+
+impl ClientKind {
+    /// The server's name of this client's window `window`.
+    pub fn server_window(&self, window: &str) -> IdeResult<String> {
+        match self {
+            Self::Pending => Err(IdeError::invalid("initialize the connection first")),
+            Self::Desktop(Some(name)) => Ok(format!("{name}{SEPARATOR}{window}")),
+            Self::Desktop(None) => Ok(window.to_owned()),
+            Self::Phone(scope) if window.starts_with(scope.as_str()) => Ok(window.to_owned()),
+            Self::Phone(_) => Err(IdeError::new(
+                ide_core::error::ErrorKind::PermissionDenied,
+                format!("window {window} belongs to another client"),
+            )),
+        }
+    }
+
+    /// The client's own name of server window `window`, when the window is this client's.
+    fn own_window<'a>(&self, window: &'a str) -> Option<&'a str> {
+        match self {
+            Self::Pending => None,
+            Self::Desktop(Some(name)) => {
+                window.strip_prefix(name.as_str()).and_then(|rest| rest.strip_prefix(SEPARATOR))
+            }
+            Self::Desktop(None) => (!window.contains(SEPARATOR)).then_some(window),
+            Self::Phone(scope) => window.starts_with(scope.as_str()).then_some(window),
+        }
+    }
+}
+
+struct Client {
+    generation: u64,
+    kind: ClientKind,
+    peer: Peer,
+}
+
+/// The connected clients.
+#[derive(Default)]
+pub struct Clients {
+    inner: RwLock<Vec<Client>>,
+    seq: AtomicU64,
+    /// Serializes the cleanup after a client with the client replacing it, so a reconnecting
+    /// window's attach never races the cleanup of the connection it replaces.
+    transitions: Mutex<()>,
+    /// What keeps the daemon running without clients, besides its projects' work (paired phones).
+    keep_alive: parking_lot::RwLock<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
+}
+
+impl Clients {
+    pub fn add(&self, peer: Peer, kind: ClientKind) -> u64 {
+        let generation = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        self.inner.write().push(Client { generation, kind, peer });
+        generation
+    }
+
+    pub fn kind(&self, generation: u64) -> Option<ClientKind> {
+        self.inner.read().iter().find(|c| c.generation == generation).map(|c| c.kind.clone())
+    }
+
+    /// Names connection `generation` a desktop client (`name`), replacing a connection of the same
+    /// name: that client's earlier connection, which it may have left half open.
+    pub fn identify(&self, generation: u64, name: Option<String>) -> IdeResult<Vec<(ClientKind, Peer)>> {
+        if let Some(name) = &name
+            && (name.is_empty()
+                || name.len() > NAME_MAX
+                || name.contains(SEPARATOR)
+                || name.chars().any(char::is_control))
+        {
+            return Err(IdeError::invalid(format!("invalid client name {name:?}")));
+        }
+        let kind = ClientKind::Desktop(name);
+        let mut inner = self.inner.write();
+        let Some(index) = inner.iter().position(|c| c.generation == generation) else {
+            return Err(IdeError::unavailable("the connection closed"));
+        };
+        if inner[index].kind != ClientKind::Pending {
+            return Ok(Vec::new());
+        }
+        inner[index].kind = kind.clone();
+        let mut replaced = Vec::new();
+        inner.retain(|c| {
+            let same = c.generation != generation && c.kind == kind;
+            if same {
+                replaced.push((c.kind.clone(), c.peer.clone()));
+            }
+            !same
+        });
+        Ok(replaced)
+    }
+
+    /// Forgets connection `generation`, giving who it was; `None` when it was already replaced.
+    pub fn remove(&self, generation: u64) -> Option<ClientKind> {
+        let mut inner = self.inner.write();
+        let index = inner.iter().position(|c| c.generation == generation)?;
+        Some(inner.remove(index).kind)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.read().is_empty()
+    }
+
+    /// Whether a client other than `generation` is connected.
+    pub fn others(&self, generation: u64) -> bool {
+        self.inner.read().iter().any(|c| c.generation != generation)
+    }
+
+    pub fn peers(&self) -> Vec<Peer> {
+        self.inner.read().iter().map(|c| c.peer.clone()).collect()
+    }
+
+    pub fn set_keep_alive(&self, keep_alive: Arc<dyn Fn() -> bool + Send + Sync>) {
+        *self.keep_alive.write() = Some(keep_alive);
+    }
+
+    pub fn keep_alive(&self) -> bool {
+        self.keep_alive.read().as_ref().is_some_and(|f| f())
+    }
+
+    /// Whether server window `window` belongs to a connected client.
+    pub fn connected(&self, window: &str) -> bool {
+        self.inner.read().iter().any(|c| c.kind.own_window(window).is_some())
+    }
+
+    /// The event sink of server window `window`: its client's connection, under the client's name.
+    pub fn sink(self: &Arc<Self>, window: String) -> SharedSink {
+        Arc::new(WindowSink { clients: self.clone(), window })
+    }
+
+    /// Runs the cleanup after client `kind` left (or was replaced), serialized with the others.
+    pub fn left(&self, host: &Host, kind: &ClientKind) {
+        let _one = self.transitions.lock();
+        let last = self.is_empty();
+        host.clients_left(&|w| kind.own_window(w).is_some(), &|w| self.connected(w), last);
+    }
+
+    /// Holds off client cleanups while a client replaces another (see [`Self::left`]).
+    pub fn transition(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.transitions.lock()
+    }
+
+    /// Like [`Self::left`] for a caller already holding [`Self::transition`]: `kind` is being
+    /// replaced by a connection of the same name, which has opened nothing yet.
+    pub fn left_during_transition(&self, host: &Host, kind: &ClientKind) {
+        let mine = |w: &str| kind.own_window(w).is_some();
+        host.clients_left(&mine, &|w| !mine(w) && self.connected(w), false);
+    }
+
+    fn route(&self, window: &str, event: IdeEvent) {
+        let inner = self.inner.read();
+        // A desktop's own name wins over a phone's scope: a phone's window opened through a desktop is the desktop's.
+        let target = inner
+            .iter()
+            .filter(|c| matches!(c.kind, ClientKind::Desktop(Some(_))))
+            .chain(inner.iter().filter(|c| matches!(c.kind, ClientKind::Phone(_))))
+            .chain(inner.iter().filter(|c| c.kind == ClientKind::Desktop(None)))
+            .find_map(|c| Some((c, c.kind.own_window(window)?)));
+        if let Some((client, own)) = target {
+            let _ = client.peer.notify("event", EventMessage { window: Some(own.to_owned()), event });
+        }
+    }
+}
+
+impl PeerHandle for Clients {
+    /// The desktop that connected last: it answers the plugins' questions (secrets, sign-in).
+    fn current(&self) -> Option<Peer> {
+        self.inner.read().iter().rev().find(|c| matches!(c.kind, ClientKind::Desktop(_))).map(|c| c.peer.clone())
+    }
+
+    fn install(&self, peer: Peer) -> (u64, Option<Peer>) {
+        (self.add(peer, ClientKind::Pending), None)
+    }
+
+    fn clear(&self, generation: u64) -> bool {
+        self.remove(generation).is_some()
+    }
+}
+
+struct WindowSink {
+    clients: Arc<Clients>,
+    window: String,
+}
+
+impl ide_core::EventSink for WindowSink {
+    fn emit(&self, event: IdeEvent) {
+        self.clients.route(&self.window, event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_client_names_only_its_own_windows() {
+        let desktop = ClientKind::Desktop(Some("laptop.main".into()));
+        let earlier = ClientKind::Desktop(None);
+        let phone = ClientKind::Phone("mobile-abc-".into());
+        assert_eq!(desktop.server_window("main").unwrap(), "laptop.main|main");
+        assert_eq!(desktop.own_window("laptop.main|mobile-abc-main"), Some("mobile-abc-main"));
+        assert_eq!(desktop.own_window("other|main"), None);
+        assert_eq!(earlier.server_window("main").unwrap(), "main");
+        assert_eq!(earlier.own_window("laptop.main|main"), None);
+        assert!(phone.server_window("main").is_err());
+        assert_eq!(phone.own_window("mobile-abc-main"), Some("mobile-abc-main"));
+        assert!(ClientKind::Pending.server_window("main").is_err());
+    }
+}

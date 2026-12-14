@@ -50,7 +50,7 @@ export interface CsvTable {
  */
 export function parseCsv(text: string, path: string, header?: boolean): CsvTable {
   const delimiter = detectDelimiter(text, path);
-  const rows = parseDelimited(text, delimiter).filter((r) => r.length > 1 || r[0] !== "");
+  const rows = parseDelimited(text, delimiter, true);
   const named = header ?? looksLikeHeader(rows);
   const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
   const names = named ? rows.shift()! : [];
@@ -75,7 +75,8 @@ export function csvCellAt(text: string, delimiter: string, at: number): { record
   let col = 0;
   let length = 0;
   let quoted = false;
-  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let recordStart = bomOf(text);
+  let i = recordStart;
   for (; i < text.length && i < at; i++) {
     const ch = text[i]!;
     if (quoted) {
@@ -89,13 +90,14 @@ export function csvCellAt(text: string, delimiter: string, at: number): { record
       col++;
       length = 0;
     } else if (ch === "\n" || ch === "\r") {
+      if (i > recordStart) record++;
       if (ch === "\r" && text[i + 1] === "\n") i++;
-      if (col > 0 || length > 0) record++;
+      recordStart = i + 1;
       col = 0;
       length = 0;
     } else length++;
   }
-  const blank = !quoted && col === 0 && length === 0 && (at >= text.length || text[at] === "\n" || text[at] === "\r");
+  const blank = i === recordStart && (at >= text.length || text[at] === "\n" || text[at] === "\r");
   return blank ? null : { record, col };
 }
 
@@ -113,7 +115,7 @@ export function csvFieldRange(
 ): { from: number; to: number; missing: number } | null {
   let rec = 0;
   let c = 0;
-  let start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let start = bomOf(text);
   let length = 0;
   let quoted = false;
   for (let i = start; i <= text.length; i++) {
@@ -133,10 +135,12 @@ export function csvFieldRange(
       continue;
     }
     if (ch === delimiter || end) {
-      if (rec === record && c === col) return { from: start, to: i, missing: 0 };
+      const blank = end && c === 0 && i === start;
+      if (!blank && rec === record) {
+        if (c === col) return { from: start, to: i, missing: 0 };
+        if (end) return { from: i, to: i, missing: col - c };
+      }
       if (end) {
-        const blank = c === 0 && i === start;
-        if (!blank && rec === record) return { from: i, to: i, missing: col - c };
         if (!blank) rec++;
         if (ch === undefined) return null;
         if (ch === "\r" && text[i + 1] === "\n") i++;
@@ -151,9 +155,11 @@ export function csvFieldRange(
   return null;
 }
 
-/** `value` as one field of a `delimiter`-separated line: quoted when it holds the delimiter, a quote or a line break. */
-export function csvField(value: string, delimiter: string): string {
-  return value.includes(delimiter) || /["\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+/** Encode a field, quoting an empty value when it is the whole record. */
+export function csvField(value: string, delimiter: string, onlyField = false): string {
+  return (onlyField && value === "") || value.includes(delimiter) || /["\r\n]/.test(value)
+    ? `"${value.replace(/"/g, '""')}"`
+    : value;
 }
 
 export interface CsvRecord {
@@ -167,7 +173,7 @@ export interface CsvRecord {
 export function csvRecords(text: string, delimiter: string): CsvRecord[] {
   const records: CsvRecord[] = [];
   let fields: CsvRecord["fields"] = [];
-  let start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let start = bomOf(text);
   let quoted = false;
   for (let i = start; i <= text.length; i++) {
     const ch = text[i];
@@ -198,7 +204,18 @@ export function csvRecords(text: string, delimiter: string): CsvRecord[] {
 
 type Change = { from: number; to?: number; insert?: string };
 
+/** Applies a text change, or a list of them, the way the editor applies transactions: back to front. */
+export function applyCsvChange(text: string, changes: Change | Change[]): string {
+  const all = Array.isArray(changes) ? changes : [changes];
+  return [...all]
+    .sort((a, b) => b.from - a.from)
+    .reduce((t, c) => t.slice(0, c.from) + (c.insert ?? "") + t.slice(c.to ?? c.from), text);
+}
+
 const lineBreak = (text: string) => (text.includes("\r\n") ? "\r\n" : "\n");
+
+/** The text's leading byte-order mark, skipped while scanning records and fields. */
+const bomOf = (text: string) => (text.charCodeAt(0) === 0xfeff ? 1 : 0);
 
 /** An empty record of `width` fields after record `after` (-1: before the first), or at the end. */
 export function csvAddRow(text: string, delimiter: string, width: number, after?: number): Change {
@@ -241,11 +258,24 @@ export function csvDeleteColumns(text: string, delimiter: string, cols: readonly
     const { fields } = record;
     const kept = fields.filter((_, c) => !set.includes(c));
     if (kept.length === fields.length) return [];
-    if (!kept.length) return [{ from: fields[0]!.from, to: fields.at(-1)!.to, insert: '""' }];
+    if (!kept.length || (kept.length === 1 && kept[0]!.from === kept[0]!.to))
+      return [{ from: fields[0]!.from, to: fields.at(-1)!.to, insert: '""' }];
     // The leading removed fields go up to the first kept one; any other takes the delimiter before it.
     const first = fields.findIndex((_, c) => !set.includes(c));
     const changes: Change[] = first > 0 ? [{ from: fields[0]!.from, to: fields[first]!.from }] : [];
     for (const c of set) if (c > first && fields[c]) changes.push({ from: fields[c - 1]!.to, to: fields[c]!.to });
     return changes;
   });
+}
+
+/**
+ * Columns `order` (old column indexes in their new sequence): each record's fields rewritten in
+ * the new order, quoted fields kept intact; blank lines, line breaks and a byte-order mark stay.
+ */
+export function csvMoveColumns(text: string, delimiter: string, order: readonly number[]): Change[] {
+  return csvRecords(text, delimiter).map(({ fields }) => ({
+    from: fields[0]!.from,
+    to: fields.at(-1)!.to,
+    insert: order.map((c) => (fields[c] ? text.slice(fields[c].from, fields[c].to) : "")).join(delimiter),
+  }));
 }

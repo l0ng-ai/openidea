@@ -112,7 +112,7 @@ test("tool images remain visible and open a full preview", async ({ workbench: p
   await preview.click();
   const dialog = page.getByRole("dialog", { name: "Image", exact: true });
   await expect(dialog.getByRole("img")).toHaveJSProperty("naturalWidth", 900);
-  await dialog.getByText("Close", { exact: true }).click();
+  await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await fold.locator("summary").first().click();
   await expect(preview).toHaveCount(1);

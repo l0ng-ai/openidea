@@ -41,7 +41,7 @@ import {
   useAutomationsSync,
   type AutomationsBackend,
 } from "./automationsModel";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { AUTOMATIONS_PAGE, automationRunTone } from "./model";
 import { agentIcon, openTask, useAgents } from "./store";
 import styles from "./Automations.module.css";

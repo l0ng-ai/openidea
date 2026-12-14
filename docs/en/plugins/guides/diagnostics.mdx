@@ -40,9 +40,8 @@ let d = Diagnostic::new(range, Severity::Warning, "Line is longer than 100 chara
 `host::publish_diagnostics(path, &items)` replaces this plugin's problems for one file
 (an absolute path in an open project); an empty list clears them. It needs `project.read`.
 
-[Checkstyle](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/checkstyle) is
-the reference example: on `file-saved` it runs the `checkstyle` program inside a
-cancellable task, parses the XML report and publishes the result.
+A Checkstyle plugin, for example, runs the `checkstyle` program on `file-saved` inside a
+cancellable task, parses the XML report and publishes the result:
 
 ```toml
 activation = ["on-event:file-saved", "on-command:*"]
@@ -73,8 +72,8 @@ fn check(&mut self, path: &str) -> Result<usize, Error> {
 }
 ```
 
-[License Header](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/license-header)
-does the same on `file-opened` and `file-saved` without an external program.
+A plugin that checks the text itself does the same on `file-opened` and `file-saved`,
+without an external program.
 
 ## Check unsaved text while typing
 
@@ -186,8 +185,6 @@ both. See [File actions](/en/plugins/guides/file-actions).
 reports of the invoking window's project, grouped by file and source, including language
 server and plugin diagnostics, optionally for one file. It needs `project.read` and an
 invoking window, and returns an empty list for remote projects.
-[TODO Finder](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/todo-finder)
-counts them in a status bar item.
 
 ## Testing
 

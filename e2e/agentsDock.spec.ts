@@ -53,7 +53,9 @@ test("drags the docked conversation back onto the editor", async ({ page }) => {
   const from = await title.boundingBox();
   await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
   await page.mouse.down();
-  await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, { steps: 10 });
+  await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, {
+    steps: 10,
+  });
   await page.mouse.up();
 
   await expect(page.getByRole("tab", { name: "Repro task" })).toBeVisible();
@@ -73,7 +75,9 @@ test("drags the docked conversation back onto the empty editor", async ({ page }
   const from = await title.boundingBox();
   await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
   await page.mouse.down();
-  await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, { steps: 10 });
+  await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, {
+    steps: 10,
+  });
   await page.mouse.up();
 
   await expect(page.getByRole("tab", { name: "Repro task" })).toBeVisible();
@@ -109,7 +113,9 @@ test("docks a session tab dropped on the tool window", async ({ page }) => {
   const from = await tab.boundingBox();
   await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
   await page.mouse.down();
-  await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, { steps: 10 });
+  await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, {
+    steps: 10,
+  });
   await page.mouse.up();
 
   // Docked: the tab closes and the tool window gives itself to the conversation.
@@ -156,3 +162,344 @@ test("Delete edits the file after opening a conversation in the tool window", as
   await expect(line).toHaveText(text.slice(1));
   await expect(page.getByRole("dialog", { name: "Delete Agent Task" })).toHaveCount(0);
 });
+
+async function dockSwarm(page: Page, fullRoster = false) {
+  await page.goto("/");
+  await page.getByRole("tree", { name: "Project" }).waitFor();
+  await seedAndDock(page);
+  await page.evaluate(
+    async ({ task, fullRoster }) => {
+      const storePath = "/src/features/agents/store.ts";
+      const swarmPath = "/src/features/agents/swarm.ts";
+      const { useAgents } = await import(storePath);
+      const { useSwarms } = await import(swarmPath);
+      const members = [
+        { name: "coordinator", task: task.id, provider: "codex", readSeq: 1 },
+        {
+          name: "research",
+          task: "t2",
+          provider: "codex",
+          briefSeq: 1,
+          readSeq: 2,
+        },
+        ...(fullRoster
+          ? [
+              {
+                name: "verifier",
+                task: "t3",
+                provider: "codex",
+                briefSeq: 3,
+                owns: "Review the scheduler findings",
+              },
+              {
+                name: "runtime",
+                task: "t4",
+                provider: "codex",
+                removed: true,
+                owns: "Trace startup",
+              },
+            ]
+          : []),
+      ];
+      const swarm = {
+        id: "s1",
+        title: "Architecture",
+        coordinator: task.id,
+        state: "running",
+        members,
+      };
+      const brief = {
+        seq: 1,
+        timeMs: 25,
+        author: "coordinator",
+        mentions: ["research"],
+        text: "@research inspect the project",
+      };
+      const posts = [
+        brief,
+        {
+          seq: 2,
+          timeMs: 30,
+          author: "research",
+          mentions: ["coordinator"],
+          text: "@coordinator Found the scheduler in runtime.ts. See #1.",
+        },
+        {
+          seq: 3,
+          timeMs: 35,
+          author: "coordinator",
+          mentions: ["all"],
+          text: "@all Verify the scheduler before review.",
+        },
+      ];
+      useSwarms.setState({
+        swarms: new Map([[swarm.id, swarm]]),
+        posts: new Map([[swarm.id, posts]]),
+      });
+      useAgents.setState({
+        entries: new Map([
+          [
+            task.id,
+            [
+              {
+                type: "user",
+                text: "Inspect the project",
+                attachments: [],
+                sentMs: 1,
+                doneMs: 10,
+              },
+              { type: "agent", text: "Which package?" },
+              {
+                type: "user",
+                text: "All of them",
+                attachments: [],
+                sentMs: 20,
+                doneMs: 30,
+              },
+              { type: "agent", text: "Research is inspecting the project." },
+              {
+                type: "user",
+                text: "Any news?",
+                attachments: [],
+                sentMs: 35,
+                doneMs: 40,
+              },
+              { type: "agent", text: "Still investigating." },
+            ],
+          ],
+        ]),
+        tasks: new Map(
+          members.map((m) => [
+            m.task,
+            {
+              ...task,
+              id: m.task,
+              title: m.name,
+              swarm: { swarmId: swarm.id, member: m.name },
+            },
+          ]),
+        ),
+      });
+    },
+    { task: TASK, fullRoster },
+  );
+}
+
+test("opens one Swarm editor from the coordinator and member while chat stays docked", async ({ page }) => {
+  await dockSwarm(page);
+
+  const editors = page.locator("[data-editor-area]");
+  const open = page.getByRole("button", { name: "Open Swarm", exact: true });
+  const tab = editors.getByRole("tab", { name: "Swarm · Architecture" });
+  await page
+    .locator("[data-message]")
+    .filter({ hasText: "Research is inspecting the project." })
+    .getByRole("button", { name: "View Swarm · 1 member" })
+    .click();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await expect(editors.getByRole("region", { name: "Swarm" })).toBeVisible();
+  await expect(page.locator("span[title='coordinator']").first()).toBeVisible();
+  await open.click();
+  await expect(tab).toHaveCount(1);
+
+  await editors.getByRole("tab", { name: /Members/ }).click();
+  await editors.getByRole("button", { name: /research/ }).click();
+  await expect(page.locator("span[title='research']").first()).toBeVisible();
+  await open.click();
+  await expect(tab).toHaveCount(1);
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await expect(editors.getByText("Unread by research", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Agent sessions" }).click();
+  const tree = page.getByRole("tree", { name: "Agent tasks" });
+  await expect(tree.getByText("Running", { exact: true })).toBeVisible();
+  await expect(tree.getByText("Ready to Review", { exact: true })).toHaveCount(0);
+  await page.evaluate(async () => {
+    const storePath = "/src/features/agents/store.ts";
+    const { useAgents } = await import(storePath);
+    const tasks = new Map(useAgents.getState().tasks);
+    tasks.set("t2", {
+      ...useAgents.getState().tasks.get("t2"),
+      status: "needsInput",
+    });
+    useAgents.setState({ tasks });
+  });
+  await expect(tree.getByText("Needs Input", { exact: true })).toBeVisible();
+  await page.evaluate(async () => {
+    const storePath = "/src/features/agents/store.ts";
+    const { useAgents } = await import(storePath);
+    const tasks = new Map(useAgents.getState().tasks);
+    tasks.set("t2", {
+      ...useAgents.getState().tasks.get("t2"),
+      status: "ready",
+    });
+    useAgents.setState({ tasks });
+    const swarmPath = "/src/features/agents/swarm.ts";
+    const { onSwarmEvent, useSwarms } = await import(swarmPath);
+    onSwarmEvent({
+      type: "swarm",
+      swarm: { ...useSwarms.getState().swarms.get("s1"), state: "done" },
+    });
+  });
+  await expect(tree.getByText("Ready to Review", { exact: true })).toBeVisible();
+});
+
+for (const theme of ["light", "dark"] as const) {
+  test(`searches the board, follows member reports and replays mentions in ${theme}`, async ({ page }, info) => {
+    await dockSwarm(page, true);
+    await page.evaluate(async (theme) => {
+      const path = "/src/workbench/theme.ts";
+      await (await import(path)).setTheme(theme);
+    }, theme);
+    if (theme === "dark") await page.setViewportSize({ width: 940, height: 740 });
+    await page.getByRole("button", { name: "Open Swarm", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Swarm", exact: true });
+    await expect(panel.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+    await expect(panel.getByText("Inspect the project", { exact: true })).toBeVisible();
+    await panel.getByRole("tab", { name: /Board/ }).click();
+    const posts = panel.locator("[data-seq]");
+    const search = panel.getByRole("textbox", { name: "Search posts" });
+    await expect(panel.getByText("Unread by coordinator")).toBeVisible();
+    await search.fill("scheduler");
+    await expect(posts).toHaveCount(2);
+    await panel.getByLabel("Filter by sender", { exact: true }).click();
+    await page.getByRole("option", { name: "research", exact: true }).click();
+    await panel.getByLabel("Filter by recipient", { exact: true }).click();
+    await page.getByRole("option", { name: "coordinator", exact: true }).click();
+    await expect(posts).toHaveCount(1);
+    await expect(posts.first()).toHaveAttribute("data-seq", "2");
+    await search.fill("missing phrase");
+    await expect(panel.getByText("No matching posts")).toBeVisible();
+    await panel.getByRole("tab", { name: /Members/ }).click();
+    const members = panel.getByRole("textbox", { name: "Search members" });
+    await members.fill("research");
+    await expect(panel.getByRole("button", { name: "Open conversation with research" })).toBeVisible();
+    await expect(panel.getByRole("button", { name: "Open conversation with coordinator" })).toHaveCount(0);
+    await members.fill("");
+    const removed = panel.getByRole("button", { name: /Removed/ });
+    await expect(removed).toHaveAttribute("aria-expanded", "false");
+    await removed.click();
+    await expect(panel.getByRole("button", { name: "Open conversation with runtime" })).toBeVisible();
+    await removed.click();
+    await expect(panel.getByRole("button", { name: "Open conversation with coordinator" })).toBeVisible();
+    await panel.screenshot({
+      path: info.outputPath("members-" + theme + ".png"),
+    });
+    await panel.getByRole("button", { name: "Show post #2 on board" }).click();
+    await expect(panel.locator('[data-seq="2"]')).toBeFocused();
+    await expect(posts).toHaveCount(3);
+    await panel.screenshot({
+      path: info.outputPath("board-" + theme + ".png"),
+    });
+    await panel.getByRole("tab", { name: "Graph" }).click();
+    await panel.getByRole("button", { name: "Mentions", exact: true }).click();
+    const graph = panel.getByRole("img", { name: "Member mentions" });
+    const timeline = panel.getByRole("slider", { name: "Post timeline" });
+    await expect(timeline).toHaveValue("3");
+    await panel.getByRole("checkbox", { name: "Hide inactive members" }).check();
+    await expect(graph.locator("text").filter({ hasText: "runtime" })).toHaveCount(0);
+    await panel.getByRole("checkbox", { name: "Hide inactive members" }).uncheck();
+    await expect(graph.locator("desc")).toContainText("coordinator → @all (1)");
+    await panel.getByRole("checkbox", { name: "Expand @all" }).check();
+    await expect(graph.locator("desc")).toContainText("coordinator → research (2)");
+    await panel.getByRole("button", { name: "Previous post" }).click();
+    await expect(timeline).toHaveValue("2");
+    await expect(graph.locator("desc")).toContainText("coordinator → research (1)");
+    await panel.getByRole("button", { name: "Play posts" }).click();
+    await expect(timeline).toHaveValue("3");
+    await timeline.focus();
+    await page.keyboard.press("Home");
+    await expect(timeline).toHaveValue("1");
+    await panel.getByRole("button", { name: "Live", exact: true }).click();
+    await expect(timeline).toHaveValue("3");
+    await page.evaluate(async () => {
+      const path = "/src/features/agents/swarm.ts";
+      (await import(path)).onSwarmEvent({
+        type: "swarmPost",
+        swarm: "s1",
+        post: {
+          seq: 4,
+          timeMs: 42,
+          author: "research",
+          mentions: ["coordinator"],
+          text: "@coordinator Checks passed.",
+        },
+      });
+    });
+    await expect(timeline).toHaveValue("4");
+    await panel.screenshot({
+      path: info.outputPath("graph-" + theme + ".png"),
+    });
+    await panel.getByRole("button", { name: "Show post #4 on board" }).click();
+    await expect(panel.locator('[data-seq="4"]')).toBeFocused();
+  });
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`follows tracked tasks through overview, hive and board in ${theme}`, async ({ page }, info) => {
+    await dockSwarm(page, true);
+    await page.evaluate(async (theme) => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(themePath)).setTheme(theme);
+      const path = "/src/features/agents/swarm.ts";
+      const { onSwarmEvent } = await import(path);
+      const report = (seq: number, text: string, workItems: unknown[]) =>
+        onSwarmEvent({
+          type: "swarmPost",
+          swarm: "s1",
+          post: { seq, author: "coordinator", mentions: [], timeMs: seq * 60000, text, workItems },
+        });
+      const audit = {
+        id: "audit",
+        thread: "Runtime",
+        title: "Map scheduler",
+        state: "blocked",
+        owner: "research",
+        waitingOn: "verifier",
+        summary: "Waiting for review",
+      };
+      report(4, "Work assigned", [
+        audit,
+        {
+          id: "check",
+          thread: "Verification",
+          title: "Verify trace",
+          state: "done",
+          owner: "verifier",
+          summary: "Trace verified",
+        },
+      ]);
+      report(5, "**Review** the report. See #2.\n\n- trace\n- `runtime.ts`\n- notes\n- checks\n- follow-up", [
+        { ...audit, state: "inReview", waitingOn: null, summary: "Ready for review" },
+      ]);
+    }, theme);
+    if (theme === "dark") await page.setViewportSize({ width: 940, height: 740 });
+    await page.getByRole("button", { name: "Open Swarm", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Swarm", exact: true });
+    await expect(panel.getByText("1 of 2 tasks done", { exact: false })).toBeVisible();
+    await expect(panel.getByText("In review", { exact: true })).toBeVisible();
+    await panel.screenshot({ path: info.outputPath("overview-" + theme + ".png") });
+    await panel.getByRole("button", { name: "verifier", exact: true }).click();
+    await expect(panel.getByText("1 of 1 tasks done", { exact: false })).toBeVisible();
+    await panel.getByRole("tab", { name: "Graph" }).click();
+    await expect(panel.getByRole("button", { name: "Hive", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await panel.getByRole("button", { name: "Previous post" }).click();
+    await expect(panel.locator("line title").filter({ hasText: "Runtime → Verification" })).toHaveCount(1);
+    await panel.screenshot({ path: info.outputPath("hive-" + theme + ".png") });
+    await panel.getByRole("button", { name: "Next post" }).click();
+    await expect(panel.locator("line title").filter({ hasText: "Runtime → Verification" })).toHaveCount(0);
+    await panel.getByRole("button", { name: "Open thread Runtime" }).click();
+    await expect(panel.getByRole("button", { name: /Runtime.*0\/1/ })).toHaveAttribute("aria-expanded", "true");
+    await panel
+      .getByRole("button", { name: /Map scheduler/ })
+      .last()
+      .click();
+    const row = panel.locator('[data-seq="5"]');
+    await expect(row).toBeFocused();
+    await expect(row.locator("strong").filter({ hasText: "Review" })).toBeVisible();
+    await row.getByRole("button", { name: "Show more" }).click();
+    await expect(row.locator("li").filter({ hasText: "follow-up" })).toBeVisible();
+    await row.getByRole("link", { name: "#2" }).click();
+    await expect(panel.locator('[data-seq="2"]')).toBeFocused();
+  });
+}

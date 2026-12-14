@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "src-tauri"]
+members = ["crates/*", "src-tauri", "mobile"]
 # Plugins and the guest SDK build for wasm32-wasip2 in their own workspaces.
 exclude = ["sdk", "plugins", "vendor"]
 
 [workspace.package]
-version = "0.1.59"
+version = "0.1.60"
 edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0"
@@ -21,6 +21,7 @@ ide-index = { path = "crates/ide-index" }
 ide-syntax = { path = "crates/ide-syntax" }
 ide-search = { path = "crates/ide-search" }
 ide-jsonrpc = { path = "crates/ide-jsonrpc" }
+ide-pair = { path = "crates/ide-pair" }
 ide-lsp = { path = "crates/ide-lsp" }
 ide-dap = { path = "crates/ide-dap" }
 ide-vcs = { path = "crates/ide-vcs" }
@@ -30,6 +31,7 @@ ide-terminal = { path = "crates/ide-terminal" }
 ide-run = { path = "crates/ide-run" }
 ide-workspace = { path = "crates/ide-workspace" }
 ide-sdk = { path = "crates/ide-sdk" }
+ide-android = { path = "crates/ide-android" }
 ide-build = { path = "crates/ide-build" }
 ide-analysis = { path = "crates/ide-analysis" }
 ide-coverage = { path = "crates/ide-coverage" }
@@ -104,6 +106,7 @@ regex-syntax = "0.8"
 regex = "1"
 grep-matcher = "0.1"
 nucleo-matcher = "0.3"
+unicode-segmentation = "1"
 redb = "4"
 tree-sitter = "0.25"
 

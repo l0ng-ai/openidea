@@ -9,7 +9,8 @@ import { displayPath } from "./compareData";
 import { DiffDialogFrame, showFront } from "./diffDialog";
 import { diffInput, withChain, type DiffData, type DiffSide } from "./diffInput";
 import { errorMessage } from "./ops";
-import { compareThreeTexts, ThreePaneDiff } from "./ThreePaneDiff";
+import { compareThreeTexts } from "./ThreePaneDiff";
+import { ThreePaneViewer } from "./ThreePaneViewer";
 import styles from "./ApplyPatch.module.css";
 
 export interface PatchDiffRequest {
@@ -154,7 +155,7 @@ function PatchDiffContent({
         <T>Binary content</T>
       </div>
     );
-  if (content.kind === "conflict") return <ThreePaneDiff path={diff.path} labels={labels} model={model} />;
+  if (content.kind === "conflict") return <ThreePaneViewer path={diff.path} labels={labels} model={model} />;
   if (content.kind === "raw") {
     return (
       <>

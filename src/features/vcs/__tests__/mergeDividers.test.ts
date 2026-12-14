@@ -34,7 +34,9 @@ function divider() {
   return { el, svg: document.createElementNS("http://www.w3.org/2000/svg", "svg") };
 }
 
-const bands = (svg: SVGSVGElement) => [...svg.querySelectorAll(".cm-mergeBand")].map((p) => p.getAttribute("class"));
+const bands = (svg: SVGSVGElement) => [...svg.querySelectorAll(".cm-diffBand")].map((p) => p.getAttribute("class"));
+const midlines = (svg: SVGSVGElement) =>
+  [...svg.querySelectorAll(".cm-diffBandLine")].map((p) => p.getAttribute("class"));
 
 describe("merge dividers", () => {
   // #3876: a band joins each side change to where it lands in the result.
@@ -50,13 +52,30 @@ describe("merge dividers", () => {
     const r = divider();
     drawMergeDivider("left", ours, result, l.el, l.svg);
     drawMergeDivider("right", theirs, result, r.el, r.svg);
-    expect(bands(l.svg)).toEqual(["cm-mergeBand cm-mergeBand-change", "cm-mergeBand cm-mergeBand-conflict"]);
-    expect(bands(r.svg)).toEqual(["cm-mergeBand cm-mergeBand-change", "cm-mergeBand cm-mergeBand-conflict"]);
+    expect(bands(l.svg)).toEqual(["cm-diffBand cm-diffBand-modified", "cm-diffBand cm-diffBand-conflict"]);
+    expect(bands(r.svg)).toEqual(["cm-diffBand cm-diffBand-modified", "cm-diffBand cm-diffBand-conflict"]);
 
     result.dispatch(applyTo(result.state, [0], { type: "accept", side: "left", resolve: true })!);
     drawMergeDivider("left", ours, result, l.el, l.svg);
     drawMergeDivider("right", theirs, result, r.el, r.svg);
-    expect(bands(l.svg)).toEqual(["cm-mergeBand cm-mergeBand-conflict"]);
-    expect(bands(r.svg)).toEqual(["cm-mergeBand cm-mergeBand-change", "cm-mergeBand cm-mergeBand-conflict"]);
+    expect(bands(l.svg)).toEqual(["cm-diffBand cm-diffBand-conflict"]);
+    expect(bands(r.svg)).toEqual(["cm-diffBand cm-diffBand-modified", "cm-diffBand cm-diffBand-conflict"]);
+  });
+
+  // IDEA's DiffDividerDrawUtil fills each band with its change's TextDiffType, as the diff viewer does.
+  it("colours each band and its midline by the type of its change", () => {
+    const base = lines("a", "b", "c", "d", "e", "f", "g", "h", "i");
+    const left = lines("a", "new", "b", "c", "d", "e", "f", "g", "h", "i");
+    const right = lines("a", "b", "c", "e", "f", "G", "h", "i");
+    const start = startMerge(left, base, right);
+    const result = view(start.text, [mergeField.init(() => start.changes)]);
+    const l = divider();
+    const r = divider();
+    drawMergeDivider("left", view(left), result, l.el, l.svg);
+    drawMergeDivider("right", view(right), result, r.el, r.svg);
+    expect(bands(l.svg)).toEqual(["cm-diffBand cm-diffBand-inserted"]);
+    expect(midlines(l.svg)).toEqual(["cm-diffBandLine cm-diffBand-inserted"]);
+    expect(bands(r.svg)).toEqual(["cm-diffBand cm-diffBand-deleted", "cm-diffBand cm-diffBand-modified"]);
+    expect(midlines(r.svg)).toEqual(["cm-diffBandLine cm-diffBand-deleted", "cm-diffBandLine cm-diffBand-modified"]);
   });
 });

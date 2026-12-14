@@ -45,7 +45,8 @@ with tempfile.TemporaryDirectory() as scratch:
         sample = Path(scratch) / "sample"
         cp = os.pathsep.join(jars)
         subprocess.run([tool("javac"), "-encoding", "UTF-8", "-cp", cp, "-d", str(sample),
-                        *(str(root / "tests" / t) for t in ("SampleTest.java", "Junit4SampleTest.java", "ParallelSampleTest.java"))], check=True)
+                        *(str(root / "tests" / t) for t in ("SampleTest.java", "Junit4SampleTest.java", "ParallelSampleTest.java",
+                                                                 "Junit4LiveTest.java", "PlatformLiveTest.java"))], check=True)
         run = subprocess.run([tool("java"), "-cp", os.pathsep.join([str(classes), str(sample), cp]),
                               "ai.openidea.junit.Runner", "sample.SampleTest"], capture_output=True)
         out = run.stdout.decode("utf-8")
@@ -78,6 +79,10 @@ with tempfile.TemporaryDirectory() as scratch:
                                    "-Djunit.jupiter.execution.parallel.mode.default=concurrent",
                                    "-cp", os.pathsep.join([str(classes), str(sample), cp]),
                                    "ai.openidea.junit.Runner", "sample.ParallelSampleTest"], capture_output=True)
+        # A running test's output is reported as it is flushed, not when the test ends (#9145).
+        live = subprocess.run([tool("java"), "-cp", os.pathsep.join([str(classes), str(sample), cp]),
+                               "ai.openidea.junit.Runner", "sample.PlatformLiveTest"], capture_output=True)
+        assert "##teamcity[testStdOut name='prompts' className='sample.PlatformLiveTest' out='Input: ']" in live.stdout.decode(), live.stdout
         summary = parallel.stdout.decode().splitlines()[-1]
         assert summary == "4000 tests completed, 2000 failed", summary
         assert parallel.returncode == 1, parallel.returncode
@@ -104,6 +109,8 @@ with tempfile.TemporaryDirectory() as scratch:
             assert four.returncode == 1, four.returncode
             method = run4("sample.Junit4SampleTest$Params#parameterized").stdout.decode()
             assert method.count("testStarted") == 2 and "other" not in method, method
+            live = run4("sample.Junit4LiveTest").stdout.decode("utf-8")
+            assert f"##teamcity[testStdOut name='printsWhileRunning' className='sample.Junit4LiveTest' out='step 1: started{message_eol}']" in live, live
             single = run4("sample.Junit4SampleTest#passes")
             assert single.returncode == 0 and "1 test completed" in single.stdout.decode(), single.stdout
         print("ok")

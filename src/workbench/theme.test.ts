@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { rememberStartupTheme, STARTUP_THEME_KEY, windowBackgroundColor, windowBackgroundHex } from "./theme";
+import { act, renderHook } from "@testing-library/react";
+import { useProject } from "@/platform/project";
+import {
+  DEFAULT_ACCENT,
+  rememberStartupTheme,
+  STARTUP_THEME_KEY,
+  useApplyTheme,
+  useThemeOverride,
+  windowBackgroundColor,
+  windowBackgroundHex,
+} from "./theme";
 
 const mockFrame = (token: string, resolved = "") =>
   vi
@@ -9,6 +19,39 @@ const mockFrame = (token: string, resolved = "") =>
 afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
+});
+
+it("keeps message buttons on custom accents and restores the theme defaults", () => {
+  const root = document.documentElement;
+  const settings = useProject.getState().settings;
+  const override = useThemeOverride.getState().theme;
+  const attributes = ["data-theme", "data-color-theme", "data-contrast"].map((name) => [name, root.getAttribute(name)]);
+  const properties = ["--accent", "--bg-message-dialog-primary"].map((name) => [
+    name,
+    root.style.getPropertyValue(name),
+  ]);
+  useProject.setState({ settings: { appearance: { theme: "dark", accent: "#24a394" } } });
+  useThemeOverride.setState({ theme: null });
+  const { unmount } = renderHook(() => useApplyTheme());
+  try {
+    expect(root.style.getPropertyValue("--accent")).toBe("#24a394");
+    expect(root.style.getPropertyValue("--bg-message-dialog-primary")).toBe("#24a394");
+    act(() => useProject.setState({ settings: { appearance: { theme: "dark", accent: DEFAULT_ACCENT } } }));
+    expect(root.style.getPropertyValue("--accent")).toBe("");
+    expect(root.style.getPropertyValue("--bg-message-dialog-primary")).toBe("");
+  } finally {
+    unmount();
+    useProject.setState({ settings });
+    useThemeOverride.setState({ theme: override });
+    for (const [name, value] of attributes) {
+      if (value === null) root.removeAttribute(name!);
+      else root.setAttribute(name!, value!);
+    }
+    for (const [name, value] of properties) {
+      if (value) root.style.setProperty(name!, value);
+      else root.style.removeProperty(name!);
+    }
+  }
 });
 
 describe("window background", () => {
