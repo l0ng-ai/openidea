@@ -40,6 +40,7 @@ ide-http = { path = "crates/ide-http" }
 ide-db = { path = "crates/ide-db" }
 ide-web = { path = "crates/ide-web" }
 ide-spell = { path = "crates/ide-spell" }
+ide-ai = { path = "crates/ide-ai" }
 ide-agent = { path = "crates/ide-agent" }
 ide-clipboard = { path = "crates/ide-clipboard" }
 ide-drag-out = { path = "crates/ide-drag-out" }

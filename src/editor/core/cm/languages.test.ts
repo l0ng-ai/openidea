@@ -152,6 +152,38 @@ describe("language modes", () => {
     expect(updateState.sliceDoc(subquery.from, subquery.to)).toBe("SELECT id\n  FROM s");
   });
 
+  it("colours PHP attribute names as Metadata and leaves their arguments alone", async () => {
+    const support = await loadSupport(findLanguageDescription("PHP", "/tmp/palette.php")!);
+    const source = "<?php #[ORM\\Column(length: 50), Id] class A {}";
+    const found: Array<[string, string]> = [];
+    highlightTree(
+      support!.language.parser.parse(source),
+      tagHighlighter([
+        { tag: t.annotation, class: "meta" },
+        { tag: t.namespace, class: "namespace" },
+        { tag: t.number, class: "number" },
+        { tag: [t.punctuation, t.operator], class: "punct" },
+      ]),
+      // A tag set twice (inherited and own) repeats its class.
+      (from, to, style) => found.push([source.slice(from, to), [...new Set(style.split(" "))].join(" ")]),
+    );
+    expect(found).toEqual([
+      ["#[", "meta"],
+      ["ORM", "meta"],
+      ["\\", "meta"],
+      ["Column", "meta"],
+      ["(", "punct"],
+      [":", "punct"],
+      ["50", "number"],
+      [")", "punct"],
+      [",", "punct"],
+      ["Id", "meta"],
+      ["]", "meta"],
+      ["{", "punct"],
+      ["}", "punct"],
+    ]);
+  });
+
   it("distinguishes PHP classes, method declarations and fields for imported schemes", async () => {
     const support = await loadSupport(findLanguageDescription("PHP", "/tmp/palette.php")!);
     const source = "<?php class Palette extends BasePalette { var $name; function example() {} }";

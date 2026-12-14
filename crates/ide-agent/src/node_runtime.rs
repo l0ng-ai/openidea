@@ -16,6 +16,10 @@ pub(crate) fn prepare(
     if !program.is_absolute() {
         return Ok(());
     }
+    #[cfg(windows)]
+    if let Some(resolved) = ide_core::process::resolve_mise_program(program, cwd, env, None) {
+        *program = resolved;
+    }
     let Some(package) = package_bin(program) else { return Ok(()) };
     let Some(requirements) = parse_range(&package.range) else { return Ok(()) };
     let matches = |version: &Version| requirements.iter().any(|range| range.matches(version));

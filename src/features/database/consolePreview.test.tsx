@@ -119,6 +119,50 @@ function makeView(doc: string, anchor: number, head = anchor) {
 /** The text each execution-range box surrounds (jsdom has no layout to draw the boxes in). */
 const bordered = (view: EditorView) => previewRanges(view.state).map((r) => view.state.sliceDoc(r.from, r.to));
 
+it("pairs explicit INSERT columns and VALUES expressions in both directions", async () => {
+  const sql = "insert into a(a1,a2) values(b1,b2); insert into a(a1,a2) values(b3,b4)";
+  const view = makeView(sql, sql.indexOf("a1") + 1);
+  const peers = () => [...view.contentDOM.querySelectorAll(".cm-openidea-db-insert-peer")].map((el) => el.textContent);
+  const move = (word: string) => view.dispatch({ selection: { anchor: sql.indexOf(word) + 1 } });
+  try {
+    expect(peers()).toEqual(["a1", "b1"]);
+    move("b2");
+    expect(peers()).toEqual(["a2", "b2"]);
+    move("b3");
+    expect(peers()).toEqual(["a1", "b3"]);
+    move("values");
+    expect(peers()).toEqual([]);
+    useProject.setState({ settings: { editor: { inlayHints: false } } as never });
+    move("b1");
+    await vi.waitFor(() => expect(view.contentDOM.querySelector(".cm-lsp-inlay-parameter")).toBeNull());
+    expect(peers()).toEqual(["a1", "b1"]);
+    useProject.setState({ settings: { editor: { codeEditing: { highlightUsages: false } } } as never });
+    await vi.waitFor(() => expect(peers()).toEqual([]));
+  } finally {
+    view.destroy();
+  }
+});
+
+it("highlights the same position in each VALUES row without including comments or empty slots", () => {
+  const sql = "INSERT INTO t(id, \"Name\") VALUES (1, 'a,b'), (2, /* lead */ concat('x', f(3,4)) /* tail */), (3, )";
+  const view = makeView(sql, sql.indexOf("Name") + 1);
+  const peers = () => [...view.contentDOM.querySelectorAll(".cm-openidea-db-insert-peer")].map((el) => el.textContent);
+  try {
+    expect(peers()).toEqual(['"Name"', "'a,b'", "concat('x', f(3,4))"]);
+    view.dispatch({ selection: { anchor: sql.indexOf("f(") + 1 } });
+    expect(peers()).toEqual(['"Name"', "concat('x', f(3,4))"]);
+    view.dispatch({ selection: { anchor: sql.indexOf("tail") } });
+    expect(peers()).toEqual([]);
+    view.dispatch({
+      changes: { from: 0, to: sql.length, insert: "INSERT INTO t(x, y) VALUES (a, b)" },
+      selection: { anchor: 14 },
+    });
+    expect(peers()).toEqual(["x", "a"]);
+  } finally {
+    view.destroy();
+  }
+});
+
 it("labels every INSERT expression without changing the SQL or the caret tooltip", async () => {
   const doc = "INSERT INTO users (name, id) VALUES ('a,b', abs(2)), ('张三', 3) RETURNING coalesce(id, 0)";
   const view = makeView(doc, doc.indexOf("abs(2)") + 2);

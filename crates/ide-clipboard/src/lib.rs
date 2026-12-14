@@ -66,6 +66,12 @@ pub fn text() -> Option<String> {
     imp::text()
 }
 
+/// Whether plain text is advertised, without requesting it from the clipboard
+/// owner. Call on the main thread on macOS and Linux.
+pub fn has_text() -> bool {
+    imp::has_text()
+}
+
 /// The clipboard's image as PNG bytes, None when it holds none. Call on the main
 /// thread on macOS.
 #[cfg(any(windows, target_os = "macos"))]
@@ -420,10 +426,14 @@ mod imp {
         image
     }
 
+    pub fn has_text() -> bool {
+        unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 }
+    }
+
     pub fn text() -> Option<String> {
         let _clipboard = lock();
         // Empty rather than None: a None falls back to the WebView, which prompts the user.
-        if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } == 0 {
+        if !has_text() {
             return Some(String::new());
         }
         if !open() {
@@ -757,6 +767,15 @@ mod imp {
         })
     }
 
+    pub fn has_text() -> bool {
+        debug_assert!(MainThreadMarker::new().is_some(), "NSPasteboard access requires the main thread");
+        autoreleasepool(|_| {
+            // SAFETY: the type is an AppKit constant, valid for the process' lifetime.
+            let types = NSArray::from_slice(&[unsafe { NSPasteboardTypeString }]);
+            NSPasteboard::generalPasteboard().availableTypeFromArray(&types).is_some()
+        })
+    }
+
     pub fn text() -> Option<String> {
         debug_assert!(MainThreadMarker::new().is_some(), "NSPasteboard access requires the main thread");
         autoreleasepool(|_| {
@@ -867,6 +886,17 @@ mod imp {
                     name == URI_LIST || name == GNOME_COPIED
                 })
             })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    pub fn has_text() -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).wait_is_text_available()
         }
         #[cfg(not(target_os = "linux"))]
         {

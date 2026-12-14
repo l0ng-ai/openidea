@@ -152,6 +152,18 @@
   position: absolute;
   inset: 0;
 }
+/* The editor's find bar over the pane it searches. */
+.findRow {
+  flex: none;
+  display: flex;
+  background: var(--bg-editor-inline, var(--bg-elev));
+  border-bottom: 1px solid var(--border-editor-tabs, var(--border));
+}
+.findRow > div {
+  flex: 1;
+  min-width: 0;
+  border-bottom: none;
+}
 .pane > :global(.cm-editor) {
   flex: 1;
   min-width: 0;

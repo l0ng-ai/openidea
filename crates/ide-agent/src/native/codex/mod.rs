@@ -88,6 +88,7 @@ pub(crate) async fn discover(
     spec: ProviderSpec,
     cwd: std::path::PathBuf,
 ) -> Result<crate::catalogs::Discovered, String> {
+    let service_model = spec.service.as_ref().map(|s| s.model.clone());
     let spec = tokio::task::spawn_blocking({
         let cwd = cwd.clone();
         move || spec.resolve_for_launch(&cwd).prepare_node(&cwd)
@@ -111,7 +112,7 @@ pub(crate) async fn discover(
         peer.notify("initialized", Value::Null).map_err(|e| e.to_string())?;
         let mut models = list_models(&peer).await.map_err(|e| e.message)?;
         models.retain(|model| !model.hidden);
-        let mut settings = Settings::of(&json!({}), &models);
+        let mut settings = Settings::of(&json!({ "model": service_model }), &models);
         if settings.model.is_empty()
             && let Some(model) = models.first()
         {
@@ -799,6 +800,8 @@ impl CodexShim {
             }
             BuiltinCommand::Logout => {
                 self.call("account/logout", Value::Null).await?;
+                self.state.lock().rate_limits = None;
+                self.emit(session, json!({ "sessionUpdate": crate::LIMITS_UPDATE, "limits": [], "signedOut": true }));
                 self.say(session, "Logged out from Codex account.");
             }
             BuiltinCommand::Goal => self.goal_command(session, &command.rest).await?,

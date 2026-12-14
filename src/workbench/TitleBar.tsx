@@ -322,7 +322,7 @@ function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, Ti
 function CompactTitle({ title }: { title?: string }) {
   const documentTitle = useDocumentTitle();
   return (
-    <span className={styles.compactTitle} {...windowDragRegion}>
+    <span className={styles.compactTitle} {...windowDragRegion} data-toolbar-spacer="">
       {title ?? documentTitle}
     </span>
   );
@@ -388,7 +388,11 @@ export function TitleBar({
       >
         {frameless && <WindowControls side="left" />}
         {showMainMenu && <MainMenu />}
-        {compact ? <CompactTitle title={title} /> : frameless && <div className={styles.drag} {...windowDragRegion} />}
+        {compact ? (
+          <CompactTitle title={title} />
+        ) : (
+          frameless && <div className={styles.drag} {...windowDragRegion} data-toolbar-spacer="" />
+        )}
         {frameless && <WindowControls side="right" />}
       </header>
     );

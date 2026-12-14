@@ -296,16 +296,23 @@ impl ide_jsonrpc::Handler for DiscoveryUpdates {
     }
 }
 
-/// ACP v1 does not give expired session ids their own error code.
+/// Only for `session/resume` of an unused discovery session. claude-agent-acp reports
+/// `Resource not found` for an unpersisted probe. OMP names the session in `data.details`.
 pub(crate) fn session_gone(error: &ide_jsonrpc::RpcError) -> bool {
-    matches!(error, ide_jsonrpc::RpcError::Server { code, message, .. }
-    if matches!(*code, ide_jsonrpc::codes::INVALID_PARAMS | ide_jsonrpc::codes::INTERNAL_ERROR)
-        && {
-            let lower = message.to_ascii_lowercase();
-            lower.contains("unknown session")
-                || lower.contains("session not found")
-                || lower.contains("session is not resumable")
-        })
+    const RESOURCE_NOT_FOUND: i64 = -32002;
+    let ide_jsonrpc::RpcError::Server { code, message, data } = error else {
+        return false;
+    };
+    if *code == RESOURCE_NOT_FOUND {
+        return message.trim().eq_ignore_ascii_case("Resource not found");
+    }
+    if !matches!(*code, ide_jsonrpc::codes::INVALID_PARAMS | ide_jsonrpc::codes::INTERNAL_ERROR) {
+        return false;
+    }
+    let lower = crate::with_details(message.clone(), data.as_ref()).to_ascii_lowercase();
+    lower.contains("unknown session")
+        || lower.contains("session not found")
+        || lower.contains("session is not resumable")
 }
 
 fn discovery_error(error: ide_jsonrpc::RpcError) -> String {

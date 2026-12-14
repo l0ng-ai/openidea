@@ -39,6 +39,7 @@ test("Branch comparison reuses one editor tab and keeps both commit ranges indep
       h.vcs_log_refs = () => ({});
       h.vcs_config_get = () => null;
       h.vcs_commit_files = () => [];
+      h.vcs_diff_revisions = () => [{ path: "src/ledger.ts", kind: "modified", oldPath: null }];
       h.vcs_log_details_batch = ({ revisions }) =>
         (revisions as string[]).map(() => ({ message: "", containingBranches: [], signature: "N" }));
       h.vcs_log = ({ query }) => {
@@ -103,6 +104,13 @@ test("Branch comparison reuses one editor tab and keeps both commit ranges indep
       .getByRole("tab", { name: new RegExp(`^Changes between .*${branch}`) }),
   ).toBeVisible();
   expect(await ipcCalls(page, "window_open_comparison")).toEqual([]);
+  await page.getByRole("tree", { name: "Changed files" }).getByText("ledger.ts").click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(menu.getByRole("menuitem", { name: "Show Diff in a New Tab" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Create Patch…" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Get", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
   await page.getByRole("tablist", { name: "Editor tabs" }).getByRole("button", { name: "Close Tab" }).click();
   await expect(incomingPane).toHaveCount(0);
   await expect(outgoingPane).toHaveCount(0);

@@ -5,6 +5,7 @@ import { resetMermaidForTests } from "../viewers/markdown/mermaid";
 import { hostedSvg } from "../viewers/markdown/diagramHost";
 import { StrictMode } from "react";
 import { registerAction } from "@/platform/actions";
+import * as themeWatch from "@/platform/themeWatch";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import type { SymbolMatch } from "@/platform/ipc";
@@ -313,6 +314,22 @@ it("drops a reply attribute that names another host, so nothing fetches on rende
 });
 
 describe("mermaid diagrams in a reply", () => {
+  it("only starts watching the theme when the reply streams a diagram", async () => {
+    const subscribe = vi.spyOn(themeWatch, "subscribeTheme");
+    const snapshot = vi.spyOn(themeWatch, "themeKey");
+    try {
+      const { rerender } = render(<Markdown text="Result" cwd="/repo" />);
+      expect(subscribe).not.toHaveBeenCalled();
+      expect(snapshot).not.toHaveBeenCalled();
+      rerender(<Markdown text={`Result\n\n${FENCE}`} cwd="/repo" />);
+      expect(subscribe).toHaveBeenCalled();
+      await waitFor(() => expect(mermaid.render).toHaveBeenCalled());
+    } finally {
+      subscribe.mockRestore();
+      snapshot.mockRestore();
+    }
+  });
+
   it.each(["````", "~~~~"])("waits for a matching %s fence even when the partial diagram is valid", async (fence) => {
     const start = `> ${fence}mermaid\n> ${DIAGRAM.replaceAll("\n", "\n> ")}`;
     const reply = (text: string) => <Markdown text={text} streaming cwd="/repo" />;

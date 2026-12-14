@@ -57,6 +57,7 @@ ide-ssh.workspace = true
 ide-remote.workspace = true
 ide-web.workspace = true
 ide-jsonrpc.workspace = true
+ide-ai.workspace = true
 ide-agent.workspace = true
 ide-notebook.workspace = true
 ide-extension.workspace = true
