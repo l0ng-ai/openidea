@@ -156,6 +156,13 @@ jobs:
             var=$(echo "$tool" | tr 'a-z-' 'A-Z_')
             echo "$var=$RUNNER_TEMP/$tool/$tool$ext" >> "$GITHUB_ENV"
           done
+      # The T4 test runs the real `t4` (dotnet-t4); with CI set it fails, not skips, when it is missing.
+      - name: dotnet-t4
+        shell: bash
+        run: |
+          ext=; [ "$RUNNER_OS" = Windows ] && ext=.exe
+          dotnet tool install --tool-path "$RUNNER_TEMP/dotnet-t4" --version 3.0.0 dotnet-t4
+          echo "T4=$RUNNER_TEMP/dotnet-t4/t4$ext" >> "$GITHUB_ENV"
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |

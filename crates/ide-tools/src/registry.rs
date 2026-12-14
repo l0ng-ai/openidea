@@ -1519,6 +1519,18 @@ pub static TOOLS: &[ToolSpec] = &[
         homepage: "https://github.com/icsharpcode/ILSpy",
         needs: &[],
     },
+    // Runs T4 templates (`.tt`) in the Build window (the IDE runs it, not a server).
+    ToolSpec {
+        name: "t4",
+        display: "T4 (dotnet-t4)",
+        kind: Cli,
+        commands: &["t4"],
+        method: Method::DotnetTool { package: "dotnet-t4", prerelease: false, min_sdk: 0 },
+        fallback: None,
+        version: V,
+        homepage: "https://github.com/mono/t4",
+        needs: &[],
+    },
     // Run with Profiler for .NET projects: CPU samples as a speedscope file.
     ToolSpec {
         name: "dotnet-trace",
@@ -1578,6 +1590,7 @@ pub const LANGUAGE_CLIS: &[(&str, &str)] = &[
     ("swiftlint", "Swift"),
     ("csharpier", "C#"),
     ("ilspycmd", "C#"),
+    ("t4", "T4 Template"),
     ("dotnet-trace", "C#"),
     ("dotnet-counters", "C#"),
     ("dotnet-gcdump", "C#"),

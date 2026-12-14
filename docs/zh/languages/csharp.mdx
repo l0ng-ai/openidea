@@ -74,6 +74,12 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 在类型或成员上按 `Enter` 或双击，会打开反编译后的只读 C#，与通过 Go to Definition 打开的类库类型相同。右键菜单中的 **Show IL** 则打开其 IL。两者都由 [ILSpy](https://github.com/icsharpcode/ILSpy) 的 `ilspycmd` 生成，它是一个 .NET 工具（需要 .NET 10 SDK）：首次使用时视图会提示安装，安装后列在 **Settings › Languages & Frameworks › Language Servers** 中。反编译结果按程序集版本缓存，正在进行的反编译可以在状态栏中取消。
 
+## T4 模板
+
+`.tt` 和 `.ttinclude` 文件按 T4 高亮：块外的文本保持原样，`<# … #>` 语句块、`<#= … #>` 表达式块和 `<#+ … #>` 类特性块里按 C# 高亮，`<#@ … #>` 指令显示名称、属性和值。
+
+**Run T4 Template**（`.tt` 文件的编辑器、标签页或 Project 视图右键菜单，以及 **Find Action…**）用 [`t4`](https://github.com/mono/t4)（`dotnet-t4`，MIT）渲染模板，它是一个 .NET 工具：未安装时 IDE 会提示安装，你同意之前不会安装任何东西。输出写在模板旁边，文件名与模板相同，扩展名取自 `<#@ output extension="…" #>` 指令（没有则为 `.txt`），并在编辑器中打开。运行过程显示在 **Build** 工具窗口，模板和 C# 的错误会列出在模板中的行号。模板引用其他文件夹的包含文件时，这些文件里的错误只显示文件名。暂不支持通过项目文件里的 `<Generator>TextTemplatingFileGenerator</Generator>` 运行模板。
+
 ## NuGet 包
 
 **NuGet 包**工具窗口（位于底部）管理一个 .NET 项目的包，项目在其 **.NET 项目** 列表中选择。第一次打开之前，它收在工具窗口栏的“…”菜单里；在 **查找操作…** 中执行 **刷新 NuGet 包** 会打开它并加载包。
