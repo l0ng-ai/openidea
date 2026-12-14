@@ -248,7 +248,7 @@ describe("plugin runConfigTypes integration", () => {
     await waitFor(() => expect(posted.find((m) => m.reply === 1)?.value).toMatchObject({ name: "Tomcat Dev" }));
 
     callFrame(2, "runConfig.setHeight", { height: 520 });
-    await waitFor(() => expect(frame.parentElement?.style.height).toBe("520px"));
+    await waitFor(() => expect(frame.parentElement?.parentElement?.style.height).toBe("520px"));
 
     // Errors block saving once the form changed the configuration (#7708).
     callFrame(30, "runConfig.patch", { patch: { params: { httpPort: "8081" } } });
