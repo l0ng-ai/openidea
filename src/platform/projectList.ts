@@ -3,8 +3,9 @@ import { remoteLocation } from "./remote";
 
 /** Comparison key for local paths: fold Windows separators and the drive-letter case. POSIX paths stay case-sensitive. */
 function historyKey(path: string): string {
-  const folded = path.replace(/\\/g, "/");
-  return /^[A-Za-z]:\//.test(folded) ? folded[0].toLowerCase() + folded.slice(1) : folded;
+  if (!/^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(path)) return path;
+  const folded = path.replaceAll("\\", "/");
+  return /^[A-Za-z]:\//.test(folded) ? folded.charAt(0).toLowerCase() + folded.slice(1) : folded;
 }
 
 /** Open projects can outlive the recent history. Keep their metadata when it is available. */
