@@ -51,6 +51,8 @@ describe("color schemes", () => {
     expect(schemeTokens("dark").get("--syn-php-function-call")).toBe("#56a8f5");
     expect(schemeTokens("light").get("--syn-php-variable")).toBe("#871094");
     expect(schemeTokens("light").get("--syn-php-function-call")).toBe("#00627a");
+    expect(resolvedAttribute("dark", "php.identifier").foreground).toBe("#c77dbb");
+    expect(resolvedAttribute("light", "php.functionCall").foreground).toBe("#00627a");
     const css = readFileSync("src/styles/tokens.css", "utf8");
     expect(css).toMatch(
       /\.cm-editor\[data-language="PHP"\],\s*\.cm-editor \[data-language="PHP"\] \{\s*--syn-variable: var\(--syn-php-variable\);/,
