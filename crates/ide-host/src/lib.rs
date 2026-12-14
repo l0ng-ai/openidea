@@ -22,6 +22,7 @@ mod java_runtime;
 mod kotlin_bridge;
 pub mod mcp;
 pub mod menu;
+mod metals;
 pub mod notebook;
 pub mod ops;
 #[cfg(unix)]

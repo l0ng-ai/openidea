@@ -5,8 +5,8 @@ import { openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, callDesktop, commands } from "@/platform/ipc";
-import { isRemoteWindow, localGlobalSettings } from "@/platform/remote";
-import { validateRemote, sshLabel, type SshConfigValid } from "@/platform/remoteSettings";
+import { sshSessionConfigs, sshSessionName } from "@/platform/sshSessions";
+import { sshLabel, type SshConfigValid } from "@/platform/remoteSettings";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
 import { promptInput } from "@/workbench/inputDialogs";
@@ -24,7 +24,7 @@ export function sessionItems(
     const label = sshLabel(c);
     return {
       id: c.id,
-      label: c.name.trim() || label || c.id,
+      label: sshSessionName(c),
       detail: c.name.trim() && label !== c.name ? label : undefined,
       icon: "terminal",
       disabled: c.host.trim() ? null : tx("No host"),
@@ -136,12 +136,8 @@ export function sessionArg(arg: unknown): { id: string | null; cwd: string | nul
   return { id: typeof id === "string" && id ? id : null, cwd: typeof cwd === "string" && cwd ? cwd : null };
 }
 
-async function sessionConfigs() {
-  return isRemoteWindow() ? validateRemote(await localGlobalSettings()).ssh.configs : workflowSettings().ssh.configs;
-}
-
 export async function startSshSession(id: string, cwd: string | null = null) {
-  const config = (await sessionConfigs()).find((c) => c.id === id);
+  const config = (await sshSessionConfigs()).find((c) => c.id === id);
   if (!config) {
     notifications().notify({
       level: "error",
@@ -152,7 +148,8 @@ export async function startSshSession(id: string, cwd: string | null = null) {
     return;
   }
   await executeAction("terminal.runCommand", {
-    name: config.name.trim() || sshLabel(config) || config.id,
+    name: sshSessionName(config),
+    ssh: true,
     // The session's PTY is opened by the desktop (`ssh_open_terminal` is a desktop command):
     // even in a remote window its input and close must reach the desktop (#9993).
     desktopPty: true,
@@ -162,7 +159,7 @@ export async function startSshSession(id: string, cwd: string | null = null) {
 
 export async function chooseSshSession() {
   const items = sessionItems(
-    await sessionConfigs(),
+    await sshSessionConfigs(),
     (id) => void startSshSession(id),
     () => void executeAction("file.settings", SSH_SETTINGS_PAGE),
   );
