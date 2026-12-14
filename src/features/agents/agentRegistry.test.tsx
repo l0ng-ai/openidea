@@ -14,6 +14,7 @@ import type {
 import { IpcError, commands as ipcCommands } from "@/platform/ipc";
 import * as openUrlMod from "@/platform/openUrl";
 import { disableRemote, enableRemote } from "@/platform/remote";
+import { setMachineRoute } from "@/platform/tauriCore";
 import { usePairedHost } from "@/platform/hostCommands";
 import { ModelServicesPage } from "./ModelServicesPage";
 import { setLocale, tx } from "@/platform/i18n";
@@ -493,6 +494,7 @@ describe("Providers on the phone", () => {
   }
 
   afterEach(() => {
+    setMachineRoute(null);
     usePairedHost.setState(null, true);
     vi.restoreAllMocks();
   });
@@ -502,7 +504,8 @@ describe("Providers on the phone", () => {
       status: "ok",
       data: { revision: "r", services: [], bindings: {} },
     });
-    vi.spyOn(ipcCommands, "agentProviders").mockResolvedValue({ status: "ok", data: [] });
+    const providers = vi.spyOn(ipcCommands, "agentProviders").mockResolvedValue({ status: "ok", data: [] });
+    setMachineRoute(() => null);
     usePairedHost.setState({ host, commands: ["agent_providers"] }, true);
     render(<Providers />);
     expect(
@@ -510,6 +513,10 @@ describe("Providers on the phone", () => {
     ).toBeVisible();
     expect(load).not.toHaveBeenCalled();
 
+    // Recovery clears the session while the phone route remains installed.
+    act(() => usePairedHost.setState(null, true));
+    expect(load).not.toHaveBeenCalled();
+    expect(providers).not.toHaveBeenCalled();
     act(() =>
       usePairedHost.setState(
         {
@@ -526,6 +533,15 @@ describe("Providers on the phone", () => {
     );
     expect(await screen.findByText("No providers")).toBeVisible();
     expect(load).toHaveBeenCalledOnce();
+    expect(providers).toHaveBeenCalledOnce();
+
+    const session = usePairedHost.getState()!;
+    act(() => usePairedHost.setState(null, true));
+    expect(screen.queryByText("No providers")).toBeNull();
+    act(() => usePairedHost.setState({ ...session }, true));
+    expect(await screen.findByText("No providers")).toBeVisible();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(providers).toHaveBeenCalledTimes(2);
   });
 });
 

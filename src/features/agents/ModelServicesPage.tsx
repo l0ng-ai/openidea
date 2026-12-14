@@ -118,12 +118,12 @@ export function ModelServicesPage() {
     if (focus) consume();
   }, [focus, consume]);
   useEffect(() => {
-    if (field.unsupported) return;
+    if (!field.available) return;
     void tauriCommands.providers().then(
       (agents) => setNames(Object.fromEntries(agents.map((a) => ["agent/" + a.id, a.name]))),
       () => {},
     );
-  }, [field.unsupported]);
+  }, [field.available]);
   if (field.unsupported)
     return (
       <EmptyState>
@@ -140,7 +140,7 @@ export function ModelServicesPage() {
         <T>Could not load providers.</T>
       </p>
     );
-  if (!data)
+  if (!field.available || !data)
     return (
       <p>
         <T>Loading…</T>

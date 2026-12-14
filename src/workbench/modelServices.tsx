@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { AiCatalog, AiModel, AiService, AiProtocol, AiSelection } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { usePairedHost } from "@/platform/hostCommands";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { Select } from "@/ui";
 import { useSettingsForm } from "./contributions/settings";
 
@@ -38,7 +39,8 @@ const providerCommands = [
 export function useModelServices(backend: ModelServicesApi | undefined, refresh?: () => Promise<void>) {
   const paired = usePairedHost();
   const unsupported = paired && !providerCommands.every((cmd) => paired.commands.includes(cmd));
-  const api = unsupported ? undefined : backend;
+  // A disconnected phone keeps its route but cannot load again until recovery installs a session.
+  const api = unsupported || (!paired && hasMachineRoute()) ? undefined : backend;
   const [base, setBase] = useState<AiCatalog | null>(null);
   const [error, setError] = useState(false);
   const form = useSettingsForm();
@@ -70,8 +72,8 @@ export function useModelServices(backend: ModelServicesApi | undefined, refresh?
     return () => {
       live = false;
     };
-  }, [api]);
-  return { ...field, error, unsupported: unsupported ? (paired.host ? "server" : "desktop") : null };
+  }, [api, paired]);
+  return { ...field, error, available: !!api, unsupported: unsupported ? (paired.host ? "server" : "desktop") : null };
 }
 
 export function compatibleServices(catalog: AiCatalog, protocols: AiProtocol[]) {
