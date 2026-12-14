@@ -4171,6 +4171,10 @@
   "Use application title as tab name": "Use application title as tab name",
   "When command is running": "When command is running",
   "Horizontal Scrolling": "Horizontal Scrolling",
+  "Sticky Folders": "Sticky Folders",
+  "Show sticky folders while scrolling": "Show sticky folders while scrolling",
+  "Folders that contain the top row stay pinned in the Project view": "Folders that contain the top row stay pinned in the Project view",
+  "Maximum number of folders": "Maximum number of folders",
   "Export Test Results…": "Export Test Results…",
   "Save the test results as an HTML report or IDEA's XML": "Save the test results as an HTML report or IDEA's XML",
   "Export Test Results": "Export Test Results",
@@ -4573,6 +4577,11 @@
   "dprint formatting failed": "dprint formatting failed",
   "dprint formatting timed out": "dprint formatting timed out",
   "Loading preview…": "Loading preview…",
+  "Preview isn't available for this action": "Preview isn't available for this action",
+  "No changes in this file": "No changes in this file",
+  "Could not load the preview": "Could not load the preview",
+  "Also changes 1 other file": "Also changes 1 other file",
+  "Also changes {others} other files": "Also changes {others} other files",
   "Left": "Left",
   "Result": "Result",
   "Function '{name}' is declared but never defined": "Function '{name}' is declared but never defined",
@@ -6793,5 +6802,7 @@
   "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json is not a valid package manifest",
   "This is not a Unity project": "This is not a Unity project",
   "Save Packages/manifest.json first, then try again.": "Save Packages/manifest.json first, then try again.",
-  "Refresh Comparison": "Refresh Comparison"
+  "Refresh Comparison": "Refresh Comparison",
+  "Bold underscored": "Bold underscored",
+  "Dotted line": "Dotted line"
 }
