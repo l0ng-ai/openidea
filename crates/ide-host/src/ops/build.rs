@@ -102,6 +102,12 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
     for g in &mut model.gradle {
         g.command = ide_sdk::apply::gradle_command(root, &root.join(&g.dir), settings).to_string_lossy().into_owned();
         g.env = ide_sdk::apply::gradle_build_env(root, &root.join(&g.dir), &g.command, settings, g.java_version);
+        // A build outside the project folder doesn't get the project's environment by its folder.
+        if !root.join(&g.dir).starts_with(root) {
+            for (name, value) in ide_core::project_env::android_vars(root) {
+                g.env.entry(name.into()).or_insert_with(|| value.to_string_lossy().into_owned());
+            }
+        }
     }
     // A failed sync of a project no installed JDK can build says so first (with a Download JDK action).
     let missing = |release: Option<u32>| match jdk {
@@ -406,6 +412,28 @@ pub struct CMakeProfileList {
     pub presets_error: Option<String>,
 }
 
+/// The Android modules of the last Gradle sync with their build variants, for the Build Variant
+/// chooser and the Android run / test configurations. Reading the sync's cache runs nothing.
+#[command(trust = always)]
+pub async fn android_modules(host: &Host, window: &str) -> IdeResult<Vec<ide_build::android::AndroidModule>> {
+    let project = host.project(window)?;
+    let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
+    blocking(move || Ok(ide_build::android_modules(&root, &cache, &settings))).await
+}
+
+/// The project's Android SDK and what it lacks (Settings › Languages & Frameworks › Android).
+/// Only reads files.
+#[command(trust = always)]
+pub async fn android_sdk_status(host: &Host, window: &str) -> IdeResult<crate::android_env::AndroidSdkStatus> {
+    let project = host.project(window)?;
+    blocking(move || {
+        // An `.envrc` still loading may name the SDK.
+        ide_core::project_env::wait(&project.root, &ide_core::CancellationToken::new());
+        Ok(crate::android_env::status(&project))
+    })
+    .await
+}
+
 /// Reading the profiles runs nothing, so an untrusted project lists them too.
 #[command(trust = always)]
 pub async fn cmake_profiles(host: &Host, window: &str) -> IdeResult<CMakeProfileList> {
@@ -629,7 +657,9 @@ fn linked_gradle_paths(
 async fn set_gradle_projects(host: &Host, window: &str, paths: Vec<String>, link: bool) -> IdeResult<BuildModel> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    blocking(move || {
+    let p = project.clone();
+    let (model, android_changed) = blocking(move || {
+        let project = p;
         if ide_workspace::workspace::Workspace::load(&project.root)?.is_some() {
             return Err(IdeError::invalid("Open a workspace member as a project to link Gradle builds"));
         }
@@ -638,13 +668,18 @@ async fn set_gradle_projects(host: &Host, window: &str, paths: Vec<String>, link
         let key = "languages.java.gradle.linkedProjects";
         let settings =
             project.settings.set(ide_workspace::settings::SettingsScope::Project, key, serde_json::json!(linked))?;
+        let android_changed = crate::android_env::apply(&project);
         project.refresh_index_scope();
         project.lsp.reconfigure_soon();
         project.sink.emit(IdeEvent::SettingsChanged { key: key.into() });
         project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
-        Ok::<BuildModel, IdeError>(load(&project.root, &project.build_cache_dir(), &settings))
+        Ok::<_, IdeError>((load(&project.root, &project.build_cache_dir(), &settings), android_changed))
     })
-    .await
+    .await?;
+    if android_changed {
+        crate::android_env::restart_servers(&project).await;
+    }
+    Ok(model)
 }
 
 #[command(trust = trusted)]
@@ -710,7 +745,17 @@ pub async fn build_sync(
     let bridge_profiles = profiles.clone();
     let p = project.clone();
     let config = host.config_dir.clone();
+    let runtime = host.runtime.clone();
     let result = blocking(move || {
+        // AGP needs the SDK to configure the build: one that changed since the project opened
+        // (a build just linked, a new `local.properties`) counts for this sync already.
+        // The language servers follow at once, however the sync ends.
+        if tool == BuildTool::Gradle && crate::android_env::apply_before_sync(&p) {
+            // So does the settings page, which shows the SDK in use.
+            p.sink.emit(IdeEvent::AndroidSdkChanged { root: p.root.clone().into() });
+            let p = p.clone();
+            runtime.spawn(async move { crate::android_env::restart_servers(&p).await });
+        }
         let selected = workspace::selected_scopes(&p, &config, tool, build_dir.as_deref())?;
         if selected.is_empty() {
             return Err(IdeError::not_found("Build project is no longer linked"));
@@ -793,6 +838,10 @@ pub async fn build_sync(
         let p = project.clone();
         tokio::task::spawn_blocking(move || p.refresh_repositories());
         project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+        if tool == BuildTool::Gradle {
+            let p = project.clone();
+            tokio::spawn(async move { crate::android_env::after_gradle_sync(&p).await });
+        }
         if tool == BuildTool::Maven
             && model.maven.is_some()
             && let Some(bridge) = &project.kotlin_bridge
@@ -2603,6 +2652,8 @@ mod maven_completion_tests {
 
 ide_command::domain!(
     build:
+    android_modules,
+    android_sdk_status,
     build_compile_file,
     build_dotnet_command,
     build_dotnet_ef,

@@ -65,3 +65,38 @@ it.each([
     }
   },
 );
+
+it.each([false, true])("follows the active spelling of a shared document (full path=%s)", async (fullPath) => {
+  const backend = createMemoryBackend({ "/p/real.ts": "shared" });
+  const open = backend.open.bind(backend);
+  vi.spyOn(backend, "open").mockImplementation((path) => open(path === "/p/link.ts" ? "/p/real.ts" : path));
+  const controller = new EditorController(backend);
+  const original = useProject.getState();
+  const title = document.title;
+  useProject.setState({ project: null, settings: { appearance: { fullPathInTitle: fullPath } } });
+  controller.start();
+  const desktop = vi.spyOn(ipc, "isTauri").mockReturnValueOnce(true);
+  const dispose = installWindowTitle();
+  desktop.mockRestore();
+  try {
+    const show = async (name: string) => {
+      await controller.openFile("/p/" + name, { focus: false });
+      const slot = controller.activeSlot!;
+      if (!slot.view) slot.mount(document.createElement("div"));
+      controller.onMounted(slot);
+      const expected = fullPath ? "/p/" + name : name;
+      expect(document.title).toBe(expected);
+      expect(setTitle).toHaveBeenLastCalledWith(expected);
+      expect(slot.ctx.path).toBe("/p/real.ts");
+    };
+    await show("real.ts");
+    await show("link.ts");
+    await show("real.ts");
+  } finally {
+    dispose();
+    controller.stop();
+    useProject.setState(original, true);
+    document.title = title;
+    vi.clearAllMocks();
+  }
+});
