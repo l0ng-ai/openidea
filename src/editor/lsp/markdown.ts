@@ -227,8 +227,9 @@ export function sourceLink(href: string): { path: string; line: number; col: num
     } catch {
       return null;
     }
-    // A Windows drive letter stays a path: the leading slash of the URL path is not part of it.
-    const path = decodeURIComponent(url.pathname).replace(/^\/(?=[a-z]:[\\/])/i, "");
+    // The slash before a drive belongs to the URL. Decoded separators can also be backslashes.
+    const decoded = decodeURIComponent(url.pathname);
+    const path = /^\/[a-z]:[\\/]/i.test(decoded) ? decoded.slice(1).replaceAll("\\", "/") : decoded;
     // Documentation is text someone else wrote.
     if (onOtherShare(path, useProject.getState().project?.root ?? "")) return null;
     // typescript-language-server encodes the comma (`#L20%2C3`).

@@ -100,6 +100,15 @@ describe("sourceLink", () => {
     });
   });
 
+  it("normalizes encoded Windows separators in drive links", () => {
+    project("C:/repo");
+    expect(sourceLink("file:///C%3A%5Crepo%5Cmy%20file.ts#L2")).toEqual({
+      path: "C:/repo/my file.ts",
+      line: 1,
+      col: 0,
+    });
+  });
+
   it("names no share the project is not on", () => {
     for (const root of ["C:/repo", "//nas/work/app", null]) {
       project(root);
