@@ -131,7 +131,6 @@ export function activate(): () => void {
         if (phoneServes("agent_subscribe") || phoneServes("agent_subscribe_mobile")) await connect(signal);
       },
     }),
-    installReadAloud(),
     registerRunningAgentTasksProvider({
       running: activeAgentTasks,
       setAutoResumeOnce,
@@ -622,6 +621,11 @@ export function activate(): () => void {
       },
     ]),
   ];
+  try {
+    disposers.push(installReadAloud());
+  } catch (error) {
+    console.warn("Read Aloud unavailable", error);
+  }
   provideAgentsService({ openTaskWithPrompt });
   return () => {
     provideAgentsService(undefined);

@@ -4278,6 +4278,11 @@ export type AgentLimit = {
 	resetsMs: number | null,
 };
 
+/**  Payload delivered to `agent-limits-changed` event subscribers (API 1.24). */
+export type AgentLimitsChangedEvent = {
+	provider: string,
+};
+
 /**  Output and completion of an interactive sign-in PTY started by the IDE. */
 export type AgentLoginEvent = { type: "output"; data: string } | { type: "exited"; code: number | null };
 
@@ -6083,6 +6088,10 @@ export type AppearanceSettings_Deserialize = {
 	compactMode?: boolean,
 	/**  IDEA "Use smaller indents in trees": tool window trees indent less per level. */
 	smallTreeIndents?: boolean,
+	/**  Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling. */
+	treeStickyScroll?: boolean,
+	/**  Most folders the sticky stack holds (1-20). */
+	treeStickyScrollMaxRows?: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling?: boolean,
 	fullPathInTitle?: boolean,
@@ -6173,6 +6182,10 @@ export type AppearanceSettings_Serialize = {
 	compactMode: boolean,
 	/**  IDEA "Use smaller indents in trees": tool window trees indent less per level. */
 	smallTreeIndents: boolean,
+	/**  Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling. */
+	treeStickyScroll: boolean,
+	/**  Most folders the sticky stack holds (1-20). */
+	treeStickyScrollMaxRows: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling: boolean,
 	fullPathInTitle: boolean,
@@ -10529,7 +10542,12 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
  *  A Java debug session redefined classes through HotSwap (API 1.23):
  *  JSON `{session, config, classes, error}` (`Event::Other`).
  */
-"java-classes-redefined" | "scheduled" | 
+"java-classes-redefined" | 
+/**
+ *  An agent provider's cached usage limits changed or were cleared (API 1.24):
+ *  JSON `{provider}` (`Event::Other`, requires `agents.limits`).
+ */
+"agent-limits-changed" | "scheduled" | 
 /**  A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing. */
 "timer";
 
@@ -15526,8 +15544,8 @@ export type PatchSource =
 { from: "staging"; entries: StagingPatchEntry[]; reverse: boolean } | 
 /**  Changes made by these commits (oldest first). */
 { from: "commits"; commits: string[]; reverse: boolean } | 
-/**  Selected files between two revisions, including both paths of a rename. */
-{ from: "revisions"; before: string; after: string; paths: string[] };
+/**  Selected files between revisions. A null endpoint denotes the working tree. */
+{ from: "revisions"; before: string | null; after: string | null; paths: string[] };
 
 export type PatchTarget = "project" | "repository";
 
@@ -19025,6 +19043,8 @@ export type StackFrame_Deserialize = {
 	missingSource?: string | null,
 	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */
 	module?: string | null,
+	/**  The adapter supplied this file through DAP `source`. Open it read-only. */
+	adapterSource?: boolean,
 	/**  `path` is C# ILSpy decompiled from `module` (a read-only cache file). */
 	decompiled?: boolean,
 };
@@ -19048,6 +19068,8 @@ export type StackFrame_Serialize = {
 	missingSource?: string | null,
 	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */
 	module?: string | null,
+	/**  The adapter supplied this file through DAP `source`. Open it read-only. */
+	adapterSource?: boolean,
 	/**  `path` is C# ILSpy decompiled from `module` (a read-only cache file). */
 	decompiled?: boolean,
 };
@@ -20086,7 +20108,7 @@ export type TextAttributesOverride_Deserialize = {
 	background?: string | null,
 	bold?: boolean | null,
 	italic?: boolean | null,
-	/**  `underline` | `wave` | `strikeout` | `none`. */
+	/**  `underline` | `boldUnderline` | `boldDotted` | `wave` | `strikeout` | `none`. */
 	effect?: string | null,
 	effectColor?: string | null,
 	/**  IDEA's `ERROR_STRIPE_COLOR`: the diff overview-lane marker of a change type. */
@@ -20099,7 +20121,7 @@ export type TextAttributesOverride_Serialize = {
 	background?: string | null,
 	bold?: boolean | null,
 	italic?: boolean | null,
-	/**  `underline` | `wave` | `strikeout` | `none`. */
+	/**  `underline` | `boldUnderline` | `boldDotted` | `wave` | `strikeout` | `none`. */
 	effect?: string | null,
 	effectColor?: string | null,
 	/**  IDEA's `ERROR_STRIPE_COLOR`: the diff overview-lane marker of a change type. */
@@ -21047,7 +21069,9 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
 	ok: boolean,
 } } | 
 /**  A Java debug session redefined classes through HotSwap (API 1.23). */
-{ kind: "javaClassesRedefined"; value: JavaClassesRedefined } | { kind: "scheduled" } | 
+{ kind: "javaClassesRedefined"; value: JavaClassesRedefined } | 
+/**  An agent provider's cached usage limits changed or were cleared (API 1.24). */
+{ kind: "agentLimitsChanged"; value: AgentLimitsChangedEvent } | { kind: "scheduled" } | 
 /**  A timer this plugin set with `events.schedule` fired (API 1.21): its id. */
 { kind: "timer"; value: string };
 

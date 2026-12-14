@@ -1,4 +1,14 @@
 {
+  "Search Options": "Search Options",
+  "Terminal Keys": "Terminal Keys",
+  "Send Terminal Key": "Send Terminal Key",
+  "Left Arrow": "Left Arrow",
+  "Right Arrow": "Right Arrow",
+  "Down Arrow": "Down Arrow",
+  "Up Arrow": "Up Arrow",
+  "Esc": "Esc",
+  "Ctrl+C": "Ctrl+C",
+  "Tab": "Tab",
   "Go to Related Rows": "Go to Related Rows",
   "Referenced Rows": "Referenced Rows",
   "Referencing Rows": "Referencing Rows",
@@ -4171,6 +4181,10 @@
   "Use application title as tab name": "Use application title as tab name",
   "When command is running": "When command is running",
   "Horizontal Scrolling": "Horizontal Scrolling",
+  "Sticky Folders": "Sticky Folders",
+  "Show sticky folders while scrolling": "Show sticky folders while scrolling",
+  "Folders that contain the top row stay pinned in the Project view": "Folders that contain the top row stay pinned in the Project view",
+  "Maximum number of folders": "Maximum number of folders",
   "Export Test Results…": "Export Test Results…",
   "Save the test results as an HTML report or IDEA's XML": "Save the test results as an HTML report or IDEA's XML",
   "Export Test Results": "Export Test Results",
@@ -6087,6 +6101,7 @@
   "This build of {display} has expired and stops working soon. Install the latest release for the IDE? It is used instead of {path}.": "This build of {display} has expired and stops working soon. Install the latest release for the IDE? It is used instead of {path}.",
   "Query language server symbol definitions, types, references and outlines in trusted projects": "Query language server symbol definitions, types, references and outlines in trusted projects",
   "Read stdout and stderr output from Run and Debug consoles in trusted projects": "Read stdout and stderr output from Run and Debug consoles in trusted projects",
+  "Read usage limits reported by configured agents": "Read usage limits reported by configured agents",
   "Visual Studio": "Visual Studio",
   "Installation": "Installation",
   "Host architecture": "Host architecture",
@@ -6798,5 +6813,7 @@
   "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json is not a valid package manifest",
   "This is not a Unity project": "This is not a Unity project",
   "Save Packages/manifest.json first, then try again.": "Save Packages/manifest.json first, then try again.",
-  "Refresh Comparison": "Refresh Comparison"
+  "Refresh Comparison": "Refresh Comparison",
+  "Bold underscored": "Bold underscored",
+  "Dotted line": "Dotted line"
 }

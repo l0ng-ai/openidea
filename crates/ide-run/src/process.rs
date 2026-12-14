@@ -585,6 +585,18 @@ impl ProcessManager {
             if extras.emulate_terminal { None } else { match_console_encoding(&mut inv, &mut env, config, options) };
         let temp = shorten_java(&mut inv, config, &cwd)?;
         sh_for_unexecutable(&mut inv);
+        #[cfg(windows)]
+        if !env.clear && !inv.shell && !options.plugin_authorized && approved.is_none() {
+            let mut command = Command::new(&inv.program);
+            command.current_dir(&cwd).envs(&env.vars);
+            if let Some((program, expanded)) = ide_core::process::resolve_mise_shim(&command, None) {
+                inv.program = program;
+                for (key, value) in expanded {
+                    env.vars.retain(|k, _| !k.eq_ignore_ascii_case(&key));
+                    env.vars.insert(key, value);
+                }
+            }
+        }
         if extras.emulate_terminal && followup.is_some() {
             return Err(IdeError::invalid("Go build and run requires the output console"));
         }
@@ -1239,7 +1251,12 @@ fn run_followup(
 }
 
 pub(crate) fn configure_environment(command: &mut Command, root: &Path, config: &RunConfig) -> IdeResult<()> {
-    apply_env(command, &launch_env(root, config)?);
+    let env = launch_env(root, config)?;
+    apply_env(command, &env);
+    #[cfg(windows)]
+    if !env.clear {
+        ide_core::process::prepare_tool(command, None);
+    }
     Ok(())
 }
 

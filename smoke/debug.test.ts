@@ -14,6 +14,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -46,7 +47,9 @@ import {
   rootOf,
   selectSession,
   sessionSupports,
+  startSession,
   useDebug,
+  useExecutionPoint,
 } from "@/features/debugger/state";
 import { activate as activateRun } from "@/features/run";
 import { resetRuns, useRun } from "@/features/run/store";
@@ -697,8 +700,53 @@ async function traceStream(language: string, t: NonNullable<Case["streamTrace"]>
   ]);
 }
 
+/** A breakpoint in a dependency source already opened outside the project (#10024). */
+async function javaLibraryBreakpoint() {
+  const root = await open({
+    ...CASES["java-analyzer"]!,
+    setup: (root) => {
+      const src = join(root, "src/main/java/com/example/orders");
+      const classes = join(base, "classes");
+      const jar = join(root, "orders.jar");
+      const jdkTool = (name: string) => (process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin", name) : name);
+      for (const file of ["Order.java", "OrderBook.java"]) renameSync(join(src, file), join(base, file));
+      execFileSync(jdkTool("javac"), ["-g", "-d", classes, join(base, "Order.java"), join(base, "OrderBook.java")]);
+      execFileSync(jdkTool("jar"), ["cf", jar, "-C", classes, "."]);
+      execFileSync(jdkTool("javac"), ["-g", "-cp", jar, "-d", join(root, "target/classes"), join(src, "App.java")]);
+    },
+  });
+  await install("java-analyzer");
+  const path = join(base, "OrderBook.java");
+  const line = lineOf(path, "Order order = new Order");
+  addBreakpoint(path, line);
+  await flushBreakpoints();
+  await startSession({
+    name: "Orders",
+    adapter: "java-analyzer",
+    request: "launch",
+    cwd: root,
+    program: null,
+    args: [],
+    env: {},
+    extraJson: JSON.stringify({
+      projectRoot: root,
+      mainClass: "com.example.orders.App",
+      classPaths: [join(root, "target/classes"), join(root, "orders.jar")],
+    }),
+  });
+  const session = await until("library breakpoint", pausedOrEnded);
+  expect(session.frames[0], shown()).toMatchObject({ path, line });
+  expect(useExecutionPoint.getState()).toMatchObject({ path, line, top: true });
+  const stops = useDebug.getState().stopSeq;
+  await executeAction("debug.stepOver");
+  await until("library step", stoppedAfter(stops));
+  expect(useExecutionPoint.getState()).toMatchObject({ path, line: line + 1, top: true });
+  await executeAction("debug.stop");
+}
+
 /** More of a language's debugging, each with a project of its own (CI runs one test per language). */
 const MORE: Record<string, Array<() => Promise<void>>> = {
+  "java-analyzer": [javaLibraryBreakpoint],
   typescript: [() => nodeReconnect(true), () => nodeReconnect(false)],
   csharp: [() => dotnetExternalCode(true), () => dotnetExternalCode(false), dotnetExceptionTypes],
 };

@@ -2650,6 +2650,34 @@ fn clear_stashes_keeps_working_tree_and_index() {
 }
 
 #[test]
+fn comparison_patch_uses_the_selected_revision_and_working_tree_in_either_direction() {
+    let fx = Fixture::new();
+    fx.write("old.txt", "branch\n");
+    fx.write("other.txt", "unchanged\n");
+    let branch = fx.commit_all("branch");
+    fx.write("old.txt", "head\n");
+    fx.commit_all("head");
+    fx.git(&["mv", "old.txt", "new.txt"]);
+    fx.write("new.txt", "branch\n");
+    fx.write("other.txt", "unselected\n");
+
+    let repo = fx.repo();
+    let paths = [PathBuf::from("old.txt"), PathBuf::from("new.txt")];
+    let patch = repo.create_comparison_patch(Some(&branch), None, &paths).unwrap();
+    assert!(patch.contains("rename from old.txt\nrename to new.txt"), "{patch}");
+    assert!(!patch.contains("other.txt"));
+    let reverse = repo.create_comparison_patch(None, Some(&branch), &paths).unwrap();
+    assert!(reverse.contains("rename from new.txt\nrename to old.txt"), "{reverse}");
+    assert_eq!(fx.git(&["show", ":new.txt"]), "head");
+    assert!(repo.create_comparison_patch(None, None, &paths).is_err());
+
+    fx.write("extra.txt", "untracked\n");
+    let extra = repo.create_comparison_patch(Some(&branch), None, &[PathBuf::from("extra.txt")]).unwrap();
+    assert!(extra.contains("+untracked"), "{extra}");
+    assert!(fx.git(&["ls-files", "extra.txt"]).is_empty());
+}
+
+#[test]
 fn revision_patch_applies_only_the_selected_paths() {
     let fx = Fixture::new();
     let literal = "note [1].txt";

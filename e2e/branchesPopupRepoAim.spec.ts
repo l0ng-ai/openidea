@@ -130,3 +130,22 @@ test("a repository's branch list resizes by its corner and reopens at that size 
   expect(reopened.width).toBeCloseTo(grown.width, 0);
   expect(reopened.height).toBeCloseTo(grown.height, 0);
 });
+
+test.describe("phone repositories", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 667 } });
+
+  test("tapping a repository opens its branches and Back returns one level", async ({ page }) => {
+    await page.goto("/");
+    await page.locator("[data-mobile-shell]").waitFor();
+    const list = await openBranches(page);
+    await list.locator("[data-row-key^='repo:']").first().tap();
+    const repo = page.getByRole("dialog", { name: "Branches of tools" });
+    await repo.getByText("only-tools", { exact: true }).tap();
+    const actions = page.locator('[data-phone-sheet="bottom"]');
+    await expect(actions.getByRole("menuitem", { name: "Checkout", exact: true })).toBeInViewport({ ratio: 1 });
+    await actions.getByRole("button", { name: "Back" }).tap();
+    await repo.getByRole("button", { name: "Back" }).tap();
+    await expect(repo).toBeHidden();
+    await expect(list).toBeInViewport();
+  });
+});
