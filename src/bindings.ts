@@ -20988,6 +20988,7 @@ export type WebTabPatch = {
 	iconData: string | null,
 	params: string | null,
 	badge: TabBadge | null,
+	badgeText?: string | null,
 	badgeTooltip: string | null,
 };
 

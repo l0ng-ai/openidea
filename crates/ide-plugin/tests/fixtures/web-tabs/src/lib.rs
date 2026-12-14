@@ -100,6 +100,29 @@ impl Plugin for WebTabsFixture {
                 host::update_web_tab("conversation", key, &WebTabPatch { icon, icon_data, ..WebTabPatch::default() })?;
                 Ok(None)
             }
+            "set-badge" => {
+                let mut parts = arg.splitn(4, '|');
+                let key = parts.next().unwrap_or("ch:general");
+                let tone = match parts.next().unwrap_or("accent") {
+                    "none" => TabBadge::None,
+                    "neutral" => TabBadge::Neutral,
+                    "accent" => TabBadge::Accent,
+                    "warning" => TabBadge::Warning,
+                    "danger" => TabBadge::Danger,
+                    "success" => TabBadge::Success,
+                    _ => TabBadge::Accent,
+                };
+                let text = match parts.next() {
+                    None | Some("-") => None,
+                    Some(v) => Some(v),
+                };
+                let tooltip = match parts.next() {
+                    None | Some("-") => None,
+                    Some(v) => Some(v),
+                };
+                host::set_web_tab_badge("conversation", key, tone, text, tooltip)?;
+                Ok(None)
+            }
             "close" => {
                 host::close_web_tab("conversation", arg)?;
                 Ok(None)
