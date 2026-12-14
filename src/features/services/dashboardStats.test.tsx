@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useKeymap } from "@/platform/keymap";
 import type { DockerContainer, DockerContainerStats, DockerSnapshot, DockerVolume } from "@/platform/ipc";
 import { closeChangeLimitsDialog, DevContainerLimitsDialogHost } from "@/features/remote-dev/ChangeLimitsDialog";
 import { ToolWindowShownProvider } from "@/workbench/contributions";
@@ -104,6 +105,38 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it("labels both Compose menus with the local F4 fallback or the active shortcut override", () => {
+  const initial = useKeymap.getState();
+  const parent = "view.jumpToSource";
+  const child = "docker.jumpToSource";
+  const shortcuts = () =>
+    [
+      nodeMenu({ conn: "default", node: { kind: "container", key: "db", container: runningContainer } }),
+      nodeMenu({
+        conn: "default",
+        node: { kind: "compose", key: "shop", project: "shop", containers: [runningContainer] },
+      }),
+    ].map((items) => {
+      const item = items.find((i) => "label" in i && i.label === "Jump to Source");
+      expect(item).toBeDefined();
+      return item && "shortcut" in item ? item.shortcut : undefined;
+    });
+  try {
+    useKeymap.setState({ preset: "eclipse-windows", overrides: {} });
+    expect(shortcuts()).toEqual(["F4", "F4"]);
+    useKeymap.setState({ overrides: { [parent]: ["F9"] } });
+    expect(shortcuts()).toEqual(["F9", "F9"]);
+    useKeymap.setState({ overrides: { [parent]: ["F9"], [child]: ["F10"] } });
+    expect(shortcuts()).toEqual(["F10", "F10"]);
+    useKeymap.setState({ overrides: { [parent]: [] } });
+    expect(shortcuts()).toEqual([undefined, undefined]);
+    useKeymap.setState({ overrides: { [parent]: ["F9"], [child]: [] } });
+    expect(shortcuts()).toEqual([undefined, undefined]);
+  } finally {
+    useKeymap.setState(initial);
+  }
 });
 
 describe("live container stats polling", () => {

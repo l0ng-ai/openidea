@@ -21,6 +21,7 @@ import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSe
 import { FormGroup, GlobListEditor, Row, Section, Select, Toggle, type RowProps } from "../components/Form";
 import { choosePath } from "@/platform/choosePath";
 import { usePageContext, useSetting } from "../components/context";
+import { PageLink } from "../pages/workflowControls";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
 import { isMavenThreadCount } from "./mavenThreads";
 import { MavenSettingsFields } from "./MavenSettingsFields";
@@ -248,6 +249,9 @@ export function PhpPage() {
             aria-label="Reformat with"
           />
         </FieldRow>
+        <PageLink page="editor.colorScheme.php">
+          <T>Configure PHP colors…</T>
+        </PageLink>
         <Row
           label="Include paths"
           stacked
@@ -578,6 +582,22 @@ export function JavaPage() {
 
 // ---------------------------------------------------------------------------
 // Build Tools › Gradle / Maven
+
+export function SbtPage() {
+  return (
+    <FormGroup className={styles.toolchainSettings}>
+      <Section stackFields>
+        <PathInput
+          k="languages.sbt.home"
+          label="sbt home"
+          placeholder="Auto (sbt script of the build, else sbt on PATH)"
+          title="Select sbt Home Directory"
+          hint="The sbt installation, or its sbt script, used for Reload, builds and run configurations. Empty uses the build's own sbt script, else sbt on PATH."
+        />
+      </Section>
+    </FormGroup>
+  );
+}
 
 export function GradlePage() {
   const [distribution, setDistribution] = useSetting<string>("languages.java.gradle.distribution");

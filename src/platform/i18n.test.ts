@@ -323,6 +323,10 @@ describe("catalogs", () => {
     "fillfactor=70, autovacuum_enabled=false",
     // The placeholder of an Xcode run configuration's project or workspace field.
     "App.xcodeproj",
+    // An AVD's Android API level in the run device chooser, as Android Studio shows it in every locale.
+    "API {level}",
+    // A device connected over wireless debugging, the same word in Chinese, Japanese and Korean.
+    "Wi-Fi",
     // The Swift settings field naming the Xcode a project uses.
     "Xcode",
     // The Android settings page, named after the platform as in Android Studio.
@@ -361,6 +365,7 @@ describe("catalogs", () => {
     // The character set's name, as the Memory View's text column header.
     "ASCII",
     "ID:",
+    "Perforce",
     "Code Vision",
     "JUnit",
     "HotSwap",
@@ -450,6 +455,8 @@ describe("catalogs", () => {
     "add",
     // Protocol acronym used as the Settings › Agents › MCP page title.
     "MCP",
+    // Example URL placeholder for Settings › Tools › Mobile Pairing › Relay URLs.
+    "https://relay.example:3340",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

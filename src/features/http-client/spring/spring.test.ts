@@ -230,7 +230,9 @@ describe("non-controllers", () => {
     expect(springControllers("class A {}")).toEqual([]);
     expect(
       springControllers('@FeignClient interface C { @GetMapping("/x") String a(); }\n@Controller class B {}'),
-    ).toEqual([{ name: "B", offset: expect.any(Number), range: expect.any(Object), endpoints: [] }]);
+    ).toEqual([
+      { name: "B", offset: expect.any(Number), range: expect.any(Object), endpoints: [], paths: [], urls: [] },
+    ]);
   });
 
   it("uses GET for a RequestMapping without method and the class-level method otherwise", () => {

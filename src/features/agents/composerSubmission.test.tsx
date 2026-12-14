@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AgentProvider, AgentTask, ProjectInfo } from "@/bindings";
+import { isMacHost } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { HomeEditor } from "./HomeEditor";
 import { SessionEditor } from "./SessionEditor";
@@ -397,6 +398,89 @@ describe("queued message actions", () => {
     render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
     return within(screen.getByLabelText("Queued messages"));
   }
+
+  describe("the send-now key in an empty composer", () => {
+    const steering = { steer: true, images: true };
+    function showRunning(agents: object, capabilities: object = steering) {
+      useProject.setState({ settings: { agents } as never });
+      useAgents.setState({
+        tasks: new Map([
+          ["A", { ...task("A"), status: "running", capabilities, queue: [item("first"), item("second")] }],
+        ]),
+      });
+      render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+      return screen.getByRole("textbox", { name: "Message" });
+    }
+
+    it.each([
+      { agents: { sendWith: "enter", whileRunning: "queue" }, key: { metaKey: true } },
+      { agents: { sendWith: "enter", whileRunning: "queue" }, key: { ctrlKey: true } },
+      { agents: { sendWith: "enter", whileRunning: "steer" }, key: {} },
+      { agents: { sendWith: "modEnter", whileRunning: "queue" }, key: { metaKey: true, shiftKey: true } },
+      { agents: { sendWith: "modEnter", whileRunning: "steer" }, key: { metaKey: true } },
+    ])("sends the oldest queued message with $agents.sendWith/$agents.whileRunning", async ({ agents, key }) => {
+      backend.sendQueued.mockResolvedValue(ok(null));
+      const box = showRunning(agents);
+      fireEvent.keyDown(box, { key: "Enter", ...key });
+      await waitFor(() => expect(backend.sendQueued).toHaveBeenCalledExactlyOnceWith("A", "first"));
+      expect(backend.prompt).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { name: "the queue key", agents: { whileRunning: "queue" }, capabilities: steering, keys: [{}] },
+      {
+        name: "steering without agent support",
+        agents: { whileRunning: "steer" },
+        capabilities: {},
+        keys: [{}, { metaKey: true }],
+      },
+    ])("leaves the queue alone with $name", async ({ agents, capabilities, keys }) => {
+      const box = showRunning(agents, capabilities);
+      for (const key of keys) fireEvent.keyDown(box, { key: "Enter", ...key });
+      await act(async () => {});
+      expect(backend.sendQueued).not.toHaveBeenCalled();
+      expect(backend.prompt).not.toHaveBeenCalled();
+    });
+
+    it("sends the draft instead when there is one", async () => {
+      backend.prompt.mockResolvedValue(ok(null));
+      const box = showRunning({ whileRunning: "queue" });
+      typeIn(box, "typed");
+      fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+      await waitFor(() =>
+        expect(backend.prompt).toHaveBeenCalledWith("A", expect.objectContaining({ text: "typed" }), true),
+      );
+      expect(backend.sendQueued).not.toHaveBeenCalled();
+    });
+
+    it("reports a failure other than a queue already changed", async () => {
+      backend.sendQueued.mockResolvedValueOnce({ status: "error", error: { kind: "outOfSync", message: "gone" } });
+      const box = showRunning({ whileRunning: "queue" });
+      fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+      await waitFor(() => expect(backend.sendQueued).toHaveBeenCalledTimes(1));
+      await act(async () => {});
+      expect(backend.notify).not.toHaveBeenCalled();
+      backend.sendQueued.mockResolvedValueOnce({
+        status: "error",
+        error: { kind: "notFound", message: "missing task" },
+      });
+      fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+      await waitFor(() =>
+        expect(backend.notify).toHaveBeenCalledWith(expect.objectContaining({ body: "IpcError: missing task" })),
+      );
+    });
+
+    it("shows the key on the oldest queued message only", () => {
+      showRunning({ sendWith: "enter", whileRunning: "queue" });
+      const [first, second] = within(screen.getByLabelText("Queued messages")).getAllByRole("button", {
+        name: "Send now",
+      });
+      expect(first).toHaveAttribute("aria-keyshortcuts", isMacHost() ? "⌘↵" : "Ctrl+↵");
+      expect(second).not.toHaveAttribute("aria-keyshortcuts");
+      typeIn(screen.getByRole("textbox", { name: "Message" }), "typed");
+      expect(first).not.toHaveAttribute("aria-keyshortcuts");
+    });
+  });
 
   it("labels an attachment-only message as queued", () => {
     const queued = {

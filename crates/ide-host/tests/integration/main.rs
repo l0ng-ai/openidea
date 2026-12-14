@@ -7,6 +7,8 @@ mod agent_env_secrets;
 mod agent_mcp;
 #[cfg(unix)]
 mod agent_model_refresh;
+#[cfg(unix)]
+mod android_problems;
 mod attached_excludes;
 mod binary_args;
 #[cfg(unix)]
@@ -87,6 +89,7 @@ mod roslyn_project_references;
 mod roslyn_unity;
 mod rpc;
 mod run_configs;
+mod sbt_linkage;
 mod search_encoding;
 mod settings_sync;
 mod shared_project;

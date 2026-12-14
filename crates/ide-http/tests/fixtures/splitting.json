@@ -187,6 +187,77 @@
     "runs": []
   },
   {
+    "name": "multiline body template after a pre-request script",
+    "text": "< {% client.log('ready'); %}\nPOST /echo\nContent-Type: text/plain\n\n{% if enabled\n%}\nhello\n{% endif %}\n###\nrun #x",
+    "lines": [
+      1,
+      9
+    ],
+    "runs": [
+      9
+    ]
+  },
+  {
+    "name": "unterminated literal body template at EOF",
+    "text": "< {% %}\nPOST /echo\n\n{% if enabled",
+    "lines": [
+      1
+    ],
+    "runs": []
+  },
+  {
+    "name": "body template ending just before a separator",
+    "text": "< {% %}\nPOST /echo\n\n{% one %} {% two\n  value\n%}\n###\nrun #x",
+    "lines": [
+      1,
+      7
+    ],
+    "runs": [
+      7
+    ]
+  },
+  {
+    "name": "template opener in a header does not match a body close",
+    "text": "< {% %}\nPOST /echo\nX-Tag: {%\n\n%}\n###\nrun #x",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "comment-like text in a literal template body",
+    "text": "< {% %}\nPOST /echo\n\n# {% if enabled\n%}\n###\nrun ./next.http",
+    "lines": [
+      1,
+      6
+    ],
+    "runs": [
+      6
+    ]
+  },
+  {
+    "name": "body template cannot cross a file include",
+    "text": "< {% %}\nPOST /echo\n\n{% if enabled\n< ./body.txt\n%}\n###\nrun #x",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "body template cannot cross an inline handler",
+    "text": "< {% %}\nPOST /echo\n\n{% if enabled\n> {% log() %}\n%}\n###\nrun #x",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "body template cannot consume a closing marker across a separator",
+    "text": "< {% %}\nPOST /echo\n\n{% if enabled\n###\nrun #x\n%}",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "extra closing marker after a multiline body template",
+    "text": "< {% %}\nPOST /echo\n\n{% if enabled\n%} %}\n###\nrun #x",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "unterminated pre-request script at EOF",
+    "text": "< {%\nrun #x",
+    "error": "is not closed"
+  },
+  {
     "name": "literal marker in JSON after a handler",
     "text": "GET /\n\n> {% ok() %}\n###\nPOST /\n\n{\"text\":\"100%}\"}",
     "lines": [

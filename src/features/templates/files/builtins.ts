@@ -154,6 +154,25 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     ],
   },
   {
+    id: "vue",
+    name: "Vue Component",
+    icon: "file-vue",
+    extension: "vue",
+    nameStyle: "pascal",
+    kinds: [
+      {
+        id: "composition",
+        label: "Composition API",
+        body: '<script setup lang="ts">\n$END$\n</script>\n\n<template>\n  <div></div>\n</template>\n\n<style scoped>\n\n</style>\n',
+      },
+      {
+        id: "options",
+        label: "Options API",
+        body: '<script lang="ts">\nimport { defineComponent } from "vue";\n\nexport default defineComponent({\n  name: "$NAME$",\n});\n</script>\n\n<template>\n  <div>$END$</div>\n</template>\n\n<style scoped>\n\n</style>\n',
+      },
+    ],
+  },
+  {
     id: "svelte",
     name: "Svelte Component",
     icon: "file-svelte",

@@ -404,7 +404,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     svn: { executable: "", interactive: true, useCustomConfigDir: false, configDir: "", branchConfigurations: {} },
   },
   build: {
-    openToolWindow: "always",
+    openToolWindow: "onError",
     focusToolWindow: "never",
     xcodeIndexBuild: true,
   },

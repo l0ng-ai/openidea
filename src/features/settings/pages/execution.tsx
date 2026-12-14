@@ -23,6 +23,8 @@ const Toolchains = lazyPage("build.toolchains", () => import("./toolchains").the
 const GradlePage = lazyPage("build.gradle", () => import("../languages/LanguagePages").then((m) => m.GradlePage));
 const MavenPage = lazyPage("build.maven", () => import("../languages/LanguagePages").then((m) => m.MavenPage));
 
+const SbtPage = lazyPage("build.sbt", () => import("../languages/LanguagePages").then((m) => m.SbtPage));
+
 export const BUILD_GROUP = "Build, Execution, Deployment";
 
 const L = WORKFLOW_LIMITS;
@@ -290,6 +292,16 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "asdf",
     ],
     component: GradlePage,
+  },
+  {
+    id: "build.sbt",
+    projectScope: true,
+    defaultScope: "project",
+    title: "sbt",
+    group: BUILD_GROUP,
+    order: 359.5,
+    keywords: ["sbt home", "sbt launcher", "scala", "build.sbt"],
+    component: SbtPage,
   },
   {
     id: "build.maven",

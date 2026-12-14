@@ -758,6 +758,63 @@ export async function unlinkGradleProjects(buildDir: string | null) {
   return true;
 }
 
+/** Links independent sbt builds without changing their files or build definitions. */
+export async function linkSbtProjects() {
+  // Like linkGradleProjects: a pick must not survive a model reload or unlink (which
+  // bumps the generation), but linking itself must not invalidate a concurrent link.
+  const gen = generation;
+  const root = useProject.getState().project?.root;
+  if (
+    !root ||
+    useProject.getState().project?.workspace ||
+    useProject.getState().project?.trusted === false ||
+    !isTauri()
+  )
+    return;
+  const paths = await choosePaths({
+    title: tx`Link sbt Projects`,
+    directory: false,
+    defaultPath: root,
+    filters: [{ name: tx`sbt build files`, extensions: ["sbt"] }],
+  });
+  if (!paths.length || useProject.getState().project?.root !== root || gen !== generation) return;
+  const model = await call(commands.sbtLinkProjects(paths));
+  if (useProject.getState().project?.root !== root || gen !== generation) return;
+  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  if (useProject.getState().project?.root === root && gen === generation) useBuild.setState({ model, configs });
+}
+
+export async function unlinkSbtProjects(buildDir: string | null) {
+  const expectedGeneration = generation;
+  const { root, model } = useBuild.getState();
+  // Mirrors unlinkGradleProjects (minus its sync teardown): no trusted check, the
+  // backend's require_trust is the gate; ++generation invalidates in-flight links.
+
+  const build = model?.sbt?.find((b) => b.dir === buildDir);
+  if (
+    !root ||
+    useProject.getState().project?.workspace ||
+    !build ||
+    !(await confirm({
+      title: "Unlink sbt project?",
+      // Outside-root builds are not registered in the Project view, so they promise
+      // only that the files stay on disk.
+      message: /^(?:[A-Za-z]:[\\/]|\/)/.test(build.dir)
+        ? "Remove this build from sbt? Its files stay on disk; link its build.sbt again to restore it."
+        : "Remove this build from sbt? Files will remain in the Project view; link its build.sbt again to restore it.",
+      ok: "Unlink",
+    }))
+  )
+    return;
+  if (useProject.getState().project?.root !== root || expectedGeneration !== generation) return;
+  const gen = ++generation;
+  const next = await call(commands.sbtUnlinkProjects([build.dir]));
+  if (useProject.getState().project?.root !== root || gen !== generation) return;
+  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  if (useProject.getState().project?.root === root && gen === generation) useBuild.setState({ model: next, configs });
+  return true;
+}
+
 /** Tree keys expanded on first show: the top-level projects. */
 export function initialExpanded(tool: BuildTool, model: BuildModel): Set<string> {
   if (tool === "maven")

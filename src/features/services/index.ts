@@ -269,6 +269,13 @@ export function activate(): () => void {
         category: "Docker",
         icon: "autoscroll-to-source",
         when: PROJECT,
+        sharedKeyWhen: SERVICES_VIEW_FOCUS,
+        enabled: () => {
+          const node = selectedTarget()?.node;
+          const container =
+            node?.kind === "container" ? node.container : node?.kind === "compose" ? node.containers[0] : null;
+          return !!container && hasComposeSource(container);
+        },
         run: () => {
           const t = selectedTarget();
           if (t?.node.kind === "container" && hasComposeSource(t.node.container)) {

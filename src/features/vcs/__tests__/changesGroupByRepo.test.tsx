@@ -82,7 +82,7 @@ describe("Group By › Repository in the changes tree", () => {
   it("marks each repository row with its colour, as the branches popup does", () => {
     const { container } = render(<ChangesTree mode="commit" />);
     const colours = [...container.querySelectorAll<HTMLElement>("[data-repo-color]")];
-    expect(colours.map((c) => c.style.background)).toEqual(["var(--project-color-1)", "var(--project-color-2)"]);
+    expect(colours.map((c) => c.style.background)).toEqual(["var(--repo-color-1)", "var(--repo-color-2)"]);
   });
 
   it("is not offered with one repository", () => {

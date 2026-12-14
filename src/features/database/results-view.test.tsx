@@ -10,6 +10,7 @@ import type {
   SqlStatement,
 } from "@/platform/ipc";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { usePairedHost } from "@/platform/hostCommands";
 import { disableRemote, enableRemote } from "@/platform/remote";
 import { useProject } from "@/platform/project";
 import { ContextMenuHost } from "@/ui";
@@ -1358,6 +1359,18 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
     } finally {
       finish?.();
       await older;
+    }
+  });
+
+  it("sends the batch once without opening a stream on an older paired desktop", async () => {
+    usePairedHost.setState({ host: false, commands: ["db_execute"] }, true);
+    try {
+      await runIn("a.sql", "SELECT 1; SELECT 2");
+      expect(backend.stream).not.toHaveBeenCalled();
+      expect(backend.execute).toHaveBeenCalledOnce();
+      expect(strip()).toEqual(["a.sql:SELECT 1", "a.sql:SELECT 2"]);
+    } finally {
+      usePairedHost.setState(null, true);
     }
   });
 

@@ -35,6 +35,8 @@ export const BACKGROUND_IMAGE_ANCHORS = [
 ] as const;
 export type BackgroundImageAnchor = (typeof BACKGROUND_IMAGE_ANCHORS)[number];
 
+export type BackgroundImageScope = "surfaces" | "window";
+
 /** Appearance › Background Image; an empty `path` shows no image. */
 export interface BackgroundImageValid {
   path: string;
@@ -42,6 +44,7 @@ export interface BackgroundImageValid {
   opacity: number;
   fill: BackgroundImageFill;
   anchor: BackgroundImageAnchor;
+  scope: BackgroundImageScope;
 }
 export type PresentationAssistantSize = "small" | "medium" | "large";
 export const PRESENTATION_ASSISTANT_POSITIONS = [
@@ -232,7 +235,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   showProjectTabs: true,
   showProjectWindowRail: false,
   navigationBar: "statusBar",
-  backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center" },
+  backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center", scope: "surfaces" },
   presentationAssistant: {
     enabled: false,
     size: "medium",
@@ -360,6 +363,7 @@ function validateBackgroundImage(raw: unknown): BackgroundImageValid {
     opacity: int(b.opacity, d.opacity, { min: 0, max: 100 }),
     fill: oneOf(b.fill, ["scale", "plain", "tile"], d.fill),
     anchor: oneOf(b.anchor, BACKGROUND_IMAGE_ANCHORS, d.anchor),
+    scope: oneOf(b.scope, ["surfaces", "window"] as const, d.scope),
   };
 }
 

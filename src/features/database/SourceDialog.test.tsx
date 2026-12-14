@@ -79,6 +79,32 @@ describe("new data source", () => {
     expect(savePassword().checked).toBe(false);
   });
 
+  it("keeps Windows authentication visible in URL mode and omits hidden credentials", async () => {
+    useRemote.setState({
+      session: {
+        target: { kind: "ssh", config: "example" },
+        root: "/project",
+        host: "example",
+        os: "windows",
+        commands: [],
+      },
+    });
+    render(<SourceDialog initial={null} preset={{ driver: "sqlServer", host: "sql.example" }} />);
+    fireEvent.change(screen.getByLabelText("User:"), { target: { value: "old" } });
+    fireEvent.change(screen.getByLabelText("Password:"), { target: { value: "draft" } });
+    fireEvent.click(savePassword());
+    select("SQL Server authentication", "Windows credentials");
+    fireEvent.click(button("URL only"));
+    expect(button("SQL Server authentication")).toHaveTextContent("Windows credentials");
+    expect(screen.queryByLabelText("User:")).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Save password" })).toBeNull();
+    const source = expect.objectContaining({ auth: "windows", user: "", savePassword: false, urlOnly: true });
+    fireEvent.click(button("Test Connection"));
+    await waitFor(() => expect(ipc.call).toHaveBeenCalledWith(["dbTest", source, null, null]));
+    fireEvent.click(button("OK"));
+    await waitFor(() => expect(ipc.saveSource).toHaveBeenCalledWith(source, null, undefined));
+  });
+
   it("names the secret of a Snowflake source after its authentication method", () => {
     render(
       <SourceDialog

@@ -109,6 +109,11 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
             }
         }
     }
+    if let Some(sbt) = ide_sdk::apply::sbt_command(root, settings) {
+        for b in &mut model.sbt {
+            b.command = sbt.to_string_lossy().into_owned();
+        }
+    }
     // A failed sync of a project no installed JDK can build says so first (with a Download JDK action).
     let missing = |release: Option<u32>| match jdk {
         Some(_) => None,
@@ -196,7 +201,9 @@ pub(super) fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> Bui
         ide_sdk::apply::maven_local_repository(root, settings),
         &settings.languages.java.maven,
         &settings.languages.java.gradle,
+        &settings.languages.sbt,
         maven_jdk_version(root, settings),
+        &settings.languages.android.build_variants,
         skip_maven_dir(root, settings),
     )
 }
@@ -346,6 +353,52 @@ fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) 
         step.env = config.env;
     }
     Ok(plan)
+}
+
+/// The [`Project::build_problems`] key of the builds of Android modules, from the Build window and
+/// from Gradle runs: each replaces the problems of the one before.
+pub(crate) const GRADLE_PROBLEMS: &str = "gradle";
+
+/// Clears what builds of Android modules in `root`, the window's project or a workspace member,
+/// reported once its last sync has none: later builds there don't report to [`GRADLE_PROBLEMS`],
+/// so they would not replace it.
+pub(crate) fn clear_stale_android_problems(
+    project: &Project,
+    root: &Path,
+    builds: &[ide_build::ReportedBuild],
+    sink: &ide_core::SharedSink,
+) {
+    if !project.build_problems.started(GRADLE_PROBLEMS)
+        || builds.iter().any(|b| b.projects.iter().any(|p| p.android.is_some()))
+    {
+        return;
+    }
+    let member = (root != project.root).then_some(root);
+    // The folder of a workspace is no project itself: its members are synced and cleared.
+    if member.is_none() && !matches!(ide_workspace::workspace::Workspace::load(&project.root), Ok(None)) {
+        return;
+    }
+    project.build_problems.clear(member, GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, sink);
+}
+
+/// `plan` with the Android modules of the last Gradle sync of `root`, whose builds print more than
+/// compiler messages (resources, manifests, R8).
+fn with_android(
+    mut plan: compile::BuildPlan,
+    project: &Project,
+    root: &Path,
+    cache: &Path,
+    settings: &Settings,
+) -> compile::BuildPlan {
+    if plan.system != compile::BuildSystem::Gradle && !project.build_problems.started(GRADLE_PROBLEMS) {
+        return plan;
+    }
+    let builds = ide_build::reported_gradle_builds(root, cache, &settings.languages.java.gradle);
+    clear_stale_android_problems(project, root, &builds, &project.sink);
+    if plan.system == compile::BuildSystem::Gradle {
+        plan.add_android(&builds);
+    }
+    plan
 }
 
 /// `model` building with the Maven profiles of the last sync (`-P`), as Maven runs from
@@ -662,6 +715,7 @@ fn linked_gradle_paths(
     let mut linked = Vec::new();
     for path in existing {
         let normalized = ide_build::gradle::normalize_linked_projects(root, std::slice::from_ref(&path))
+            // A folder deleted since it was linked still keeps its saved entry.
             .unwrap_or_else(|_| vec![path]);
         for path in normalized {
             if !linked.contains(&path) {
@@ -734,6 +788,105 @@ pub async fn gradle_link_projects(host: &Host, window: &str, paths: Vec<String>)
 pub async fn gradle_unlink_projects(host: &Host, window: &str, paths: Vec<String>) -> IdeResult<BuildModel> {
     // Stops importing the selected independent builds; files and saved run configurations stay intact.
     set_gradle_projects(host, window, paths, false).await
+}
+
+fn linked_sbt_paths(
+    root: &Path,
+    settings: &ide_core::settings::SbtSettings,
+    paths: &[String],
+    link: bool,
+) -> IdeResult<Vec<String>> {
+    let existing = settings
+        .linked_projects
+        .clone()
+        .unwrap_or_else(|| ide_build::sbt::load_linked(root, settings).into_iter().map(|b| b.dir).collect());
+    let mut linked = Vec::new();
+    for path in existing {
+        // A folder deleted since it was linked still keeps its saved entry.
+        let normalized =
+            ide_build::sbt::normalize_linked_projects(root, std::slice::from_ref(&path)).unwrap_or_else(|_| vec![path]);
+        for path in normalized {
+            if !linked.contains(&path) {
+                linked.push(path);
+            }
+        }
+    }
+    if link {
+        let directories: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                let path = root.join(path);
+                let is_build_file = path.file_name().and_then(|n| n.to_str()) == Some("build.sbt");
+                if is_build_file && path.is_file() {
+                    path.parent().unwrap_or(root).to_string_lossy().into_owned()
+                } else {
+                    path.to_string_lossy().into_owned()
+                }
+            })
+            .collect();
+        for path in ide_build::sbt::normalize_linked_projects(root, &directories)? {
+            if !linked.contains(&path) {
+                linked.push(path);
+            }
+        }
+    } else {
+        let unlinked: Vec<String> = paths.iter().map(|p| ide_build::sbt::linked_project_key(root, p)).collect();
+        linked.retain(|path| !paths.contains(path) && !unlinked.contains(path));
+    }
+    Ok(linked)
+}
+
+/// One lock per project root, so overlapping `set_sbt_projects` calls each start from
+/// the link list the previous call saved.
+static SBT_LINK_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn sbt_link_lock(root: &Path) -> Arc<Mutex<()>> {
+    SBT_LINK_LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(root.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+async fn set_sbt_projects(host: &Host, window: &str, paths: Vec<String>, link: bool) -> IdeResult<BuildModel> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        if ide_workspace::workspace::Workspace::load(&project.root)?.is_some() {
+            return Err(IdeError::invalid("Open a workspace member as a project to link sbt builds"));
+        }
+        // Read, compute and write of the saved links are one unit per project: overlapping
+        // link/unlink requests must not each start from the list the previous one replaced.
+        let link_lock = sbt_link_lock(&project.root);
+        let _links = link_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Another window may have saved links since this window's cache was read: start from
+        // the files, not the stale cache.
+        project.settings.reload();
+        let linked = linked_sbt_paths(&project.root, &project.settings.effective().languages.sbt, &paths, link)?;
+        let key = "languages.sbt.linkedProjects";
+        let settings =
+            project.settings.set(ide_workspace::settings::SettingsScope::Project, key, serde_json::json!(linked))?;
+        project.refresh_index_scope();
+        project.lsp.reconfigure_soon();
+        project.sink.emit(IdeEvent::SettingsChanged { key: key.into() });
+        project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+        Ok::<BuildModel, IdeError>(load(&project.root, &project.build_cache_dir(), &settings))
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn sbt_link_projects(host: &Host, window: &str, paths: Vec<String>) -> IdeResult<BuildModel> {
+    // Links independent builds without changing their sbt files.
+    set_sbt_projects(host, window, paths, true).await
+}
+
+#[command(trust = trusted)]
+pub async fn sbt_unlink_projects(host: &Host, window: &str, paths: Vec<String>) -> IdeResult<BuildModel> {
+    // Stops importing the selected independent builds; files and saved run configurations stay intact.
+    set_sbt_projects(host, window, paths, false).await
 }
 
 struct MavenSourceRefresh {
@@ -1571,6 +1724,10 @@ pub async fn build_run(
     let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
     let result = blocking(move || {
         let single = cmake.is_none() && ide_workspace::workspace::Workspace::load(&root)?.is_none();
+        if single && launch_project.build_problems.started(GRADLE_PROBLEMS) {
+            let builds = ide_build::reported_gradle_builds(&root, &cache, &settings.languages.java.gradle);
+            clear_stale_android_problems(&launch_project, &root, &builds, &sink);
+        }
         // A Maven or Gradle project builds with the IDE's Java build (#4078), unless its
         // settings ask for the build tool, or it can't.
         if single {
@@ -1674,6 +1831,8 @@ pub async fn build_run(
                     member,
                     &settings,
                 )?;
+                let plan =
+                    with_android(plan, &launch_project, member, &workspace::cache_at(&root, &cache, member), &settings);
                 match &mut combined {
                     Some(combined) => combined.steps.extend(plan.steps),
                     None => combined = Some(plan),
@@ -1694,7 +1853,9 @@ pub async fn build_run(
                 Some(&cache),
                 &token,
             ) {
-                Ok(plan) => prepare_plan(plan, &root, &settings)?,
+                Ok(plan) => {
+                    with_android(prepare_plan(plan, &root, &settings)?, &launch_project, &root, &cache, &settings)
+                }
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
                     let (ps, roots, jdk) = structure_inputs(&root, &settings, &detected);
@@ -1760,6 +1921,9 @@ pub async fn build_run(
                 Err(e) => return Err(e),
             }
         };
+        let problems = &launch_project.build_problems;
+        // Replaces what a Gradle run of these modules reported, too.
+        let android = plan.is_android().then(|| problems.begin(GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, &sink));
         let result = compile::run(&root, &plan, &token, &|e| {
             let _ = on_event.send(e);
         });
@@ -1778,6 +1942,17 @@ pub async fn build_run(
             if file.is_none() {
                 compile::record_module_build(&cache, &root, &model, &token);
             }
+        }
+        if let Some(generation) = android {
+            let mut messages = result.messages.clone();
+            // A missing class or a failed merge names a build script, but no line in it.
+            for m in &mut messages {
+                m.range.get_or_insert_default();
+            }
+            for (path, items) in compile::diagnostics(&messages) {
+                problems.publish(GRADLE_PROBLEMS, generation, compile::DIAGNOSTICS_SOURCE, &sink, &path, items);
+            }
+            return Ok(result);
         }
         for (path, items) in compile::diagnostics(&result.messages) {
             sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
@@ -1997,6 +2172,30 @@ pub async fn build_dotnet_ef(
 ) -> IdeResult<BuildResult> {
     let startup = ide_core::project_roots::resolve(&host.project(window)?.root, &startup);
     let plan = move |file: &Path| compile::dotnet_ef_plan(file, &startup, &framework, &args);
+    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+}
+
+/// Render a T4 template with `t4` (dotnet-t4), streaming like a build; cancellable with
+/// `cancel_request(request)`. Fails with a missing-tool error when `t4` is not installed.
+#[command(trust = trusted)]
+pub async fn build_dotnet_t4(
+    host: &Host,
+    window: &str,
+    file: std::path::PathBuf,
+    request: RequestId,
+    clear: Vec<std::path::PathBuf>,
+    on_event: Channel<BuildEvent>,
+) -> IdeResult<BuildResult> {
+    let data = host.local_data_dir.clone();
+    let program = blocking(move || {
+        ide_tools::Tools::new(&data)
+            .info("t4", &[])?
+            .path
+            .map(ide_core::IpcPath::into_path_buf)
+            .ok_or_else(|| IdeError::missing_tool("t4"))
+    })
+    .await?;
+    let plan = move |file: &Path| compile::t4_plan(&program, file);
     run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
 }
 
@@ -2813,6 +3012,7 @@ ide_command::domain!(
     build_dotnet_ef,
     build_dotnet_format,
     build_dotnet_publish,
+    build_dotnet_t4,
     build_model,
     build_run,
     build_sync,
@@ -2831,7 +3031,9 @@ ide_command::domain!(
     maven_local_repository,
     maven_managed_declarations,
     maven_spring_starters,
+    sbt_link_projects,
     sbt_sync,
+    sbt_unlink_projects,
     toolchain_check,
     toolchains_detect,
 );

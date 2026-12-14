@@ -187,6 +187,7 @@ import {
   refreshNow,
   repoOf,
   useAnyGit,
+  usePerforce,
   useVcs,
   vcsKindOf,
 } from "./store";
@@ -352,6 +353,50 @@ function jumpToChangeSource(node: ChangeNode) {
   else if (node.files[0]?.dir) return;
   else if (node.group === "staged") void executeAction("vcs.showStagedVersion", node.path);
   else void editorService().openFile(node.path, { focus: true });
+}
+
+interface JumpTarget {
+  path: string;
+  staged: boolean;
+}
+
+/** On-disk source files under `nodes` (files, folders, repositories, or groups), deduplicated in tree order. */
+export function jumpTargetsFor(nodes: readonly ChangeNode[]): JumpTarget[] {
+  const seen = new Set<string>();
+  const out: JumpTarget[] = [];
+  const push = (path: string, staged: boolean) => {
+    const key = `${staged ? "s" : "w"}:${path}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ path, staged });
+  };
+  for (const node of nodes) {
+    if (node.group === "ignored") continue;
+    const staged = node.group === "staged";
+    if (node.type === "file") {
+      if (node.path && node.kind !== "deleted" && !node.files[0]?.dir) push(node.path, staged);
+    } else {
+      for (const file of node.files) {
+        if (onDisk(file) && !file.dir && !file.path.endsWith("/")) push(file.path, staged);
+      }
+    }
+  }
+  return out;
+}
+
+async function jumpToChangeSources(nodes: readonly ChangeNode[]) {
+  const ignored = nodes.filter((n) => n.group === "ignored" && n.type === "file");
+  for (const n of ignored) jumpToChangeSource(n);
+  const targets = jumpTargetsFor(nodes);
+  for (const [i, target] of targets.entries()) {
+    if (target.staged) {
+      // oxlint-disable-next-line no-await-in-loop -- open tabs in tree order
+      await executeAction("vcs.showStagedVersion", target.path);
+    } else {
+      // oxlint-disable-next-line no-await-in-loop -- tabs open in tree order and only the last file takes focus
+      await editorService().openFile(target.path, { focus: i === targets.length - 1 });
+    }
+  }
 }
 
 /** The setting behind Show on Double-Click (`None` follows the commit interface). */
@@ -674,8 +719,8 @@ export function nodeMenu(
       label: "Jump to Source",
       icon: "external-link",
       shortcut: "F4",
-      disabled: !first?.path || first.kind === "deleted" || !!first.files[0]?.dir,
-      run: () => first && jumpToChangeSource(first),
+      disabled: jumpTargetsFor(nodes).length === 0,
+      run: () => void jumpToChangeSources(nodes),
     },
     ...(openInAssociatedApp ? [openInAssociatedApp] : []),
     { label: "Copy Path", icon: "copy", run: () => copyChangePaths(nodes, "absolute") },
@@ -1388,20 +1433,9 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
           }}
           onActivate={(n) => openNode(n, roots, mode === "dialog")}
           onJumpToSource={async (n) => {
-            if (n.group === "ignored") {
-              if (n.type === "file") jumpToChangeSource(n);
-              return;
-            }
-            if (n.type === "group") {
-              const files = n.files.filter((f) => onDisk(f) && !f.dir && !f.path.endsWith("/"));
-              for (const [i, file] of files.entries()) {
-                // oxlint-disable-next-line no-await-in-loop -- tabs open in group order and only the last file may take focus
-                await editorService().openFile(file.path, { focus: i === files.length - 1 });
-              }
-              return;
-            }
-            const file = n.type === "file" ? n : selectedNodes().find((x) => x.type === "file");
-            if (file) jumpToChangeSource(file);
+            const sel = selectedNodes();
+            const targets = sel.some((x) => x.key === n.key) ? sel : [n];
+            await jumpToChangeSources(targets);
           }}
           onContextMenu={(node, sel, e: MouseEvent) => {
             if (!node) return;
@@ -1975,7 +2009,8 @@ function CommitMessageActions() {
 }
 
 /** Label of the Commit button. */
-export function commitLabel(amend: boolean, problems: boolean, all = false): string {
+export function commitLabel(amend: boolean, problems: boolean, all = false, perforce = false): string {
+  if (perforce) return problems ? "Submit Anyway" : "Submit";
   return problems ? "Commit Anyway" : amend ? "Amend Commit" : all ? "Commit All" : "Commit";
 }
 
@@ -1985,6 +2020,7 @@ export const commitAndPushLabel = (amend: boolean) => (amend ? "Amend and Push�
 /** The message and the Commit buttons of the Commit tool window. */
 function CommitPanel({ included }: { included: number }) {
   const git = useCommitTargetsGit();
+  const perforce = usePerforce();
   const amend = useCommit((s) => s.amend);
   const author = useCommit((s) => s.author.trim());
   const authorDate = useCommit((s) => s.authorDate);
@@ -2044,7 +2080,7 @@ function CommitPanel({ included }: { included: number }) {
       )}
       <div className={styles.commitActions}>
         <Button variant="primary" disabled={!canCommit} onClick={() => void runner.run(false)} title="⌘↩">
-          <T>{commitLabel(amend, blocked, commitAll)}</T>
+          <T>{commitLabel(amend, blocked, commitAll, perforce)}</T>
         </Button>
         {fixup ? (
           <Button
