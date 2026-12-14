@@ -1,5 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DocId } from "@/platform/ipc";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useProject } from "@/platform/project";
 import type { EditorInput } from "@/workbench/contributions";
 import { activateEditorWindow } from "./EditorWindow";
@@ -149,27 +148,39 @@ describe("lightweight window close with unsaved edits", () => {
     onUserEdit: vi.fn(),
     onContextMenu: vi.fn(),
   });
-  /** Opens a real document, types into it, and points the window's controller at the manager. */
-  const open = async (backend: MemoryBackend): Promise<DocModel> => {
+  const setup = (backend: MemoryBackend) => {
     const manager = new DocumentManager(backend, { settings: () => ({}), notify: vi.fn() });
     manager.start();
-    const model = await manager.acquire("/project/a.txt");
+    onTestFinished(() => {
+      manager.stop();
+      manager.releaseProjectDocuments(false);
+    });
+    boot.editorController.mockReturnValue({ manager });
     boot.docClose.mockImplementation(async (doc: number) => {
       await backend.close(doc);
       return { status: "ok", data: null };
     });
-    new EditorSlot(model, "t1", slotHost()).dispatchLocal({
-      changes: { from: 0, to: 0, insert: "X" },
-      userEvent: "input.type",
-    });
-    await model.sync.whenIdle();
-    boot.editorController.mockReturnValue({ manager });
-    return model;
+    return async (path = "/project/a.txt") => {
+      const model = await manager.acquire(path);
+      new EditorSlot(model, path, slotHost()).dispatchLocal({
+        changes: { from: 0, to: 0, insert: "X" },
+        userEvent: "input.type",
+      });
+      await model.sync.whenIdle();
+      return model;
+    };
   };
-  const state = (backend: MemoryBackend, model: DocModel | undefined, preventDefault: ReturnType<typeof vi.fn>) => ({
+  const conflict = async () => {
+    const backend = createMemoryBackend({ "/project/a.txt": "abc\n" });
+    const model = await setup(backend)();
+    backend.files.set(model.path, "external\n");
+    backend.autosave = vi.fn(async () => false);
+    return { backend, model };
+  };
+  const state = (backend: MemoryBackend, model: DocModel, preventDefault: ReturnType<typeof vi.fn>) => ({
     closed: preventDefault.mock.calls.length === 0,
-    buffer: model ? (backend.docs.get(model.doc)?.text ?? null) : null,
-    disk: backend.files.get("/project/a.txt"),
+    buffer: backend.docs.get(model.doc)?.text ?? null,
+    disk: backend.files.get(model.path),
   });
   const closeRequest = async () => {
     stop = activateEditorWindow("main");
@@ -180,39 +191,34 @@ describe("lightweight window close with unsaved edits", () => {
   };
 
   it("asks instead of dropping the edit when the close-time autosave was refused", async () => {
-    const backend = createMemoryBackend({ "/project/a.txt": "abc\n" });
-    // The file changed on disk after the edit: Documents::autosave refuses and the buffer stays dirty.
-    backend.autosave = vi.fn(async () => false);
-    const model = await open(backend);
+    const { backend, model } = await conflict();
     boot.ask.mockResolvedValue({ button: "cancel", checked: false });
     const preventDefault = await closeRequest();
-    expect(state(backend, model, preventDefault)).toMatchObject({ closed: false, buffer: "Xabc\n", disk: "abc\n" });
+    expect(state(backend, model, preventDefault)).toMatchObject({
+      closed: false,
+      buffer: "Xabc\n",
+      disk: "external\n",
+    });
   });
 
   it("saves over the external change when the close prompt answers Save", async () => {
-    const backend = createMemoryBackend({ "/project/a.txt": "abc\n" });
-    backend.autosave = vi.fn(async () => false);
-    await open(backend);
+    const { backend, model } = await conflict();
     boot.ask.mockResolvedValue({ button: "save", checked: false });
     const preventDefault = await closeRequest();
-    // The window closes and the explicit save writes the edit over the external change
-    // (the released document is gone from the backend, so only `disk` can carry it).
-    expect(state(backend, undefined, preventDefault)).toMatchObject({ closed: true, disk: "Xabc\n" });
+    expect(state(backend, model, preventDefault)).toMatchObject({ closed: true, buffer: null, disk: "Xabc\n" });
   });
 
   it("closes without saving when the close prompt answers Don't Save", async () => {
-    const backend = createMemoryBackend({ "/project/a.txt": "abc\n" });
-    backend.autosave = vi.fn(async () => false);
-    const model = await open(backend);
+    const { backend, model } = await conflict();
     boot.ask.mockResolvedValue({ button: "discard", checked: false });
     const preventDefault = await closeRequest();
     expect(boot.ask).toHaveBeenCalled();
-    expect(state(backend, model, preventDefault)).toMatchObject({ closed: true, buffer: null, disk: "abc\n" });
+    expect(state(backend, model, preventDefault)).toMatchObject({ closed: true, buffer: null, disk: "external\n" });
   });
 
   it("closes without a prompt when the close-time autosave wrote the edit", async () => {
     const backend = createMemoryBackend({ "/project/a.txt": "abc\n" });
-    const model = await open(backend);
+    const model = await setup(backend)();
     const preventDefault = await closeRequest();
     expect(boot.ask).not.toHaveBeenCalled();
     expect(state(backend, model, preventDefault)).toMatchObject({ closed: true, disk: "Xabc\n" });
@@ -220,7 +226,7 @@ describe("lightweight window close with unsaved edits", () => {
 
   it("keeps the window open when the answered Save could not clean the document", async () => {
     const backend = createMemoryBackend({ "/project/a.txt": "abc\n" });
-    const model = await open(backend);
+    const model = await setup(backend)();
     model.setReadOnly(true);
     useProject.setState({ settings: { files: { autoSave: false } } as never });
     boot.ask.mockResolvedValue({ button: "save", checked: false });
@@ -230,33 +236,13 @@ describe("lightweight window close with unsaved edits", () => {
 
   it("still asks before closing when one autosave rejects while another stays dirty", async () => {
     const backend = createMemoryBackend({ "/project/a.txt": "abc\n", "/project/b.txt": "def\n" });
-    const manager = new DocumentManager(backend, { settings: () => ({}), notify: vi.fn() });
-    manager.start();
-    const a = await manager.acquire("/project/a.txt");
-    const b = await manager.acquire("/project/b.txt");
-    boot.docClose.mockImplementation(async (doc: number) => {
-      await backend.close(doc);
-      return { status: "ok", data: null };
-    });
-    for (const model of [a, b])
-      new EditorSlot(model, "t1", slotHost()).dispatchLocal({
-        changes: { from: 0, to: 0, insert: "X" },
-        userEvent: "input.type",
-      });
-    await Promise.all([a.sync.whenIdle(), b.sync.whenIdle()]);
-    boot.editorController.mockReturnValue({ manager });
-    // One file changed on disk (autosave refuses, the buffer stays dirty); the other's
-    // write throws. The throw must not take the unsaved prompt down with it.
-    const autosaves = new Map<DocId, () => Promise<boolean>>([
-      [a.doc, async () => false],
-      [
-        b.doc,
-        async () => {
-          throw new Error("disk unavailable");
-        },
-      ],
-    ]);
-    backend.autosave = vi.fn((doc: DocId) => autosaves.get(doc)!());
+    const open = setup(backend);
+    const a = await open();
+    const b = await open("/project/b.txt");
+    backend.autosave = async (doc) => {
+      if (doc === a.doc) return false;
+      throw new Error("disk unavailable");
+    };
     boot.ask.mockResolvedValue({ button: "cancel", checked: false });
     const preventDefault = await closeRequest();
     expect(boot.ask).toHaveBeenCalledOnce();
