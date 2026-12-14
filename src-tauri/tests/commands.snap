@@ -64,6 +64,7 @@ agent_memory_list                            always             project_host bin
 agent_memory_promote                         trusted            project_host bindings async
 agent_memory_reset_provider                  always             project_host bindings async
 agent_memory_set_auto                        always             project_host bindings async
+agent_model_services                         trusted            project_host bindings async
 agent_organize                               always             project_host bindings async
 agent_plugins_add_marketplace                always             project_host bindings async
 agent_plugins_browse_marketplace             always             project_host bindings async
@@ -101,6 +102,7 @@ agent_set_config                             trusted            project_host bin
 agent_set_env                                trusted            project_host bindings sync
 agent_set_mcp_overrides                      always             project_host bindings sync
 agent_set_memory_overrides                   always             project_host bindings sync
+agent_set_model_services                     trusted            project_host bindings async
 agent_set_recovery_window                    trusted            project_host bindings async
 agent_set_skill_overrides                    always             project_host bindings sync
 agent_shell                                  trusted            project_host bindings async
@@ -122,6 +124,8 @@ agent_swarm_move_member                      trusted            project_host bin
 agent_swarm_remove_member                    always             project_host bindings sync
 agent_swarm_resume                           trusted            project_host bindings sync
 agent_swarm_stop                             always             project_host bindings sync
+agent_test_model                             trusted            project_host bindings async
+agent_test_model_service                     trusted            project_host bindings async
 agent_unaccept_changes                       trusted            project_host bindings async
 agent_unarchive                              always             project_host bindings sync
 agent_unqueue                                always             project_host bindings sync
@@ -607,6 +611,19 @@ notebook_save                                always             project_host bin
 notebook_undo                                always             project_host bindings async
 notebook_variables                           trusted            project_host bindings async
 open_project                                 always             project_host bindings async
+p4_changelists                               trusted            project_host bindings async
+p4_edit                                      trusted            project_host bindings async
+p4_integrate                                 trusted            project_host bindings async
+p4_login                                     trusted            project_host bindings async
+p4_reconcile                                 trusted            project_host bindings async
+p4_resolve                                   trusted            project_host bindings async
+p4_revert_unchanged                          trusted            project_host bindings async
+p4_shelf_delete                              trusted            project_host bindings async
+p4_shelve                                    trusted            project_host bindings async
+p4_sync                                      trusted            project_host bindings async
+p4_unresolved                                trusted            project_host bindings async
+p4_unshelve                                  trusted            project_host bindings async
+p4_workspaces                                trusted            project_host bindings sync
 path_completions                             always             project_host bindings async
 php_route_sources                            trusted            desktop      bindings async
 plots_delete                                 always             project_host bindings async
@@ -945,6 +962,8 @@ vcs_apply_mapped_patch                       trusted            project_host bin
 vcs_apply_patch                              trusted            project_host bindings async
 vcs_apply_project_patch                      trusted            project_host bindings async
 vcs_backend_changelist_create                trusted            project_host bindings async
+vcs_backend_changelist_delete                trusted            project_host bindings async
+vcs_backend_changelist_edit                  trusted            project_host bindings async
 vcs_backend_changelist_move                  trusted            project_host bindings async
 vcs_backend_changelists                      trusted            project_host bindings async
 vcs_blame                                    always             project_host bindings async

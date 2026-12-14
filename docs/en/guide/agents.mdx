@@ -141,6 +141,22 @@ Tasks are saved per project and survive restarts. When the agent supports resumi
 
 **Install CLI** shows the npm command for supported built-in agents before running it. The command runs as your user on the project host, which can be your computer, an SSH host, a WSL distribution, or a dev container. Node.js and npm must be available there. OpenIDEA installs the CLI into its own data directory without needing sudo and enables **Sign In…** once it finds the executable. For agents without **Install CLI**, use the agent vendor's installer on the project host.
 
+In **Settings › Agents › Providers**, click **Add Provider** and choose a preset. For New API, paste the channel connection JSON or enter the gateway root and key manually. The preset adds `/v1` for OpenAI requests. For other providers, enter the base URL shown below. Use HTTPS or local HTTP on the project host. **Advanced** sets protocol-specific path prefixes and the timeout for tests.
+
+**Test Connection** lists models without sending a prompt. Pick an ID from the list or enter it manually, then click **Add model**. Choose each model’s protocol to match the provider and CLI. A gateway can serve multiple protocols at one address. **Test model** asks for confirmation before sending a short prompt that may incur charges.
+
+Under **Agents › Coding Agents**, select an agent and choose the provider and model under **Launch**. Only enabled models with compatible protocols appear. Claude Code can also map Opus, Sonnet and Haiku to different IDs from the same provider.
+
+| Agent       | Protocol                                                                        | Example base URL                                 |
+| ----------- | ------------------------------------------------------------------------------- | ------------------------------------------------ |
+| Claude Code | Anthropic Messages with an API key or bearer token                              | `https://api.anthropic.com`                      |
+| Codex       | OpenAI Responses                                                                | `https://api.openai.com/v1`                      |
+| Gemini CLI  | Gemini                                                                          | `https://generativelanguage.googleapis.com`      |
+| Qwen Code   | OpenAI Chat Completions                                                         | `https://api.openai.com/v1`                      |
+| OpenCode    | OpenAI Chat Completions, OpenAI Responses or Anthropic Messages with an API key | `http://localhost:11434/v1` for Chat Completions |
+
+**Apply** saves provider settings with the project host's agent credentials. Only compatible agents and their copies can select a provider. Editing a shared provider changes it for all linked agents. The CLI gets the key when launched, including on a machine you select for a task. Provider settings take precedence over matching launch variables for new sessions. Explicit task model choices can override the default. Choose **Use agent settings** to disconnect one agent, or **Remove Provider** to delete it for all agents.
+
 For a built-in ACP agent launched directly, such as OMP, **Launch › Additional arguments** appends arguments to its existing launch command. Separate arguments with spaces and quote values that contain spaces. **Apply** saves the arguments for the next process launch; the command preview shows the saved result. **Reset additional arguments** clears just this field, leaving the executable, environment and any hand-written `args` in the agent file alone.
 
 To run a built-in agent a second way, such as Claude Code with another account, select it and click **Duplicate…**. The copy runs the same command as the agent it copies, with its own name, id, **Environment variables**, sign-in, **New Tasks** settings and tasks; it is saved as an agent file whose `base` is the copied agent's id. Give it its own configuration directory with an environment variable, such as `CLAUDE_CONFIG_DIR=/Users/me/.claude-work` for Claude Code or `COPILOT_HOME` for GitHub Copilot, then use **Sign In…** on the copy's page. Paths must be absolute: `~` is not expanded. **Remove** deletes the copy's agent file; its tasks stay.

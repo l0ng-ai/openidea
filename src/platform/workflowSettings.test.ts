@@ -163,15 +163,15 @@ describe("validateWorkflow", () => {
 
   it("defaults Build tool window open/focus and rejects unknown values", () => {
     expect(DEFAULT_WORKFLOW.build).toEqual({
-      openToolWindow: "always",
+      openToolWindow: "onError",
       focusToolWindow: "never",
       xcodeIndexBuild: true,
     });
     expect(
-      validateWorkflow({ build: { openToolWindow: "onError", focusToolWindow: "always", xcodeIndexBuild: false } })
+      validateWorkflow({ build: { openToolWindow: "always", focusToolWindow: "always", xcodeIndexBuild: false } })
         .build,
     ).toEqual({
-      openToolWindow: "onError",
+      openToolWindow: "always",
       focusToolWindow: "always",
       xcodeIndexBuild: false,
     });

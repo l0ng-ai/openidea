@@ -12,7 +12,7 @@
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import { executeAction } from "@/platform/actions";
-import { setContext } from "@/platform/context";
+import { getContext, setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import {
   call,
@@ -454,16 +454,15 @@ async function executeBuild(
     });
     const fixed = isDotnetTask(meta.kind) ? DOTNET_SUMMARIES[meta.kind] : null;
     const summary = fixed ? fixed[result.success ? 0 : 1] : finishSummary(result);
+    const offerOutput =
+      !result.success || result.warnings > 0 || (meta.userInitiated && !getContext()["toolWindow.build.visible"]);
     notifications().notify({
       group: "run",
       level: result.success ? (result.warnings ? "warning" : "info") : "error",
       title: summary,
       key: "build-finished",
       sticky: false,
-      actions:
-        result.success && !result.warnings
-          ? undefined
-          : [{ label: "Show Build", run: () => toolWindowService().show("build", true) }],
+      actions: offerOutput ? [{ label: "Show Build", run: () => toolWindowService().show("build", true) }] : undefined,
     });
     if (result.success) {
       // The .NET tool window's other commands leave nothing for listeners (HotSwap, deployment,

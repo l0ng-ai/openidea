@@ -635,6 +635,35 @@ describe("build feature", () => {
     expect(show).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the default build in the background and offers its output on demand", async () => {
+    useProject.setState({ settings: null });
+    const run = executeAction("build.buildProject");
+    await act(async () => {});
+    expect(show).not.toHaveBeenCalled();
+    expect(useTasks.getState().tasks.some((t) => t.id === BUILD_TASK_ID && !t.done)).toBe(true);
+    await act(async () => {
+      fake.resolve(result([], true));
+      await run;
+    });
+    expect(show).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+    notes
+      .at(-1)
+      ?.actions?.find((a) => a.label === "Show Build")
+      ?.run();
+    expect(show).toHaveBeenCalledExactlyOnceWith("build", true);
+
+    show.mockClear();
+    const failed = executeAction("build.buildProject");
+    await act(async () => {});
+    expect(show).not.toHaveBeenCalled();
+    await act(async () => {
+      fake.resolve(result([err("/p/src/A.java", 3)], false));
+      await failed;
+    });
+    expect(show).toHaveBeenCalledExactlyOnceWith("build", false);
+  });
+
   it("keeps before-launch builds hidden until a failure", async () => {
     const run = executeAction("build.buildProject", { activate: false });
     await act(async () => {});
