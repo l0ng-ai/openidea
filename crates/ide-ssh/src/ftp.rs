@@ -350,6 +350,17 @@ impl FtpFs {
         Ok(())
     }
 
+    /// Reads `remote` into memory up to `max_bytes`, stopping early if the stream exceeds the cap.
+    pub async fn read_bounded(&self, remote: &str, max_bytes: u64) -> IdeResult<Vec<u8>> {
+        let mut ftp = self.ftp.lock().await;
+        let mut stream = ftp.retr_as_stream(remote).await.map_err(|e| err(remote, e))?;
+        let mut buf = Vec::new();
+        let cancel = CancellationToken::new();
+        crate::filesystem::copy_stream_bounded(&mut stream, &mut buf, &cancel, Some(max_bytes)).await?;
+        stream.finish().await.map_err(|e| err(remote, e))?;
+        Ok(buf)
+    }
+
     /// `mkdir -p`.
     pub async fn mkdir_all(&self, dir: &str) -> IdeResult<()> {
         if dir.is_empty() || dir == "/" || self.is_dir(dir).await {

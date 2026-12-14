@@ -49,6 +49,7 @@ import type { WorkspaceHistoryTarget } from "./workspaceHistory";
 import { isNavigation } from "./navHistory";
 
 export interface SlotHost {
+  locateTab?(tabId: string): { tab: { input: { path?: string } } } | null;
   onFocus(slot: EditorSlot): void;
   onBlur(slot: EditorSlot): void;
   /** `navigatedFrom`: the caret before a navigation transaction (mouse click, find, jump…). */
@@ -322,7 +323,13 @@ export class EditorSlot {
       if (this.scroll) view.dispatch({ effects: this.scroll });
     }
     this.scroll = null;
-    this.handle = { view, ctx: this.model.ctx(), tabId: this.tabId };
+    const path = this.host.locateTab?.(this.tabId)?.tab.input.path;
+    this.handle = {
+      view,
+      ctx: this.model.ctx(),
+      tabId: this.tabId,
+      tabPath: path && path !== this.model.path && this.model.paths.has(path) ? path : undefined,
+    };
     _addEditor(this.handle);
     if (this.pendingReveal) {
       const r = this.pendingReveal;

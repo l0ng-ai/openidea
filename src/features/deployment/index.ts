@@ -9,7 +9,12 @@ import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { lazyComponent, type MenuItem } from "@/ui";
-import { registerMenuGroup, registerOverlay, registerToolWindow } from "@/workbench/contributions";
+import {
+  provideRemoteHostService,
+  registerMenuGroup,
+  registerOverlay,
+  registerToolWindow,
+} from "@/workbench/contributions";
 import { executeAction } from "@/platform/actions";
 import { autoUploadOn, registerDeploymentActions } from "./actions";
 import { DeploymentDialogs } from "./Dialogs";
@@ -68,7 +73,12 @@ export function activate(): () => void {
   const unsubProject = useProject.subscribe((s, prev) => {
     if (s.project?.root !== prev.project?.root) useDeployment.setState({ trees: {}, remoteServer: null, sync: null });
   });
+  provideRemoteHostService({
+    readRemoteFile: (serverId, remotePath, maxBytes) =>
+      import("./remoteHost").then((m) => m.readRemoteFile(serverId, remotePath, maxBytes)),
+  });
   const disposers = [
+    () => provideRemoteHostService(undefined),
     unsubFocus,
     unsubProject,
     registerDeploymentActions(),

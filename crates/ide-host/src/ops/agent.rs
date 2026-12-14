@@ -111,6 +111,22 @@ fn subscriber_key(host: &Host, window: &str, subscriber: &str) -> String {
     if subscriber == owner { subscriber.to_owned() } else { format!("{owner}/{subscriber}") }
 }
 
+/// Reads or updates the project's pins, groups and manual task order.
+#[command(trust = always)]
+pub async fn agent_organize(
+    host: &Host,
+    window: &str,
+    root: IpcPath,
+    revision: u32,
+    organization: Option<ide_agent::AgentTaskOrganization>,
+) -> IdeResult<(bool, u32, ide_agent::AgentTaskOrganization)> {
+    let project = host.project(window)?;
+    if project.root != root.0 {
+        return Err(IdeError::cancelled());
+    }
+    host.blocking(move || project.agents.organize(revision, organization)).await
+}
+
 /// Stops the events of a window that closed.
 #[command(trust = always)]
 pub fn agent_unsubscribe(host: &Host, window: &str, subscriber: String) -> IdeResult<()> {
@@ -546,65 +562,141 @@ pub async fn agent_entries(
     task: String,
     subagent: Option<String>,
 ) -> IdeResult<Vec<AgentEntry>> {
-    host.automations.route_entries(host, window, task, subagent).await
+    host.automations.route_entries(host, window, task, subagent, <[AgentEntry]>::to_vec).await
 }
 
 #[derive(serde::Serialize, specta::Type)]
-#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
-pub enum MobileConversation {
-    Recent(Vec<MobileChatMessage>),
-    Gzip(String),
+pub struct MobileConversation {
+    /// Absolute index of the first entry in the compressed page.
+    start: u32,
+    entries: String,
+    images: Vec<MobileImageRef>,
+    /// Earlier turn markers for navigation, sent only on opening the conversation.
+    earlier: Vec<(u32, String)>,
 }
 
-#[derive(serde::Serialize, specta::Type)]
-pub struct MobileChatMessage {
-    user: bool,
-    text: String,
+#[derive(serde::Serialize, serde::Deserialize, specta::Type)]
+pub struct MobileImageRef {
+    entry: u32,
+    index: u32,
+    hash: String,
+    width: u32,
+    height: u32,
 }
 
-/// Sends recent conversation text ahead of a losslessly compressed snapshot over a phone link.
+mod mobile_images;
+
+/// Read backwards from an exclusive entry index. An explicit start is for Find or a turn jump.
 #[command(trust = always)]
 pub async fn agent_entries_mobile(
     host: &Host,
     window: &str,
     task: String,
     subagent: Option<String>,
-    recent: bool,
+    before: Option<u32>,
+    from: Option<u32>,
 ) -> IdeResult<MobileConversation> {
-    let entries = host.automations.route_entries(host, window, task, subagent).await?;
-    blocking(move || mobile_conversation(&entries, recent)).await
+    let page = host
+        .automations
+        .route_entries(host, window, task, subagent, move |entries| HistoryPage::select(entries, before, from))
+        .await??;
+    blocking(move || page.encode()).await
 }
 
-fn mobile_conversation(entries: &[AgentEntry], recent: bool) -> IdeResult<MobileConversation> {
-    if recent && entries.len() > 32 {
-        let mut preview: Vec<_> = entries
-            .iter()
-            .rev()
-            .filter_map(|entry| {
-                let (user, text) = match entry {
-                    AgentEntry::User { text, .. } => (true, text),
-                    AgentEntry::Agent { text } => (false, text),
-                    _ => return None,
-                };
-                if text.trim().is_empty() {
-                    return None;
-                }
-                let mut chars = text.chars();
-                let mut snippet: String = chars.by_ref().take(2048).collect();
-                if chars.next().is_some() {
-                    snippet.push('…');
-                }
-                Some(MobileChatMessage { user, text: snippet })
-            })
-            .take(3)
-            .collect();
-        preview.reverse();
-        if !preview.is_empty() {
-            return Ok(MobileConversation::Recent(preview));
+struct HistoryPage {
+    start: usize,
+    entries: Vec<AgentEntry>,
+    earlier: Vec<(u32, String)>,
+}
+
+impl HistoryPage {
+    fn select(entries: &[AgentEntry], before: Option<u32>, from: Option<u32>) -> IdeResult<Self> {
+        let end = before.map_or(entries.len(), |i| i as usize);
+        let Some(history) = entries.get(..end) else {
+            return Err(IdeError::invalid("Conversation changed"));
+        };
+        // Start at a prompt when possible, but never pull a whole long tool run into one page.
+        let mut start = from.map_or_else(|| end.saturating_sub(40), |i| (i as usize).min(end));
+        if from.is_none() && start > 0 {
+            let floor = end.saturating_sub(80);
+            if let Some(i) =
+                (floor..=start).rev().find(|&i| matches!(history[i], AgentEntry::User { steered: false, .. }))
+            {
+                start = i;
+            }
         }
+        let mut earlier = Vec::new();
+        if before.is_none() {
+            for (i, entry) in history[..start].iter().enumerate() {
+                match entry {
+                    AgentEntry::User { steered: false, text, .. } => {
+                        earlier.push((i as u32, text.chars().take(80).collect()))
+                    }
+                    // A pending interaction must still reach the composer.
+                    AgentEntry::Permission { chosen: None, .. }
+                    | AgentEntry::Question { chosen: None, .. }
+                    | AgentEntry::Subagent {
+                        status: ide_agent::AgentSubagentStatus::Running | ide_agent::AgentSubagentStatus::NeedsInput,
+                        ..
+                    } => {
+                        start = i;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(Self { start, entries: history[start..].to_vec(), earlier })
     }
 
-    gzip_json(entries).map(MobileConversation::Gzip)
+    fn encode(mut self) -> IdeResult<MobileConversation> {
+        let mut images = Vec::new();
+        for (entry, item) in self.entries.iter_mut().enumerate() {
+            let (AgentEntry::User { images: attachments, .. } | AgentEntry::Tool { images: attachments, .. }) = item
+            else {
+                continue;
+            };
+            for (index, attachment) in attachments.iter_mut().enumerate() {
+                let data = std::mem::take(&mut attachment.data);
+                let (width, height) = mobile_images::dimensions(&data).unwrap_or_default();
+                images.push(MobileImageRef {
+                    entry: (self.start + entry) as u32,
+                    index: index as u32,
+                    hash: blake3::hash(data.as_bytes()).to_hex().to_string(),
+                    width,
+                    height,
+                });
+            }
+        }
+        Ok(MobileConversation {
+            start: self.start as u32,
+            entries: gzip_json(&self.entries)?,
+            images,
+            earlier: self.earlier,
+        })
+    }
+}
+
+/// Look up the attachment in the same authorized timeline, even for a subagent or automation.
+#[command(trust = always)]
+pub async fn agent_entry_image(
+    host: &Host,
+    window: &str,
+    task: String,
+    subagent: Option<String>,
+    image: MobileImageRef,
+    thumbnail: bool,
+) -> IdeResult<String> {
+    let data = host
+        .automations
+        .route_entries(host, window, task, subagent, move |entries| match entries.get(image.entry as usize)? {
+            AgentEntry::User { images, .. } | AgentEntry::Tool { images, .. } => {
+                images.get(image.index as usize).map(|img| img.data.clone())
+            }
+            _ => None,
+        })
+        .await?;
+    blocking(move || mobile_images::resolve(data, &image.hash, thumbnail)).await
 }
 
 fn gzip_json(value: &(impl serde::Serialize + ?Sized)) -> IdeResult<String> {
@@ -941,11 +1033,20 @@ pub async fn agent_dismiss_interrupted(host: &Host, window: &str, task: String) 
 /// Marks a task as read (`unread = false`) when viewed by the user.
 #[command(trust = always)]
 pub async fn agent_mark_read(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    set_task_unread(host, window, task, false).await
+}
+
+#[command(trust = always)]
+pub async fn agent_mark_unread(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    set_task_unread(host, window, task, true).await
+}
+
+async fn set_task_unread(host: &Host, window: &str, task: String, unread: bool) -> IdeResult<()> {
     let agents = match host.automations.authorized_local_manager(host, window, &task, false)? {
         Some(mgr) => mgr,
         None => host.project(window)?.agents.clone(),
     };
-    host.blocking(move || agents.mark_read(&task)).await
+    host.blocking(move || agents.set_unread(&task, unread)).await
 }
 
 /// Overrides the recovery / network auto-retry window (`None` = global default,
@@ -2877,28 +2978,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mobile_history_previews_recent_messages_and_preserves_the_full_transcript() {
+    fn mobile_pages_keep_pending_questions_accessible() {
+        let mut entries = vec![AgentEntry::Agent { text: "reply".into() }; 100];
+        entries[8] = AgentEntry::Question { id: "ask".into(), title: "choice".into(), questions: vec![], chosen: None };
+        assert_eq!(HistoryPage::select(&entries, None, None).unwrap().start, 8);
+        if let AgentEntry::Question { chosen, .. } = &mut entries[8] {
+            *chosen = Some("Skipped".into());
+        }
+        assert_eq!(HistoryPage::select(&entries, None, None).unwrap().start, 60);
+    }
+
+    #[test]
+    fn mobile_pages_cover_the_transcript_without_duplicates() {
         use base64::Engine as _;
         use flate2::read::GzDecoder;
 
-        let mut entries: Vec<_> = (0..40).map(|i| AgentEntry::Agent { text: i.to_string() }).collect();
-        entries.push(AgentEntry::Agent { text: "好".repeat(3000) });
-        entries.push(AgentEntry::Thought { text: "hidden details".into(), started_ms: None });
-        let MobileConversation::Recent(messages) = mobile_conversation(&entries, true).unwrap() else {
-            panic!("a long conversation should return recent messages first")
-        };
-        assert_eq!(messages.len(), 3);
-        assert_eq!(messages[0].text, "38");
-        assert_eq!(messages[1].text, "39");
-        assert_eq!(messages[2].text, format!("{}…", "好".repeat(2048)));
-        for (history, recent) in [(&entries[..], false), (&entries[..1], true), (&entries[..0], true)] {
-            let MobileConversation::Gzip(data) = mobile_conversation(history, recent).unwrap() else {
-                panic!("expected a complete conversation")
-            };
-            let compressed = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
-            let full: serde_json::Value = serde_json::from_reader(GzDecoder::new(compressed.as_slice())).unwrap();
-            assert_eq!(full, serde_json::to_value(history).unwrap());
+        let entries: Vec<_> = (0..205).map(|i| AgentEntry::Agent { text: i.to_string() }).collect();
+        let mut before = None;
+        let mut full = Vec::new();
+        loop {
+            let page = HistoryPage::select(&entries, before, None).unwrap().encode().unwrap();
+            let compressed = base64::engine::general_purpose::STANDARD.decode(page.entries).unwrap();
+            let mut rows: Vec<AgentEntry> = serde_json::from_reader(GzDecoder::new(compressed.as_slice())).unwrap();
+            assert!(rows.len() <= 40);
+            rows.append(&mut full);
+            full = rows;
+            if page.start == 0 {
+                break;
+            }
+            before = Some(page.start);
         }
+        assert_eq!(entries, full);
+        assert!(HistoryPage::select(&entries, Some(206), None).is_err());
+        assert_eq!(HistoryPage::select(&entries, Some(110), Some(20)).unwrap().entries, entries[20..110]);
+    }
+
+    #[test]
+    fn mobile_attachments_keep_absolute_indices_and_leave_originals_on_the_host() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use flate2::read::GzDecoder;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(960, 480).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let data = STANDARD.encode(png.into_inner());
+        let prompt: AgentEntry = serde_json::from_value(serde_json::json!({
+            "type": "user", "text": "look", "attachments": ["shot.png"],
+            "images": [{"data": data, "mimeType":"image/png", "name":"shot.png", "inlineNumber": 1}]
+        }))
+        .unwrap();
+        let mut entries = vec![AgentEntry::Agent { text: "reply".into() }; 100];
+        entries[0] = prompt.clone();
+        entries[53] = prompt;
+        let page = HistoryPage::select(&entries, None, None).unwrap().encode().unwrap();
+        assert_eq!(page.start, 53);
+        assert_eq!(page.earlier, [(0, "look".to_string())]);
+        let compressed = STANDARD.decode(page.entries).unwrap();
+        let rows: serde_json::Value = serde_json::from_reader(GzDecoder::new(compressed.as_slice())).unwrap();
+        assert_eq!(rows[0]["images"][0]["data"], "");
+        assert_eq!(rows[0]["images"][0]["inlineNumber"], 1);
+        let image = &page.images[0];
+        assert_eq!((image.entry, image.index, image.width, image.height), (53, 0, 960, 480));
+        let thumb = mobile_images::resolve(Some(data.clone()), &image.hash, true).unwrap();
+        assert_eq!(mobile_images::dimensions(&thumb), Some((480, 240)));
+        assert_eq!(mobile_images::resolve(Some(data.clone()), &image.hash, false).unwrap(), data);
+        assert!(mobile_images::resolve(Some("replaced".into()), &image.hash, false).is_err());
     }
 
     #[tokio::test]
@@ -3281,6 +3423,7 @@ ide_command::domain!(
     agent_dismiss_interrupted,
     agent_entries,
     agent_entries_mobile,
+    agent_entry_image,
     agent_executables,
     agent_external_sessions,
     agent_fork,
@@ -3292,6 +3435,8 @@ ide_command::domain!(
     agent_judge_batch,
     agent_login_spawn,
     agent_mark_read,
+    agent_mark_unread,
+    agent_organize,
     agent_mcp_discover_sources,
     agent_mcp_import,
     agent_mcp_import_selected,
