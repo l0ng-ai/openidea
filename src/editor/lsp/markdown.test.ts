@@ -131,7 +131,7 @@ describe("documentation link clicks", () => {
         return Promise.resolve();
       },
       activePath: () => null,
-      closePath: () => {},
+      closePath: async () => true,
       saveAll: async () => {},
     } as Partial<EditorService> as EditorService);
 
