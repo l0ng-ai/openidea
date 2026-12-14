@@ -44,6 +44,16 @@ struct ExcludedDirs {
     matcher: Arc<globset::GlobSet>,
 }
 
+/// Short-lived cache of the project's agent observability catalog (MCP servers, skills, memories,
+/// agent plugins, IDE WASM plugins) so high-frequency `agent_session_observability` refreshes
+/// during streaming turns avoid repeated filesystem discovery.
+pub(crate) struct CachedObservabilityCatalog {
+    pub(crate) catalog: Arc<ide_agent::ObservabilityCatalog>,
+    pub(crate) fingerprint: String,
+    pub(crate) generation: u64,
+    pub(crate) built_at: std::time::Instant,
+}
+
 /// Everything bound to one open project folder.
 pub struct Project {
     pub(crate) trusted: Arc<AtomicBool>,
@@ -164,6 +174,10 @@ pub struct Project {
     exclusions_epoch: Arc<std::sync::atomic::AtomicU64>,
     /// [`groovy_exclusions_key`] the language servers were last configured with.
     groovy_exclusions: Arc<Mutex<Vec<String>>>,
+    /// Cached agent observability catalog, invalidated on settings/asset changes or TTL expiry.
+    pub(crate) observability_catalog: Mutex<Option<CachedObservabilityCatalog>>,
+    /// Serializes workspace observability index read -> snapshot -> write -> ack transactions.
+    pub(crate) observability_index_lock: Arc<Mutex<()>>,
     /// Keeps `ide_sdk::libraries` watcher-backed caches active while `watcher` is healthy.
     pub(crate) _library_watch: Arc<Mutex<Option<ide_sdk::libraries::WatchedLibraryRoot>>>,
     /// A LightEdit window's loose files ([`Host::open_light`]): global settings only,
@@ -1248,6 +1262,8 @@ impl Host {
             excluded_dirs: Mutex::default(),
             exclusions_epoch,
             groovy_exclusions,
+            observability_catalog: Mutex::default(),
+            observability_index_lock: Arc::default(),
             _library_watch: library_watch,
             files_events_active,
             light: false,
@@ -1479,6 +1495,7 @@ impl Host {
             let settings = settings.clone();
             agents.set_git_enabled_hook(Arc::new(move || settings.effective().vcs.git.enabled));
         }
+        self.set_working_copy_hook(&agents, &settings, sink);
         let approvals = self.mcp_approvals.clone();
         let secrets = self.agent_secrets.clone();
         let root = root.to_path_buf();
@@ -1529,6 +1546,40 @@ impl Host {
             agents.set_mcp_executable_hook(Box::new(move || mcp_executable.read().clone()));
         }
         agents
+    }
+
+    /// Lets `agents` list the changes of a task in a working copy of another version control
+    /// system, found as the project's own are: in a trusted folder, with its settings.
+    fn set_working_copy_hook(
+        &self,
+        agents: &ide_agent::AgentManager,
+        settings: &Arc<SettingsStore>,
+        sink: &SharedSink,
+    ) {
+        let mut providers = self.vcs_providers.clone();
+        // Reading status and BASE is local: svn never asks for a login here.
+        let svn = self.subversion.map(|_| crate::svn::context(sink, false));
+        if let Some(ctx) = &svn {
+            providers.push(Arc::new(ide_svn::Provider::new(ctx.clone())));
+        }
+        if providers.is_empty() {
+            return;
+        }
+        let (settings, trust) = (settings.clone(), self.trust.clone());
+        agents.set_working_copy_hook(Arc::new(move |folder| {
+            if !trust.window_trusted(folder).unwrap_or(false) {
+                return Ok(None);
+            }
+            if let Some(ctx) = &svn {
+                ctx.set_settings(crate::svn::settings(&settings.read_effective(|s| s.vcs.svn.clone())));
+            }
+            for provider in &providers {
+                if let Some(found) = provider.discover(folder)? {
+                    return Ok(Some(found));
+                }
+            }
+            Ok(None)
+        }));
     }
 
     /// Builds the skill-policy hook sessions resolve against: both settings layers, current
@@ -1711,6 +1762,8 @@ impl Host {
             excluded_dirs: Mutex::default(),
             exclusions_epoch: Arc::default(),
             groovy_exclusions: Arc::default(),
+            observability_catalog: Mutex::default(),
+            observability_index_lock: Arc::default(),
             _library_watch: Arc::default(),
             files_events_active: Arc::new(AtomicBool::new(false)),
             light: true,
@@ -1804,6 +1857,7 @@ impl Project {
         self.run_configs_flight.invalidate();
         self.vcs_status_flight.invalidate();
         self.libraries_flight.invalidate();
+        *self.observability_catalog.lock() = None;
     }
 
     /// LightEdit: follow external changes to the files of `dir` (its own entries only).

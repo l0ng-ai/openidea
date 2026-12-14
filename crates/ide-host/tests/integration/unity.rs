@@ -227,7 +227,7 @@ async fn adds_the_package_to_the_manifest_and_undoes_it() {
     assert_eq!(read(), "{ \"dependencies\": ");
 
     let before = "{\r\n  \"dependencies\": {\r\n    \"com.unity.ugui\": \"2.0.0\"\r\n  }\r\n}\r\n";
-    let url = "https://github.com/l0ng-ai/openidea-unity.git#v1.1.2";
+    let url = "https://github.com/l0ng-ai/openidea-unity.git#stable";
     std::fs::write(&manifest, before).unwrap();
     assert_eq!(package(), UnityPackage::Missing);
     host.set_project_trust(&root, false, false).await.unwrap();
@@ -260,7 +260,7 @@ async fn adds_the_package_to_the_manifest_and_undoes_it() {
     ops::lsp::undo_workspace_edit(&host, "main", id).await.unwrap();
     assert_eq!(read(), before);
 
-    let older = added.replace("#v1.1.2", "#v1.0.0");
+    let older = added.replace("#stable", "#v1.0.0");
     std::fs::write(&manifest, &older).unwrap();
     assert_eq!(ops::unity::unity_add_package(&host, "main").await.unwrap(), UnityPackage::Outdated);
     assert_eq!(read(), added);
@@ -305,7 +305,7 @@ async fn adds_the_package_only_after_saving_the_manifest() {
     assert!(!docs.is_dirty(doc).unwrap());
     let json: serde_json::Value = serde_json::from_str(&after).unwrap();
     assert_eq!(json["dependencies"]["com.unity.ugui"], "2.0.0");
-    assert_eq!(json["dependencies"]["com.openidea.ide"], "https://github.com/l0ng-ai/openidea-unity.git#v1.1.2");
+    assert_eq!(json["dependencies"]["com.openidea.ide"], "https://github.com/l0ng-ai/openidea-unity.git#stable");
     docs.close(doc);
     host.close_project("main");
 }
