@@ -166,7 +166,7 @@ id = "table"
 title = "Table"
 patterns = ["*.csv", "*.tsv"]   # 1–16 个文件名通配符，不能含目录
 priority = "default"            # 或 "option"：只能通过“打开方式”使用
-layout = "tab"                  # 或 "split" / "preview"：显示在文本编辑器旁边
+layout = "tab"                  # "tab"、"split"、"preview"，或 "tabs"（API 1.24 底部 Text/视图标签页）
 # web = "web/index.html"        # 用网页代替代码渲染的内容
 ```
 
@@ -175,7 +175,8 @@ layout = "tab"                  # 或 "split" / "preview"：显示在文本编�
   （`editor.open-as-text`，API 1.19）做同样的事：像 `host::open_editor` 一样打开文件，但总是用文本编辑器。
 - `layout = "split"` 或 `"preview"` 时，文件在文本编辑器中打开，插件编辑器显示在旁边，标签栏中出现
   **仅编辑器** / **编辑器和预览** / **仅预览** 切换，和 Markdown 一样；取值决定文件打开时的初始布局。
-  `"tab"`（默认）是独立的标签页。
+  `"tabs"`（API 1.24）在文本编辑器底部显示 `Text` | `<标题>` 切换标签栏，默认停留在 **Text** 页，点击底部标签（或调用
+  `host::reveal_view`）即可切换到插件视图，同时保持文本文档打开；调用 `openLocation` 会切回 **Text**。`"tab"`（默认）是独立的标签页。
 - 在 `render` 和 `handle` 中，`ctx.editor()` 就是该编辑器的文档。用 `document()` 读取，
   用 `apply_edits(version, edits)` 修改。同一文件的文本编辑器会同步变化，撤销/重做共用一份历史，
   保存、修改标记和关闭提示都归文档所有。

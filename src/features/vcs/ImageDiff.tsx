@@ -8,6 +8,7 @@ import { Button, IconButton, Select, T } from "@/ui";
 import { useEditorDocuments } from "@/workbench/contributions";
 import { emptyStagedStatus, stagedDiffPath, stagedDocumentAtPath } from "./stagedDocument";
 import { sideFile, sideLabel, type DiffData } from "./diffInput";
+import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
 import { loadImageFrames, type ImageFrame } from "./imageDiffFrames";
 import { canComparePixels, imageBounds, paintPixelDifference, type ImageSize } from "./imagePixels";
 import { useVcs } from "./store";
@@ -155,7 +156,7 @@ export function ImageDiff({
   }, [request]);
   const frames = loaded?.request === request ? loaded.frames : undefined;
   const labels = sides.map((side) => tx(sideLabel(side)));
-  const [highlight, setHighlight] = useState(false);
+  const [highlight, setHighlight] = useState(() => loadDiffOptions().imageHighlight);
   const [fit, setFit] = useState(true);
   const [pair, setPair] = useState("0-1");
   const pairs: readonly (readonly [number, number])[] = middle
@@ -180,6 +181,7 @@ export function ImageDiff({
           disabled={!hasImage && !highlight}
           onClick={() => {
             setHighlight(!highlight);
+            saveDiffOptions({ ...loadDiffOptions(), imageHighlight: !highlight });
             if (!highlight) setFit(false);
           }}
         >

@@ -291,6 +291,7 @@ function ActivityBar({
   schedules,
   onOpenChanges,
   onOpenSubagent,
+  sendQueuedKey,
 }: {
   task: AgentTask;
   entries: AgentEntry[] | null;
@@ -299,6 +300,8 @@ function ActivityBar({
   schedules: readonly SessionSchedule[];
   onOpenChanges: () => void;
   onOpenSubagent: (id: string) => void;
+  /** The key that sends the oldest queued message from an empty composer, when it does. */
+  sendQueuedKey?: string;
 }) {
   const tx = useTx();
   const pending = entries?.find((e): e is PermissionEntry => e.type === "permission" && !e.chosen && !asksInCard(e));
@@ -461,7 +464,7 @@ function ActivityBar({
       <WorkingSubagents entries={entries} onOpen={onOpenSubagent} />
       {background.length > 0 && <BackgroundTasks key={task.id} task={task} running={background} />}
       {schedules.length > 0 && <SessionScheduleStrip schedules={schedules} />}
-      {task.queue.length > 0 && <Queue task={task} />}
+      {task.queue.length > 0 && <Queue task={task} sendKey={sendQueuedKey} />}
     </div>
   );
 }
@@ -686,12 +689,19 @@ export function SessionComposer({
   const onEditLastQueued = () => {
     const last = task.queue.at(-1);
     if (!last) return;
-    void editQueued(task.id, last.id).catch((e: unknown) => {
-      if (!isErrorKind(e, "outOfSync"))
-        notifications().notify({ level: "error", title: "Couldn't update the queue", body: String(e) });
-    });
+    void editQueued(task.id, last.id).catch(reportQueueError);
   };
+  // With nothing typed, the send-now key sends the oldest queued message instead, one per press.
+  const sendsQueued = canAlternate && !hasDraft && task.queue.length > 0 && !queuedEdit;
   const send = (now: boolean) => {
+    const next = task.queue[0];
+    if (now && sendsQueued && next && !sending) {
+      setSending(true);
+      sendQueuedNow(task.id, next.id)
+        .catch(reportQueueError)
+        .finally(() => setSending(false));
+      return;
+    }
     if (!canSend(composer) || unavailableModel || sending || configChange.current || task.status === "archived") return;
     const rawSlashName = /^\/([a-z0-9_-]+)/i.exec(composer.text.trim())?.[1]?.toLowerCase();
     const providerOwnsSlash = !!rawSlashName && rawAgentCommands.some((c) => c.name.toLowerCase() === rawSlashName);
@@ -796,6 +806,7 @@ export function SessionComposer({
         schedules={taskSchedules}
         onOpenChanges={onOpenChanges}
         onOpenSubagent={onOpenSubagent}
+        sendQueuedKey={sendsQueued ? (whileRunning === "steer" ? primaryKey : alternateKey) : undefined}
       />
       {hasBanners && (
         <div className={styles.bannerStack} data-composer-banner-stack="">
@@ -1090,7 +1101,7 @@ function BackgroundTasks({ task, running }: { task: AgentTask; running: AgentBac
   );
 }
 
-function Queue({ task }: { task: AgentTask }) {
+function Queue({ task, sendKey }: { task: AgentTask; sendKey?: string }) {
   const project = useProject((s) => s.project);
   const roots = {
     root: task.cwd,
@@ -1099,8 +1110,14 @@ function Queue({ task }: { task: AgentTask }) {
   };
   return (
     <div className={styles.queue} aria-label={tx("Queued messages")}>
-      {task.queue.map((q) => (
-        <QueueRow key={q.id} task={task.id} item={q} text={queuedPromptText(q.prompt, roots)} />
+      {task.queue.map((q, i) => (
+        <QueueRow
+          key={q.id}
+          task={task.id}
+          item={q}
+          text={queuedPromptText(q.prompt, roots)}
+          sendKey={i === 0 ? sendKey : undefined}
+        />
       ))}
     </div>
   );
@@ -1139,7 +1156,13 @@ function QueuedEditBanner({ taskId, hasStashed }: { taskId: string; hasStashed: 
   );
 }
 
-function QueueRow({ task, item, text }: { task: string; item: AgentQueued; text: string }) {
+/** Reports a failed queue action. The backend already published the current queue when it found the item gone. */
+function reportQueueError(e: unknown) {
+  if (!isErrorKind(e, "outOfSync"))
+    notifications().notify({ level: "error", title: "Couldn't update the queue", body: String(e) });
+}
+
+function QueueRow({ task, item, text, sendKey }: { task: string; item: AgentQueued; text: string; sendKey?: string }) {
   const [pending, setPending] = useState(false);
   const target = useAgents(
     (s) => s.providers.find((p) => p.id === item.prompt.targetProvider)?.name ?? item.prompt.targetProvider,
@@ -1150,9 +1173,7 @@ function QueueRow({ task, item, text }: { task: string; item: AgentQueued; text:
     try {
       await action(task, item.id);
     } catch (e) {
-      // The backend already published the current queue when it found the item gone.
-      if (!isErrorKind(e, "outOfSync"))
-        notifications().notify({ level: "error", title: "Couldn't update the queue", body: String(e) });
+      reportQueueError(e);
     } finally {
       setPending(false);
     }
@@ -1165,7 +1186,13 @@ function QueueRow({ task, item, text }: { task: string; item: AgentQueued; text:
         {text || (!target && <T>Queued</T>)}
       </span>
       <span className={styles.queuedActions}>
-        <IconButton icon="arrow-up" title="Send now" disabled={pending} onClick={() => void run(sendQueuedNow)} />
+        <IconButton
+          icon="arrow-up"
+          title="Send now"
+          shortcut={sendKey}
+          disabled={pending}
+          onClick={() => void run(sendQueuedNow)}
+        />
         <IconButton icon="edit" title="Edit" disabled={pending} onClick={() => void run(editQueued)} />
         <IconButton icon="close" title="Remove" disabled={pending} onClick={() => void run(removeQueued)} />
       </span>

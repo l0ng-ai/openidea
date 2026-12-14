@@ -616,6 +616,8 @@ export function graphOptionsMenu(o: LogOptions): MenuItem[] {
 export function viewOptionsMenu(o: LogOptions): MenuItem[] {
   return [
     { kind: "header", label: "Show" },
+    // IDEA offers Root Names only when the log shows several repositories.
+    ...(useVcs.getState().roots.length > 1 ? [toggle("Root Names", o, "showRootNames")] : []),
     toggle("Compact References View", o, "compactRefs"),
     toggle("Tag Names", o, "tagNames"),
     toggle("Long Edges", o, "longEdges"),

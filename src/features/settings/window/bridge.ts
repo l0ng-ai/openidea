@@ -32,7 +32,17 @@ const OPEN_FILE = "openidea://settings/open-file";
 
 export type ActionInfo = Pick<
   Action,
-  "id" | "title" | "category" | "description" | "icon" | "when" | "keywords" | "hidden" | "keymap"
+  | "id"
+  | "title"
+  | "category"
+  | "description"
+  | "icon"
+  | "when"
+  | "keyWhen"
+  | "sharedKeyWhen"
+  | "keywords"
+  | "hidden"
+  | "keymap"
 >;
 
 function currentLabel(): string | null {
@@ -50,17 +60,21 @@ export function settingsWindowParent(label = currentLabel()): string | null {
 }
 
 export function describeActions(actions: Iterable<Action> = allActions()): ActionInfo[] {
-  return [...actions].map(({ id, title, category, description, icon, when, keywords, hidden, keymap }) => ({
-    id,
-    title,
-    category,
-    description,
-    icon,
-    when,
-    keywords,
-    hidden,
-    keymap,
-  }));
+  return [...actions].map(
+    ({ id, title, category, description, icon, when, keyWhen, sharedKeyWhen, keywords, hidden, keymap }) => ({
+      id,
+      title,
+      category,
+      description,
+      icon,
+      when,
+      keyWhen,
+      sharedKeyWhen,
+      keywords,
+      hidden,
+      keymap,
+    }),
+  );
 }
 
 function listen<T>(event: string, handler: (payload: T) => void, onReady?: () => void): () => void {

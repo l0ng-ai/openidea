@@ -6301,6 +6301,8 @@ export type AppInfo = {
 	dataDir: IpcPath,
 	/**  Linux on a Wayland display: GTK draws the frameless windows' shadow and resize edges. */
 	wayland: boolean,
+	/**  Linux: the WebKitGTK release the app runs against (`major.minor.micro`). */
+	webkitVersion: string | null,
 	/**  Caption buttons of the frameless title bar: the desktop's layout on Linux. */
 	windowButtons: WindowButtonLayout,
 };
@@ -15613,6 +15615,16 @@ export type MobilePairing = {
 	desktop: string,
 };
 
+/**  Tools › Mobile Pairing: how phones pair with this machine (`[mobile]`). */
+export type MobileSettings = {
+	/**
+	 *  The relay URLs pairing tries, separated by commas or whitespace
+	 *  (`https://relay.example:3340`); defaults to the built-in relay. For a self-hosted
+	 *  relay, to cut latency or when the built-in one is unreachable. Takes effect on restart.
+	 */
+	relayUrls?: string,
+};
+
 /**  Dependency entry of a module (Project Structure › Modules › Dependencies). */
 export type ModuleDependency = {
 	/**  `"library"` (references a `ProjectLibrary` by name or path) or `"module"` (references another module). */
@@ -19453,6 +19465,8 @@ export type Settings_Deserialize = {
 	database?: DatabaseSettings,
 	/**  Settings › Settings Sync (global only, never synced itself). */
 	settingsSync?: SettingsSyncSettings,
+	/**  Tools › Mobile Pairing: the relay servers phones pair through. */
+	mobile?: MobileSettings,
 	/**  Plugin settings (`[contributes.settings]`): plugin id → its values by key. */
 	plugins?: { [key in string]: { [key in string]: unknown } },
 };
@@ -19536,6 +19550,8 @@ export type Settings_Serialize = {
 	database: DatabaseSettings,
 	/**  Settings › Settings Sync (global only, never synced itself). */
 	settingsSync: SettingsSyncSettings,
+	/**  Tools › Mobile Pairing: the relay servers phones pair through. */
+	mobile: MobileSettings,
 	/**  Plugin settings (`[contributes.settings]`): plugin id → its values by key. */
 	plugins: { [key in string]: { [key in string]: unknown } },
 };

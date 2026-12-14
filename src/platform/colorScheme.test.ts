@@ -51,6 +51,8 @@ describe("color schemes", () => {
     expect(schemeTokens("dark").get("--syn-php-function-call")).toBe("#56a8f5");
     expect(schemeTokens("light").get("--syn-php-variable")).toBe("#871094");
     expect(schemeTokens("light").get("--syn-php-function-call")).toBe("#00627a");
+    expect(resolvedAttribute("dark", "php.identifier").foreground).toBe("#c77dbb");
+    expect(resolvedAttribute("light", "php.functionCall").foreground).toBe("#00627a");
     const css = readFileSync("src/styles/tokens.css", "utf8");
     expect(css).toMatch(
       /\.cm-editor\[data-language="PHP"\],\s*\.cm-editor \[data-language="PHP"\] \{\s*--syn-variable: var\(--syn-php-variable\);/,
@@ -64,6 +66,27 @@ describe("color schemes", () => {
     expect(imported).toMatch(
       /\.cm-editor\[data-language="PHP"\], \.cm-editor \[data-language="PHP"\] \{\n {2}--syn-variable: #48d8ee !important;/,
     );
+  });
+
+  it("inherits PHP parameter styles until the argument or promoted property has its own override", () => {
+    const attributes = {
+      "php.parameter": { foreground: "#123456", bold: true },
+      "php.namedArgument": { foreground: "#654321" },
+    };
+    for (const parent of ["dark", "light"] as const) {
+      const schemes = { "custom-php": { name: "PHP", parent, attributes } };
+      expect(resolvedAttribute("custom-php", "php.namedArgument", schemes)).toMatchObject({
+        foreground: "#654321",
+        bold: true,
+      });
+      expect(resolvedAttribute("custom-php", "php.promotedProperty", schemes)).toMatchObject(
+        attributes["php.parameter"],
+      );
+      expect(resolvedAttribute(parent, "php.this", {}, false, undefined, attributes)).toMatchObject(
+        attributes["php.parameter"],
+      );
+      expect(resolvedAttribute("custom-php", "java.parameter", schemes).foreground).not.toBe("#123456");
+    }
   });
 
   it("reports the italic static symbols and PHP static fields the editor draws by default (#4493)", () => {

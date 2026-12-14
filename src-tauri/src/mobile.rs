@@ -52,6 +52,8 @@ const CLOSE_COMMAND: &str = "mobile_close_project";
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Mobile {
+    /// The user's settings (`settings.toml`), read for the pairing relays.
+    config_dir: PathBuf,
     key_file: PathBuf,
     devices_file: PathBuf,
     /// The hosts each phone may reach directly, and the access still to take back ([`HostGrants`]).
@@ -75,6 +77,7 @@ struct Remote {
 impl Mobile {
     pub fn new(config_dir: &std::path::Path, data_dir: &std::path::Path) -> Self {
         Self {
+            config_dir: config_dir.to_path_buf(),
             key_file: data_dir.join("mobile").join("endpoint.key"),
             devices_file: config_dir.join("mobile-devices.json"),
             hosts_file: config_dir.join("mobile-hosts.json"),
@@ -108,8 +111,12 @@ impl Mobile {
     async fn listener(&self, app: &AppHandle) -> IdeResult<&Listener> {
         self.listener
             .get_or_try_init(|| async {
-                let endpoint =
-                    ide_pair::bind_desktop(&self.key_file).await.map_err(|e| IdeError::internal(e.to_string()))?;
+                let relays = ide_pair::configured_relays(
+                    &ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile.relay_urls,
+                );
+                let endpoint = ide_pair::bind_desktop(&self.key_file, &relays)
+                    .await
+                    .map_err(|e| IdeError::internal(e.to_string()))?;
                 let store = DeviceStore::load(&self.devices_file);
                 let serving = app.clone();
                 let handler: SessionHandler = Arc::new(move |session| Box::pin(serve(serving.clone(), session)));
