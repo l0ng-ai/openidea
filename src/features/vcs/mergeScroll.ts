@@ -7,7 +7,7 @@
 import { Chunk } from "@codemirror/merge";
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { bandAt, docOffset, extent, transferY } from "./diffScroll";
+import { bandAt, docOffset, extent, scrollViewTo, transferY } from "./diffScroll";
 import { ideaDiffConfig } from "./diffOptions";
 
 export type MergePane = "ours" | "result" | "theirs";
@@ -38,8 +38,25 @@ export class ScrollEchoes<K> {
 // character diff, which takes minutes on a long file such as a lockfile.
 const LINES = ideaDiffConfig("none", "lines");
 
+/** Keep Result in charge until scroll events from a change jump have gone quiet. */
+export class MergeNavigation {
+  private until = 0;
+
+  get active() {
+    return performance.now() < this.until;
+  }
+
+  lead() {
+    this.until = performance.now() + 150;
+  }
+
+  interrupt = () => {
+    this.until = 0;
+  };
+}
+
 /** Starts scrolling `views` together; returns the function that stops it. */
-export function syncMergeScroll(views: Record<MergePane, EditorView>): () => void {
+export function syncMergeScroll(views: Record<MergePane, EditorView>, navigation?: MergeNavigation): () => void {
   const built = new Map<MergePane, { a: Text; b: Text; chunks: readonly Chunk[] }>();
   const chunks = (side: MergePane) => {
     const a = views[side].state.doc;
@@ -74,18 +91,24 @@ export function syncMergeScroll(views: Record<MergePane, EditorView>): () => voi
 
   const echoes = new ScrollEchoes<MergePane>();
   /** Scrolls the other panes to match `from`, anchored a third down the pane. */
-  const follow = (from: MergePane) => {
+  const follow = (from: MergePane, settle?: MergePane) => {
     const master = views[from];
     const anchor = master.scrollDOM.clientHeight / 3;
     const at = master.scrollDOM.scrollTop + anchor - docOffset(master);
     for (const to of PANES) {
-      if (to === from) continue;
+      if (to === from || (settle && to !== settle)) continue;
       const el = views[to].scrollDOM;
       const top = Math.max(
         0,
         Math.min(map(from, to, at) + docOffset(views[to]) - anchor, el.scrollHeight - el.clientHeight),
       );
       if (Math.abs(el.scrollTop - top) < 1) continue;
+      if (settle) {
+        // WebKit can clamp a follower during a far jump. Let CodeMirror draw the target lines first.
+        echoes.mark(to, top);
+        scrollViewTo(views[to], top);
+        continue;
+      }
       const before = el.scrollTop;
       el.scrollTop = top;
       if (el.scrollTop !== before) echoes.mark(to, el.scrollTop);
@@ -115,7 +138,13 @@ export function syncMergeScroll(views: Record<MergePane, EditorView>): () => voi
       const moved = { top: top !== last.top, left: left !== last.left };
       last = { top, left };
       if (moved.left && !lefts.take(pane, left)) followLeft(pane);
-      if (moved.top && !echoes.take(pane, top)) follow(pane);
+      if (!moved.top) return;
+      const echo = echoes.take(pane, top);
+      if (navigation?.active) {
+        navigation.lead();
+        if (pane === "result") follow(pane);
+        else if (!echo) follow("result", pane);
+      } else if (!echo) follow(pane);
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);

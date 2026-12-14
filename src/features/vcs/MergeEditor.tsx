@@ -26,7 +26,7 @@ import { confirmDialog } from "./dialogs";
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
 import { bindDividerWheel } from "./diffScroll";
 import { mergeDividers } from "./mergeDividers";
-import { syncMergeScroll } from "./mergeScroll";
+import { MergeNavigation, syncMergeScroll } from "./mergeScroll";
 import { mergeTitles } from "./conflicts";
 import { acceptConflictSide, showRemainingConflicts } from "./conflictsUi";
 import {
@@ -162,6 +162,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const leftHandleRef = useRef<HTMLDivElement>(null);
   const rightHandleRef = useRef<HTMLDivElement>(null);
   const resultView = useRef<EditorView | null>(null);
+  const [navigation] = useState(() => new MergeNavigation());
   const oursView = useRef<EditorView | null>(null);
   const theirsView = useRef<EditorView | null>(null);
   // Shared with the diff viewer's "Use Soft Wraps"; unset follows the editor's soft-wrap setting.
@@ -307,7 +308,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       if (spec) result.dispatch({ ...spec, annotations: Transaction.addToHistory.of(false) });
     }
     // Scroll the three panes together, lined up through their changes.
-    const stopSync = syncMergeScroll({ ours, result, theirs });
+    const stopSync = syncMergeScroll({ ours, result, theirs }, navigation);
     const stopWheel = [leftHandleRef.current, rightHandleRef.current].map((handle) =>
       handle ? bindDividerWheel(handle, result) : undefined,
     );
@@ -315,6 +316,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     const right = rightDividerRef.current;
     const stopDividers = left && right ? mergeDividers({ ours, result, theirs }, { left, right }) : () => {};
     return () => {
+      navigation.interrupt();
       stopWheel.forEach((stop) => stop?.());
       stopSync();
       stopDividers();
@@ -325,7 +327,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       oursView.current = null;
       theirsView.current = null;
     };
-  }, [state, lang, path, actionHost, supportsImportResolve, fontZoomKey, wrapSlot]);
+  }, [state, lang, path, actionHost, supportsImportResolve, fontZoomKey, wrapSlot, navigation]);
 
   useEffect(() => {
     for (const view of [oursView.current, resultView.current, theirsView.current]) {
@@ -363,6 +365,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       dir === 1
         ? (open.find((c) => c.from > head) ?? open[0]!)
         : ([...open].reverse().find((c) => c.from < head) ?? open[open.length - 1]!);
+    navigation.lead();
     moveTo(v, target.from);
   };
 
@@ -755,7 +758,14 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const resultTitle = tx("Result");
   const theirTitle = txt(titles.theirs);
   return (
-    <div ref={rootRef} className={styles.root} {...focusProps}>
+    <div
+      ref={rootRef}
+      className={styles.root}
+      {...focusProps}
+      onWheelCapture={navigation.interrupt}
+      onPointerDownCapture={navigation.interrupt}
+      onKeyDownCapture={navigation.interrupt}
+    >
       <MergeToolbar summary={summary} step={goto} run={(c) => void runAction(c)} />
       {state && lang !== null && summary !== NOTHING_LEFT && !summary.pending && (
         <div className={styles.processed} role="status">

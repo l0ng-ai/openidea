@@ -108,18 +108,45 @@ test("merge gutter buttons stay clickable beside the overview scrollbar", async 
   await mountMerge(page, [BASE + tail, OURS + tail, THEIRS + tail]);
   const buttons = page.locator("#merge-host .cm-merge-op");
   await expect(buttons).toHaveCount(11);
-  const covered = await buttons.evaluateAll((nodes) =>
-    nodes
-      .filter((button) => {
-        const { x, y, width, height } = button.getBoundingClientRect();
-        return !button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-      })
-      .map((button) => button.className),
-  );
-  expect(covered).toEqual([]);
+  const covered = () =>
+    buttons.evaluateAll((nodes) =>
+      nodes
+        .filter((button) => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          return !button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        })
+        .map((button) => button.className),
+    );
+  await expect.poll(covered).toEqual([]);
   const ignores = page.getByRole("region", { name: "Your version" }).locator(".cm-merge-ignore");
   await ignores.last().click();
   await expect(ignores).toHaveCount(1);
+});
+
+test("the edge of each merge scrollbar pages the pane and the adjacent divider still resizes", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 660 });
+  const tail = lines(...Array.from({ length: 200 }, (_, i) => `line ${i}`));
+  await mountMerge(page, [BASE + tail, OURS + tail, THEIRS + tail]);
+  for (const [pane, side] of [
+    ["Your version", "left"],
+    ["Result", "right"],
+  ] as const) {
+    const region = page.getByRole("region", { name: pane });
+    const lane = region.locator(".cm-openidea-overview");
+    const top = () => region.locator(".cm-scroller").evaluate((el) => el.scrollTop);
+    const before = await top();
+    const track = (await lane.boundingBox())!;
+    await lane.click({ position: { x: track.width - 1, y: track.height * 0.8 } });
+    await expect.poll(top).toBeGreaterThan(before);
+
+    const divider = page.getByRole("separator", { name: `Resize ${side} merge pane` });
+    const grip = (await divider.boundingBox())!;
+    await page.mouse.move(grip.x + 1, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + 31, grip.y + grip.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => (await divider.boundingBox())!.x).toBeGreaterThan(grip.x + 15);
+  }
 });
 
 test("accepting a longer change keeps the Result viewport at the same line", async ({ page }) => {
@@ -616,6 +643,34 @@ test("difference navigation focuses and centres the merge result caret with sync
   await check(401);
   await page.keyboard.press("Shift+F7");
   await check(101);
+});
+
+test("a delayed follower clamp after F7 does not pull Result away from the conflict", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 660 });
+  const base = lines(...Array.from({ length: 120 }, (_, i) => `line ${i}`));
+  await mountMerge(page, [base, base.replace("line 108\n", "ours\n"), base.replace("line 108\n", "theirs\n")]);
+  await result(page)
+    .locator(".cm-content")
+    .click({ position: { x: 10, y: 10 } });
+  const follower = page.getByRole("region", { name: "Your version" }).locator(".cm-scroller");
+  // Simulate WebKit clamping a side pane as CodeMirror replaces its viewport gaps.
+  await follower.evaluate((el) => {
+    el.addEventListener("scroll", function clamp() {
+      if (el.scrollTop < 1000) return;
+      el.removeEventListener("scroll", clamp);
+      requestAnimationFrame(() => {
+        el.addEventListener("scroll", () => el.setAttribute("data-clamped", "true"), { once: true });
+        el.scrollTop = 200;
+      });
+    });
+  });
+  await page.keyboard.press("F7");
+  await expect(follower).toHaveAttribute("data-clamped", "true");
+  await expect(result(page).getByText("line 108", { exact: true })).toBeInViewport();
+  await expect(page.getByRole("region", { name: "Your version" }).getByText("ours", { exact: true })).toBeInViewport();
+  await expect(
+    page.getByRole("region", { name: "Their version" }).getByText("theirs", { exact: true }),
+  ).toBeInViewport();
 });
 
 test("scrolling one pane sideways scrolls the other two to the same offset", async ({ page }) => {
