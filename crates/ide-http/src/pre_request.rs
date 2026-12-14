@@ -432,7 +432,7 @@ fn with_resolver<T>(
         globals: &live.globals,
         request_vars: &live.request_vars,
         env_first: snap.env_first,
-        dynamic: Rc::clone(&snap.dynamic),
+        dynamic: Some(Rc::clone(&snap.dynamic)),
         budget: Rc::clone(&live.budget),
     };
     let out = live.budget.temporary(|| f(&resolver));

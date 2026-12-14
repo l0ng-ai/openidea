@@ -1401,6 +1401,34 @@ async fn http_list_and_run_require_confirmation() {
     assert!(result.get("request").is_none(), "{result}");
 }
 
+async fn answer_http_script(h: &Harness, allow: bool) {
+    let id = h.request().await;
+    let shown = h.shown("main");
+    assert!(
+        matches!(&shown[0].1, McpUiRequest::Confirm { subject, detail: Some(detail), .. }
+        if subject == "Pre-request script" && detail.contains("api.http")),
+        "{shown:?}"
+    );
+    h.events.lock().unwrap().clear();
+    h.host.mcp_requests.answer("main", id, allow, None).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_needs_approval_before_a_script_even_in_brave_mode() {
+    let h = Harness::new();
+    h.trust().await;
+    h.set("runWithoutConfirmation", json!(true));
+    h.host.mcp_requests.set_ready("main", true);
+    std::fs::write(h.root.join("api.http"), "< {% throw new Error('ran'); %}\nGET http://127.0.0.1:1/\n").unwrap();
+    let run = h.error("http_run_request", json!({"path": "api.http", "index": 0}));
+    tokio::pin!(run);
+    let error = tokio::select! {
+        result = &mut run => result,
+        () = answer_http_script(&h, false) => run.await,
+    };
+    assert!(error.contains("denied by the user"), "{error}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn http_run_request_returns_pre_script_logs() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1420,6 +1448,7 @@ async fn http_run_request_returns_pre_script_logs() {
         .unwrap();
     let run = h.json("http_run_request", json!({"path": "api.http", "index": 0}));
     let allow = async {
+        answer_http_script(&h, true).await;
         let id = h.request().await;
         h.host.mcp_requests.answer("main", id, true, None).unwrap();
     };
@@ -1429,7 +1458,7 @@ async fn http_run_request_returns_pre_script_logs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn http_run_request_hides_script_errors_before_confirmation() {
+async fn http_run_request_hides_script_errors_before_send_confirmation() {
     let h = Harness::new();
     h.trust().await;
     h.host.mcp_requests.set_ready("main", true);
@@ -1445,12 +1474,8 @@ GET http://127.0.0.1:1/nope
     )
     .unwrap();
     h.events.lock().unwrap().clear();
-    let error = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        h.error("http_run_request", json!({"path": "api.http", "index": 0, "env": "dev"})),
-    )
-    .await
-    .expect("script error waited for confirmation");
+    let run = h.error("http_run_request", json!({"path": "api.http", "index": 0, "env": "dev"}));
+    let (error, ()) = tokio::join!(run, answer_http_script(&h, true));
     assert_eq!(error, "Could not prepare the request with a pre-request script; run it in the IDE to see why");
     assert!(h.shown("main").is_empty(), "{:?}", h.shown("main"));
 }
@@ -1461,7 +1486,9 @@ async fn http_run_request_hides_script_values_in_preparation_errors() {
     h.trust().await;
     std::fs::write(h.root.join("api.http"), "< {% request.variables.set('path', '/secret'); %}\nGET {{path}}\n")
         .unwrap();
-    let error = h.error("http_run_request", json!({"path": "api.http", "index": 0})).await;
+    h.host.mcp_requests.set_ready("main", true);
+    let run = h.error("http_run_request", json!({"path": "api.http", "index": 0}));
+    let (error, ()) = tokio::join!(run, answer_http_script(&h, true));
     assert_eq!(error, "Could not prepare the request with a pre-request script; run it in the IDE to see why");
 }
 
@@ -1478,7 +1505,9 @@ async fn http_run_request_rejected_does_not_apply_pre_globals() {
     )
     .unwrap();
     let denied = h.error("http_run_request", json!({"path": "api.http", "index": 0}));
+    h.set("runWithoutConfirmation", json!(true));
     let deny = async {
+        answer_http_script(&h, true).await;
         let id = h.request().await;
         h.host.mcp_requests.answer("main", id, false, None).unwrap();
     };

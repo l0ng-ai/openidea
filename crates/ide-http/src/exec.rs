@@ -117,7 +117,7 @@ pub fn prepare(
 }
 
 pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> IdeResult<PreparedRequest> {
-    let resolver = resolver_for(sub);
+    let resolver = resolver_for(sub, raw);
     let mut missing = BTreeSet::new();
     let url = resolver.substitute(&raw.block.url, &mut missing);
     let headers = substituted_headers(raw, &resolver, &mut missing);
@@ -139,14 +139,14 @@ pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> IdeResul
     })
 }
 
-fn resolver_for<'a>(sub: &'a Substitution<'_>) -> Resolver<'a> {
+fn resolver_for<'a>(sub: &'a Substitution<'_>, raw: &RawRequest) -> Resolver<'a> {
     Resolver {
         file_vars: sub.file_vars,
         env: Rc::new(sub.envs.variables(sub.env)),
         globals: sub.globals,
         request_vars: sub.request_vars,
         env_first: sub.env.is_some(),
-        dynamic: Rc::clone(sub.dynamic),
+        dynamic: (!raw.pre_scripts.is_empty()).then(|| Rc::clone(sub.dynamic)),
         budget: Rc::clone(&sub.budget),
     }
 }

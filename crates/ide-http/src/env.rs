@@ -12,7 +12,7 @@
 //! variables, private `$shared`, public `$shared`, `request.variables`, then
 //! dynamic variables.
 //! Dynamic variables (`$uuid` / `$random.uuid`, `$timestamp`, `$isoTimestamp`,
-//! `$randomInt` / `$random.integer`) are cached for one request run.
+//! `$randomInt` / `$random.integer`) are cached only for requests with pre-request scripts.
 
 use ide_core::{IdeError, IdeResult};
 use std::cell::RefCell;
@@ -297,6 +297,8 @@ fn iso8601(secs: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
+type DynamicCache = Rc<RefCell<HashMap<String, String>>>;
+
 /// Resolves `{{name}}` references. File variables may reference other
 /// variables; unresolved names are collected in `missing` and left as written.
 pub struct Resolver<'a> {
@@ -309,9 +311,9 @@ pub struct Resolver<'a> {
     pub request_vars: &'a HashMap<String, String>,
     /// An environment is selected: its values override file variables.
     pub env_first: bool,
-    /// One value per dynamic name for this request run. Shared with pre-request
+    /// Plain requests generate a fresh value per occurrence. Scripts share this cache with
     /// `tryGetSubstituted` so the body that is signed is the body that is sent.
-    pub dynamic: Rc<RefCell<HashMap<String, String>>>,
+    pub dynamic: Option<DynamicCache>,
     pub(crate) budget: Rc<crate::budget::Budget>,
 }
 
@@ -334,11 +336,12 @@ impl Resolver<'_> {
     }
 
     fn cached_dynamic(&self, name: &str) -> Option<String> {
-        if let Some(v) = self.dynamic.borrow().get(name).cloned() {
+        let Some(cache) = &self.dynamic else { return dynamic(name) };
+        if let Some(v) = cache.borrow().get(name).cloned() {
             return Some(v);
         }
         let v = dynamic(name)?;
-        self.dynamic.borrow_mut().insert(name.to_owned(), v.clone());
+        cache.borrow_mut().insert(name.to_owned(), v.clone());
         Some(v)
     }
 
@@ -425,7 +428,7 @@ mod tests {
                 globals: &empty,
                 request_vars: &empty,
                 env_first: true,
-                dynamic: Rc::new(RefCell::new(HashMap::new())),
+                dynamic: None,
                 budget: Default::default(),
             };
             let mut missing = BTreeSet::new();
@@ -588,7 +591,7 @@ mod tests {
             globals: &empty,
             request_vars: &empty,
             env_first: true,
-            dynamic: Rc::new(RefCell::new(HashMap::new())),
+            dynamic: None,
             budget: Default::default(),
         };
         let mut missing = BTreeSet::new();
@@ -600,7 +603,7 @@ mod tests {
             globals: &empty,
             request_vars: &empty,
             env_first: false,
-            dynamic: Rc::new(RefCell::new(HashMap::new())),
+            dynamic: None,
             budget: Default::default(),
         };
         assert_eq!(file_first.substitute("{{base}}", &mut BTreeSet::new()), "https://localhost");
@@ -624,7 +627,7 @@ mod tests {
             globals: &globals,
             request_vars: &request_vars,
             env_first: true,
-            dynamic: Rc::new(RefCell::new(HashMap::new())),
+            dynamic: None,
             budget: Default::default(),
         };
         assert_eq!(with_env.substitute("{{token}}", &mut BTreeSet::new()), "env");
@@ -634,7 +637,7 @@ mod tests {
             globals: &globals,
             request_vars: &request_vars,
             env_first: false,
-            dynamic: Rc::new(RefCell::new(HashMap::new())),
+            dynamic: None,
             budget: Default::default(),
         };
         assert_eq!(no_env.substitute("{{token}}", &mut BTreeSet::new()), "global");
@@ -650,7 +653,7 @@ mod tests {
             globals: &empty,
             request_vars: &empty,
             env_first: true,
-            dynamic: Rc::new(RefCell::new(HashMap::new())),
+            dynamic: None,
             budget: Default::default(),
         };
         let mut missing = BTreeSet::new();
@@ -729,7 +732,15 @@ mod tests {
         env_first: bool,
         dynamic: Rc<RefCell<HashMap<String, String>>>,
     ) -> Resolver<'a> {
-        Resolver { file_vars, env: Rc::new(env), globals, request_vars, env_first, dynamic, budget: Default::default() }
+        Resolver {
+            file_vars,
+            env: Rc::new(env),
+            globals,
+            request_vars,
+            env_first,
+            dynamic: Some(dynamic),
+            budget: Default::default(),
+        }
     }
 
     #[test]
@@ -804,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn two_uuid_placeholders_in_one_request_are_equal() {
+    fn two_uuid_placeholders_in_one_scripted_request_are_equal() {
         let empty = HashMap::new();
         let dynamic = Rc::new(RefCell::new(HashMap::new()));
         let r = layer(&[], HashMap::new(), &empty, &empty, false, Rc::clone(&dynamic));
@@ -823,7 +834,7 @@ mod tests {
 
     #[test]
     fn substituted_body_with_uuid_matches_the_sent_body() {
-        let text = "POST https://example.com/x\nContent-Type: text/plain\n\nid={{$uuid}}\n";
+        let text = "< {% %}\nPOST https://example.com/x\nContent-Type: text/plain\n\nid={{$uuid}}\n";
         let parsed = crate::parse::parse(text).unwrap();
         let raw = &parsed.requests[0];
         let envs = Environments::default();

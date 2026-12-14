@@ -64,7 +64,7 @@ The first source that has the name wins, so a selected environment overrides a f
 
 Variables can refer to other variables. A request with an unresolved variable is not sent; the error lists the missing names. Variables inside a file inserted with `<` are not substituted.
 
-Each dynamic variable is computed once per request run. Two `{{$uuid}}` placeholders in one request are the same value, including the value `tryGetSubstituted()` returns and the value that is sent.
+Each occurrence of a dynamic variable generates a new value. In requests with pre-request scripts, each dynamic variable is calculated once per run so the script signs the same value that is sent. For example, two `{{$uuid}}` placeholders in a scripted request share the value returned by `tryGetSubstituted()`.
 
 Dynamic variables:
 
