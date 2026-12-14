@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 /** Mount the real console with enough output to recycle rows while selecting. */
 async function consoleOutput(page: Page, follow = false) {
   await page.goto("/");
+  await expect(page.locator("#splash")).toHaveCount(0);
   await page.evaluate(async (follow) => {
     const reactPath = "/node_modules/.vite/deps/react.js";
     const domPath = "/node_modules/.vite/deps/react-dom_client.js";
@@ -106,7 +107,6 @@ test("Select All takes the whole buffer, not just the mounted rows", async ({ pa
 
 test("moves a caret with IDEA's console keys instead of scrolling to either end", async ({ page }) => {
   const log = await consoleOutput(page);
-  await page.evaluate(() => document.getElementById("splash")?.remove());
   await log.evaluate((el) => {
     el.scrollTop = 200 * 20;
   });
