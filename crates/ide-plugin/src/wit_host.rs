@@ -2936,6 +2936,11 @@ pub fn validate_web_tab_patch(patch: &crate::WebTabPatch) -> Result<(), String> 
     {
         return Err(format!("web tab params are limited to {MAX_WEB_TAB_PARAMS} bytes"));
     }
+    if let Some(text) = &patch.badge_text
+        && !text.is_empty()
+    {
+        normalize_view_badge(Some(text))?;
+    }
     if let Some(tooltip) = &patch.badge_tooltip {
         validate_single_line(tooltip, "badge-tooltip", MAX_WEB_TAB_TOOLTIP, true)?;
     }
@@ -2994,6 +2999,7 @@ impl From<views::WebTabPatch> for crate::WebTabPatch {
             icon_data: patch.icon_data,
             params: patch.params,
             badge: patch.badge.map(Into::into),
+            badge_text: None,
             badge_tooltip: patch.badge_tooltip,
         }
     }
@@ -3211,6 +3217,67 @@ impl views::Host for StoreData {
         if let Err(msg) = validate_web_tab_patch(&patch) {
             return Ok(Err(wit::Error::Invalid(msg)));
         }
+        let client = self.invocation.client.clone();
+        Ok(self.host.update_web_tab(client.as_deref(), &tab_id, &key, patch).map_err(to_wit))
+    }
+
+    fn set_web_tab_badge(
+        &mut self,
+        tab_id: String,
+        key: String,
+        tone: views::TabBadge,
+        text: Option<String>,
+        tooltip: Option<String>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.set-web-tab-badge", 24) {
+            return Ok(Err(to_wit(e)));
+        }
+        if self.in_mcp_call && self.invocation.client.is_none() {
+            return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
+        }
+        if let Err(msg) = validate_single_line(&tab_id, "id", 64, false) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        if let Err(msg) = validate_web_tab_key(&key) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        if let Some(t) = tooltip.as_deref()
+            && let Err(msg) = validate_single_line(t, "badge-tooltip", MAX_WEB_TAB_TOOLTIP, true)
+        {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let mut badge_tone: crate::TabBadge = tone.into();
+        let badge_text = if badge_tone == crate::TabBadge::None {
+            String::new()
+        } else if let Some(raw) = text.as_deref() {
+            if raw.is_empty() {
+                String::new()
+            } else {
+                let normalized = match normalize_view_badge(Some(raw)) {
+                    Ok(v) => v,
+                    Err(msg) => return Ok(Err(wit::Error::Invalid(msg))),
+                };
+                match normalized {
+                    Some(label) => label,
+                    None => {
+                        if raw.trim().bytes().all(|b| b.is_ascii_digit()) && !raw.trim().is_empty() {
+                            badge_tone = crate::TabBadge::None;
+                        }
+                        String::new()
+                    }
+                }
+            }
+        } else {
+            String::new()
+        };
+        let badge_tooltip =
+            if badge_tone == crate::TabBadge::None { String::new() } else { tooltip.unwrap_or_default() };
+        let patch = crate::WebTabPatch {
+            badge: Some(badge_tone),
+            badge_text: Some(badge_text),
+            badge_tooltip: Some(badge_tooltip),
+            ..Default::default()
+        };
         let client = self.invocation.client.clone();
         Ok(self.host.update_web_tab(client.as_deref(), &tab_id, &key, patch).map_err(to_wit))
     }

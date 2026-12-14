@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { _emitEditorEvent } from "@/editor/api";
 import { useProject } from "@/platform/project";
@@ -15,6 +15,7 @@ const data: DiffData = { path: "/x.svg", left: { type: "rev", rev: "HEAD" }, rig
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  localStorage.removeItem("openidea.vcs.diffOptions");
 });
 
 it("discards a late read after a diff switch and refreshes on a matching save or repository change", async () => {
@@ -107,4 +108,25 @@ it("refreshes for successive edits in an SVG staging editor opened after the ima
     await stagedDocumentLifecycle().close({ key: "image-test", kind: "diff" });
     useProject.setState({ project });
   }
+});
+
+it("remembers Highlight changed pixels for the next image diff", async () => {
+  const size = { width: 1, height: 1 };
+  const ready: ImageFrame = { kind: "ready", image: new Image(), intrinsic: size, size };
+  vi.mocked(loadImageFrames).mockResolvedValue([ready, ready]);
+  const highlight = () => screen.getByRole("button", { name: "Highlight changed pixels" });
+  const first = render(<ImageDiff data={data} />);
+  await waitFor(() => expect(highlight()).toBeEnabled());
+  expect(highlight()).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(highlight());
+  first.unmount();
+
+  const second = render(<ImageDiff data={data} />);
+  expect(highlight()).toHaveAttribute("aria-pressed", "true");
+  expect(await screen.findByRole("region", { name: "Changed pixels" })).toBeInTheDocument();
+  fireEvent.click(highlight());
+  second.unmount();
+
+  render(<ImageDiff data={data} />);
+  expect(highlight()).toHaveAttribute("aria-pressed", "false");
 });

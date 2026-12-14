@@ -6,6 +6,7 @@
 import { introspectSource } from "./introspection";
 import { writeClipboardText } from "@/platform/clipboard";
 import { call, commands, type DataSource, type DbDriver, type DbTableInfo } from "@/platform/ipc";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { readDesktopText } from "@/platform/desktopFiles";
 import { registerActions, type Action } from "@/platform/actions";
 import { editorService, notifications, showServiceView, toolWindowService } from "@/workbench/contributions";
@@ -695,6 +696,7 @@ export function registerDatabaseTreeActions(): () => void {
     }),
     tree({
       id: "db.dumpWithPgDump",
+      enabled: () => !hasMachineRoute(),
       title: "Export with 'pg_dump'…",
       icon: "export",
       keywords: ["backup", "dump", "postgresql"],
@@ -707,6 +709,7 @@ export function registerDatabaseTreeActions(): () => void {
     }),
     tree({
       id: "db.restoreWithPgRestore",
+      enabled: () => !hasMachineRoute(),
       title: "Restore with 'pg_restore'/'psql'…",
       icon: "download",
       keywords: ["backup", "restore", "load dump", "postgresql"],
@@ -720,6 +723,7 @@ export function registerDatabaseTreeActions(): () => void {
     }),
     tree({
       id: "db.dumpWithMysqldump",
+      enabled: () => !hasMachineRoute(),
       title: "Export with 'mysqldump'…",
       icon: "export",
       keywords: ["backup", "dump", "mysql", "mariadb"],
@@ -731,6 +735,7 @@ export function registerDatabaseTreeActions(): () => void {
     }),
     tree({
       id: "db.restoreWithMysql",
+      enabled: () => !hasMachineRoute(),
       title: "Restore with 'mysql'…",
       icon: "download",
       keywords: ["backup", "restore", "load dump", "mysql", "mariadb"],

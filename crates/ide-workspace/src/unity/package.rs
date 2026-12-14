@@ -13,8 +13,10 @@ use std::path::{Path, PathBuf};
 pub const MANIFEST: &str = "Packages/manifest.json";
 const NAME: &str = "com.openidea.ide";
 const REPOSITORY: &str = "l0ng-ai/openidea-unity";
-/// The version the IDE offers; an older tag of our repository is offered an update.
-const VERSION: Version = Version::new(1, 1, 2);
+/// The oldest version the IDE can control the Editor with; an older tag is offered an update.
+const VERSION: Version = Version::new(1, 1, 0);
+/// The branch each release moves, so a new release needs no change here.
+const BRANCH: &str = "stable";
 const SIZE_LIMIT: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -23,7 +25,7 @@ pub enum UnityPackage {
     /// Also when the project takes it from a folder, a fork or an untagged revision.
     Installed,
     Missing,
-    /// Added from a tag older than the version the IDE offers.
+    /// Added from a tag older than the version the IDE needs.
     Outdated,
     /// The manifest is missing or invalid.
     Unreadable,
@@ -76,11 +78,11 @@ pub fn edit(manifest: &str) -> IdeResult<Option<(UnityPackage, TextEdit)>> {
     };
     let Some(tag) = outdated_tag(value.get()) else { return Ok(None) };
     let start = offset(manifest, value.get()) + tag.start;
-    Ok(Some((UnityPackage::Outdated, replace(manifest, start, start + tag.len(), format!("v{VERSION}")))))
+    Ok(Some((UnityPackage::Outdated, replace(manifest, start, start + tag.len(), BRANCH.to_owned()))))
 }
 
 fn entry() -> String {
-    format!("\"{NAME}\": \"https://github.com/{REPOSITORY}.git#v{VERSION}\"")
+    format!("\"{NAME}\": \"https://github.com/{REPOSITORY}.git#{BRANCH}\"")
 }
 
 /// The tag in the JSON string `value`, when it is a version of our repository older than [`VERSION`].

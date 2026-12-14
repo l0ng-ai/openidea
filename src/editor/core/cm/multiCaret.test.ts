@@ -64,6 +64,30 @@ describe("caret mouse bindings", () => {
     expect(remove.get(event({ clientX: 2 }), false, false).ranges.map((r) => r.head)).toEqual([0]);
   });
 
+  it("double-click selects the word under the click with a new caret", () => {
+    const press = (detail: number) =>
+      view.contentDOM.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          button: 0,
+          altKey: true,
+          shiftKey: true,
+          clientX: 8,
+          detail,
+        }),
+      );
+    // The first click of the double-click adds an empty caret at the click position,
+    // inside "second" (6..12).
+    press(1);
+    expect(view.state.selection.ranges.map((r) => r.head)).toEqual([0, 8]);
+    // The second click selects the word with a new caret instead of removing that caret.
+    press(2);
+    expect(view.state.selection.ranges.map((r) => [r.anchor, r.head])).toEqual([
+      [0, 0],
+      [6, 12],
+    ]);
+  });
+
   it("honours removal and restores Alt-drag column selection", () => {
     useKeymap.setState({ overrides: { "editor.addOrRemoveCaret": [] } });
     expect(styles(event({ shiftKey: true }))[0]).toBeNull();

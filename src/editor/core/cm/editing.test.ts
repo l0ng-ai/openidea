@@ -689,6 +689,21 @@ describe("multiple carets", () => {
       [2, 4],
     ]);
   });
+
+  it("⌥⇧click on an existing caret removes it", () => {
+    const start = EditorSelection.create([EditorSelection.cursor(0), EditorSelection.range(4, 9)], 1);
+    // The selection and its caret disappear together; other carets remain.
+    expect(toggleCaret(start, 9, 9).ranges.map((r) => [r.anchor, r.head])).toEqual([[0, 0]]);
+    expect(toggleCaret(start, 0, 0).ranges.map((r) => [r.anchor, r.head])).toEqual([[4, 9]]);
+    // With a single range, clicking its caret collapses the selection instead.
+    expect(toggleCaret(EditorSelection.single(4, 9), 9, 9).ranges.map((r) => [r.anchor, r.head])).toEqual([[9, 9]]);
+    // A caret added strictly inside the selection is dropped by CodeMirror's
+    // selection normalization, so that click leaves the selection untouched.
+    expect(toggleCaret(start, 6, 6).ranges.map((r) => [r.anchor, r.head])).toEqual([
+      [0, 0],
+      [4, 9],
+    ]);
+  });
 });
 
 describe("comment with line comment", () => {

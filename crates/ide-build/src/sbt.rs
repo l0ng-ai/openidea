@@ -38,6 +38,23 @@ pub struct SbtProject {
     /// The external libraries of the last sbt sync; empty until one ran with dependencies.
     #[serde(default)]
     pub dependencies: Vec<SbtDependency>,
+    /// The project's test tasks, or null before a sync reported them.
+    #[serde(default)]
+    #[specta(optional)]
+    pub test_tasks: Option<Vec<SbtTestTask>>,
+}
+
+/// A test task of a project, as its last sync reported it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SbtTestTask {
+    /// The task path scoped with the configuration that runs the tests (`Test/testOnly`,
+    /// `MyIT/testOnly` for a custom configuration); run as `<project id>/<path>`,
+    /// `core/Test/testOnly`.
+    pub path: String,
+    /// The source folders of the configuration holding the tests, relative to the opened
+    /// project root; empty when the sync did not report the configuration.
+    pub source_folders: Vec<String>,
 }
 
 /// The sbt builds under `root` (outermost `build.sbt` folders).
@@ -250,7 +267,13 @@ pub fn projects(text: &str, name: &str) -> Vec<SbtProject> {
         }
         let Some(dir) = project_of(id, rhs, &text[masked.len() - rhs.len()..]) else { continue };
         if !out.iter().any(|p| p.id == id) {
-            out.push(SbtProject { id: id.to_owned(), root: dir.is_empty(), dir, dependencies: Vec::new() });
+            out.push(SbtProject {
+                id: id.to_owned(),
+                root: dir.is_empty(),
+                dir,
+                dependencies: Vec::new(),
+                test_tasks: None,
+            });
         }
     }
     match out.iter().position(|p| p.root) {
@@ -258,9 +281,16 @@ pub fn projects(text: &str, name: &str) -> Vec<SbtProject> {
             let root = out.remove(i);
             out.insert(0, root);
         }
-        None => {
-            out.insert(0, SbtProject { id: name.to_owned(), dir: String::new(), root: true, dependencies: Vec::new() })
-        }
+        None => out.insert(
+            0,
+            SbtProject {
+                id: name.to_owned(),
+                dir: String::new(),
+                root: true,
+                dependencies: Vec::new(),
+                test_tasks: None,
+            },
+        ),
     }
     out
 }
@@ -449,6 +479,40 @@ pub fn reported_source_roots(reported: &[ReportedSbtProject]) -> Vec<(PathBuf, c
     out
 }
 
+/// Records on each project of `build` the test tasks the sync reported for it (matched by
+/// project id); projects the sync did not report keep none.
+pub fn merge_test_tasks(build: &mut SbtBuild, reported: &[ReportedSbtProject], root: &Path) {
+    for p in &mut build.projects {
+        if let Some(r) = reported.iter().find(|r| r.id == p.id) {
+            p.test_tasks = Some(test_tasks(root, r));
+        }
+    }
+}
+
+/// The test tasks one reported project has: each task path scoped with the configuration
+/// that runs the tests, with the source folders of that configuration.
+fn test_tasks(root: &Path, p: &ReportedSbtProject) -> Vec<SbtTestTask> {
+    let mut out: Vec<SbtTestTask> = Vec::new();
+    for path in &p.test_tasks {
+        // The path's prefix is the configuration's identifier, the name it is defined with in
+        // the build definition (`lazy val MyIT = config("myit")` gives `MyIT`); the
+        // configurations are reported by their names, which differ only in case for the usual
+        // spelling. A task whose configuration is not reported keeps its path, without folders.
+        let source_folders = path
+            .rsplit_once('/')
+            .and_then(|(config, _)| p.configs.iter().find(|c| c.name.eq_ignore_ascii_case(config)))
+            .map(|c| c.src.iter().map(|dir| rel(root, Path::new(dir))).collect())
+            .unwrap_or_default();
+        out.push(SbtTestTask { path: path.clone(), source_folders });
+    }
+    out
+}
+
+/// `dir` relative to `root`, as Gradle's reported folders are.
+fn rel(root: &Path, dir: &Path) -> String {
+    dir.strip_prefix(root).unwrap_or(dir).to_string_lossy().replace('\\', "/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,6 +631,37 @@ lazy val projectSettings = Seq(scalacOptions += "-deprecation")
         assert_eq!(projects[0].test_tasks, ["MyIT/testOnly", "Test/testOnly"]);
         // A line without test tasks (an older plugin) parses as none.
         assert!(projects[1].test_tasks.is_empty());
+    }
+
+    #[test]
+    fn test_tasks_carry_the_source_folders_of_their_configuration() {
+        let root = Path::new("/ws");
+        // As the plugin prints a project with a custom test configuration: the task path is
+        // scoped with the configuration's identifier, the configurations list names it.
+        let reported = parse_reported_projects(
+            "@openidea-model\t{\"id\":\"core\",\"base\":\"/ws/core\",\"configs\":[\
+                {\"name\":\"compile\",\"src\":[\"/ws/core/src/main/scala\"],\"res\":[],\"test\":false},\
+                {\"name\":\"test\",\"src\":[\"/ws/core/src/test/scala\"],\"res\":[],\"test\":true},\
+                {\"name\":\"myit\",\"src\":[\"/ws/core/src/myit/scala\"],\"res\":[],\"test\":true}\
+            ],\"testTasks\":[\"MyIT/testOnly\",\"Test/testOnly\"]}\n",
+        )
+        .remove(0);
+        let task = |path: &str, folders: &[&str]| SbtTestTask {
+            path: path.into(),
+            source_folders: folders.iter().map(|f| (*f).into()).collect(),
+        };
+        // The identifier differs from the configuration's name only in case; the folders are
+        // relative to the opened project root, as Gradle's are.
+        assert_eq!(
+            test_tasks(root, &reported),
+            [task("MyIT/testOnly", &["core/src/myit/scala"]), task("Test/testOnly", &["core/src/test/scala"]),]
+        );
+        // A task whose configuration the sync did not report keeps its path, without folders.
+        let unknown = parse_reported_projects(
+            "@openidea-model\t{\"id\":\"core\",\"base\":\"/ws/core\",\"testTasks\":[\"Other/testOnly\"]}\n",
+        )
+        .remove(0);
+        assert_eq!(test_tasks(root, &unknown), [task("Other/testOnly", &[])]);
     }
 
     #[test]

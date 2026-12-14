@@ -73,6 +73,14 @@ pub async fn clipboard_text(app: AppHandle) -> IdeResult<Option<String>> {
     }
 }
 
+/// Whether the clipboard offers plain text, without requesting its contents on focus.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn clipboard_has_text(app: AppHandle) -> IdeResult<bool> {
+    with_clipboard(app, || Ok(ide_clipboard::has_text())).await
+}
+
 /// Absolute paths on the clipboard, empty when it holds no file list.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -187,6 +195,7 @@ ide_command::desktop_domain!(
     clipboard_file_list,
     clipboard_has_files,
     clipboard_has_image,
+    clipboard_has_text,
     clipboard_image,
     clipboard_set_file_list,
     clipboard_text,

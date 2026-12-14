@@ -122,12 +122,14 @@ fn hash_sbt_files(files: &[PathBuf]) -> String {
     })
 }
 
-/// Marks `build` (in `root`) as evaluated and whether its build files changed since.
+/// Marks `build` (in `root`) as evaluated, records the test tasks its last sync reported, and
+/// whether its build files changed since.
 pub fn apply_sbt_cache(root: &Path, cache_dir: &Path, build: &mut crate::sbt::SbtBuild) {
     let Some(cache) = read_cache::<SbtCache>(&crate::sbt::cache_dir(cache_dir, &build.dir), SBT_CACHE) else {
         return;
     };
     build.synced_at = Some(cache.at_ms);
+    crate::sbt::merge_test_tasks(build, &cache.projects, root);
     // A successful sync from before the projects reported their test tasks has not seen which
     // task runs a custom configuration's tests, so it offers a reload.
     build.stale = cache.hash != hash_sbt_files(&crate::sbt::build_files(&root.join(&build.dir)))
@@ -428,6 +430,7 @@ fn reported_gradle_cache(cache_dir: &Path) -> (Arc<Vec<ReportedProject>>, bool) 
 pub fn apply_gradle_cache(root: &Path, cache_dir: &Path, model: &mut GradleModel) {
     let Some(cache) = read_cache::<GradleCache>(cache_dir, GRADLE_CACHE) else { return };
     gradle::merge_reported_projects(root, model, &cache.projects);
+    gradle::restore_projects(root, model, &cache.last_android);
     if !cache.tasks.is_empty() {
         for p in &mut model.projects {
             let tasks: Vec<GradleTask> =
@@ -441,12 +444,16 @@ pub fn apply_gradle_cache(root: &Path, cache_dir: &Path, model: &mut GradleModel
     // nor, before resources were read, which launches need Gradle to process them, nor, before
     // test tasks were read, which task runs the tests of a test suite, nor, before the Android
     // model was read, the Android modules and their build variants (asked of Android builds only:
-    // every other one would offer a reload it doesn't need).
+    // every other one would offer a reload it doesn't need), nor, before their unit test tasks
+    // were read, which variants have unit tests.
+    let no_unit_test_tasks =
+        |p: &ReportedProject| p.android.as_ref().is_some_and(|android| android.unit_test_tasks.is_none());
     let outdated = cache.error.is_none()
         && (cache.projects.is_empty()
             || !cache.resources
             || !cache.test_tasks
-            || (!cache.android && crate::android::build_names_android_plugin(&root.join(&model.dir))));
+            || (!cache.android && crate::android::build_names_android_plugin(&root.join(&model.dir)))
+            || cache.projects.iter().any(no_unit_test_tasks));
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
     model.stale = outdated || cache.hash != hash_gradle_files(&gradle::build_files(root, model));
@@ -734,6 +741,12 @@ pub fn sync_gradle_model(
         let kept = |p: &&ReportedProject| p.android.is_some() && Path::new(&p.dir).is_dir();
         reported_gradle_projects(&cache_dir).iter().filter(kept).cloned().collect()
     };
+    if !out.success {
+        // Hash what `apply_gradle_cache` will see: the scripts as read, plus the modules kept.
+        let dir = PathBuf::from(&model.dir);
+        model = gradle::load_build(root, &dir).unwrap_or(model);
+        gradle::restore_projects(root, &mut model, &last_android);
+    }
     let cache = GradleCache {
         hash: hash_gradle_files(&gradle::build_files(root, &model)),
         at_ms: now_ms(),
@@ -1041,6 +1054,10 @@ mod tests {
             "path": ":app", "dir": root.join("app"),
             "android": {"type": "application", "buildTypes": [{"name": "debug"}]},
         }));
+        let app_tasks = report(serde_json::json!({
+            "path": ":app", "dir": root.join("app"),
+            "android": {"type": "application", "buildTypes": [{"name": "debug"}], "unitTestTasks": ["testDebugUnitTest"]},
+        }));
         let fail = "echo FAILURE; exit 1".to_owned();
         assert_eq!(sync(format!("{lib}\n{app}")), [":app"]);
         assert_eq!(sync(fail.clone()), [":app"]);
@@ -1049,6 +1066,36 @@ mod tests {
         apply_gradle_cache(root, &cache, &mut model);
         assert!(model.sync_error.is_some());
         assert!(model.projects.iter().any(|p| p.path == ":lib"), "the scripts still list the other modules");
+        // A module only Gradle saw (a computed include) keeps its unit test tasks too.
+        std::fs::write(root.join("settings.gradle"), "include 'lib'").unwrap();
+        let model = crate::load_linked(root, &cache, None, &Default::default(), &Default::default());
+        let projects = &model.gradle[0].projects;
+        let kept = projects.iter().find(|p| p.path == ":app").unwrap();
+        assert!(kept.android);
+        assert_eq!(kept.test_tasks.as_ref().unwrap()[0].name, "testDebugUnitTest");
+        assert!(projects.iter().any(|p| p.path == ":lib" && !p.android));
+        // Its build script counts as read: another failure shows the error, not "files changed".
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle"), "// android").unwrap();
+        let load = || crate::load_linked(root, &cache, None, &Default::default(), &Default::default()).gradle.remove(0);
+        assert!(load().stale, "the script is new");
+        let resync = |script: &str| {
+            std::fs::write(&launcher, format!("#!/bin/sh\n{script}\n")).unwrap();
+            let options = SyncOptions::default();
+            sync_gradle_model(root, &cache, &load(), &options, &CancellationToken::new(), &|_| {}).unwrap();
+            let model = load();
+            assert!(!model.stale, "stale after: {script}");
+            model.sync_error.is_some()
+        };
+        assert!(resync(&fail));
+        assert!(!resync(&format!("{lib}\n{app_tasks}")));
+        assert!(resync(&fail), "the first failure after a success");
+        assert!(resync(&fail));
+        // Moved by the scripts since: the old report says nothing about the new folder.
+        std::fs::write(root.join("settings.gradle"), "include 'app'\nproject(':app').projectDir = file('moved')")
+            .unwrap();
+        let moved = load().projects.into_iter().find(|p| p.path == ":app").unwrap();
+        assert_eq!((moved.dir.as_str(), moved.android, moved.test_tasks), ("moved", false, None));
         assert!(sync(lib.clone()).is_empty(), "a successful sync confirms the removal");
         assert!(sync(fail.clone()).is_empty());
         assert_eq!(sync(format!("{lib}\n{app}")), [":app"]);
@@ -1489,6 +1536,12 @@ printf '@openidea-model\t%s\n' '{app}'
         apply_gradle_cache(&root, &cache_dir, &mut m);
         assert!(m.stale, "an Android build synced before the Android model was read");
         std::fs::write(root.join("app/build.gradle"), "apply plugin: 'java'").unwrap();
+        let mut unread = cache.clone();
+        unread.projects[0].android = Some(Default::default());
+        write_cache(&cache_dir, GRADLE_CACHE, &unread).unwrap();
+        let mut m = gradle::load(&root).unwrap();
+        apply_gradle_cache(&root, &cache_dir, &mut m);
+        assert!(m.stale, "synced before the unit test tasks were read");
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
 
         let stale_after = |script: &str| {
@@ -1767,9 +1820,18 @@ printf '@openidea-model\t%s\n' '{app}'
 
     #[cfg(unix)]
     fn loaded_with_jdk((root, cache): &(PathBuf, PathBuf), jdk: Option<u32>) -> MavenModel {
-        crate::load_linked_with_jdk(root, cache, None, &Default::default(), &Default::default(), jdk, |_| false)
-            .maven
-            .unwrap()
+        crate::load_linked_with_jdk(
+            root,
+            cache,
+            None,
+            &Default::default(),
+            &Default::default(),
+            jdk,
+            &Default::default(),
+            |_| false,
+        )
+        .maven
+        .unwrap()
     }
 
     #[cfg(unix)]
@@ -2231,6 +2293,51 @@ printf '@openidea-model\t%s\n' '{app}'
         old.error = Some("build failed".into());
         write_cache(&dir, SBT_CACHE, &old).unwrap();
         assert!(!state().1, "a failed sync waits for a build edit before offering another reload");
+    }
+
+    /// The public model carries the test tasks of the last sync, each with the source folders
+    /// of the configuration it runs; before the first sync the field is null.
+    #[cfg(unix)]
+    #[test]
+    fn sbt_load_exposes_the_reported_test_tasks() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("build.sbt"), "lazy val core = project\n").unwrap();
+        let report = serde_json::json!({
+            "id": "core",
+            "base": root.join("core"),
+            "configs": [
+                {"name": "test", "src": [root.join("core/src/test/scala")], "res": [], "test": true},
+                {"name": "myit", "src": [root.join("core/src/myit/scala")], "res": [], "test": true},
+            ],
+            "testTasks": ["MyIT/testOnly", "Test/testOnly"],
+        });
+        let launcher = root.join("sbt");
+        std::fs::write(&launcher, format!("#!/bin/sh\nprintf '@openidea-model\\t{report}\\n'\n")).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cache = root.join("cache");
+        let model = || crate::load_linked(&root, &cache, None, &Default::default(), &Default::default());
+        fn core(model: &crate::BuildModel) -> &crate::sbt::SbtProject {
+            model.sbt[0].projects.iter().find(|p| p.id == "core").unwrap()
+        }
+        // Before the first sync, no project knows its test tasks.
+        assert_eq!(core(&model()).test_tasks, None);
+        let build = crate::sbt::load(&root).remove(0);
+        sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        let task = |path: &str, folders: &[&str]| crate::sbt::SbtTestTask {
+            path: path.into(),
+            source_folders: folders.iter().map(|f| (*f).into()).collect(),
+        };
+        // The task path is scoped with the configuration's identifier (`MyIT`), the
+        // configuration is reported by its name (`myit`); the folders follow the former.
+        assert_eq!(
+            core(&model()).test_tasks,
+            Some(vec![
+                task("MyIT/testOnly", &["core/src/myit/scala"]),
+                task("Test/testOnly", &["core/src/test/scala"]),
+            ])
+        );
     }
 
     #[cfg(unix)]

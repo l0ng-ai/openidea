@@ -316,12 +316,20 @@ export function focusedDiffPane(editable: boolean): EditorView | null {
  */
 export const embeddedEditorFocus: Extension = ViewPlugin.fromClass(
   class {
-    constructor(readonly view: EditorView) {}
+    private focused: boolean;
+    constructor(readonly view: EditorView) {
+      this.focused = view.hasFocus;
+    }
     update(update: ViewUpdate) {
-      if (update.focusChanged) setContext("embeddedEditorFocus", update.view.hasFocus);
+      if (!update.focusChanged) return;
+      this.focused = update.view.hasFocus;
+      setContext("embeddedEditorFocus", this.focused);
     }
     destroy() {
-      if (this.view.hasFocus) setContext("embeddedEditorFocus", false);
+      // A preview torn down with focus (Escape in Find in Files) leaves no blur update, and by then
+      // its DOM may be gone so `view.hasFocus` already reads false: clear the key it published, or
+      // every editor action gated on `!embeddedEditorFocus` (Find, Replace…) stays off.
+      if (this.focused) setContext("embeddedEditorFocus", false);
     }
   },
 );

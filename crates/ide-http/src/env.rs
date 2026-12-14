@@ -5,12 +5,13 @@
 //! { "$shared": { "version": "v1" }, "dev": { "host": "localhost:8080" } }
 //! ```
 //!
-//! Lookup order for `{{name}}` with an environment selected:
+//! Lookup order for `{{name}}` with an environment selected: `run` overrides,
 //! the private environment, the public environment, private `$shared`, public
 //! `$shared`, `client.global`, file variables (`@name = …`), `request.variables`,
-//! then dynamic variables. Without one: `client.global`, file
+//! then dynamic variables. Without one: `run` overrides, `client.global`, file
 //! variables, private `$shared`, public `$shared`, `request.variables`, then
-//! dynamic variables.
+//! dynamic variables. `{{var}}` inside an override value is resolved without the
+//! override layer.
 //! Dynamic variables (`$uuid` / `$random.uuid`, `$timestamp`, `$isoTimestamp`,
 //! `$randomInt` / `$random.integer`) are cached only for requests with pre-request scripts.
 
@@ -302,6 +303,9 @@ type DynamicCache = Rc<RefCell<HashMap<String, String>>>;
 /// Resolves `{{name}}` references. File variables may reference other
 /// variables; unresolved names are collected in `missing` and left as written.
 pub struct Resolver<'a> {
+    /// `(@name=value)` from `run`, closest to the user first. Above every other layer.
+    /// Empty for an ordinary request.
+    pub overrides: &'a [(String, String)],
     pub file_vars: &'a [(String, String)],
     pub env: Rc<HashMap<String, String>>,
     /// Session variables from `client.global.set`.
@@ -324,15 +328,20 @@ impl Resolver<'_> {
         }
     }
 
-    fn lookup(&self, name: &str) -> Option<&str> {
+    fn lookup(&self, name: &str, allow_overrides: bool) -> Option<(&str, bool)> {
         let matches = |(key, _): &&(String, String)| key == name;
+        if allow_overrides
+            && let Some((_, value)) = self.overrides.iter().take_while(|_| self.budget.active()).find(matches)
+        {
+            return Some((value, false));
+        }
         let file = || self.file_vars.iter().rev().take_while(|_| self.budget.active()).find(matches).map(|(_, v)| v);
         let env = || self.env.get(name);
         let global = || self.globals.get(name);
         let value =
             if self.env_first { env().or_else(global).or_else(file) } else { global().or_else(file).or_else(env) }
                 .or_else(|| self.request_vars.get(name))?;
-        Some(value)
+        Some((value, allow_overrides))
     }
 
     fn cached_dynamic(&self, name: &str) -> Option<String> {
@@ -347,7 +356,14 @@ impl Resolver<'_> {
 
     // Append directly into one output, even across recursive references. Charge
     // each lookup too: a tree of empty values can do exponential work.
-    fn substitute_inner(&self, mut rest: &str, depth: u32, missing: &mut BTreeSet<String>, out: &mut String) {
+    fn substitute_inner(
+        &self,
+        mut rest: &str,
+        depth: u32,
+        missing: &mut BTreeSet<String>,
+        allow_overrides: bool,
+        out: &mut String,
+    ) {
         while self.budget.active() {
             let Some((prefix, after)) = rest.split_once("{{") else {
                 break;
@@ -360,9 +376,9 @@ impl Resolver<'_> {
                 return;
             }
             let name = key.trim();
-            if let Some(value) = self.lookup(name) {
+            if let Some((value, allow)) = self.lookup(name, allow_overrides) {
                 if depth < 8 {
-                    self.substitute_inner(value, depth + 1, missing, out);
+                    self.substitute_inner(value, depth + 1, missing, allow, out);
                 } else {
                     self.push(out, value);
                 }
@@ -379,7 +395,7 @@ impl Resolver<'_> {
 
     pub fn substitute(&self, text: &str, missing: &mut BTreeSet<String>) -> String {
         let mut out = String::new();
-        self.substitute_inner(text, 0, missing, &mut out);
+        self.substitute_inner(text, 0, missing, true, &mut out);
         out
     }
 }
@@ -423,6 +439,7 @@ mod tests {
             assert_eq!(vars["value"], token);
             let empty = HashMap::new();
             let resolver = Resolver {
+                overrides: &[],
                 file_vars: &[],
                 env: Rc::new(vars),
                 globals: &empty,
@@ -586,6 +603,7 @@ mod tests {
         let env = HashMap::from([("host".to_owned(), "example.com".to_owned())]);
         let empty = HashMap::new();
         let r = Resolver {
+            overrides: &[],
             file_vars: &file_vars,
             env: Rc::new(env.clone()),
             globals: &empty,
@@ -598,6 +616,7 @@ mod tests {
         // The environment's `host` overrides the file's, also inside a file variable.
         assert_eq!(r.substitute("{{ base }}/a?x={{nope}}", &mut missing), "https://example.com/a?x={{nope}}");
         let file_first = Resolver {
+            overrides: &[],
             file_vars: &file_vars,
             env: Rc::new(env),
             globals: &empty,
@@ -622,6 +641,7 @@ mod tests {
         let globals = HashMap::from([("token".to_owned(), "global".to_owned())]);
         let request_vars = HashMap::new();
         let with_env = Resolver {
+            overrides: &[],
             file_vars: &file_vars,
             env: Rc::new(env.clone()),
             globals: &globals,
@@ -632,6 +652,7 @@ mod tests {
         };
         assert_eq!(with_env.substitute("{{token}}", &mut BTreeSet::new()), "env");
         let no_env = Resolver {
+            overrides: &[],
             file_vars: &file_vars,
             env: Rc::new(HashMap::new()),
             globals: &globals,
@@ -648,6 +669,7 @@ mod tests {
         let file_vars = vec![("a".to_owned(), "{{a}}".to_owned())];
         let empty = HashMap::new();
         let r = Resolver {
+            overrides: &[],
             file_vars: &file_vars,
             env: Rc::new(HashMap::new()),
             globals: &empty,
@@ -733,6 +755,7 @@ mod tests {
         dynamic: Rc<RefCell<HashMap<String, String>>>,
     ) -> Resolver<'a> {
         Resolver {
+            overrides: &[],
             file_vars,
             env: Rc::new(env),
             globals,
@@ -836,7 +859,7 @@ mod tests {
     fn substituted_body_with_uuid_matches_the_sent_body() {
         let text = "< {% %}\nPOST https://example.com/x\nContent-Type: text/plain\n\nid={{$uuid}}\n";
         let parsed = crate::parse::parse(text).unwrap();
-        let raw = &parsed.requests[0];
+        let raw = parsed.request(0);
         let envs = Environments::default();
         let empty = HashMap::new();
         let dynamic = Rc::new(RefCell::new(HashMap::new()));
@@ -853,6 +876,7 @@ mod tests {
                 base_dir: None,
                 request_vars: &empty,
                 dynamic: &dynamic,
+                overrides: &[],
             },
         )
         .unwrap();
@@ -863,7 +887,47 @@ mod tests {
     }
 
     #[test]
-    fn request_variables_follow_environment_globals_and_file() {
+    fn override_wins_over_private_and_public_env_shared_client_global_file_and_request_variables() {
+        let envs = Environments::from_json(
+            r#"{"$shared":{"host":"public-shared","only_public_shared":"ps"},"dev":{"host":"public","only_public":"public"}}"#,
+            r#"{"$shared":{"host":"private-shared","only_private_shared":"prs"},"dev":{"host":"private","only_private":"private"}}"#,
+        )
+        .unwrap();
+        let overrides =
+            [("host".to_owned(), "override".to_owned()), ("only_override".to_owned(), "override".to_owned())];
+        let file_vars = vec![("host".to_owned(), "file".to_owned()), ("only_file".to_owned(), "file".to_owned())];
+        let globals =
+            HashMap::from([("host".to_owned(), "global".to_owned()), ("only_global".to_owned(), "global".to_owned())]);
+        let request_vars = HashMap::from([
+            ("host".to_owned(), "request".to_owned()),
+            ("only_request".to_owned(), "request".to_owned()),
+        ]);
+        let dynamic = Rc::new(RefCell::new(HashMap::new()));
+        let resolver = Resolver {
+            overrides: &overrides,
+            file_vars: &file_vars,
+            env: Rc::new(envs.variables(Some("dev"))),
+            globals: &globals,
+            request_vars: &request_vars,
+            env_first: true,
+            dynamic: Some(dynamic),
+            budget: Default::default(),
+        };
+        let mut missing = BTreeSet::new();
+        assert_eq!(resolver.substitute("{{host}}", &mut missing), "override");
+        assert_eq!(resolver.substitute("{{only_override}}", &mut missing), "override");
+        assert_eq!(resolver.substitute("{{only_private}}", &mut missing), "private");
+        assert_eq!(resolver.substitute("{{only_public}}", &mut missing), "public");
+        assert_eq!(resolver.substitute("{{only_private_shared}}", &mut missing), "prs");
+        assert_eq!(resolver.substitute("{{only_public_shared}}", &mut missing), "ps");
+        assert_eq!(resolver.substitute("{{only_global}}", &mut missing), "global");
+        assert_eq!(resolver.substitute("{{only_file}}", &mut missing), "file");
+        assert_eq!(resolver.substitute("{{only_request}}", &mut missing), "request");
+        assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn precedence_unchanged_without_override() {
         let file_vars = vec![
             ("only_file".into(), "file".into()),
             ("file_and_request".into(), "file".into()),
@@ -901,5 +965,60 @@ mod tests {
         assert_eq!(no_env.substitute("{{only_file}}", &mut BTreeSet::new()), "file");
         assert_eq!(no_env.substitute("{{file_and_request}}", &mut BTreeSet::new()), "file");
         assert_eq!(no_env.substitute("{{only_request}}", &mut BTreeSet::new()), "request");
+    }
+
+    #[test]
+    fn var_inside_override_value_is_substituted() {
+        let overrides = [("host".to_owned(), "{{base}}".to_owned()), ("base".to_owned(), "from-override".to_owned())];
+        let env = HashMap::from([("base".to_owned(), "from-env".to_owned())]);
+        let empty = HashMap::new();
+        let resolver = Resolver {
+            overrides: &overrides,
+            file_vars: &[],
+            env: Rc::new(env),
+            globals: &empty,
+            request_vars: &empty,
+            env_first: true,
+            dynamic: None,
+            budget: Default::default(),
+        };
+        assert_eq!(resolver.substitute("{{host}}", &mut BTreeSet::new()), "from-env");
+    }
+
+    #[test]
+    fn environment_resolves_from_env_file_while_bodies_handlers_and_script_js_resolve_from_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let caller = tmp.path().join("orders.http");
+        std::fs::write(&caller, "GET https://example.test/\n").unwrap();
+        std::fs::write(tmp.path().join(PUBLIC_FILE), r#"{"dev":{"host":"from-caller"}}"#).unwrap();
+        let nested = tmp.path().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join(PUBLIC_FILE), r#"{"dev":{"host":"from-leaf"}}"#).unwrap();
+        std::fs::write(nested.join("body.txt"), "BODY").unwrap();
+        std::fs::write(nested.join("sign.js"), "client.log(\"signed\");\n").unwrap();
+        std::fs::write(nested.join("handler.js"), "client.log(\"handled\");\n").unwrap();
+        let leaf = nested.join("leaf.http");
+        let text = "< ./sign.js\nGET https://{{host}}/x\n\n< ./body.txt\n\n> ./handler.js\n";
+        std::fs::write(&leaf, text).unwrap();
+        let prepared = crate::prepare_run(
+            &crate::RunInput {
+                text,
+                index: 0,
+                file: Some(&leaf),
+                root: Some(tmp.path()),
+                env: Some("dev"),
+                overrides: &[],
+                env_file: Some(&caller),
+            },
+            &HashMap::new(),
+            &ide_core::CancellationToken::new(),
+        )
+        .unwrap();
+        assert!(prepared.request.url.contains("from-caller"), "{}", prepared.request.url);
+        assert!(!prepared.request.url.contains("from-leaf"), "{}", prepared.request.url);
+        assert_eq!(prepared.request.body.unwrap().display(), "BODY");
+        let logs = prepared.pre_result.expect("pre-request ran").logs;
+        assert_eq!(logs, vec!["signed".to_owned()]);
+        assert!(matches!(prepared.handlers.last(), Some(crate::parse::Script::File(path)) if path == "./handler.js"));
     }
 }

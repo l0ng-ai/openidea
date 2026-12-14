@@ -26,7 +26,7 @@ import {
   useDatabase,
 } from "./store";
 import { readClipboardPlainText } from "@/platform/clipboard";
-import { useRemote } from "@/platform/remote";
+import { commandSession } from "@/platform/hostCommands";
 import { dumpScope, mysqlDumpScope } from "./dumpTools";
 
 const act = (
@@ -134,7 +134,7 @@ function sqlScripts(n: DbNode, table: boolean): MenuItem {
 /** Export / Restore with the client tools of a PostgreSQL or MySQL node; they run on this machine, so not in remote windows. */
 function dumpItems(n: DbNode, restore: boolean): MenuItem[] {
   const source = sourceById(nodeTarget(n));
-  if (useRemote.getState().session) return [];
+  if (commandSession()) return [];
   const [dump, load] = dumpScope(n, source)
     ? ["db.dumpWithPgDump", "db.restoreWithPgRestore"]
     : mysqlDumpScope(n, source)

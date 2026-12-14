@@ -983,9 +983,65 @@
   white-space: nowrap;
   color: var(--fg-secondary);
 }
-.colRepository > .repositoryColor {
-  margin-left: 0;
-  vertical-align: -1px;
+/* IDEA's root column (`NewUiRootCellRenderer`): flush with the row's left edge, its stripe 2px in. */
+.rootCell,
+.colRepositoryStripe {
+  flex: 0 0 auto;
+  align-self: stretch;
+  position: relative;
+  margin-inline-start: calc(-1 * min(var(--space-2), 2%));
+}
+.colRepositoryStripe {
+  width: 10px;
+}
+.rootCell {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  /* IDEA paints the column as an unselected, unhovered row. */
+  background: var(--bg-island);
+}
+.currentBranch > .rootCell:not(.rootNames) {
+  background: var(--bg-log-current-branch);
+}
+/* A 4px stripe joined across a repository's consecutive rows (`RepositoryColorStripe`). */
+.rootStripe {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 4px;
+  background: var(--root-color, transparent);
+}
+.rootStripe[data-segment="start"] {
+  border-radius: 2px 2px 0 0;
+}
+.rootStripe[data-segment="end"] {
+  bottom: 2px;
+  border-radius: 0 0 2px 2px;
+}
+.rootStripe[data-segment="single"] {
+  bottom: 2px;
+  border-radius: 2px;
+}
+/* With Root Names the stripe spans the column in a light tint of the colour, under the name. */
+.rootNames .rootStripe {
+  right: 2px;
+  width: auto;
+  background: color-mix(in srgb, var(--root-color, transparent) 25%, transparent);
+}
+.rootName {
+  position: relative;
+  min-width: 0;
+  padding-inline: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg);
+}
+/* The header's label lines up with the names below it. */
+.columnHeader > .colRepository {
+  margin-inline-start: calc(-1 * min(var(--space-2), 2%));
+  padding-inline-start: 4px;
 }
 /* The Tree's 16px icon is followed by a 2px gap. */
 .branchTree .repositoryColor {
@@ -1001,6 +1057,10 @@
   color: var(--fg-muted);
 }
 
+/* Keep the rail on its own layer so Android WebView doesn't repaint header tiles over it. */
+:global(:root[data-form-factor="phone"]) .branchesTools {
+  transform: translateZ(0);
+}
 :global(:root[data-form-factor="phone"]) .branchesBar {
   height: var(--h-header);
 }
