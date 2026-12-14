@@ -1468,6 +1468,7 @@ export const commands = {
 	formAnswers: FormAnswer[],
 } | null, IdeError>(__TAURI_INVOKE("lsp_resolve_command", { request, doc, server, command, answers })),
 	lspResolveCompletion: (doc: DocId, item: CompletionItem_Deserialize) => typedError<CompletionItem_Serialize, IdeError>(__TAURI_INVOKE("lsp_resolve_completion", { doc, item })),
+	lspResolveEnum: (request: RequestId, doc: DocId, server: ServerId, query: EnumQuery) => typedError<FormEnumEntry[], IdeError>(__TAURI_INVOKE("lsp_resolve_enum", { request, doc, server, query })),
 	lspRestart: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart", { server })),
 	/**  Restarts the language servers named `name` in every open project (after a tool update). */
 	lspRestartNamed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart_named", { name })),
@@ -10472,6 +10473,13 @@ export type EncodingSettings_Serialize = {
 
 export type EntryKind = "file" | "dir" | "symlink";
 
+/**  The entries a `lazyEnum` form field offers for `query` (`interactive/listEnum`). */
+export type EnumQuery = {
+	source: string,
+	config?: string | null,
+	query: string,
+};
+
 /**  What Reload Environment changed. */
 export type EnvReloaded = {
 	/**  Names of the variables new child processes now get differently (added, changed or removed). */
@@ -11150,19 +11158,36 @@ export type FontFamily = {
 	monospaced: boolean,
 };
 
-/**  The string form supported by gopls's experimental interactive command protocol. */
+/**
+ *  An answer of gopls's experimental interactive command protocol. Every input type the
+ *  client supports (string, enum, lazyEnum, file) answers with a string: text as typed,
+ *  an entry's `value` or a document URI.
+ */
 export type FormAnswer = {
 	id: string,
 	value: string,
 };
 
+/**  One option of an `enum` form field, or of a `lazyEnum`'s `interactive/listEnum` response. */
+export type FormEnumEntry = {
+	value: string,
+	description: string,
+};
+
 export type FormField = {
 	id: string,
 	description: string,
+	type: FormFieldType,
 	required: boolean,
 	default?: string | null,
 	error?: string | null,
 };
+
+/**
+ *  The input kind of an interactive form field (gopls's experimental protocol). Only the
+ *  kinds the client renders are parsed; anything else stays unsupported.
+ */
+export type FormFieldType = { kind: "string" } | { kind: "enum"; entries: FormEnumEntry[] } | { kind: "lazyEnum"; source: string; config?: string | null } | { kind: "file"; existence: number; type: number; filters?: string[] };
 
 export type FormatOptions = {
 	tabSize: number,

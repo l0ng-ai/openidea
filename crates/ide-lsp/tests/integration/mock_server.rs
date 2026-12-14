@@ -8767,7 +8767,7 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
     let server = h.mgr.servers()[0].id;
     assert_eq!(
         s.requested("initialize")[0]["capabilities"]["experimental"]["interactiveResolve"],
-        json!({"inputTypes": ["string"]})
+        json!({"inputTypes": ["string", "enum", "lazyEnum", "file"]})
     );
     let new_file = h.root.join("probe_test.go");
     let insert = |text: &str| json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": text});
@@ -8882,6 +8882,121 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
         std::fs::read_to_string(&new_file).unwrap().replace("\r\n", "\n"),
         "package probe_test\n\nimport \"testing\"\n"
     );
+}
+
+/// gopls asks the remaining interactive input types for its newer refactorings: `enum` (a
+/// static choice, e.g. a struct-tag naming rule), `lazyEnum` (a symbol search the client
+/// queries with `interactive/listEnum`) and `file` (a document URI). The client capability
+/// advertises all of them, their forms parse, and the entries round-trip.
+#[tokio::test(flavor = "multi_thread")]
+async fn gopls_interactive_enum_lazy_enum_and_file_fields_are_supported() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({"interactiveResolveProvider": {"kinds": ["command"]}});
+    caps["executeCommandProvider"] = json!({"commands": ["gopls.modify_tags"]});
+    let h = harness(&[("gopls", caps)]);
+    let (doc, _) = h.open("probe.mk", "type T struct{}\n");
+    h.wait_status("gopls", ServerStatus::Ready).await;
+    let s = h.launcher.state("gopls");
+    let server = h.mgr.servers()[0].id;
+    assert_eq!(
+        s.requested("initialize")[0]["capabilities"]["experimental"]["interactiveResolve"],
+        json!({"inputTypes": ["string", "enum", "lazyEnum", "file"]})
+    );
+    *s.responder.lock() = Some(Arc::new(move |_, method, p| {
+        if method == "command/resolve" {
+            return Some(json!({
+                "command": p["command"], "arguments": p["arguments"],
+                "formFields": [
+                    {"id": "transform", "description": "Naming convention", "required": true,
+                     "type": {"kind": "enum", "entries": [{"value": "snakecase", "description": "snake_case"}, {"value": "camelcase", "description": "camelCase"}]},
+                     "default": "camelcase"},
+                    {"id": "interface", "description": "Interface", "required": true,
+                     "type": {"kind": "lazyEnum", "source": "workspaceSymbol", "config": {"kinds": [11]}}},
+                    {"id": "output", "description": "Output file", "required": false,
+                     "type": {"kind": "file", "existence": 3, "type": 1, "filters": ["go"]}},
+                ],
+            }));
+        }
+        if method == "interactive/listEnum" {
+            assert_eq!(p["source"], json!("workspaceSymbol"));
+            assert_eq!(p["config"], json!({"kinds": [11]}));
+            return Some(json!([{ "value": "io.Reader", "description": "interface io.Reader" }]));
+        }
+        None
+    }));
+    let token = ide_core::CancellationToken::new;
+    let command = Command { title: "Tags".into(), command: "gopls.modify_tags".into(), arguments: vec![] };
+    let form = h.mgr.resolve_command(doc, server, command, vec![], token()).await.unwrap().unwrap();
+    let [transform, interface, output] = &form.form_fields[..] else { panic!("three fields") };
+    assert_eq!(transform.id, "transform");
+    match &transform.field_type {
+        FormFieldType::Enum { entries } => {
+            assert_eq!(entries[0].value, "snakecase");
+            assert_eq!(entries[0].description, "snake_case");
+        }
+        other => panic!("enum field: {other:?}"),
+    }
+    match &interface.field_type {
+        FormFieldType::LazyEnum { source, config } => {
+            assert_eq!(source, "workspaceSymbol");
+            assert_eq!(config.as_ref().unwrap(), &json!({"kinds": [11]}));
+        }
+        other => panic!("lazyEnum field: {other:?}"),
+    }
+    match &output.field_type {
+        FormFieldType::File { existence, file_type, filters } => {
+            assert_eq!(*existence, 3);
+            assert_eq!(*file_type, 1);
+            assert_eq!(filters, &["go"]);
+        }
+        other => panic!("file field: {other:?}"),
+    }
+    // A lazyEnum's entries come from the server as the user types, echoing source and config.
+    let entries = h
+        .mgr
+        .resolve_enum(
+            doc,
+            server,
+            EnumQuery { source: "workspaceSymbol".into(), config: Some(json!({"kinds": [11]})), query: "read".into() },
+            token(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].value, "io.Reader");
+    assert_eq!(entries[0].description, "interface io.Reader");
+    assert_eq!(s.requested("interactive/listEnum")[0]["query"], json!("read"));
+    // A server without interactive resolution resolves nothing instead of erroring.
+    let plain = harness(&[("plain", incremental_caps())]);
+    let (pdoc, _) = plain.open("probe.mk", "x\n");
+    plain.wait_status("plain", ServerStatus::Ready).await;
+    let pserver = plain.mgr.servers()[0].id;
+    let entries = plain
+        .mgr
+        .resolve_enum(
+            pdoc,
+            pserver,
+            EnumQuery { source: "workspaceSymbol".into(), config: None, query: String::new() },
+            token(),
+        )
+        .await
+        .unwrap();
+    assert!(entries.is_empty());
+    // A kind the client does not render (bool, number, list) still refuses the command.
+    *s.responder.lock() = Some(Arc::new(move |_, method, p| {
+        if method == "command/resolve" {
+            return Some(json!({
+                "command": p["command"], "arguments": p["arguments"],
+                "formFields": [{"id": "count", "description": "Times", "required": false, "type": {"kind": "number"}}],
+            }));
+        }
+        None
+    }));
+    let command = Command { title: "Tags".into(), command: "gopls.modify_tags".into(), arguments: vec![] };
+    let err = h.mgr.resolve_command(doc, server, command, vec![], token()).await.unwrap_err();
+    assert!(err.message.contains("unsupported command input type"), "{err}");
+    h.mgr.shutdown_all().await;
+    plain.mgr.shutdown_all().await;
 }
 
 /// bash-language-server formats a whole file with `Position.create(Number.MAX_VALUE,
