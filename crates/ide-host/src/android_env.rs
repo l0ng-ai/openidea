@@ -4,6 +4,9 @@
 //! terminals. After a Gradle sync, a missing SDK, `platform-tools` or compile platform is reported
 //! with the `sdkmanager` command that installs it.
 
+#[cfg(unix)]
+pub(crate) mod kotlin;
+
 use crate::project::Project;
 use ide_android::SdkSource;
 use ide_core::IdeEvent;

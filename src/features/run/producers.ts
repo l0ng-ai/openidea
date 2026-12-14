@@ -1359,6 +1359,7 @@ export function produceContext(input: ContextInput, env: ToolEnv): Produced | nu
     if (inner) {
       const p = elementProduction(input, env, inner);
       if (p) return p;
+      if (inner.kind === "test" && input.path.endsWith(".scala")) return null;
     }
   }
   return produceFile(input, env);

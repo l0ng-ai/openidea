@@ -3,12 +3,14 @@ import { useEffect, useRef, useState, type ComponentType } from "react";
 import { mountWindowRoot } from "../windowBoot";
 import { registerActions } from "@/platform/actions";
 import { closeProject, confirmLeaveProject, useProject } from "@/platform/project";
-import { onIdeEvent, type ProjectInfo } from "@/platform/ipc";
-import { maybeEditorService } from "@/workbench/contributions";
+import type { ProjectInfo } from "@/platform/ipc";
+import { maybeEditorService, registerWorkbenchBanner } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
-import { ask, showError } from "@/workbench/messages";
+import { ask, confirm, showError } from "@/workbench/messages";
 import { forgetPhoneProject, lastPhoneProject } from "./project";
-import { closeOnDesktop, phoneServes, phoneError, reloadPhoneSession } from "./route";
+import { closeOnDesktop, phoneServes, phoneError } from "./route";
+import { usePhoneRecovery } from "./session";
+import { PhoneRecoveryBanner } from "./PhoneRecoveryBanner";
 import { PhoneGate } from "./PhoneGate";
 import { installPhoneViewport } from "./viewport";
 import { installAndroidSystemBars } from "./systemBars";
@@ -20,6 +22,7 @@ export function bootPhone(): void {
   // File choosers browse the desktop's files, where every command runs.
   setCommandsRunElsewhere(true);
   if (import.meta.env.DEV) void import("./devEval").then((m) => m.installPhoneEval());
+  registerWorkbenchBanner({ id: "phone.recovery", component: PhoneRecoveryBanner });
   mountWindowRoot(PhoneApp);
 }
 
@@ -37,6 +40,21 @@ function PhoneApp() {
 
   useEffect(() => {
     async function leave(saveConfirmed = false) {
+      const recovery = usePhoneRecovery.getState().current;
+      if (recovery) {
+        if (
+          maybeEditorService()?.dirtyDocumentIds?.().length &&
+          !(await confirm({
+            title: tx("Switch Project…"),
+            message: tx("Changes made while offline may be lost if you switch projects."),
+            ok: tx("Switch Project…"),
+            icon: "warning",
+          }))
+        )
+          return false;
+        recovery.leave();
+        return true;
+      }
       if (!(await confirmLeaveProject(false, saveConfirmed))) return false;
       try {
         await closeProject();
@@ -49,6 +67,13 @@ function PhoneApp() {
     }
 
     return registerActions([
+      {
+        id: "phone.reconnect",
+        title: "Reconnect",
+        category: "File",
+        hidden: true,
+        run: () => usePhoneRecovery.getState().current?.retry(),
+      },
       {
         id: "phone.projectsAndConnections",
         title: "Switch Project…",
@@ -97,11 +122,6 @@ function PhoneApp() {
       },
     ]);
   }, []);
-
-  useEffect(() => {
-    if (picking) return;
-    return onIdeEvent("remoteConnectionLost", reloadPhoneSession);
-  }, [picking]);
 
   const opened = async (project: ProjectInfo) => {
     useProject.setState({ project, settings: project.settings, lightEdit: false });

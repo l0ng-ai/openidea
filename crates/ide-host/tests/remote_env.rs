@@ -219,15 +219,16 @@ fn server_environment_from_login_shell_and_devcontainer() {
     let told = || {
         let root = dunce::canonicalize(&android).unwrap();
         let count =
-            |e: &&IdeEvent| matches!(e, IdeEvent::ProjectRootsChanged { root: r } if AsRef::<Path>::as_ref(r) == root);
+            |e: &&IdeEvent| matches!(e, IdeEvent::AndroidSdkChanged { root: r } if AsRef::<Path>::as_ref(r) == root);
         events.0.lock().iter().filter(count).count()
     };
     let before = told();
     export(&sdk_b, "/bin-b");
     assert_eq!(told(), before + 1);
     assert!(follows(&sdk_b, "/bin-b"), "{}", child());
+    // Every reload asks an open page again, whether or not the SDK changed.
     export(&sdk_b, "/bin-c");
-    assert_eq!(told(), before + 1, "the SDK stayed the same");
+    assert_eq!(told(), before + 2, "the SDK stayed the same");
     assert!(follows(&sdk_b, "/bin-c"), "the same SDK, another PATH: {}", child());
     // From its own window, the reload names the variables that follow the SDK.
     write(&rc, &format!("export ANDROID_HOME={}\nexport PATH=/bin-c:/usr/bin:/bin\n", sdk_a.display()));
@@ -247,6 +248,7 @@ fn server_environment_from_login_shell_and_devcontainer() {
         vec![],
         Some("not-linked".into()),
         ide_host::ops::Channel::new(|_: ide_build::SyncProgress| {}),
+        false,
     ));
     assert!(synced.is_err());
     assert_eq!(told(), before + 1);

@@ -166,15 +166,29 @@ export function cannotPerform(reason: string): string {
 
 const kindIs = (kind: string, prefix: string) => kind === prefix || kind.startsWith(`${prefix}.`);
 
+// java-analyzer can return all five with the same kind and localized titles.
+// Its lazy actions carry a stable id for codeAction/resolve.
+const JAVA_EXTRACT_IDS = new Map<string, RefactoringId>([
+  ["extract_variable", "extractVariable"],
+  ["extract_constant", "extractConstant"],
+  ["extract_field", "extractField"],
+  ["extract_method", "extractMethod"],
+  ["introduce_parameter", "extractParameter"],
+]);
+
 /**
  * The IDEA refactoring a server code action implements, or null (e.g. "Convert
  * to arrow function"). Some servers (typescript-language-server) report every
  * refactoring as plain `refactor`, so titles decide when the kind is generic.
  */
-export function classifyAction(action: Pick<CodeAction, "kind" | "title">): RefactoringId | null {
+export function classifyAction(action: Pick<CodeAction, "kind" | "title"> & { data?: unknown }): RefactoringId | null {
   const kind = action.kind ?? "";
-  const title = action.title;
+  const { title, data } = action;
   if (!kindIs(kind, "refactor")) return null;
+  if (kind === "refactor.extract" && typeof data === "object" && data && "id" in data && typeof data.id === "string") {
+    const id = JAVA_EXTRACT_IDS.get(data.id);
+    if (id) return id;
+  }
   const generic = kind === "refactor" || kindIs(kind, "refactor.rewrite");
   if (kindIs(kind, "refactor.extract") || (generic && /^(extract|introduce)\b/i.test(title))) {
     const sub = kind.slice("refactor.extract".length);
