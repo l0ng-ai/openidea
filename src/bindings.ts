@@ -8958,7 +8958,8 @@ export type DbTablePage = {
 export type DbTableSize = {
 	name: string,
 	dataBytes: number,
-	indexBytes: number,
+	/**  Some MySQL-compatible engines report NULL for INDEX_LENGTH. */
+	indexBytes: number | null,
 	totalBytes: number,
 };
 

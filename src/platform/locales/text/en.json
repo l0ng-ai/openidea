@@ -127,6 +127,7 @@
   "Workspace actions": "Workspace actions",
   "Insert JOIN": "Insert JOIN",
   "Show Table Sizes": "Show Table Sizes",
+  "Data {data}": "Data {data}",
   "Data {data} · Indexes {indexes}": "Data {data} · Indexes {indexes}",
   "Data (including TOAST) {data} · Indexes {indexes}": "Data (including TOAST) {data} · Indexes {indexes}",
   "Query Workspace": "Query Workspace",
