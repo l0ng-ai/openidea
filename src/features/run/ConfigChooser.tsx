@@ -298,7 +298,7 @@ function ConfigChooser() {
     if (row.type === "current") {
       selectConfig(CURRENT_FILE);
       if (how === "run" || how === "debug")
-        void executeAction(how === "run" ? "run.runContext" : "run.debugContext").then(() =>
+        void executeAction(how === "run" ? "run.runContext" : "run.debugContext", CURRENT_FILE).then(() =>
           selectConfig(CURRENT_FILE),
         );
       return;
