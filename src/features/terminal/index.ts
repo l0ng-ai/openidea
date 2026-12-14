@@ -343,7 +343,7 @@ export function activate(): () => void {
             args,
             spawn,
             keepOpen: a.keepOpen === true,
-            desktopPty: a.desktopPty === true,
+            desktopPty: !!spawn && a.desktopPty === true,
           });
           toolWindowService().show(WINDOW, true);
           focusActiveSoon();
@@ -487,7 +487,11 @@ export function activate(): () => void {
     }),
     onIdeEvent("terminalExited", (e) => {
       const rt = terminalRuntime();
-      (rt?.sessionForTerminalId(e.terminal) ?? rt?.cliSessionForTerminalId(e.terminal))?.exited(e.code);
+      if (!rt) return;
+      for (const desktop of [false, true]) {
+        const session = rt.sessionForTerminalId(e.terminal, desktop) ?? rt.cliSessionForTerminalId(e.terminal, desktop);
+        void session?.exited(e.code);
+      }
     }),
     (() => {
       if (typeof document === "undefined") return () => {};

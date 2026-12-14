@@ -5,7 +5,8 @@ import { openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, callDesktop, commands } from "@/platform/ipc";
-import { sshLabel, type SshConfigValid } from "@/platform/remoteSettings";
+import { isRemoteWindow, localGlobalSettings } from "@/platform/remote";
+import { validateRemote, sshLabel, type SshConfigValid } from "@/platform/remoteSettings";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
 import { promptInput } from "@/workbench/inputDialogs";
@@ -85,7 +86,7 @@ const defaultDeps: ConnectDeps = {
   // the host key it left pending lives in the desktop's SshManager — also in a remote window,
   // whose server answers `ssh_trust_host` for its own connections (#9993).
   trustHost: (id) => callDesktop("ssh_trust_host", { id }),
-  setSecret: (id, secret, save) => commands.sshSetSecret(id, secret, save),
+  setSecret: (id, secret, save) => callDesktop("ssh_set_secret", { id, secret, save }),
 };
 
 /**
@@ -135,8 +136,12 @@ export function sessionArg(arg: unknown): { id: string | null; cwd: string | nul
   return { id: typeof id === "string" && id ? id : null, cwd: typeof cwd === "string" && cwd ? cwd : null };
 }
 
+async function sessionConfigs() {
+  return isRemoteWindow() ? validateRemote(await localGlobalSettings()).ssh.configs : workflowSettings().ssh.configs;
+}
+
 export async function startSshSession(id: string, cwd: string | null = null) {
-  const config = workflowSettings().ssh.configs.find((c) => c.id === id);
+  const config = (await sessionConfigs()).find((c) => c.id === id);
   if (!config) {
     notifications().notify({
       level: "error",
@@ -155,9 +160,9 @@ export async function startSshSession(id: string, cwd: string | null = null) {
   });
 }
 
-export function chooseSshSession() {
+export async function chooseSshSession() {
   const items = sessionItems(
-    workflowSettings().ssh.configs,
+    await sessionConfigs(),
     (id) => void startSshSession(id),
     () => void executeAction("file.settings", SSH_SETTINGS_PAGE),
   );

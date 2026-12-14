@@ -11,7 +11,15 @@ import { ImageAddon } from "@xterm/addon-image";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import screenCss from "./sessionScreen.css?inline";
 import { Channel } from "@tauri-apps/api/core";
-import { call, callDesktop, commands, isTauri, type TerminalId } from "@/platform/ipc";
+import {
+  call,
+  callDesktop,
+  commands,
+  isTauri,
+  type TerminalAttach,
+  type TerminalId,
+  type TerminalSessionInfo,
+} from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import {
   editorService,
@@ -156,6 +164,7 @@ export interface SessionOptions {
   fallbackRoot?: string;
   /** Existing backend PTY id to reattach to before falling back to spawning a fresh shell. */
   attachTerminalId?: TerminalId | null;
+  attachDesktopPty?: boolean;
   /** Do not spawn a fresh shell if `attachTerminalId` is no longer running (CLI editor tabs). */
   onlyAttach?: boolean;
 }
@@ -320,7 +329,9 @@ export class TerminalSession {
   private shellEnv: Record<string, string> = {};
   private opts: SessionOptions;
   /** The PTY was spawned by the desktop process (an SSH session): its controls bypass remote routing. */
-  private readonly desktopPty: boolean;
+  get desktopPty() {
+    return this.opts.command?.desktopPty === true || this.opts.attachDesktopPty === true;
+  }
   private snapshot: SessionSnapshot;
   private ptyId: TerminalId | null = null;
   private opened = false;
@@ -381,7 +392,6 @@ export class TerminalSession {
 
   constructor(opts: SessionOptions) {
     this.opts = opts;
-    this.desktopPty = opts.command?.desktopPty === true;
     this.key = opts.key;
     this.snapshot = {
       status: "idle",
@@ -613,7 +623,8 @@ export class TerminalSession {
     const generation = this.generation;
     return {
       id,
-      supported: !remote || remote.commands.includes("term_store_image"),
+      desktopPty: this.desktopPty,
+      supported: this.desktopPty || !remote || remote.commands.includes("term_store_image"),
       remote: !!remote,
       shell: this.snapshot.title,
       current: () =>
@@ -959,7 +970,14 @@ export class TerminalSession {
       try {
         const attachCols = this.opened ? cols : 0;
         const attachRows = this.opened ? rows : 0;
-        const attached = await call(commands.termAttach(attachId, attachCols, attachRows, channel));
+        const attached = this.desktopPty
+          ? await callDesktop<TerminalAttach>("term_attach", {
+              id: attachId,
+              cols: attachCols,
+              rows: attachRows,
+              onOutput: channel,
+            })
+          : await call(commands.termAttach(attachId, attachCols, attachRows, channel));
         if (this.disposed || generation !== this.generation) {
           if (this.disposed && !this.opts.command?.onExit) endPty(attachId, this.onDispose, this.desktopPty);
           return;
@@ -987,6 +1005,8 @@ export class TerminalSession {
         }
       }
     }
+    // A fresh shell after a stale attachment or a restart belongs to the project.
+    this.opts.attachDesktopPty = false;
     try {
       const t = workflowSettings().terminal;
       const [shellPath, ...shellArgs] = parseShellCommand(t.shellPath, hostOs() === "windows");
@@ -1048,6 +1068,7 @@ export class TerminalSession {
     const custom = this.opts.command;
     if (custom && !custom.shell) return true;
     try {
+      if (this.desktopPty) return await callDesktop<boolean>("term_is_busy", { id: this.ptyId });
       return await call(commands.termIsBusy(this.ptyId));
     } catch {
       return false;
@@ -1055,8 +1076,22 @@ export class TerminalSession {
   }
 
   /** Called when the backend reports the PTY exited. */
-  exited(code: number | null) {
+  async exited(code: number | null) {
     if (this.disposed) return;
+    // Desktop and server exit events share one untagged id space. A sibling may
+    // even have been removed from the tab strip before its exit arrives.
+    const id = this.ptyId;
+    const remote = useRemote.getState().session;
+    if (id !== null && remote?.commands.includes("term_list")) {
+      try {
+        const live = this.desktopPty
+          ? await callDesktop<TerminalSessionInfo[]>("term_list", {})
+          : await commands.termList();
+        if (this.disposed || this.ptyId !== id || live.some((pty) => pty.id === id)) return;
+      } catch {
+        return;
+      }
+    }
     this.ptyId = null;
     this.opts.command?.onExit?.(code, false);
     this.pendingInput = "";
@@ -1113,7 +1148,7 @@ export class TerminalSession {
       return;
     }
     this.writing = true;
-    void (this.desktopPty ? callDesktop<string>("term_write", { id: pty, data }) : call(commands.termWrite(pty, data)))
+    void (this.desktopPty ? callDesktop("term_write", { id: pty, data }) : call(commands.termWrite(pty, data)))
       .catch((error) => {
         notifications().notify({
           level: "error",
@@ -1307,6 +1342,8 @@ export class TerminalSession {
   dispose(kill: Dispose = true) {
     if (this.disposed) return;
     this.disposed = true;
+    // Only the server keeps its PTYs when leaving a remote project.
+    if (this.desktopPty && !kill) kill = "release";
     this.onDispose = kill;
     if (kill && (this.snapshot.status === "running" || this.snapshot.status === "starting"))
       this.opts.command?.onExit?.(null, true);
