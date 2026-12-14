@@ -1884,6 +1884,70 @@ mod tests {
         );
     }
 
+    /// A custom test configuration is reported with its own folders and test flag instead of
+    /// disappearing (#9887). The name avoids sbt's built-in `it` (IntegrationTest), which
+    /// extends `runtime`, not `test`.
+    /// Needs sbt (`OPENIDEA_TEST_SBT`, else `sbt` on the search path) and a JDK.
+    #[test]
+    fn sbt_sync_reports_custom_test_configurations() {
+        let sbt = std::env::var_os("OPENIDEA_TEST_SBT")
+            .map(PathBuf::from)
+            .or_else(|| ide_core::process::find_executable("sbt", &ide_core::tool_path::search_path()));
+        let Some(sbt) = sbt else {
+            eprintln!("skipped: needs sbt (OPENIDEA_TEST_SBT)");
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let files = [
+            ("project/build.properties", "sbt.version=1.10.7\n"),
+            (
+                "build.sbt",
+                "lazy val MyIT = config(\"myit\").extend(Test)\n\
+                 lazy val core = project.configs(MyIT)\n\
+                 .settings(\n\
+                 MyIT / unmanagedSourceDirectories += baseDirectory.value / \"src\" / \"myit\" / \"scala\",\n\
+                 MyIT / unmanagedResourceDirectories += baseDirectory.value / \"src\" / \"myit\" / \"resources\",\n\
+                 )\n",
+            ),
+        ];
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut build = crate::sbt::load(&root).remove(0);
+        build.command = sbt.to_string_lossy().into_owned();
+        let cache = root.join(".cache");
+        let error =
+            sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        assert_eq!(error, None);
+        let projects = reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""));
+        let core = projects.iter().find(|p| p.id == "core").expect("core reported");
+        let names: Vec<&str> = core.configs.iter().map(|c| c.name.as_str()).collect();
+        let it = core
+            .configs
+            .iter()
+            .find(|c| c.name == "myit")
+            .unwrap_or_else(|| panic!("the custom configuration is reported, got {names:?}"));
+        assert!(it.test, "a configuration extending test is a test configuration");
+        assert!(
+            it.src.iter().any(|dir| dir.ends_with("/src/myit/scala") || dir.contains("src\\myit\\scala")),
+            "its source folders are reported: {:?}",
+            it.src
+        );
+        assert!(
+            it.res.iter().any(|dir| dir.ends_with("/src/myit/resources") || dir.contains("src\\myit\\resources")),
+            "its resource folders are reported: {:?}",
+            it.res
+        );
+        // The standard configurations keep their roles: `test` is a test one, `compile` is not.
+        let test = core.configs.iter().find(|c| c.name == "test").expect("test reported");
+        assert!(test.test);
+        let compile = core.configs.iter().find(|c| c.name == "compile").expect("compile reported");
+        assert!(!compile.test);
+    }
+
     /// A custom test configuration gets its own test task path next to the standard one, and a
     /// project without one has only the standard task (#9887). The custom configuration's name
     /// avoids sbt's built-in `it` (IntegrationTest), which extends `runtime`, not `test`.

@@ -208,8 +208,8 @@ const APP_TITLE_MAX = 30;
  */
 function appTitle(tab: TerminalTab, sessions?: Record<string, SessionSnapshot>): string | null {
   const s = sessions?.[tab.session];
-  const when = workflowSettings().terminal.appTitleAsTabName;
-  if (!s?.appTitle || when === "off") return null;
+  const { appTitleAsTabName: when, keepSshTabName } = workflowSettings().terminal;
+  if (!s?.appTitle || when === "off" || (s.ssh && keepSshTabName)) return null;
   return when === "always" || s.commandRunning ? s.appTitle : null;
 }
 

@@ -327,6 +327,7 @@ export function activate(): () => void {
                 cwd?: unknown;
                 spawn?: unknown;
                 keepOpen?: unknown;
+                ssh?: unknown;
                 desktopPty?: unknown;
               }
             | undefined;
@@ -343,6 +344,7 @@ export function activate(): () => void {
             args,
             spawn,
             keepOpen: a.keepOpen === true,
+            ssh: a.ssh === true,
             desktopPty: !!spawn && a.desktopPty === true,
           });
           toolWindowService().show(WINDOW, true);

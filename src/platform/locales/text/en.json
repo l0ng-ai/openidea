@@ -4158,6 +4158,7 @@
   "Branch '{branch}' is no longer checked out": "Branch '{branch}' is no longer checked out",
   "Branch '{branch}' is checked out in more than one worktree": "Branch '{branch}' is checked out in more than one worktree",
   "The worktree at '{path}' no longer belongs to this repository": "The worktree at '{path}' no longer belongs to this repository",
+  "Keep SSH connection name as tab name": "Keep SSH connection name as tab name",
   "Use application title as tab name": "Use application title as tab name",
   "When command is running": "When command is running",
   "Horizontal Scrolling": "Horizontal Scrolling",

@@ -64,6 +64,7 @@ describe("a desktop-spawned terminal in a remote window", () => {
         program: "",
         args: [],
         desktopPty: true,
+        ssh: true,
         spawn: async () => ({ id: 7, title: "box", pid: null }),
       },
     });
@@ -92,12 +93,16 @@ describe("a desktop-spawned terminal in a remote window", () => {
         program: "",
         args: [],
         desktopPty: true,
+        ssh: true,
         spawn: async () => ({ id: 7, title: "box", pid: null }),
       });
       await getSession(tab.session)!.start();
       unbindTerminals();
       syncTerminalProject("/remote", scope);
       await vi.waitFor(() => expect(local(invokes, "term_attach")).toBe(1));
+      const restored = getSession(useTerminals.getState().tabs[0]!.session)!;
+      await vi.waitFor(() => expect(restored.state.status).toBe("running"));
+      expect(restored.state.ssh).toBe(true);
       adoptTerminal(7, "server");
       expect(useTerminals.getState().tabs.map((t) => t.name)).toEqual(["box", "server"]);
     } finally {
