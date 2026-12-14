@@ -14094,5 +14094,10 @@
   "Inspect MCP, tool, skill, memory, and plugin usage for this session": "查看本会话的 MCP、工具、技能、记忆和插件使用情况",
   "Observability": "可观测性",
   "Observability…": "可观测性…",
-  "Session Usage": "会话用量"
+  "Session Usage": "会话用量",
+  "Actions for URL": "URL 操作",
+  "Copy Full URL": "复制完整 URL",
+  "Show All Endpoints of Module": "显示模块的所有端点",
+  "Show all modules": "显示所有模块",
+  "Cannot copy the URL": "无法复制 URL"
 }

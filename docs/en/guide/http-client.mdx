@@ -134,6 +134,7 @@ There is no separate HTTP client settings page.
 OpenIDEA indexes Spring Web endpoints (`@RestController` / `@Controller` classes with `@RequestMapping`, `@GetMapping` and similar) in Java and Kotlin:
 
 - A gutter icon on each mapping and controller. **Generate Request in HTTP Client** and **Generate Requests for Controller** (also in the editor context menu and as intentions) add requests to a scratch file `generated-requests.http` and open it.
+- A globe icon before each mapping path opens **Actions for URL** (also <kbd>Alt</kbd>+<kbd>Enter</kbd> on that line): **Copy Full URL**, **Generate Request in HTTP Client**, and **Show All Endpoints of Module**.
 - Generated requests use `http://localhost:<server.port>` plus the context path from `application.properties` or `application.yml` (port 8080 by default). Path variables become `{{var}}`, and a JSON skeleton of the `@RequestBody` type is filled in.
 - Search Everywhere has an **Endpoints** tab.
 - In a `.http` file, URL completion after the method suggests known endpoints.

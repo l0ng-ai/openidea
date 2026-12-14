@@ -7271,5 +7271,12 @@
   "Inspect MCP, tool, skill, memory, and plugin usage for this session": "Inspect MCP, tool, skill, memory, and plugin usage for this session",
   "Observability": "Observability",
   "Observability…": "Observability…",
-  "Session Usage": "Session Usage"
+  "Session Usage": "Session Usage",
+  "Actions for URL": "Actions for URL",
+  "Copy Full URL": "Copy Full URL",
+  "Show All Endpoints of Module": "Show All Endpoints of Module",
+  "Show all modules": "Show all modules",
+  "Cannot copy the URL": "Cannot copy the URL",
+  "No Spring request mapping at the caret": "No Spring request mapping at the caret",
+  "Generate Request in HTTP Client": "Generate Request in HTTP Client"
 }
