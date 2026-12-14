@@ -189,6 +189,22 @@ interface Checked {
 
 const key = (p: Pos) => `${p.line}:${p.col}`;
 
+/**
+ * Whether the parser still reads the call as `c` says: it may not once it reaches further (an
+ * anonymous class body after the arguments).
+ */
+function stillCandidate(state: EditorState, c: RecursiveCallCandidate): boolean {
+  const at = posToOffset(state.doc, c.call);
+  const q = (p: Pos | null) => p && key(p);
+  return recursiveCallCandidates(state, at, at).some(
+    (n) =>
+      key(n.call) === key(c.call) &&
+      n.statement === c.statement &&
+      n.method.from === c.method.from &&
+      q(n.qualifier) === q(c.qualifier),
+  );
+}
+
 class RecursionMarker extends GutterMarker {
   override eq(other: GutterMarker): boolean {
     return other instanceof RecursionMarker;
@@ -235,6 +251,9 @@ export function recursionGutter(ctx: EditorDocContext): Extension {
       const state = view.state;
       // Calls on the lines shown are asked once per text, server state and other files' state.
       const checked = memo;
+      // A tab switched away from while its edits synced asks once it is shown again.
+      if (!wanted()) return { status: "ok", data: [] };
+      for (const [k, { candidate }] of checked) if (!stillCandidate(state, candidate)) checked.delete(k);
       const fresh = visibleCandidates(view).filter((c) => !checked.has(key(c.call)));
       const outlines: Outlines = new Map();
       while (fresh.length) {

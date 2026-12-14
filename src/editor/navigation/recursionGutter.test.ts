@@ -7,6 +7,7 @@ const ipc = vi.hoisted(() => ({
 }));
 const refresh = vi.hoisted(() => ({ listeners: new Map<string, () => void>() }));
 const ide = vi.hoisted(() => ({ listeners: new Map<string, (e: unknown) => void>() }));
+const sync = vi.hoisted(() => ({ whenAllSynced: vi.fn(() => Promise.resolve()) }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/ipc")>()),
@@ -21,6 +22,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 vi.mock("@/editor/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/api")>()),
   isLibrarySource: () => false,
+  whenAllSynced: sync.whenAllSynced,
 }));
 vi.mock("@/editor/lsp/files", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/lsp/files")>()),
@@ -35,7 +37,7 @@ vi.mock("@/editor/lsp/availability", async (importOriginal) => ({
 import { java } from "@codemirror/lang-java";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { codeFolding, foldEffect, syntaxTree } from "@codemirror/language";
+import { codeFolding, foldEffect, forceParsing, syntaxTree } from "@codemirror/language";
 import { _emitEditorEvent, viewShown } from "@/editor/api";
 import { iconAreaExtension, iconAreaSource } from "@/editor/core/cm/iconArea";
 import { clearBackoffs } from "@/editor/lsp/availability";
@@ -388,6 +390,37 @@ describe("recursion gutter", () => {
     await vi.waitFor(() => expect(icons()).toHaveLength(26), { timeout: 3000 });
     // Nothing was asked while hidden; the answer that came back then was not kept.
     expect(ipc.lspGotos.mock.calls.slice(1).map((c) => (c[3] as Pos[]).length)).toEqual([60, 60, 10]);
+  });
+
+  it("asks nothing for a tab switched away from while its edits sync, and asks once it is shown again", async () => {
+    let resume!: () => void;
+    sync.whenAllSynced.mockImplementationOnce(() => new Promise<void>((resolve) => (resume = resolve)));
+    ipc.lspGotos.mockImplementation(answerDefinitions);
+    ipc.docOutline.mockResolvedValue({ status: "ok", data: SUB_OUTLINE });
+    open();
+    await vi.waitFor(() => expect(sync.whenAllSynced).toHaveBeenCalled(), { timeout: 2000 });
+    const parent = view!.dom.parentElement!;
+    view!.dom.remove();
+    resume();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(ipc.lspGotos).not.toHaveBeenCalled();
+    parent.appendChild(view!.dom);
+    view!.dispatch({ effects: viewShown.of(null) });
+    await vi.waitFor(() => expect(icons()).toHaveLength(6), { timeout: 2000 });
+  });
+
+  it("drops a call the parser reads as an anonymous class's argument once it reaches the class body", async () => {
+    const pad = Array.from({ length: 20000 }, () => "      // pad");
+    const source = ["class A {", "  int f() {", "    new B(f(),", ...pad, "      1) {};", "    return 0;", "  }", "}"];
+    ipc.lspGotos.mockImplementation(async (_r, _d, _k, positions: Pos[]) => ({
+      status: "ok",
+      data: positions.map(() => [loc({ line: 1, col: 6 })]),
+    }));
+    open("java", 1, source.join("\n"), false);
+    await vi.waitFor(() => expect(icons()).toHaveLength(1), { timeout: 2000 });
+    forceParsing(view!, view!.state.doc.length, 10000);
+    expect(syntaxTree(view!.state).length).toBe(view!.state.doc.length);
+    await vi.waitFor(() => expect(icons()).toHaveLength(0), { timeout: 2000 });
   });
 
   it("marks no call among an anonymous class's constructor arguments, as IDEA", async () => {
