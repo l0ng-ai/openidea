@@ -13,7 +13,14 @@
  * or the wheel direction (`WheelUp`, `WheelDown`), optionally with modifiers.
  */
 import { create } from "zustand";
-import { executeAction, executeActionFrom, getAction, isActionEnabled, isActionKeyEnabled } from "./actions";
+import {
+  executeAction,
+  executeActionFrom,
+  getAction,
+  isActionEnabled,
+  isActionKeyEnabled,
+  type Action,
+} from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
 import { dispatchOverrides, shortcutFamilies, shortcutOverride, shortcutParent } from "./keymaps/shortcutInheritance";
 import { intellijMacos } from "./keymaps/intellij-macos";
@@ -744,6 +751,28 @@ function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   };
 }
 
+/** A previously assigned standalone key keeps its original scope. A copy of a shared key stays local. */
+export function shortcutKeyWhen(
+  action: Pick<Action, "id" | "keyWhen" | "sharedKeyWhen">,
+  draft: KeymapDraft,
+  binding?: string,
+): string | undefined {
+  if (!action.sharedKeyWhen) return action.keyWhen;
+  const parent = shortcutParent(action.id);
+  if (!binding || !parent) return action.sharedKeyWhen;
+  const preset = PRESETS[draft.preset];
+  const shared = [preset?.[action.id], preset?.[parent], draft.overrides[parent]];
+  return shared.some((keys) => keys?.some((b) => normalizeBinding(b) === binding))
+    ? action.sharedKeyWhen
+    : action.keyWhen;
+}
+
+export function actionForShortcut(id: string, binding?: string): Action | undefined {
+  const action = getAction(id);
+  if (!action?.sharedKeyWhen) return action;
+  return { ...action, keyWhen: shortcutKeyWhen(action, useKeymap.getState(), binding) };
+}
+
 function actionEnabledForKey(action: NonNullable<ReturnType<typeof getAction>>, e: KeyboardEvent): boolean {
   const ctx = getContext();
   return isActionEnabled(action, whenContextForKey(e, ctx)) && evaluateWhen(action.keyWhen, ctx);
@@ -771,7 +800,7 @@ export function isEditorActionKey(e: KeyboardEvent): boolean {
   };
   return effectiveBindings().some(([binding, id]) => {
     if (binding !== stroke) return false;
-    const action = getAction(id);
+    const action = actionForShortcut(id, binding);
     return !!action && evaluateWhen(action.when, editor) && evaluateWhen(action.keyWhen, editor);
   });
 }
@@ -806,8 +835,8 @@ export function isAltGrTyping(
   return e.key === "Dead" || e.key.toUpperCase() !== key;
 }
 
-function runIfEnabled(id: string): boolean {
-  const action = getAction(id);
+function runIfEnabled(id: string, binding: string): boolean {
+  const action = actionForShortcut(id, binding);
   if (!action || !isActionKeyEnabled(action)) return false;
   void executeActionFrom("keyboard", id);
   return true;
@@ -822,7 +851,7 @@ export function dispatchMouseShortcut(e: MouseEvent, prepare?: (id: string) => b
     .filter(([b]) => b === stroke)
     .map(([, id]) => id);
   for (const id of ids.reverse()) {
-    const action = getAction(id);
+    const action = actionForShortcut(id, stroke);
     if (!action || !isActionKeyEnabled(action)) continue;
     // A rectangular selection needs the drag; do not consume it as an ordinary click.
     if (id === "editor.createRectangularSelectionOnMouseDrag") return false;
@@ -954,7 +983,7 @@ function runMouseBinding(stroke: string): boolean {
   const ids = effectiveBindings()
     .filter(([b]) => b === stroke)
     .map(([, id]) => id);
-  for (const id of ids.reverse()) if (runIfEnabled(id)) return true;
+  for (const id of ids.reverse()) if (runIfEnabled(id, stroke)) return true;
   return false;
 }
 
@@ -1013,7 +1042,7 @@ export function installKeyboardDispatcher(
       .filter(([b]) => b === binding)
       .map(([, id]) => id);
     for (const id of ids.reverse()) {
-      const action = getAction(id);
+      const action = actionForShortcut(id, binding);
       if (!action || !actionEnabledForKey(action, e)) continue;
       return () => {
         e.preventDefault();
@@ -1086,7 +1115,7 @@ export function installKeyboardDispatcher(
     // Message. An unmatching `keyWhen` fails the enablement check below, and
     // when no `keyWhen` matches, the preset/override order decides as before.
     const keyWhenMatches = (id: string) => {
-      const action = getAction(id);
+      const action = actionForShortcut(id, seq);
       return !!action?.keyWhen && evaluateWhen(action.keyWhen, ctx);
     };
     const ordered = exact.reverse();
@@ -1100,7 +1129,7 @@ export function installKeyboardDispatcher(
       else (specific ? presetPreferred : presetFallback).push(id);
     }
     for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
-      const action = getAction(id);
+      const action = actionForShortcut(id, seq);
       // A caret action pressed where there is no text editor to move in: the key moves the
       // focused list, tree, popup or text field instead, ahead of other actions on the key.
       const navigation = NAVIGATION_KEYS[id];
@@ -1159,7 +1188,7 @@ export function installKeyboardDispatcher(
     const ids = effectiveBindings()
       .filter(([b]) => b === binding)
       .map(([, id]) => id);
-    for (const id of ids.reverse()) if (runIfEnabled(id)) return;
+    for (const id of ids.reverse()) if (runIfEnabled(id, binding)) return;
   };
 
   const onMouseDown = (e: MouseEvent) => {
@@ -1212,7 +1241,7 @@ export function installKeyboardDispatcher(
     wheelGesture = isDiscreteWheelEvent(e) ? null : { direction, at: e.timeStamp, binding: null };
     const match = effectiveBindings().findLast(([binding, id]) => {
       if (binding !== stroke || !supportsWheelShortcut(id)) return false;
-      const action = getAction(id);
+      const action = actionForShortcut(id, stroke);
       return !!action && isActionKeyEnabled(action);
     });
     if (!match) return;
@@ -1262,7 +1291,7 @@ export function installKeyboardDispatcher(
     const ids = effectiveBindings()
       .filter(([binding]) => binding === stroke)
       .map(([, id]) => id);
-    for (const id of ids.reverse()) if (runIfEnabled(id)) return;
+    for (const id of ids.reverse()) if (runIfEnabled(id, stroke)) return;
   };
   target.addEventListener(PAGE_SWIPE_EVENT, onSwipe);
   target.addEventListener("keydown", onKeyDown, true);

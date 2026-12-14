@@ -1,6 +1,7 @@
 import { redo, undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
-import { executeAction, getAction, isActionKeyEnabled, type Action } from "@/platform/actions";
+import { executeAction, isActionKeyEnabled, type Action } from "@/platform/actions";
+import { actionForShortcut } from "@/platform/keymap";
 import { shortcutFamilies } from "@/platform/keymaps/shortcutInheritance";
 import { revealInFileManager } from "@/platform/fileManager";
 import { t } from "@/platform/i18n";
@@ -110,7 +111,7 @@ export function appActions(): Action[] {
       run: () => {
         // Direct invocations (e.g. IdeaVim's EditSource) also target the focused view.
         const target = shortcutFamilies.get("view.jumpToSource")!.findLast((id) => {
-          const action = getAction(id);
+          const action = actionForShortcut(id);
           return action && isActionKeyEnabled(action);
         });
         if (target) void executeAction(target);

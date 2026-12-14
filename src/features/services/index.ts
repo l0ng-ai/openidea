@@ -269,7 +269,7 @@ export function activate(): () => void {
         category: "Docker",
         icon: "autoscroll-to-source",
         when: PROJECT,
-        keyWhen: SERVICES_VIEW_FOCUS,
+        sharedKeyWhen: SERVICES_VIEW_FOCUS,
         enabled: () => {
           const node = selectedTarget()?.node;
           const container =

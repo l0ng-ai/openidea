@@ -172,6 +172,55 @@ describe("keymap", () => {
     let uninstall = () => {};
     afterEach(() => uninstall());
 
+    it("never dispatches the parent as a second action in any preset", () => {
+      const initial = useKeymap.getState();
+      try {
+        for (const preset of Object.keys(PRESETS)) {
+          useKeymap.setState({ preset, overrides: {} });
+          expect(
+            effectiveBindings().some(([, id]) => id === "view.jumpToSource"),
+            preset,
+          ).toBe(false);
+        }
+      } finally {
+        useKeymap.setState(initial);
+      }
+    });
+
+    it("preserves project-wide custom shortcuts without letting a detached shared key steal focus", () => {
+      const initial = useKeymap.getState();
+      const id = "docker.jumpToSource";
+      const run = vi.fn();
+      const dispose = registerAction({
+        id,
+        title: "Docker",
+        when: "projectOpen",
+        sharedKeyWhen: "servicesViewFocus",
+        run,
+      });
+      const press = (key: string) => window.dispatchEvent(new KeyboardEvent("keydown", { code: key, key }));
+      try {
+        setContext("projectOpen", true);
+        useKeymap.setState({ preset: "intellij-windows", overrides: { [id]: ["F4", "F13"] } });
+        uninstall = installKeyboardDispatcher(window);
+        press("F4");
+        expect(run).not.toHaveBeenCalled();
+        press("F13");
+        expect(run).toHaveBeenCalledOnce();
+        useKeymap.setState({ overrides: { "view.jumpToSource": ["F13"] } });
+        press("F13");
+        expect(run).toHaveBeenCalledOnce();
+        setContext("servicesViewFocus", true);
+        press("F13");
+        expect(run).toHaveBeenCalledTimes(2);
+      } finally {
+        clearContext("servicesViewFocus");
+        clearContext("projectOpen");
+        dispose();
+        useKeymap.setState(initial);
+      }
+    });
+
     it("dispatches inherited shortcuts to the focused child with override priority", () => {
       const initial = useKeymap.getState();
       const parent = vi.fn();

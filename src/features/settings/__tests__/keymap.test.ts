@@ -176,6 +176,17 @@ describe("action shortcut inheritance", () => {
     expect(removeConflicts(draft, conflicts)).toEqual({ [parent]: ["Alt+Button2"] });
   });
 
+  it("checks an independent shortcut outside the view but keeps a copy of a shared key local", () => {
+    const docker = "docker.jumpToSource";
+    const actions = [
+      { id: docker, title: "Docker", when: "projectOpen", sharedKeyWhen: "servicesViewFocus" },
+      { id: "other", title: "Other", when: "projectViewFocus" },
+    ];
+    const own = { preset: draft.preset, overrides: { [docker]: ["F4", "F13"] } };
+    expect(findConflicts(own, "F4", "other", actions)).toEqual([]);
+    expect(findConflicts(own, "F13", "other", actions).map((c) => c.actionId)).toEqual([docker]);
+  });
+
   it("detaches on edit even when empty or equal to a preset, and resets to the current parent", () => {
     const edited = addBinding(draft, child, "F4");
     expect(edited[child]).toEqual(["Ctrl+F8", "Alt+Button2", "F4"]);

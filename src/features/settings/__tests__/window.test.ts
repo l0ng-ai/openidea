@@ -11,9 +11,22 @@ describe("settings window bridge", () => {
 
   it("describes actions without their handlers", () => {
     const [info] = describeActions([
-      { id: "a.b", title: "B", when: "editorFocus", keyWhen: "!popupOpen", run: () => {} },
+      {
+        id: "a.b",
+        title: "B",
+        when: "editorFocus",
+        keyWhen: "!popupOpen",
+        sharedKeyWhen: "servicesViewFocus",
+        run: () => {},
+      },
     ]);
-    expect(info).toEqual({ id: "a.b", title: "B", when: "editorFocus", keyWhen: "!popupOpen" });
+    expect(info).toEqual({
+      id: "a.b",
+      title: "B",
+      when: "editorFocus",
+      keyWhen: "!popupOpen",
+      sharedKeyWhen: "servicesViewFocus",
+    });
     expect(JSON.parse(JSON.stringify(info))).toEqual(info);
   });
 

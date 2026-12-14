@@ -11,6 +11,7 @@ import {
   defaultPreset,
   normalizeBinding,
   presetBindings,
+  shortcutKeyWhen,
   PRESET_TITLES,
   PRESETS,
   useKeymap,
@@ -156,9 +157,14 @@ export interface Conflict {
 }
 
 /** Combines an action's `when` and shortcut-only `keyWhen` into the context where its binding can fire. */
-function effectiveKeyWhen(action: Pick<Action, "when" | "keyWhen"> | undefined): string | undefined {
-  const when = action?.when?.trim();
-  const keyWhen = action?.keyWhen?.trim();
+function effectiveKeyWhen(
+  action: Pick<Action, "id" | "when" | "keyWhen" | "sharedKeyWhen"> | undefined,
+  draft: KeymapDraft,
+  binding?: string,
+): string | undefined {
+  if (!action) return undefined;
+  const when = action.when?.trim();
+  const keyWhen = shortcutKeyWhen(action, draft, binding)?.trim();
   if (when && keyWhen) return `(${when}) && (${keyWhen})`;
   return when || keyWhen || undefined;
 }
@@ -168,13 +174,19 @@ export function findConflicts(
   draft: KeymapDraft,
   binding: string,
   actionId: string,
-  actions: readonly Pick<Action, "id" | "title" | "category" | "when" | "keyWhen">[],
+  actions: readonly Pick<Action, "id" | "title" | "category" | "when" | "keyWhen" | "sharedKeyWhen">[],
 ): Conflict[] {
   const b = normalizeBinding(binding);
   // A parent only dispatches in the contexts of children that still follow it.
   const scopes = shortcutFamilies.has(actionId)
-    ? actions.filter((a) => shortcutParent(a.id, draft.overrides) === actionId).map(effectiveKeyWhen)
-    : [effectiveKeyWhen(actions.find((a) => a.id === actionId))];
+    ? actions.filter((a) => shortcutParent(a.id, draft.overrides) === actionId).map((a) => effectiveKeyWhen(a, draft))
+    : [
+        effectiveKeyWhen(
+          actions.find((a) => a.id === actionId),
+          draft,
+          b,
+        ),
+      ];
   const out: Conflict[] = [];
   for (const other of actions) {
     const parent = shortcutParent(other.id, draft.overrides);
@@ -182,7 +194,7 @@ export function findConflicts(
     if (parent && (parent === actionId || parent === shortcutParent(actionId))) continue;
     for (const ob of resolveBindings(draft, other.id)) {
       const kind = ob === b ? "same" : ob.startsWith(b + " ") || b.startsWith(ob + " ") ? "prefix" : null;
-      if (!kind || !scopes.some((when) => whensOverlap(when, effectiveKeyWhen(other)))) continue;
+      if (!kind || !scopes.some((when) => whensOverlap(when, effectiveKeyWhen(other, draft, ob)))) continue;
       // Remove a shared assignment once, without pinning overrides on its children.
       const shared = parent && resolveBindings(draft, parent).includes(ob) && actions.find((a) => a.id === parent);
       const { id, title, category } = shared || other;
