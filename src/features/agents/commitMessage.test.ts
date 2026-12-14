@@ -203,6 +203,11 @@ describe("askingChoices", () => {
     expect(askingChoices([codex])).toEqual([{ id: "mode", value: "read-only" }]);
   });
 
+  it("never takes Auto review, whose reviewer agent approves instead of asking", () => {
+    const codex = option("mode", "mode", ["auto", "auto-review", "full-access"], "full-access");
+    expect(askingChoices([codex])).toEqual([]);
+  });
+
   it("turns allow-all permissions and bypassed approvals off", () => {
     const options = [
       option("permissions", "perm", ["on", "off"], "on"),
