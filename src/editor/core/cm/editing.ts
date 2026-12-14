@@ -1310,6 +1310,36 @@ function caseOf(state: EditorState, from: number, to: number, lower: boolean): s
   return out + conv(text.slice(pos));
 }
 
+interface CaseEdit {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+/** A caret's word can overlap another caret's word or part of a selection. Merge before converting. */
+function caseTargets(state: EditorState, expand: (pos: number) => SelectionRange | null): EditorSelection {
+  const ranges = state.selection.ranges.map((r) => (r.empty ? (expand(r.head) ?? r) : r));
+  return EditorSelection.create(ranges, state.selection.mainIndex);
+}
+
+function changeCase(
+  view: EditorView,
+  targets: EditorSelection,
+  edit: (range: SelectionRange) => CaseEdit | null,
+): boolean {
+  const edits: CaseEdit[] = [];
+  for (const range of targets.ranges) {
+    if (range.empty) continue;
+    const change = edit(range);
+    if (change) edits.push(change);
+  }
+  if (!edits.length) return false;
+  const changes = view.state.changes(edits);
+  const selection = targets.map(changes);
+  view.dispatch({ changes, selection, userEvent: "input.case" });
+  return true;
+}
+
 /**
  * ⌘⇧U: Toggle Case of the selections (the word at a caret, which stays
  * selected): lower case when any of them has an upper-case letter, else upper.
@@ -1317,18 +1347,9 @@ function caseOf(state: EditorState, from: number, to: number, lower: boolean): s
 export const toggleCase: Command = (view) => {
   const { state } = view;
   if (state.readOnly) return false;
-  const targets = state.selection.ranges.map((r) => (r.empty ? state.wordAt(r.head) : r));
-  const lower = targets.some((t) => t && state.sliceDoc(t.from, t.to) !== state.sliceDoc(t.from, t.to).toLowerCase());
-  const tr = state.changeByRange((r) => {
-    const t = targets[state.selection.ranges.indexOf(r)];
-    if (!t) return { range: r };
-    const insert = caseOf(state, t.from, t.to, lower);
-    const end = t.from + insert.length;
-    const range = r.anchor > r.head ? EditorSelection.range(end, t.from) : EditorSelection.range(t.from, end);
-    return { changes: { from: t.from, to: t.to, insert }, range };
-  });
-  view.dispatch(state.update(tr, { userEvent: "input.case" }));
-  return true;
+  const targets = caseTargets(state, (pos) => state.wordAt(pos));
+  const lower = targets.ranges.some((t) => state.sliceDoc(t.from, t.to) !== state.sliceDoc(t.from, t.to).toLowerCase());
+  return changeCase(view, targets, ({ from, to }) => ({ from, to, insert: caseOf(state, from, to, lower) }));
 };
 
 const NAME_CHAR = /[\p{L}\p{N}_$-]/u;
@@ -1358,27 +1379,20 @@ export const cycleCase = (
     while (char(to)) to++;
     return { from, to };
   };
-  let changed = false;
-  const tr = state.changeByRange((r) => {
-    const name = r.empty ? nameAt(r.head) : r;
-    if (!name) return { range: r };
+  const edit = (name: { from: number; to: number }) => {
     const span = wordSpan(state.sliceDoc(name.from, name.to));
-    if (!span) return { range: r };
+    if (!span) return null;
     const from = name.from + span.from;
-    const insert = cycleIdentifierCase(state.sliceDoc(from, name.from + span.to), enabled);
-    if (insert === null) return { range: r };
-    changed = true;
-    const set = state.changes({ from, to: name.from + span.to, insert });
-    return {
-      changes: set,
-      range: r.empty
-        ? EditorSelection.range(from, from + insert.length)
-        : EditorSelection.range(set.mapPos(r.anchor), set.mapPos(r.head)),
-    };
+    const to = name.from + span.to;
+    const insert = cycleIdentifierCase(state.sliceDoc(from, to), enabled);
+    return insert === null ? null : { from, to, insert };
+  };
+  const targets = caseTargets(state, (pos) => {
+    const name = nameAt(pos);
+    const change = name && edit(name);
+    return change && EditorSelection.range(change.from, change.to);
   });
-  if (!changed) return false;
-  view.dispatch(state.update(tr, { userEvent: "input.case" }));
-  return true;
+  return changeCase(view, targets, edit);
 };
 
 export const transpose: Command = (view) => {
