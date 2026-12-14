@@ -966,7 +966,7 @@ impl IndexData {
     /// `stale` accepts given its nearest such folder; returns their paths.
     pub(crate) fn remove_stale_below(
         &mut self,
-        dirs: &HashSet<&Path>,
+        dirs: &HashMap<&Path, u32>,
         stale: impl Fn(&Path, &Path) -> bool,
     ) -> Vec<PathBuf> {
         #[cfg(test)]
@@ -976,7 +976,7 @@ impl IndexData {
         let doomed: Vec<PathBuf> = self
             .by_path
             .keys()
-            .filter(|p| p.ancestors().skip(1).find(|a| dirs.contains(a)).is_some_and(|dir| stale(p, dir)))
+            .filter(|p| p.ancestors().skip(1).find(|a| dirs.contains_key(a)).is_some_and(|dir| stale(p, dir)))
             .cloned()
             .collect();
         doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()

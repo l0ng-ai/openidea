@@ -1790,6 +1790,12 @@ fn a_folder_with_a_wrong_count_costs_one_pass_only() {
     assert_eq!(named(&idx, &one, "k.txt"), ["lib/src/deep/k.txt"]);
     assert_eq!(named(&idx, &one, "new0.txt"), ["lib/src/new0.txt"]);
     assert_eq!(named(&idx, &one, "new1.txt"), ["lib/src/new1.txt"]);
+
+    std::fs::remove_dir_all(&src).unwrap();
+    std::fs::create_dir_all(src.join("deep")).unwrap();
+    idx.update(&[src], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert!(named(&idx, &one, "k.txt").is_empty());
 }
 
 #[test]
@@ -1805,4 +1811,44 @@ fn a_folder_replaced_twice_drops_its_old_files_both_times() {
     idx.update(&[fx.root.join("a"), fx.root.join("a3")], &[]);
     assert!(idx.wait_idle(WAIT));
     assert_eq!(named(&idx, &fx.root, "n.txt"), ["a3/b/n.txt"]);
+}
+
+#[test]
+fn replaced_folder_now_a_file_drops_descendants() {
+    let fx = replaced_folder_fixture();
+    let idx = fx.open();
+    std::fs::remove_dir_all(fx.root.join("a")).unwrap();
+    idx.update(&[fx.write("a", "file")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(named(&idx, &fx.root, "x.txt"), Vec::<String>::new());
+    assert_eq!(named(&idx, &fx.root, "a"), ["a"]);
+    assert_eq!(idx.status().files, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn replaced_folder_now_a_symlink_drops_descendants() {
+    let fx = replaced_folder_fixture();
+    let idx = fx.open();
+    let dir = fx.root.join("a");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(fx.root.join("keep"), &dir).unwrap();
+    idx.update(&[dir], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(named(&idx, &fx.root, "x.txt"), Vec::<String>::new());
+    assert_eq!(named(&idx, &fx.root, "k.txt"), ["keep/k.txt"]);
+    assert_eq!(idx.status().files, 1);
+}
+
+#[test]
+fn replaced_file_now_a_folder_drops_the_file() {
+    let fx = Fixture::new(&[("a", "old")]);
+    let idx = fx.open();
+    std::fs::remove_file(fx.root.join("a")).unwrap();
+    fx.write("a/new.txt", "new");
+    idx.update(&[fx.root.join("a")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert!(named(&idx, &fx.root, "a").is_empty());
+    assert_eq!(named(&idx, &fx.root, "new.txt"), ["a/new.txt"]);
+    assert_eq!(idx.status().files, 1);
 }

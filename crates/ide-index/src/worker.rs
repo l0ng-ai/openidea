@@ -115,9 +115,9 @@ pub(crate) struct Shared {
     /// Directories whose watcher events still need reconciliation before a
     /// refreshed snapshot can be trusted.
     pending_dirs: Mutex<HashSet<PathBuf>>,
-    /// Folders whose count called for a pass over the index that removed nothing: the count
-    /// is off, so they are not checked again.
-    miscounted: Mutex<HashSet<PathBuf>>,
+    /// Excess directory counts from a pass that removed nothing. A different discrepancy
+    /// can signal a later replacement, so only skip repeated identical counts.
+    miscounted: Mutex<HashMap<PathBuf, u32>>,
 }
 
 impl Shared {
@@ -1144,14 +1144,14 @@ impl Shared {
         filter: &PathFilter,
         walked: &'a [(PathBuf, std::ops::Range<usize>, bool)],
         known: &[u32],
-    ) -> HashSet<&'a Path> {
+    ) -> HashMap<&'a Path, u32> {
         let d = self.data.read();
         // Files indexed below a display path, when they are this folder's; `None` when not.
         let below = |rel: &str, abs: &Path| match d.dirs.get(format!("{rel}/").as_str()) {
             Some((path, count, _)) => (path == abs).then_some(*count),
             None => Some(0),
         };
-        let mut replaced = HashSet::new();
+        let mut replaced = HashMap::new();
         for ((dir, _, complete), &known) in walked.iter().zip(known) {
             let Some(rel) = filter.rel(dir).filter(|_| *complete) else { continue };
             let Some(all) = below(&rel, dir).filter(|&all| known < all) else { continue };
@@ -1159,10 +1159,10 @@ impl Shared {
                 continue;
             }
             let nested: Option<u32> = filter.roots_below(dir).map(|(name, path)| below(name, path)).sum();
-            if nested.is_some_and(|nested| known < all.saturating_sub(nested))
-                && !self.miscounted.lock().contains(dir.as_path())
-            {
-                replaced.insert(dir.as_path());
+            let Some(nested) = nested else { continue };
+            let missing = all.saturating_sub(nested).saturating_sub(known);
+            if missing > 0 && self.miscounted.lock().get(dir.as_path()) != Some(&missing) {
+                replaced.insert(dir.as_path(), missing);
             }
         }
         replaced
@@ -1190,7 +1190,7 @@ impl Shared {
         {
             let mut pending = self.pending_dirs.lock();
             for path in changed.iter().chain(removed.iter()) {
-                let dir = if path.is_dir() {
+                let dir = if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
                     path.clone()
                 } else {
                     path.parent().map_or_else(|| path.clone(), Path::to_owned)
@@ -1244,21 +1244,20 @@ impl Shared {
                 gone_dirs.insert(path);
             }
         }
-        if !gone_dirs.is_empty() {
-            let gone = self.data.write().remove_trees(&gone_dirs);
-            deletes.extend(gone.iter().filter_map(|p| filter.store_key(p)));
-        }
-        if !deletes.is_empty() {
-            touched = true;
-            self.persist(&[], &deletes, false);
-        }
-
         let mut files: Vec<Found> = Vec::new();
         let mut seen = HashSet::new();
         let mut by_dir: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
         // Each walked folder and the range of `files` its walk produced.
         let mut walked: Vec<(PathBuf, std::ops::Range<usize>, bool)> = Vec::new();
         for path in changed {
+            // A file or symlink replacing a directory has no walk to reconcile. Check the
+            // original path before canonicalization redirects a symlink to its target.
+            if let Some(rel) = filter.rel(&path)
+                && self.data.read().dirs.contains_key(format!("{rel}/").as_str())
+                && path.symlink_metadata().is_ok_and(|m| !m.is_dir())
+            {
+                gone_dirs.insert(path.clone());
+            }
             // A watcher path may have a symlink ancestor even when its spelling
             // is inside the root. Resolve it on the worker before reading it.
             let Ok(path) = dunce::canonicalize(&path) else { continue };
@@ -1270,6 +1269,9 @@ impl Shared {
                 continue;
             }
             if meta.is_dir() {
+                if self.data.write().remove(&path).is_some() {
+                    deletes.extend(filter.store_key(&path));
+                }
                 let start = files.len();
                 let (found, complete) = filter.walk_checked(&path, &self.cancelled);
                 files.extend(found);
@@ -1280,6 +1282,15 @@ impl Shared {
                 by_dir.entry(dir.to_owned()).or_default().insert(path);
             }
         }
+        if !gone_dirs.is_empty() {
+            let gone = self.data.write().remove_trees(&gone_dirs);
+            deletes.extend(gone.iter().filter_map(|p| filter.store_key(p)));
+        }
+        if !deletes.is_empty() {
+            touched = true;
+            self.persist(&[], &deletes, false);
+        }
+
         // Listing the folder applies every ignore file (nested, global) to tell ignored files apart.
         let wanted = |path: &Path| path.parent().and_then(|dir| by_dir.get(dir)).is_some_and(|w| w.contains(path));
         // Folders with few changed files are read one after another; a folder
@@ -1327,7 +1338,7 @@ impl Shared {
                         futile.remove(dir);
                     }
                 }
-                self.miscounted.lock().extend(futile.into_iter().map(Path::to_path_buf));
+                self.miscounted.lock().extend(futile.into_iter().map(|(dir, n)| (dir.to_owned(), n)));
                 if !gone.is_empty() {
                     touched = true;
                     let keys: Vec<String> = gone.iter().filter_map(|p| filter.store_key(p)).collect();
