@@ -330,6 +330,26 @@ describe("command lines", () => {
     ]);
   });
 
+  it("keeps coverage options when selecting a file or a single test", () => {
+    for (const options of [
+      ["--coverage-filter", "src"],
+      ["--coverage-filter=src"],
+      ["--coverage-cobertura", "my report.xml"],
+    ]) {
+      const args = ["vendor/bin/pest", ...options, "tests"];
+      const target = "tests/DutyTest.php";
+      expect(phpunitArgs(args, { target })).toEqual(["vendor/bin/pest", ...options, target]);
+      expect(withTeamcity(phpunitArgs(args, { target, filter: "/duty/" }))).toEqual([
+        "vendor/bin/pest",
+        "--teamcity",
+        ...options,
+        "--filter",
+        "/duty/",
+        target,
+      ]);
+    }
+  });
+
   it("filters by class and method", () => {
     expect(phpunitFilter([["Unit", SUITE, "testAdd"]])).toBe(
       "/(App\\\\Tests\\\\CalcTest::testAdd( with data set .*)?)$/",

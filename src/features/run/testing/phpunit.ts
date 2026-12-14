@@ -112,6 +112,8 @@ const VALUE_OPTIONS = new Set([
   "-c",
   "--configuration",
   "--bootstrap",
+  "--coverage-filter",
+  "--coverage-cobertura",
   "--filter",
   "--testsuite",
   "--group",
