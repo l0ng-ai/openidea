@@ -580,7 +580,9 @@ export function openLogTab(
           ...(kind === "history" ? { path: target } : kind === "branch" ? { branches: [target] } : {}),
           ...initialFilters,
         };
-  parked.set(id, freshView(filters));
+  const view = freshView(filters);
+  if (kind === "history") view.options = { ...view.options, showOnlyAffected: true };
+  parked.set(id, view);
   useGitLog.setState((s) => ({
     logTabs: [
       ...s.logTabs,

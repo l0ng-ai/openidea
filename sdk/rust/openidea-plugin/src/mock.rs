@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+mod ipc;
+pub use ipc::MockIpcConnection;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
     pub level: NotificationLevel,
@@ -147,8 +150,7 @@ struct State {
     status_menus: BTreeMap<String, Vec<StatusMenuEntry>>,
     console_rules: Vec<ConsoleRule>,
     console_links: Vec<ConsoleLinkRule>,
-    ipc: BTreeMap<u64, VecDeque<u8>>,
-    next_ipc: u64,
+    ipc: ipc::Ipc,
     /// Open `fetch_stream` bodies, read in pieces of at most the asked size.
     streams: BTreeMap<u64, VecDeque<u8>>,
     next_stream: u64,
@@ -275,6 +277,8 @@ struct State {
     agent_forks: Vec<(String, String, String)>,
     /// Each `start_agent_task` call's task (API 1.21).
     agent_tasks: Vec<NewTask>,
+    /// Cached usage limits by provider id (API 1.24).
+    agent_limits: BTreeMap<String, Vec<AgentUsageLimit>>,
     log_tabs: Vec<MockLogTab>,
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
@@ -342,6 +346,7 @@ const ALL: &[&str] = &[
     "clipboard.read",
     "java.agent",
     "agents",
+    "agents.limits",
     "run.output",
     "code.semantics",
 ];
@@ -1036,6 +1041,20 @@ impl MockHost {
     pub fn agent_tasks(&self) -> Vec<NewTask> {
         self.state.borrow().agent_tasks.clone()
     }
+    /// Sets the cached usage-limit windows returned by `agent_usage_limits(provider)` (API 1.24).
+    /// Passing an empty list clears the provider's cached limits.
+    pub fn set_agent_usage_limits(&self, provider: &str, limits: Vec<AgentUsageLimit>) {
+        let mut s = self.state.borrow_mut();
+        if limits.is_empty() {
+            s.agent_limits.remove(provider);
+        } else {
+            s.agent_limits.insert(provider.into(), limits);
+        }
+    }
+    /// Clears cached usage-limit windows for `provider` (API 1.24).
+    pub fn clear_agent_usage_limits(&self, provider: &str) {
+        self.state.borrow_mut().agent_limits.remove(provider);
+    }
     /// Makes the language server `server` run and answer `method` with `result` (JSON).
     /// A server with no answer set is not running: requests to it are not-found.
     pub fn set_language_server_response(&self, server: &str, method: &str, result: &str) {
@@ -1253,6 +1272,7 @@ impl Drop for MockTaskRes {
 #[doc(hidden)]
 pub mod current {
     //! The host functions, backed by the installed mock.
+    pub use super::ipc::{ConnectionRes, ipc_close, ipc_connect, ipc_read, ipc_write};
     use super::*;
     use crate::host::{WebSocketBatch, WebSocketRequest};
 
@@ -1548,57 +1568,6 @@ pub mod current {
         let result = handler(arg);
         with(|s| s.command_depth -= 1);
         result
-    }
-    pub struct ConnectionRes {
-        id: u64,
-        owner: Rc<RefCell<State>>,
-    }
-    impl Drop for ConnectionRes {
-        fn drop(&mut self) {
-            self.owner.borrow_mut().ipc.remove(&self.id);
-        }
-    }
-    pub fn ipc_connect(name: &str) -> Result<ConnectionRes, Error> {
-        with(|s| {
-            let cap = format!("ipc:{name}");
-            let granted = s.capabilities.iter().any(|g| {
-                g == &cap
-                    || g.strip_prefix("ipc:").is_some_and(|pattern| {
-                        let Some((base, tail)) = pattern.rsplit_once('/') else { return false };
-                        let Some((parent, file)) = name.rsplit_once('/') else { return false };
-                        base == parent && tail.strip_suffix('*').is_some_and(|prefix| file.starts_with(prefix))
-                    })
-            });
-            if !granted {
-                return Err(Error::Denied(cap));
-            }
-            if s.ipc.len() >= 8 {
-                return Err(Error::Invalid("at most eight IPC connections".into()));
-            }
-            s.next_ipc += 1;
-            s.ipc.insert(s.next_ipc, VecDeque::new());
-            let owner = CURRENT.with(|c| c.borrow().as_ref().unwrap().clone());
-            Ok(ConnectionRes { id: s.next_ipc, owner })
-        })
-    }
-    pub fn ipc_write(c: &ConnectionRes, bytes: &[u8]) -> Result<(), Error> {
-        if bytes.len() > 1 << 20 {
-            return Err(Error::Invalid("at most 1 MiB".into()));
-        }
-        let mut s = c.owner.borrow_mut();
-        let data = s.ipc.get_mut(&c.id).ok_or_else(|| Error::NotFound("connection".into()))?;
-        data.extend(bytes);
-        Ok(())
-    }
-    pub fn ipc_read(c: &ConnectionRes, max: u32, _timeout: u32) -> Result<Vec<u8>, Error> {
-        let mut s = c.owner.borrow_mut();
-        let data = s.ipc.get_mut(&c.id).ok_or_else(|| Error::NotFound("connection".into()))?;
-        let count = data.len().min(max as usize).min(1 << 20);
-        Ok(data.drain(..count).collect())
-    }
-    pub fn ipc_close(c: &ConnectionRes) -> Result<(), Error> {
-        c.owner.borrow_mut().ipc.remove(&c.id);
-        Ok(())
     }
     pub fn remove_status_item(id: &str) {
         with(|s| s.status.remove(id));
@@ -2804,6 +2773,7 @@ pub mod current {
             let cap = match kind {
                 EventKind::ActionPerformed | EventKind::InputModeChanged => Some("events.input"),
                 EventKind::RunOutput => Some("run.output"),
+                EventKind::AgentLimitsChanged => Some("agents.limits"),
                 EventKind::Scheduled
                 | EventKind::RunStarted
                 | EventKind::RunExited
@@ -3759,6 +3729,16 @@ pub mod current {
             Ok(id)
         })
     }
+    pub fn agent_usage_limits(provider: &str) -> Result<Vec<AgentUsageLimit>, Error> {
+        with(|s| {
+            require(s, "agents.limits")?;
+            let provider = provider.trim();
+            if provider.is_empty() {
+                return Err(Error::Invalid("provider must not be empty".into()));
+            }
+            Ok(s.agent_limits.get(provider).cloned().unwrap_or_default())
+        })
+    }
 
     pub fn register_run_target(project: &ProjectRes, target: &crate::PluginRunTarget) -> Result<(), Error> {
         register_run_target_with_overrides(project, &target.clone().into())
@@ -3930,6 +3910,91 @@ pub mod current {
         Ok(())
     }
 
+    fn validate_web_tab_icon(icon: &str, allow_empty: bool) -> Result<(), Error> {
+        if allow_empty && icon.is_empty() {
+            return Ok(());
+        }
+        if icon.trim().is_empty() || icon.chars().any(char::is_control) {
+            return Err(Error::Invalid(
+                "web tab icon must be a non-empty built-in icon name or relative package .svg path".into(),
+            ));
+        }
+        if icon.contains('/') || icon.contains('\\') || icon.contains('.') || icon.contains(':') {
+            if icon.len() > 256 || !icon.ends_with(".svg") || icon.contains('\\') || icon.contains(':') {
+                return Err(Error::Invalid(
+                    "web tab icon must be a built-in icon name or a relative package .svg path".into(),
+                ));
+            }
+            let path = std::path::Path::new(icon);
+            if path.as_os_str().is_empty() || !path.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+                return Err(Error::Invalid("web tab icon must be a relative path inside the plugin".into()));
+            }
+            return Ok(());
+        }
+        if icon.len() > 128 {
+            return Err(Error::Invalid("web tab icon is up to 128 bytes without control characters".into()));
+        }
+        Ok(())
+    }
+
+    /// Checks the shape of `icon-data`: a base64 `data:image/<png|jpeg|gif|webp>` URI of at most
+    /// 32 KiB whose bytes start with the declared format's signature. The host also decodes the
+    /// image and limits it to 256×256 px; the mock leaves that to the host.
+    fn validate_web_tab_icon_data(data_url: &str, allow_empty: bool) -> Result<(), Error> {
+        const MAX_DECODED_BYTES: usize = 32 << 10;
+        const SHAPE: &str = "web tab icon-data must be a data:image/<png|jpeg|gif|webp>;base64,... URI";
+        if allow_empty && data_url.is_empty() {
+            return Ok(());
+        }
+        let (signature, payload): (&[&[u8]], &str) = if let Some(p) = data_url.strip_prefix("data:image/png;base64,") {
+            (&[b"\x89PNG\r\n\x1a\n"], p)
+        } else if let Some(p) = data_url.strip_prefix("data:image/jpeg;base64,") {
+            (&[b"\xff\xd8\xff"], p)
+        } else if let Some(p) = data_url.strip_prefix("data:image/gif;base64,") {
+            (&[b"GIF87a", b"GIF89a"], p)
+        } else if let Some(p) = data_url.strip_prefix("data:image/webp;base64,") {
+            (&[b"RIFF"], p)
+        } else {
+            return Err(Error::Invalid(SHAPE.into()));
+        };
+        let bytes = payload.as_bytes();
+        let pad = bytes.iter().rev().take_while(|&&b| b == b'=').count();
+        let valid = !bytes.is_empty()
+            && bytes.len().is_multiple_of(4)
+            && pad <= 2
+            && bytes[..bytes.len() - pad].iter().all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/');
+        if !valid || bytes.len() / 4 * 3 - pad > MAX_DECODED_BYTES {
+            return Err(Error::Invalid(format!(
+                "web tab icon-data must be valid base64 decoding to at most {} KiB",
+                MAX_DECODED_BYTES >> 10
+            )));
+        }
+        // The first 16 base64 characters decode to the first 12 bytes, enough for every signature.
+        let head = decode_base64_prefix(&payload[..payload.len().min(16)]);
+        let webp = !data_url.starts_with("data:image/webp") || head.get(8..12) == Some(b"WEBP".as_slice());
+        if !webp || !signature.iter().any(|s| head.starts_with(s)) {
+            return Err(Error::Invalid("web tab icon-data does not match its declared image type".into()));
+        }
+        Ok(())
+    }
+
+    fn decode_base64_prefix(text: &str) -> Vec<u8> {
+        let val = |c: u8| match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            _ => 63,
+        };
+        let mut out = Vec::new();
+        for chunk in text.as_bytes().as_chunks::<4>().0 {
+            let n = chunk.iter().filter(|&&c| c != b'=').fold(0u32, |n, &c| (n << 6) | u32::from(val(c)));
+            let n = n << (6 * chunk.iter().filter(|&&c| c == b'=').count());
+            out.extend_from_slice(&n.to_be_bytes()[1..]);
+        }
+        out
+    }
+
     pub fn open_web_tab(tab: &crate::views::WebTab) -> Result<(), Error> {
         if tab.tab_id.trim().is_empty()
             || tab.tab_id.len() > 64
@@ -3940,10 +4005,6 @@ pub mod current {
             || tab.title.trim().is_empty()
             || tab.title.len() > 256
             || tab.title.chars().any(char::is_control)
-            || tab
-                .icon
-                .as_deref()
-                .is_some_and(|i| i.trim().is_empty() || i.len() > 128 || i.chars().any(char::is_control))
             || tab.params.as_deref().is_some_and(|p| p.len() > (256 << 10))
             || tab
                 .badge_tooltip
@@ -3951,6 +4012,12 @@ pub mod current {
                 .is_some_and(|t| t.trim().is_empty() || t.len() > 128 || t.chars().any(char::is_control))
         {
             return Err(Error::Invalid("invalid web tab".into()));
+        }
+        if let Some(icon) = tab.icon.as_deref() {
+            validate_web_tab_icon(icon, false)?;
+        }
+        if let Some(icon_data) = tab.icon_data.as_deref() {
+            validate_web_tab_icon_data(icon_data, false)?;
         }
         with(|s| {
             s.web_tabs.insert((tab.tab_id.clone(), tab.key.clone()), tab.clone());
@@ -3967,11 +4034,16 @@ pub mod current {
                 .title
                 .as_deref()
                 .is_some_and(|t| t.trim().is_empty() || t.len() > 256 || t.chars().any(char::is_control))
-            || patch.icon.as_deref().is_some_and(|i| i.len() > 128 || i.chars().any(char::is_control))
             || patch.params.as_deref().is_some_and(|p| p.len() > (256 << 10))
             || patch.badge_tooltip.as_deref().is_some_and(|t| t.len() > 128 || t.chars().any(char::is_control))
         {
             return Err(Error::Invalid("invalid web tab patch".into()));
+        }
+        if let Some(icon) = patch.icon.as_deref() {
+            validate_web_tab_icon(icon, true)?;
+        }
+        if let Some(icon_data) = patch.icon_data.as_deref() {
+            validate_web_tab_icon_data(icon_data, true)?;
         }
         with(|s| {
             s.web_tab_updates.push((tab_id.to_owned(), key.to_owned(), patch.clone()));
@@ -3981,6 +4053,9 @@ pub mod current {
                 }
                 if let Some(icon) = &patch.icon {
                     tab.icon = if icon.is_empty() { None } else { Some(icon.clone()) };
+                }
+                if let Some(icon_data) = &patch.icon_data {
+                    tab.icon_data = if icon_data.is_empty() { None } else { Some(icon_data.clone()) };
                 }
                 if let Some(params) = &patch.params {
                     tab.params = if params.is_empty() { None } else { Some(params.clone()) };

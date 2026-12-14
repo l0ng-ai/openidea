@@ -253,16 +253,19 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     const changes = files ?? [];
     if (!onlyAffected || !affectedPaths) return changes;
     const paths = typeof affectedPaths === "string" ? [affectedPaths] : affectedPaths;
-    return changes.filter((c) =>
-      paths.some((p) => {
-        const matches = (rel: string) => {
-          const abs = absolutePath(rel, c.repo);
-          return abs === p || abs.startsWith(`${p}/`) || (!many && commit?.historyPath === rel);
-        };
-        return matches(c.path) || (c.oldPath != null && matches(c.oldPath));
-      }),
-    );
-  }, [files, commit, many, affectedPaths, onlyAffected]);
+    // A selection entirely before a rename can contain only the file's earlier name.
+    const historyPaths = new Set<string>();
+    for (const revision of chosen) {
+      if (revision.historyPath) historyPaths.add(absolutePath(revision.historyPath, commitRepo(revision)));
+    }
+    return changes.filter((c) => {
+      const matches = (rel: string) => {
+        const abs = absolutePath(rel, c.repo);
+        return historyPaths.has(abs) || paths.some((p) => abs === p || abs.startsWith(`${p}/`));
+      };
+      return matches(c.path) || (c.oldPath != null && matches(c.oldPath));
+    });
+  }, [files, chosen, affectedPaths, onlyAffected]);
   const lineTotals = useMemo(() => {
     if (!showLineStats || !changes.length) return null;
     if (changes.some((f) => f.added === undefined || f.removed === undefined)) return null;

@@ -1563,6 +1563,7 @@ mod imp {
             key: tab.key.clone(),
             title: tab.title.clone(),
             icon: tab.icon.clone(),
+            icon_data: tab.icon_data.clone(),
             params: tab.params.clone(),
             badge: tab.badge.map(tab_badge_to),
             badge_tooltip: tab.badge_tooltip.clone(),
@@ -1576,6 +1577,7 @@ mod imp {
         let patch = wit::views::WebTabPatch {
             title: patch.title.clone(),
             icon: patch.icon.clone(),
+            icon_data: patch.icon_data.clone(),
             params: patch.params.clone(),
             badge: patch.badge.map(tab_badge_to),
             badge_tooltip: patch.badge_tooltip.clone(),
@@ -1621,6 +1623,13 @@ mod imp {
                 .map(|f| wit::agents::RecordedSession { session_id: f.session_id.clone(), cwd: f.cwd.clone() }),
         })
         .map_err(error)
+    }
+    pub fn agent_usage_limits(provider: &str) -> Result<Vec<AgentUsageLimit>, Error> {
+        let list = wit::agents::usage_limits(provider).map_err(error)?;
+        Ok(list
+            .into_iter()
+            .map(|l| AgentUsageLimit { window: l.window, used_percent: l.used_percent, resets_ms: l.resets_ms })
+            .collect())
     }
 
     pub fn run_process(
@@ -3175,4 +3184,12 @@ pub fn fork_agent_session(agent: &str, session_id: &str, cwd: &str) -> Result<St
 /// Needs `engines.openidea = "^1.21"`.
 pub fn start_agent_task(task: &NewTask) -> Result<String, Error> {
     imp::start_agent_task(task)
+}
+/// Returns the latest usage-limit windows reported by `provider` in a session for the
+/// configured account (API 1.24). Requires the `agents.limits` capability. The host does
+/// not poll upstream quota endpoints; an empty list is returned when the agent has not
+/// reported limits, is signed out, or has none.
+/// Needs `engines.openidea = "^1.24"`.
+pub fn agent_usage_limits(provider: &str) -> Result<Vec<AgentUsageLimit>, Error> {
+    imp::agent_usage_limits(provider)
 }

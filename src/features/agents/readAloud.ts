@@ -8,7 +8,7 @@ import { Marked, type Token } from "marked";
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import { useProject } from "@/platform/project";
-import { SPEECH_RATES, speechSynthesisOrNull, voiceFor } from "@/platform/speech";
+import { SPEECH_RATES, speechSynthesisOrNull, speechVoices, subscribeSpeechVoices, voiceFor } from "@/platform/speech";
 
 interface ReadAloudState {
   /** Speech synthesis exists and has at least one voice. */
@@ -145,13 +145,11 @@ export function readReplyAloud(text: string) {
 
 /** Tracks whether the system has voices; they load asynchronously in some engines. */
 export function installReadAloud(): () => void {
-  const speech = speechSynthesisOrNull();
-  if (!speech) return () => {};
-  const update = () => useReadAloud.setState({ available: speech.getVoices().length > 0 });
+  const update = () => useReadAloud.setState({ available: speechVoices().length > 0 });
   update();
-  speech.addEventListener("voiceschanged", update);
+  const unsubscribe = subscribeSpeechVoices(update);
   return () => {
-    speech.removeEventListener("voiceschanged", update);
+    unsubscribe();
     stopReading();
   };
 }

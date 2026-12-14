@@ -257,13 +257,16 @@ pub enum EventKind {
     /// A Java debug session redefined classes through HotSwap (API 1.23):
     /// JSON `{session, config, classes, error}` (`Event::Other`).
     JavaClassesRedefined,
+    /// An agent provider's cached usage limits changed or were cleared (API 1.24):
+    /// JSON `{provider}` (`Event::Other`, requires `agents.limits`).
+    AgentLimitsChanged,
     Scheduled,
     /// A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing.
     Timer,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -288,6 +291,7 @@ impl EventKind {
         Self::ProjectTreeExpanded,
         Self::BuildSynced,
         Self::JavaClassesRedefined,
+        Self::AgentLimitsChanged,
         Self::Scheduled,
         Self::Timer,
     ];
@@ -318,6 +322,7 @@ impl EventKind {
             Self::ProjectTreeExpanded => "project-tree-expanded",
             Self::BuildSynced => "build-synced",
             Self::JavaClassesRedefined => "java-classes-redefined",
+            Self::AgentLimitsChanged => "agent-limits-changed",
             Self::Scheduled => "scheduled",
             Self::Timer => "timer",
         }
@@ -333,6 +338,7 @@ impl EventKind {
         match self {
             Self::ActionPerformed | Self::InputModeChanged => Some(ide_extension::Capability::InputEvents),
             Self::RunOutput => Some(ide_extension::Capability::RunOutput),
+            Self::AgentLimitsChanged => Some(ide_extension::Capability::AgentsLimits),
             Self::Scheduled
             | Self::Timer
             | Self::RunStarted
@@ -487,6 +493,22 @@ pub struct PluginResolvableCompletionList {
     pub incomplete: bool,
 }
 
+/// One usage-limit window reported by an agent (API 1.24).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUsageLimit {
+    pub window: String,
+    pub used_percent: f64,
+    pub resets_ms: Option<f64>,
+}
+
+/// Payload delivered to `agent-limits-changed` event subscribers (API 1.24).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLimitsChangedEvent {
+    pub provider: String,
+}
+
 /// Stdout/stderr output chunk delivered to `run-output` event subscribers (API 1.21).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -536,6 +558,8 @@ pub enum WorkbenchEvent {
     },
     /// A Java debug session redefined classes through HotSwap (API 1.23).
     JavaClassesRedefined(JavaClassesRedefined),
+    /// An agent provider's cached usage limits changed or were cleared (API 1.24).
+    AgentLimitsChanged(AgentLimitsChangedEvent),
     Scheduled,
     /// A timer this plugin set with `events.schedule` fired (API 1.21): its id.
     Timer(String),
@@ -568,6 +592,7 @@ impl WorkbenchEvent {
             Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,
             Self::BuildSynced { .. } => EventKind::BuildSynced,
             Self::JavaClassesRedefined(_) => EventKind::JavaClassesRedefined,
+            Self::AgentLimitsChanged(_) => EventKind::AgentLimitsChanged,
             Self::Scheduled => EventKind::Scheduled,
             Self::Timer(_) => EventKind::Timer,
         }
@@ -1235,6 +1260,7 @@ pub struct WebTab {
     pub key: String,
     pub title: String,
     pub icon: Option<String>,
+    pub icon_data: Option<String>,
     pub params: Option<String>,
     pub badge: Option<TabBadge>,
     pub badge_tooltip: Option<String>,
@@ -1248,6 +1274,7 @@ pub struct WebTab {
 pub struct WebTabPatch {
     pub title: Option<String>,
     pub icon: Option<String>,
+    pub icon_data: Option<String>,
     pub params: Option<String>,
     pub badge: Option<TabBadge>,
     pub badge_tooltip: Option<String>,

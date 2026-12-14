@@ -814,6 +814,17 @@ export function SessionComposer({
       )}
       <Composer
         id={task.id}
+        optimization={
+          !task.remote &&
+          !queuedEdit &&
+          project?.trusted !== false &&
+          provider?.installed &&
+          !unavailableModel &&
+          !configuring &&
+          !sending
+            ? { provider: replyProvider, config }
+            : undefined
+        }
         mentions={mentions}
         focusRequest={focusRequest}
         placeholder={

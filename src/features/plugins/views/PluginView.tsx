@@ -19,6 +19,7 @@ import {
 import clsx from "clsx";
 import type { View, ViewEvent, ViewField, ViewTable, ViewTreeItem, Viewport } from "@/bindings";
 import { isTauri } from "@/platform/ipc";
+import { bindFrameMessages, postToFrame } from "@/platform/popupFrame";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
 import {
   Checkbox,
@@ -758,10 +759,7 @@ function HtmlBody({
   // In the app the document is written into a page of the plugin scheme: a `srcdoc` frame
   // would inherit the workbench's CSP, which blocks the document's inline scripts.
   const host = isTauri() ? webSchemeUrl(FRAME_HOST_PATH) : null;
-  const postTheme = useCallback(
-    () => frame.current?.contentWindow?.postMessage(frameThemeMessage(frameTheme()), "*"),
-    [],
-  );
+  const postTheme = useCallback(() => postToFrame(frame.current, frameThemeMessage(frameTheme())), []);
   useFrameThemeUpdates(postTheme);
 
   useEffect(() => {
@@ -769,18 +767,15 @@ function HtmlBody({
       if (e.source !== frame.current?.contentWindow) return;
       const data = e.data as { tag?: unknown; text?: unknown; ready?: unknown } | null;
       if (data?.tag !== FRAME_TAG) return;
-      if (data.ready === true) frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, document: doc }, "*");
+      if (data.ready === true) postToFrame(frame.current, { tag: FRAME_TAG, document: doc });
       else if (typeof data.text === "string") send({ kind: "message", text: data.text });
     };
-    window.addEventListener("message", onMessage);
-    const off = onViewMessage(
-      pluginId,
-      view,
-      (text) => frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, text }, "*"),
-      { frame: true },
-    );
+    const stopMessages = bindFrameMessages(() => frame.current, onMessage);
+    const off = onViewMessage(pluginId, view, (text) => postToFrame(frame.current, { tag: FRAME_TAG, text }), {
+      frame: true,
+    });
     return () => {
-      window.removeEventListener("message", onMessage);
+      stopMessages();
       off();
     };
   }, [pluginId, view, send, doc]);
