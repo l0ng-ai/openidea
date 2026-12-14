@@ -22,7 +22,7 @@ import { Spinner, T, isPopupOpen } from "@/ui";
 import { closeSync, openSync } from "./actions";
 import { SecretDialog } from "./Dialogs";
 import { SyncDialog } from "./SyncDialog";
-import { patchSync, useDeployment } from "./store";
+import { dismissSecretPrompts, patchSync, useDeployment } from "./store";
 import styles from "./Deployment.module.css";
 import { openDeploymentSource } from "./windowBridge";
 
@@ -119,7 +119,7 @@ export function activateDeploymentWindow(parent: string): () => void {
         }
         await documents.saveAndHandOff(parent, documents.save);
         closeSync();
-        useDeployment.getState().secret?.resolve(null);
+        dismissSecretPrompts();
         await documents.dispose();
         await native.destroy();
       } catch (error) {

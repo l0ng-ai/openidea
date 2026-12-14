@@ -1382,6 +1382,60 @@ async fn roslyn_hears_a_new_source_files_project_as_changed() {
     }
 }
 
+/// Roslyn looks for projects only when it starts, so those Unity generates later are opened for
+/// it, git-ignored or not (#9925): each once, without the copies in ignored folders. One opened
+/// before a project it references is reported as changed to resolve the reference.
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_is_sent_the_projects_created_while_it_runs() {
+    for ignored in [false, true] {
+        let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+        h.open("Player.cs", "class Player {}");
+        h.wait_status(ROSLYN, ServerStatus::Ready).await;
+        let s = h.launcher.state(ROSLYN);
+        let write = |name: &str, text: &str| {
+            let path = h.root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let notify = |created: &[PathBuf], ignored: &[PathBuf]| {
+            h.mgr.watched_files_changed_with_ignored(created, &[], &[], &[], [ignored, &[], &[]]);
+        };
+        let game = write(
+            "Game.csproj",
+            r#"<Project><ItemGroup><ProjectReference Include="Core.csproj"/></ItemGroup></Project>"#,
+        );
+        let editor = write("Editor.csproj", "<Project />");
+        let solution = write("Game.slnx", "<Solution />");
+        let cached = write("Library/PackageCache/Sample.csproj", "<Project />");
+        let gone = h.root.join("Gone.csproj");
+        let batch = [game.clone(), editor.clone(), game.clone(), solution, gone];
+        if ignored {
+            notify(&[], &[&batch[..], &[cached]].concat());
+        } else {
+            notify(&batch, &[cached]);
+        }
+        eventually(|| !s.notified("project/open").is_empty()).await;
+        assert_eq!(s.notified("project/open"), [json!({ "projects": [uri_of(&game), uri_of(&editor)] })]);
+        assert!(s.notified("workspace/didChangeWatchedFiles").is_empty());
+
+        let core = write("Core.csproj", "<Project />");
+        let batch = [core.clone(), game.clone()];
+        if ignored {
+            notify(&[], &batch)
+        } else {
+            notify(&batch, &[])
+        }
+        eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+        assert_eq!(s.notified("project/open")[1..], [json!({ "projects": [uri_of(&core)] })]);
+        assert_eq!(
+            s.notified("workspace/didChangeWatchedFiles"),
+            [json!({ "changes": [{ "uri": uri_of(&game), "type": 2 }] })]
+        );
+        h.mgr.shutdown_all().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn servers_without_document_sync_keep_open_document_watches() {
     let h = harness(&[("mock", json!({ "textDocumentSync": 0 }))]);
@@ -12834,6 +12888,27 @@ async fn a_late_caller_asks_again_only_within_its_own_timeout() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn jdk_source_reuses_module_instead_of_starting_a_whole_project_import() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    // Probing the Java configuration registers a route without starting it.
+    assert!(!h.mgr.java_served_by_jdtls(&h.root));
+    let module = h.root.join("app");
+    std::fs::create_dir(&module).unwrap();
+    std::fs::write(module.join("pom.xml"), "<project/>").unwrap();
+    let (main, _) = h.open("app/Main.java", "class Main {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+
+    let cache = tempfile::tempdir().unwrap();
+    let source = DocId::next();
+    h.mgr.did_open(source, &cache.path().join("ArrayList.java"), &h.lang, 1, "class ArrayList {}");
+    assert_eq!(h.mgr.document_servers(source), h.mgr.document_servers(main));
+    assert_eq!(h.launcher.state("java-analyzer").launches.load(Ordering::SeqCst), 1);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn linked_maven_projects_side_by_side_share_one_java_analyzer() {
     // #9493: three independent Maven projects (no aggregator POM above them) linked in the
     // opened folder. Each would otherwise get its own server, and the others' classes
@@ -13098,5 +13173,27 @@ async fn removing_a_member_folder_stops_sharing_its_java_analyzer() {
     eventually(|| state.requested("initialize").iter().any(|init| init["rootUri"] == uri_of(&members[0]))).await;
     let init = state.requested("initialize").pop().unwrap();
     assert_eq!(folder_uris(&init), [json!(uri_of(&members[0]))]);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_reloads_a_startup_project_when_its_reference_appears() {
+    let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+    let game = h.root.join("Game.csproj");
+    std::fs::write(&game, r#"<Project><ItemGroup><ProjectReference Include="Core.csproj"/></ItemGroup></Project>"#)
+        .unwrap();
+    h.open("Player.cs", "class Player {}");
+    h.wait_status(ROSLYN, ServerStatus::Ready).await;
+    let s = h.launcher.state(ROSLYN);
+    let core = h.root.join("Core.csproj");
+    std::fs::write(&core, "<Project />").unwrap();
+    h.mgr.watched_files_changed(std::slice::from_ref(&core), &[], &[], &[]);
+    eventually(|| !s.notified("project/open").is_empty()).await;
+    assert_eq!(s.notified("project/open"), [json!({ "projects": [uri_of(&core)] })]);
+    eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+    assert_eq!(
+        s.notified("workspace/didChangeWatchedFiles"),
+        [json!({ "changes": [{ "uri": uri_of(&game), "type": 2 }] })]
+    );
     h.mgr.shutdown_all().await;
 }

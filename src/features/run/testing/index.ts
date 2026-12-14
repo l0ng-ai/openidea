@@ -17,6 +17,7 @@ import { pytestParser } from "./pytest";
 import { withDoctestReporter } from "./pythonDoctest";
 import { withUnittestReporter } from "./pythonUnittest";
 import { rubyParser } from "./ruby";
+import { scalaParser } from "./scala";
 import { unittestParser } from "./unittest";
 import { swiftParser, withSwiftEventStream } from "./swift";
 import { zigParser } from "./zig";
@@ -37,6 +38,7 @@ export {
   pytestParser,
   recordsParser,
   rubyParser,
+  scalaParser,
   swiftParser,
   unittestParser,
   zigParser,
@@ -68,6 +70,8 @@ export type Framework =
   | "phpunit"
   | "go"
   | "jvm"
+  /** ScalaTest / MUnit / JUnit tests run through sbt. */
+  | "scala"
   | "ruby"
   | "dotnet"
   | "zig"
@@ -82,6 +86,7 @@ type FrameworkConfig = Pick<RunConfig, "kind" | "command" | "args"> &
   Partial<Pick<RunConfig, "testRunner" | "env" | "watch">>;
 
 export function frameworkFor(config: FrameworkConfig): Framework {
+  if (config.kind === "sbt") return "scala";
   const cmd = [config.command, ...config.args].join(" ");
   // A `package.json` script names its runner only in package.json: detection records it.
   if (config.testRunner === "playwright" || /\bplaywright\s+test\b/.test(cmd)) return "playwright";
@@ -139,6 +144,7 @@ export function frameworkFor(config: FrameworkConfig): Framework {
   if (/(^|[/\\\s])(phpunit|pest)(\.phar|\.bat)?(\s|$)/.test(cmd)) return "phpunit";
   if (/\bgo\s+test\b/.test(cmd)) return "go";
   if (/(^|[/\\\s])swift(\.exe)?\s+test(\s|$)/.test(cmd)) return "swift";
+  if (/(^|[/\\\s])sbtx?(\.cmd|\.bat|\.sh)?(\s|$)/i.test(cmd)) return "scala";
   if (/\b(gradlew?|mvnw?)\b/.test(cmd)) return "jvm";
   return "auto";
 }
@@ -242,6 +248,8 @@ export function createTestParser(config: FrameworkConfig): TestOutputParser {
       return goParser();
     case "jvm":
       return jvmParser();
+    case "scala":
+      return scalaParser();
     case "ruby":
       return rubyParser();
     case "zig":

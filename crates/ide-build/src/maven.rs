@@ -38,6 +38,17 @@ pub const LIFECYCLE: &[&str] =
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MavenModel {
+    /// Members to reload after an external change. `None` for an unscoped reload.
+    #[specta(optional)]
+    pub stale_roots: Option<Vec<String>>,
+    /// Those of `stale_roots` whose hashed build files changed since their sync: a follow-up
+    /// reload runs only these.
+    #[specta(optional)]
+    pub changed_roots: Option<Vec<String>>,
+    /// The sync hash only covers retained projects. Another POM can change their effective model.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub untracked_inputs: bool,
     /// Pre-order: every aggregator comes before its modules.
     pub projects: Vec<MavenProject>,
     /// Profiles declared by any project, first declaration wins.
@@ -57,6 +68,12 @@ pub struct MavenModel {
     #[serde(skip)]
     #[specta(skip)]
     pub(crate) parent_files: Vec<PathBuf>,
+    /// The `.mvn` option files Maven reads for the projects (`maven.config`, `jvm.config`,
+    /// `extensions.xml`) that exist: creating, editing or deleting one makes the sync stale.
+    /// Hashed apart from [`build_files`] so caches from before keep their hash.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub(crate) option_files: Vec<PathBuf>,
     /// The `<activation><jdk>` values of the projects' own POMs that the JDK matches.
     #[serde(skip)]
     #[specta(skip)]
@@ -81,6 +98,9 @@ pub struct MavenProject {
     pub display_name: String,
     /// `groupId:artifactId:version` of the parent POM.
     pub parent: Option<String>,
+    /// Version managed by a Spring Boot parent or imported BOM in this POM.
+    #[specta(optional)]
+    pub spring_boot_version: Option<String>,
     /// `pom` paths of this aggregator's modules.
     pub modules: Vec<String>,
     /// Listed as a module of another project here.
@@ -470,6 +490,46 @@ fn read_build(e: &Element, plugins: &mut Vec<RawPlugin>, managed: &mut Vec<RawPl
     managed.extend(e.list("build/pluginManagement/plugins", "plugin").into_iter().filter_map(read_plugin));
 }
 
+impl RawPom {
+    fn spring_boot_version(&self) -> Option<String> {
+        let parent = self
+            .parent
+            .as_ref()
+            .filter(|p| p.group_id == "org.springframework.boot" && p.artifact_id == "spring-boot-starter-parent");
+        let imports = self.managed.iter().filter(|dep| {
+            dep.group_id == "org.springframework.boot"
+                && dep.artifact_id == "spring-boot-dependencies"
+                && dep.kind.as_deref() == Some("pom")
+                && dep.scope.as_deref() == Some("import")
+        });
+        let mut versions = parent
+            .into_iter()
+            .map(|p| p.version.as_str())
+            .chain(imports.map(|dep| dep.version.as_deref().unwrap_or_default()));
+        let mut version = versions.next()?;
+        if versions.next().is_some() {
+            return None;
+        }
+        // Only local, literal properties may supply a version sent to Initializr.
+        for _ in 0..10 {
+            let Some(key) = version.strip_prefix("${").and_then(|s| s.strip_suffix('}')) else { break };
+            let mut values = self.properties.iter().filter(|(k, _)| k == key);
+            version = &values.next()?.1;
+            if values.next().is_some() {
+                return None;
+            }
+        }
+        let valid = version.len() <= 64
+            && version.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b));
+        valid.then(|| version.to_owned())
+    }
+}
+
+pub(crate) fn spring_boot_version(project: &Element) -> Option<String> {
+    read_raw(project).spring_boot_version()
+}
+
 fn read_raw(project: &Element) -> RawPom {
     let parent = project.child("parent").and_then(|p| {
         Some(ParentRef {
@@ -643,6 +703,8 @@ struct Resolver {
     contexts: HashMap<(PathBuf, PathBuf), Inherited>,
     /// By POM, the parent Maven reads through `relativePath` ([`Resolver::maven_parent`]).
     maven_parents: HashMap<PathBuf, Option<PathBuf>>,
+    /// Maven may import a BOM the resolver couldn't read or identify.
+    untracked_import: bool,
 }
 
 /// `~/.m2/repository`, or `<localRepository>` from `~/.m2/settings.xml`.
@@ -877,6 +939,7 @@ impl Resolver {
             poms: HashMap::new(),
             contexts: HashMap::new(),
             maven_parents: HashMap::new(),
+            untracked_import: false,
         }
     }
 
@@ -1069,7 +1132,12 @@ impl Resolver {
                 let v = interpolate(m.version.as_deref().unwrap_or_default(), &props);
                 if let Some(bom) = self.repo_pom(&g, &a, &v) {
                     imported.extend(self.resolved_managed(&bom, depth + 1));
+                } else {
+                    self.untracked_import = true;
                 }
+            } else if m.scope.as_deref().is_some_and(|scope| scope.contains("${")) {
+                // Maven can interpolate this to "import" using properties outside the hashed POMs.
+                self.untracked_import = true;
             }
         }
         let own: Vec<RawDep> = local_managed.iter().filter(|m| m.scope.as_deref() != Some("import")).cloned().collect();
@@ -2058,9 +2126,12 @@ pub(crate) fn load_from_poms(
             compiler.target,
             props.get("maven.compiler.target").cloned(),
         ];
+        // A profile turned on by whether some file exists reads a file the sync hash skips.
+        model.untracked_inputs |= ctx.per_project;
         // `java.version` reaches the compiler only through a parent such as spring-boot-starter-parent,
         // which is unknown until it is in the local repository.
         if ctx.parent_missing {
+            model.untracked_inputs = true;
             levels.push(props.get("java.version").cloned());
         }
         let jv = levels.into_iter().flatten().find_map(|v| java_version(&i(&v)));
@@ -2100,6 +2171,7 @@ pub(crate) fn load_from_poms(
             display_name: pom.name.as_deref().map(i).filter(|n| !n.is_empty()).unwrap_or_else(|| artifact_id.clone()),
             artifact_id,
             packaging,
+            spring_boot_version: pom.spring_boot_version(),
             parent: pom.parent.as_ref().map(|p| format!("{}:{}:{}", p.group_id, p.artifact_id, i(&p.version))),
             modules: module_ids,
             aggregated,
@@ -2118,6 +2190,9 @@ pub(crate) fn load_from_poms(
         let pom_id = model.projects[index].pom.clone();
         project_paths.insert(crate::gradle::normalize(&path), pom_id.clone());
         let parents = resolver.maven_parents(&path);
+        // Maven takes the parent above the chain from the local repository, which the sync hash skips.
+        let top = parents.last().unwrap_or(&path).clone();
+        model.untracked_inputs |= resolver.pom_ref(&top).is_some_and(|p| p.parent.is_some());
         if !parents.is_empty() {
             model.parent_poms.insert(pom_id, parents.into_iter().map(|p| (p, None)).collect());
         }
@@ -2128,6 +2203,24 @@ pub(crate) fn load_from_poms(
             stack.push((m, Some((origin, inside))));
         }
     }
+    // Check the actual inputs rather than coordinates: two local parents
+    // can have the same group and artifact but different relative paths.
+    // The relative parents Maven reads are hashed with the projects (`build_files`).
+    let hashed: HashSet<&PathBuf> = model.parent_poms.values().flatten().map(|(p, _)| p).collect();
+    model.untracked_inputs |= resolver.untracked_import;
+    // `.mvn` options (profiles, properties, extensions) change what Maven resolves but are not hashed.
+    let mvn_dirs: BTreeSet<&Path> = resolver.configs.values().filter_map(|(file, _)| file.parent()).collect();
+    model.option_files = mvn_dirs
+        .into_iter()
+        .filter(|mvn| mvn.is_dir())
+        .flat_map(|mvn| ["extensions.xml", "jvm.config", "maven.config"].map(|name| mvn.join(name)))
+        .filter(|file| file.is_file())
+        .collect();
+    model.untracked_inputs |= resolver.poms.keys().any(|path| {
+        !seen.contains_key(path)
+            && !hashed.contains(&crate::gradle::normalize(path))
+            && !dunce::canonicalize(path).is_ok_and(|p| seen.contains_key(&p))
+    });
     for (path, owner) in model.parent_poms.values_mut().flatten() {
         *owner = project_paths.get(path).cloned();
     }
@@ -2207,7 +2300,9 @@ impl UnlinkedProjects {
     }
 
     pub fn filter(&self, model: &mut MavenModel) {
+        let original = model.projects.len();
         model.projects.retain(|p| !self.contains(&p.pom));
+        model.untracked_inputs |= original != model.projects.len();
         for project in &mut model.projects {
             project.modules.retain(|p| !self.contains(p));
         }
@@ -3683,6 +3778,93 @@ mod tests {
     }
 
     #[test]
+    fn an_imported_bom_missing_from_the_repository_is_an_untracked_input() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let pom = |deps: &str| {
+            format!(
+                "<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version>\
+                <dependencyManagement><dependencies>{deps}</dependencies></dependencyManagement></project>"
+            )
+        };
+        write(&root, "pom.xml", &pom(""));
+        let repo = tmp.path().join("repo");
+        assert!(!load_with_repo(&root, Some(repo.clone())).untracked_inputs);
+        write(
+            &root,
+            "pom.xml",
+            &pom("<dependency><groupId>g</groupId><artifactId>bom</artifactId><version>1</version>\
+                <type>pom</type><scope>import</scope></dependency>"),
+        );
+        assert!(load_with_repo(&root, Some(repo.clone())).untracked_inputs);
+        // Found in the repository it is still read from outside the hashed POMs.
+        write(
+            &repo,
+            "g/bom/1/bom-1.pom",
+            "<project><groupId>g</groupId><artifactId>bom</artifactId><version>1</version></project>",
+        );
+        let model = load_with_repo(&root, Some(repo));
+        assert!(model.untracked_inputs);
+    }
+
+    #[test]
+    fn a_property_in_a_managed_scope_can_import_a_bom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let repo = tmp.path().join("repo");
+        write(
+            &root,
+            "pom.xml",
+            "<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version>\
+             <properties><bom.scope>import</bom.scope></properties>\
+             <dependencyManagement><dependencies><dependency>\
+             <groupId>g</groupId><artifactId>bom</artifactId><version>1</version>\
+             <type>pom</type><scope>${bom.scope}</scope></dependency></dependencies></dependencyManagement></project>",
+        );
+        assert!(load_with_repo(&root, Some(repo.clone())).untracked_inputs);
+        write(
+            &repo,
+            "g/bom/1/bom-1.pom",
+            "<project><groupId>g</groupId><artifactId>bom</artifactId><version>1</version></project>",
+        );
+        assert!(load_with_repo(&root, Some(repo)).untracked_inputs);
+    }
+
+    #[test]
+    fn a_profile_activated_by_a_file_is_an_untracked_input() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        write(
+            &root,
+            "pom.xml",
+            "<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version><profiles><profile>\
+            <id>extra</id><activation><file><exists>../other/extra/pom.xml</exists></file></activation>\
+            </profile></profiles></project>",
+        );
+        assert!(load_with_repo(&root, None).untracked_inputs);
+    }
+
+    #[test]
+    fn maven_options_in_dot_mvn_are_listed_while_they_exist() {
+        for name in ["maven.config", "extensions.xml", "jvm.config"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("app");
+            write(
+                &root,
+                "pom.xml",
+                "<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version></project>",
+            );
+            write(&root, ".mvn/wrapper/maven-wrapper.properties", "");
+            assert!(load_with_repo(&root, None).option_files.is_empty(), "{name}");
+            write(&root, &format!(".mvn/{name}"), "");
+            let model = load_with_repo(&root, None);
+            assert!(!model.untracked_inputs, "{name}");
+            assert_eq!(model.option_files, [root.join(".mvn").join(name)], "{name}");
+            assert_eq!(build_files(&root, &model), [root.join("pom.xml")], "{name}");
+        }
+    }
+
+    #[test]
     fn cache_inputs_stop_at_a_relative_parent_cycle() {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap().join("r");
@@ -3807,10 +3989,13 @@ mod tests {
         );
         std::os::unix::fs::symlink(base.join("external/deep/child"), base.join("reactor/module")).unwrap();
         let root = base.join("reactor");
-        let files = build_files(&root, &load_with_repo(&root, None));
+        let model = load_with_repo(&root, None);
+        let files = build_files(&root, &model);
         assert!(files.contains(&base.join("shared/pom.xml")), "{files:?}");
         assert!(files.contains(&base.join("top/pom.xml")), "{files:?}");
         assert!(!files.contains(&base.join("external/shared/pom.xml")), "{files:?}");
+        // The model reads the parent through the link, but Maven reads the lexical path, which is hashed.
+        assert!(!model.untracked_inputs);
     }
 
     #[cfg(unix)]

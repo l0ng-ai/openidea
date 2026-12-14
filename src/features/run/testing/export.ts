@@ -2,7 +2,7 @@
  * IDEA's Export Test Results: the results tree as a self-contained HTML report,
  * or as XML in IDEA's `<testrun>` format (counts, suites, tests, output, diff).
  */
-import { parseComparison } from "./comparison";
+import { nodeComparison } from "./comparison";
 import { nodeDuration, nodeStatus, type TestNode, type TestResults } from "./results";
 import { formatDuration } from "./types";
 
@@ -106,7 +106,7 @@ export function testResultsXml(results: TestResults, info: TestExportInfo): stri
       status: statusOf(node),
       duration: ms(nodeDuration(node)),
     })}`;
-    const comparison = tag === "test" && nodeStatus(node) === "failed" ? parseComparison(node.output) : null;
+    const comparison = tag === "test" && nodeStatus(node) === "failed" ? nodeComparison(node) : null;
     if (node.children.length === 0 && node.output.length === 0 && !comparison) {
       out.push(`${head}/>`);
       return;

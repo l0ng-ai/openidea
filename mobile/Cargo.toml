@@ -28,4 +28,5 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 tauri-plugin-barcode-scanner = "2"
 
 [dev-dependencies]
+ide-pair = { workspace = true, features = ["testing"] }
 tempfile.workspace = true

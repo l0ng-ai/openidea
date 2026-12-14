@@ -437,6 +437,20 @@ describe("scheme attribute state", () => {
     expect(screen.getByRole("textbox", { name: "Effects hex" })).toHaveValue("#abcdef");
   });
 
+  it("offers IntelliJ's bold underscored and dotted line effects", () => {
+    act(() => fireEvent.click(screen.getByRole("checkbox", { name: "Effect style" })));
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Effect" })));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Underscored",
+      "Bold underscored",
+      "Underwaved",
+      "Strikeout",
+      "Dotted line",
+    ]);
+    act(() => fireEvent.click(screen.getByRole("option", { name: "Dotted line" })));
+    expect(Object.values(value("colorOverrides") as object)).toEqual([{ keyword: { effect: "boldDotted" } }]);
+  });
+
   it("selects an empty background and clears it back to the scheme state", () => {
     const background = screen.getByRole("checkbox", { name: "Background" });
     act(() => fireEvent.click(background));

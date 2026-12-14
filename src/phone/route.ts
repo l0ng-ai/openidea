@@ -5,8 +5,10 @@
  */
 import { Channel, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import { invokeRuntime, setInvokeRoute, setMachineRoute, type InvokeRoute } from "@/platform/tauriCore";
-import type { ChannelFrame } from "@/platform/ipc";
+import type { ChannelFrame, ProjectInfo } from "@/platform/ipc";
 import { encodeArgs } from "@/platform/remote";
+import { setRemoteUserFonts, uiIconFaces } from "@/platform/fonts";
+import { loadSystemFonts, resetSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
 import { tx } from "@/platform/i18n";
 
 /** A connection to the desktop, or to a host directly (`PhoneSession` of `mobile/src/lib.rs`). */
@@ -35,6 +37,10 @@ export interface PhoneStatus {
   connected: boolean;
 }
 
+export function phoneError(error: unknown): string {
+  return error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+}
+
 /** The phone backend's own commands and Tauri's (`plugin:…`) run on the phone. */
 function runsOnPhone(cmd: string): boolean {
   return cmd.startsWith("plugin:") || cmd.startsWith("phone_") || cmd === "remote_invoke";
@@ -42,16 +48,36 @@ function runsOnPhone(cmd: string): boolean {
 
 let served = new Set<string>();
 let activeSession: PhoneSession | undefined;
+let lastFontSession: { id: string; userFonts: boolean } | undefined;
+let closing = new Set<Promise<unknown>>();
+
+/** Stop routing immediately. Never wait for a round trip to leave an offline project. */
+export function phoneDisconnect() {
+  activeSession = undefined;
+  served.clear();
+  setRemoteUserFonts(false);
+  return invokeRuntime<null>("phone_disconnect");
+}
+
+/** Open on the new connection before installing it as the workbench route. */
+export async function reopenOnPhone(session: PhoneSession, path: string) {
+  const args = session.commands.includes("mobile_close_project") ? { path, keepOpen: true } : { path };
+  return (await desktopInvoke("open_project", args)) as ProjectInfo;
+}
 
 export function phoneServes(command: string): boolean {
   return served.has(command);
 }
 
 async function desktopInvoke(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<unknown> {
+  const session = activeSession;
   const { json, channels } = encodeArgs(args);
   const onChannel = new Channel<ChannelFrame>();
-  onChannel.onmessage = (frame) => channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
+  onChannel.onmessage = (frame) => {
+    if (session === activeSession) channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
+  };
   const result = await invokeRuntime<string>("remote_invoke", { cmd, args: json, onChannel }, options);
+  if (session !== activeSession) throw { kind: "cancelled", message: tx("Server disconnected"), data: null };
   return JSON.parse(result);
 }
 
@@ -61,7 +87,12 @@ const discoveryCommands = new Set(["find_files", "find_files_named", "run_config
 /** Sends this window's commands to the desktop of `session` from now on. */
 export function routeToDesktop(session: PhoneSession) {
   activeSession = session;
+  closing = new Set();
   served = new Set(session.commands);
+  const userFonts = served.has("user_font_data");
+  setRemoteUserFonts(userFonts, session.id);
+  const switched = lastFontSession && (lastFontSession.id !== session.id || lastFontSession.userFonts !== userFonts);
+  lastFontSession = { id: session.id, userFonts };
   let subscription: Promise<void> | undefined;
   let projectVersion = 0;
   const route: InvokeRoute = (cmd, args, options) => {
@@ -83,6 +114,17 @@ export function routeToDesktop(session: PhoneSession) {
         return desktopInvoke(cmd, args, options);
       });
     }
+    if (cmd === "open_project" && served.has("mobile_close_project")) {
+      // The picker can reopen a project while its desktop window is still saving.
+      const open = () => desktopInvoke(cmd, { ...args, keepOpen: true }, options);
+      if (!closing.size) return open();
+      const version = projectVersion;
+      return Promise.allSettled(closing).then(() => {
+        if (version !== projectVersion || activeSession !== session)
+          throw { kind: "cancelled", message: "Project changed", data: null };
+        return open();
+      });
+    }
     const request = desktopInvoke(cmd, args, options);
     if (cmd === "agent_subscribe" || cmd === "agent_subscribe_mobile")
       subscription = request.then(
@@ -94,6 +136,18 @@ export function routeToDesktop(session: PhoneSession) {
   // The phone's own backend only pairs and forwards: "this machine" is the desktop too.
   setInvokeRoute(route);
   setMachineRoute(route);
+  // The phone reuses its workbench, so startup font discovery only runs on the first desktop.
+  if (switched || useSystemFontStore.getState().status === "error") {
+    resetSystemFonts();
+    document.documentElement.style.removeProperty("--font-icons");
+    if (served.has("system_font_families")) {
+      void loadSystemFonts().then(() => {
+        if (activeSession !== session || !userFonts) return;
+        const faces = uiIconFaces();
+        if (faces.length) document.documentElement.style.setProperty("--font-icons", faces.join(", "));
+      });
+    }
+  }
 }
 
 export interface PhoneLink {
@@ -118,4 +172,16 @@ export async function allowHost(location: string): Promise<string> {
   const host = (await desktopInvoke("mobile_host_allow", { location })) as { name: string; addr: unknown };
   await invokeRuntime<null>("phone_host_save", { name: host.name, addr: host.addr });
   return host.name;
+}
+
+/** Closes project `location` in every desktop window that shows it, once the phone has confirmed. */
+export async function closeOnDesktop(location: string): Promise<void> {
+  const pending = closing;
+  const close = desktopInvoke("mobile_close_project", { location });
+  pending.add(close);
+  try {
+    await close;
+  } finally {
+    pending.delete(close);
+  }
 }

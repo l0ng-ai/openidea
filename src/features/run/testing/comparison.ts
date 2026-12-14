@@ -1,13 +1,31 @@
 /**
- * Expected / actual values of an assertion failure, read from a test's captured
- * output, for the test tree's "Show Diff" (as in IDEA's comparison failure diff).
+ * Expected / actual values of an assertion failure, reported by the runner or read from a
+ * test's captured output, for the test tree's "Show Diff" (as in IDEA's comparison failure diff).
  */
+import { tx } from "@/platform/i18n";
+import type { TestNode } from "./results";
 
 export interface Comparison {
   expected: string;
   actual: string;
   /** Side labels when the framework doesn't say which side is expected (Rust `left` / `right`). */
   labels?: { expected: string; actual: string };
+}
+
+/** The values the runner reported with the failure, else the ones its output shows. */
+export function nodeComparison(node: TestNode): Comparison | null {
+  return node.comparison ?? parseComparison(node.output);
+}
+
+/**
+ * A failure's `Expected:` / `Actual:` output lines, as IDEA prints them under the message: a
+ * multi-line value goes on as it is written, a line each.
+ */
+export function comparisonLines(expected: string | null | undefined, actual: string | null | undefined): string[] {
+  return [
+    ...(expected == null ? [] : tx`Expected: ${expected}`.split("\n")),
+    ...(actual == null ? [] : tx`Actual: ${actual}`.split("\n")),
+  ];
 }
 
 /** Strips the quotes / angle brackets frameworks wrap values in (`<1>`, `"a"` stays as written). */

@@ -842,9 +842,14 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
         if is_debug_option(&key) || is_launcher_option(&key) {
             continue;
         }
-        args.push(key);
-        if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
-            args.push(value.clone());
+        match value.as_ref().filter(|v| !v.is_empty()) {
+            // javac's -A option is adjacent: `-Akey=value` has to be one argument (#10063).
+            Some(value) if key.starts_with("-A") => args.push(format!("{key}={value}")),
+            Some(value) => {
+                args.push(key);
+                args.push(value.clone());
+            }
+            None => args.push(key),
         }
     }
     if let Some(argument) = &c.compiler_argument {

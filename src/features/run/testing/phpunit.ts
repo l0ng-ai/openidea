@@ -3,6 +3,7 @@
  * suite and test event, with the exact `Class::method` names and failure details. Tests are reported as
  * `[...suites, test]`: the configured suite (`Unit`), the class, then the method (with its data set).
  */
+import { comparisonLines } from "./comparison";
 import { serviceMessage } from "./teamcity";
 import type { TestEvent, TestOutputParser } from "./types";
 
@@ -58,7 +59,13 @@ export function phpunitParser(): TestOutputParser {
           const test = open.get(name);
           if (!test) break;
           const details = a.details ?? "";
-          const text = [a.message, details].filter(Boolean).join("\n");
+          // `type='comparisonFailure'`: IDEA offers the diff when both values are there.
+          const comparison =
+            kind === "testFailed" && a.expected !== undefined && a.actual !== undefined
+              ? { expected: a.expected, actual: a.actual }
+              : undefined;
+          const values = comparison ? comparisonLines(comparison.expected, comparison.actual).join("\n") : "";
+          const text = [a.message, values, details].filter(Boolean).join("\n");
           for (const l of text.split("\n")) events.push({ type: "output", path: test.path, line: l });
           const at = failureLocation(details) ?? (test.file ? { path: test.file, line: undefined } : null);
           if (at) {
@@ -68,7 +75,12 @@ export function phpunitParser(): TestOutputParser {
               location: { path: at.path, ...(at.line ? { line: at.line } : {}), resolve: "path" },
             });
           }
-          events.push({ type: "result", path: test.path, status: kind === "testIgnored" ? "skipped" : "failed" });
+          events.push({
+            type: "result",
+            path: test.path,
+            status: kind === "testIgnored" ? "skipped" : "failed",
+            ...(comparison ? { comparison } : {}),
+          });
           test.done = true;
           break;
         }

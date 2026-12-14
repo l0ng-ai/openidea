@@ -5,7 +5,11 @@ import { call, commands } from "@/platform/ipc";
 const key = "openidea.phone.project";
 
 export const lastPhoneProject = () => sessionStorage.getItem(key);
-export const forgetPhoneProject = () => sessionStorage.removeItem(key);
+let generation = 0;
+export function forgetPhoneProject() {
+  generation++;
+  sessionStorage.removeItem(key);
+}
 
 type OpenHostProject = (host: string, path: string) => Promise<boolean>;
 let hostOpener: { hosts: readonly string[]; open: OpenHostProject } | undefined;
@@ -27,33 +31,20 @@ export function directPhoneProject(path: string) {
   return () => opener.open(host, remote.path);
 }
 
-const hostKey = "openidea.phone.host";
-export const lastPhoneHost = () => sessionStorage.getItem(hostKey);
-export function rememberPhoneHost(host: string | null) {
-  if (host) sessionStorage.setItem(hostKey, host);
-  else sessionStorage.removeItem(hostKey);
-}
-
 export const phoneHostLabel = (id: string) => sessionStorage.getItem("openidea.phone.hostLabel." + id) || id;
 export const rememberPhoneHostLabel = (id: string, label: string) =>
   sessionStorage.setItem("openidea.phone.hostLabel." + id, label);
 
 /** Keep the selected location, including its host, so a reconnect can reopen it. */
-let closing: Promise<unknown> = Promise.resolve();
-
-/** A close still running on the desktop; the next open waits for it. */
-export function closingPhoneProject(close: Promise<unknown>) {
-  closing = close.catch(() => undefined);
-}
-
 export async function openPhoneProject(path: string) {
-  await closing;
+  const id = generation;
   const project = await call(commands.openProject(path));
+  if (id !== generation) throw { kind: "cancelled", message: "Project changed" };
   sessionStorage.setItem(key, path);
   return project;
 }
 
-/** Refresh an open picker when the desktop adds or removes a remote recent. */
+/** Refresh an open picker when the open or recent projects change. */
 export function onPhoneProjectsChanged(refresh: () => void) {
   const off = listen("phone://recent-projects-changed", refresh);
   return () => void off.then((unlisten) => unlisten());
