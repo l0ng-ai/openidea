@@ -7,8 +7,9 @@
 import { Facet, StateEffect, StateField, type EditorState, type Extension, type RangeSet } from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, WidgetType, gutter, type ViewUpdate } from "@codemirror/view";
 import { isolateHistory } from "@codemirror/commands";
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, language as languageFacet, syntaxTree } from "@codemirror/language";
 import type { EditorDocContext } from "@/editor/api";
+import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 import { navigateTo } from "@/editor/lsp/navigation";
 import type { Location, Range } from "@/platform/ipc";
 import {
@@ -28,6 +29,10 @@ import styles from "./ColorPreview.module.css";
 const MAX_LINE = 2000;
 /** Swatches per line: fallback chains are a few names; longer lists would stretch the gutter. */
 const MAX_SWATCHES = 4;
+/** How long parsing a markup document for its colors may take (when a server reports colors, or it opens). */
+export const PARSE_BUDGET_MS = 200;
+/** Longer markup documents (in UTF-16 code units) keep sizing the gutter from the lines shown: their parse would delay opening. */
+const MAX_PARSED_DOC = 100_000;
 
 const names = new Map<string, boolean>();
 function isColorName(word: string): boolean {
@@ -296,7 +301,11 @@ const colorContext = Facet.define<EditorDocContext, EditorDocContext | null>({
 export const colorMarkers = Facet.define<(view: EditorView) => RangeSet<GutterMarker>>();
 
 class ColorSpacer extends GutterMarker {
-  constructor(readonly count: number) {
+  constructor(
+    readonly count: number,
+    /** The document wasn't counted because the colors were hidden. */
+    readonly hidden = false,
+  ) {
     super();
   }
   override toDOM() {
@@ -329,6 +338,33 @@ function swatchCount(view: EditorView, held: number): number {
   return held;
 }
 
+/** The text that makes a markup document worth parsing whole: a style element or attribute. */
+const STYLED = /<style(?![\w-])|(?:^|\s)style=/i;
+
+/**
+ * The most swatches on a line of a markup document with a style element or attribute, from a
+ * parse of all of it, so a style block below the visible lines doesn't widen the gutter once
+ * scrolled to (#10012). `null` for other documents, or when the parse doesn't finish in time.
+ */
+function docSwatches(state: EditorState): number | null {
+  const ctx = state.facet(colorContext);
+  // XML's parser has no style sheets: no literal there is a color.
+  if (
+    !ctx ||
+    !isMarkupLanguage(ctx.language) ||
+    ctx.language === "xml" ||
+    state.doc.length > MAX_PARSED_DOC ||
+    !gutterIconsOn(state, "colors")
+  )
+    return null;
+  if (!STYLED.test(state.doc.sliceString(0)) || !ensureSyntaxTree(state, state.doc.length, PARSE_BUDGET_MS))
+    return null;
+  let most = 0;
+  for (let line = 1; line <= state.doc.lines && most < MAX_SWATCHES; line++)
+    most = Math.max(most, lineSwatches(state, state.doc.line(line).from, ctx.language).length);
+  return most;
+}
+
 /**
  * In markup (HTML, Vue…) a literal counts only inside a style, which the syntax tree tells: the
  * background parse finishing after the editor opened changes the swatches of lines it reached.
@@ -341,7 +377,8 @@ function parsedFurther(update: ViewUpdate): boolean {
 export const colorGutter = gutter({
   class: `${styles.gutter} cm-openidea-gutter-colors`,
   markers: (view) => view.state.facet(colorMarkers).map((markers) => markers(view)),
-  initialSpacer: (view) => new ColorSpacer(swatchCount(view, 0)),
+  initialSpacer: (view) =>
+    new ColorSpacer(swatchCount(view, docSwatches(view.state) ?? 0), !gutterIconsOn(view.state, "colors")),
   updateSpacer: (previous, update) => {
     if (
       !update.docChanged &&
@@ -353,8 +390,16 @@ export const colorGutter = gutter({
     )
       return previous;
     const held = previous instanceof ColorSpacer ? previous.count : 0;
-    const count = swatchCount(update.view, held);
-    return count === held ? previous : new ColorSpacer(count);
+    const wasHidden = previous instanceof ColorSpacer && previous.hidden;
+    // Another language, its parser loaded or the colors shown again: count the whole document again.
+    const recount =
+      (wasHidden && gutterIconsOn(update.state, "colors")) ||
+      update.startState.facet(colorContext)?.language !== update.state.facet(colorContext)?.language ||
+      update.startState.facet(languageFacet) !== update.state.facet(languageFacet);
+    const doc = recount ? docSwatches(update.state) : null;
+    const hidden = recount ? !gutterIconsOn(update.state, "colors") : wasHidden;
+    const count = swatchCount(update.view, Math.max(held, doc ?? 0));
+    return count === held && hidden === wasHidden ? previous : new ColorSpacer(count, hidden);
   },
   lineMarker: (view, block) => {
     const ctx = view.state.facet(colorContext);
