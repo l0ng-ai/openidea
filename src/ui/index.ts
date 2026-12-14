@@ -6,6 +6,7 @@ export * from "./Mnemonic";
 export * from "./Tooltip";
 export * from "./Input";
 export * from "./Checkbox";
+export * from "./DependencyPicker";
 export * from "./ChoiceGroup";
 export * from "./Slider";
 export * from "./Select";
@@ -24,6 +25,7 @@ export {
   registerDropTarget,
   setDragRequiresAlt,
   startPointerDrag,
+  type DragData,
   type DragSession,
   type DropEdge,
 } from "./pointerDrag";

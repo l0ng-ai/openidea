@@ -17,6 +17,7 @@ import { isWebMode } from "./platform/webBridge";
 import { installMiddleClickPasteGuard, installWebKitClipboardGuard } from "./platform/webkitClipboard";
 import { installMacCmdInputGuard } from "./platform/webkitCmdInput";
 import { prefetchLazyComponents } from "./ui";
+import { installFullscreenEscapeGuard } from "./workbench/fullscreenEscape";
 import { installFullscreenDragGuard, installWindowDrag, trackFullscreen } from "./workbench/window-drag";
 
 export type Activate = () => void | (() => void);
@@ -80,6 +81,9 @@ export async function installCommonWindowBoot(): Promise<void> {
   installPointerFocus();
   installLinkClicks();
   installImeKeyGuard(window, { windowsEditorCommits: os === "windows" });
+  // Every window can enter full screen. After the IME guard, before any feature's key handlers: it
+  // wraps the Escape they see, while an IME's Escape stays the input method's.
+  installFullscreenEscapeGuard();
   installErrorLogging();
   installPageSwipeTracking(window);
 }

@@ -123,6 +123,7 @@ import {
 import { useGitDiffEntries } from "./gitDiffEntries";
 import { diffAnnotations } from "./diffAnnotations";
 import { setAllInOneDiff } from "./allInOneDiff";
+import { diffPlacementMenuItems } from "./diffPlacement";
 import { annotationsShown, blameSlot } from "./blame";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
@@ -1836,6 +1837,15 @@ function TwoPaneDiff({
   /** The viewer settings menu, under the toolbar's gear (`from`) or its start. */
   const showSettings = (from?: HTMLElement) => {
     const r = (from ?? toolbarRef.current)?.getBoundingClientRect();
+    const placementItems = diffPlacementMenuItems({
+      data: deletedOneSided ? input_ : data,
+      beforeOpenWindow: async () => {
+        await indexDoc?.save();
+        const synced = await Promise.all([attached?.a?.flushDraft() ?? true, attached?.b?.flushDraft() ?? true]);
+        return synced.every(Boolean);
+      },
+      onClose,
+    });
     showContextMenu({ x: r ? r.left + (from ? 0 : 8) : 120, y: r ? r.bottom : 120 }, [
       { kind: "header", label: "Viewer" },
       {
@@ -1900,6 +1910,7 @@ function TwoPaneDiff({
         disabled: viewMode !== "split" || fit,
         run: () => setOpts({ alignChanges: !opts.alignChanges }),
       },
+      ...(placementItems.length ? [{ kind: "separator" } as const, ...placementItems] : []),
       // A tab of one file of a change: show every file of it in one scrollable tab instead.
       ...(input_.chain && input_.chain.length > 1 && !input_.embedded && onClose
         ? [

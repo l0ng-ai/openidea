@@ -197,6 +197,13 @@ function attachDebuggerReady(config: RunConfig, show?: boolean): Promise<boolean
   });
 }
 
+// JDWP may announce another port during shutdown, even after the tab was closed or reused.
+function acceptingAttach(session: RunSession | null) {
+  if (session?.runId == null) return null;
+  const current = useRun.getState().sessions.find((s) => s.id === session.id);
+  return current?.runId === session.runId && current.status === "running" && !current.stopped ? current.runId : null;
+}
+
 /** Runs `config` with a JDWP agent and attaches the Java debugger to every JVM it starts. */
 export async function debugWithAgent(config: RunConfig, show?: boolean): Promise<boolean> {
   const pinned = needsPinnedPort(config) ? await call(commands.debugFreePort()).catch(() => null) : null;
@@ -204,13 +211,14 @@ export async function debugWithAgent(config: RunConfig, show?: boolean): Promise
   if (!agent) return false;
   if (!(await attachDebuggerReady(config, show))) return true;
   const launch = await withGradleDebugScript(agent);
-  let sessionId: string | null = null;
+  let session: RunSession | null = null;
   const waiting: number[] = [];
   const attached = new Set<number>();
   const attach = (port: number) => {
     if (attached.has(port)) return;
+    const runId = acceptingAttach(session);
+    if (runId == null) return;
     attached.add(port);
-    const runId = useRun.getState().sessions.find((s) => s.id === sessionId)?.runId ?? null;
     void executeAction("debug.attach", {
       name: config.name,
       // The application's module (a delegated run's working directory is the Gradle build).
@@ -222,7 +230,7 @@ export async function debugWithAgent(config: RunConfig, show?: boolean): Promise
       show,
     });
   };
-  const session = await startRun(config, undefined, undefined, {
+  session = await startRun(config, undefined, undefined, {
     launch,
     show,
     onLine: (line) => {
@@ -230,12 +238,11 @@ export async function debugWithAgent(config: RunConfig, show?: boolean): Promise
       // 30 s, which compiling and resolving dependencies before the tests can use up.
       const port = jdwpListeningPort(line) ?? (pinned !== null && isTestForkBanner(line) ? pinned : null);
       if (port === null) return;
-      if (sessionId) attach(port);
+      if (session) attach(port);
       else waiting.push(port);
     },
   });
   if (!session) return true;
-  sessionId = session.id;
   waiting.splice(0).forEach(attach);
   return true;
 }
@@ -254,13 +261,14 @@ export async function debugPluginJava(
   const target = parsePluginJavaDebug(config);
   if (!target) return null;
   if (!(await attachDebuggerReady(config, options.show))) return null;
-  let sessionId: string | null = null;
+  let session: RunSession | null = null;
   let attachedPort: number | null = null;
   const waiting: number[] = [];
   const attach = (port: number) => {
     if (attachedPort !== null) return;
+    const runId = acceptingAttach(session);
+    if (runId == null) return;
     attachedPort = port;
-    const runId = useRun.getState().sessions.find((s) => s.id === sessionId)?.runId ?? null;
     void executeAction("debug.attach", {
       name: config.name,
       module: config.module ?? config.cwd ?? "",
@@ -271,7 +279,7 @@ export async function debugPluginJava(
       show: options.show,
     });
   };
-  const session = await startRun(config, undefined, undefined, {
+  session = await startRun(config, undefined, undefined, {
     show: options.show,
     prepared: options.prepared,
     typePrepared: options.typePrepared,
@@ -279,12 +287,11 @@ export async function debugPluginJava(
     onLine: (line) => {
       const port = jdwpListeningPort(line);
       if (port === null) return;
-      if (sessionId) attach(port);
+      if (session) attach(port);
       else waiting.push(port);
     },
   });
   if (!session) return null;
-  sessionId = session.id;
   const detected = waiting.shift() ?? target.port;
   if (detected !== undefined) {
     attach(detected);

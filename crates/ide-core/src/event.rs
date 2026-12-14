@@ -139,6 +139,10 @@ pub enum IdeEvent {
         root: crate::IpcPath,
         trusted: bool,
     },
+    /// What the project's Android SDK is, or what it lacks, may have changed (Settings › Android).
+    AndroidSdkChanged {
+        root: crate::IpcPath,
+    },
     /// The project's direnv environment (`.envrc`) could not be loaded, or a file it is read
     /// from changed and it can be reloaded.
     Direnv {

@@ -12,6 +12,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, t
 import { AgentReply, MessageActions, ReplyActions } from "../AgentReply";
 import { CliSignInDialog } from "@/workbench/CliSignInDialog";
 import { Composer } from "../Composer";
+import { mobileImage, originalImages } from "../mobileImages";
 import { ImageStrip } from "../ImageStrip";
 import { ReferencedText } from "../ReferenceChip";
 import styles from "../Session.module.css";
@@ -301,7 +302,9 @@ function AgentErrorEntry({ task, message }: { task: RowTask; message: string }) 
     try {
       const original =
         (lastUser && submittedDraft(task.id, lastUser.text)) ??
-        (lastUser ? { text: lastUser.text, images: lastUser.images ?? [], files: [] } : undefined);
+        (lastUser
+          ? { text: lastUser.text, images: await originalImages(lastUser.images ?? []), files: [] }
+          : undefined);
       if (!fork) {
         if (original) await retrySubmittedDraft(task.id, original);
         return;
@@ -375,7 +378,7 @@ export function UserMessage({
   pending?: boolean;
 }) {
   const tx = useTx();
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<AgentImage[] | null>(null);
   const [editWidth, setEditWidth] = useState<number | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const swarm = useSwarm(useAgents((s) => s.tasks.get(task.id)?.swarm?.swarmId));
@@ -419,7 +422,8 @@ export function UserMessage({
   const startEditing = () => {
     const width = bubbleRef.current?.getBoundingClientRect().width ?? 0;
     setEditWidth(width > 0 ? width : null);
-    setEditing(true);
+    if (images.some(mobileImage)) void originalImages(images).then(setEditing, fail);
+    else setEditing(images);
   };
   // Images are listed after the files in `attachments` and shown as thumbnails instead.
   // Files mentioned in the text are chips there already.
@@ -487,12 +491,12 @@ export function UserMessage({
           task={task}
           turn={turn}
           initial={text}
-          initialImages={images}
+          initialImages={editing}
           initialWidth={editWidth}
           later={turn < turnCount - 1}
-          onCancel={() => setEditing(false)}
+          onCancel={() => setEditing(null)}
           onSend={async (nextText, nextImages, nextFiles) => {
-            if (await rerunFrom(task.id, turn, nextText, nextImages, undefined, nextFiles)) setEditing(false);
+            if (await rerunFrom(task.id, turn, nextText, nextImages, undefined, nextFiles)) setEditing(null);
           }}
         />
       ) : (

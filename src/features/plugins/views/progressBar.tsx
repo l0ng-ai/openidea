@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { evaluateWhen, useContextKeys } from "@/platform/context";
 import { useProject } from "@/platform/project";
-import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import {
   provideProgressRenderer,
   registerProgressSkin,
@@ -13,7 +12,7 @@ import {
 import { pluginsBackend } from "../backend";
 import { defineUiPoint } from "../projection";
 import { usePlugins } from "../store";
-import { FRAME_TAG, frameTheme, frameThemeMessage } from "./frame";
+import { FRAME_TAG, frameTheme, frameThemeMessage, useFrameThemeUpdates } from "./frame";
 import styles from "./progressBar.module.css";
 import { onViewMessage } from "./viewStore";
 
@@ -44,13 +43,12 @@ function ProgressFrame({
   const documentVersion = useRef(0);
   const documentPort = useRef<MessagePort | null>(null);
   const [ready, setReady] = useState(false);
-  const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
   const postTheme = useCallback(() => {
     const t = frameTheme();
     t.vars["--openidea-reduce-motion"] = document.documentElement.hasAttribute("data-reduce-motion") ? "1" : "0";
     frame.current?.contentWindow?.postMessage(frameThemeMessage(t), "*", []);
   }, []);
-  useEffect(postTheme, [theme, postTheme]);
+  useFrameThemeUpdates(postTheme);
   useLayoutEffect(() => () => documentPort.current?.close(), []);
 
   useLayoutEffect(() => {

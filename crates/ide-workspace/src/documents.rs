@@ -536,10 +536,9 @@ impl Documents {
         Ok(loaded.with_code_insight_limit(defaults.max_code_insight_bytes))
     }
 
-    pub fn load_file_as(&self, path: &Path, encoding: &str) -> IdeResult<ide_vfs::LoadedText> {
-        let defaults = self.file_defaults();
-        Self::load_as(path, encoding, defaults.native_to_ascii_for(path))
-            .map(|loaded| loaded.with_code_insight_limit(defaults.max_code_insight_bytes))
+    pub fn load_file_as(&self, path: &Path, encoding: &str, native_to_ascii: bool) -> IdeResult<ide_vfs::LoadedText> {
+        Self::load_as(path, encoding, native_to_ascii)
+            .map(|loaded| loaded.with_code_insight_limit(self.max_code_insight_bytes()))
     }
 
     /// Loads `path` as the settings say. `true`: decoded in the encoding chosen for this

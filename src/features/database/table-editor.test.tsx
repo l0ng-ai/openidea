@@ -2,10 +2,12 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbDriver, DbTablePage } from "@/platform/ipc";
 import { MessagesHost } from "@/workbench/messages";
-import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { getAction, isActionEnabled } from "@/platform/actions";
+import { activate } from "./index";
+import { installKeyboardDispatcher, shortcutLabel, useKeymap } from "@/platform/keymap";
 import { activeCellGrid, installCellActions } from "./cellActions";
 import { getContext } from "@/platform/context";
-import { ContextMenuHost } from "@/ui";
+import { ContextMenuHost, useContextMenuStore } from "@/ui";
 import { TableEditor, _resetTableViewStates } from "./TableEditor";
 import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
 import { tableInput } from "./tableInput";
@@ -27,6 +29,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...actual.commands,
       cancelRequest: vi.fn().mockResolvedValue({ status: "ok", data: null }),
+      dbConsolesDir: async () => ({ status: "ok", data: "/data/consoles/db" }),
       dbTablePage: backend.page,
       dbCatalogTablePage: backend.catalogPage,
       dbApplyEdits: backend.applyEdits,
@@ -34,15 +37,22 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
-vi.mock("./store", () => ({
-  sourceById: () => ({ driver: backend.driver, readOnly: false }),
-  withConnection: (_id: string, run: () => unknown) => run(),
-  openDialog: vi.fn(),
-  openDdl: backend.openDdl,
-  prefetchDdl: vi.fn(),
-  loadCompletion: vi.fn(),
-  useDatabase: { getState: () => ({ completion: backend.completion }) },
-}));
+vi.mock("./store", async (original) => {
+  const actual = await original<typeof import("./store")>();
+  return {
+    ...actual,
+    sourceById: () => ({ driver: backend.driver, readOnly: false }),
+    withConnection: (_id: string, run: () => unknown) => run(),
+    openDialog: vi.fn(),
+    openDdl: backend.openDdl,
+    prefetchDdl: vi.fn(),
+    loadCompletion: vi.fn(),
+    useDatabase: {
+      ...actual.useDatabase,
+      getState: () => ({ ...actual.useDatabase.getState(), completion: backend.completion }),
+    },
+  };
+});
 
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
@@ -596,5 +606,69 @@ describe("go to related rows (#9089)", () => {
       render(<TableEditor input={tableInput("source", "public", "customers")} />);
     });
     expect(backend.page.mock.calls[0]![4]).toBe("id = 42");
+  });
+
+  it("opens related rows at the selected cell with the assigned shortcut and navigates by keyboard", async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({ status: "ok", data: orders });
+    const openInput = vi.fn(() => Promise.resolve());
+    provideEditorService({ openInput } as unknown as EditorService);
+    const previous = useKeymap.getState().overrides;
+    const deactivate = activate();
+    const uninstall = installKeyboardDispatcher();
+    const id = "db.goToRelatedRows";
+    try {
+      useKeymap.setState({ overrides: { ...previous, [id]: ["Alt+Shift+G"] } });
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "orders")} />
+          <ContextMenuHost />
+        </>,
+      );
+      const cell = await screen.findByRole("gridcell", { name: "42" });
+      const grid = screen.getByRole("grid");
+      const action = getAction(id);
+      expect(action?.title).toBe("Go to Related Rows");
+      expect(isActionEnabled(action!)).toBe(false);
+      vi.spyOn(cell, "getBoundingClientRect").mockReturnValue(new DOMRect(123, 25, 55, 20));
+      fireEvent.mouseDown(cell, { button: 0 });
+      expect(isActionEnabled(action!)).toBe(true);
+      // A virtualized selection can scroll out of the rendered rows.
+      cell.removeAttribute("aria-selected");
+      expect(isActionEnabled(action!)).toBe(false);
+      cell.setAttribute("aria-selected", "true");
+      fireEvent.keyDown(grid, { key: "G", code: "KeyG", altKey: true, shiftKey: true });
+      expect(useContextMenuStore.getState().menu).toMatchObject({ x: 123, y: 45 });
+      const item = await screen.findByRole("menuitem", { name: "customers (id)" });
+      expect(item).toHaveFocus();
+      await act(async () => fireEvent.keyDown(item, { key: "Enter" }));
+      expect(openInput).toHaveBeenCalledWith(tableInput("source", "public", "customers"), { focus: true });
+      fireEvent.contextMenu(cell);
+      const submenu = screen.getByRole("menuitem", { name: /Go to Related Rows/ });
+      expect(submenu).toHaveTextContent(shortcutLabel(id)!);
+      fireEvent.keyDown(submenu, { key: "Escape" });
+    } finally {
+      uninstall();
+      deactivate();
+      useKeymap.setState({ overrides: previous });
+    }
+  });
+
+  it("does not offer a keyboard popup when every foreign key is null", async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({
+      status: "ok",
+      data: { ...orders, result: { ...orders.result, rows: [["7", null]] } },
+    });
+    const uninstall = installTableEditorFocus();
+    try {
+      render(<TableEditor input={tableInput("source", "public", "orders")} />);
+      fireEvent.mouseDown(await screen.findByRole("gridcell", { name: "7" }), { button: 0 });
+      const command = activeTableEditor()!.commands!.relatedRows!;
+      expect(command.enabled([])).toBe(false);
+      expect(command.enabled([0])).toBe(false);
+    } finally {
+      uninstall();
+    }
   });
 });

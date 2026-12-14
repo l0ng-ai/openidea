@@ -40,7 +40,7 @@ pub struct FileMatch {
     /// Path relative to the project root, as displayed.
     pub rel_path: String,
     pub score: u32,
-    /// Matched char indices within `rel_path`.
+    /// Matched UTF-16 indices within `rel_path`.
     pub indices: MatchIndices,
 }
 
@@ -60,7 +60,7 @@ pub struct SymbolMatch {
     #[specta(optional)]
     pub flavor: Option<ide_core::TypeFlavor>,
     pub score: u32,
-    /// Matched char indices within `name`.
+    /// Matched UTF-16 indices within `name`.
     pub indices: MatchIndices,
 }
 

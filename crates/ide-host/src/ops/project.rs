@@ -106,6 +106,14 @@ pub fn project_current(host: &Host, window: &str) -> Option<ProjectInfo> {
     host.project(window).ok().filter(|p| !p.light).map(|p| info(&p))
 }
 
+/// Whether another window (a desktop window, a paired phone) shows this window's project too:
+/// leaving it then stops none of its processes or agent tasks.
+#[command(trust = always)]
+pub fn project_shared(host: &Host, window: &str) -> bool {
+    let owner = host.owner_window(window);
+    host.project(window).is_ok_and(|p| p.views.windows().iter().any(|w| w != owner))
+}
+
 #[command(trust = always, desktop_body = spawn)]
 pub fn close_project(host: &Host, window: &str) {
     host.close_project(window);
@@ -458,6 +466,15 @@ pub fn set_settings(
             value = serde_json::json!(ide_build::maven::normalize_linked_poms(&project.root, &poms));
         }
     }
+    // Each project's selected Android build variants before the write: a global value changes only
+    // the projects that don't override it.
+    let variants_before: Vec<(std::path::PathBuf, std::collections::BTreeMap<String, String>)> =
+        if crate::android_env::affects_setting(key, "languages.android.buildVariants") {
+            let projects = if project_scope { current.iter().cloned().collect() } else { host.projects() };
+            projects.iter().map(|p| (p.root.clone(), p.settings.effective().languages.android.build_variants)).collect()
+        } else {
+            Vec::new()
+        };
     let settings = match &current {
         Some(p) if project_scope => p.settings.set(scope, key, value)?,
         Some(p) => {
@@ -539,6 +556,23 @@ pub fn set_settings(
             host.runtime.spawn(async move { crate::xcode_env::apply_and_restart(&project).await });
         }
     }
+    // A trusted project's Android SDK reaches its children through the project environment; a new
+    // build variant changes the source sets kotlin-lsp / jdtls import.
+    if crate::android_env::is_sdk_key(key) || !variants_before.is_empty() {
+        for project in affected() {
+            let before = variants_before.iter().find(|(root, _)| *root == project.root).map(|(_, v)| v.clone());
+            let key = key.to_owned();
+            host.runtime.spawn(async move {
+                let changed = before.is_some_and(|before| {
+                    let after = project.settings.reload().languages.android.build_variants;
+                    crate::android_env::variants_changed(&key, Some(&before), &after)
+                });
+                if crate::android_env::apply(&project) || changed {
+                    crate::android_env::restart_servers(&project).await;
+                }
+            });
+        }
+    }
     // `flutter daemon` and DevTools run on the Flutter SDK; the next request starts DevTools again.
     if ["languages", "languages.flutter", "languages.flutter.sdk"].contains(&key) {
         for project in affected() {
@@ -574,6 +608,9 @@ pub fn set_settings(
         || key.starts_with("editor.codeStyle.")
         || key == "editor.inlay"
         || key.starts_with("editor.inlay.")
+        // The project encoding is java-analyzer's `encoding`.
+        || key == "editor.encodings"
+        || key == "editor.encodings.project"
         || key == "inspections"
         || key.starts_with("inspections.")
         || key == "files"
@@ -610,21 +647,34 @@ pub fn set_settings(
         || "languages.java.maven.autoDiscover".starts_with(key)
         || "languages.java.maven.unlinkedProjects".starts_with(key)
         || "languages.java.maven.linkedProjects".starts_with(key)
-        || "languages.java.gradle.linkedProjects".starts_with(key);
+        || "languages.java.gradle.linkedProjects".starts_with(key)
+        // The selected Android build variants decide which source sets are roots.
+        || crate::android_env::affects_setting(key, "languages.android.buildVariants");
     // Content roots and excludes (files.exclude, ignored names, excluded folders) reach the
     // index and the watchers without reopening the project (the rescan runs in the background).
     if roots_changed || key == "files" || key.starts_with("files.") {
-        let mut affected = affected();
-        // A workspace open in another window may hold this project: its excluded folders apply there.
-        if roots_changed
-            && project_scope
-            && let Some(own) = &current
-        {
-            affected.extend(host.projects().into_iter().filter(|p| p.member_excludes.read().contains_key(&own.root)));
-        }
+        let affected = affected();
+        // A workspace open in another window may hold this project: its excluded folders apply there,
+        // and that window hears of it only through this event (as when a member is attached).
+        let holders: Vec<_> = match &current {
+            Some(own) if roots_changed && project_scope => {
+                host.projects().into_iter().filter(|p| p.member_excludes.read().contains_key(&own.root)).collect()
+            }
+            _ => Vec::new(),
+        };
+        // A global value reaches every project, and no project's settings_set answer reports it.
+        let notify = roots_changed && !project_scope;
         host.runtime.spawn_blocking(move || {
             for project in affected {
                 project.refresh_index_scope();
+                if notify {
+                    project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+                }
+            }
+            for project in holders {
+                project.invalidate_scans();
+                project.refresh_index_scope();
+                project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
             }
         });
     }
@@ -739,6 +789,7 @@ ide_command::domain!(
     open_project,
     project_current,
     project_roots,
+    project_shared,
     project_trust_list,
     project_trust_remove_location,
     project_trust_set,

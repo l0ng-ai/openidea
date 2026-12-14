@@ -130,7 +130,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "scala",
         language: tree_sitter_scala::LANGUAGE,
         outline: outline!("scala"),
-        highlights: None,
+        highlights: Some(Highlights { query: tree_sitter_scala::HIGHLIGHTS_QUERY, first_wins: false }),
         fold_nodes: &["string"],
         fold_bodies: &["indented_block", "template_body"],
         imports: &["import_declaration"],

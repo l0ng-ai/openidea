@@ -17,7 +17,8 @@ export type TableCommand =
   | "exportData"
   | "deleteRows"
   | "restoreRows"
-  | "revertRows";
+  | "revertRows"
+  | "relatedRows";
 
 export interface TableCommandHandler {
   enabled(rows: number[]): boolean;
