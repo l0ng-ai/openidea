@@ -95,8 +95,10 @@ impl Project {
     async fn sync(&self) {
         let (request, channel) = (RequestId(1), ops::Channel::new(|_| {}));
         let tool = ide_build::BuildTool::Gradle;
-        let model =
-            ops::build::build_sync(&self.host, WINDOW, tool, request, false, vec![], None, channel).await.unwrap();
+        let model = ops::build::build_sync(&self.host, WINDOW, tool, request, false, vec![], None, channel, false)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(model.gradle[0].sync_error, None);
     }
 
