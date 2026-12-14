@@ -5,6 +5,7 @@
   "Show": "Show",
   "Sort": "Sort",
   "Spring request mappings": "Spring request mappings",
+  "Recursive call": "Recursive call",
   "The program is no longer paused at the evaluation frame": "The program is no longer paused at the evaluation frame",
   "java-analyzer can assign fields and array elements only in the stopped thread's top frame": "java-analyzer can assign fields and array elements only in the stopped thread's top frame",
   "Cannot find writable variable `{name}` in this frame": "Cannot find writable variable `{name}` in this frame",
