@@ -377,6 +377,26 @@ describe("Add Python Interpreter", () => {
     await waitFor(() => expect(useSdks.getState().byKind.python?.some((s) => s.path === OUTSIDE.path)).toBe(true));
   });
 
+  it("registers a supported Python executable selected from a file picker", async () => {
+    const executable = "C:\\Python312\\python.exe";
+    const selected: Sdk = { ...SYSTEM, path: executable, name: "Python 3.12", home: "C:\\Python312" };
+    mocks.interpreter.mockResolvedValue(ok(selected));
+    mocks.choosePath.mockResolvedValue(executable);
+    const onAdded = open();
+    fireEvent.click(screen.getByRole("radio", { name: "Existing environment" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select Python Executable" }));
+    await waitFor(() => expect(mocks.interpreter).toHaveBeenCalledWith(executable));
+    expect(mocks.choosePath).toHaveBeenCalledWith({
+      directory: false,
+      multiple: false,
+      title: "Select Python Executable",
+      defaultPath: "/project",
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Interpreter" })).toHaveTextContent(executable));
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith(executable));
+  });
+
   it.each([
     ["/project/.venv", "/project/.venv/bin/python"],
     ["C:\\project\\.venv", "C:\\project\\.venv\\Scripts\\python.exe"],

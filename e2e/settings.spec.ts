@@ -94,6 +94,57 @@ test("Add Python Interpreter keeps environment labels and fields inside their ro
   }
 });
 
+test("Add Python Interpreter offers a file picker for an existing executable", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(() => {
+    window.__ipc.handlers.settings_get_global = () => ({});
+    window.__ipc.handlers.settings_get = () => ({});
+    window.__ipc.handlers.cancel_request = () => null;
+    window.__ipc.handlers.sdk_detect = ({ kind }) =>
+      kind === "python"
+        ? [
+            {
+              path: "C:/Python312/python.exe",
+              name: "Python 3.12",
+              version: "3.12.2",
+              source: "system",
+              home: "C:/Python312",
+              extra: null,
+            },
+          ]
+        : [];
+    window.__ipc.handlers.sdk_python_hatch_envs = () => [];
+    window.__ipc.handlers.wsl_distros = () => [];
+    window.__ipc.handlers.window_open_settings = () => {
+      throw { kind: "unavailable", message: "separate settings window disabled in browser test", detail: null };
+    };
+    window.__ipc.handlers["plugin:dialog|open"] = () => "C:\\Python312\\python.exe";
+  });
+  await page.keyboard.press("Meta+,");
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("textbox", { name: "Search settings" }).fill("Python Interpreter");
+  await settings
+    .getByRole("tree", { name: "Settings pages" })
+    .getByRole("treeitem", { name: "Dependencies", exact: true })
+    .click();
+  await settings.getByRole("button", { name: /Add Interpreter/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Add Python Interpreter", exact: true });
+  await dialog.getByRole("radio", { name: "Existing environment" }).click();
+  const selectFile = dialog.getByRole("button", { name: "Select Python Executable", exact: true });
+  await expect(selectFile).toBeVisible();
+  await selectFile.click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.__ipc.calls.some(
+          (call) =>
+            call.cmd === "plugin:dialog|open" && (call.args.options as { directory?: boolean }).directory === false,
+        ),
+      ),
+    )
+    .toBe(true);
+});
+
 test("Project Structure keeps edits across repeated shortcuts and applies them", async ({ workbench: page }) => {
   await page.keyboard.press("Meta+;");
   const dialog = page.getByRole("dialog", { name: "Project Structure", exact: true });
