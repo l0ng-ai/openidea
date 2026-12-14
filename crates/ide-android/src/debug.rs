@@ -66,9 +66,17 @@ fn package_state(dumpsys: &str, app: &str) -> (bool, bool) {
     (installed, debuggable)
 }
 
+fn shell_arg(arg: &str) -> String {
+    crate::run::shell_line(&[arg.to_owned()])
+}
+
 /// Fails unless `app` is installed on the device and debuggable (a release build isn't).
 fn check_debuggable(exe: &Path, serial: &str, app: &str, cancel: &CancellationToken) -> IdeResult<()> {
-    let dumpsys = call(exe, serial, &["shell", "dumpsys", "package", app], cancel)?;
+    if app.is_empty() || app.starts_with('-') {
+        return Err(IdeError::invalid(format!("'{app}' is not an Android application id")));
+    }
+    let quoted_app = shell_arg(app);
+    let dumpsys = call(exe, serial, &["shell", "dumpsys", "package", &quoted_app], cancel)?;
     match package_state(&dumpsys, app) {
         (false, _) => {
             Err(IdeError::not_found(format!("{app} is not installed on {serial}: build and install it first")))
@@ -233,10 +241,15 @@ pub fn start_with(
     cancel: &CancellationToken,
 ) -> IdeResult<AndroidDebugTarget> {
     check_debuggable(exe, serial, app, cancel)?;
+    let quoted_app = shell_arg(app);
     if let Some(activity) = activity {
+        if activity.is_empty() || activity.starts_with('-') {
+            return Err(IdeError::invalid(format!("'{activity}' is not an Android activity name")));
+        }
         let component = format!("{app}/{activity}");
+        let quoted_component = shell_arg(&component);
         // -S stops a running instance first, so the process found next is the one waiting for us.
-        let out = call(exe, serial, &["shell", "am", "start", "-D", "-S", "-n", &component], cancel)?;
+        let out = call(exe, serial, &["shell", "am", "start", "-D", "-S", "-n", &quoted_component], cancel)?;
         if let Some(e) = start_error(&out) {
             return Err(IdeError::unavailable(format!("am start {component} failed: {e}")));
         }
@@ -251,7 +264,7 @@ pub fn start_with(
         Ok(target) => started().push((serial.to_owned(), app.to_owned(), target.clone())),
         Err(_) if activity.is_some() => {
             // Left alone it would wait for a debugger forever.
-            let _ = call(exe, serial, &["shell", "am", "force-stop", app], &CancellationToken::new());
+            let _ = call(exe, serial, &["shell", "am", "force-stop", &quoted_app], &CancellationToken::new());
         }
         Err(_) => {}
     }
@@ -273,7 +286,8 @@ pub fn stop_with(exe: &Path, serial: &str, app: &str, port: u16) {
     let port = format!("tcp:{}", target.port);
     let _ = call(exe, serial, &["forward", "--remove", &port], &cancel);
     if target.launched {
-        let _ = call(exe, serial, &["shell", "am", "force-stop", app], &cancel);
+        let quoted_app = shell_arg(app);
+        let _ = call(exe, serial, &["shell", "am", "force-stop", &quoted_app], &cancel);
     }
 }
 
@@ -587,6 +601,34 @@ esac"#;
             )
             .unwrap_err();
             assert!(e.message.contains("failed on emulator-5554: wrong device"), "{}", e.message);
+        }
+
+        #[test]
+        fn shell_metacharacters_are_quoted_and_invalid_names_rejected() {
+            let f = fake(HAPPY);
+            let e = start_with(
+                &f.exe,
+                SERIAL,
+                "-bad",
+                Some(".MainActivity"),
+                None,
+                false,
+                Duration::from_secs(1),
+                &CancellationToken::new(),
+            )
+            .unwrap_err();
+            assert_eq!(e.kind, ide_core::error::ErrorKind::InvalidInput);
+            assert!(f.calls().is_empty());
+
+            let e = f.start(Some("-bad"), None, &CancellationToken::new()).unwrap_err();
+            assert_eq!(e.kind, ide_core::error::ErrorKind::InvalidInput);
+
+            let _ = f.start(Some("com.example.Outer$Inner"), None, &CancellationToken::new()).unwrap();
+            assert!(
+                f.calls().contains(&format!("-s {SERIAL} shell am start -D -S -n '{APP}/com.example.Outer$Inner'")),
+                "{:?}",
+                f.calls()
+            );
         }
     }
 }

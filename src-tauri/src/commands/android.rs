@@ -124,8 +124,10 @@ pub async fn android_uninstall(serial: String, application_id: String) -> IdeRes
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub async fn android_debug_start(
     state: State<'_, AppState>,
+    window: WebviewWindow,
     request: RequestId,
     serial: String,
     application_id: String,
@@ -134,8 +136,8 @@ pub async fn android_debug_start(
     stop_app: bool,
 ) -> IdeResult<AndroidDebugTarget> {
     let cancel = state.begin_request(request);
-    let result = blocking(move || {
-        ide_android::debug_start(&serial, &application_id, activity.as_deref(), pid, stop_app, &cancel)
+    let result = with_sdk(&state, &window, move |sdk| {
+        ide_android::debug_start(sdk, &serial, &application_id, activity.as_deref(), pid, stop_app, &cancel)
     })
     .await;
     state.end_request(request);
@@ -148,8 +150,14 @@ pub async fn android_debug_start(
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
-pub async fn android_debug_stop(serial: String, application_id: String, port: u16) -> IdeResult<()> {
-    blocking(move || ide_android::debug_stop(&serial, &application_id, port)).await
+pub async fn android_debug_stop(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    serial: String,
+    application_id: String,
+    port: u16,
+) -> IdeResult<()> {
+    with_sdk(&state, &window, move |sdk| ide_android::debug_stop(sdk, &serial, &application_id, port)).await
 }
 
 /// Booted iOS Simulators; always empty off macOS.

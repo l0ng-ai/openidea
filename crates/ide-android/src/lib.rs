@@ -387,6 +387,7 @@ pub fn pair_wifi(sdk: Option<&Path>, pairing_address: &str, code: &str, address:
 /// Gets app `app` on `serial` ready for a JDWP debugger: started waiting for one when `activity`
 /// is given, else the running process (`pid`, or the one named `app`); see [`debug`].
 pub fn debug_start(
+    sdk: Option<&Path>,
     serial: &str,
     app: &str,
     activity: Option<&str>,
@@ -394,13 +395,13 @@ pub fn debug_start(
     stop_app: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<AndroidDebugTarget> {
-    debug::start_with(&executable()?, serial, app, activity, pid, stop_app, debug::WAIT, cancel)
+    debug::start_with(&adb_in(sdk)?, serial, app, activity, pid, stop_app, debug::WAIT, cancel)
 }
 
 /// Ends what [`debug_start`] set up for `app` on `serial` at `port`: the port forward, and the app
 /// when it was started for the session. Does nothing for a session it didn't set up.
-pub fn debug_stop(serial: &str, app: &str, port: u16) -> IdeResult<()> {
-    debug::stop_with(&executable()?, serial, app, port);
+pub fn debug_stop(sdk: Option<&Path>, serial: &str, app: &str, port: u16) -> IdeResult<()> {
+    debug::stop_with(&adb_in(sdk)?, serial, app, port);
     Ok(())
 }
 
