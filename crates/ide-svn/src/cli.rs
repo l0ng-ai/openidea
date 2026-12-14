@@ -857,6 +857,12 @@ pub fn is_login_required(error: &IdeError) -> bool {
     error.message.starts_with(LOGIN_REQUIRED)
 }
 
+/// True when `-r` was asked of a path added here and not committed yet (E195002): it has no
+/// history to follow back. Not [`is_absent`]: the repository may have the path.
+pub(crate) fn not_committed(error: &IdeError) -> bool {
+    error.message.contains("E195002")
+}
+
 /// True for "that path is not there" (as opposed to a missing `svn`).
 pub(crate) fn is_absent(error: &IdeError) -> bool {
     error.kind == ErrorKind::NotFound && error.data.is_none()
