@@ -629,6 +629,8 @@ export function CloneDialog({
                 <T>URL:</T>
               </label>
               <div ref={urlField} className={styles.comboField}>
+                {/* The Clone button lives outside this multi-field form. Give Enter a native submit target. */}
+                <button type="submit" hidden disabled={!!invalid || busy} />
                 <Input
                   id="vcs-clone-url"
                   data-autofocus

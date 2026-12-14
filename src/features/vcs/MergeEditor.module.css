@@ -122,6 +122,10 @@
   width: var(--merge-band-width);
   background: var(--bg-app);
 }
+/* The whole band is draggable. The shared hairline handle's extra hit area covers the scrollbar. */
+.paneGroup .divider[data-separator]::after {
+  inset: 0;
+}
 .divider[data-separator]:is([data-separator="hover"], [data-separator="active"]) {
   background: var(--bg-toolbar-hover);
 }
