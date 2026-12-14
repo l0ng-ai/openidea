@@ -189,6 +189,27 @@ describe("customEditors layout = tabs", () => {
     expect(screen.queryByTestId("custom-preview-Dependency Analyzer")).toBeNull();
     expect(screen.getByTestId("source-hidden-tab-1").textContent).toBe("false");
 
+    // Closing tab-1 in useTabs prunes its stale activeByTab entry.
+    act(() => {
+      expect(revealCustomEditorTab("maven-helper", "dependency-analyzer")).toBe(true);
+    });
+    expect(screen.getByTestId("source-hidden-tab-1").textContent).toBe("true");
+    act(() => {
+      useTabs.setState({
+        activePane: "pane-1",
+        panes: {
+          "pane-1": {
+            id: "pane-1",
+            active: null,
+            mru: [],
+            tabs: [],
+          },
+        },
+      });
+    });
+    expect(screen.queryByTestId("custom-preview-Dependency Analyzer")).toBeNull();
+    expect(screen.getByTestId("source-hidden-tab-1").textContent).toBe("false");
+
     // Disposing all layout="tabs" contributions removes the shared wrapper cleanly.
     act(() => {
       clearUiContributions();

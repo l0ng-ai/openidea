@@ -165,9 +165,37 @@ const useBottomTabs = create<{ activeByTab: Record<string, string> }>(() => ({ a
 
 const TABS_WRAPPER_ID = "plugin.customEditorTabs";
 let disposeTabsWrapper: (() => void) | null = null;
+let unsubscribeTabsPrune: (() => void) | null = null;
 
 function setBottomTab(tabId: string, active: string) {
-  useBottomTabs.setState((s) => ({ activeByTab: { ...s.activeByTab, [tabId]: active } }));
+  useBottomTabs.setState((s) => {
+    const current = s.activeByTab[tabId];
+    if (active === "text") {
+      if (current === undefined) return s;
+      const next = { ...s.activeByTab };
+      delete next[tabId];
+      return { activeByTab: next };
+    }
+    if (current === active) return s;
+    return { activeByTab: { ...s.activeByTab, [tabId]: active } };
+  });
+}
+
+function pruneClosedBottomTabs(panes: ReturnType<typeof useTabs.getState>["panes"]) {
+  const { activeByTab } = useBottomTabs.getState();
+  const keys = Object.keys(activeByTab);
+  if (keys.length === 0) return;
+  const live = new Set<string>();
+  for (const pane of Object.values(panes)) {
+    for (const tab of pane.tabs) live.add(tab.id);
+  }
+  let changed = false;
+  const next: Record<string, string> = {};
+  for (const id of keys) {
+    if (live.has(id)) next[id] = activeByTab[id]!;
+    else changed = true;
+  }
+  if (changed) useBottomTabs.setState({ activeByTab: next });
 }
 
 function tabsMatchesPath(path: string): boolean {
@@ -232,6 +260,9 @@ export function registerTabsCustomEditor(
       component: PluginTabsEditorLayout,
       useSourceHidden: usePluginTabsSourceHidden,
     });
+    unsubscribeTabsPrune = useTabs.subscribe((state, prev) => {
+      if (state.panes !== prev.panes) pruneClosedBottomTabs(state.panes);
+    });
   }
   return () => {
     if (disposed) return;
@@ -240,6 +271,8 @@ export function registerTabsCustomEditor(
     if (useTabsEditors.getState().entries.length === 0) {
       disposeTabsWrapper?.();
       disposeTabsWrapper = null;
+      unsubscribeTabsPrune?.();
+      unsubscribeTabsPrune = null;
       useBottomTabs.setState({ activeByTab: {} });
     }
   };
