@@ -7281,5 +7281,10 @@
   "Show all modules": "Show all modules",
   "Cannot copy the URL": "Cannot copy the URL",
   "No Spring request mapping at the caret": "No Spring request mapping at the caret",
-  "Generate Request in HTTP Client": "Generate Request in HTTP Client"
+  "Generate Request in HTTP Client": "Generate Request in HTTP Client",
+  "All configurations from {file} are already imported": "All configurations from {file} are already imported",
+  "1 configuration is already in this list.": "1 configuration is already in this list.",
+  "{existingCount} configurations are already in this list.": "{existingCount} configurations are already in this list.",
+  "No run configurations found in {file}": "No run configurations found in {file}",
+  "No new run configurations from {file}": "No new run configurations from {file}"
 }

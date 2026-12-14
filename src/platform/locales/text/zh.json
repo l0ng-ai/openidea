@@ -4989,7 +4989,6 @@
   "Import from .vscode/launch.json": "从 .vscode/launch.json 导入",
   "Import Run Configurations from .vscode/launch.json": "从 .vscode/launch.json 导入运行配置",
   "Cannot import run configurations": "无法导入运行配置",
-  "No run configurations imported from {file}": "未从 {file} 导入任何运行配置",
   "Imported {n} run configuration from {file}": "已从 {file} 导入 {n} 个运行配置",
   "Imported {n} run configurations from {file}": "已从 {file} 导入 {n} 个运行配置",
   "Skipped '{name}': {reason}": "已跳过 '{name}'：{reason}",
@@ -14102,5 +14101,10 @@
   "Copy Full URL": "复制完整 URL",
   "Show All Endpoints of Module": "显示模块的所有端点",
   "Show all modules": "显示所有模块",
-  "Cannot copy the URL": "无法复制 URL"
+  "Cannot copy the URL": "无法复制 URL",
+  "All configurations from {file} are already imported": "已导入 {file} 中的所有配置",
+  "1 configuration is already in this list.": "列表中已有 1 个配置。",
+  "{existingCount} configurations are already in this list.": "列表中已有 {existingCount} 个配置。",
+  "No run configurations found in {file}": "在 {file} 中未找到运行配置",
+  "No new run configurations from {file}": "没有来自 {file} 的新运行配置"
 }

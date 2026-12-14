@@ -3044,7 +3044,6 @@
   "Import from .vscode/launch.json": ".vscode/launch.json에서 가져오기",
   "Import Run Configurations from .vscode/launch.json": ".vscode/launch.json에서 실행 구성 가져오기",
   "Cannot import run configurations": "실행 구성을 가져올 수 없습니다",
-  "No run configurations imported from {file}": "{file}에서 가져온 실행 구성이 없습니다",
   "Imported {n} run configuration from {file}": "{file}에서 실행 구성 {n}개를 가져왔습니다",
   "Imported {n} run configurations from {file}": "{file}에서 실행 구성 {n}개를 가져왔습니다",
   "Skipped '{name}': {reason}": "'{name}' 건너뜀: {reason}",

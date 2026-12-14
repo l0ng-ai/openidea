@@ -5622,7 +5622,6 @@
   "Import from .vscode/launch.json": ".vscode/launch.json Dosyasından İçe Aktar",
   "Import Run Configurations from .vscode/launch.json": ".vscode/launch.json Dosyasından Çalıştırma Yapılandırmalarını İçe Aktar",
   "Cannot import run configurations": "Çalıştırma yapılandırmaları içe aktarılamıyor",
-  "No run configurations imported from {file}": "{file} dosyasından içe aktarılan çalıştırma yapılandırması yok",
   "Imported {n} run configuration from {file}": "{file} dosyasından {n} çalıştırma yapılandırması içe aktarıldı",
   "Imported {n} run configurations from {file}": "{file} dosyasından {n} çalıştırma yapılandırması içe aktarıldı",
   "Skipped '{name}': {reason}": "'{name}' atlandı: {reason}",
