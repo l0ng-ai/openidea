@@ -1183,7 +1183,7 @@ export const commands = {
 	httpHistoryClear: () => typedError<null, IdeError>(__TAURI_INVOKE("http_history_clear")),
 	httpHistoryGet: (id: string) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_history_get", { id })),
 	/**  The requests of an `.http` file (gutter run icons, Run All). */
-	httpRequests: (text: string) => __TAURI_INVOKE<HttpRequestBlock[]>("http_requests", { text }),
+	httpRequests: (text: string) => typedError<HttpRequestBlock[], IdeError>(__TAURI_INVOKE("http_requests", { text })),
 	/**
 	 *  Where `{{name}}` is defined in the environment files that apply to request file `path`
 	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
@@ -12061,6 +12061,11 @@ export type HttpExchange_Deserialize = {
 	 *  or when reading history written before scripts existed.
 	 */
 	script?: HttpScriptResult | null,
+	/**
+	 *  Pre-request script logs. Absent when the request had no pre-request script,
+	 *  or when reading history written before the field existed.
+	 */
+	preScript?: HttpPreScriptResult | null,
 };
 
 /**  One request with its outcome. */
@@ -12073,6 +12078,11 @@ export type HttpExchange_Serialize = {
 	 *  or when reading history written before scripts existed.
 	 */
 	script?: HttpScriptResult | null,
+	/**
+	 *  Pre-request script logs. Absent when the request had no pre-request script,
+	 *  or when reading history written before the field existed.
+	 */
+	preScript?: HttpPreScriptResult | null,
 };
 
 export type HttpHistoryEntry = {
@@ -12088,6 +12098,14 @@ export type HttpHistoryEntry = {
 	/**  The `.http` file the request came from. */
 	file: IpcPath | null,
 	error: string | null,
+};
+
+/**
+ *  Logs from the pre-request scripts of one request. No tests and no error:
+ *  a script error prevents the request from being sent.
+ */
+export type HttpPreScriptResult = {
+	logs: string[],
 };
 
 /**  One request of a file, as shown by the gutter and the Run All list. */
