@@ -73,7 +73,8 @@ function useCaretSymbols(path: string | null, outline: readonly OutlineItem[] | 
   return useEditorStatus(
     useShallow((s) => {
       const st = s.status;
-      if (!st || st.path !== path) return null;
+      // The active editor may show the file under another spelling of its path (a symlink).
+      if (!st || (st.path !== path && (!path || useDocMeta.getState()[path]?.doc !== st.doc))) return null;
       return outline ? symbolChain(outline, st.line, st.col) : NO_SYMBOLS;
     }),
   );
@@ -400,7 +401,8 @@ export function CodeBreadcrumbs({
   const language = useDocMeta((s) => s[path]?.language);
   const outline = useOutline((s) => s[path]);
   const [popup, setPopup] = useState<{ nav: NavSegment; anchor: HTMLElement } | null>(null);
-  let chain = useCaretSymbols(path, outline);
+  const activeTab = useTabs((s) => s.panes[s.activePane]?.active);
+  let chain = useCaretSymbols(activeTab && activeTab !== tabId ? null : path, outline);
   if (!chain) {
     // Not the active editor (another split): its own caret, as of this render.
     const caret = editorController().slots.get(tabId)?.caret();

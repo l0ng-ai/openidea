@@ -26,10 +26,12 @@
 .mode-split .editor :global(.cm-lineWrapping .cm-line) {
   padding-right: var(--cm-overview-width, 0px);
 }
-.mode-preview > :global([data-group]) > :global([data-panel]:first-child) {
+.mode-preview > :global([data-group]) > :global([data-panel]:first-child),
+.mode-live > :global([data-group]) > :global([data-panel]:first-child) {
   display: none !important;
 }
-.mode-preview > :global([data-group]) > :global([data-panel]:last-child) {
+.mode-preview > :global([data-group]) > :global([data-panel]:last-child),
+.mode-live > :global([data-group]) > :global([data-panel]:last-child) {
   flex-grow: 1 !important;
 }
 
@@ -58,6 +60,7 @@
   min-width: 0;
 }
 .preview {
+  composes: surface from "../../../styles/BackgroundImage.module.css";
   contain: strict;
   flex: 1;
   min-height: 0;
@@ -72,7 +75,8 @@
   /* The preview sits on the editor background, so its text comes from the
      editor scheme: with a light UI theme + dark editor scheme, the UI's
      --fg would be black-on-black here. */
-  background: var(--bg-editor, var(--bg-app));
+  --background-image-surface: var(--bg-editor, var(--bg-app));
+  background-color: var(--background-image-surface);
   color: var(--fg-editor, var(--fg));
   font-family: var(--font-ui);
   font-size: calc(var(--markdown-preview-font-size, 14px) + var(--markdown-font-zoom, 0px));

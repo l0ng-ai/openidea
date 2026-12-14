@@ -67,6 +67,20 @@ function Probe({ name }: { name: string }) {
 }
 
 describe("independent log views", () => {
+  it("shows only affected changes in new history tabs and keeps the choice when reused", () => {
+    const file = openLogTab("history", "/repo/src/a.ts");
+    expect(useLogOptions.getState().showOnlyAffected).toBe(true);
+    updateLogOptions({ showOnlyAffected: false });
+
+    openLogTab("history", "/repo/src");
+    expect(useLogOptions.getState().showOnlyAffected).toBe(true);
+    selectGitTab("log");
+    expect(useLogOptions.getState().showOnlyAffected).toBe(false);
+
+    expect(openLogTab("history", "/repo/src/a.ts")).toBe(file);
+    expect(useLogOptions.getState().showOnlyAffected).toBe(false);
+  });
+
   it("keeps both scopes visible and activates the target before applying an edit", async () => {
     setLogFilters({ text: "main" });
     const other = openLogTab("log", "Other");

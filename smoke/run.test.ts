@@ -4,12 +4,12 @@
  * reporting), parses the output into the test tree, and reruns the failed tests.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { commands, type RunConfig } from "@/bindings";
-import { onIdeEvent } from "@/platform/ipc";
+import { call, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { openProject, useProject } from "@/platform/project";
 import {
   failedTests,
@@ -23,6 +23,7 @@ import {
   useRun,
   waitForExit,
 } from "@/features/run/store";
+import { produceResolved, projectContext } from "@/features/run/contextRun";
 import { nodeStatus } from "@/features/run/testing/results";
 import { connectDesktop } from "./desktop";
 import { repoRoot, Server } from "./server";
@@ -249,7 +250,7 @@ async function close() {
 
 afterEach(close);
 
-async function open(c: Case): Promise<string> {
+async function open(c: Pick<Case, "fixture" | "setup">): Promise<string> {
   base = realpathSync(mkdtempSync(join(tmpdir(), "openidea-smoke-")));
   const root = join(base, c.fixture);
   cpSync(join(repoRoot, "fixtures", c.fixture), root, { recursive: true });
@@ -353,3 +354,55 @@ for (const [language, cases] of Object.entries(CASES)) {
     }
   });
 }
+
+test("rust declared Cargo example", async () => {
+  await open({ fixture: "rust-cargo-targets" });
+  const input = projectContext();
+  const path = `${input.root}/examples/aa/bb.rs`;
+  const cancelled = nextRequestId();
+  await commands.cancelRequest(cancelled);
+  expect(await commands.runCargoTargets(path, cancelled)).toMatchObject({
+    status: "error",
+    error: { kind: "cancelled" },
+  });
+  const content = await call(commands.fsReadText(path));
+  const produced = await produceResolved({ ...input, path, content, line: 0 });
+  expect(produced?.config?.args).toEqual(["run", "--package", "cargo-targets", "--example", "bb"]);
+  const { id, output } = await runToEnd(produced!.config!);
+  expect(output.join("\n")).toContain("declared example");
+  expect(useRun.getState().sessions.find((s) => s.id === id)?.exitCode).toBe(0);
+});
+
+test("rust Cargo targets declared across content roots", async () => {
+  const root = await open({
+    fixture: "rust-cargo-targets",
+    setup: (root) => {
+      const linked = join(root, "../linked");
+      mkdirSync(join(root, "a", "src"), { recursive: true });
+      mkdirSync(join(linked, "src"), { recursive: true });
+      writeFileSync(
+        join(root, "a", "Cargo.toml"),
+        `[package]
+name = "a"
+version = "0.1.0"
+[workspace]
+[[example]]
+name = "shared"
+path = "../../linked/src/main.rs"
+`,
+      );
+      writeFileSync(join(root, "a", "src/main.rs"), "fn main() {}");
+      writeFileSync(join(linked, "Cargo.toml"), '[package]\nname = "b"\nversion = "0.1.0"\n');
+      writeFileSync(join(linked, "src/main.rs"), "fn main() {}");
+    },
+  });
+  const linked = join(root, "../linked");
+  await call(commands.projectTrustSet(linked, true, false));
+  await call(commands.workspaceAttach(linked));
+  const result = await call(commands.runCargoTargets(join(linked, "src/main.rs"), nextRequestId()));
+  expect(result?.complete).toBe(true);
+  expect(result?.targets.map(({ packageName, name, kind }) => [packageName, name, kind])).toEqual([
+    ["b", "b", "bin"],
+    ["a", "shared", "example"],
+  ]);
+});

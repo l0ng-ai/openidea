@@ -16,7 +16,9 @@
 <p align="center">
   <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Скачать</b></a>
   &nbsp;·&nbsp;
-  <a href="https://openidea.sh">Документация</a>
+  <a href="https://openidea.sh">Сайт</a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh/en/introduction">Документация</a>
   &nbsp;·&nbsp;
   <a href="#сравнение-производительности">Производительность</a>
   &nbsp;·&nbsp;
@@ -78,7 +80,7 @@ API плагинов пока доступен в предварительной
 
 - Группа WeChat: отсканируйте QR-код, чтобы присоединиться.
 
-  <img src=".github/assets/wechat-group-6.png" alt="QR-код группы WeChat" width="200">
+  <img src=".github/assets/wechat-group-7.png" alt="QR-код группы WeChat" width="200">
 
 - Как внести вклад: см. [CONTRIBUTING.md](CONTRIBUTING.md) и [документацию для участников проекта](https://openidea.sh/en/contribute/setup).
 

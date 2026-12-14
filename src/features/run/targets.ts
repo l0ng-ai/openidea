@@ -6,15 +6,16 @@
  * Line-based regex detection (cheap, no parser), plus the run configuration for
  * one target derived from the project's detected test configurations.
  */
+import { inTripleQuotes, pythonBodyLine, pythonTargets } from "./pythonTargets";
 import { goTargets } from "./goTargets";
 import { csharpTargets } from "./csharpTargets";
 import { formatArgs } from "./configs";
 import type { RunConfig } from "@/platform/ipc";
 import { applicationConfig, junitRunnerConfig, jvmTestConfig, runsJunitInIde } from "./application";
 import { goTestParts, withoutGoSelection } from "./goArguments";
-import { contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
+import { cargoDirTarget, contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
 import { djangoLabel, djangoTestsOf } from "./djangoTypes";
-import { scanJvmTargets, simpleClassName } from "./jvmTargets";
+import { scanJvmTargets, simpleClassName, stripCommentsAndStrings } from "./jvmTargets";
 import { escapeRegExp } from "./testing/rerun";
 import { pestFilter, phpunitArgs, phpunitFilter } from "./testing/phpunit";
 import { frameworkFor } from "./testing";
@@ -44,6 +45,9 @@ export interface RunTarget {
   /** Ruby: a `module` suite, which runs the tests of every class declared inside it. */
   rubyModule?: boolean;
   pest?: boolean;
+  /** JVM: a JUnit `@Test` method (sbt's JUnit interfaces select one test by its name). */
+  junit?: boolean;
+  scalaFramework?: "munit" | "scalatest";
 }
 
 /** Above this size we skip detection (generated / minified files). */
@@ -84,9 +88,19 @@ function rustModulePrefix(relPath: string): string[] {
   return parts;
 }
 
-function rustTargets(lines: string[], relPath: string): RunTarget[] {
+function rustTargets(
+  lines: string[],
+  relPath: string,
+  cargoRoots: readonly string[],
+  cargoEntryPoint: boolean | undefined,
+): RunTarget[] {
   const out: RunTarget[] = [];
-  const prefix = rustModulePrefix(relPath);
+  const prefix = cargoEntryPoint ? [] : rustModulePrefix(relPath);
+  const main =
+    cargoEntryPoint === undefined
+      ? /(?:^|\/)(?:src\/main|src\/bin\/[^/]+|examples\/[^/]+)\.rs$/.test(relPath) ||
+        ["bin", "example"].includes(cargoDirTarget(relPath, cargoRoots)?.kind ?? "")
+      : cargoEntryPoint;
   const mods: Array<{ name: string; depth: number }> = [];
   let depth = 0;
   let pendingTest = false;
@@ -103,12 +117,7 @@ function rustTargets(lines: string[], relPath: string): RunTarget[] {
     if (fn) {
       const modPath = [...prefix, ...mods.map((m) => m.name)];
       if (pendingTest) out.push({ line: i, kind: "test", name: fn[1]!, path: [...modPath, fn[1]!] });
-      else if (
-        fn[1] === "main" &&
-        depth === 0 &&
-        /(?:^|\/)(?:src\/main|src\/bin\/[^/]+|examples\/[^/]+)\.rs$/.test(relPath)
-      )
-        out.push({ line: i, kind: "main", name: "main", path: [] });
+      else if (fn[1] === "main" && depth === 0 && main) out.push({ line: i, kind: "main", name: "main", path: [] });
       pendingTest = false;
       pendingCfgTest = false;
     } else if (mod) {
@@ -214,43 +223,6 @@ function pestTargets(lines: string[]): RunTarget[] {
   return out;
 }
 
-function pythonTargets(lines: string[]): RunTarget[] {
-  const out: RunTarget[] = [];
-  const classes: Array<{ indent: number; name: string; test: boolean; unittest: boolean }> = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (!line.trim() || /^\s*#/.test(line)) continue;
-    const indent = indentOf(line);
-    while (classes.length && classes[classes.length - 1]!.indent >= indent) classes.pop();
-    const cls = /^\s*class\s+(\w+)\s*(?:\(([^)]*))?/.exec(line);
-    if (cls) {
-      // pytest collects `Test*` classes; unittest (and Django) any `TestCase` subclass.
-      const unittest = /TestCase\b/.test(cls[2] ?? "");
-      const test = (/^Test/.test(cls[1]!) || unittest) && classes.every((c) => c.test);
-      classes.push({ indent, name: cls[1]!, test, unittest });
-      if (test)
-        out.push({
-          line: i,
-          kind: "suite",
-          name: cls[1]!,
-          path: classes.map((c) => c.name),
-          ...(unittest ? { unittest } : {}),
-        });
-      continue;
-    }
-    const def = /^\s*(?:async\s+)?def\s+(test\w*)\s*\(/.exec(line);
-    if (def && classes.every((c) => c.test)) {
-      const path = [...classes.map((c) => c.name), def[1]!];
-      const unittest = classes.length > 0 && classes[classes.length - 1]!.unittest;
-      out.push({ line: i, kind: "test", name: path.join("."), path, ...(unittest ? { unittest } : {}) });
-      continue;
-    }
-    if (indent === 0 && /^if\s+__name__\s*==\s*['"]__main__['"]\s*:/.test(line))
-      out.push({ line: i, kind: "main", name: "main", path: [] });
-  }
-  return out;
-}
-
 /** Whether the docstring starting at or after line `from` holds `>>>` examples. */
 function docstringHasExamples(lines: readonly string[], from: number): boolean {
   let i = from;
@@ -266,43 +238,15 @@ function docstringHasExamples(lines: readonly string[], from: number): boolean {
   return false;
 }
 
-/** Whether each line starts inside a triple-quoted string. */
-function inTripleQuotes(lines: readonly string[]): boolean[] {
-  let open: string | null = null;
-  return lines.map((line) => {
-    const inside = open !== null;
-    // Only triple quotes are tracked; one in a one-line string or a comment throws it off.
-    for (const [quote] of line.matchAll(/"""|'''/g)) open = open === null ? quote : open === quote ? null : open;
-    return inside;
-  });
-}
-
-/** The line after a `def` / `class` header at `from` (which may span lines), or -1 when its body is on the header's line. */
-function bodyLine(lines: readonly string[], from: number): number {
-  let depth = 0;
-  for (let i = from; i < lines.length; i++) {
-    // A `#` in a string of the header is taken as a comment.
-    const code = lines[i]!.replace(/#.*$/, "");
-    for (let k = 0; k < code.length; k++) {
-      const c = code[k]!;
-      if ("([{".includes(c)) depth++;
-      else if (")]}".includes(c)) depth--;
-      else if (c === ":" && depth === 0) return code.slice(k + 1).trim() ? -1 : i + 1;
-    }
-  }
-  return -1;
-}
-
 /**
  * Docstrings with `>>>` examples, as doctest finds them: the module's, and those of classes and
  * functions at module level or in classes (not in functions). The path is the qualified name.
  */
-function pythonDoctestTargets(lines: string[]): RunTarget[] {
+function pythonDoctestTargets(lines: string[], strings = inTripleQuotes(lines)): RunTarget[] {
   const out: RunTarget[] = [];
   const first = lines.findIndex((l) => l.trim() && !/^\s*#/.test(l));
   if (first >= 0 && docstringHasExamples(lines, first))
     out.push({ line: first, kind: "suite", name: "module", path: [], doctest: true });
-  const strings = inTripleQuotes(lines);
   const scopes: Array<{ indent: number; name: string; cls: boolean }> = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -315,7 +259,7 @@ function pythonDoctestTargets(lines: string[]): RunTarget[] {
     const cls = m[1] === "class";
     const reachable = scopes.every((s) => s.cls);
     scopes.push({ indent, name: m[2]!, cls });
-    const body = bodyLine(lines, i);
+    const body = pythonBodyLine(lines, i);
     if (reachable && body >= 0 && docstringHasExamples(lines, body)) {
       // One segment, as the results name the object (`[file, "Stock.take", example]`), so the icon shows its state.
       const name = scopes.map((s) => s.name).join(".");
@@ -403,7 +347,7 @@ function javaKotlinTargets(text: string, relPath: string): RunTarget[] {
   });
 }
 
-/** Scala / Groovy: line-based (JUnit-style annotations only). */
+/** Groovy: line-based (JUnit-style annotations only). */
 function jvmTargets(lines: string[], relPath: string): RunTarget[] {
   const out: RunTarget[] = [];
   const stem = (relPath.split("/").pop() ?? relPath).replace(/\.[^.]+$/, "");
@@ -432,6 +376,77 @@ function jvmTargets(lines: string[], relPath: string): RunTarget[] {
   }
   if (classLine >= 0 && out.some((t) => t.kind === "test"))
     out.unshift({ line: classLine, kind: "suite", name: stem, path: [stem] });
+  return out;
+}
+
+/**
+ * Scala: line-based like Groovy's, plus the test styles sbt runs — JUnit `@Test def`s and
+ * `test("name")` suites (ScalaTest's FunSuite and MUnit's FunSuite share that form).
+ * Keep the owning class and framework on each target: a source file can contain several suites.
+ */
+function scalaTargets(lines: string[]): RunTarget[] {
+  const out: RunTarget[] = [];
+  const code = stripCommentsAndStrings(lines.join("\n")).split("\n");
+  let pkg = "";
+  let imports = "";
+  let suite: RunTarget | undefined;
+  let pendingTest = false;
+  let depth = 0;
+  let bodyDepth = 0;
+  for (let i = 0; i < code.length; i++) {
+    const line = code[i]!;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const before = depth;
+    for (const ch of trimmed) depth += ch === "{" ? 1 : ch === "}" ? -1 : 0;
+    if (before === 0) {
+      const part = /^package\s+(?:object\s+)?([\w.]+)/.exec(trimmed);
+      if (part) pkg += part[1] + ".";
+      if (trimmed.startsWith("import ")) imports += trimmed + "\n";
+    }
+    if (suite && (before < bodyDepth || (!bodyDepth && indentOf(line) <= indentOf(code[suite.line]!))))
+      suite = undefined;
+    const decl = /^(?:(?:final|sealed|private|open)\s+)*(?:class|object)\s+(\w+)\b/.exec(trimmed);
+    if (decl && before === 0) {
+      const name = decl[1]!;
+      bodyDepth = depth;
+      pendingTest = false;
+      const base = /\bextends\s+([\w.]+)/.exec(trimmed)?.[1] ?? "";
+      const scalaFramework =
+        base.startsWith("munit.") || (base === "FunSuite" && /^import munit\./m.test(imports))
+          ? "munit"
+          : base.startsWith("org.scalatest.") || /^import org\.scalatest\./m.test(imports)
+            ? "scalatest"
+            : undefined;
+      suite = { line: i, kind: "suite", name, path: [name], className: pkg + name, scalaFramework };
+      continue;
+    }
+    if (!suite || before !== bodyDepth) continue;
+    if (/^@(?:org\.junit\.)?Test\b/.test(trimmed)) {
+      pendingTest = true;
+      if (!/\bdef\b/.test(trimmed)) continue;
+    }
+    const def = pendingTest && /\bdef\s+(\w+)\b/.exec(trimmed);
+    if (!trimmed.startsWith("@") || def) pendingTest = false;
+    const call = /^test\s*\(/.test(trimmed) && /^test\s*\(\s*("(?:[^"\\]|\\.)*")\s*\)/.exec(lines[i]!.trim());
+    let name: string;
+    try {
+      if (def) name = def[1]!;
+      else if (call) name = JSON.parse(call[1]!);
+      else continue;
+    } catch {
+      continue;
+    }
+    if (out.at(-1)?.className !== suite.className) out.push(suite);
+    out.push({
+      ...suite,
+      line: i,
+      kind: "test",
+      name: `${suite.name}.${name}`,
+      path: [suite.name, name],
+      junit: !!def,
+    });
+  }
   return out;
 }
 
@@ -524,17 +539,17 @@ export function specsInSpecDirectory(configs: readonly RunConfig[]): boolean {
 }
 
 /**
- * Run targets of a file (relative path picks the language). `django`: a Django project, where
- * `tests.py` (Django's default test module) holds tests too. `testDirectory`: JS files in `test/`
+ * Run targets of a file (relative path picks the language). `testDirectory`: JS files in `test/`
  * hold tests whatever their name (`testsInTestDirectory`); `specDirectory`: the same for `spec/`
  * (`specsInSpecDirectory`).
  */
 export function detectRunTargets(
   text: string,
   relPath: string,
-  django = false,
   testDirectory = false,
   specDirectory = false,
+  cargoRoots: readonly string[] = [],
+  cargoEntryPoint?: boolean,
 ): RunTarget[] {
   if (text.length > MAX_SCAN) return [];
   const lines = text.split("\n");
@@ -543,22 +558,18 @@ export function detectRunTargets(
     case "csharp":
       return csharpTargets(text);
     case "rust":
-      return rustTargets(lines, relPath);
+      return rustTargets(lines, relPath, cargoRoots, cargoEntryPoint);
     case "js":
       return /\.(test|spec|cy)\.[cm]?[jt]sx?$|(^|\/)__tests__\//.test(relPath) ||
         (testDirectory && /(^|\/)test\//.test(relPath))
         ? jsTargets(lines)
         : [];
     case "python": {
-      const targets = pythonTargets(lines).filter(
-        (t) =>
-          t.kind === "main" ||
-          /(^|\/)(test_[^/]*|[^/]*_test)\.py$|(^|\/)tests?\//.test(relPath) ||
-          (django && /(^|\/)tests\.py$/.test(relPath)),
-      );
+      const strings = inTripleQuotes(lines);
+      const targets = pythonTargets(lines, strings);
       // Docstring examples in any module; a line that is a test already keeps its test.
       const module = (relPath.split("/").pop() ?? relPath).replace(/\.py$/, "");
-      const doctests = pythonDoctestTargets(lines)
+      const doctests = pythonDoctestTargets(lines, strings)
         .filter((d) => !targets.some((t) => t.line === d.line))
         .map((d) => (d.path.length ? d : { ...d, name: module }));
       return [...targets, ...doctests].sort((a, b) => a.line - b.line);
@@ -570,7 +581,8 @@ export function detectRunTargets(
     case "go":
       return goTargets(text).filter((t) => t.kind === "main" || t.kind === "generate" || /_test\.go$/.test(relPath));
     case "jvm":
-      return /\.(java|kts?)$/.test(relPath) ? javaKotlinTargets(text, relPath) : jvmTargets(lines, relPath);
+      if (/\.(java|kts?)$/.test(relPath)) return javaKotlinTargets(text, relPath);
+      return /\.scala$/.test(relPath) ? scalaTargets(lines) : jvmTargets(lines, relPath);
     case "ruby":
       // RSpec files (`spec/`) are not Minitest.
       return /(^|\/)test_[^/]*\.rb$|_test\.rb$|(^|\/)tests?\//.test(relPath) ? rubyTargets(lines) : [];
@@ -632,8 +644,40 @@ export function targetConfig(
   if (target.doctest) return doctestConfig(relPath, configs, target.path.join("."));
   const file = testConfigFor(relPath, configs, base, content);
   if (!file) return null;
+  if (target.className && file.kind === "sbt") {
+    // The file configuration ends in the file's suite glob: the class itself takes its place.
+    // One test needs the framework's filter after sbt's `--`; without one the whole suite would
+    // run, which a single test's run is not, so there is none.
+    const extra: string[] = [];
+    if (target.kind === "test") {
+      const name = target.path[target.path.length - 1]!;
+      // `--tests=` takes a regular expression (junit-interface: `--tests=<REGEXPS>`), so the
+      // name's metacharacters are escaped into a literal match.
+      if (!name || /[\r\n;]/.test(name)) return null;
+      // MUnit 1.0 truncates --tests names at '('. Its full-name glob keeps
+      // punctuation literal except for '*', which needs the regex filter.
+      if (target.scalaFramework === "munit" && !target.junit && !name.includes("*")) {
+        extra.push("--", JSON.stringify(`${target.className}.${name}`));
+      } else if (target.junit || target.scalaFramework === "munit") {
+        if (/[,(]/.test(name)) return null;
+        extra.push("--", JSON.stringify(`--tests=^${escapeRegExp(name)}$`));
+      } else if (target.scalaFramework === "scalatest") extra.push("--", "-t", JSON.stringify(name));
+      else return null;
+    }
+    const shortName = target.kind === "suite" ? target.path[target.path.length - 1]! : target.name;
+    return {
+      ...file,
+      id: `context:target:${file.id}:${target.path.join("/")}`,
+      name: shortName,
+      args: withLast(file.args, (task) => [task.split(" ")[0], target.className, ...extra].join(" ")),
+      env: { ...file.env },
+    };
+  }
   if (target.className && (file.kind === "maven" || file.kind === "gradle")) {
     const method = target.kind === "test" ? target.path[target.path.length - 1] : undefined;
+    // A Scala framework test name (`test("…")`) is not a JVM method: Gradle's `--tests` and
+    // Surefire's `#method` select methods, so one such test has no run of its own.
+    if (method && /\.scala$/.test(relPath) && !target.junit) return null;
     return runsJunitInIde(file, content)
       ? junitRunnerConfig(target.className, method, relPath, configs)
       : jvmTestConfig(file, target.className, method);

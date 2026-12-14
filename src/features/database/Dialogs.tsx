@@ -2,6 +2,8 @@
 import { Fragment, useState } from "react";
 import { call, commands, type DataSource } from "@/platform/ipc";
 import { Checkbox, Dialog, Input, lazyComponent, T } from "@/ui";
+import { writeClipboardText } from "@/platform/clipboard";
+import { CodePreview } from "./CodePreview";
 import { sshLabel } from "./model";
 import { SourceDialog, snowflakeSecretLabel } from "./SourceDialog";
 import { closeDialog, saveSource, sourceById, useDatabase } from "./store";
@@ -196,6 +198,20 @@ export function DatabaseDialogs() {
       />
     );
   if (dialog.kind === "params") return <ParamsDialog names={dialog.names} resolve={dialog.resolve} />;
+  if (dialog.kind === "ddlPreview")
+    return (
+      <Dialog
+        open
+        title="DDL"
+        onClose={closeDialog}
+        buttons={[
+          { label: "Close", role: "cancel" },
+          { label: "Copy to Clipboard", onClick: () => void writeClipboardText(dialog.text) },
+        ]}
+      >
+        <CodePreview sql text={dialog.text} className={styles.exportPreviewText} />
+      </Dialog>
+    );
   if (dialog.kind === "export")
     return <ExportDialog data={dialog.data} source={dialog.source} initialFormat={dialog.format} />;
   if (dialog.kind === "compareSchemas") return <SchemaCompareDialog initial={dialog.source} />;

@@ -204,3 +204,16 @@
 .groupRow {
   color: var(--fg-secondary);
 }
+
+:global(:root[data-form-factor="phone"]) .keys,
+:global(:root[data-form-factor="phone"]) .branchIcon {
+  display: none;
+}
+:global(:root[data-form-factor="phone"]) .star {
+  width: var(--h-list-row);
+  height: var(--h-list-row);
+  margin-inline-start: calc(-1 * var(--space-2));
+}
+:global(:root[data-form-factor="phone"]) .star .starIcon {
+  visibility: visible;
+}

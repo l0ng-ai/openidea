@@ -21,7 +21,7 @@ crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, mi
 crates/ide-host/src/bin/openidea-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.23.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.24.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -145,6 +145,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `customEditors`     | `id`, `title`, `patterns` (file names), `priority` (`default`, `option`), `layout?`, `web?`, `frames?`, `binary?` (API 1.16)                                                                                                                                                                                                                                                               | without `web` |
 | `editorPanels`      | `id`, `web`, `width` (pixels, 40–400), `when?`, `frames?` (API 1.16) — needs `editor.read` (API 1.9; _Editor panels_)                                                                                                                                                                                                                                                                      | no            |
 | `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                                                                                              | no            |
+| `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins the status-bar task progress indicator (API 1.23; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                            | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                                                                                                          | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                                                                                              | no            |
 | `webTabs`           | `id`, `title`, `icon?`, `iconDark?`, `web`, `frames?`, `keepAlive?`, `restorable?` — keyed web editor tabs opened via `views.open-web-tab` (API 1.23; _Web tabs_)                                                                                                                                                                                                                          | to open them  |
@@ -347,7 +348,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `database.sources`       | medium | API 1.4: manage only the plugin's own project database sources, write their secure credentials and request connection; trusted projects only.                                                                                          |
 | `project.read`           | low    | `Project::root`, `read_file`, `read_bytes`, `find_files`, `symbols`, `search_text`, `host::projects`, `publish_diagnostics`, `problems`, editor opening and decorations                                                                |
 | `project.write`          | high   | `Project::write_file` — creates and replaces text files inside the open projects, the settings and build scripts a trusted project runs included                                                                                       |
-| `fs.read:<path>`         | high   | `host::fs::read_file`, `read_bytes`, `stat`, `read_dir` — files outside the projects, under the grant's directory                                                                                                                      |
+| `fs.read:<path>`         | high   | `host::fs::read_file`, `read_bytes`, `read_range`, `stat`, `read_dir` — files outside the projects, under the grant's directory                                                                                                        |
 | `fs.write:<path>`        | high   | `host::fs::write_file`, `write_bytes` — files under that path; doesn't imply reading                                                                                                                                                   |
 | `editor.read`            | low    | `TextEditor::document`, `selections`, `host::open_editors`                                                                                                                                                                             |
 | `editor.write`           | medium | `TextEditor::apply_edits`                                                                                                                                                                                                              |
@@ -371,6 +372,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                                                                              |
 | `clipboard.read`         | medium | API 1.11: `host::read_clipboard`, the clipboard's text and image, only in commands and view actions the user ran                                                                                                                       |
 | `agents`                 | medium | API 1.18: `host::fork_agent_session`, fork a recorded native agent session into a new task in the project; API 1.21: `host::start_agent_task`, create an unsent task the user reviews and sends; trusted projects only                 |
+| `agents.limits`          | low    | API 1.24: `host::agent_usage_limits` and `agent-limits-changed` events, read the latest usage-limit windows reported by configured agents                                                                                              |
 | `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                                                                   |
 | `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                                                                             |
 
@@ -430,10 +432,30 @@ are always available. Calling a gated function without its capability returns
 
 ## 3. Writing code (Rust SDK)
 
+### API 1.24
+
+API 1.24.0 is in development on `main`. Use `engines.openidea = "^1.24"` and the
+matching SDK. Plugins for 1.23 and earlier keep working.
+
+With `agents.limits`, call `host::agent_usage_limits(provider)` to read the last
+usage windows reported by that agent. Each window has a name, a percentage used
+and an optional reset time. Subscribe to `agent-limits-changed` to read them
+again when the cache changes or clears. The event carries only the provider ID.
+
+Call `host::set_web_tab_badge(tab_id, key, tone, text, tooltip)`
+(`views.set-web-tab-badge`) to display a compact count or short label pill
+(`1`–`99+`, up to 4 characters) or status dot on a keyed web editor tab.
+
 ### API 1.23
 
-API 1.23.0 is in development on `main`. Use `engines.openidea = "^1.23"` and the
-matching SDK. Plugins for 1.22 and earlier keep working. New in 1.23:
+API 1.23.0 shipped with OpenIDEA 0.1.60. New in 1.23:
+
+- **Byte ranges in large files.** `host::fs::read_range(path, offset, max)` returns up to
+  16 MiB and the file size using the same grants as `read_bytes`. To follow a growing log,
+  resume at `range.offset + range.data.len() as u64` on the next call.
+
+- **Secrets in HTTP request bodies.** Use `{{secret:<name>}}` in UTF-8 bodies
+  for OAuth token exchange and refresh. See [Network and secrets](#network-and-secrets).
 
 - **Message dialogs (`ui.message`).** `host::message(NotificationLevel::Info, title, body)`
   shows an info, warning or error dialog with one OK button. OK or Escape completes
@@ -441,6 +463,9 @@ matching SDK. Plugins for 1.22 and earlier keep working. New in 1.23:
   the same window and budget rules as `confirm`, and needs no capability. Use `message`
   for information in a dialog, `confirm` for an OK / Cancel decision, and `notify` for a
   non-blocking balloon.
+
+- **Progress bar skins** (`[[contributes.progressBar]]`): draw the status-bar task
+  progress indicator with a package web page. See [Progress bar skins](#progress-bar-skins).
 
 - **Maven build models & runners (`build.read` / `build.run`).** `Project::maven_projects`
   returns resolved modules, parent/aggregator relationships, declared plugins/mojos, and
@@ -455,9 +480,12 @@ matching SDK. Plugins for 1.22 and earlier keep working. New in 1.23:
   optional `icon`/`iconDark`, `web`, optional `frames`, `keepAlive`, `restorable`)
   and open any number of keyed editor tabs via `host::open_web_tab(&WebTab)`
   (`views.open-web-tab`) with focus control, split placement (`active`,
-  `split-right`, `split-bottom`), optional JSON `params`, and trailing status
+  `split-left`, `split-right`, `split-bottom`, and adjacent-group `beside-left`,
+  `beside-right`, `beside-bottom`), optional JSON `params`, and trailing status
   dots (`TabBadge`). `host::update_web_tab` updates live tabs (including from
-  background timers/WebSockets), `host::close_web_tab` closes a tab by key, and
+  background timers/WebSockets), `host::set_web_tab_badge` (API 1.24) renders a
+  compact count/label pill (`1`–`99+` or up to 4 characters) or status dot on
+  the tab strip, `host::close_web_tab` closes a tab by key, and
   `host::post_tab_message` routes messages to one specific tab instance. Inside
   the tab page (`?openidea=web-tab`), `openidea.tab` exposes `get()`,
   `onChange(fn)`, and `close()`, while `ViewEvent::{tab_message, tab_visibility,
@@ -1124,6 +1152,7 @@ then run `openidea-plugin check`.
 | `host::open_settings(page)`, `open_permissions()`                                                              | `settings.open`, `settings.open-permissions` | API 1.19: Settings at the plugin's node (`None`) or one of its pages; at its permissions in Settings › Plugins. Commands and events only.                                                                                                                                                                                                                                                                                                   |
 | `host::fork_agent_session(agent, session_id, cwd)` → `String`                                                  | `agents.fork-session`                        | API 1.18: fork a recorded native agent session (`claude`, `codex`, or `copilot`) into a new task in the invoking window's project, returning the new task id. Requires the `agents` capability and project trust; the session must belong to the project and have been recorded in `cwd`. The host builds the fork invocation; Claude forks under a host-chosen id, while Codex and Copilot assign their own. See _Forking agent sessions_. |
 | `host::start_agent_task(task)` → `String`                                                                      | `agents.start-task`                          | API 1.21: create a new task in the invoking window's project, returning its id. The task is unsent: it opens in the Agents window with the provider selected and the prompt prefilled, focused, for the user to review and send. `task.fork` continues a recorded session exactly like `fork-session`. Requires the `agents` capability and project trust. See _Forking agent sessions_.                                                    |
+| `host::agent_usage_limits(provider)` → `Vec<AgentUsageLimit>`                                                  | `agents.usage-limits`                        | API 1.24: read the latest usage-limit windows reported by `provider` in a session for the configured account (without polling upstream endpoints). Returns an empty list when none were reported or after sign-out / account change. Subscribe to `agent-limits-changed` (JSON `{provider}`) to be notified of updates. Requires `agents.limits`.                                                                                           |
 
 `Project::symbols` reads the current in-memory index: results may be partial
 while indexing, and locations can lag unsaved edits. Normal saves and filesystem
@@ -1171,6 +1200,12 @@ adds the two ways to the bytes:
 ```rust
 let bytes = project.read_bytes(&doc.path)?;  // the PDF's exact bytes
 ```
+
+For a large or growing file, `host::fs::read_range(path, offset, max)`
+(`fs.read-range`, API 1.23) reads up to 16 MiB per call from disk using the
+same grants as `fs::read_bytes`. Each result includes the byte offset, the
+bytes read and the size of the opened file before reading. At or past EOF,
+the result has no bytes and its offset equals that size.
 
 ### Requests to a language server (API 1.9)
 
@@ -1698,7 +1733,14 @@ log/blame return empty lists and diff returns `None`.
 | `project-tree-expanded` | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
 | `scheduled`             | —              | the `on-schedule` period elapsed                                                                                                                           |
 
-Events are batched: a running plugin gets them within a fraction of a second,
+Vim `input-mode-changed` flushes the frontend queue and wakes the event pump.
+Its subscribers bypass the idle delay. A subsequent mode change does not
+cancel the previous mode handler. While a delivery is outstanding for a
+plugin and window, later transitions wait in the bounded event queue. At
+capacity the latest mode is retained. Delivery is asynchronous, so a key
+may still arrive before a handler finishes.
+
+Most events are batched. A running plugin gets them within a fraction of a second,
 an idle one collects them for 2 s before it is woken, so frequent events
 (Key Promoter's actions) don't keep it alive. `files-changed` is already debounced
 by the project's watcher (100 ms quiet period, at most 1 s during a continuous
@@ -2443,10 +2485,14 @@ plugin can handle, not a timeout of the whole call. A write that fails may have
 sent part of its bytes; drop a framed connection after one.
 
 Secrets declared under `[[contributes.secrets]]` are entered by the user in
-Settings › Plugins and kept in the system keychain. The plugin never reads
-them: it writes `{{secret:<name>}}` in a request header and the host fills it
-in on the way out (`secrets` capability). `host::secret_is_set(name)` tells
-whether the user has entered one.
+Settings › Plugins and kept in the system keychain. Plugins with `secrets`
+can write `{{secret:<name>}}` in a request header or, since API 1.23, in a UTF-8
+request body. The host substitutes the calling plugin's secret after checking
+its network grant. It percent-encodes body values for
+`application/x-www-form-urlencoded` and passes binary bodies through as supplied.
+Redirects cannot forward expanded secrets to another origin. The host replaces
+direct echoes of expanded values in response headers and bodies with their
+placeholders. `host::secret_is_set(name)` tells whether the user has entered one.
 
 API 1.4 can also store or delete declared secrets with `host::secret_set` and
 `host::secret_delete`; the plugin still cannot read them. An OAuth flow uses
@@ -2798,6 +2844,41 @@ Scripts get the same as `openidea.theme` (`{ dark, vars }`) and
 `openidea.onThemeChange(fn)`, for drawing on a canvas, say. Variables are only
 ever added.
 
+Web views, web tabs and HTML bodies also receive the IDE's control colours
+and sizes. Switching themes or toggling Compact Mode updates the variables
+in place, so a form keeps its current input.
+
+| Variable                                                                                             | Meaning                                                                               |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `--openidea-list-row-height`                                                                         | Native list row height (24px on desktop, 22px in Compact Mode, 36px on touch screens) |
+| `--openidea-h-field`, `--openidea-h-button`, `--openidea-h-control`                                  | Field, button and small control heights                                               |
+| `--openidea-radius-control`, `--openidea-radius-toolbar-button`                                      | Corner radii of controls and toolbar buttons                                          |
+| `--openidea-bg-field`, `--openidea-bg-button`, `--openidea-border-button`                            | Framed field background, secondary button background and their shared border          |
+| `--openidea-bg-button-primary`, `--openidea-bg-button-primary-hover`, `--openidea-fg-button-primary` | Primary button background, hover background and text                                  |
+| `--openidea-bg-toolbar-hover`                                                                        | Toolbar button hover background                                                       |
+| `--openidea-bg-checkbox`, `--openidea-border-checkbox`                                               | Unchecked checkbox fill and border. Checked boxes use the primary button colours      |
+| `--openidea-fg-faint`                                                                                | Disabled text                                                                         |
+
+Use CSS fallbacks for older hosts. A theme can give primary buttons a
+different colour from the accent.
+
+```css
+.picker-row {
+  box-sizing: border-box;
+  height: var(--openidea-list-row-height, 24px);
+}
+
+.submit {
+  height: var(--openidea-h-button, 28px);
+  color: var(--openidea-fg-button-primary, var(--openidea-fg-on-accent));
+  background: var(--openidea-bg-button-primary, var(--openidea-accent));
+}
+
+.submit:hover {
+  background: var(--openidea-bg-button-primary-hover, var(--openidea-accent));
+}
+```
+
 #### List and detail views
 
 With API 1.3 (`engines.openidea = "^1.3"`), a rendered `tree` or `list` view
@@ -2928,16 +3009,18 @@ page's own files (relative URLs, ES modules, fonts, WebAssembly) — so build
 it with relative paths (Vite: `base: "./"`). The same `openidea` object as
 in `html` bodies is there before the page's scripts run, plus:
 
-| `window.openidea`                    | What it does                                                                                                                                                       |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `document.get()`                     | `{ version, text, readOnly, name }` of the custom editor's document (`name`: the file's, without its directory; none in a tool window)                             |
-| `document.bytes()`                   | The bytes of the file the editor was opened on (at most 64 MiB), so a page can render a binary document itself. Read-only; resolves like `document.get()` does     |
-| `document.edit(version, edits)`      | Applies `[{ from, to, insert }]` (UTF-16 offsets) as one change of the document's undo history; rejects with `stale` when not at `version`; resolves `{ version }` |
-| `document.replace(version, text)`    | The same with the whole text (sent as the smallest edit)                                                                                                           |
-| `document.onChange(fn)`              | `{ version, text }` after changes made elsewhere: the text editor, Undo, another window                                                                            |
-| `saveFile({ name, data, filters? })` | The IDE's save dialog; `data` is a string, bytes or a Blob; the chosen path, or `null`. The page never names a path itself                                         |
-| `openFile({ filters? })`             | The IDE's open dialog; `{ name, data }` (bytes), or `null`                                                                                                         |
-| `postMessage` / `onMessage`          | To and from the plugin's code, when it has some                                                                                                                    |
+| `window.openidea`                    | What it does                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `document.get()`                     | `{ version, text, readOnly, name }` of the custom editor's document (`name`: the file's, without its directory; none in a tool window)                                                                                                                                                                        |
+| `document.bytes()`                   | The bytes of the file the editor was opened on (at most 64 MiB), so a page can render a binary document itself. Read-only; resolves like `document.get()` does                                                                                                                                                |
+| `document.edit(version, edits)`      | Applies `[{ from, to, insert }]` (UTF-16 offsets) as one change of the document's undo history; rejects with `stale` when not at `version`; resolves `{ version }`                                                                                                                                            |
+| `document.replace(version, text)`    | The same with the whole text (sent as the smallest edit)                                                                                                                                                                                                                                                      |
+| `document.onChange(fn)`              | `{ version, text }` after changes made elsewhere: the text editor, Undo, another window                                                                                                                                                                                                                       |
+| `saveFile({ name, data, filters? })` | The IDE's save dialog; `data` is a string, bytes or a Blob; the chosen path, or `null`. The page never names a path itself                                                                                                                                                                                    |
+| `openFile({ filters? })`             | The IDE's open dialog; `{ name, data }` (bytes), or `null`                                                                                                                                                                                                                                                    |
+| `onFileDrop(fn)`                     | Opts into receiving dropped files (`Array<{ name, data }>` bytes, up to 10 files and 16 MiB each, directories skipped, never host paths) from the Project view, Commit Changes, Remote Host, or OS windows. Returns an unsubscribe function; frames that don't subscribe keep the IDE's default drop handling |
+| `onFileDragState(fn)`                | Called with `{ active: boolean }` while files are dragged over an opted-in frame so the page can show a drop overlay. Returns an unsubscribe function                                                                                                                                                         |
+| `postMessage` / `onMessage`          | To and from the plugin's code, when it has some                                                                                                                                                                                                                                                               |
 
 Save, the dirty mark and Undo are the document's, as for every custom editor.
 IDE shortcuts the page doesn't handle itself (Save, Close, Find Action…) still
@@ -3091,6 +3174,61 @@ starts again from the declaration. To fit a picture, the page measures it and
 places the overlay at that size. `crates/ide-plugin/tests/fixtures/overlay` is a
 minimal card that moves itself around the window.
 
+#### Progress bar skins
+
+Declare a package web page to draw the progress bar in the status-bar background
+task widget (API 1.23):
+
+```toml
+engines.openidea = "^1.23"
+
+[[contributes.progressBar]]
+id = "indicator"
+web = "web/progress/index.html"
+width = 120
+height = 20
+# when = "plugin.example.skin.showing"
+```
+
+Omit `surfaces` or set `surfaces = ["status-bar"]`. No other placement is supported.
+
+The package web-page rules apply. `width` is 40–400 px and `height` is 4–32 px;
+the host can constrain the available space. The task list, project-opening screen,
+startup splash, and Settings keep their native indicators. The skin page takes
+no focus or clicks. The IDE retains the widget's lifetime, labels, accessible
+progress value, and click and cancel behavior. The skin cannot control the task.
+
+The first registered skin whose optional `when` holds wins. The next eligible
+skin takes over if the winner becomes ineligible or is removed. The native
+indicator stays visible if the page fails to load and until the frame is loaded
+and calls `openidea.progress.ready()`. Call
+`openidea.progress.ready(false)` to restore the native indicator for that frame.
+No capability is required, but skins are not loaded in Restricted Mode.
+
+Each frame gets the read-only progress state for its own indicator through
+`openidea.progress`. `get()` resolves to `{ title, message, fraction, done }`
+or `null` if there is no current progress. `message` can be `null`; `fraction`
+is 0–1, `null` for indeterminate progress, or 1 when `done`. `onChange(fn)`
+delivers snapshots of the same shape at most once per animation frame and
+returns an unsubscribe function. Skins can read
+`openidea.theme.vars["--openidea-reduce-motion"]` (`"1"` when the IDE setting is
+on) and listen to `openidea.onThemeChange` for updates. Also honor the page's
+`prefers-reduced-motion` media query.
+
+```js
+const progress = openidea.progress;
+let updated = false;
+const unsubscribe = progress.onChange((task) => {
+  updated = true;
+  render(task);
+});
+window.addEventListener("pagehide", unsubscribe, { once: true });
+progress.get().then((task) => {
+  if (!updated) render(task);
+  return progress.ready();
+}).catch(console.error);
+```
+
 #### Dialogs
 
 With API 1.18 (`engines.openidea = "^1.18"`), a web page of the package can open
@@ -3156,7 +3294,12 @@ restorable = true    # default true: restore open tabs across IDE restarts
 Open, update, message, and close keyed tabs with `host::open_web_tab`,
 `host::update_web_tab`, `host::post_tab_message`, and `host::close_web_tab`:
 reopening the same `(tab_id, key)` focuses the existing tab instead of opening
-a duplicate. `TabPlacement` supports `Active`, `SplitRight`, and `SplitBottom`;
+a duplicate. `TabPlacement` supports `Active`, forced-split `SplitLeft`,
+`SplitRight`, and `SplitBottom` (which always create a new split group even
+when a neighbouring group already exists), and opt-in `BesideLeft`,
+`BesideRight`, and `BesideBottom` (which reuse the spatially adjacent group on
+that side, relocate an already-open copy of the tab into that group instead of
+duplicating it, and split only when no neighbour exists).
 `focus = false` previews a tab while keeping keyboard focus in the sidebar; and
 `TabBadge` renders a trailing status dot (`Neutral`, `Accent`, `Warning`,
 `Danger`, `Success`, or `None`) in the tab strip. Inside the tab page
@@ -3164,8 +3307,28 @@ a duplicate. `TabPlacement` supports `Active`, `SplitRight`, and `SplitBottom`;
 params, visible }`), `onChange(fn)`, and `close()`, and `openidea.postMessage`
 / `onMessage` route strictly to that tab's `key` (arriving as
 `ViewEvent::tab_message` rather than broadcast `ViewEvent::Message`, alongside
-`ViewEvent::tab_visibility` and `ViewEvent::tab_closed`). Built-in icon names
-that are not recognized by the IDE fall back to the default `plugin` icon.
+`ViewEvent::tab_visibility` and `ViewEvent::tab_closed`).
+
+`title` is always plain text and is used as the tab's accessible name, tooltip,
+and overflow menu label. To customize a tab's leading icon per instance:
+
+- `icon` on `web-tab` / `web-tab-patch` accepts either a built-in icon name
+  (unrecognized names fall back to `plugin`) or a relative package `.svg` path
+  sanitized by the host, just like `views.icon` and command icons (place runtime
+  SVGs under the tab's `web/` directory or a manifest declaration so install,
+  packaging, and remote sync include them). Pass `""` in `web-tab-patch` to
+  clear the override back to the `[[contributes.webTabs]]` declaration's icon.
+- `icon-data` (`icon_data`) accepts one leading raster image as a
+  `data:image/<png|jpeg|gif|webp>;base64,...` URI (decoded ≤ 32 KiB, 1×1 to
+  256×256 px) for runtime images such as avatars or workspace custom emoji. The
+  host decodes the payload and validates the actual image format and dimensions,
+  rejecting URLs, paths, SVG, and mislabeled or non-raster data. `icon-data`
+  takes precedence over `icon` while set; pass `""` in `web-tab-patch` to clear
+  it and fall back to `icon` or the declaration's icon.
+
+Package SVG and `icon-data` icons are not saved with the editor session: after
+a restart, a restored tab shows the declaration's icon until the plugin opens
+or updates it again.
 
 #### Custom run configuration forms
 

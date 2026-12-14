@@ -5,6 +5,7 @@
  * anywhere else `path:line`, as in IDEA.
  */
 import { writeClipboardText } from "@/platform/clipboard";
+import { charAround } from "@/platform/codePoints";
 
 export interface ReferenceInput {
   /** Backend language id (`java`, `rust`…). */
@@ -26,7 +27,7 @@ export function copyReferenceToClipboard(reference: Promise<string>): Promise<vo
 /** Position inside a selected identifier or the identifier under the caret. */
 export function referenceOffset(text: string, from: number, to: number): number | null {
   if (from !== to) return /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(text.slice(from, to)) ? from : null;
-  return /[\p{L}\p{N}_$]/u.test(text[from] ?? "") ? from : null;
+  return /[\p{L}\p{N}_$]/u.test(charAround(text, from)) ? from : null;
 }
 
 export function relativePath(path: string, root: string | null): string {

@@ -7,6 +7,7 @@ import { RangeSet, StateEffect, StateField, type EditorState, type Extension } f
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import {
   activeEditor,
+  gutterIconsOn,
   iconAreaSource,
   intentionProviders,
   mapLineStart,
@@ -221,7 +222,7 @@ class SpringMarker extends GutterMarker {
     el.title = this.mark.title;
     el.setAttribute("role", "button");
     el.setAttribute("aria-label", this.mark.title);
-    el.innerHTML = gutterIconMarkup("file-http") ?? "";
+    el.innerHTML = gutterIconMarkup("gutter-spring-request") ?? "";
     return el;
   }
 }
@@ -300,12 +301,14 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
     iconAreaSource.of({
       order: 30,
       markers: (view) =>
-        RangeSet.of(
-          view.state.field(marksField).map((m) => new SpringMarker(m).range(m.pos)),
-          true,
-        ),
+        gutterIconsOn(view.state, "springRequests")
+          ? RangeSet.of(
+              view.state.field(marksField).map((m) => new SpringMarker(m).range(m.pos)),
+              true,
+            )
+          : RangeSet.empty,
       mousedown: (view, block, event) => {
-        if (event.button !== 0) return false;
+        if (event.button !== 0 || !gutterIconsOn(view.state, "springRequests")) return false;
         const el = (event.target as HTMLElement).closest?.('[data-icon-source="spring"]') as HTMLElement | null;
         const mark = el && view.state.field(marksField).find((m) => m.pos === block.from);
         if (!el || !mark) return false;

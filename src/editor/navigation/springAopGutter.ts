@@ -8,7 +8,7 @@
 import type { Extension, Text } from "@codemirror/state";
 import { GutterMarker, type EditorView } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
-import { locationItems } from "@/editor/lsp/navigation";
+import { dedupeLocations, locationItems } from "@/editor/lsp/navigation";
 import { lspRequest } from "@/editor/lsp/lsp";
 import {
   commands,
@@ -41,7 +41,10 @@ export function placeAopMarkers(doc: Text, markers: readonly SpringAopMarker[]):
       (m) => m.range.start.line < doc.lines && (m.direction === "toAdvice" ? m.targets.length > 0 : m.targetCount > 0),
     )
     .sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.col - b.range.start.col)
-    .map((marker) => ({ marker, pos: doc.line(marker.range.start.line + 1).from }));
+    .map((marker) => {
+      const line = doc.line(marker.range.start.line + 1);
+      return { marker, pos: line.from + Math.min(marker.range.start.col, line.length) };
+    });
 }
 
 /** An advice row's detail: its kind and, when known, the Spring order. */
@@ -52,89 +55,136 @@ export function adviceDetail(target: SpringAopTarget): string | null {
   return parts.length ? parts.join(" · ") : null;
 }
 
+type AopMarkers = readonly [SpringAopMarker, ...SpringAopMarker[]];
+
+/** A `toAdvice` target's row: the advice, then its kind and order. */
+function adviceRow(target: SpringAopTarget): string {
+  const detail = adviceDetail(target);
+  return detail ? `${target.label} — ${detail}` : target.label;
+}
+
 /**
  * Tooltip and accessible name: what clicking does. A `toAdvice` marker names each advice with its
- * kind and order; a `toAdvised` marker only counts the methods the click will fetch.
+ * kind and order; a `toAdvised` marker only counts the methods the click will fetch. Markers
+ * sharing the icon prefix each advice with the method it applies to, and add up their counts.
  */
-export function aopTooltip(marker: SpringAopMarker): string {
+export function aopTooltip(markers: AopMarkers): string {
+  const [first] = markers;
   // An advice's targets are fetched on click: its count says what the chooser will list.
-  if (marker.direction === "toAdvised") return tx`Navigate to Advised Methods (${marker.targetCount} found)`;
+  if (first.direction === "toAdvised") {
+    const count = markers.reduce((n, m) => n + m.targetCount, 0);
+    return tx`Navigate to Advised Methods (${count} found)`;
+  }
   const head = tx("Navigate to AOP Advices");
-  const rows = marker.targets.map((target) => {
-    const detail = adviceDetail(target);
-    return detail ? `${target.label} — ${detail}` : target.label;
-  });
+  const rows =
+    markers.length === 1
+      ? first.targets.map(adviceRow)
+      : markers.flatMap((m) => m.targets.map((t) => `${m.name}: ${adviceRow(t)}`));
   return [head, ...rows].join("\n");
 }
 
 /** One target navigates; several open the chooser, advice rows saying their kind and order. */
-export async function openAopTargets(marker: SpringAopMarker, anchor: { x: number; y: number }) {
-  const targets = marker.targets.map((t) => ({ ...t.location, name: t.label }));
+async function openAopTargets(markers: AopMarkers, anchor: { x: number; y: number }, isCurrent: () => boolean) {
+  const rows = markers.flatMap((m) => m.targets.map((target) => ({ name: m.name, target })));
+  const targets = rows.map(({ target }) => ({ ...target.location, name: target.label }));
+  const merged = markers.length > 1;
   const title = tx("Navigate to AOP Advices");
-  await openTargets(targets, anchor, title, marker.name, async (locs) => {
-    const items = await locationItems(locs);
-    return items.map((item, i) => {
-      const detail = adviceDetail(marker.targets[i]!);
-      return detail ? { ...item, detail } : item;
-    });
+  await openTargets(targets, anchor, title, markers.map((m) => m.name).join(", "), {
+    items: async (locs) => {
+      const items = await locationItems(locs);
+      return items.map((item, i) => {
+        const { name, target } = rows[i]!;
+        const detail = [merged ? name : null, adviceDetail(target)].filter(Boolean).join(" · ");
+        return detail ? { ...item, detail } : item;
+      });
+    },
+    isCurrent,
   });
 }
 
 /**
  * An advice's advised methods are fetched when its marker is clicked, not with the markers: one
- * navigates directly, several open the chooser by label. A failed or empty answer does nothing:
- * the icon is cleared by the marker refresh when the server itself went away.
+ * navigates directly, several open the chooser by label. Advices sharing the icon are asked
+ * together. A failed lookup leaves the others' methods. An edit or a closed editor invalidates
+ * the click, even when the targets have returned and the chooser is still loading.
  */
-async function openAdvisedTargets(marker: SpringAopMarker, doc: number, pos: Pos, anchor: { x: number; y: number }) {
-  let targets: SpringAopTarget[] | null;
-  try {
-    const request = nextRequestId();
-    targets = await lspRequest(() => commands.lspSpringAopAdvised(request, doc, pos));
-  } catch (e) {
-    if (!isCancelled(e)) console.debug("[springAop]", e);
-    return;
+async function openAdvisedTargets(
+  advices: readonly { marker: SpringAopMarker; pos: Pos }[],
+  doc: number,
+  anchor: { x: number; y: number },
+  isCurrent: () => boolean,
+) {
+  const answers = await Promise.allSettled(
+    advices.map(({ pos }) => {
+      const request = nextRequestId();
+      return lspRequest(() => commands.lspSpringAopAdvised(request, doc, pos), isCurrent);
+    }),
+  );
+  if (!isCurrent()) return;
+  const targets: SpringAopTarget[] = [];
+  for (const answer of answers) {
+    if (answer.status === "fulfilled") targets.push(...(answer.value ?? []));
+    else if (isCancelled(answer.reason)) return;
+    else console.debug("[springAop]", answer.reason);
   }
-  if (!targets?.length) return;
-  const locs = targets.map((t) => ({ ...t.location, name: t.label }));
-  await openTargets(locs, anchor, tx("Navigate to Advised Methods"), marker.name);
+  if (!targets.length) return;
+  const locs = dedupeLocations(targets.map((t) => ({ ...t.location, name: t.label })));
+  await openTargets(locs, anchor, tx("Navigate to Advised Methods"), advices.map((a) => a.marker.name).join(", "), {
+    isCurrent,
+  });
+}
+
+// Character.isJavaIdentifierPart, including currency, connector and identifier-ignorable characters.
+const javaIdentifierPart = String.raw`[\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mc}\p{Mn}\p{Cf}\x00-\x08\x0e-\x1b\x7f-\x9f]`;
+const endsInIdentifierPart = new RegExp(javaIdentifierPart + "$", "u");
+const startsWithIdentifierPart = new RegExp("^" + javaIdentifierPart, "u");
+
+/** Use the mapped server offset, and drop a stale marker when its identifier changed. */
+function advicePosition(doc: Text, { marker, pos }: PlacedMarker<SpringAopMarker>): Pos | null {
+  const line = doc.lineAt(pos);
+  const col = pos - line.from;
+  const end = col + marker.name.length;
+  if (
+    line.text.slice(col, end) !== marker.name ||
+    endsInIdentifierPart.test(line.text.slice(0, col)) ||
+    startsWithIdentifierPart.test(line.text.slice(end))
+  )
+    return null;
+  return { line: line.number - 1, col };
 }
 
 class AopMarker extends GutterMarker {
   readonly tooltip: string;
   readonly icon: string;
+  private readonly markers: AopMarkers;
 
   constructor(
-    readonly marker: SpringAopMarker,
+    private readonly placements: readonly [PlacedMarker<SpringAopMarker>, ...PlacedMarker<SpringAopMarker>[]],
     private readonly ctx: EditorDocContext,
-    private readonly lineStart: number,
     private readonly view: EditorView,
   ) {
     super();
-    this.tooltip = aopTooltip(marker);
-    this.icon = marker.direction === "toAdvice" ? "gutter-spring-aop-to-advice" : "gutter-spring-aop-to-advised";
+    const [first, ...rest] = placements;
+    this.markers = [first.marker, ...rest.map((p) => p.marker)];
+    this.tooltip = aopTooltip(this.markers);
+    this.icon = first.marker.direction === "toAdvice" ? "gutter-spring-aop-to-advice" : "gutter-spring-aop-to-advised";
   }
 
-  /**
-   * The advice name's position now: the icon follows its line through edits, but the marker keeps
-   * the range the server answered for, so the line's current text is what names the advice.
-   */
-  private advicePosition(): Pos | null {
-    const line = this.view.state.doc.lineAt(this.lineStart);
-    const col = line.text.indexOf(this.marker.name);
-    return col < 0 ? null : { line: line.number - 1, col };
-  }
-
-  // The DOM holds the marker it navigates with, and the line its icon is on: both need a new
+  // The DOM holds the markers it navigates with, and the line its icon is on: both need a new
   // button when either changes.
   override eq(other: GutterMarker): boolean {
-    return other instanceof AopMarker && other.marker === this.marker && other.lineStart === this.lineStart;
+    return (
+      other instanceof AopMarker &&
+      other.placements.length === this.placements.length &&
+      other.placements.every((p, i) => p.pos === this.placements[i]!.pos && p.marker === this.placements[i]!.marker)
+    );
   }
 
   override toDOM(): Node {
     const button = document.createElement("button");
     button.type = "button";
     button.className = styles.stubMarker ?? "";
-    button.dataset.springAop = this.marker.direction;
+    button.dataset.springAop = this.markers[0].direction;
     button.title = this.tooltip;
     button.setAttribute("aria-label", this.tooltip);
     button.innerHTML = gutterIconMarkup(this.icon) ?? "";
@@ -148,13 +198,18 @@ class AopMarker extends GutterMarker {
       event.stopPropagation();
       const rect = button.getBoundingClientRect();
       const anchor = { x: rect.left, y: rect.bottom + 2 };
+      const text = this.view.state.doc;
+      const isCurrent = () => this.view.state.doc === text && this.view.dom.isConnected;
       // An advice's targets are fetched lazily; the marker request and its driver keep running.
-      if (this.marker.direction === "toAdvice") void openAopTargets(this.marker, anchor);
+      if (this.markers[0].direction === "toAdvice") void openAopTargets(this.markers, anchor, isCurrent);
       else {
-        const pos = this.advicePosition();
-        // The line no longer names the advice (renamed, or the icon outlived its line): the
-        // marker refresh repaints.
-        if (pos) void openAdvisedTargets(this.marker, this.ctx.doc, pos, anchor);
+        // A line that no longer names an advice (renamed, or the icon outlived its line) drops
+        // it: the marker refresh repaints.
+        const advices = this.placements.flatMap((placement) => {
+          const pos = advicePosition(text, placement);
+          return pos ? [{ marker: placement.marker, pos }] : [];
+        });
+        if (advices.length) void openAdvisedTargets(advices, this.ctx.doc, anchor, isCurrent);
       }
     });
     return button;
@@ -168,7 +223,8 @@ export function springAopGutter(ctx: EditorDocContext): Extension {
     request: (request, doc) => commands.lspSpringAopMarkers(request, doc),
     refreshKind: "springAopMarkers",
     place: placeAopMarkers,
-    marker: (marker, lineStart, view) => new AopMarker(marker, ctx, lineStart, view),
+    kind: (marker) => marker.direction,
+    marker: (placements, view) => new AopMarker(placements, ctx, view),
     order: 52,
   });
 }

@@ -8,6 +8,7 @@
  */
 import { useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
+import { useFormFactor } from "@/platform/formFactor";
 import { allActions, useActions, type Action } from "@/platform/actions";
 import { defaultPreset, formatBinding, type Keymap, PRESET_TITLES, PRESETS } from "@/platform/keymap";
 import { readDesktopText, writeDesktopText } from "@/platform/desktopFiles";
@@ -167,6 +168,7 @@ function groupKeys(nodes: readonly KNode[], out: string[] = []): string[] {
 type NameDialog = { mode: "duplicate" | "rename"; initial: string } | null;
 
 export function KeymapPage() {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const [selected, setSelected] = useSetting<string>("keymap", "global");
   const [overrides, setOverrides] = useSetting<Keymap>("keymapOverrides", "global");
   const [customsRaw, setCustoms] = useSetting<CustomKeymaps | undefined>("customKeymaps", "global");
@@ -474,7 +476,9 @@ export function KeymapPage() {
       <div className={styles.treeWrap}>
         <Tree<KNode>
           aria-label="Actions"
-          horizontalScroll
+          horizontalScroll={!phone}
+          indent={phone ? 12 : undefined}
+          rowHeight={phone ? 48 : undefined}
           roots={roots}
           getKey={(n) => n.key}
           getLabel={(n) => (n.kind === "group" ? n.name : n.action.title)}

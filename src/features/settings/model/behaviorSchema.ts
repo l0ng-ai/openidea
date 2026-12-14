@@ -85,9 +85,19 @@ export interface AppearanceExtras {
   compactMode: boolean;
   /** IDEA "Use smaller indents in trees": tool window trees indent less per level. */
   smallTreeIndents: boolean;
+  /**
+   * Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling.
+   */
+  treeStickyScroll: boolean;
+  /**
+   * Most folders the sticky stack holds, within `TREE_STICKY_MAX_ROWS`.
+   */
+  treeStickyScrollMaxRows: number;
   /** IDEA "Smooth scrolling" (Linux: WebKitGTK animates each mouse wheel step). */
   smoothScrolling: boolean;
   fullPathInTitle: boolean;
+  /** Project tabs of a window group take the width of their names instead of sharing the row. */
+  projectTabsFitNames: boolean;
   projectColorsInToolbar: boolean;
   projectColorStrength: number;
   dndWithAltOnly: boolean;
@@ -95,6 +105,7 @@ export interface AppearanceExtras {
   mainMenuStyle: "hamburger" | "merged" | "toolbar";
   /** A lone Alt press focuses or opens the main menu (IDEA `ide.windows.main.menu.focus.on.alt`). */
   mainMenuAlt: boolean;
+  menuMnemonics: boolean;
   /** Settings open in a native window of their own; off opens the in-page dialog (#3797). */
   settingsInSeparateWindow: boolean;
   ideAntialiasing: Antialiasing;
@@ -105,9 +116,14 @@ export interface AppearanceExtras {
   widescreenToolWindows: boolean;
   rememberToolWindowSizes: boolean;
   toggleToolWindowsOnShortcut: boolean;
+  toolWindowOpenIn: boolean;
   /** View › Appearance › Toolbar; hidden leaves IDEA's compact window header. */
   showMainToolbar: boolean;
   showStatusBar: boolean;
+  /** The tab bar switching between open project windows. */
+  showProjectTabs: boolean;
+  /** The project window switcher in the left sidebar; opt-in, off by default. */
+  showProjectWindowRail: boolean;
   /** View › Appearance › Navigation Bar: the file path breadcrumbs, shown above
    * the editor, in the status bar, or not at all. */
   navigationBar: NavigationBarPosition;
@@ -168,6 +184,10 @@ export interface NotificationsValid {
 
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
 export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
+/**
+ * Range of the "Maximum number of folders" setting for sticky folders in trees.
+ */
+export const TREE_STICKY_MAX_ROWS = { min: 1, max: 20 } as const;
 
 export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   syncWithOs: false,
@@ -185,14 +205,18 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   differentToolWindowBackground: false,
   compactMode: false,
   smallTreeIndents: false,
+  treeStickyScroll: false,
+  treeStickyScrollMaxRows: 5,
   smoothScrolling: true,
   fullPathInTitle: false,
+  projectTabsFitNames: false,
   projectColorsInToolbar: true,
   projectColorStrength: 22,
   dndWithAltOnly: false,
   menuIcons: true,
   mainMenuStyle: "hamburger",
   mainMenuAlt: true,
+  menuMnemonics: true,
   settingsInSeparateWindow: true,
   ideAntialiasing: defaultAntialiasing(),
   editorAntialiasing: defaultAntialiasing(),
@@ -202,8 +226,11 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   widescreenToolWindows: false,
   rememberToolWindowSizes: false,
   toggleToolWindowsOnShortcut: false,
+  toolWindowOpenIn: false,
   showMainToolbar: true,
   showStatusBar: true,
+  showProjectTabs: true,
+  showProjectWindowRail: false,
   navigationBar: "statusBar",
   backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center" },
   presentationAssistant: {
@@ -275,14 +302,18 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     differentToolWindowBackground: b("differentToolWindowBackground"),
     compactMode: b("compactMode"),
     smallTreeIndents: b("smallTreeIndents"),
+    treeStickyScroll: b("treeStickyScroll"),
+    treeStickyScrollMaxRows: int(a.treeStickyScrollMaxRows, d.treeStickyScrollMaxRows, TREE_STICKY_MAX_ROWS),
     smoothScrolling: b("smoothScrolling"),
     fullPathInTitle: b("fullPathInTitle"),
+    projectTabsFitNames: b("projectTabsFitNames"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
     projectColorStrength: int(a.projectColorStrength, d.projectColorStrength, PROJECT_COLOR_STRENGTH),
     dndWithAltOnly: b("dndWithAltOnly"),
     menuIcons: b("menuIcons"),
     mainMenuStyle: oneOf(a.mainMenuStyle, ["hamburger", "merged", "toolbar"], d.mainMenuStyle),
     mainMenuAlt: b("mainMenuAlt"),
+    menuMnemonics: b("menuMnemonics"),
     settingsInSeparateWindow: b("settingsInSeparateWindow"),
     ideAntialiasing: oneOf(a.ideAntialiasing, AA, defaultAntialiasing()),
     editorAntialiasing: oneOf(a.editorAntialiasing, AA, defaultAntialiasing()),
@@ -292,8 +323,11 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     widescreenToolWindows: b("widescreenToolWindows"),
     rememberToolWindowSizes: b("rememberToolWindowSizes"),
     toggleToolWindowsOnShortcut: b("toggleToolWindowsOnShortcut"),
+    toolWindowOpenIn: b("toolWindowOpenIn"),
     showMainToolbar: b("showMainToolbar"),
     showStatusBar: b("showStatusBar"),
+    showProjectTabs: b("showProjectTabs"),
+    showProjectWindowRail: b("showProjectWindowRail"),
     // Legacy settings stored this as `showNavigationBar: bool` (`true` = shown,
     // which was the status bar); `navigationBar` is the three-state key.
     navigationBar: (() => {

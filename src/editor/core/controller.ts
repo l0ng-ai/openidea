@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { isSameOrInside } from "@/platform/paths";
-import { basename, dirname, useProject } from "@/platform/project";
+import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
   _emitEditorEvent,
@@ -87,6 +87,7 @@ import {
   reopenClosed,
   rotateSplit,
   setActivePane,
+  spatialAdjacentPane,
   splitAtEdge,
   sortTabs,
   splitPane,
@@ -129,7 +130,13 @@ import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import type { DocId, VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
 import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
-import { equalizeSplits, maximizeSplitAxis, resizeSplit, toggleMaximizedInSplit } from "./splitSizes";
+import {
+  equalizeSplits,
+  maximizeSplitAxis,
+  resizeSplit,
+  snapshotSplitLayouts,
+  toggleMaximizedInSplit,
+} from "./splitSizes";
 import { buildTabContextMenu, showEditorContextMenu } from "./contextMenus";
 
 export const fileKey = (path: string) => `file:${path}`;
@@ -371,6 +378,7 @@ export class EditorController implements SlotHost {
   /** The disk conflict each path's notification reports, until its document is clean again. */
   private diskConflicts = new Map<string, { doc: DocId }>();
   private admitting = false;
+  private readonly reselectListeners = new Set<(input: EditorInput | null) => void>();
   /** Tabs restored from a saved session: not a user's activation, so a pending open still activates its tab. */
   private restoring = false;
   private closeRequests = 0;
@@ -390,6 +398,7 @@ export class EditorController implements SlotHost {
 
   start() {
     this.manager.start();
+    this.disposers.push(provideProjectDraftFlush(() => this.flushUntitledDrafts()));
     _provideNavigationHistory(() => this.nav.snapshot());
     _provideOpenEditorPaths(() => openFilePaths(useTabs.getState()));
     let prevTabs = useTabs.getState();
@@ -460,47 +469,56 @@ export class EditorController implements SlotHost {
           this.sessionRoot = null;
           const generation = ++this.projectGeneration;
           const documents = customDocuments(useTabs.getState(), useContributions.getState().editorKinds);
-          // Untitled buffers belong to the window, not a project: their tabs
-          // survive the switch (the backend carries them into the new
-          // registry) and their slots rebuild against the carried documents.
-          // Closing to Welcome drops them; the leave guard already asked about them.
+          // The destination registry may assign a different key to a carried draft.
+          // A missing entry means the source project kept the draft.
+          const paths = s.lightEdit ? s.lightEditCarriedUntitled : s.project?.carriedUntitled;
+          const oldPaths = previous.lightEdit ? previous.lightEditCarriedUntitled : previous.project?.carriedUntitled;
+          const carriedPaths = paths === oldPaths ? undefined : paths;
+          const unopenedDrafts = new Set(Object.values(carriedPaths ?? {}));
           const carriedUntitled: Tab[] = [];
           let carriedActive: string | null = null;
           const cs = useTabs.getState();
           for (const pane of scope || s.lightEdit ? Object.values(cs.panes) : []) {
             for (const tab of pane.tabs) {
-              if (isUntitledUri(tab.input.path ?? "")) {
-                carriedUntitled.push(tab);
-                if (pane.active === tab.id) carriedActive = tab.id;
-              }
+              const path = tab.input.path;
+              if (!path || !isUntitledUri(path)) continue;
+              const next = carriedPaths ? carriedPaths[path] : path;
+              if (!next) continue;
+              unopenedDrafts.delete(next);
+              carriedUntitled.push({ ...tab, input: untitledInput(next) });
+              if (pane.id === cs.activePane && pane.active === tab.id) carriedActive = tab.id;
             }
           }
           // The guard decided already. Disposal must never prompt or autosave
           // custom documents after the backend has replaced their project.
           this.replacingProject = true;
           _setEditorSwitching(true);
+          const restoredDrafts = new Set<string>();
           try {
             useTabs.setState(initialTabsState(), true);
-            if (carriedUntitled.length) {
+            this.manager.releaseProjectDocuments(!carriedPaths && (!!scope || s.lightEdit));
+            if (carriedUntitled.length || unopenedDrafts.size) {
               let st = useTabs.getState();
               const firstPane = paneIds(st)[0]!;
+              let active: string | null = null;
               for (const tab of carriedUntitled) {
-                st = openTab(st, firstPane, tab.input, { activate: false }).state;
+                const opened = openTab(st, firstPane, tab.input, { activate: false, pinned: tab.pinned });
+                st = opened.state;
+                restoredDrafts.add(opened.tabId);
+                if (tab.id === carriedActive) active = opened.tabId;
               }
-              if (carriedActive) {
-                const carriedInPane = st.panes[firstPane]!.tabs.find(
-                  (t) => t.input.key === carriedUntitled.find((c) => c.id === carriedActive)!.input.key,
-                );
-                if (carriedInPane) st = activateTab(st, firstPane, carriedInPane.id);
+              for (const path of unopenedDrafts) {
+                const opened = openTab(st, firstPane, untitledInput(path), { activate: false });
+                st = opened.state;
+                restoredDrafts.add(opened.tabId);
               }
+              if (active) st = activateTab(st, firstPane, active);
               useTabs.setState(st, true);
             }
           } finally {
             this.replacingProject = false;
             _setEditorSwitching(false);
           }
-          for (const tab of carriedUntitled) void this.ensureSlot(tab.id);
-          this.manager.releaseProjectDocuments();
           this.closeSession = null;
           this.closeCommitted = false;
           this.preparedDocuments.clear();
@@ -511,13 +529,14 @@ export class EditorController implements SlotHost {
           this.restoredTabs.clear();
           this.restoredViews.clear();
           this.closedViews.clear();
-          this.projectTransition = this.releaseDocuments(documents.values())
-            .catch((e) => this.documentError(e))
-            .then(() => {
-              if (generation !== this.projectGeneration) return;
-              if (scope) return this.restoreSession(scope);
-              else if (s.lightEdit) return this.restoreSession(LIGHT_EDIT_SESSION);
-            });
+          this.projectTransition = Promise.all([
+            this.releaseDocuments(documents.values()).catch((e) => this.documentError(e)),
+            ...Array.from(restoredDrafts, (id) => this.ensureSlot(id)),
+          ]).then(() => {
+            if (generation !== this.projectGeneration) return;
+            if (scope) return this.restoreSession(scope);
+            else if (s.lightEdit) return this.restoreSession(LIGHT_EDIT_SESSION);
+          });
         } else if (previous.opening && !s.opening && this.closeCommitted) {
           // A failed project open returns to the same project.
           this.closeSession?.cancel();
@@ -599,8 +618,17 @@ export class EditorController implements SlotHost {
     void this.releaseDocuments(documents.values()).catch((e) => this.documentError(e));
   }
 
+  private autoSaveHolds = 0;
+
+  suspendAutoSave(): () => void {
+    ++this.autoSaveHolds;
+    return () => {
+      --this.autoSaveHolds;
+    };
+  }
+
   autoSave(): boolean {
-    return this.manager.settings()?.files?.autoSave !== false;
+    return this.autoSaveHolds === 0 && this.manager.settings()?.files?.autoSave !== false;
   }
 
   // --- tab store reactions -------------------------------------------------
@@ -865,6 +893,7 @@ export class EditorController implements SlotHost {
         return this.slots.get(tabId) ?? this.createSlot(tabId, m, init);
       })
       .catch((e: unknown) => {
+        if (!this.locateTab(tabId)) return null;
         if (this.restoredTabs.has(tabId) && isErrorKind(e, "notFound")) {
           // A file from the saved session no longer exists: drop its tab quietly.
           this.restoredTabs.delete(tabId);
@@ -962,9 +991,14 @@ export class EditorController implements SlotHost {
 
   onBlur(slot: EditorSlot) {
     setContext("editorTextFocus", false);
-    if (!this.autoSave()) return;
-    const save = () => void slot.model.save("auto").catch(() => {});
-    saveOnBlur(() => !!slot.view?.hasFocus, save);
+    if (!this.autoSave() || this.closeSession || this.closeRequests) return;
+    saveOnBlur(
+      () => !!slot.view?.hasFocus,
+      () => {
+        // A close prompt may have taken focus while this blur was queued.
+        if (this.autoSave() && !this.closeSession && !this.closeRequests) void slot.model.save("auto").catch(() => {});
+      },
+    );
   }
 
   onSelection(slot: EditorSlot, navigatedFrom?: { line: number; col: number }, vimOnlyJump = false) {
@@ -1308,7 +1342,7 @@ export class EditorController implements SlotHost {
       }
       throw new Error("The project changed while opening the editor");
     }
-    if (!findTab(useTabs.getState(), fileKey(model.path)))
+    if (![...model.paths].some((p) => findTab(useTabs.getState(), fileKey(p))))
       void this.openFile(model.path, { preview: false, external: false, asText: true }).catch(() => {});
     return model.doc;
   }
@@ -1411,6 +1445,8 @@ export class EditorController implements SlotHost {
     if (!path) return false;
     const untitled = model.path;
     try {
+      if (!(await model.sync.flushDraft()) || model.closed || !model.sync.idle)
+        throw new Error(tx("Untitled files were not saved"));
       const info = await this.manager.backend.saveAs(model.doc, path);
       this.manager.retarget(model, info);
       this.swapUntitledTabs(untitled, info.path);
@@ -1490,7 +1526,7 @@ export class EditorController implements SlotHost {
       const kind = kinds.get(input.kind);
       let paneId = s.panes[generation.pane] ? generation.pane : activate ? s.activePane : null;
       if (!paneId) return;
-      const existingSingleton = kind?.singleton ? findTab(s, input.key, paneId) : null;
+      const existingSingleton = o.singleton || kind?.singleton ? findTab(s, input.key, paneId) : null;
       let tabId: string;
       if (existingSingleton) {
         tabId = existingSingleton.tab.id;
@@ -1503,6 +1539,43 @@ export class EditorController implements SlotHost {
             paneId = existingSingleton.paneId;
             if (activate) s = activateTab(setActivePane(s, paneId), paneId, tabId);
           }
+        } else if (o.beside) {
+          if (!activate) {
+            paneId = existingSingleton.paneId;
+          } else {
+            const target = spatialAdjacentPane(s.layout, paneId, o.beside, snapshotSplitLayouts(s.layout));
+            if (target) {
+              if (
+                existingSingleton.paneId === target ||
+                (existingSingleton.paneId === paneId && s.panes[paneId]!.tabs.length === 1)
+              ) {
+                paneId = existingSingleton.paneId;
+                s = activateTab(setActivePane(s, paneId), paneId, tabId);
+              } else {
+                s = moveTab(
+                  s,
+                  existingSingleton.paneId,
+                  tabId,
+                  target,
+                  o.index ?? s.panes[target]?.tabs.length ?? 0,
+                  o.pinned ?? existingSingleton.tab.pinned,
+                );
+                paneId = target;
+                // If a restored session held a duplicate copy in `target`, `moveTab` keeps
+                // the destination tab's id; resolve the surviving id before metadata/focus updates.
+                tabId = s.panes[paneId]?.tabs.find((t) => t.input.key === input.key)?.id ?? tabId;
+              }
+            } else {
+              const moved = moveTabToNewSplit(s, existingSingleton.paneId, tabId, paneId, o.beside);
+              if (moved) {
+                s = moved.state;
+                paneId = moved.paneId;
+              } else {
+                paneId = existingSingleton.paneId;
+                s = activateTab(setActivePane(s, paneId), paneId, tabId);
+              }
+            }
+          }
         } else if ((o.pane || o.side) && existingSingleton.paneId !== paneId) {
           const target = o.side ? (neighbourPane(s, paneId) ?? paneId) : paneId;
           if (target !== existingSingleton.paneId) {
@@ -1512,9 +1585,10 @@ export class EditorController implements SlotHost {
               tabId,
               target,
               o.index ?? s.panes[target]?.tabs.length ?? 0,
-              o.pinned,
+              o.pinned ?? existingSingleton.tab.pinned,
             );
             paneId = target;
+            tabId = s.panes[paneId]?.tabs.find((t) => t.input.key === input.key)?.id ?? tabId;
           } else if (o.side) {
             const moved = moveTabToNewSplit(s, existingSingleton.paneId, tabId, paneId, "right");
             if (moved) {
@@ -1526,6 +1600,20 @@ export class EditorController implements SlotHost {
           paneId = existingSingleton.paneId;
           if (activate) s = activateTab(setActivePane(s, paneId), paneId, tabId);
         }
+        const survivingTab = s.panes[paneId]?.tabs.find((t) => t.id === tabId);
+        if (o.refreshData && input.data !== undefined && survivingTab && survivingTab.input.data !== input.data) {
+          const pane = paneOf(s, paneId);
+          s = {
+            ...s,
+            panes: {
+              ...s.panes,
+              [paneId]: {
+                ...pane,
+                tabs: pane.tabs.map((t) => (t.id === tabId ? { ...t, input: { ...t.input, ...input } } : t)),
+              },
+            },
+          };
+        }
         if (!o.preview || !canPreview) s = promoteTab(s, paneId, tabId);
       } else {
         if (o.edge) {
@@ -1533,6 +1621,15 @@ export class EditorController implements SlotHost {
           s = split.state;
           paneId = split.paneId;
           if (!activate) s = { ...s, activePane: useTabs.getState().activePane };
+        } else if (o.beside) {
+          const target = spatialAdjacentPane(s.layout, paneId, o.beside, snapshotSplitLayouts(s.layout));
+          if (target) paneId = target;
+          else {
+            const split = splitAtEdge(s, paneId, o.beside);
+            s = split.state;
+            paneId = split.paneId;
+            if (!activate) s = { ...s, activePane: useTabs.getState().activePane };
+          }
         } else if (o.side) {
           const right = neighbourPane(s, paneId);
           if (right) paneId = right;
@@ -1547,7 +1644,7 @@ export class EditorController implements SlotHost {
           }
         }
         const found = findTab(s, input.key, paneId);
-        if (found && (!(o.side || o.pane || o.edge) || found.paneId === paneId)) {
+        if (found && (!(o.side || o.pane || o.edge || o.beside) || found.paneId === paneId)) {
           paneId = found.paneId;
           if (activate) s = activateTab(setActivePane(s, paneId), paneId, found.tab.id);
           if (!o.preview || !canPreview) s = promoteTab(s, paneId, found.tab.id);
@@ -1584,6 +1681,10 @@ export class EditorController implements SlotHost {
         useTabs.setState(s, true);
       } finally {
         this.admitting = false;
+      }
+      // The active editor can be behind a tool window on a phone, even when the tab stays the same.
+      if (activate && this.reselectListeners.size && this.activeTabOf(before)?.input.key === input.key) {
+        for (const listener of this.reselectListeners) listener(input);
       }
       const replaced = preview && closedDocuments(before, s, kinds);
       if (replaced && replaced.length) await this.releaseDocuments(replaced).catch((e) => this.documentError(e));
@@ -2500,14 +2601,19 @@ export class EditorController implements SlotHost {
     return tab?.input ?? null;
   }
 
-  onActiveInputChange(fn: (input: EditorInput | null) => void): () => void {
+  onActiveInputChange(fn: (input: EditorInput | null) => void, options?: { includeReselect?: boolean }): () => void {
+    if (options?.includeReselect) this.reselectListeners.add(fn);
     let prev = this.activeInput()?.key;
-    return useTabs.subscribe(() => {
+    const unsubscribe = useTabs.subscribe(() => {
       const input = this.activeInput();
       if (input?.key === prev) return;
       prev = input?.key;
       fn(input);
     });
+    return () => {
+      unsubscribe();
+      this.reselectListeners.delete(fn);
+    };
   }
 
   activePath(): string | null {
@@ -2609,6 +2715,12 @@ export class EditorController implements SlotHost {
     }).finally(() => {
       --this.closeRequests;
     });
+  }
+
+  private async flushUntitledDrafts() {
+    const drafts = [...this.manager.byId.values()].filter((m) => isUntitledUri(m.path));
+    const synced = await Promise.all(drafts.map((m) => m.sync.flushDraft()));
+    if (synced.includes(false)) throw new Error(tx("Untitled files were not saved"));
   }
 
   cancelClose(): void {

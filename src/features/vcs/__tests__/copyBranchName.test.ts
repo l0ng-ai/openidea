@@ -3,6 +3,8 @@ import { executeAction, getAction, isActionEnabled, registerAction, registerActi
 import { clearContext, setContext } from "@/platform/context";
 import { IDEA_ACTIONS } from "@/platform/ideaActions";
 import { provideNotificationService } from "@/workbench/contributions";
+import { resolveMenuItems } from "@/ui/Menu";
+import { branchMenu, inRepo, mergedBranchMenu } from "../branchMenu";
 import { copyBranchNameActions } from "../copyBranchName";
 import { useVcs } from "../store";
 
@@ -60,5 +62,53 @@ describe("Copy Branch Name", () => {
 
   it("is IntelliJ's Vcs.CopyCurrentBranchName", () => {
     expect(IDEA_ACTIONS["Vcs.CopyCurrentBranchName"]).toBe("vcs.copyBranchName");
+  });
+
+  it.each(["current", "merged", "remote"])(
+    "copies the selection from a %s menu without changing repository",
+    async (kind) => {
+      const current = {
+        name: "main",
+        current: true,
+        remote: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        lastCommitMs: null,
+      };
+      const remote = { ...current, name: "origin/topic", remote: true, current: false };
+      const selected = [current, remote, current].map((branch) => ({ repo: "/w/web", branch }));
+      const done = vi.fn();
+      const menu =
+        kind === "merged"
+          ? mergedBranchMenu(
+              current,
+              { ...current, favorite: false, upstream: false },
+              ["/w/api", "/w/web"],
+              "main",
+              selected,
+              done,
+            )
+          : inRepo(
+              "/w/web",
+              branchMenu(kind === "remote" ? remote : current, "main", done, { repo: "/w/web", selected }),
+            );
+      const copy = resolveMenuItems(menu).find((item) => item.label === "Copy Branch Name");
+      expect(copy).toBeDefined();
+      copy?.run?.();
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+      expect(writeText).toHaveBeenCalledWith("main\norigin/topic");
+      expect(done).toHaveBeenCalledOnce();
+      expect(useVcs.getState().repo).toBe("/w/api");
+    },
+  );
+
+  it("copies one or multiple deduplicated selected branch names via vcs.copySelectedBranchName", async () => {
+    await executeAction("vcs.copySelectedBranchName", "origin/main");
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("origin/main"));
+
+    writeText.mockClear();
+    await executeAction("vcs.copySelectedBranchName", ["feature/a", "feature/b", "feature/a"]);
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("feature/a\nfeature/b"));
   });
 });

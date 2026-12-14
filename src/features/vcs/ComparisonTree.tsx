@@ -1,5 +1,5 @@
-import { useRef, useState, type ReactNode } from "react";
-import { HighlightedText, Icon, Tree, fileIconName, lazyComponent } from "@/ui";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { HighlightedText, Icon, Tree, fileIconName, lazyComponent, showContextMenu, type MenuItem } from "@/ui";
 import { diffInput, openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { useDiffSource } from "./diffSource";
 import { dirKeys, type FileTreeNode } from "./fileTree";
@@ -32,6 +32,7 @@ export function ComparisonTree<F>({
   onSelect,
   diffFor,
   renderFileIcon,
+  fileMenu,
   renderDetails,
   ariaLabel,
   autoFocus,
@@ -41,11 +42,13 @@ export function ComparisonTree<F>({
   inlineDiff = true,
   openDiff = defaultOpenDiff,
   onShowDiff,
+  diffRoot,
 }: {
   tree: FileTreeNode<F>[];
   current: F | null;
   onSelect: (entry: F | null) => void;
   diffFor: (entry: F) => DiffData | null;
+  fileMenu?: (file: F, diff: () => DiffData) => MenuItem[];
   renderFileIcon?: (file: F) => ReactNode;
   renderDetails: (node: FileTreeNode<F>) => ReactNode;
   ariaLabel: string;
@@ -64,6 +67,8 @@ export function ComparisonTree<F>({
    * Window opens that diff in a diff window either way (the tree is a {@link useDiffSource}).
    */
   onShowDiff?: (file: F) => void;
+  /** Include the surrounding tool window's toolbar in the tree's Show Diff context. */
+  diffRoot?: RefObject<Element | null>;
 }) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const root = useRef<HTMLDivElement>(null);
@@ -72,7 +77,7 @@ export function ComparisonTree<F>({
     const all = filesUnder(tree);
     return (current !== null && all.includes(current) ? current : undefined) ?? filesUnder(tree, selected)[0] ?? all[0];
   };
-  useDiffSource(root, {
+  useDiffSource(diffRoot ?? root, {
     diff: () => {
       const file = pick();
       return file === undefined ? null : chainedDiff(tree, file, diffFor);
@@ -105,6 +110,19 @@ export function ComparisonTree<F>({
           setSelected(sel);
           onSelect(lead?.file ?? lead?.directory ?? null);
         }}
+        onContextMenu={
+          fileMenu &&
+          ((node, _, event) => {
+            const file = node?.file ?? (!node && event.target === event.currentTarget ? current : null);
+            if (!file) return;
+            const diff = diffFor(file);
+            if (!diff) return;
+            showContextMenu(
+              event,
+              fileMenu(file, () => chainedDiff(tree, file, diffFor) ?? diff),
+            );
+          })
+        }
         onActivate={(n) => {
           const entry = n.file ?? n.directory;
           if (!entry) return;

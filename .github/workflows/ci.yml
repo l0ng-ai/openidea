@@ -110,7 +110,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        # Keep hosted macOS runners available for nightly and release builds.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["macos-latest", "ubuntu-latest", "windows-latest"]') }}
     # Self-hosted runners (scripts/selfhost-runner) only for trusted events, and only while the
     # SELFHOSTED_RUNNERS repository variable is 'true': runs-on cannot fall back when none is online.
     runs-on: ${{ matrix.os == 'ubuntu-latest' && vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || matrix.os }}
@@ -144,6 +145,24 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
+      # crates/ide-profiler/tests/dotnet_trace.rs and dotnet_diag.rs run the real .NET diagnostics
+      # tools; with CI set they fail, not skip, when DOTNET_TRACE / DOTNET_COUNTERS / DOTNET_GCDUMP is missing.
+      - name: .NET diagnostics tools
+        shell: bash
+        run: |
+          ext=; [ "$RUNNER_OS" = Windows ] && ext=.exe
+          for tool in dotnet-trace dotnet-counters dotnet-gcdump; do
+            dotnet tool install --tool-path "$RUNNER_TEMP/$tool" --version 10.0.750501 "$tool"
+            var=$(echo "$tool" | tr 'a-z-' 'A-Z_')
+            echo "$var=$RUNNER_TEMP/$tool/$tool$ext" >> "$GITHUB_ENV"
+          done
+      # The T4 test runs the real `t4` (dotnet-t4); with CI set it fails, not skips, when it is missing.
+      - name: dotnet-t4
+        shell: bash
+        run: |
+          ext=; [ "$RUNNER_OS" = Windows ] && ext=.exe
+          dotnet tool install --tool-path "$RUNNER_TEMP/dotnet-t4" --version 3.0.0 dotnet-t4
+          echo "T4=$RUNNER_TEMP/dotnet-t4/t4$ext" >> "$GITHUB_ENV"
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |
@@ -425,7 +444,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 45
-    runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
+    # ubuntu-latest now resolves to 26.04, where Playwright's --with-deps apt list no longer
+    # resolves (25 'Unable to locate package' errors); pin the E2E shards to 24.04 until
+    # Playwright supports 26.04.
+    runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:

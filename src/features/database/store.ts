@@ -4,7 +4,8 @@
  */
 import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { isRemoteWindow } from "@/platform/remote";
+import { hasMachineRoute } from "@/platform/tauriCore";
+import { commandSession, hostSupports } from "@/platform/hostCommands";
 import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import {
@@ -30,6 +31,7 @@ import {
   type DbTableDetails,
   type DbTableInfo,
   type DbTableKind,
+  type DbTableSize,
   type DbVisibilityChange,
   type DbTableGrant,
   type RequestId,
@@ -62,7 +64,7 @@ import {
   targetOf,
 } from "./model";
 import { nodeTarget, tableFolder, type DbNode } from "./nodes";
-import { SQL_LANGUAGE } from "./sqlLanguage";
+import { MANAGED_CONSOLE_PATH, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, type TableRef } from "./tableInput";
 import type { DiagramData } from "./erDiagram";
 import type { ExportData, ExportFormat } from "./export";
@@ -179,6 +181,7 @@ export type DialogState =
   | { kind: "params"; names: string[]; resolve: (values: Record<string, string> | null) => void }
   /** Export Data of a result or table page; `source` names it (`main.customers`). */
   | { kind: "export"; data: ExportData; source: string; format?: ExportFormat }
+  | { kind: "ddlPreview"; text: string }
   /** Browse Query History of target `id`; Paste goes to console `path`. */
   | { kind: "history"; id: string; path: string | null }
   /** Import Data from File into a table. */
@@ -232,6 +235,7 @@ interface DatabaseState {
   schemas: Record<string, Loaded<string[]>>;
   /** `${id}\u0000${schema}` → tables. */
   tables: Record<string, Loaded<DbTableInfo[]>>;
+  tableSizes: Record<string, Loaded<ReadonlyMap<string, DbTableSize>>>;
   /** `${id}\u0000${schema}\u0000${table}` → columns / indexes. */
   details: Record<string, Loaded<DbTableDetails>>;
   /** `${id}\u0000${schema}\u0000${table}` (+catalog) → DDL text, prefetched so Go to DDL opens at once. */
@@ -250,6 +254,7 @@ interface DatabaseState {
   consoleSchemas: Record<string, string>;
   separateProceduresAndFunctions: boolean;
   showTableComments: boolean;
+  showTableSizes: boolean;
   completion: Record<string, DbCompletion>;
   results: ResultTab[];
   /** Results shown in the editor under their statements (In-Editor Results), oldest first. */
@@ -306,7 +311,7 @@ function readConsoleSchemas(): Record<string, string> {
 }
 
 function consoleTargetFromPath(path: string, sources: readonly DataSource[]): string | null {
-  const folder = /(?:^|[\\/])consoles[\\/]db[\\/]([^\\/]+)[\\/]console(?:_\d+)?\.sql$/i.exec(path)?.[1];
+  const folder = MANAGED_CONSOLE_PATH.exec(path)?.[1];
   if (!folder) return null;
   const source = sources.find((candidate) => {
     const id = candidate.id ?? "";
@@ -317,16 +322,20 @@ function consoleTargetFromPath(path: string, sources: readonly DataSource[]): st
   return database ? `${source.id}:${database}` : source.id;
 }
 
-function readViewOptions(): Pick<DatabaseState, "separateProceduresAndFunctions" | "showTableComments"> {
+function readViewOptions(): Pick<
+  DatabaseState,
+  "separateProceduresAndFunctions" | "showTableComments" | "showTableSizes"
+> {
   try {
     const raw = localStorage.getItem(VIEW_OPTIONS_KEY);
     const value = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
     return {
       separateProceduresAndFunctions: value.separateProceduresAndFunctions === true,
       showTableComments: value.showTableComments !== false,
+      showTableSizes: value.showTableSizes === true,
     };
   } catch {
-    return { separateProceduresAndFunctions: false, showTableComments: true };
+    return { separateProceduresAndFunctions: false, showTableComments: true, showTableSizes: false };
   }
 }
 
@@ -343,6 +352,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   catalogs: {},
   schemas: {},
   tables: {},
+  tableSizes: {},
   details: {},
   ddl: {},
   objects: {},
@@ -411,10 +421,18 @@ export function toggleShowTableComments() {
   saveViewOptions();
 }
 
+export function toggleShowTableSizes() {
+  useDatabase.setState((state) => ({ showTableSizes: !state.showTableSizes }));
+  saveViewOptions();
+}
+
 function saveViewOptions() {
-  const { separateProceduresAndFunctions, showTableComments } = useDatabase.getState();
+  const { separateProceduresAndFunctions, showTableComments, showTableSizes } = useDatabase.getState();
   try {
-    localStorage.setItem(VIEW_OPTIONS_KEY, JSON.stringify({ separateProceduresAndFunctions, showTableComments }));
+    localStorage.setItem(
+      VIEW_OPTIONS_KEY,
+      JSON.stringify({ separateProceduresAndFunctions, showTableComments, showTableSizes }),
+    );
   } catch {
     // Per-viewer convenience only.
   }
@@ -556,7 +574,7 @@ export async function loadSourceFolders(): Promise<void> {
   if (!useProject.getState().project) return;
   const current = projectRequest();
   try {
-    const folders = await call(commands.dbSourceFolders());
+    const folders = hostSupports("db_source_folders") ? await call(commands.dbSourceFolders()) : [];
     if (current()) useDatabase.setState({ folders, foldersLoaded: true });
   } catch (e) {
     if (!current()) return;
@@ -696,6 +714,7 @@ function forget(id: string) {
       schemas: dropKeys(s.schemas),
       completion: dropKeys(s.completion),
       tables: dropKeys(s.tables),
+      tableSizes: dropKeys(s.tableSizes),
       details: dropKeys(s.details),
       ddl: dropKeys(s.ddl),
       objects: dropKeys(s.objects),
@@ -741,6 +760,8 @@ export async function saveSource(
 }
 
 export async function saveSourceVisibility(id: string, available: string[], change: DbVisibilityChange): Promise<void> {
+  if (!hostSupports("db_save_source_visibility"))
+    throw new Error(tx("Update the remote OpenIDEA server to edit visibility from the tree."));
   const current = projectRequest();
   try {
     await call(commands.dbSaveSourceVisibility(id, available, change));
@@ -1023,14 +1044,14 @@ export function consoleDecorations(s: Pick<DatabaseState, "consoles" | "sources"
     if (!source) continue;
     const tint = colorVar(source.color);
     // db_console_path and db_consoles own this directory, including already saved consoles.
-    const match = /[\\/]consoles[\\/]db[\\/][^\\/]+[\\/](console(?:_\d+)?)\.sql$/i.exec(path);
+    const match = MANAGED_CONSOLE_PATH.exec(path);
     if (match) {
       const folder = path.replace(/[\\/]console(?:_\d+)?\.sql$/i, "");
       const root = folder.replace(/[\\/][^\\/]+$/, "");
       const name = source.name || id;
       const label = database ? `${name}: ${database}` : name;
       const icon = sourceIcon(source);
-      out.set(path, { tint, tabTitle: `${match[1]} [${label}]`, tabIcon: icon });
+      out.set(path, { tint, tabTitle: `${match[2]} [${label}]`, tabIcon: icon });
       out.set(folder, { label, icon });
       roots.add(root);
     } else if (tint) out.set(path, { tint });
@@ -1157,7 +1178,7 @@ export async function refresh(id: string, levels = loadedLevels(id)): Promise<vo
   await Promise.all(details.filter((d) => valid(d[0]) && exists(...d)).map((d) => loadDetails(...d)));
 }
 
-function metadataRequest(id: string, cache: "databases" | "schemas" | "tables" | "details", key = id) {
+function metadataRequest(id: string, cache: "databases" | "schemas" | "tables" | "details" | "tableSizes", key = id) {
   const current = databaseRequest(id);
   const loading = { status: "loading" as const };
   useDatabase.setState((s) => ({ ...s, [cache]: { ...s[cache], [key]: loading } }));
@@ -1220,6 +1241,25 @@ export async function loadTables(id: string, schema: string, catalog?: string): 
   } catch (e) {
     if (!current()) return;
     useDatabase.setState((s) => ({ tables: { ...s.tables, [key]: { status: "error", message: message(e) } } }));
+  }
+}
+
+export async function loadTableSizes(id: string, schema: string): Promise<void> {
+  const state = useDatabase.getState();
+  const key = tablesKey(id, schema);
+  const driver = sourceById(id)?.driver;
+  if (state.tableSizes[key] || !state.connected.has(id) || (driver !== "postgres" && driver !== "mysql")) return;
+  const current = metadataRequest(id, "tableSizes", key);
+  try {
+    const sizes = await call(commands.dbTableSizes(id, schema));
+    if (!current()) return;
+    const value = new Map(sizes.map((size) => [size.name, size]));
+    useDatabase.setState((s) => ({ tableSizes: { ...s.tableSizes, [key]: { status: "ok", value } } }));
+  } catch (error) {
+    if (!current()) return;
+    useDatabase.setState((s) => ({
+      tableSizes: { ...s.tableSizes, [key]: { status: "error", message: message(error) } },
+    }));
   }
 }
 
@@ -1887,7 +1927,8 @@ async function run(
       outcomes.forEach((outcome, index) => progress?.emit({ type: "completed", index, outcome }));
       return outcomes;
     };
-    if (!progress || statements.length === 1) return execute();
+    const session = commandSession();
+    if (!progress || statements.length === 1 || !hostSupports("db_execute_stream")) return execute();
     const outcomes: DbStatementOutcome[] = [];
     let received = false;
     let runningStatement = false;
@@ -1933,7 +1974,8 @@ async function run(
       if (
         !received &&
         progress.current() &&
-        isRemoteWindow() &&
+        session &&
+        commandSession() === session &&
         error instanceof IpcError &&
         error.kind === "protocol" &&
         error.message === "command db_execute_stream is not available remotely"
@@ -2108,12 +2150,14 @@ export async function openDdl(id: string, schema: string, name: string, catalog?
     const cached = useDatabase.getState().ddl[key];
     const [text, console] = await Promise.all([
       cached !== undefined ? cached : withConnection(id, () => call(commands.dbDdl(id, schema, name))),
-      call(commands.dbConsolePath(id)),
+      hasMachineRoute() ? null : call(commands.dbConsolePath(id)),
     ]);
     if (cached === undefined) useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } }));
+    const ddl = readableDdl(text, sourceById(id)?.driver);
+    if (console === null) return openDialog({ kind: "ddlPreview", text: ddl });
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
-    await writeDdl(path, readableDdl(text, sourceById(id)?.driver));
+    await writeDdl(path, ddl);
     bindConsole(path, id);
     // Reload on the generated file needs the table it came from; the path cannot be parsed back
     // into one (`safe` above is lossy).
@@ -2511,8 +2555,9 @@ export async function openObjectDdl(id: string, schema: string, kind: DbObjectKi
   try {
     const [text, console] = await Promise.all([
       withConnection(id, () => call(commands.dbObjectDdl(id, schema, kind, name))),
-      call(commands.dbConsolePath(id)),
+      hasMachineRoute() ? null : call(commands.dbConsolePath(id)),
     ]);
+    if (console === null) return openDialog({ kind: "ddlPreview", text });
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
     await call(commands.dbExportFile(path, text));

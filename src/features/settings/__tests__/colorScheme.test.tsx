@@ -295,6 +295,26 @@ describe("Go scheme attributes", () => {
 
 describe("scheme attribute state", () => {
   beforeEach(() => schemePage("editor.colorScheme.language-defaults"));
+  it("lets Doc comment text turn off font styles inherited from imported block comments (#9781)", async () => {
+    mocks.read.mockResolvedValueOnce({
+      status: "ok",
+      data: `<scheme name="Docs"><attributes>
+        <option name="DEFAULT_BLOCK_COMMENT"><value><option name="FONT_TYPE" value="1"/></value></option>
+      </attributes></scheme>`,
+    });
+    await run("import");
+    const id = value("colorScheme") as string;
+    const preview = screen.getByLabelText("Color scheme preview");
+    fireEvent.click(within(preview).getByText("doc comment"));
+    const bold = screen.getByRole("checkbox", { name: "Bold" });
+    expect(bold).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Italic" })).not.toBeChecked();
+    fireEvent.click(bold);
+    expect(value("colorOverrides")).toEqual({ [id]: { docComment: { bold: false } } });
+    fireEvent.click(bold);
+    expect(value("colorOverrides")).toEqual({});
+  });
+
   it("shows and clears inherited italics for static symbols (#4493)", () => {
     act(() => stage("editor.colorScheme", "global", "editor.colorScheme", "dark"));
 
@@ -415,6 +435,20 @@ describe("scheme attribute state", () => {
     expect(screen.getByRole("checkbox", { name: "Effect style" })).toBeChecked();
     expect(screen.getByRole("button", { name: "Effect" })).toHaveTextContent("Underwaved");
     expect(screen.getByRole("textbox", { name: "Effects hex" })).toHaveValue("#abcdef");
+  });
+
+  it("offers IntelliJ's bold underscored and dotted line effects", () => {
+    act(() => fireEvent.click(screen.getByRole("checkbox", { name: "Effect style" })));
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Effect" })));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Underscored",
+      "Bold underscored",
+      "Underwaved",
+      "Strikeout",
+      "Dotted line",
+    ]);
+    act(() => fireEvent.click(screen.getByRole("option", { name: "Dotted line" })));
+    expect(Object.values(value("colorOverrides") as object)).toEqual([{ keyword: { effect: "boldDotted" } }]);
   });
 
   it("selects an empty background and clears it back to the scheme state", () => {

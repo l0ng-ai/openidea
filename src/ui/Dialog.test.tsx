@@ -436,6 +436,7 @@ describe("Dialog keyboard", () => {
     expect(ok).not.toHaveBeenCalled();
     // ⌘Enter submits from a text area.
     fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", metaKey: true });
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", metaKey: true, repeat: true });
     expect(ok).toHaveBeenCalledTimes(1);
     rerender(
       <Dialog
@@ -483,6 +484,15 @@ describe("Dialog keyboard", () => {
 });
 
 describe("Dialog focus containment", () => {
+  it("takes focus itself if the requested initial target cannot be focused", () => {
+    render(
+      <Dialog open title="Commit" onClose={() => {}}>
+        <div data-autofocus />
+      </Dialog>,
+    );
+    expect(document.activeElement).toBe(screen.getByRole("dialog"));
+  });
+
   it.each(["Enter", "Escape"])("keeps deferred editor focus out and restores it after %s", async (key) => {
     const editor = document.createElement("textarea");
     document.body.append(editor);

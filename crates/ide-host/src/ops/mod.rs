@@ -52,6 +52,7 @@ pub mod syntax;
 pub mod term;
 pub mod thread_dump;
 pub mod tools;
+pub mod unity;
 pub mod vcs;
 pub mod web;
 pub mod xcode_bsp;
@@ -144,8 +145,10 @@ ide_command::domains!(
     term: crate::ops::term,
     thread_dump: crate::ops::thread_dump,
     tools: crate::ops::tools,
+    unity: crate::ops::unity,
     vcs: crate::ops::vcs,
     vcs_commands: crate::ops::vcs::commands,
+    vcs_p4: crate::ops::vcs::p4,
     web: crate::ops::web,
     xcode_bsp: crate::ops::xcode_bsp,
     xcode_clean: crate::ops::xcode_clean,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEntry } from "@/bindings";
 import { summarizeWork } from "../timeline";
-import { conversationRows, rowEntries, sameRow } from "./conversationRows";
+import { conversationRows, rowEntries, sameRow, streamedRow } from "./conversationRows";
 
 const user = (text: string): AgentEntry => ({
   type: "user",
@@ -12,7 +12,7 @@ const user = (text: string): AgentEntry => ({
   doneMs: 5000,
 });
 const agent = (text: string): AgentEntry => ({ type: "agent", text });
-const tool = (id: string, kind = "read", added = 0): AgentEntry => ({
+const tool = (id: string, kind = "read", added = 0): Extract<AgentEntry, { type: "tool" }> => ({
   type: "tool",
   id,
   title: id,
@@ -42,6 +42,23 @@ describe("conversationRows", () => {
     expect([work.edited, work.run, work.read, work.search]).toEqual([1, 2, 1, 1]);
   });
 
+  it("groups plan updates together with adjacent reasoning and tool calls", () => {
+    const entries: AgentEntry[] = [
+      user("a"),
+      tool("r1", "read"),
+      { type: "plan", items: [{ content: "Inspect", status: "in_progress" }] },
+      tool("cmd1", "execute"),
+      agent("done"),
+    ];
+    const rows = conversationRows(entries, 0);
+    expect(rows.map((row) => row.kind)).toEqual(["entry", "process", "entry"]);
+    expect(rows[1]!.kind === "process" ? rows[1]!.entries.map((e) => e.entry.type) : []).toEqual([
+      "tool",
+      "plan",
+      "tool",
+    ]);
+  });
+
   it("keeps direct composer shell commands separate from grouped runs", () => {
     const entries: AgentEntry[] = [
       user("a"),
@@ -55,6 +72,18 @@ describe("conversationRows", () => {
     expect(rows.map((row) => row.kind)).toEqual(["entry", "entry", "entry", "process", "entry"]);
     expect(rows[3]!.kind === "process" ? rows[3]!.entries.map((e) => e.index) : []).toEqual([3, 4]);
   });
+});
+
+it("refreshes simultaneous appends in a folded run and a reply without replacing other rows", () => {
+  const entries = [user("ask"), tool("a"), tool("b"), agent("initial")];
+  const rows = conversationRows(entries, 0);
+  entries[1] = { ...tool("a"), output: "first" };
+  entries[2] = { ...tool("b"), output: "second" };
+  entries[3] = agent("initial reply");
+  const updated = rows.map((row) => streamedRow(row, entries));
+  expect(updated[0]).toBe(rows[0]);
+  expect(updated).toEqual(conversationRows(entries, 0));
+  expect(streamedRow(updated[1]!, entries)).toBe(updated[1]);
 });
 
 describe("sameRow", () => {

@@ -11,7 +11,7 @@ import { logError } from "@/platform/errorLog";
 import { tx } from "@/platform/i18n";
 import { call, callDesktop, commands, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { openProject, useProject } from "@/platform/project";
-import { isRemoteWindow } from "@/platform/remote";
+import { commandSession } from "@/platform/hostCommands";
 import {
   Button,
   Checkbox,
@@ -177,7 +177,7 @@ export function showCloneDialog(initialUrl = "", initialSystem?: "git" | "subver
   }
   const inPage = () =>
     openDialog((close) => <CloneDialog onClose={close} initialUrl={initialUrl} initialSystem={initialSystem} />);
-  if (isRemoteWindow() || initialSystem === "subversion") {
+  if (commandSession() || initialSystem === "subversion") {
     inPage();
     return;
   }
@@ -629,6 +629,8 @@ export function CloneDialog({
                 <T>URL:</T>
               </label>
               <div ref={urlField} className={styles.comboField}>
+                {/* The Clone button lives outside this multi-field form. Give Enter a native submit target. */}
+                <button type="submit" hidden disabled={!!invalid || busy} />
                 <Input
                   id="vcs-clone-url"
                   data-autofocus

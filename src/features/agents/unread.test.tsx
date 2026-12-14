@@ -29,6 +29,7 @@ import {
   openHome,
   openTask,
   refreshChanges,
+  runQuietly,
   setSessionLocation,
   undockTask,
   useAgents,
@@ -135,6 +136,37 @@ afterEach(() => {
   visible.splice(0).forEach((hide) => hide());
   disconnect();
   vi.restoreAllMocks();
+});
+
+it("keeps a prompt rewrite off the task list and status bar while awaiting the reply", () => {
+  const release = runQuietly("one");
+  try {
+    emit({ type: "task", task: { ...task("one"), title: "Rewrite the prompt" } });
+    render(
+      <>
+        <AgentsView />
+        <AgentsStatus />
+      </>,
+    );
+    expect(useAgents.getState().tasks.get("one")?.status).toBe("running");
+    expect(screen.getByText("two")).toBeVisible();
+    expect(screen.queryByText("Rewrite the prompt")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "1 running" })).not.toBeInTheDocument();
+  } finally {
+    act(release);
+  }
+});
+
+it.each(["before", "after"])("ignores late replies when a cancelled rewrite is released %s removal", (when) => {
+  const release = runQuietly("one");
+  if (when === "before") release();
+  emit({ type: "removed", id: "one" });
+  if (when === "after") release();
+  finished();
+  expect(useAgents.getState().tasks.has("one")).toBe(false);
+  expect(useAgents.getState().tasks.has("two")).toBe(true);
+  expect(useAgents.getState().unread.size).toBe(0);
+  expect(backend.notify).not.toHaveBeenCalled();
 });
 
 describe("agent tab titles", () => {

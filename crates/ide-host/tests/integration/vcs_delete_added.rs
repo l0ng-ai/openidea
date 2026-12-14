@@ -52,23 +52,12 @@ async fn deleting_an_added_file_drops_it_from_the_index_and_undo_keeps_the_index
     std::fs::write(root.join("dir/new file.txt"), "new\n").unwrap();
     std::fs::write(root.join("staged.txt"), "staged\n").unwrap();
     git(&root, &["add", "."]);
-    let (host, project) = open(&base, &root).await;
+    let (host, _project) = open(&base, &root).await;
 
-    // What Delete does (`delete_recorded`: the same paths, history, removal and backend hook),
-    // without the system Trash `fs_delete_with_undo` moves things to.
-    let delete = |path: &Path| {
-        let paths = ide_workspace::file_ops::deletion_paths(path).unwrap();
-        let undo = project.history.capture_deletion_undo(&paths, 1 << 20);
-        if path.is_dir() {
-            std::fs::remove_dir_all(path).unwrap()
-        } else {
-            std::fs::remove_file(path).unwrap()
-        }
-        project.with_backend_of(path, |b| b.files_deleted(&paths)).unwrap();
-        undo
-    };
-    let undo_dir = delete(&root.join("dir"));
-    let undo_staged = delete(&root.join("staged.txt"));
+    // Delete Permanently: the same paths, history, removal and backend hook, without the system Trash.
+    let delete = |path: PathBuf| ide_host::ops::fs::fs_delete_with_undo(&host, "main", path, Some(true));
+    let undo_dir = delete(root.join("dir")).await.unwrap();
+    let undo_staged = delete(root.join("staged.txt")).await.unwrap();
     assert_eq!(git(&root, &["status", "--porcelain"]), "MD staged.txt");
 
     ide_host::ops::fs::fs_undo_delete(&host, "main", undo_dir).await.unwrap();
@@ -76,4 +65,50 @@ async fn deleting_an_added_file_drops_it_from_the_index_and_undo_keeps_the_index
     assert_eq!(std::fs::read_to_string(root.join("dir/new file.txt")).unwrap(), "new\n");
     // The staged edit stays staged; the added file comes back unversioned.
     assert_eq!(git(&root, &["status", "--porcelain", "-uall"]), "M  staged.txt\n?? \"dir/new file.txt\"");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn batch_delete_preserves_history_and_only_drops_successful_additions() {
+    use ide_core::RequestId;
+    use ide_host::ops::fs::fs_delete_many;
+
+    let (_temp, base, root) = repo();
+    git(&root, &["commit", "--allow-empty", "-qm", "base"]);
+    let files: Vec<_> = (0..150).map(|i| root.join(format!("file-{i}.txt"))).collect();
+    for path in &files {
+        std::fs::write(path, "content\n").unwrap();
+    }
+    git(&root, &["add", "file-0.txt", "file-1.txt"]);
+    std::fs::remove_file(&files[1]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let wrapper = root.join("git-wrapper");
+        std::fs::write(
+            &wrapper,
+            "#!/bin/sh\ncase \"$*\" in *--diff-filter=A*) echo diff >> .git/delete-checks;; esac\nexec git \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(root.join(".openidea")).unwrap();
+        std::fs::write(root.join(".openidea/settings.toml"), "[vcs.git]\nexecutable = \"./git-wrapper\"\n").unwrap();
+    }
+    let (host, project) = open(&base, &root).await;
+    host.cancel_request(RequestId(1));
+    let cancelled = fs_delete_many(&host, "main", files.clone(), true, RequestId(1)).await.unwrap();
+    assert!(cancelled.is_empty());
+    assert!(files[0].exists());
+
+    let results = fs_delete_many(&host, "main", files.clone(), true, RequestId(2)).await.unwrap();
+    assert_eq!(results.len(), files.len());
+    assert!(results[1].is_some());
+    assert_eq!(results.iter().flatten().count(), 1);
+    assert!(files.iter().all(|p| !p.exists()));
+    assert_eq!(git(&root, &["ls-files"]), "file-1.txt");
+    for path in [&files[0], &files[149]] {
+        let history = project.history.list(path).unwrap();
+        assert!(history.iter().any(|e| project.history.content(&e.id).is_ok_and(|s| s == "content\n")));
+    }
+    #[cfg(unix)]
+    assert_eq!(std::fs::read_to_string(root.join(".git/delete-checks")).unwrap(), "diff\n");
 }

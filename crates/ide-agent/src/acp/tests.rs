@@ -86,6 +86,33 @@ fn service_warming_up_matches_opencode_startup_races_only() {
     }
 }
 
+#[test]
+fn session_gone_matches_missing_session_ids_in_message_and_data_details() {
+    for (code, message, data, expected) in [
+        (codes::INVALID_PARAMS, "Unknown session: s1", None, true),
+        (codes::INTERNAL_ERROR, "session not found: s1", None, true),
+        (codes::INTERNAL_ERROR, "Session is not resumable", None, true),
+        // OMP reports a generic message and names the missing session in `data.details`.
+        (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "details": "ACP session not found: s1" })), true),
+        (codes::INVALID_PARAMS, "Invalid params", Some(json!({ "details": "Unknown session s1" })), true),
+        (codes::INTERNAL_ERROR, "Internal error", Some(json!("ACP session not found: s1")), true),
+        (-32002, "Resource not found", Some(json!({ "sessionId": "s1" })), true),
+        (-32002, "Resource not found", None, true),
+        (-32002, "MCP resource not found", None, false),
+        (codes::INTERNAL_ERROR, "Resource not found", None, false),
+        (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "errorName": "SessionNotFoundError" })), false),
+        (codes::INTERNAL_ERROR, "Internal error: handler panicked", None, false),
+        (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "details": "Model catalog is empty" })), false),
+        (AUTH_REQUIRED, "session not found: s1", None, false),
+    ] {
+        assert_eq!(
+            discover::session_gone(&RpcError::Server { code, message: message.into(), data: data.clone() }),
+            expected,
+            "code={code}, message={message:?}, data={data:?}"
+        );
+    }
+}
+
 /// The messages of a fixture going `dir` (`in` or `out`).
 pub(crate) fn frames(fixture: &str, dir: &str) -> Vec<Value> {
     fixture
@@ -166,7 +193,7 @@ async fn discovery_reads_effort_and_fast_from_session_new_then_stops_the_agent()
             match method {
                 "initialize" => Ok(json!({
                     "protocolVersion": 1,
-                    "agentCapabilities": { "loadSession": true }
+                    "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "close": {} } }
                 })),
                 "session/new" => Ok(json!({
                     "sessionId": "discover",
@@ -211,8 +238,13 @@ async fn discovery_reads_effort_and_fast_from_session_new_then_stops_the_agent()
     );
     mgr.commands("cursor", None).await.unwrap();
     let calls = agent.calls.lock();
-    assert_eq!(calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["initialize", "session/new"]);
+    assert_eq!(
+        calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(),
+        ["initialize", "session/new", "session/close"]
+    );
     assert_eq!(calls[1].1["mcpServers"], json!([]));
+    assert_eq!(calls[1].1["_meta"]["openidea"]["ephemeral"], json!(true));
+    assert_eq!(calls[2].1, json!({ "sessionId": "discover" }));
     let cursor = mgr.providers().into_iter().find(|p| p.id == "cursor").unwrap();
     // Per-model options (`effort`, `fast`, `context`) belong to the session's model, not provider-wide config.
     assert!(!cursor.config.iter().any(|o| o.id == "fast"));

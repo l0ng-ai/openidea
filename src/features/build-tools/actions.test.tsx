@@ -34,7 +34,10 @@ const mavenModel: BuildModel = {
         env: {},
       },
     ],
-    profiles: [{ id: "ci", activeByDefault: false }],
+    profiles: [
+      { id: "ci", activeByDefault: false },
+      { id: "dev", activeByDefault: true },
+    ],
     syncedAt: 1,
     stale: true,
     syncError: null,
@@ -118,6 +121,10 @@ describe("build tools feature", () => {
       useBuild.setState({
         root: "/p",
         model: mavenModel,
+        settings: {
+          ...useBuild.getState().settings,
+          maven: { ...useBuild.getState().settings.maven, profiles: { ci: true, dev: false } },
+        },
         expanded: { maven: new Set(["mvn:pom.xml", "mvn:pom.xml:lifecycle"]), gradle: new Set() },
       }),
     );
@@ -135,12 +142,12 @@ describe("build tools feature", () => {
     });
     off();
     expect(started).toHaveLength(1);
-    const { config, temporary } = started[0] as { config: RunConfig; temporary: boolean };
-    expect(temporary).toBe(true);
+    expect(started[0]).toMatchObject({ temporary: true, mavenGoal: true, select: false });
+    const { config } = started[0] as { config: RunConfig };
     expect(config).toMatchObject({
       name: "spring-demo [test]",
       command: "/p/mvnw",
-      args: ["test", "-DskipTests"],
+      args: ["test", "-DskipTests", "-Pci,!dev"],
       kind: "maven",
     });
   });

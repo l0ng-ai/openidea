@@ -6,6 +6,7 @@ import {
   customSchemes,
   effectiveScheme,
   listSchemes,
+  resolvedAttribute,
   SCHEMES,
   schemeCss,
 } from "./colorScheme";
@@ -117,6 +118,29 @@ describe(".icls schemes", () => {
     expect(scheme.attributes["php.identifier"]).toEqual(scheme.attributes["php.parameter"]);
     expect(scheme.attributes["php.string"]).toBeUndefined();
   });
+
+  it.each(["DEFAULT_DOC_COMMENT", "DOC_COMMENT"])(
+    "keeps JavaDoc linked to %s unless it has a Java value (#9781)",
+    (base) => {
+      const parse = (entry: string) =>
+        parseIcls(`<scheme name="Docs"><attributes>
+      <option name="${base}"><value><option name="FONT_TYPE" value="1"/></value></option>
+      <option name="JAVA_DOC_COMMENT" baseAttributes="${base}">${entry}</option>
+    </attributes></scheme>`).scheme;
+      const overrides = { docComment: { bold: false } };
+      const java = (entry: string) =>
+        resolvedAttribute(
+          "custom-test",
+          "java.docComment",
+          { "custom-test": parse(entry) },
+          false,
+          undefined,
+          overrides,
+        );
+      expect(java("").bold).toBe(false);
+      expect(java('<value><option name="FONT_TYPE" value="1"/></value>').bold).toBe(true);
+    },
+  );
 
   it("maps doc comment tags, tag values and markup per language", () => {
     const fg = (c: string) => `<value><option name="FOREGROUND" value="${c}"/></value>`;
@@ -444,8 +468,8 @@ describe(".icls schemes", () => {
     ["1", "underline"],
     ["2", "wave"],
     ["3", "strikeout"],
-    ["4", "underline"],
-    ["5", "underline"],
+    ["4", "boldUnderline"],
+    ["5", "boldDotted"],
     ["6", undefined],
   ] as const)("imports IntelliJ effect type %s as %s", (code, effect) => {
     const { scheme } = parseIcls(`<scheme name="Effects"><attributes>
@@ -478,6 +502,23 @@ describe(".icls schemes", () => {
     const attrs = parseIcls(xml).scheme.attributes;
     expect(attrs.keyword).toMatchObject({ effect: "underline", effectColor: "#aadd88" });
     expect(attrs.error).toEqual({ effect: "wave", effectColor: "#ff6655" });
+  });
+
+  it("round trips the bold underline and the dotted line through IntelliJ's codes 4 and 5", () => {
+    const { id, customs } = importScheme({}, parseIcls(fixture("forest")).scheme);
+    const xml = exportIcls(id, customs, {
+      keyword: { effect: "boldUnderline", effectColor: "#aa1122" },
+      number: { effect: "boldDotted", effectColor: "#112233" },
+    });
+    const type = (name: string) =>
+      new DOMParser()
+        .parseFromString(xml, "application/xml")
+        .querySelector(`option[name="${name}"] option[name="EFFECT_TYPE"]`)
+        ?.getAttribute("value");
+    expect([type("DEFAULT_KEYWORD"), type("DEFAULT_NUMBER")]).toEqual(["4", "5"]);
+    const attrs = parseIcls(xml).scheme.attributes;
+    expect(attrs.keyword).toMatchObject({ effect: "boldUnderline", effectColor: "#aa1122" });
+    expect(attrs.number).toMatchObject({ effect: "boldDotted", effectColor: "#112233" });
   });
 
   it("exports no effect whose colour was cleared", () => {

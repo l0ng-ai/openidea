@@ -130,27 +130,29 @@ export const bracketStyles = {
 
 /** The error stripe and scrollbar lane (cm/lanes.ts), also for the VCS viewers. */
 export const overviewStyles = {
-  "&.cm-openidea-withOverview": { "--cm-overview-width": "12px" },
+  // Separate horizontal tracks: 6px error stripe on the left, 10px vertical scrollbar track on the right (#9729).
+  "&.cm-openidea-withOverview": { "--cm-overview-width": "16px" },
   ".cm-openidea-overview": {
     position: "absolute",
     top: "0",
     right: "0",
     bottom: "0",
     width: "var(--cm-overview-width)",
+    // Minimum-height marks at the end of the file must stay above the horizontal scrollbar.
+    overflow: "hidden",
     cursor: "default",
     zIndex: "3",
   },
   ".cm-openidea-overviewMark": {
     position: "absolute",
-    left: "3px",
-    width: "6px",
-    minHeight: "3px",
+    left: "1px",
+    width: "5px",
     borderRadius: "1px",
     pointerEvents: "auto",
     cursor: "pointer",
   },
-  ".cm-openidea-overviewMark-thin": { left: "4px", width: "4px", minHeight: "2px" },
-  ".cm-openidea-overviewMark-full": { left: "0", width: "100%", minHeight: "2px", borderRadius: "0" },
+  ".cm-openidea-overviewMark-thin": { left: "2px", width: "3px" },
+  ".cm-openidea-overviewMark-full": { left: "0", width: "6px", borderRadius: "0" },
   // The scrollbar thumb wins over the marks under it (cm/lanes.ts, #752).
   ".cm-openidea-overview-onThumb .cm-openidea-overviewMark": { pointerEvents: "none" },
   // The lane owns the scrollbar and its thumb (cm/lanes.ts): the native one is hidden so a press
@@ -165,13 +167,14 @@ export const overviewStyles = {
     background: "var(--scrollbar-thumb)",
     pointerEvents: "auto",
     cursor: "default",
+    zIndex: "1",
     willChange: "transform",
   },
   ".cm-openidea-overview-onThumb .cm-openidea-overviewThumb": { background: "var(--scrollbar-thumb-hover)" },
   ".cm-openidea-overviewCaret": {
     position: "absolute",
-    left: "2px",
-    right: "2px",
+    left: "1px",
+    width: "5px",
     height: "2px",
     pointerEvents: "none",
     background: "color-mix(in srgb, var(--fg) 30%, transparent)",

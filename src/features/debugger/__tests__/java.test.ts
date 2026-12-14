@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
+import { SERVER_LOG_VM_ARGS } from "@/platform/javaLaunch";
 
 const invoked: Array<[string, unknown[]]> = [];
 let shortenCommandLine: string | null = null;
@@ -101,7 +102,7 @@ describe("Java debugging (java-debug through jdtls)", () => {
     expect(isJavaDebuggable({ ...app, kind: "maven" })).toBe(false);
     const l = await javaLaunchConfig(app, "/p");
     expect(invoked).toEqual([
-      ["javaResolveLaunch", ["api", false, true, "automatic", expect.any(Number), expect.anything()]],
+      ["javaResolveLaunch", ["api", false, true, "automatic", expect.any(Number), false, expect.anything()]],
       ["javaDebugAdapter", ["api"]],
       ["javaDebugServer", ["api"]],
     ]);
@@ -134,12 +135,13 @@ describe("Java debugging (java-debug through jdtls)", () => {
 
   it("debugs Spring Boot with coloured console output, as Run does", async () => {
     const boot = { ...app, kind: "spring-boot" };
+    const logs = SERVER_LOG_VM_ARGS.join(" ");
     expect(JSON.parse((await javaLaunchConfig(boot, "/p")).extraJson!).vmArgs).toBe(
-      "-Dspring.output.ansi.enabled=always -Xmx1g",
+      `-Dspring.output.ansi.enabled=always ${logs} -Xmx1g`,
     );
     const own = { ...boot, args: ["-Dspring.output.ansi.enabled=never", ...app.args] };
     expect(JSON.parse((await javaLaunchConfig(own, "/p")).extraJson!).vmArgs).toBe(
-      "-Dspring.output.ansi.enabled=never -Xmx1g",
+      `${logs} -Dspring.output.ansi.enabled=never -Xmx1g`,
     );
   });
 
@@ -262,7 +264,7 @@ it.each(["sibling", "/outside/modules"])("debugs from %s with the main class mod
     const launch = await javaLaunchConfig({ ...app, module, cwd }, "/p");
     expect(invoked).toContainEqual([
       "javaResolveLaunch",
-      ["api", false, true, "automatic", expect.any(Number), expect.anything()],
+      ["api", false, true, "automatic", expect.any(Number), false, expect.anything()],
     ]);
     expect(invoked).toContainEqual(["javaDebugServer", ["api"]]);
     expect(launch.cwd).toBe(cwd.startsWith("/") ? cwd : `/p/${cwd}`);

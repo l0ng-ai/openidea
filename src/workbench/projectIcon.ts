@@ -91,7 +91,7 @@ export async function setProjectIcon(root: string, file: string | null): Promise
     throw new Error("A project icon is an SVG or PNG image");
   await Promise.all(
     PROJECT_ICON_EXTENSIONS.flatMap((e) => [`icon.${e}`, `icon_dark.${e}`]).map((name) =>
-      call(commands.fsDelete(childPath(root, ".openidea", name))).catch(() => undefined),
+      call(commands.fsDelete(childPath(root, ".openidea", name), true)).catch(() => undefined),
     ),
   );
   if (file) await call(commands.fsCopy(file, childPath(root, ".openidea", `icon.${ext}`)));
