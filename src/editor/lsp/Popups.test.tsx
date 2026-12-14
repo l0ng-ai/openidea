@@ -21,7 +21,7 @@ vi.mock("@/workbench/contributions", async (orig) => {
 });
 
 const { LspPopups, DocumentationWindow } = await import("./Popups");
-const { closePopup, openPopup, updatePopup, useLspPopup } = await import("./popupStore");
+const { closePopup, focusPopup, openPopup, updatePopup, useLspPopup } = await import("./popupStore");
 const { useDocWindow, hoverDoc, pushHistory, stepHistory, hoverCandidates } = await import("./docs");
 const { mountHoverDoc } = await import("./DocView");
 const { hoverSource } = await import("./hover");
@@ -428,6 +428,39 @@ describe("documentation", () => {
     const [declaration, example] = document.querySelectorAll("[data-lsp-doc] pre code");
     expect(declaration!.textContent).toBe(`data class DeliveryOptions(\n    ${fields.join(",\n    ")}\n)`);
     expect(example!.textContent).toBe(signature);
+  });
+
+  it("scrolls the focused documentation popup by line and page without claiming modified keys", () => {
+    openPopup({
+      kind: "doc",
+      anchor: { x: 0, y: 0 },
+      entries: [{ markup: { kind: "plaintext", value: "Long documentation" }, language: null }],
+      index: 0,
+      themeClasses: "",
+    });
+    render(<LspPopups />);
+    const frame = document.querySelector<HTMLElement>('[data-lsp-doc="popup"]')!;
+    const body = screen.getByText("Long documentation").closest(".cm-lsp-markdown")!.parentElement!;
+    Object.defineProperty(body, "clientHeight", { value: 300 });
+    expect(frame).not.toHaveFocus();
+    act(() => focusPopup());
+    expect(frame).toHaveFocus();
+    expect(fireEvent.keyDown(frame, { key: "PageDown", shiftKey: true })).toBe(true);
+    expect(body.scrollTop).toBe(0);
+    expect(fireEvent.keyDown(frame, { key: "PageDown" })).toBe(false);
+    expect(body.scrollTop).toBe(300);
+    fireEvent.keyDown(frame, { key: "ArrowDown" });
+    expect(body.scrollTop).toBeGreaterThan(300);
+    fireEvent.keyDown(frame, { key: "ArrowUp" });
+    expect(body.scrollTop).toBe(300);
+    fireEvent.keyDown(frame, { key: "PageUp" });
+    expect(body.scrollTop).toBe(0);
+
+    const more = screen.getByRole("button", { name: "More Actions" });
+    more.focus();
+    expect(more).toHaveFocus();
+    expect(fireEvent.keyDown(more, { key: "PageDown" })).toBe(true);
+    expect(body.scrollTop).toBe(0);
   });
 
   it("walks the popup history with ← / → and opens the source with F4", async () => {
