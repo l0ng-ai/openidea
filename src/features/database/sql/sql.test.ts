@@ -882,7 +882,7 @@ describe("VALUES parameter info", () => {
       ["列", "amount", "active"],
       ["d", "e"],
     ]);
-    const points = lists.flatMap((l) => l.slots.map((s) => [s.index, s.value]));
+    const points = lists.flatMap((l) => l.slots.map((s) => [s.index, s.value?.from ?? null]));
     expect(points).toEqual([
       [0, sql.indexOf("'a,;b'")],
       [1, sql.indexOf("round")],

@@ -4,8 +4,6 @@
   overflow: auto;
   white-space: normal;
   overflow-wrap: anywhere;
-  -webkit-user-select: text;
-  user-select: text;
   font-family: var(--font-ui);
   font-size: var(--fs-ui);
   line-height: 1.5;

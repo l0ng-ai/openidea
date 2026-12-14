@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
 import { emitLocalIdeEvent, type CargoTarget, type RunConfig } from "@/platform/ipc";
+import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { cargoTargetsForFile, invalidateCargoTargets, loadCargoTargets, watchCargoTargets } from "./cargoTargets";
@@ -72,6 +73,52 @@ describe("runGutter", () => {
       useRun.setState({ configs: [tool] });
       await expect.poll(run).not.toBeNull();
     } finally {
+      view.destroy();
+    }
+  });
+
+  it("drops the icon of an Android device test once the build model is loaded", async () => {
+    const gradle: RunConfig = {
+      id: "gradle:test",
+      name: "gradle test",
+      kind: "gradle",
+      command: "gradle",
+      args: ["test"],
+      cwd: null,
+      env: {},
+      detected: true,
+      isTest: true,
+      debugAdapter: null,
+    };
+    useRun.setState({ configs: [gradle] });
+    const view = new EditorView({
+      doc: "class DeviceTest {\n    @Test\n    fun opens() {}\n}\n",
+      parent: document.body,
+      extensions: [
+        iconAreaExtension,
+        runGutter({
+          doc: 1,
+          path: `${ROOT}/app/src/androidTest/kotlin/DeviceTest.kt`,
+          language: "kotlin",
+          uiMode: null,
+          readOnly: false,
+        }),
+      ],
+    });
+    const run = () => view.dom.querySelector('[role="button"][aria-label^="Run"]');
+    const model = (android: boolean) => ({
+      maven: null,
+      sbt: [],
+      gradle: [{ dir: "", projects: [{ path: ":app", dir: "app", android, testTasks: [] }] }],
+    });
+    try {
+      await expect.poll(run).not.toBeNull();
+      useBuildModel.setState({ model: model(true) as never });
+      await expect.poll(run).toBeNull();
+      useBuildModel.setState({ model: model(false) as never });
+      await expect.poll(run).not.toBeNull();
+    } finally {
+      useBuildModel.setState({ model: null });
       view.destroy();
     }
   });

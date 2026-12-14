@@ -71,7 +71,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.23";
+pub const API_VERSION: &str = "1.24";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -456,6 +456,14 @@ pub trait HostApi: Send + Sync {
         prompt: &str,
         fork: Option<(&str, &Path)>,
     ) -> Result<String, HostError>;
+    /// Latest usage-limit windows reported by `provider` for the configured account (API 1.24).
+    fn agent_usage_limits(
+        &self,
+        _client: Option<&str>,
+        _provider: &str,
+    ) -> Result<Vec<crate::AgentUsageLimit>, HostError> {
+        Ok(Vec::new())
+    }
     /// Trusted repository history.
     fn vcs_log(
         &self,
@@ -1335,6 +1343,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         WorkbenchEvent::JavaClassesRedefined(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "java-classes-redefined".into(),
             data: serde_json::to_string(&value).expect("redefined classes serialize"),
+        }),
+        WorkbenchEvent::AgentLimitsChanged(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "agent-limits-changed".into(),
+            data: serde_json::to_string(&value).expect("agent limits event serializes"),
         }),
         WorkbenchEvent::EditorFocused(p) => wit_events::Event::EditorFocused(p),
         WorkbenchEvent::VcsChanged(p) => wit_events::Event::VcsChanged(p),
@@ -3663,13 +3675,13 @@ mod tests {
     fn the_revision_comparison_import_links() {
         let engine = PluginEngine::new().unwrap();
         let fixture = r#"(component
-            (import "openidea:plugin/types@1.23.0" (instance $types
+            (import "openidea:plugin/types@1.24.0" (instance $types
                 (type $error (variant (case "denied" string) (case "stale")
                     (case "not-found" string) (case "invalid" string)
                     (case "cancelled") (case "failed" string)))
                 (export "error" (type (eq $error)))))
             (alias export $types "error" (type $error))
-            (import "openidea:plugin/views@1.23.0" (instance
+            (import "openidea:plugin/views@1.24.0" (instance
                 (export "error" (type $view-error (eq $error)))
                 (type $comparison (record (field "repository" string)
                     (field "left" string) (field "right" string)

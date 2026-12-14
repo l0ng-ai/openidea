@@ -6,6 +6,7 @@
  */
 import { activeEditor } from "@/editor/api";
 import { executeAction, getAction } from "@/platform/actions";
+import { getContext } from "@/platform/context";
 import { call, commands, isTauri, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { effectiveContentRoots, validateProjectStructure } from "@/platform/languageSettings";
@@ -15,6 +16,7 @@ import { showContextMenu, type MenuItem } from "@/ui";
 import {
   maybeEditorService,
   notifications,
+  projectViewContextLead,
   runExecutors,
   type ContextMenuId,
   type MenuGroupContext,
@@ -50,7 +52,6 @@ async function ensureConfigs() {
   if (!useRun.getState().loaded) await loadConfigs();
 }
 
-/** The focused editor's file, text and caret line. */
 /** Attached projects, Project Structure content roots and external Gradle modules. */
 export function projectContentRoots(): string[] {
   const { project, settings } = useProject.getState();
@@ -82,6 +83,7 @@ export function projectContext(): Pick<
   };
 }
 
+/** The focused editor's file, text and caret line. */
 export function editorInput(): ContextInput | null {
   const path = maybeEditorService()?.activePath() ?? activeEditor()?.ctx.path ?? null;
   if (!path || isVirtualUri(path)) return null;
@@ -232,7 +234,6 @@ export async function compiledDebugPlan(config: RunConfig): Promise<Produced | n
   return produceFile(input, env);
 }
 
-/** ⌃⇧R / ⌃⇧D: the innermost context at the caret of the active editor. */
 /** Reads the file when the context has no text yet (`#!` lines, `package main`, `fn main`…). */
 async function withContent<T extends ContextInput & { dir?: boolean }>(input: T): Promise<T> {
   if (input.content !== undefined || input.dir || !isTauri() || isVirtualUri(input.path)) return input;
@@ -244,18 +245,16 @@ async function withContent<T extends ContextInput & { dir?: boolean }>(input: T)
 }
 
 export async function runContextAction(debug: boolean, arg?: unknown): Promise<boolean> {
-  await ensureConfigs();
-  const target = await withArgContent(arg);
-  const input = target ?? editorInput();
+  const input = await contextInput(arg);
   if (!input) return false;
-  const dir = target?.dir ?? false;
+  const dir = input.dir ?? false;
   if (!dir) await loadCargoTargets(input.path);
   const choices = dir
     ? []
     : produceContextChoices({ ...input, configs: useRun.getState().configs, goModule: goModulePath }, OPTIMISTIC);
   if (choices.length > 1) {
     // Several test configurations match equally well: like IDEA, let the user choose.
-    showContextMenu(chooserPoint(target === null), choiceItems(choices, debug));
+    showContextMenu(chooserPoint(!!input.fromEditor), choiceItems(choices, debug));
     return true;
   }
   const p = await produceResolved(input, dir);
@@ -289,11 +288,9 @@ function chooserPoint(fromEditor: boolean): { x: number; y: number } {
 
 /** Runs the context with a run executor (Run with Coverage, Profile…). False when there is nothing to run. */
 export async function executeContext(executor: string, arg?: unknown): Promise<boolean> {
-  await ensureConfigs();
-  const target = await withArgContent(arg);
-  const input = target ?? editorInput();
+  const input = await contextInput(arg);
   if (!input) return false;
-  const p = await produceResolved(input, target?.dir ?? false);
+  const p = await produceResolved(input, input.dir ?? false);
   if (!p) return false;
   if (p.missing || !p.config) {
     reportMissing(p);
@@ -324,8 +321,7 @@ export function fuzzItems(input: ContextInput, context: ContextArg): MenuItem[] 
 }
 
 async function fuzzContext(arg: ContextArg): Promise<void> {
-  await ensureConfigs();
-  const input = await withArgContent(arg);
+  const input = await contextInput(arg);
   if (!input) return;
   await loadGoModules(input.root, useRun.getState().configs);
   const p = produceFuzz({ ...input, configs: useRun.getState().configs, goModule: goModulePath }, OPTIMISTIC);
@@ -339,9 +335,18 @@ export interface ContextArg {
   content?: string;
 }
 
-async function withArgContent(arg: unknown) {
+async function contextInput(arg: unknown): Promise<(ContextInput & { dir?: boolean; fromEditor?: boolean }) | null> {
+  // Capture the focused node before the first await. Explicit targets, including Current File, win.
+  if (arg === undefined && getContext().projectViewFocus) {
+    const lead = projectViewContextLead();
+    if (!lead || isVirtualUri(lead.path)) return null;
+    arg = lead;
+  }
+  await ensureConfigs();
   const target = contextArg(arg);
-  return target ? withContent(target) : null;
+  if (target) return withContent(target);
+  const editor = editorInput();
+  return editor && { ...editor, fromEditor: true };
 }
 
 function contextArg(arg: unknown): (ContextInput & { dir?: boolean }) | null {
@@ -360,11 +365,9 @@ function contextArg(arg: unknown): (ContextInput & { dir?: boolean }) | null {
 
 /** "Modify Run Configuration…": the would-be configuration in Edit Configurations. */
 export async function modifyContext(arg?: unknown): Promise<void> {
-  await ensureConfigs();
-  const target = await withArgContent(arg);
-  const input = target ?? editorInput();
+  const input = await contextInput(arg);
   if (!input) return;
-  const p = await produceResolved(input, target?.dir ?? false);
+  const p = await produceResolved(input, input.dir ?? false);
   if (!p) return;
   if (!p.config) {
     reportMissing(p);

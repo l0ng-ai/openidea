@@ -272,6 +272,12 @@ const OWN_MODES = [
     load: () => import("./erb").then((m) => m.erb()),
   }),
   LanguageDescription.of({
+    name: "T4",
+    alias: ["t4", "tt"],
+    extensions: ["tt", "ttinclude"],
+    load: () => import("./t4").then((m) => m.t4()),
+  }),
+  LanguageDescription.of({
     name: "Blade",
     alias: ["blade"],
     extensions: ["blade.php"],
@@ -594,6 +600,10 @@ const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
     "ClassDeclaration/Name BaseClause/Name InterfaceClause/Name": t.className,
     "MethodDeclaration/Name FunctionDefinition/Name": t.function(t.definition(t.variableName)),
     "PropertyDeclaration/VariableDeclarator/VariableName": t.definition(t.propertyName),
+    // `#[Name, …]` takes the Metadata colour, as PhpStorm; arguments keep their own.
+    'Attributes/"#[" Attributes/"]" Attribute/Name Attribute/QualifiedName/...': t.annotation,
+    // Outranks the stock namespace and `\\` tags, which would otherwise win over the inherited colour.
+    'Attribute/QualifiedName/NamespaceName/... Attribute/QualifiedName/"\\\\"': t.annotation,
   },
   Go: GO_TAGS,
   CSS: CSS_TAGS,

@@ -24,6 +24,7 @@ import {
   type Settings,
 } from "@/platform/ipc";
 import { t, tx } from "@/platform/i18n";
+import { usePairedHost } from "@/platform/hostCommands";
 import { suspendKeyboardDispatch } from "@/platform/keymap";
 import { closeProject, provideLeaveProjectGuard, useProject } from "@/platform/project";
 import { isRemoteWindow, shutdownRemoteBackend, useRemote } from "@/platform/remote";
@@ -538,11 +539,14 @@ export async function confirmLeave(
   saveConfirmed = false,
 ): Promise<boolean> {
   if (!(await closeDocumentWindows())) return false;
-  const local = !saveConfirmed && !isRemoteWindow();
-  const shared = local && (await isShared(deps));
-  const stopsProject = local && !shared;
-  const confirmTerminate = stopsProject && workflowSettings().run.confirmTerminate;
-  const confirmTerminateAgents = stopsProject && confirmTerminateAgentsEnabled(useProject.getState().settings);
+  // The phone opens with keepOpen on desktops with an explicit Close Project action.
+  const retained = usePairedHost.getState()?.commands.includes("mobile_close_project");
+  const local = !saveConfirmed && !isRemoteWindow() && !retained;
+  const processes = local && workflowSettings().run.confirmTerminate ? await processNames(deps) : [];
+  const agentTasks =
+    local && confirmTerminateAgentsEnabled(useProject.getState().settings) ? await agentTasksForClose(deps) : [];
+  // Sharing only affects draft transfer and whether leaving would stop running work.
+  const shared = local && (keepUntitled || processes.length > 0 || agentTasks.length > 0) && (await isShared(deps));
   // Only the last local viewer can transfer drafts into another desktop project.
   const keep = keepUntitled && local && shared === false;
   return decideClose(
@@ -550,10 +554,10 @@ export async function confirmLeave(
       quitting: false,
       windows: 2,
       confirmExit: false,
-      confirmTerminate,
-      processes: confirmTerminate ? await processNames(deps) : [],
-      confirmTerminateAgents,
-      agentTasks: confirmTerminateAgents ? await agentTasksForClose(deps) : [],
+      confirmTerminate: !shared && processes.length > 0,
+      processes,
+      confirmTerminateAgents: !shared && agentTasks.length > 0,
+      agentTasks,
       saveConfirmed,
       keepUntitled: keep,
       dirty: dirtyDocumentIds(keep).size,

@@ -122,6 +122,21 @@ it("keeps listing the local changes while an update shelves them, then refreshes
   expect(commands.vcsStatus).toHaveBeenCalledTimes(reads + 1);
 });
 
+it("uses one status read for a batch delete, its watcher events and the removal confirmation", async () => {
+  useProject.setState({ project: git });
+  await refreshNow();
+  const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+  const thaw = freezeLocalChanges();
+  scheduleRefresh(0);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(commands.vcsStatus).toHaveBeenCalledTimes(reads);
+  thaw();
+  scheduleRefresh(0);
+  await refreshNow();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(commands.vcsStatus).toHaveBeenCalledTimes(reads + 1);
+});
+
 it("tells each root's version control system and keys the selected one", async () => {
   const depot: VcsRoot = {
     root: "/a/depot",

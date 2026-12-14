@@ -10,7 +10,8 @@
  */
 import { useCallback, useEffect, useRef } from "react";
 import { create } from "zustand";
-import { IconButton, Tabs, Toolbar, showContextMenu } from "@/ui";
+import { IconButton, Tabs, Toolbar, showContextMenu, type MenuItem } from "@/ui";
+import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { setContext } from "@/platform/context";
@@ -18,7 +19,7 @@ import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications, registerToolWindow, type OpenEditorTab } from "@/workbench/contributions";
 import { hideToolWindow, showToolWindow } from "@/workbench/toolwindows/store";
 import { COMBINED_DIFF_KIND, type CombinedDiffData } from "./allInOneDiff";
-import { combinedDiffInput, DIFF_KIND, diffInput, openVcsDiff, withChain, type DiffData } from "./diffInput";
+import { combinedDiffInput, DIFF_KIND, diffInput, openDiff, openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { focusedDiffSource } from "./diffSource";
 import { getFilesFromRevision } from "./logChanges";
 import {
@@ -30,7 +31,9 @@ import {
   type ScopedComparison,
 } from "./operations";
 import { repositoryPath } from "./repositoryPaths";
-import { currentRepo } from "./store";
+import { baseName } from "./model";
+import { showCreatePatchForComparison } from "./patches";
+import { currentRepo, vcsKindOf } from "./store";
 import styles from "./common.module.css";
 
 /** One comparison open in the tool window: IDEA's closable tab of the VCS changes view. */
@@ -112,7 +115,10 @@ export const useCompareTool = create<CompareToolState>()((set) => ({
 }));
 
 export function jumpToComparisonSource() {
-  const { current } = useCompareTool.getState();
+  jumpToSource(useCompareTool.getState().current);
+}
+
+function jumpToSource(current: ComparisonFile | null) {
   if (!current || current.kind === "deleted") return;
   void maybeEditorService()?.openFile(repositoryPath(current.root, current.path), { focus: true });
 }
@@ -297,14 +303,39 @@ export function CompareToolWindow() {
   }, [active]);
   if (!active) return null;
   // Against the working tree only: the selected file takes its content from the compared revision.
-  const getFile = async () => {
-    if (!current || !(await getFilesFromRevision(comparisonRevisionFiles(current)))) return;
+  const getFile = async (file = current) => {
+    if (!file || !(await getFilesFromRevision(comparisonRevisionFiles(file)))) return;
     refresh();
   };
-  const showDiff = (data: DiffData) => {
-    void openVcsDiff(data).catch((error) =>
+  const showDiff = (data: DiffData, tab = false) => {
+    void (tab ? openDiff(data) : openVcsDiff(data)).catch((error) =>
       notifications().notify({ level: "error", title: "Could not show diff", body: String(error) }),
     );
+  };
+  const fileMenu = (file: ComparisonFile, diff: () => DiffData): MenuItem[] => {
+    const path = repositoryPath(file.root, file.path);
+    const items: MenuItem[] = [
+      { label: "Show Diff", icon: "diff", shortcut: shortcutLabel("vcs.showDiff"), run: () => showDiff(diff()) },
+      { label: "Show Diff in a New Tab", icon: "diff", run: () => showDiff(diff(), true) },
+      {
+        label: "Jump to Source",
+        icon: "external-link",
+        shortcut: shortcutLabel("diff.jumpToSource"),
+        disabled: file.kind === "deleted",
+        run: () => jumpToSource(file),
+      },
+      { label: "Copy Path", icon: "copy", run: () => void writeClipboardText(path) },
+      { label: "Copy File Name", icon: "copy", run: () => void writeClipboardText(baseName(path)) },
+    ];
+    if (file.root && vcsKindOf(file.root) === "git") {
+      items.push({
+        label: "Create Patch…",
+        icon: "file-patch",
+        run: () => showCreatePatchForComparison(file, active.to?.rev ?? null, swapped),
+      });
+    }
+    if (!active.to) items.push({ label: "Get", icon: "download", run: () => void getFile(file) });
+    return items;
   };
   const handleClose = () => {
     close();
@@ -365,6 +396,7 @@ export function CompareToolWindow() {
           onFiles={handleFiles}
           diffRoot={diffRoot}
           onShowDiff={showDiff}
+          fileMenu={fileMenu}
           onClose={handleClose}
         />
       </div>

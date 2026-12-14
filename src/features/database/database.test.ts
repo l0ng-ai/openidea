@@ -174,6 +174,7 @@ describe("connection errors", () => {
       ),
     ).toBeNull();
     expect(connectRemedy("permissionDenied", "[28P01] password authentication failed")).toBe("password");
+    expect(connectRemedy("permissionDenied", "Login failed", { auth: "windows" })).toBeNull();
     expect(connectRemedy("io", "connection refused")).toBeNull();
   });
 

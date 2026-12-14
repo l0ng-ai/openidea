@@ -12,7 +12,7 @@ export interface TextAttributesOverride {
   background?: string;
   bold?: boolean;
   italic?: boolean;
-  effect?: "underline" | "wave" | "strikeout" | "none";
+  effect?: "underline" | "boldUnderline" | "boldDotted" | "wave" | "strikeout" | "none";
   effectColor?: string;
   /** IDEA's ERROR_STRIPE_COLOR: the diff overview-lane marker of a change type. */
   errorStripeColor?: string;

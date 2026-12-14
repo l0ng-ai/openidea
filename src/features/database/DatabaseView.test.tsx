@@ -251,6 +251,31 @@ describe("table comments", () => {
 });
 
 describe("table sizes", () => {
+  it.each([
+    [null, "Data 4 KiB"],
+    [0, "Data 4 KiB · Indexes 0 B"],
+  ] as const)("shows the known data size for indexBytes = %s", (indexBytes, title) => {
+    const key = tablesKey("ob", "public");
+    useDatabase.setState({
+      sources: [{ id: "ob", name: "OceanBase", driver: "mysql", options: { singleDatabase: true } }],
+      connected: new Set(["ob"]),
+      schemas: { ob: { status: "ok", value: ["public"] } },
+      showTableSizes: true,
+      tables: { [key]: { status: "ok", value: [{ name: "orders", kind: "table" }] } },
+      tableSizes: {
+        [key]: {
+          status: "ok",
+          value: new Map([["orders", { name: "orders", dataBytes: 4096, indexBytes, totalBytes: 4096 }]]),
+        },
+      },
+      treeExpanded: new Set(["ob", "ob/public", "ob/public/tables"]),
+    });
+    render(<DatabaseView />);
+    const row = screen.getByText("orders").closest('[role="treeitem"]');
+    expect(row).toHaveTextContent("4 KiB");
+    expect(row).toHaveAttribute("title", title);
+  });
+
   it.each(["postgres", "mysql"] as const)("loads %s sizes once per expanded schema on demand", async (driver) => {
     const stats = vi.spyOn(commands, "dbTableSizes").mockResolvedValue({
       status: "ok",

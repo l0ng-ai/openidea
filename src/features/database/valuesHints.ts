@@ -73,11 +73,27 @@ export function valuesInfo(path: string): Extension {
     };
   }
 
-  function selectPair(state: EditorState) {
+  function insertPair(state: EditorState) {
     if (!editorPrefs().codeEditing.highlightUsages) return Decoration.none;
     const sel = state.selection.main;
     const hit = (s: ColumnSpan) => s.from <= sel.from && sel.to <= s.to;
-    for (const list of state.field(parsed).selects) {
+    const { values, selects } = state.field(parsed);
+    for (const { fields, slots } of values) {
+      if (!fields.length || sel.from > slots.at(-1)!.to) continue;
+      if (sel.to < fields[0]!.from) break;
+      const column = fields.findIndex(hit);
+      // A target covers every row. A value points back to just its target.
+      const active = column < 0 ? slots.find((s) => s.value && hit(s.value)) : undefined;
+      const index = active?.index ?? column;
+      const field = fields[index];
+      if (!field) continue;
+      const marks = [targetMark.range(field.from, field.to)];
+      for (const slot of active ? [active] : slots) {
+        if (slot.index === index && slot.value) marks.push(pairMark.range(slot.value.from, slot.value.to));
+      }
+      return Decoration.set(marks);
+    }
+    for (const list of selects) {
       const { fields, branches } = list;
       if (sel.to < (fields[0] ?? branches[0]![0]!).from) break;
       if (sel.from > branches.at(-1)!.at(-1)!.to) continue;
@@ -139,10 +155,10 @@ export function valuesInfo(path: string): Extension {
         if (!names?.length) continue;
         for (const slot of list.slots) {
           if (slot.from > to) break;
-          if (slot.value === null || slot.value < from || slot.value > to) continue;
+          if (!slot.value || slot.value.from < from || slot.value.from > to) continue;
           const name = names[slot.index];
           if (!name) continue;
-          add(slot.value, name + ":");
+          add(slot.value.from, name + ":");
         }
       }
       const equal = nameMatcher(driver);
@@ -165,10 +181,10 @@ export function valuesInfo(path: string): Extension {
 
   return [
     parsed,
-    StateField.define<ReturnType<typeof selectPair>>({
-      create: selectPair,
+    StateField.define<ReturnType<typeof insertPair>>({
+      create: insertPair,
       update: (old, tr) =>
-        tr.docChanged || tr.selection || tr.effects.some((e) => e.is(refresh)) ? selectPair(tr.state) : old,
+        tr.docChanged || tr.selection || tr.effects.some((e) => e.is(refresh)) ? insertPair(tr.state) : old,
       provide: (f) => EditorView.decorations.from(f),
     }),
     StateField.define<Tooltip | null>({

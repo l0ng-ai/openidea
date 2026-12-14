@@ -52,7 +52,7 @@ export function UnityNotice(props: { location: string; unity: UnityProjectInfo; 
     <div className={styles.unityNotice} role="status">
       {outdated
         ? tx(
-            "This project has an older version of the OpenIDEA package for Unity. The IDE needs a newer one to refresh, play, pause and step the Unity Editor.",
+            "This project has an older version of the OpenIDEA package for Unity. Update it to get the latest fixes. Refreshing, playing, pausing and stepping the Unity Editor need 1.1.0 or later.",
           )
         : tx(
             "This project does not have the OpenIDEA package for Unity. The package generates the C# project files and lets the IDE refresh, play, pause and step the Unity Editor.",

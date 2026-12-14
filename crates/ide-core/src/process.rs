@@ -108,6 +108,47 @@ pub fn prepare(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+#[cfg(any(windows, test))]
+mod mise;
+#[cfg(any(windows, test))]
+pub use mise::{resolve_mise_program, resolve_mise_shim};
+
+/// Like [`prepare`] for an unpinned tool on a blocking thread. Windows may need
+/// to rebuild the command, so set cwd, args and environment first, and stdio,
+/// raw arguments and creation flags afterwards. Never use with `env_clear`.
+pub fn prepare_tool<'a>(cmd: &'a mut Command, cancel: Option<&crate::CancellationToken>) -> &'a mut Command {
+    #[cfg(windows)]
+    if let Some((program, expanded)) = resolve_mise_shim(cmd, cancel) {
+        mise::apply(cmd, &program, expanded);
+    }
+    #[cfg(not(windows))]
+    let _ = cancel;
+    prepare(cmd)
+}
+
+/// [`prepare_tool`] for async callers: the bounded mise queries can block.
+pub async fn prepare_tool_async(
+    mut cmd: Command,
+    cancel: Option<&crate::CancellationToken>,
+) -> crate::IdeResult<Command> {
+    #[cfg(windows)]
+    {
+        let token = cancel.cloned();
+        cmd = tokio::task::spawn_blocking(move || {
+            prepare_tool(&mut cmd, token.as_ref());
+            cmd
+        })
+        .await
+        .map_err(|e| crate::IdeError::internal(e.to_string()))?;
+    }
+    #[cfg(not(windows))]
+    prepare(&mut cmd);
+    if cancel.is_some_and(crate::CancellationToken::is_cancelled) {
+        return Err(crate::IdeError::cancelled());
+    }
+    Ok(cmd)
+}
+
 /// cmd.exe drops an inherited variable longer than this outright.
 const CMD_ENV_LIMIT: usize = 8191;
 

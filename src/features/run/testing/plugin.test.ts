@@ -24,6 +24,50 @@ describe("plugin test events", () => {
       { type: "output", path: ["Suite", "case"], line: "later" },
     ]);
   });
+  it("carries a failure's expected and actual values for Show Diff, a printed line each", () => {
+    const mapping = new PluginTestEvents();
+    const events = mapping.map([
+      { type: "testStarted", id: "t", parent: null, name: "quote", location: null },
+      { type: "testStarted", id: "u", parent: null, name: "label", location: null },
+      {
+        type: "failed",
+        id: "t",
+        durationMs: 7,
+        message: "mismatch",
+        expected: "air\n4800",
+        actual: "air\n4700",
+        location: null,
+      },
+      {
+        type: "failed",
+        id: "u",
+        durationMs: null,
+        message: "mismatch",
+        expected: "ground",
+        actual: null,
+        location: null,
+      },
+    ]);
+    expect(events).toContainEqual({
+      type: "result",
+      path: ["quote"],
+      status: "failed",
+      durationMs: 7,
+      comparison: { expected: "air\n4800", actual: "air\n4700" },
+    });
+    expect(events.flatMap((e) => (e.type === "output" && e.path[0] === "quote" ? [e.line] : []))).toEqual([
+      "mismatch",
+      "Expected: air",
+      "4800",
+      "Actual: air",
+      "4700",
+    ]);
+    expect(events).toContainEqual({ type: "result", path: ["label"], status: "failed", durationMs: undefined });
+    expect(events.flatMap((e) => (e.type === "output" && e.path[0] === "label" ? [e.line] : []))).toEqual([
+      "mismatch",
+      "Expected: ground",
+    ]);
+  });
   it("rejects an invalid parent without corrupting the last valid mapping", () => {
     const mapping = new PluginTestEvents();
     expect(() =>

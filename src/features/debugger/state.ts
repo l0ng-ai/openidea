@@ -586,6 +586,8 @@ export function publishContext() {
   setContext("debugHasVmService", !!s && isLive(s) && !!rootOf(s).vmServiceUri);
   // Refresh Memory View acts on the selected session only.
   setContext("debugHasJvmMemory", !!s && isLive(s) && sessionSupports("jvmMemory", s));
+  // .NET Counters and heap snapshots of the program netcoredbg debugs.
+  setContext("debugSessionDotnet", !!s && isLive(s) && rootOf(s).adapter === "netcoredbg");
   setContext("debugHasJsPage", !!s && isLive(s) && sessionSupports("jsPage", s));
   setContext("debugStreamTracing", !!s && isTracing(s.id));
   setContext(
@@ -1418,7 +1420,7 @@ async function openFrameSource(
   if (useDebug.getState().sessions[id]?.sourceError) patch(id, { sourceError: null });
   if (!frame.path || frame.missingSource) return;
   const selection = { line: frame.line, col: frame.column };
-  if (frame.decompiled) {
+  if (frame.decompiled || frame.adapterSource) {
     await openCodeLocation(frame.path, selection, { focus, scroll });
     return;
   }

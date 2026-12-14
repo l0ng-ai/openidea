@@ -6,6 +6,7 @@ const results: LibraryGroup[][] = [];
 const streamed: LibraryGroup[][] = [];
 /** The next request never answers (discovery still running). */
 let hang = false;
+let refreshLsp: ((event: { kind: string }) => void) | undefined;
 
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
@@ -27,7 +28,12 @@ vi.mock("@/platform/ipc", () => ({
   isCancelled: () => false,
   isTauri: () => true,
   nextRequestId: () => 1,
-  onIdeEvent: () => () => {},
+  onIdeEvent: (kind: string, listener: typeof refreshLsp) => {
+    if (kind === "lspRefresh") refreshLsp = listener;
+    return () => {
+      if (kind === "lspRefresh") refreshLsp = undefined;
+    };
+  },
 }));
 
 const { activate } = await import("./index");
@@ -48,6 +54,26 @@ describe("External Libraries refresh", () => {
     streamed.length = 0;
     hang = false;
     useEditorRegistry.setState({ active: null });
+  });
+
+  it("reloads resolved libraries when the Java import finishes", async () => {
+    useProject.setState({
+      project: { root: "/p", trusted: true } as ReturnType<typeof useProject.getState>["project"],
+    });
+    results.push([]);
+    const dispose = activate();
+    try {
+      await vi.waitFor(() => expect(results).toHaveLength(0));
+      results.push([{ name: "Gradle: g:lib:1", kind: "gradle", roots: [{ name: "lib-1.jar", path: "/lib-1.jar" }] }]);
+      refreshLsp?.({ kind: "javaClasspath" });
+      await vi.waitFor(() =>
+        expect(useProjectViewRoots.getState().roots.get("externalLibraries")?.children?.[0]?.label).toBe(
+          "Gradle: g:lib:1",
+        ),
+      );
+    } finally {
+      dispose();
+    }
   });
 
   it("replaces the node in place when the libraries change", async () => {
