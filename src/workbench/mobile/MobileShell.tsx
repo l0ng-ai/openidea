@@ -13,7 +13,9 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import clsx from "clsx";
+import { PhoneRecoveryBanner } from "@/phone/PhoneRecoveryBanner";
 import { T } from "@/ui/T";
 import { Icon } from "@/ui";
 import { backFromPopup, isPopupOpen, topPopupElement } from "@/ui/popupState";
@@ -435,7 +437,8 @@ export function MobileShell() {
         if (layer === active.current) return layer;
         return layer.matches("[data-phone-sheet='page']") ? layer.closest<HTMLElement>("[data-dialog-backdrop]") : null;
       },
-      complete: () => void goBack(),
+      // Commit the pop before the browser can paint the outgoing page back at x = 0.
+      complete: () => flushSync(() => goBack()),
     });
   }, []);
 
@@ -482,6 +485,7 @@ export function MobileShell() {
           </button>
         </header>
       )}
+      {import.meta.env.VITE_OPENIDEA_PHONE && <PhoneRecoveryBanner />}
       {page === "git" && <GitSwitcher windows={windows} view={gitView} />}
       <ToolWindowAsPage.Provider value={true}>
         <main className={styles.pages}>

@@ -17,6 +17,7 @@ import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type Su
 import { ChangesTab } from "./session/ChangesTab";
 import {
   acceptChanges,
+  loadEarlierEntries,
   disconnect,
   updateComposer,
   cancelQueuedEdit,
@@ -2195,20 +2196,30 @@ describe("a pending permission request above the composer", () => {
 describe("conversation loading", () => {
   beforeEach(() => useAgents.setState({ entries: new Map() }));
 
-  it("shows a phone preview while the complete history loads and restores every entry", async () => {
+  it("opens just the latest phone page and prepends an earlier page once", async () => {
     vi.spyOn(phoneRoute, "phoneServes").mockReturnValue(true);
-    const full = deferred<Awaited<ReturnType<typeof commands.agentEntriesMobile>>>();
-    vi.mocked(commands.agentEntriesMobile)
-      .mockResolvedValueOnce({ status: "ok", data: { kind: "recent", data: [{ user: false, text: "最近的回复" }] } })
-      .mockReturnValueOnce(full.promise);
-    render(<SessionEditor input={input("A")} />);
-    expect(await screen.findByText("最近的回复")).toBeInTheDocument();
-    expect(useAgents.getState().entries.has("A")).toBe(false);
     const history = backend.entries.get("A")!;
-    full.resolve({ status: "ok", data: { kind: "gzip", data: gzipSync(JSON.stringify(history)).toString("base64") } });
+    const page = (start: number, entries: AgentEntry[]) => ({
+      status: "ok" as const,
+      data: { start, earlier: [], entries: gzipSync(JSON.stringify(entries)).toString("base64"), images: [] },
+    });
+    const older: AgentEntry[] = [{ type: "agent", text: "Earlier answer" }];
+    const request = vi
+      .mocked(commands.agentEntriesMobile)
+      .mockResolvedValueOnce(page(1, history))
+      .mockResolvedValueOnce(page(0, older));
+    render(<SessionEditor input={input("A")} />);
     expect(await screen.findByText("Answer A")).toBeInTheDocument();
-    expect(useAgents.getState().entries.get("A")).toEqual(history);
-    expect(screen.queryByText("最近的回复")).toBeNull();
+    expect(request).toHaveBeenCalledExactlyOnceWith("A", null, null, null);
+    const answer = screen.getByText("Answer A");
+    await act(async () => {
+      await Promise.all([loadEarlierEntries("A", null), loadEarlierEntries("A", null)]);
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith("A", null, 1, null);
+    expect(screen.getByText("Answer A")).toBe(answer);
+    expect(useAgents.getState().entries.get("A")).toEqual([...older, ...history]);
+    expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
   });
 
   it.each(["Remote host disconnected", ""])(
