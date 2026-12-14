@@ -278,12 +278,10 @@ export function gradleTaskGroups(
   project: GradleProject,
   build?: GradleModel,
 ): Array<{ group: string; tasks: GradleTask[] }> {
-  // IDEA: the root project lists each task of the whole build once — a plain task name
-  // runs in every project that has it, so the root shows `clean` for deleting all
-  // subprojects' build directories even when the root itself owns no build tasks.
+  // A bare task name runs across the main build's projects. Included builds require a qualified path.
   const all =
     build && project.path === ":"
-      ? [project, ...build.projects.filter((p) => p.path !== ":")].flatMap((p) => p.tasks)
+      ? [project, ...build.projects.filter((p) => p.path !== ":" && !p.build)].flatMap((p) => p.tasks)
       : project.tasks;
   const seen = new Set<string>();
   const groups = new Map<string, GradleTask[]>();

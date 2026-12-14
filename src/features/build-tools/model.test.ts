@@ -11,6 +11,7 @@ import {
   gradleRunConfigs,
   gradleProjectKey,
   gradleTaskConfig,
+  gradleTaskGroups,
   isRunnable,
   mavenChildren,
   mavenGoalConfig,
@@ -502,6 +503,23 @@ describe("Gradle tree and runs", () => {
     const config = gradleTaskConfig(dupes, dupes.projects[0]!, ["clean"], { offline: false, skipTests: false });
     expect(config.args).toEqual(["clean"]);
     expect(config.cwd).toBeNull();
+  });
+
+  it("keeps included-build tasks out of the main root and runs them by qualified path", () => {
+    const tools = {
+      path: ":tools",
+      build: ":tools",
+      name: "tools",
+      dir: "tools",
+      buildFile: null,
+      tasks: [{ name: "publishPlugin", group: "publishing", description: null }],
+    };
+    const composite = { ...gradle, projects: [...gradle.projects, tools] };
+    const tasks = gradleTaskGroups(gradle.projects[0]!, composite).flatMap((group) => group.tasks);
+    expect(tasks.map((task) => task.name)).not.toContain("publishPlugin");
+    expect(gradleTaskGroups(tools, composite)).toEqual([{ group: "publishing", tasks: tools.tasks }]);
+    const config = gradleTaskConfig(composite, tools, ["publishPlugin"], { offline: false, skipTests: false });
+    expect(config.args).toEqual([":tools:publishPlugin"]);
   });
 
   it("runs tasks by path from the build directory", () => {
