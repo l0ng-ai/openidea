@@ -4,6 +4,7 @@
  */
 import { registerEditorContribution } from "@/editor/api";
 import { executeAction, executeActionOrThrow, getAction, registerActions } from "@/platform/actions";
+import { initAndroidModules } from "@/platform/android";
 import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
@@ -110,6 +111,15 @@ import {
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
 import { selectAndroidVariant, toggleAndroidVariants } from "./AndroidVariantChooser";
+import {
+  avdOf,
+  chosenAndroidDevice,
+  initAndroidDeviceProvider,
+  launchAvd,
+  refreshAndroidDevices,
+  stopEmulator,
+} from "./androidDevices";
+import { openAndroidPairDialog } from "./AndroidPairDialog";
 import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
 import { cmakeConfigureConfigs, cmakeDebugUnavailable, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
@@ -122,6 +132,7 @@ import { markdownCommandGutter } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
 import { activateThreadDumps } from "./threadDump/actions";
+import { activateDotnetDiagnostics } from "./dotnetDiagnostics/actions";
 import { clearRuntimeCache } from "./runtimes";
 import {
   adoptTemporary,
@@ -156,7 +167,7 @@ import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
 import { selectedTarget } from "./sessionTargets";
-import { onDevice } from "./devices";
+import { loadDeviceProviders, onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, showUnityAttach } from "./unity";
 
@@ -755,6 +766,7 @@ export function activate(): () => void {
     registerExternalTools(),
     activateStackTrace(),
     activateThreadDumps(),
+    activateDotnetDiagnostics(),
     listenForApplicationDeactivation(),
     installBuildTomcatSync(),
     trackRecentConfigurations(),
@@ -911,6 +923,46 @@ export function activate(): () => void {
             notifications().notify({ level: "error", title: tx("Cannot select the build variant"), body: String(e) });
           }
         },
+      },
+      {
+        id: "run.androidLaunchAvd",
+        title: "Launch Emulator",
+        category: "Run",
+        keywords: ["android", "avd", "emulator", "virtual device", "start"],
+        when: "projectOpen && androidProject",
+        run: ({ arg }) => void startAvd(arg, false),
+      },
+      {
+        id: "run.androidColdBootAvd",
+        title: "Cold Boot Emulator",
+        category: "Run",
+        keywords: ["android", "avd", "emulator", "snapshot", "no-snapshot-load"],
+        when: "projectOpen && androidProject",
+        run: ({ arg }) => void startAvd(arg, true),
+      },
+      {
+        id: "run.androidStopEmulator",
+        title: "Stop Emulator",
+        category: "Run",
+        keywords: ["android", "avd", "emulator", "kill", "shut down"],
+        when: "projectOpen && androidProject",
+        run: async ({ arg }) => {
+          const id = typeof arg === "string" && arg ? arg : chosenAndroidDevice()?.id;
+          if (!id) return;
+          try {
+            await stopEmulator(id);
+          } catch (e) {
+            notifications().notify({ level: "error", title: tx("Cannot stop the emulator"), body: String(e) });
+          }
+        },
+      },
+      {
+        id: "run.androidPairWifi",
+        title: "Pair Devices Using Wi-Fi…",
+        category: "Run",
+        keywords: ["android", "adb", "wireless", "wifi", "pair", "connect"],
+        when: "projectOpen && androidProject",
+        run: () => openAndroidPairDialog(() => void refreshAndroidDevices()),
       },
       {
         id: "run.androidSdkSettings",
@@ -1468,9 +1520,13 @@ export function activate(): () => void {
         resetRuns(!wasRemote);
         invalidateCargoTargets();
         useStackTraces.setState({ tabs: [], dialog: null });
+        void loadDeviceProviders();
         if (s.project) void loadConfigs();
       });
     })(),
+    // Here, not in the title bar: runs use the chosen device with the toolbar hidden too.
+    initAndroidModules(),
+    initAndroidDeviceProvider(),
   ];
 
   setBeforeLaunchRunner(runBeforeLaunch);
@@ -1491,6 +1547,7 @@ export function activate(): () => void {
     });
   });
   disposers.push(() => provideRunConfigurationLookup(undefined));
+  void loadDeviceProviders();
   if (hasProject()) void loadConfigs();
 
   disposers.push(watchSavesForAutoRerun());
@@ -1549,4 +1606,15 @@ export function activate(): () => void {
     disposers.reverse().forEach((d) => d());
     resetRuns();
   };
+}
+
+/** Starts AVD `arg` (else the chosen one) and chooses it once it is online. */
+async function startAvd(arg: unknown, cold: boolean): Promise<void> {
+  const name = typeof arg === "string" && arg ? arg : avdOf(chosenAndroidDevice()?.id ?? "");
+  if (!name) return;
+  try {
+    await launchAvd(name, cold);
+  } catch (e) {
+    notifications().notify({ level: "error", title: tx`Cannot start ${name}`, body: String(e) });
+  }
 }

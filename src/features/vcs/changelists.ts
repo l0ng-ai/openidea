@@ -4,14 +4,21 @@
  * active one); the state is persisted per project in `.openidea/changelists.json`.
  */
 import { create } from "zustand";
-import type { Changelist, ChangelistState, CommitApplySource, FileStatus, PendingCommitApply } from "@/bindings";
+import type {
+  BackendChangelist,
+  Changelist,
+  ChangelistState,
+  CommitApplySource,
+  FileStatus,
+  PendingCommitApply,
+} from "@/bindings";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { setLocalChanges, type LocalChangelist } from "@/workbench/contributions";
+import { notifications, setLocalChanges, type LocalChangelist } from "@/workbench/contributions";
 import type { CheckState } from "./changes";
 import { checkOf, groupOf } from "./changes";
 import { effectiveKind, relTo, stripSlash } from "./model";
-import { localChangesMayBeAside, useVcs } from "./store";
+import { localChangesMayBeAside, refreshNow, useVcs } from "./store";
 
 export const DEFAULT_LIST_ID = "default";
 export const DEFAULT_LIST_NAME = "Changes";
@@ -60,6 +67,8 @@ export function syncAssignments(
 export function validateListName(state: ChangelistState, name: string, exceptId?: string): string | null {
   const n = name.trim();
   if (!n) return "Name must not be empty";
+  // A server's lists are told apart by id (a Perforce number): two may share a name.
+  if (perforceRoot()) return null;
   if (state.lists.some((l) => l.id !== exceptId && l.name.toLowerCase() === n.toLowerCase()))
     return `A changelist named '${n}' already exists`;
   return null;
@@ -248,10 +257,128 @@ export function flushChangelists(): Promise<void> {
   return saving;
 }
 
+// ---------------------------------------------------------------------------
+// Lists a version control system keeps itself (Perforce's pending changelists):
+// the server holds them, so they are read from it after every status change and
+// an edit made in the UI is sent to it instead of being saved in the project.
+
+/**
+ * The selected repository's root when it is a Perforce workspace: its lists are the server's.
+ * (A Subversion working copy keeps the IDE's lists, reconciled by `backendChangelists.ts`.)
+ */
+export function perforceRoot(): string | null {
+  const s = useVcs.getState();
+  const root = s.repo ?? s.roots[0];
+  return root && s.kinds[root] === "perforce" ? root : null;
+}
+
+/** Ids the UI gave lists it created → the ids the server gave them, until the lists are read again. */
+const createdIds = new Map<string, string>();
+
+/** The changelist number behind a list id (0 = the default changelist). */
+export function perforceChange(id: string): number {
+  if (id === DEFAULT_LIST_ID) return 0;
+  const number = Number(createdIds.get(id) ?? id);
+  return Number.isInteger(number) ? number : 0;
+}
+
+/** The server's lists as the lists of the Commit window; `active` is kept when it still exists. */
+export function backendState(lists: readonly BackendChangelist[], root: string, active: string): ChangelistState {
+  const files: Record<string, string> = {};
+  for (const list of lists) for (const file of list.files) files[relTo(root, stripSlash(file))] = list.id;
+  const shown = lists.map(({ id, name, comment }) => ({ id, name, comment }));
+  if (!shown.some((l) => l.id === DEFAULT_LIST_ID))
+    shown.unshift({ id: DEFAULT_LIST_ID, name: "Default", comment: "" });
+  return { lists: shown, files, active: shown.some((l) => l.id === active) ? active : DEFAULT_LIST_ID };
+}
+
+let backendLoad = 0;
+/** Edits queued or being sent: the lists are read again once the last one is done. */
+let backendEdits = 0;
+let backendQueue: Promise<void> = Promise.resolve();
+
+async function loadBackendChangelists(root: string): Promise<void> {
+  if (backendEdits) return;
+  const token = ++backendLoad;
+  try {
+    const lists = await call(commands.vcsBackendChangelists(root));
+    if (!lists || token !== backendLoad || backendEdits || perforceRoot() !== root) return;
+    const { active } = useChangelists.getState().state;
+    useChangelists.setState({
+      state: backendState(lists, useVcs.getState().root ?? root, createdIds.get(active) ?? active),
+      loaded: true,
+    });
+    createdIds.clear();
+  } catch (e) {
+    if (token === backendLoad) notifyBackend("Cannot read the changelists", e);
+  }
+}
+
+function notifyBackend(title: string, e: unknown) {
+  notifications().notify({ group: "vcs", level: "error", title, body: e instanceof Error ? e.message : String(e) });
+}
+
+/** Sends the difference between two list states to the server, one command at a time. */
+async function applyBackend(root: string, cur: ChangelistState, next: ChangelistState): Promise<void> {
+  const projectRoot = useVcs.getState().root ?? root;
+  const abs = (rel: string) => (rel.startsWith("/") ? rel : `${projectRoot}/${rel}`);
+  const server = (id: string) => createdIds.get(id) ?? id;
+  for (const list of next.lists) {
+    if (cur.lists.some((l) => l.id === list.id)) continue;
+    // oxlint-disable-next-line no-await-in-loop -- one command at a time: each changes the same working copy
+    createdIds.set(list.id, await call(commands.vcsBackendChangelistCreate(root, list.name, list.comment ?? "")));
+  }
+  for (const list of next.lists) {
+    const before = cur.lists.find((l) => l.id === list.id);
+    if (!before || list.id === DEFAULT_LIST_ID) continue;
+    if (before.name !== list.name || before.comment !== list.comment)
+      // oxlint-disable-next-line no-await-in-loop -- one command at a time: each changes the same working copy
+      await call(commands.vcsBackendChangelistEdit(root, server(list.id), list.name, list.comment ?? ""));
+  }
+  const moves = new Map<string, string[]>();
+  for (const [rel, id] of Object.entries(next.files ?? {})) {
+    const from = cur.files?.[rel];
+    if (from === undefined || from === id) continue;
+    moves.set(server(id), [...(moves.get(server(id)) ?? []), abs(rel)]);
+  }
+  // oxlint-disable-next-line no-await-in-loop -- files must reach their lists before an emptied list is deleted
+  for (const [target, paths] of moves) await call(commands.vcsBackendChangelistMove(paths, target));
+  for (const list of cur.lists) {
+    if (list.id !== DEFAULT_LIST_ID && !next.lists.some((l) => l.id === list.id))
+      // oxlint-disable-next-line no-await-in-loop -- one command at a time: each changes the same working copy
+      await call(commands.vcsBackendChangelistDelete(root, server(list.id)));
+  }
+}
+
+/**
+ * Shows `next` at once and queues sending it: edits reach the server in the order they were made,
+ * so a list created by one is not created again by the next. The server's lists are read back
+ * once the queue is empty.
+ */
+function queueBackend(root: string, cur: ChangelistState, next: ChangelistState) {
+  useChangelists.setState({ state: next });
+  backendEdits++;
+  backendQueue = backendQueue.then(async () => {
+    try {
+      await applyBackend(root, cur, next);
+    } catch (e) {
+      notifyBackend("The changelist was not updated", e);
+    }
+    if (--backendEdits) return;
+    await loadBackendChangelists(root);
+    void refreshNow();
+  });
+}
+
 export function updateChangelists(fn: (s: ChangelistState) => ChangelistState) {
   const cur = useChangelists.getState().state;
   const next = fn(cur);
   if (next === cur) return;
+  const backend = perforceRoot();
+  if (backend) {
+    queueBackend(backend, cur, next);
+    return;
+  }
   useChangelists.setState({ state: next });
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => void flushChangelists(), 250);
@@ -299,7 +426,13 @@ export function installChangelists(): () => void {
   let loadRequest = 0;
   const sync = () => {
     const { status, root, available, statusLoaded, operations, heads } = useVcs.getState();
-    if (!available || !root || !statusLoaded || !useChangelists.getState().loaded) return;
+    if (!available || !root || !statusLoaded) return;
+    const backend = perforceRoot();
+    if (backend) {
+      void loadBackendChangelists(backend);
+      return;
+    }
+    if (!useChangelists.getState().loaded) return;
     const { state } = useChangelists.getState();
     const keepGone = localChangesMayBeAside();
     const next = syncAssignments(state, changedRels(status, root), keepGone) ?? state;
@@ -338,7 +471,7 @@ export function installChangelists(): () => void {
     if (s.project !== p.project) load();
   });
   const offVcs = useVcs.subscribe((s, p) => {
-    if (s.status !== p.status) sync();
+    if (s.status !== p.status || s.kinds !== p.kinds || s.repo !== p.repo) sync();
   });
   let clearPublished: (() => void) | null = null;
   const publish = () => {

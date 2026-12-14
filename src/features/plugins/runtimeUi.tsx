@@ -494,7 +494,8 @@ function post(event: WorkbenchEvent) {
   }
   // Project-tree expand notes must appear with the folder, not after the 500ms
   // workbench batch — flush this event (and anything already queued) immediately.
-  if (event.kind === "projectTreeExpanded") {
+  // Vim mode consumers (e.g. IMEs) also need to react before the next keystroke.
+  if (event.kind === "projectTreeExpanded" || event.kind === "inputModeChanged") {
     queue.push(event);
     if (postTimer) {
       clearTimeout(postTimer);

@@ -544,6 +544,11 @@ fn launch_compile_errors(
     )
 }
 
+pub(crate) fn classpath_arguments(path: &Path, test: bool) -> Vec<Value> {
+    let options = json!({ "scope": if test { "test" } else { "runtime" } });
+    vec![json!(crate::uri::path_to_uri_string(path)), json!(options.to_string())]
+}
+
 /// `java.project.getClasspaths` result.
 pub fn parse_classpaths(v: &Value) -> JavaClasspath {
     let strings = |key: &str| -> Vec<String> {
@@ -769,6 +774,7 @@ impl LspManager {
         let mgr = self.clone();
         self.runtime.spawn(async move {
             let Some(run) = server.running_gen(generation) else { return };
+            mgr.refresh_java_libraries(&server);
             mgr.sync_generated_sources(&server, &run).await;
             for kind in [LspRefreshKind::SemanticTokens, LspRefreshKind::Inheritance] {
                 mgr.sink().emit(ide_core::IdeEvent::LspRefresh { server: server.id, kind });
@@ -1351,10 +1357,8 @@ impl LspManager {
         test: bool,
         cancel: &CancellationToken,
     ) -> IdeResult<JavaClasspath> {
-        let uri = crate::uri::path_to_uri_string(path);
-        let options = json!({ "scope": if test { "test" } else { "runtime" } }).to_string();
         let v = self
-            .jdtls_project_command(path, "java.project.getClasspaths", vec![json!(uri), json!(options)], cancel)
+            .jdtls_project_command(path, "java.project.getClasspaths", classpath_arguments(path, test), cancel)
             .await?;
         Ok(parse_classpaths(&v))
     }

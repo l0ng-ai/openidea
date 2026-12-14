@@ -7480,7 +7480,9 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
             visible_lines: Some((10, 52)),
         }),
     );
-    f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
+    assert!(f.host.event_wake().wait(Duration::ZERO), "Vim mode wakes the event pump");
+    f.host.flush_events();
+    assert_eq!(f.host.instances(), 1, "mode changes bypass the idle batch");
     assert!(f.host.wait_events(Duration::from_secs(5)));
     let received: serde_json::Value = serde_json::from_str(&f.run("api14", "events", None).unwrap().unwrap()).unwrap();
     let events = received.as_array().unwrap();
@@ -7504,6 +7506,29 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
     assert_eq!(events[2]["editor"][0], path);
     assert_eq!(events[2]["editor"][1][0], serde_json::json!([0, 0, 0, 0]));
     assert_eq!(events[2]["editor"][2], serde_json::json!([10, 52]));
+}
+
+#[test]
+fn input_mode_changed_does_not_wake_or_activate_unsubscribed_plugins() {
+    let f = fixture(Limits::default());
+    f.install(&sample("checkstyle"));
+    use ide_plugin::WorkbenchEvent as E;
+    let path = to_ipc(&f.project.join("src/Main.java"));
+    let mode = || E::InputModeChanged(ide_plugin::InputMode { path: path.clone(), mode: "normal".into(), sub: None });
+    f.host.post_window_events("main", vec![E::FileSaved(path.clone()), mode()], None);
+    assert!(!f.host.event_wake().wait(Duration::ZERO), "no input-mode subscriber, so pump stays asleep");
+    f.host.flush_events();
+    assert_eq!(f.host.instances(), 0, "idle unsubscribed plugin still waits for IDLE_BATCH");
+
+    f.install(&sample("api14"));
+    f.host.post_window_events("main", vec![mode()], None);
+    assert!(f.host.event_wake().wait(Duration::ZERO), "input-mode subscriber wakes the pump");
+    f.host.flush_events();
+    assert_eq!(f.host.instances(), 1, "only the input-mode subscriber activates immediately");
+
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
+    assert_eq!(f.host.instances(), 2, "ordinary idle plugin still activates after IDLE_BATCH");
+    assert!(f.host.wait_events(Duration::from_secs(5)));
 }
 
 #[cfg(unix)]

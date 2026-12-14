@@ -187,6 +187,7 @@ import {
   refreshNow,
   repoOf,
   useAnyGit,
+  usePerforce,
   useVcs,
   vcsKindOf,
 } from "./store";
@@ -1975,7 +1976,8 @@ function CommitMessageActions() {
 }
 
 /** Label of the Commit button. */
-export function commitLabel(amend: boolean, problems: boolean, all = false): string {
+export function commitLabel(amend: boolean, problems: boolean, all = false, perforce = false): string {
+  if (perforce) return problems ? "Submit Anyway" : "Submit";
   return problems ? "Commit Anyway" : amend ? "Amend Commit" : all ? "Commit All" : "Commit";
 }
 
@@ -1985,6 +1987,7 @@ export const commitAndPushLabel = (amend: boolean) => (amend ? "Amend and Push�
 /** The message and the Commit buttons of the Commit tool window. */
 function CommitPanel({ included }: { included: number }) {
   const git = useCommitTargetsGit();
+  const perforce = usePerforce();
   const amend = useCommit((s) => s.amend);
   const author = useCommit((s) => s.author.trim());
   const authorDate = useCommit((s) => s.authorDate);
@@ -2044,7 +2047,7 @@ function CommitPanel({ included }: { included: number }) {
       )}
       <div className={styles.commitActions}>
         <Button variant="primary" disabled={!canCommit} onClick={() => void runner.run(false)} title="⌘↩">
-          <T>{commitLabel(amend, blocked, commitAll)}</T>
+          <T>{commitLabel(amend, blocked, commitAll, perforce)}</T>
         </Button>
         {fixup ? (
           <Button

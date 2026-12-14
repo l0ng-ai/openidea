@@ -64,6 +64,7 @@ agent_memory_list                            always             project_host bin
 agent_memory_promote                         trusted            project_host bindings async
 agent_memory_reset_provider                  always             project_host bindings async
 agent_memory_set_auto                        always             project_host bindings async
+agent_model_services                         trusted            project_host bindings async
 agent_organize                               always             project_host bindings async
 agent_plugins_add_marketplace                always             project_host bindings async
 agent_plugins_browse_marketplace             always             project_host bindings async
@@ -101,6 +102,7 @@ agent_set_config                             trusted            project_host bin
 agent_set_env                                trusted            project_host bindings sync
 agent_set_mcp_overrides                      always             project_host bindings sync
 agent_set_memory_overrides                   always             project_host bindings sync
+agent_set_model_services                     trusted            project_host bindings async
 agent_set_recovery_window                    trusted            project_host bindings async
 agent_set_skill_overrides                    always             project_host bindings sync
 agent_shell                                  trusted            project_host bindings async
@@ -122,15 +124,23 @@ agent_swarm_move_member                      trusted            project_host bin
 agent_swarm_remove_member                    always             project_host bindings sync
 agent_swarm_resume                           trusted            project_host bindings sync
 agent_swarm_stop                             always             project_host bindings sync
+agent_test_model                             trusted            project_host bindings async
+agent_test_model_service                     trusted            project_host bindings async
 agent_unaccept_changes                       trusted            project_host bindings async
 agent_unarchive                              always             project_host bindings sync
 agent_unqueue                                always             project_host bindings sync
 agent_unsubscribe                            always             project_host bindings sync
 analysis_locate_duplicates                   always             project_host bindings async
 android_devices                              trusted            desktop      bindings async
+android_emulator_exit                        trusted            desktop      bindings async
+android_launch_avd                           trusted            desktop      bindings async
 android_logcat                               trusted            desktop      bindings async
 android_modules                              always             project_host bindings async
+android_pair_wifi                            trusted            desktop      bindings async
+android_run_targets                          trusted            desktop      bindings async
 android_sdk_status                           always             project_host bindings async
+android_stop_emulator                        trusted            desktop      bindings async
+android_uninstall                            trusted            desktop      bindings async
 app_build_info                               always             desktop      bindings sync
 app_cancel_quit                              always             desktop      bindings sync
 app_check_update                             always             desktop      bindings async
@@ -157,6 +167,7 @@ build_dotnet_command                         trusted            project_host bin
 build_dotnet_ef                              trusted            project_host bindings async
 build_dotnet_format                          trusted            project_host bindings async
 build_dotnet_publish                         trusted            project_host bindings async
+build_dotnet_t4                              trusted            project_host bindings async
 build_model                                  trusted            project_host bindings async
 build_run                                    trusted            project_host bindings async
 build_sync                                   trusted            project_host bindings async
@@ -169,6 +180,7 @@ clear_caches                                 always             desktop      bin
 clipboard_file_list                          always             desktop      bindings async
 clipboard_has_files                          always             desktop      bindings sync
 clipboard_has_image                          always             desktop      bindings sync
+clipboard_has_text                           always             desktop      bindings async
 clipboard_image                              always             desktop      bindings async
 clipboard_set_file_list                      always             desktop      bindings async
 clipboard_text                               always             desktop      bindings async
@@ -371,6 +383,8 @@ docker_set_registry_password                 always             project_host bin
 docker_settings                              always             project_host bindings async
 docker_snapshot                              trusted            project_host bindings async
 docker_volume_sizes                          trusted            project_host bindings async
+dotnet_counters                              trusted            desktop      bindings async
+dotnet_gcdump                                trusted            desktop      bindings async
 end_process                                  trusted            desktop      bindings async
 env_reload                                   always             project_host bindings async
 file_dialog_needs_gtk                        always             desktop      bindings async
@@ -392,6 +406,7 @@ fs_create_dir                                always             project_host bin
 fs_create_file                               always             project_host bindings sync
 fs_create_file_bytes                         always             project_host bindings async
 fs_delete                                    always             project_host bindings async
+fs_delete_many                               always             project_host bindings async
 fs_delete_with_undo                          always             project_host bindings async
 fs_entry_kind                                always             project_host bindings async
 fs_has_trash                                 always             project_host bindings sync
@@ -441,6 +456,7 @@ http_history                                 trusted            project_host bin
 http_history_clear                           trusted            project_host bindings sync
 http_history_get                             trusted            project_host bindings sync
 http_requests                                trusted            desktop      bindings sync
+http_run_steps                               trusted            project_host bindings async
 http_variable_definitions                    trusted            project_host bindings async
 index_file_extensions                        always             project_host bindings sync
 index_set_paused                             always             project_host bindings sync
@@ -524,6 +540,7 @@ lsp_resolve_class_file                       trusted            project_host bin
 lsp_resolve_code_action                      trusted            project_host bindings async
 lsp_resolve_command                          trusted            project_host bindings async
 lsp_resolve_completion                       trusted            project_host bindings async
+lsp_resolve_enum                             trusted            project_host bindings async
 lsp_restart                                  trusted            project_host bindings async
 lsp_restart_named                            trusted            desktop      bindings async
 lsp_restore_revision                         trusted            project_host bindings sync
@@ -601,6 +618,19 @@ notebook_save                                always             project_host bin
 notebook_undo                                always             project_host bindings async
 notebook_variables                           trusted            project_host bindings async
 open_project                                 always             project_host bindings async
+p4_changelists                               trusted            project_host bindings async
+p4_edit                                      trusted            project_host bindings async
+p4_integrate                                 trusted            project_host bindings async
+p4_login                                     trusted            project_host bindings async
+p4_reconcile                                 trusted            project_host bindings async
+p4_resolve                                   trusted            project_host bindings async
+p4_revert_unchanged                          trusted            project_host bindings async
+p4_shelf_delete                              trusted            project_host bindings async
+p4_shelve                                    trusted            project_host bindings async
+p4_sync                                      trusted            project_host bindings async
+p4_unresolved                                trusted            project_host bindings async
+p4_unshelve                                  trusted            project_host bindings async
+p4_workspaces                                trusted            project_host bindings sync
 path_completions                             always             project_host bindings async
 php_route_sources                            trusted            desktop      bindings async
 plots_delete                                 always             project_host bindings async
@@ -939,6 +969,8 @@ vcs_apply_mapped_patch                       trusted            project_host bin
 vcs_apply_patch                              trusted            project_host bindings async
 vcs_apply_project_patch                      trusted            project_host bindings async
 vcs_backend_changelist_create                trusted            project_host bindings async
+vcs_backend_changelist_delete                trusted            project_host bindings async
+vcs_backend_changelist_edit                  trusted            project_host bindings async
 vcs_backend_changelist_move                  trusted            project_host bindings async
 vcs_backend_changelists                      trusted            project_host bindings async
 vcs_blame                                    always             project_host bindings async

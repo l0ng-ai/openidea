@@ -3643,6 +3643,42 @@ pub async fn vcs_backend_changelist_create(
     .await
 }
 
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_edit(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    id: String,
+    name: String,
+    comment: String,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        project.with_backend_at(repo.as_deref(), |b| b.edit_changelist(&id, &name, &comment))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_delete(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    id: String,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        project.with_backend_at(repo.as_deref(), |b| b.delete_changelist(&id))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
 /// Moves `paths` to changelist `id` of the working copy each belongs to.
 #[command(trust = trusted)]
 pub async fn vcs_backend_changelist_move(host: &Host, window: &str, paths: Vec<PathBuf>, id: String) -> IdeResult<()> {
@@ -3753,6 +3789,8 @@ ide_command::domain!(
     vcs_branches,
     vcs_backend_changelists,
     vcs_backend_changelist_create,
+    vcs_backend_changelist_edit,
+    vcs_backend_changelist_delete,
     vcs_backend_changelist_move,
     vcs_changelists_load,
     vcs_changelists_save,
