@@ -296,12 +296,16 @@ impl ide_jsonrpc::Handler for DiscoveryUpdates {
     }
 }
 
-/// ACP v1 does not give expired session ids their own error code. OMP reports a
-/// generic `Internal error` and names the missing session in `data.details`.
+/// Only for `session/resume` of an unused discovery session. claude-agent-acp reports
+/// `Resource not found` for an unpersisted probe. OMP names the session in `data.details`.
 pub(crate) fn session_gone(error: &ide_jsonrpc::RpcError) -> bool {
+    const RESOURCE_NOT_FOUND: i64 = -32002;
     let ide_jsonrpc::RpcError::Server { code, message, data } = error else {
         return false;
     };
+    if *code == RESOURCE_NOT_FOUND {
+        return message.trim().eq_ignore_ascii_case("Resource not found");
+    }
     if !matches!(*code, ide_jsonrpc::codes::INVALID_PARAMS | ide_jsonrpc::codes::INTERNAL_ERROR) {
         return false;
     }
