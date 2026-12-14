@@ -2,7 +2,7 @@
 import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { useRemote } from "@/platform/remote";
+import { hostSupports } from "@/platform/hostCommands";
 import { editorService, notifications } from "@/workbench/contributions";
 import { streamSearch } from "@/platform/textSearch";
 import { useBuildModel } from "@/platform/buildModel";
@@ -43,14 +43,12 @@ async function declaresPackage(path: string, pkg: string): Promise<boolean> {
 }
 
 async function indexedNamedPaths(name: string, module?: string | null): Promise<string[]> {
-  const remote = useRemote.getState().session;
   // Older remote servers only have fuzzy search: request the whole inventory before filtering.
-  const found =
-    remote && !remote.commands.includes("find_files_named")
-      ? (await call(commands.findFiles(name, (await call(commands.indexStatus())).files)))
-          .filter((h) => h.relPath.split("/").pop() === name)
-          .map((h) => h.path)
-      : await call(commands.findFilesNamed(name));
+  const found = !hostSupports("find_files_named")
+    ? (await call(commands.findFiles(name, (await call(commands.indexStatus())).files)))
+        .filter((h) => h.relPath.split("/").pop() === name)
+        .map((h) => h.path)
+    : await call(commands.findFilesNamed(name));
   // A multi-module build compiles the same class in several modules; the run only has the
   // one on its classpath, so its module's folder decides before the name does.
   const build = useBuildModel.getState();
@@ -200,11 +198,11 @@ async function searchRuby(pattern: string, files?: string[]) {
 }
 
 /** 1-based declaration line of a test (or suite) identified by its name chain. */
-export async function declarationLine(path: string, test: string[], django = false): Promise<number | undefined> {
+export async function declarationLine(path: string, test: string[]): Promise<number | undefined> {
   try {
     const { detectRunTargets } = await import("./targets");
     const text = await call(commands.fsReadText(path));
-    const found = detectRunTargets(text, path, django).find((t) => t.path.join("\u0000") === test.join("\u0000"));
+    const found = detectRunTargets(text, path).find((t) => t.path.join("\u0000") === test.join("\u0000"));
     return found ? found.line + 1 : undefined;
   } catch {
     return undefined;
@@ -259,9 +257,7 @@ export async function openTarget(
     });
     return;
   }
-  const line =
-    target.line ??
-    (target.test ? await declarationLine(path, target.test, target.resolve === "pythonModule") : undefined);
+  const line = target.line ?? (target.test ? await declarationLine(path, target.test) : undefined);
   const selection = line ? { line: line - 1, col: Math.max(0, (target.col ?? 1) - 1) } : undefined;
   // The copy of a container's library opens read-only, like External Libraries.
   if (container) await openCodeLocation(path, selection, { focus });

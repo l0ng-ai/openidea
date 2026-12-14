@@ -1,6 +1,7 @@
 /** Agent tasks of the open project, mirrored from `ide-agent` through `agentSubscribe`. */
 import { firstEntry, historyPage, withHistoryTimeout, withPage } from "./historyPage";
 import { bindMobileImages, clearMobileImages, originalImages } from "./mobileImages";
+import { hostSupports } from "@/platform/hostCommands";
 import { phoneServes } from "@/phone/route";
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
@@ -732,7 +733,7 @@ export async function connect(resume?: AbortSignal): Promise<void> {
     organizeRoot,
     organize: pruneOrganize(loadOrganize(organizeRoot), tasks),
   });
-  const organizationReady = startOrganizationSync(root);
+  const organizationReady = hostSupports("agent_organize") ? startOrganizationSync(root) : undefined;
   if (pending) {
     for (const key of refresh) {
       const slash = key.indexOf("/");

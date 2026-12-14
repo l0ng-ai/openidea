@@ -48,7 +48,7 @@ import { isMacHost, registerKeyClaim } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { copySourceOf } from "@/platform/clipboardSource";
 import { isWebMode } from "@/platform/webBridge";
-import { readClipboardPlainText, readClipboardText } from "@/platform/clipboard";
+import { hasDesktopClipboard, readClipboardPlainText, readClipboardText } from "@/platform/clipboard";
 import { blobLink, blobPathCandidates, isRemoteOf, markdownLink, pastedUrl } from "./composerLinks";
 import {
   EDITOR_TAB_MIME,
@@ -1381,7 +1381,7 @@ export function Composer(props: ComposerProps) {
     if (rawPaste && plain) return false;
     const files = Array.from(data.files);
     const images = files.filter((f) => f.type.startsWith("image/"));
-    const desktop = isTauri() && !isWebMode();
+    const desktop = hasDesktopClipboard();
     if (images.length && (!desktop || images.length === files.length)) {
       e.preventDefault();
       void readImageFiles(images);
@@ -1440,7 +1440,7 @@ export function Composer(props: ComposerProps) {
               run: () =>
                 void (async () => {
                   try {
-                    if (isTauri() && !isWebMode()) {
+                    if (hasDesktopClipboard()) {
                       await pasteNative(view);
                       return;
                     }

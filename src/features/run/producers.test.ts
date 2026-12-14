@@ -1333,16 +1333,53 @@ describe("project producers", () => {
       config: { args: ["manage.py", "test", "polls.tests", "--keepdb"] },
     });
     expect(produceDirectory({ path: `${ROOT}/polls/migrations`, root: ROOT, configs: django })).toBeNull();
-    // Outside Django projects `tests.py` is a script: no test targets, and the file runs as one.
+    // An explicit pytest run can collect the TestCase regardless of its module name.
     const plain = { ...input, configs: [configs[1]!] };
-    expect(fileTargets(plain, src)).toEqual([]);
-    expect(produceContext(plain, ALL)).toMatchObject({ name: "tests.py", config: { kind: "python", isTest: false } });
+    expect(fileTargets(plain, src).map((t) => t.name)).toEqual(["QuestionTests", "QuestionTests.test_recent"]);
+    expect(produceContext(plain, ALL)?.config).toMatchObject({ kind: "pytest", args: ["polls/tests.py"] });
     // pytest detected as well (pytest-django): the user chooses, pytest first.
     const both = [configs[1]!, ...django];
     expect(produceContextChoices({ ...input, configs: both, line: 4 }, ALL).map((c) => c.detail)).toEqual([
       "pytest",
       "django:test",
     ]);
+  });
+
+  it.each(["test_script.py", "script_test.py"])("python: runs %s as a script when it contains no tests", (file) => {
+    const input = { path: `${ROOT}/${file}`, root: ROOT, configs: [] };
+    const content = 'if __name__ == "__main__":\n    print("hello")';
+    const script = { kind: "python", isTest: false, args: [file] };
+    expect(produceFile({ ...input, content }, ALL)?.config).toMatchObject(script);
+    expect(produceContext({ ...input, configs, content, line: 1 }, ALL)?.config).toMatchObject(script);
+    expect(produceFile({ ...input, content: "" }, ALL)?.config).toMatchObject(script);
+    expect(produceFile(input, ALL)?.config?.kind).toBe("pytest");
+  });
+
+  it("python: runs import-free pytest tests by content", () => {
+    const input = { path: `${ROOT}/checks.py`, root: ROOT, configs: [] };
+    for (const content of ["def test_add(): pass", "class TestMath:\n    def test_add(self): pass"]) {
+      expect(produceFile({ ...input, content }, ALL)?.config).toMatchObject({
+        kind: "pytest",
+        args: ["-m", "pytest", "checks.py"],
+      });
+      expect(fileTargets(input, content).at(-1)?.kind).toBe("test");
+    }
+  });
+
+  it("python: runs a unittest module, class and method outside test paths", () => {
+    const input = {
+      path: `${ROOT}/checks.py`,
+      root: ROOT,
+      configs: [],
+      content: "import unittest\nclass MathChecks(unittest.TestCase):\n    def test_add(self): pass",
+    };
+    expect(fileTargets(input, input.content).map((t) => t.line)).toEqual([1, 2]);
+    for (const [line, name] of ["checks", "checks.MathChecks", "checks.MathChecks.test_add"].entries()) {
+      expect(produceContext({ ...input, line }, ALL)?.config).toMatchObject({
+        kind: "unittest",
+        args: ["-m", "unittest", name],
+      });
+    }
   });
 
   it("python: test function > test class > file; __main__ runs the file", () => {

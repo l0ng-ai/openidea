@@ -119,7 +119,7 @@ describe("Django test modules without a reported file", () => {
     files["/p/other/shop/tests.py"] = files[source]!;
     try {
       expect(await resolveTarget(at("shop.tests"), "/p/website")).toBe(source);
-      expect(await declarationLine(source, at("shop.tests").test, true)).toBe(4);
+      expect(await declarationLine(source, at("shop.tests").test)).toBe(4);
       expect(await resolveTarget(at("shop.tests"), "/p")).toBeNull();
       expect(await resolveTarget(at("missing.tests"), "/p/website")).toBeNull();
     } finally {
@@ -134,7 +134,7 @@ describe("Django test modules without a reported file", () => {
     files[source] = "class ProductPagesTests(SimpleTestCase):\n    def test_detail(self):\n        pass";
     try {
       expect(await resolveTarget(at("shop.tests"), "/p")).toBe(source);
-      expect(await declarationLine(source, at("shop.tests").test, true)).toBe(2);
+      expect(await declarationLine(source, at("shop.tests").test)).toBe(2);
     } finally {
       delete files[source];
     }
