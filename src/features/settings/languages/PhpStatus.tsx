@@ -9,15 +9,12 @@ import { tx } from "@/platform/i18n";
 import { notifications, registerStatusItem } from "@/workbench/contributions";
 import { BarButton, Menu, type MenuItem } from "@/ui";
 import { phpLanguageLevel } from "./api";
-import { trackStatusWidgetAvailability } from "./statusAvailability";
-
-const isPhpPath = (path: string) => /(^|[\\/])composer\.json$|\.(php|phtml)$/.test(path);
+import { indexedExtensions, trackStatusWidgetAvailability } from "./statusAvailability";
 
 async function hasPhpFiles(): Promise<boolean> {
-  const matches = await Promise.all(
-    [".php", ".phtml", "composer.json"].map((query) => call(commands.findFiles(query, 200))),
-  );
-  return matches.some((files) => files.some((file) => isPhpPath(file.path)));
+  const extensions = await indexedExtensions();
+  if (extensions.has("php") || extensions.has("phtml")) return true;
+  return extensions.has("json") && (await call(commands.findFilesNamed("composer.json"))).length > 0;
 }
 
 /** What the widget last resolved for a file, so the popup action can read it without a render. */

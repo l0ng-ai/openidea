@@ -31,6 +31,8 @@ pub struct Running {
     pub watchers: Arc<RwLock<crate::file_watch::FileWatchers>>,
     /// The registrations by document selector of a `dynamic-documents` server.
     pub documents: Arc<RwLock<crate::doc_selectors::DocumentSelectors>>,
+    /// Roslyn projects opened after startup or started with missing references.
+    pub opened_projects: Arc<Mutex<std::collections::BTreeSet<PathBuf>>>,
 }
 
 impl Running {

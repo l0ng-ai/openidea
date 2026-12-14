@@ -1,4 +1,5 @@
 /** Project view: the "project" tool window, its file operations and actions. */
+import type { ProjectInfo } from "@/bindings";
 import { onEditorEvent, openEditorPaths } from "@/editor/api";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -99,19 +100,8 @@ export function activate(): () => void {
   });
   // Unity regenerates these files, and its packages change, while the IDE stays open. Refresh only metadata,
   // retaining the current settings and ignoring replies from a previous project.
-  const unsubUnity = onIdeEvent("fsChanged", (e) => {
-    const project = useProject.getState().project;
-    if (!project || !isTauri()) return;
-    const relevant = [...e.created, ...e.modified, ...e.removed].some((p) => {
-      if (!p.startsWith(project.root + "/")) return false;
-      const rel = p.slice(project.root.length + 1);
-      return (
-        /^(Assets|Packages|ProjectSettings)(\/ProjectVersion\.txt)?$/.test(rel) ||
-        /^Packages\/[^/]+(\/package\.json)?$/.test(rel) ||
-        /^[^/]+\.(csproj|sln|slnx)$/i.test(rel)
-      );
-    });
-    if (!relevant) return;
+  const refreshUnity = (project: ProjectInfo) => {
+    if (!isTauri()) return;
     const session = projectSession();
     const generation = ++unityGeneration;
     clearTimeout(unityTimer);
@@ -131,6 +121,26 @@ export function activate(): () => void {
         // A project may have closed while the metadata request was in flight.
       }
     }, 150);
+  };
+  const unsubUnity = onIdeEvent("fsChanged", (e) => {
+    const project = useProject.getState().project;
+    if (!project) return;
+    const relevant = [...e.created, ...e.modified, ...e.removed].some((p) => {
+      if (!p.startsWith(project.root + "/")) return false;
+      const rel = p.slice(project.root.length + 1);
+      return (
+        /^(Assets|Packages|ProjectSettings)(\/ProjectVersion\.txt)?$/.test(rel) ||
+        /^Packages\/[^/]+(\/package\.json)?$/.test(rel) ||
+        /^[^/]+\.(csproj|sln|slnx)$/i.test(rel)
+      );
+    });
+    if (relevant) refreshUnity(project);
+  });
+  // Git-ignored project files stay out of `fsChanged`: only their folder is reported. Check the
+  // root while the files are missing, so other ignored files there cause no further refreshes.
+  const unsubUnityIgnored = onIdeEvent("excludedDirsChanged", (e) => {
+    const project = useProject.getState().project;
+    if (project?.unity && !project.unity.projects.length && e.dirs.includes(project.root)) refreshUnity(project);
   });
   // Excluded folders / exclude globs change which entries are `ignored`.
   const unsubExcludes = useProject.subscribe((s, prev) => {
@@ -328,6 +338,7 @@ export function activate(): () => void {
       clearTimeout(unityTimer);
       unityGeneration++;
       unsubUnity();
+      unsubUnityIgnored();
     },
     () => clearTimeout(openTimer),
     unsubEditor,

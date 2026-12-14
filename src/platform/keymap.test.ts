@@ -655,6 +655,54 @@ describe("keymap", () => {
         expect(saved.defaultPrevented).toBe(true);
         expect(save).toHaveBeenCalledOnce();
 
+        // A CodeMirror TextField inside a dialog (e.g. CommitMessageField) must not trigger
+        // background editor actions on Ctrl+Enter (#9509).
+        const dialog = document.body.appendChild(document.createElement("div"));
+        dialog.setAttribute("role", "dialog");
+        const dialogField = dialog.appendChild(document.createElement("div"));
+        dialogField.className = "cm-editor";
+        dialogField.setAttribute("data-editor-text-field", "");
+        const dialogContent = dialogField.appendChild(document.createElement("div"));
+        dialogContent.tabIndex = 0;
+        dialogContent.focus();
+        const dialogCommit = press(dialogContent, { key: "Enter", code: "Enter", ctrlKey: true });
+        await Promise.resolve();
+        expect(split).not.toHaveBeenCalled();
+        expect(dialogCommit.defaultPrevented).toBe(false);
+
+        // An embedded CodePreview inside a dialog publishes `embeddedEditorFocus` and must keep
+        // its editor shortcuts (e.g. Duplicate Line in Find in Files).
+        dialogField.removeAttribute("data-editor-text-field");
+        setContext("editorTextFocus", false);
+        setContext("diffEditorFocus", false);
+        const duplicate = vi.fn();
+        const disposeDup = registerAction({
+          id: "t.duplicateInPreview",
+          title: "Duplicate in preview",
+          when: "embeddedEditorFocus || diffEditorFocus",
+          run: duplicate,
+        });
+        useKeymap.setState({
+          overrides: { ...useKeymap.getState().overrides, "t.duplicateInPreview": ["Ctrl+D"] },
+        });
+        setContext("embeddedEditorFocus", true);
+        try {
+          const dupEvent = press(dialogContent, { key: "d", code: "KeyD", ctrlKey: true });
+          await Promise.resolve();
+          expect(dupEvent.defaultPrevented).toBe(true);
+          expect(duplicate).toHaveBeenCalledOnce();
+
+          setContext("embeddedEditorFocus", false);
+          setContext("diffEditorFocus", true);
+          press(dialogContent, { key: "d", code: "KeyD", ctrlKey: true });
+          await Promise.resolve();
+          expect(duplicate).toHaveBeenCalledTimes(2);
+        } finally {
+          setContext("embeddedEditorFocus", false);
+          disposeDup();
+          dialog.remove();
+        }
+
         const editor = document.body.appendChild(document.createElement("div"));
         editor.className = "cm-editor";
         const content = editor.appendChild(document.createElement("div"));

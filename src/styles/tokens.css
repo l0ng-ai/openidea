@@ -1275,6 +1275,7 @@ html[data-os="windows"] {
   --bg-toolbar-selected-hover: var(--palette-selection);
   --bg-toolbar-pressed: var(--palette-selection);
   --bg-stripe-selected: var(--palette-selection);
+  /* Keep selected text distinct from the current line, including when the editor loses focus. */
   --bg-editor-selection: var(--palette-selection);
   --bg-editor-selection-inactive: var(--palette-selection);
   --bg-matched-brace: var(--palette-selection);
@@ -1573,9 +1574,6 @@ html[data-os="windows"] {
   --syn-markup-code: #2aa198;
   --syn-tag: #268bd2;
   --syn-escape: #dc322f;
-  /* Selection and hover differ from the panel and popup surfaces; the editor keeps Solarized's own selection. */
-  --bg-editor-selection: #eee8d5;
-  --bg-editor-selection-inactive: #eee8d5;
 }
 
 :root[data-color-theme="solarized-dark"] {
@@ -1625,9 +1623,6 @@ html[data-os="windows"] {
   --syn-markup-code: #2aa198;
   --syn-tag: #268bd2;
   --syn-escape: #dc322f;
-  /* Selection and hover differ from the panel and popup surfaces; the editor keeps Solarized's own selection. */
-  --bg-editor-selection: #073642;
-  --bg-editor-selection-inactive: #073642;
 }
 
 /*
