@@ -13452,6 +13452,8 @@
   "Default location": "默认位置",
   "Detected automatically": "自动检测",
   "No Android SDK was found. Choose its folder, or install it with Android Studio or the Android command-line tools.": "未找到 Android SDK。请选择其文件夹，或通过 Android Studio 或 Android 命令行工具安装。",
+  "The Android module {name} has no unit tests": "Android 模块 {name} 没有单元测试",
+  "No unit test task runs {className}. Run a test in src/androidTest from the editor: it needs a device.": "没有单元测试任务能运行 {className}。src/androidTest 中的测试需要设备，请从编辑器运行。",
   "The Android SDK lacks {packages}. Install with:": "Android SDK 缺少 {packages}。安装命令：",
   "Android SDK not found": "未找到 Android SDK",
   "Android SDK components missing": "缺少 Android SDK 组件",

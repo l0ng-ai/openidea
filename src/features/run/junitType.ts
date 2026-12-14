@@ -7,7 +7,8 @@ import type { RunConfig } from "@/platform/ipc";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import { jvmTestConfig } from "./application";
 import { testBasesFor, testConfigFor } from "./context";
-import { inGradleModule } from "./gradleModuleTests";
+import { unitTestProblem } from "./androidVariantRun";
+import { androidWithoutUnitTests, inGradleModule } from "./gradleModuleTests";
 import {
   ROOT_MODULE,
   buildModuleOptions,
@@ -40,7 +41,9 @@ export function junitCommandLine(
   configs: RunConfig[],
 ): { command: string; args: string[]; cwd: string | null } {
   const detected = baseFor(p, configs);
-  if (!detected) return { command: "", args: [], cwd: null };
+  // An Android module without unit tests has only the lifecycle `test`, which takes no `--tests`.
+  if (!detected || (detected.kind === "gradle" && androidWithoutUnitTests(moduleDir(p))))
+    return { command: "", args: [], cwd: null };
   const base = inGradleModule(detected, moduleDir(p));
   const maven = base.kind === "maven";
   let args = [...base.args];
@@ -50,8 +53,12 @@ export function junitCommandLine(
     case "method": {
       if (!cls) break;
       const method = kindOf(p) === "method" ? p.methodName?.trim() || undefined : undefined;
-      const file = testConfigFor(inModule(p, `src/test/java/${cls.replace(/\./g, "/")}.java`), configs, detected);
-      const narrowed = file && jvmTestConfig(file, cls, method);
+      // The path is a guess: a module with its unit tests elsewhere has no configuration for it.
+      const file = testConfigFor(inModule(p, `src/test/java/${cls.replace(/\./g, "/")}.java`), configs, detected) ?? {
+        ...base,
+        args: [...base.args, "--tests", cls],
+      };
+      const narrowed = jvmTestConfig(file, cls, method);
       if (narrowed) args = narrowed.args;
       break;
     }
@@ -147,6 +154,10 @@ export const junitType: RunConfigTypeContribution = {
   ],
   commandLine: (p) => junitCommandLine(p, useRun.getState().configs),
   async prepareLaunch(config) {
+    const p = config.params ?? {};
+    const cls = ["class", "method"].includes(kindOf(p)) ? p.className?.trim() : undefined;
+    const problem = await unitTestProblem(moduleDir(p), cls);
+    if (problem) throw new Error(problem);
     if (!config.command) throw new Error("JUnit configurations run through the module's Maven or Gradle build");
     const base = baseFor(config.params ?? {}, useRun.getState().configs);
     // The build's environment (its JDK), under the configuration's own variables.

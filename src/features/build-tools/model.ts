@@ -641,6 +641,9 @@ export function gradleTaskConfig(
   // Typed task names are project-path prefixed above, so the typed line is the one to inspect.
   if (options.skipTests && gradleHasTestTask([model]) && !excludesTest(tasks)) args.push("-x", "test");
   const names = tasks.filter((t) => !t.startsWith("-"));
+  const android = model.projects.some((p) => p.android);
+  const isTest = (t: string) =>
+    /(^|:)(test|check|build|integrationTest)$/.test(t) || (android && /(^|:)test\w+UnitTest$/.test(t));
   return {
     id: `gradle:task:${JSON.stringify([model.dir, project.path])}:${tasks.join(" ")}`,
     name: `${project.name} [${names.join(",")}]`,
@@ -651,7 +654,7 @@ export function gradleTaskConfig(
     // As for Maven: the Gradle JVM / `JAVA_HOME` is derived from Settings at launch, not frozen here.
     env: {},
     detected: false,
-    isTest: !options.skipTests && names.some((t) => /(^|:)(test|check|build|integrationTest)$/.test(t)),
+    isTest: !options.skipTests && names.some(isTest),
     debugAdapter: null,
   };
 }

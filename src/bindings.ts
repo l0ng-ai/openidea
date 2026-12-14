@@ -6114,7 +6114,7 @@ export type AndroidModule = {
 	applicationId: string | null,
 	/**  `:app:assembleFreeDebug`. */
 	assembleTask: string | null,
-	/**  `:app:testFreeDebugUnitTest`. */
+	/**  `:app:testFreeDebugUnitTest`; null when the variant has no unit tests. */
 	unitTestTask: string | null,
 	/**  `:app:connectedFreeDebugAndroidTest`, for the test build type only. */
 	androidTestTask: string | null,
@@ -11915,6 +11915,8 @@ export type GradleProject = {
 	build?: string | null,
 	/**  The project's `Test` tasks, or null before Gradle reports the project. */
 	testTasks?: GradleTestTask[] | null,
+	/**  Whether the last sync reported an Android plugin in the project. */
+	android?: boolean,
 };
 
 /**  IDEA's "Build and run using" for Gradle builds; IDEA defaults to Gradle. */

@@ -5,7 +5,10 @@ import swiftXCTests from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallyXC
 import swiftTesting from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallySwiftTests.swift?raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as projectRoots from "@/platform/projectRoots";
+import { useAndroidModules } from "@/platform/android";
 import { useBuildModel } from "@/platform/buildModel";
+import { useProject } from "@/platform/project";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import type { HierarchyItem, RunConfig } from "@/platform/ipc";
 import {
   innermostTarget,
@@ -24,6 +27,8 @@ import {
   type LocatedTool,
   type ToolEnv,
 } from "./producers";
+import { jdwpLaunch } from "./javaDebug";
+import { junitCommandLine } from "./junitType";
 import { clearInheritedMain, resolveCandidates, unresolvedCandidates } from "./inheritedMain";
 import { BUILTIN_TYPES, formParams, withParams } from "./types";
 
@@ -1567,6 +1572,204 @@ describe("project producers", () => {
     } finally {
       useBuildModel.setState({ model: null } as never);
     }
+  });
+});
+
+describe("Android local unit tests", () => {
+  const FOLDERS: Record<string, string[]> = {
+    testFreeDebugUnitTest: ["test", "testFree", "testDebug", "testFreeDebug"],
+    testPaidDebugUnitTest: ["test", "testPaid", "testDebug", "testPaidDebug"],
+    testFreeReleaseUnitTest: ["test", "testFree", "testRelease", "testFreeRelease"],
+    testPaidReleaseUnitTest: ["test", "testPaid", "testRelease", "testPaidRelease"],
+  };
+  const tasks = (module: string, sets: Record<string, string[]>, selected: string) =>
+    [selected, ...Object.keys(sets).filter((n) => n !== selected)].map((name) => ({
+      name,
+      sourceFolders: sets[name]!.flatMap((s) => [`${module}/src/${s}/java`, `${module}/src/${s}/kotlin`]),
+    }));
+  /** The model after a sync: `:app` with flavors, `:core` without, and a plain JVM module. */
+  const sync = (app = "testFreeDebugUnitTest", folders = FOLDERS) => {
+    const project = (dir: string, testTasks: { name: string; sourceFolders: string[] }[]) => ({
+      path: `:${dir}`,
+      name: dir,
+      dir,
+      buildFile: null,
+      tasks: [],
+      build: null,
+      testTasks,
+      android: dir !== "jvm",
+    });
+    const core = { testDebugUnitTest: ["test", "testDebug"], testReleaseUnitTest: ["test", "testRelease"] };
+    const projects = [
+      project("app", folders[app] ? tasks("app", folders, app) : []),
+      project("core", tasks("core", core, "testDebugUnitTest")),
+      project("jvm", [{ name: "test", sourceFolders: ["jvm/src/test/kotlin"] }]),
+    ];
+    useBuildModel.setState({ model: { maven: null, sbt: [], gradle: [{ dir: "", projects }] } } as never);
+  };
+  afterEach(() => {
+    useBuildModel.setState({ model: null } as never);
+    useAndroidModules.setState({ modules: [] });
+    useProject.setState({ project: null });
+    useBuildPresentation.setState({ modules: new Map() });
+  });
+
+  const CONTENT =
+    "package demo\n\nimport org.junit.Test\n\nclass TierTest {\n  @Test\n  fun known() {\n  }\n\n" +
+    "  class Inner {\n    @Test\n    fun deep() {\n    }\n  }\n}\n";
+  const configs = (command = "./gradlew") => [
+    cfg({ id: "gradle:test", kind: "gradle", command, args: ["test"], isTest: true }),
+  ];
+  const at = (path: string, line?: number, command?: string) =>
+    produceContext({ path: `${ROOT}/${path}`, root: ROOT, configs: configs(command), content: CONTENT, line }, ALL)
+      ?.config;
+  const file = (path: string) =>
+    produceFile({ path: `${ROOT}/${path}`, root: ROOT, configs: configs(), content: CONTENT }, ALL)?.config;
+  const folder = (path: string) =>
+    produceDirectory({ path: `${ROOT}/${path}`, root: ROOT, configs: configs() })?.config;
+  const TIER = "app/src/test/kotlin/demo/TierTest.kt";
+
+  it("run a class, method, nested class, file and folder with the selected variant's task", () => {
+    sync();
+    const task = ":app:testFreeDebugUnitTest";
+    expect(at(TIER, 4)!.args).toEqual([task, "--tests", "demo.TierTest"]);
+    expect(at(TIER, 6)).toMatchObject({ isTest: true, args: [task, "--tests", "demo.TierTest.known"] });
+    expect(at(TIER, 9)!.args).toEqual([task, "--tests", "demo.TierTest$Inner"]);
+    expect(at(TIER, 11)!.args).toEqual([task, "--tests", "demo.TierTest$Inner.deep"]);
+    expect(file(TIER)!.args).toEqual([task, "--tests", "*TierTest"]);
+    expect(folder("app/src/test/kotlin")!.args).toEqual([task]);
+    expect(folder("app/src/test/kotlin/demo")!.args).toEqual([task, "--tests", "demo.*"]);
+    expect(folder("app/src/testFree/kotlin/demo")!.args).toEqual([task, "--tests", "demo.*"]);
+  });
+
+  it("follow a variant switch", () => {
+    sync();
+    expect(at(TIER, 4)!.args[0]).toBe(":app:testFreeDebugUnitTest");
+    sync("testPaidReleaseUnitTest");
+    expect(at(TIER, 4)!.args[0]).toBe(":app:testPaidReleaseUnitTest");
+  });
+
+  it("run another flavor's folder with a variant holding it", () => {
+    sync();
+    expect(file("app/src/testPaid/kotlin/demo/TierTest.kt")!.args[0]).toBe(":app:testPaidDebugUnitTest");
+  });
+
+  it("work without flavors, and leave a JVM module of the same build on `test`", () => {
+    sync();
+    expect(file("core/src/test/kotlin/demo/TierTest.kt")!.args[0]).toBe(":core:testDebugUnitTest");
+    expect(file("jvm/src/test/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
+    expect(file("jvm/src/other/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
+  });
+
+  it("keep the build's launcher (gradlew.bat on Windows) and debug through the test JVM's agent", () => {
+    sync();
+    const config = at(TIER, 6, "gradlew.bat")!;
+    expect(config.command).toBe("gradlew.bat");
+    expect(jdwpLaunch(config)!.args).toEqual([...config.args, "-Dopenidea.run.debug=true"]);
+  });
+
+  it("run a device test with the chosen variant's connected test task, and offer no run without one", () => {
+    sync();
+    useProject.setState({ project: { root: ROOT } } as never);
+    const variant = (androidTestTask: string | null) =>
+      useAndroidModules.setState({ modules: [{ path: ":app", dir: `${ROOT}/app`, androidTestTask }] } as never);
+    variant(":app:connectedFreeDebugAndroidTest");
+    expect(at("app/src/androidTest/kotlin/demo/TierTest.kt", 6)!.args).toEqual([
+      ":app:connectedFreeDebugAndroidTest",
+      "-Pandroid.testInstrumentationRunnerArguments.class=demo.TierTest#known",
+    ]);
+    // Local unit tests keep the tasks of the build model beside it.
+    expect(file(TIER)!.args).toEqual([":app:testFreeDebugUnitTest", "--tests", "*TierTest"]);
+    expect(folder("app/src/androidTest/kotlin")).toBeUndefined();
+    variant(null);
+    expect(at("app/src/androidTest/kotlin/demo/TierTest.kt", 6)).toBeUndefined();
+    expect(at("app/src/androidTestFree/kotlin/demo/TierTest.kt", 4)).toBeUndefined();
+    const markers = (path: string) => fileTargets({ path: `${ROOT}/${path}`, root: ROOT, configs: configs() }, CONTENT);
+    expect(markers("app/src/androidTest/kotlin/demo/TierTest.kt")).toEqual([]);
+    expect(markers(TIER)).toHaveLength(4);
+    // Not an Android module: an ordinary source set of that name.
+    expect(file("jvm/src/androidTest/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
+  });
+
+  it("offer no run for a folder only variants without unit tests hold, as release with AGP 9", () => {
+    const { testFreeDebugUnitTest, testPaidDebugUnitTest } = FOLDERS;
+    sync("testPaidDebugUnitTest", { testFreeDebugUnitTest, testPaidDebugUnitTest } as Record<string, string[]>);
+    expect(file(TIER)!.args[0]).toBe(":app:testPaidDebugUnitTest");
+    expect(at("app/src/testPaidRelease/kotlin/demo/TierTest.kt", 6)).toBeUndefined();
+    expect(at("app/src/testRelease/kotlin/demo/TierTest.kt", 4)).toBeUndefined();
+  });
+
+  it("follow test folders the module moved, and leave a file outside them alone", () => {
+    const task = { name: "testDebugUnitTest", sourceFolders: ["app/tests/java", "app/tests/kotlin"] };
+    const project = { path: ":app", name: "app", dir: "app", testTasks: [task], android: true };
+    useBuildModel.setState({ model: { maven: null, sbt: [], gradle: [{ dir: "", projects: [project] }] } } as never);
+    expect(at(TIER, 6)).toBeUndefined();
+    useBuildPresentation.setState({ modules: new Map([["app", "gradle"]]) });
+    expect(folder("app/src/test")).toBeUndefined();
+    expect(folder("app/tests/kotlin/demo")!.args).toEqual([":app:testDebugUnitTest", "--tests", "demo.*"]);
+    expect(junitCommandLine({ module: "app", testKind: "class", className: "demo.TierTest" }, configs()).args).toEqual([
+      ":app:testDebugUnitTest",
+      "--tests",
+      "demo.TierTest",
+    ]);
+  });
+
+  it("run the folder holding the reported ones, and tests shared with them", () => {
+    sync();
+    useBuildPresentation.setState({ modules: new Map([["app", "gradle"]]) });
+    expect(folder("app/src/test")!.args).toEqual([":app:testFreeDebugUnitTest"]);
+    expect(file("app/src/commonTest/kotlin/demo/TierTest.kt")!.args[0]).toBe(":app:testFreeDebugUnitTest");
+  });
+
+  it("offer no run in an Android module without unit tests", () => {
+    sync("none");
+    expect(at(TIER, 6)).toBeUndefined();
+    expect(folder("app/src/test/kotlin/demo")).toBeUndefined();
+    for (const testKind of ["all", "package", "class", "method", "pattern"])
+      expect(
+        junitCommandLine(
+          {
+            module: "app",
+            testKind,
+            className: "demo.TierTest",
+            methodName: "known",
+            packageName: "demo",
+            pattern: "*",
+          },
+          configs(),
+        ),
+      ).toEqual({ command: "", args: [], cwd: null });
+    expect(at("app/src/androidTest/kotlin/demo/TierTest.kt", 6)).toBeUndefined();
+    expect(file("jvm/src/test/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
+  });
+
+  it("keep the icon of an inherited Java main in an Android module without unit tests", async () => {
+    sync("none");
+    const path = `${ROOT}/app/src/main/java/demo/Tool.java`;
+    const content = "package demo;\n\npublic class Tool extends Starter {}\n";
+    await resolveCandidates(path, unresolvedCandidates(path, content), {
+      supertypes: async () => [{ ...superItem, name: "Starter", path: "jdt://lib/Starter.class" }],
+      text: async () => "package x; public class Starter { public static void main(String[] a) {} }",
+    });
+    expect(fileTargets({ path, root: ROOT, configs: configs() }, content)).toMatchObject([
+      { kind: "main", className: "demo.Tool" },
+    ]);
+  });
+
+  it("leave a JVM module's own `test…UnitTest` tasks behind its lifecycle `test`", () => {
+    const testTasks = ["testFastUnitTest", "testSlowUnitTest"].map((name) => ({ name, sourceFolders: [] }));
+    const project = { path: ":jvm", name: "jvm", dir: "jvm", testTasks };
+    useBuildModel.setState({ model: { maven: null, sbt: [], gradle: [{ dir: "", projects: [project] }] } } as never);
+    expect(junitCommandLine({ module: "jvm", testKind: "all" }, configs()).args).toEqual([":jvm:test"]);
+  });
+
+  it("give JUnit configurations the module's task without a file to look up", () => {
+    sync("testPaidDebugUnitTest");
+    const line = (testKind: string, module = "app") =>
+      junitCommandLine({ module, testKind, packageName: "demo", pattern: "*IT" }, configs()).args;
+    expect(line("all")).toEqual([":app:testPaidDebugUnitTest"]);
+    expect(line("package")).toEqual([":app:testPaidDebugUnitTest", "--tests", "demo.*"]);
+    expect(line("pattern", "jvm")).toEqual([":jvm:test", "--tests", "*IT"]);
   });
 });
 
