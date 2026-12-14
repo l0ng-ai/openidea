@@ -11,6 +11,7 @@ mod avd;
 mod ios;
 mod model;
 mod process;
+mod processes;
 
 pub use avd::{Avd, avd_home, parse_avd_names, read_avd};
 pub use ios::{BootedSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};
@@ -27,6 +28,8 @@ use std::time::{Duration, Instant};
 const DEVICES: Duration = Duration::from_secs(20);
 /// `adb logcat -c` only truncates the buffers.
 const CLEAR: Duration = Duration::from_secs(15);
+/// `adb shell ps` lists a few hundred processes.
+const PS: Duration = Duration::from_secs(10);
 /// How much of the buffer to show before following, so opening the window is not empty.
 const TAIL_LINES: u32 = 200;
 /// Logcat can print thousands of lines a second: batches keep the IPC channel sane,
@@ -487,7 +490,23 @@ pub fn logcat(
     if clear {
         clear_log(serial, cancel)?;
     }
-    let mut parse = |line: &str| Some(parse_line(line));
+    // Per stream, so a switched device starts with its own processes. `ps` runs on the
+    // poller's thread: the reader only looks names up, and asks for a read when it misses.
+    let names = processes::SharedNames::default();
+    let poller = {
+        let (adb, serial, cancel) = (adb.clone(), serial.to_owned(), cancel.clone());
+        processes::spawn_poller(names.clone(), move || process_list(&adb, &serial, &cancel))
+    };
+    let mut parse = |text: &str| {
+        let mut line = parse_line(text);
+        let mut map = processes::lock(&names);
+        map.observe(&line);
+        line.process_name = map.get(line.pid);
+        if line.process_name.is_none() && line.pid > 0 {
+            processes::request(&poller);
+        }
+        Some(line)
+    };
     let (ok, stderr) = match process::stream_batched(
         command(&adb, serial, Some(TAIL_LINES)),
         cancel,
@@ -528,6 +547,26 @@ pub fn logcat(
         return Err(failure(serial, &stderr));
     }
     Err(failure(serial, &stderr))
+}
+
+/// The device's running processes by PID; `None` when `ps` could not be read.
+fn process_list(
+    adb: &Path,
+    serial: &str,
+    cancel: &CancellationToken,
+) -> Option<std::collections::HashMap<i32, String>> {
+    // Toybox `ps` (Android 8+) lists only the shell's own processes without `-A`;
+    // the older toolbox `ps` lists everything and takes no such options.
+    for args in [&["ps", "-A", "-o", "PID,NAME"][..], &["ps"][..]] {
+        let mut cmd = Command::new(adb);
+        cmd.args(["-s", serial, "shell"]).args(args);
+        let out = process::run(cmd, PS, Some(cancel)).ok()?;
+        let names = processes::parse_ps(&out.stdout);
+        if names.len() > 1 {
+            return Some(names);
+        }
+    }
+    None
 }
 
 fn failure(serial: &str, stderr: &[String]) -> IdeError {

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { hasFocusedTextField } from "./ime";
 import { setContext } from "./context";
 
 /**
@@ -42,8 +43,18 @@ const FINE_WITH_HOVER = "(any-pointer: fine) and (any-hover: hover)";
 export function installFormFactor(win: Window = window, root: HTMLElement = win.document.documentElement): () => void {
   const coarse = win.matchMedia(COARSE_POINTER);
   const mouse = win.matchMedia(FINE_WITH_HOVER);
+  let width = win.innerWidth;
+  let height = win.innerHeight;
   const update = () => {
-    const next = classifyFormFactor(coarse.matches && !mouse.matches, win.innerWidth, win.innerHeight);
+    // Android shrinks the WebView for the IME. Switching shells would unmount the
+    // focused field and immediately dismiss the keyboard. Rotation still changes width.
+    const touch = coarse.matches && !mouse.matches;
+    const shrinking = win.innerWidth === width && win.innerHeight < height;
+    if (!touch || !shrinking || !hasFocusedTextField(root.ownerDocument)) {
+      width = win.innerWidth;
+      height = win.innerHeight;
+    }
+    const next = classifyFormFactor(touch, width, height);
     const prev = useFormFactor.getState();
     if (prev.formFactor !== next.formFactor || prev.touch !== next.touch) useFormFactor.setState(next, true);
     root.dataset.formFactor = next.formFactor;

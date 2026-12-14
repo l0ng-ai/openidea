@@ -1892,6 +1892,14 @@ html[data-os="linux"] .formSettings {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+:global(:root[data-form-factor="phone"]) .chooserViewport {
+  flex: 1;
+}
+:global(:root[data-form-factor="phone"]) .chooserShortcut,
+:global(:root[data-form-factor="phone"]) .chooserMnemonic {
+  display: none;
+}
+
 /* Pair Devices Using Wi-Fi: a label above each field. */
 .pairField {
   display: flex;

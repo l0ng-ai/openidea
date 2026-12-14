@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
+import { executeAction } from "@/platform/actions";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation, useRemote } from "@/platform/remote";
 import { EDITOR_TAB_MIME, toolWindowService } from "@/workbench/contributions";
@@ -12,6 +14,8 @@ import type { SshConfigValid } from "@/platform/remoteSettings";
 import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import {
   Badge,
+  Button,
+  T,
   dropZoneAt,
   IconButton,
   Input,
@@ -54,7 +58,7 @@ import {
   type TerminalTab,
 } from "./store";
 import { TERMINAL_TAB_MIME, cliEditorPayload, moveEditorToTerminal } from "./cli";
-import { openTerminalFind, TerminalFindBar } from "./FindBar";
+import { openTerminalFind, TerminalFindBar, useTerminalFind } from "./FindBar";
 import styles from "./Terminal.module.css";
 
 const TAB_PREFIX = "openidea-terminal";
@@ -178,6 +182,31 @@ function LayoutNode({ node, corners }: { node: GroupLayout; corners: Corners | n
   );
 }
 
+function TerminalKeys({ sessionKey }: { sessionKey: string }) {
+  const tx = useTx();
+  const running = useTerminals((s) => s.sessions[sessionKey]?.status === "running");
+  const searching = useTerminalFind((s) => s.open);
+  if (!running || searching) return null;
+  const send = (key: string) => void executeAction("terminal.sendKey", key);
+  return (
+    <div className={styles.keys} role="group" aria-label={tx("Terminal Keys")} onMouseDown={(e) => e.preventDefault()}>
+      <Button size="small" onClick={() => send("Escape")}>
+        <T>Esc</T>
+      </Button>
+      <Button size="small" onClick={() => send("Tab")}>
+        <T>Tab</T>
+      </Button>
+      <Button size="small" onClick={() => send("Ctrl+C")}>
+        <T>Ctrl+C</T>
+      </Button>
+      <IconButton icon="arrow-left" title="Left Arrow" onClick={() => send("ArrowLeft")} />
+      <IconButton icon="arrow-up" title="Up Arrow" onClick={() => send("ArrowUp")} />
+      <IconButton icon="arrow-down" title="Down Arrow" onClick={() => send("ArrowDown")} />
+      <IconButton icon="arrow-right" title="Right Arrow" onClick={() => send("ArrowRight")} />
+    </div>
+  );
+}
+
 /** A tab group: its own header while the window is split, then its selected tab's terminal. */
 function TabGroup({ group, corners }: { group: string; corners: Corners | null }) {
   const allTabs = useTerminals((s) => s.tabs);
@@ -185,6 +214,7 @@ function TabGroup({ group, corners }: { group: string; corners: Corners | null }
   const activeTab = useTerminals((s) => s.activeTab);
   const tabs = useMemo(() => groupTabs(allTabs, group), [allTabs, group]);
   const active = tabs.find((t) => t.id === activeTab);
+  const phone = useFormFactor((s) => s.formFactor === "phone");
 
   // A tab dropped on this group, like an editor tab on a pane: an edge of the terminal
   // splits off a new group, the middle (and the header's empty part) joins at the end.
@@ -257,6 +287,7 @@ function TabGroup({ group, corners }: { group: string; corners: Corners | null }
             </div>
           ))}
         </div>
+        {phone && active && <TerminalKeys sessionKey={active.session} />}
       </div>
     </div>
   );
@@ -403,6 +434,7 @@ function focusActiveTab(raf: { current: number }) {
 
 /** A tab group's session tabs. */
 function GroupTabs({ group }: { group: string }) {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   // tabTitle and tabFullTitle also depend on settings when the PTY is idle.
   useWorkflowSettings((s) => s.terminal.appTitleAsTabName);
   useWorkflowSettings((s) => s.terminal.keepSshTabName);
@@ -547,6 +579,17 @@ function GroupTabs({ group }: { group: string }) {
         }}
         trailing={
           <div className={styles.tabActions}>
+            {phone && selected && (
+              <IconButton
+                icon="search"
+                size="small"
+                title="Find in Terminal"
+                onClick={() => {
+                  activateGroup(group);
+                  openTerminalFind();
+                }}
+              />
+            )}
             {/* New Tab and the menu's actions go to this group. */}
             <IconButton
               icon="plus"

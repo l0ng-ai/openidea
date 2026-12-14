@@ -58,14 +58,14 @@ Authorization: Bearer {{{{access_token}}}}
 
     let mut globals = HashMap::new();
     let cancel = CancellationToken::new();
-    let auth = RunInput { text: &text, index: 0, file: Some(&file), root: Some(dir.path()), env: None };
+    let auth = RunInput::new(&text, 0, Some(&file), Some(dir.path()), None);
     let (first, delta) =
         tokio::time::timeout(Duration::from_secs(5), ide_http::run(auth, &globals, &cancel)).await.unwrap().unwrap();
     delta.apply(&mut globals);
     assert_eq!(globals.get("access_token").map(String::as_str), Some("tok-xyz"));
     assert!(first.script.as_ref().is_some_and(|s| s.tests.iter().all(|t| t.passed)));
 
-    let next = RunInput { text: &text, index: 1, file: Some(&file), root: Some(dir.path()), env: None };
+    let next = RunInput::new(&text, 1, Some(&file), Some(dir.path()), None);
     let (second, _) =
         tokio::time::timeout(Duration::from_secs(5), ide_http::run(next, &globals, &cancel)).await.unwrap().unwrap();
     assert_eq!(second.response.as_ref().map(|r| r.status), Some(200));
@@ -86,8 +86,8 @@ fn handler_files_must_stay_in_the_project() {
     let file = root.join("a.http");
     let prepare = |handler: &str| {
         let text = format!("GET http://localhost/\n\n> {handler}\n");
-        let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(&root), env: None };
-        ide_http::prepare_run(&input, &HashMap::new()).map(|_| ())
+        let input = RunInput::new(&text, 0, Some(&file), Some(&root), None);
+        ide_http::prepare_run(&input, &HashMap::new(), &CancellationToken::new()).map(|_| ())
     };
     assert!(prepare("ok.js").is_ok());
     let e = prepare("../evil.js").unwrap_err();
@@ -115,7 +115,7 @@ async fn unsaved_buffer_resolves_handler_files_from_the_project_root() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("ok.js"), "client.global.set('from', 'root');").unwrap();
     let text = format!("GET http://{addr}/\n\n> ok.js\n");
-    let input = RunInput { text: &text, index: 0, file: None, root: Some(&root), env: None };
+    let input = RunInput::new(&text, 0, None, Some(&root), None);
     let cancel = CancellationToken::new();
     let (exchange, delta) =
         tokio::time::timeout(Duration::from_secs(5), ide_http::run(input, &HashMap::new(), &cancel))
@@ -129,8 +129,8 @@ async fn unsaved_buffer_resolves_handler_files_from_the_project_root() {
     std::fs::write(&outside, "client.log('x');").unwrap();
     let prepare = |handler: &str, root: Option<&std::path::Path>| {
         let text = format!("GET http://localhost/\n\n> {handler}\n");
-        let input = RunInput { text: &text, index: 0, file: None, root, env: None };
-        ide_http::prepare_run(&input, &HashMap::new()).map(|_| ())
+        let input = RunInput::new(&text, 0, None, root, None);
+        ide_http::prepare_run(&input, &HashMap::new(), &CancellationToken::new()).map(|_| ())
     };
     assert!(prepare("../evil.js", Some(&root)).is_err());
     assert!(prepare(outside.to_str().unwrap(), Some(&root)).is_err());
@@ -170,7 +170,7 @@ async fn overlapping_requests_keep_each_others_globals() {
         let (text, live, cancel, root) = (&text, &live, &cancel, dir.path());
         async move {
             let snapshot = live.lock().unwrap().clone();
-            let input = RunInput { text, index, file: None, root: Some(root), env: None };
+            let input = RunInput::new(text, index, None, Some(root), None);
             let (_, delta) = ide_http::run(input, &snapshot, cancel).await.unwrap();
             delta.apply(&mut live.lock().unwrap());
         }

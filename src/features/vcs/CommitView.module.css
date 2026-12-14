@@ -618,3 +618,22 @@
     display: inline;
   }
 }
+
+:global(:root[data-form-factor="phone"]) .check {
+  position: relative;
+  width: 20px;
+  height: 20px;
+}
+:global(:root[data-form-factor="phone"]) .check::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: var(--h-list-row);
+  height: var(--h-list-row);
+  transform: translate(-50%, -50%);
+}
+
+:global(:root[data-form-factor="phone"]) .stageButton {
+  --size-icon-button-small: var(--h-list-row);
+  visibility: visible;
+}

@@ -617,7 +617,7 @@ pub fn container_file(file: &Path, mounts: &[(std::path::PathBuf, String)]) -> O
     })
 }
 
-/// A tool of the project that PHP runs (PHPStan, PHP-CS-Fixer), in a new container.
+/// A tool of the project that PHP runs (PHPStan, PHP-CS-Fixer, Laravel Pint), in a new container.
 pub struct PhpTool<'a> {
     pub target: &'a RunTarget,
     /// The project folder here, mounted at `container_root` (a Docker target; a Compose

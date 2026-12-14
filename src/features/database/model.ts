@@ -327,7 +327,7 @@ export type ConnectRemedy = "password" | "sshSecret" | "trustHostKey" | null;
 export function connectRemedy(
   kind: string | undefined,
   message: string,
-  source?: Pick<DataSource, "ssh">,
+  source?: Pick<DataSource, "ssh" | "auth">,
 ): ConnectRemedy {
   if (/^Unknown SSH host key/.test(message)) return "trustHostKey";
   if (kind !== "permissionDenied") return null;
@@ -336,7 +336,7 @@ export function connectRemedy(
   if (/^SSH authentication failed/.test(message))
     // With OpenSSH config + agent there is nothing to type unless a key is encrypted.
     return source?.ssh?.auth === "openSsh" ? null : "sshSecret";
-  if (message.startsWith("SSH ")) return null;
+  if (message.startsWith("SSH ") || source?.auth === "windows") return null;
   return "password";
 }
 

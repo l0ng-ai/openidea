@@ -292,6 +292,16 @@ pub struct DependencyCoordinate {
 /// resolved: BOM-managed versions, Gradle's conflict selections and the transitive
 /// dependencies of the reported configurations. Nothing runs Gradle here.
 pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Path) -> Vec<DependencyCoordinate> {
+    dependency_coordinates_with_classpaths(root, model, build_cache, &Default::default())
+}
+
+/// As [`dependency_coordinates`], with the imported Java test classpath per Gradle module.
+pub fn dependency_coordinates_with_classpaths(
+    root: &Path,
+    model: &BuildModel,
+    build_cache: &Path,
+    classpaths: &std::collections::HashMap<PathBuf, Vec<PathBuf>>,
+) -> Vec<DependencyCoordinate> {
     let mut out = Vec::new();
     if let Some(m) = &model.maven {
         let modules: std::collections::HashSet<String> = m.projects.iter().map(MavenProject::key).collect();
@@ -336,6 +346,18 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Pat
             report_gradle_dependencies(report, &mut out);
         }
         for p in &g.projects {
+            // An analyzer selection wins for the same project. An imported version wins
+            // over the script's request, which can be absent or overridden by a BOM.
+            let mut imported = std::collections::HashSet::new();
+            if let Some(jars) = classpaths.get(&root.join(&p.dir)) {
+                for jar in jars {
+                    let Some(dep) = gradle_cache_coordinate(jar) else { continue };
+                    if !reported.contains(&(p.path.as_str(), dep.group_id.as_str(), dep.artifact_id.as_str())) {
+                        imported.insert((dep.group_id.clone(), dep.artifact_id.clone()));
+                        out.push(dep);
+                    }
+                }
+            }
             let Some(build_file) = p.build_file.as_deref() else { continue };
             let build_dir = gradle::project_build_dir(root, g, p);
             let scripts = gradle::scripts_of(root, &root.join(&p.dir), &build_dir, Path::new(build_file));
@@ -349,6 +371,7 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Pat
                 for (group_id, artifact_id, version) in gradle::script_dependencies(text, &properties) {
                     if !version.starts_with("latest.")
                         && !reported.contains(&(p.path.as_str(), group_id.as_str(), artifact_id.as_str()))
+                        && !imported.contains(&(group_id.clone(), artifact_id.clone()))
                     {
                         out.push(DependencyCoordinate { gradle: true, group_id, artifact_id, version });
                     }
@@ -359,6 +382,23 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Pat
     out.sort();
     out.dedup();
     out
+}
+
+/// Only module-cache artifacts have a coordinate. Outputs and file dependencies do not.
+fn gradle_cache_coordinate(jar: &Path) -> Option<DependencyCoordinate> {
+    let mut parts = jar.iter().rev().map(|s| s.to_str());
+    let file = parts.next()??;
+    let _hash = parts.next()??;
+    let version = parts.next()??;
+    let artifact = parts.next()??;
+    let group = parts.next()??;
+    (parts.next()?? == "files-2.1" && parts.next()?? == "modules-2" && file == format!("{artifact}-{version}.jar"))
+        .then(|| DependencyCoordinate {
+            gradle: true,
+            group_id: group.to_owned(),
+            artifact_id: artifact.to_owned(),
+            version: version.to_owned(),
+        })
 }
 
 /// Adds the external dependencies of one cached report: every occurrence that carries a
@@ -740,6 +780,70 @@ mod tests {
             dependencies: gradle_deps::parse_report(tree),
         };
         gradle_deps::save_gradle_report(root, &cache, &model, &report).unwrap();
+    }
+
+    #[test]
+    fn imported_gradle_classpaths_supply_bom_versions_before_any_analysis() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle"), "rootProject.name = 'bom-repro'").unwrap();
+        std::fs::write(
+            root.join("build.gradle"),
+            r#"
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '3.4.6'
+    id 'io.spring.dependency-management' version '1.1.7'
+}
+repositories { mavenCentral() }
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter'
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    implementation 'g:lib:1'
+}
+"#,
+        )
+        .unwrap();
+        let model = BuildModel { gradle: gradle::load(root).into_iter().collect(), maven: None, sbt: vec![] };
+        let cache = root.join(".cache");
+        let jar = |gav: &str| {
+            let [group, name, version]: [&str; 3] = gav.split(':').collect::<Vec<_>>().try_into().unwrap();
+            root.join(format!("caches/modules-2/files-2.1/{group}/{name}/{version}/abc123/{name}-{version}.jar"))
+        };
+        let mut jars = vec![
+            jar("org.springframework.boot:spring-boot-starter:3.4.6"),
+            jar("org.springframework.boot:spring-boot-starter-web:3.4.6"),
+            jar("org.springframework.boot:spring-boot-starter-test:3.4.6"),
+            jar("org.springframework:spring-core:6.2.7"),
+            jar("g:lib:2"),
+            root.join("build/classes/java/test"),
+            root.join("lib/g/foo/1/hash/foo-1.jar"),
+            root.join("modules-2/files-2.1/g/foo/1/hash/foo-1.pom"),
+            root.join("modules-2/files-2.1/g/foo/1/foo-1.jar"),
+        ];
+        jars.push(jars[0].clone());
+        let module = root.join(&model.gradle[0].projects[0].dir);
+        let paths = std::collections::HashMap::from([(module, jars)]);
+        let names = || {
+            dependency_coordinates_with_classpaths(root, &model, &cache, &paths)
+                .into_iter()
+                .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(),
+            [
+                "g:lib:2",
+                "org.springframework:spring-core:6.2.7",
+                "org.springframework.boot:spring-boot-starter:3.4.6",
+                "org.springframework.boot:spring-boot-starter-test:3.4.6",
+                "org.springframework.boot:spring-boot-starter-web:3.4.6",
+            ]
+        );
+        save_report(root, "runtimeClasspath", "+--- g:lib:1 -> 3\n");
+        assert_eq!(names()[0], "g:lib:3");
+        assert_eq!(names().len(), 5);
     }
 
     #[test]

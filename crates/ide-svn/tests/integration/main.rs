@@ -18,6 +18,7 @@ mod merge_ui;
 mod remote_browser;
 mod settings;
 mod shelf;
+mod uncommitted_add;
 mod unversioned_dirs;
 mod wc_ops;
 mod working_copy;
