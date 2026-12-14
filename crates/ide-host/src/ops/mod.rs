@@ -17,6 +17,7 @@ pub mod devcontainer;
 pub mod doc;
 pub mod docker;
 pub mod env;
+pub mod env_sync;
 pub mod flutter;
 pub mod fs;
 pub mod github;
@@ -104,6 +105,7 @@ ide_command::domains!(
     doc_commands: crate::ops::doc::commands,
     docker: crate::ops::docker,
     env: crate::ops::env,
+    env_sync: crate::ops::env_sync,
     flutter: crate::ops::flutter,
     fs: crate::ops::fs,
     github: crate::ops::github,

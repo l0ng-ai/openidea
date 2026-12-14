@@ -59,6 +59,7 @@ ide-db.workspace = true
 ide-web.workspace = true
 ide-ssh.workspace = true
 ide-remote.workspace = true
+ide-env-sync.workspace = true
 ide-host.workspace = true
 ide-command.workspace = true
 ide-mcp.workspace = true
