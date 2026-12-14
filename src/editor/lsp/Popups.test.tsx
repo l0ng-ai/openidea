@@ -534,6 +534,24 @@ describe("documentation", () => {
     expect(external()).not.toBeInTheDocument();
   });
 
+  it("replaces the displayed document when a second popup moves to the same history slot", () => {
+    const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }, language: null });
+    useDocWindow.setState({ entries: [text("First document")], index: 0, themeClasses: "" });
+    openPopup({ kind: "doc", anchor: { x: 0, y: 0 }, entries: [text("Second document")], index: 0, themeClasses: "" });
+    const { container } = render(
+      <>
+        <LspPopups />
+        <DocumentationWindow />
+      </>,
+    );
+    const frame = container.querySelector<HTMLElement>('[data-lsp-doc="window"]')!;
+    expect(frame).toHaveTextContent("First document");
+    fireEvent.click(screen.getByRole("button", { name: "More Actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Show in Documentation Tool Window/ }));
+    expect(frame).toHaveTextContent("Second document");
+    expect(frame).not.toHaveTextContent("First document");
+  });
+
   it("navigates the popup history from More Actions and moves it to the Documentation tool window", () => {
     openPopup({
       kind: "doc",
