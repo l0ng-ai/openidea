@@ -429,8 +429,11 @@ impl PhpFormatter {
 /// The PHP formatter Settings › PHP chooses for `path`. PHP-CS-Fixer takes `.php` files (Blade
 /// templates too) of a project with its configuration and `vendor/bin/php-cs-fixer`, Laravel Pint
 /// PHP files of one with `vendor/bin/pint` and its configuration; `Auto` prefers PHP-CS-Fixer.
-/// `None` leaves the file to the next formatter; an error when the chosen tool takes the file but
-/// the project does not set it up.
+/// `Auto` takes Pint only when the configuration it would use is a file: the one set in the
+/// settings, else `pint.json` beside `vendor`. A configured file that does not exist leaves Pint
+/// not set up, with no fallback to `pint.json`; chosen explicitly, Pint names the missing file
+/// when it runs. `None` leaves the file to the next formatter; an error when the chosen tool takes
+/// the file but the project does not set it up.
 fn php_formatter(
     path: &Path,
     language: &LanguageId,
@@ -442,7 +445,7 @@ fn php_formatter(
     let cs_fixer = || takes_cs_fixer.then(|| formatter::php_cs_fixer(path)).flatten().map(PhpFormatter::CsFixer);
     let pint = || {
         let configured = || ide_sdk::apply::setting_path(root, &php.pint_config);
-        takes_pint.then(|| formatter::pint(path, configured())).flatten().map(PhpFormatter::Pint)
+        takes_pint.then(|| formatter::pint(path, configured())).flatten()
     };
     let not_set_up = |name: &str, binary: &str, configuration: &str| {
         IdeError::invalid(format!(
@@ -450,18 +453,20 @@ fn php_formatter(
         ))
     };
     Ok(match php.formatter {
-        PhpFormatterChoice::Auto => cs_fixer().or_else(pint),
+        PhpFormatterChoice::Auto => {
+            cs_fixer().or_else(|| pint().filter(|pint| pint.config_argument().is_ok()).map(PhpFormatter::Pint))
+        }
         PhpFormatterChoice::PhpCsFixer if takes_cs_fixer => Some(
             cs_fixer()
                 .ok_or_else(|| not_set_up("PHP-CS-Fixer", "vendor/bin/php-cs-fixer", ".php-cs-fixer(.dist).php"))?,
         ),
-        PhpFormatterChoice::Pint if takes_pint => Some(pint().ok_or_else(|| {
+        PhpFormatterChoice::Pint if takes_pint => Some(PhpFormatter::Pint(pint().ok_or_else(|| {
             let configuration = match php.pint_config.trim() {
                 "" => "pint.json",
                 configured => configured,
             };
             not_set_up("Laravel Pint", "vendor/bin/pint", configuration)
-        })?),
+        })?)),
         PhpFormatterChoice::PhpCsFixer | PhpFormatterChoice::Pint | PhpFormatterChoice::LanguageServer => None,
     })
 }
@@ -2044,11 +2049,26 @@ file_put_contents($file, str_replace('  echo', '    echo', file_get_contents($fi
             "PHP-CS-Fixer is selected to reformat PHP files, but the project has no vendor/bin/php-cs-fixer or no .php-cs-fixer(.dist).php"
         );
         // The configuration file of the settings, relative to the project, replaces pint.json.
+        let file = pint.join("src/Invoice.php");
+        let php = LanguageId::new("php");
         let settings = PhpSettings { pint_config: "build/pint.json".into(), ..Default::default() };
+        // Auto takes Pint only with a configuration file that exists: a missing one is not set
+        // up, and pint.json does not stand in for it.
+        assert!(matches!(php_formatter(&file, &php, &pint, &settings), Ok(None)), "missing, pint.json beside");
         std::fs::remove_file(pint.join("pint.json")).unwrap();
-        let Ok(Some(PhpFormatter::Pint(found))) =
-            php_formatter(&pint.join("src/Invoice.php"), &LanguageId::new("php"), &pint, &settings)
-        else {
+        assert!(matches!(php_formatter(&file, &php, &pint, &settings), Ok(None)), "missing, no pint.json");
+        // Chosen explicitly, Pint names the missing file when it runs.
+        let explicit = PhpSettings { formatter: Choice::Pint, ..settings.clone() };
+        let Ok(Some(PhpFormatter::Pint(found))) = php_formatter(&file, &php, &pint, &explicit) else {
+            panic!("Pint chosen with a missing configuration file");
+        };
+        assert_eq!(
+            found.config_argument().unwrap_err().message,
+            format!("Laravel Pint: configuration file {} does not exist", pint.join("build/pint.json").display())
+        );
+        std::fs::create_dir_all(pint.join("build")).unwrap();
+        std::fs::write(pint.join("build/pint.json"), "{}").unwrap();
+        let Ok(Some(PhpFormatter::Pint(found))) = php_formatter(&file, &php, &pint, &settings) else {
             panic!("Pint with a configured file");
         };
         assert_eq!(found.config, pint.join("build/pint.json"));
