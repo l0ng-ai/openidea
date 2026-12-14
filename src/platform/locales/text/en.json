@@ -5126,7 +5126,7 @@
   "Enter a server URL first.": "Enter a server URL first.",
   "Connection succeeded.": "Connection succeeded.",
   "Kept in the system credential store, never in the settings file.": "Kept in the system credential store, never in the settings file.",
-  "A WebDAV collection only you can read and write (Jianguoyun, Nextcloud, Alist…). A missing directory is created on the first sync.": "A WebDAV collection only you can read and write (Jianguoyun, Nextcloud, Alist…). A missing directory is created on the first sync.",
+  "A WebDAV directory only you can read and write (Jianguoyun, Nextcloud, Alist…).": "A WebDAV directory only you can read and write (Jianguoyun, Nextcloud, Alist…).",
   "Sync Now": "Sync Now",
   "A Git repository only you can read and write. A secret Gist's clone URL works too, but anyone with its link can read it. Git signs in with your own credentials; OpenIDEA stores none.": "A Git repository only you can read and write. A secret Gist's clone URL works too, but anyone with its link can read it. Git signs in with your own credentials; OpenIDEA stores none.",
   "Appearance and themes": "Appearance and themes",
