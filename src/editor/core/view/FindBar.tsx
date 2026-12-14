@@ -488,7 +488,7 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
     if (changed && valid && opts.search && useFindPreferences.getState().scrollToResults) {
       const from = view.state.selection.main.from;
       view.dispatch({ selection: { anchor: from } });
-      findNext(view);
+      findNext(view, { includeCurrent: true });
     }
     recount(target);
   }, [opts, target, version, inChanges, replace]);

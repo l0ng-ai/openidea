@@ -99,26 +99,21 @@ pub fn load_linked_with_jdk(
     maven_jdk_version: Option<u32>,
     skip_maven_dir: impl Fn(&Path) -> bool,
 ) -> BuildModel {
-    let poms = maven::project_poms(root, &settings.linked_projects, settings.auto_discover, skip_maven_dir);
-    let maven = (!poms.is_empty()).then(|| {
-        let activation =
-            maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
-        let repo = maven_repo.or_else(maven::default_local_repo);
-        let mut m = maven::load_from_poms(root, repo, &activation, &settings.linked_projects, poms);
-        maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
-        // The user settings' profiles can be chosen too (`-P` applies to them as well).
-        if let Some(settings_file) = maven::user_settings_file(root, settings) {
-            for p in maven::settings_profiles(&settings_file) {
-                if let Some(existing) = m.profiles.iter_mut().find(|x| x.id == p.id) {
-                    existing.active_by_default |= p.active_by_default;
-                } else {
-                    m.profiles.push(p);
+    let maven =
+        load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, skip_maven_dir).map(|mut m| {
+            // The user settings' profiles can be chosen too (`-P` applies to them as well).
+            if let Some(settings_file) = maven::user_settings_file(root, settings) {
+                for p in maven::settings_profiles(&settings_file) {
+                    if let Some(existing) = m.profiles.iter_mut().find(|x| x.id == p.id) {
+                        existing.active_by_default |= p.active_by_default;
+                    } else {
+                        m.profiles.push(p);
+                    }
                 }
             }
-        }
-        sync::apply_maven_cache(root, cache_dir, &mut m);
-        m
-    });
+            sync::apply_maven_cache(root, cache_dir, &mut m);
+            m
+        });
     let gradle = gradle::load_linked(root, gradle_settings)
         .into_iter()
         .map(|mut g| {
@@ -135,6 +130,27 @@ pub fn load_linked_with_jdk(
         .collect();
     sync::apply_sbt_dependencies(cache_dir, &mut sbt);
     BuildModel { maven, gradle, sbt }
+}
+
+/// The linked Maven projects of `root` as their POMs declare them under the profiles of the last
+/// sync: no user settings profiles and no cached sync results.
+pub fn load_declared_maven(
+    root: &Path,
+    cache_dir: &Path,
+    maven_repo: Option<PathBuf>,
+    settings: &ide_core::settings::MavenSettings,
+    maven_jdk_version: Option<u32>,
+    skip_maven_dir: impl Fn(&Path) -> bool,
+) -> Option<MavenModel> {
+    let poms = maven::project_poms(root, &settings.linked_projects, settings.auto_discover, skip_maven_dir);
+    (!poms.is_empty()).then(|| {
+        let activation =
+            maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
+        let repo = maven_repo.or_else(maven::default_local_repo);
+        let mut m = maven::load_from_poms(root, repo, &activation, &settings.linked_projects, poms);
+        maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
+        m
+    })
 }
 
 /// Gradle project folders outside `root` as of the last sync (`includeFlat` siblings):
