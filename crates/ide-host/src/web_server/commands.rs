@@ -372,6 +372,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         ("file_dialog_needs_gtk", Always),
         ("clipboard_has_files", Always),
         ("clipboard_has_image", Always),
+        ("clipboard_has_text", Always),
     ] {
         dispatcher.add(noop_false, trust, |_| async move { Ok(false) });
     }

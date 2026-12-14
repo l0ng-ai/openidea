@@ -12,6 +12,8 @@ export interface OsClipboard {
   files(): Promise<string[]>;
   /** Whether the clipboard holds files: cheap, for the Paste item's enabled state. */
   hasFiles(): Promise<boolean>;
+  /** Whether plain text is advertised, without asking its owner to provide it. */
+  hasText(): Promise<boolean>;
   /** True only when the OS accepted the file list; false for unsupported hosts. */
   setFiles(paths: string[]): Promise<boolean>;
   /** Whether the clipboard holds an image: cheap, for the Paste item's enabled state. */
@@ -30,6 +32,15 @@ const native: OsClipboard = {
     if (!isTauri()) return false;
     try {
       return await commands.clipboardHasFiles();
+    } catch {
+      return false;
+    }
+  },
+
+  async hasText() {
+    if (!isTauri()) return false;
+    try {
+      return await call(commands.clipboardHasText());
     } catch {
       return false;
     }
@@ -75,6 +86,7 @@ export function setOsClipboardForTests(clipboard: Partial<OsClipboard> | null) {
     ? {
         files: async () => [],
         hasFiles: async () => false,
+        hasText: async () => false,
         setFiles: async () => false,
         hasImage: async () => false,
         image: async () => null,
