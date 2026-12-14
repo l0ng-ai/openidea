@@ -153,6 +153,7 @@ export async function startSshSession(id: string, cwd: string | null = null) {
   }
   await executeAction("terminal.runCommand", {
     name: config.name.trim() || sshLabel(config) || config.id,
+    ssh: true,
     // The session's PTY is opened by the desktop (`ssh_open_terminal` is a desktop command):
     // even in a remote window its input and close must reach the desktop (#9993).
     desktopPty: true,

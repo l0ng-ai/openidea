@@ -10910,6 +10910,7 @@
   "Branch '{branch}' is no longer checked out": "分支「{branch}」已不再检出",
   "Branch '{branch}' is checked out in more than one worktree": "分支「{branch}」在多个工作树中检出",
   "The worktree at '{path}' no longer belongs to this repository": "位于「{path}」的工作树已不属于此仓库",
+  "Keep SSH connection name as tab name": "保留 SSH 连接名称作为标签页名称",
   "Use application title as tab name": "使用应用标题作为标签页名称",
   "When command is running": "命令运行时",
   "Horizontal Scrolling": "横向滚动",
