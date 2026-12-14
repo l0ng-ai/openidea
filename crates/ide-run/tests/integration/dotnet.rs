@@ -257,6 +257,39 @@ fn executable_profile_rebases_the_host_on_its_working_directory() {
 }
 
 #[test]
+fn executable_profile_expands_environment_variables_in_its_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    write(&root, "Game.csproj", r#"<Project Sdk="Microsoft.NET.Sdk"/>"#);
+    write(
+        &root,
+        "Properties/launchSettings.json",
+        r#"{"profiles":{"Editor":{
+            "commandName":"Executable",
+            "executablePath":"%GAME_TOOLS%/Editor.exe",
+            "workingDirectory":"%GAME_ROOT%/work",
+            "commandLineArgs":"--project \"%GAME_ROOT%/Game.sbproj\"",
+            "environmentVariables":{"EDITOR_ROOT":"%GAME_ROOT%/editor","UNRESOLVED":"%MISSING%"}
+        }}}"#,
+    );
+    fs::create_dir(root.join("tools")).unwrap();
+    fs::create_dir(root.join("work")).unwrap();
+    write(&root, "tools/Editor.exe", "");
+
+    let mut config = detect(&root).pop().unwrap();
+    config.extras.include_system_env = false;
+    config.env.insert("GAME_ROOT".into(), root.to_string_lossy().into_owned());
+    config.env.insert("GAME_TOOLS".into(), root.join("tools").to_string_lossy().into_owned());
+
+    let resolved = resolve(&root, config).unwrap();
+    assert_eq!(PathBuf::from(&resolved.extras.params["profileExecutable"]), root.join("tools/Editor.exe"));
+    assert_eq!(PathBuf::from(resolved.cwd.unwrap()), root.join("work"));
+    assert_eq!(resolved.extras.params["profileArgs"], format!("--project \"{}\"", root.join("Game.sbproj").display()),);
+    assert_eq!(resolved.env["EDITOR_ROOT"], root.join("editor").to_string_lossy());
+    assert_eq!(resolved.env["UNRESOLVED"], "%MISSING%");
+}
+
+#[test]
 fn solution_references_can_reach_projects_outside_the_open_directory() {
     let temp = tempfile::tempdir().unwrap();
     write(temp.path(), "external/App.csproj", CONSOLE);

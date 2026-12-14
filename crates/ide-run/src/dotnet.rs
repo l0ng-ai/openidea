@@ -274,6 +274,35 @@ fn expand_project_macros(value: &str, project: &Path, directory: &Path) -> Strin
         .into_owned()
 }
 
+fn expand_environment_variables(value: &str, variables: &BTreeMap<String, String>) -> String {
+    let mut expanded = String::with_capacity(value.len());
+    let mut offset = 0;
+    while offset < value.len() {
+        if value.as_bytes()[offset] == b'%'
+            && let Some(end) = value[offset + 1..].find('%')
+            && end > 0
+        {
+            let name = &value[offset + 1..offset + 1 + end];
+            let replacement = if cfg!(windows) {
+                variables.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value)
+            } else {
+                variables.get(name)
+            };
+            if let Some(replacement) = replacement {
+                expanded.push_str(replacement);
+            } else {
+                expanded.push_str(&value[offset..offset + end + 2]);
+            }
+            offset += end + 2;
+            continue;
+        }
+        let ch = value[offset..].chars().next().unwrap();
+        expanded.push(ch);
+        offset += ch.len_utf8();
+    }
+    expanded
+}
+
 /// Resolves the selected profile afresh so changing project/profile never reuses stale values.
 pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
     let params = &config.extras.params;
@@ -292,12 +321,18 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
         })?
     };
     let executable = profile.is_executable();
-    let expand = |value: String| if executable { expand_project_macros(&value, &project, dir) } else { value };
-    let mut env = profile.environment_variables;
-    if executable {
-        for value in env.values_mut() {
-            *value = expand_project_macros(value, &project, dir);
+    let inherited_env = executable.then(|| crate::resolved_env(root, &config)).transpose()?;
+    let expand = |value: String| {
+        if let Some(inherited_env) = &inherited_env {
+            let value = expand_environment_variables(&value, inherited_env);
+            expand_project_macros(&value, &project, dir)
+        } else {
+            value
         }
+    };
+    let mut env = profile.environment_variables;
+    for value in env.values_mut() {
+        *value = expand(value.clone());
     }
     if !profile.application_url.is_empty() {
         env.insert("ASPNETCORE_URLS".into(), profile.application_url);
