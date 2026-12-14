@@ -69,6 +69,7 @@ const EMPTY_BRANCHES: Branch[] = [];
 const EMPTY_TAGS: string[] = [];
 
 const GROUP_KEY = "openidea.vcs.branchesPane.groupByRepository";
+const DIR_GROUP_KEY = "openidea.vcs.branchesPane.groupByDirectory";
 
 /** A merged ref acts in each repository that has it, with that repository's own branch. */
 function expand(n: BranchTreeNode, scopedRepo?: string): BranchTarget[] {
@@ -81,6 +82,14 @@ function loadGrouped(): boolean {
     return localStorage.getItem(GROUP_KEY) === "true";
   } catch {
     return false;
+  }
+}
+
+function loadGroupByDirectory(): boolean {
+  try {
+    return localStorage.getItem(DIR_GROUP_KEY) !== "false";
+  } catch {
+    return true;
   }
 }
 
@@ -136,6 +145,16 @@ export function BranchesPanel() {
     setGrouped(!grouped);
     try {
       localStorage.setItem(GROUP_KEY, String(!grouped));
+    } catch {
+      // The grouping is a view preference.
+    }
+  };
+  const [groupByDirectory, setGroupByDirectory] = useState(loadGroupByDirectory);
+  const toggleGroupByDirectory = () => {
+    const next = !groupByDirectory;
+    setGroupByDirectory(next);
+    try {
+      localStorage.setItem(DIR_GROUP_KEY, String(next));
     } catch {
       // The grouping is a view preference.
     }
@@ -242,6 +261,7 @@ export function BranchesPanel() {
     return {
       repositories: lines || allUnavailable || (!repositories.length && availableRepositories.length) ? [] : list,
       grouped,
+      groupByDirectory,
       current: currentRepository,
     };
   }, [
@@ -259,6 +279,7 @@ export function BranchesPanel() {
     listedRepo,
     branchesLoaded,
     grouped,
+    groupByDirectory,
   ]);
   const gitTree = useLogTree(treeInput);
   const allRoots = useMemo(
@@ -290,7 +311,7 @@ export function BranchesPanel() {
   );
   // Expand All / Collapse All own the expansion; the tree's own identity (repository, grouping,
   // reload) puts back the default set, as the `key` prop used to do on its own.
-  const treeId = JSON.stringify([root, branchesLoaded, grouped, repositories]);
+  const treeId = JSON.stringify([root, branchesLoaded, grouped, groupByDirectory, repositories]);
   const [shownTree, setShownTree] = useState(treeId);
   const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set(defaultExpanded));
   if (shownTree !== treeId) {
@@ -508,6 +529,15 @@ export function BranchesPanel() {
             onClick={toggleGrouped}
           />
         )}
+        {!lines && (
+          <IconButton
+            icon="folder"
+            title="Group by Directory"
+            size="small"
+            pressed={groupByDirectory}
+            onClick={toggleGroupByDirectory}
+          />
+        )}
         <IconButton
           icon="refresh"
           title="Refresh"
@@ -534,7 +564,7 @@ export function BranchesPanel() {
           />
         </div>
         <Tree<BranchTreeNode>
-          key={JSON.stringify([root, branchesLoaded, grouped, repositories])}
+          key={treeId}
           roots={roots}
           getKey={(n) => n.key}
           getLabel={(n) => (n.kind === "head" || n.kind === "group" ? tx(n.label) : n.label)}
