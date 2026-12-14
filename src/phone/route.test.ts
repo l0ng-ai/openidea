@@ -20,7 +20,7 @@ vi.mock("@/platform/tauriCore", async (original) => ({
   setInvokeRoute: backend.install,
   setMachineRoute: vi.fn(),
 }));
-function connect() {
+function connect(retained = true) {
   routeToDesktop({
     id: "test",
     desktop: "test",
@@ -33,7 +33,7 @@ function connect() {
       "agent_subscribe_mobile",
       "close_project",
       "open_project",
-      "mobile_close_project",
+      ...(retained ? ["mobile_close_project"] : []),
     ],
   });
   return backend.install.mock.lastCall![0];
@@ -116,6 +116,41 @@ it.each([true, false])("waits for an explicit desktop close before reopening (su
   await opening;
   expect(sent).toEqual(["mobile_close_project"]);
   expect(backend.invoke.mock.calls.map(([, args]) => args.cmd)).toEqual(["mobile_close_project", "open_project"]);
+});
+
+it.each([true, false])("orders a quick project open after detaching the old view (retained: %s)", async (retained) => {
+  const route = connect(retained);
+  let finish!: (value: string) => void;
+  backend.invoke.mockReturnValueOnce(
+    new Promise<string>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const detach = route("close_project");
+  const open = route("open_project", { path: "/next" });
+  await Promise.resolve();
+  expect(backend.invoke).toHaveBeenCalledTimes(1);
+  finish("null");
+  await Promise.all([detach, open]);
+  expect(backend.invoke.mock.calls.map(([, args]) => args.cmd)).toEqual(["close_project", "open_project"]);
+});
+
+it("does not send an open waiting for detach over a new connection", async () => {
+  const route = connect();
+  let finish!: (value: string) => void;
+  backend.invoke.mockReturnValueOnce(
+    new Promise<string>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const detach = route("close_project");
+  const queued = route("open_project", { path: "/old" });
+  await connect()("open_project", { path: "/new" });
+  finish("null");
+  await expect(detach).rejects.toMatchObject({ kind: "cancelled" });
+  await expect(queued).rejects.toMatchObject({ kind: "cancelled" });
+  expect(backend.invoke).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(backend.invoke.mock.lastCall![1].args)).toMatchObject({ path: "/new" });
 });
 
 it("drops queued work on disconnect and routes only after a new connection", async () => {

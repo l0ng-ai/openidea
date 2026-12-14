@@ -51,6 +51,16 @@ let served = new Set<string>();
 let lastFontSession: { id: string; userFonts: boolean } | undefined;
 let closing = new Set<Promise<unknown>>();
 
+async function trackClose(request: Promise<unknown>) {
+  const pending = closing;
+  pending.add(request);
+  try {
+    return await request;
+  } finally {
+    pending.delete(request);
+  }
+}
+
 /** Stop routing immediately. Never wait for a round trip to leave an offline project. */
 export function phoneDisconnect() {
   served.clear();
@@ -113,9 +123,10 @@ export function routeToDesktop(session: PhoneSession) {
         return desktopInvoke(cmd, args, options);
       });
     }
-    if (cmd === "open_project" && served.has("mobile_close_project")) {
-      // The picker can reopen a project while its desktop window is still saving.
-      const open = () => desktopInvoke(cmd, { ...args, keepOpen: true }, options);
+    if (cmd === "open_project") {
+      // A tap in the picker can race a phone detach or an explicit desktop close.
+      const input = served.has("mobile_close_project") ? { ...args, keepOpen: true } : args;
+      const open = () => desktopInvoke(cmd, input, options);
       if (!closing.size) return open();
       const version = projectVersion;
       return Promise.allSettled(closing).then(() => {
@@ -125,6 +136,7 @@ export function routeToDesktop(session: PhoneSession) {
       });
     }
     const request = desktopInvoke(cmd, args, options);
+    if (cmd === "close_project") return trackClose(request);
     if (cmd === "agent_subscribe" || cmd === "agent_subscribe_mobile")
       subscription = request.then(
         () => {},
@@ -176,12 +188,5 @@ export async function allowHost(location: string): Promise<string> {
 
 /** Closes project `location` in every desktop window that shows it, once the phone has confirmed. */
 export async function closeOnDesktop(location: string): Promise<void> {
-  const pending = closing;
-  const close = desktopInvoke("mobile_close_project", { location });
-  pending.add(close);
-  try {
-    await close;
-  } finally {
-    pending.delete(close);
-  }
+  await trackClose(desktopInvoke("mobile_close_project", { location }));
 }
