@@ -406,3 +406,27 @@ path = "../../linked/src/main.rs"
     ["a", "shared", "example"],
   ]);
 });
+
+test("scala munit suite runs through sbt", async () => {
+  const root = await open({ fixture: "scala" });
+  // The build's test configuration is discovered like any project's…
+  expect(useRun.getState().configs.find((c) => c.id === "sbt:test")?.isTest, "sbt test is discovered").toBe(true);
+  // …and the suite's own run is the production the gutter and Run menu offer: one scoped sbt
+  // command naming the suite's class.
+  const path = `${root}/src/test/scala/com/example/library/LibrarySuite.scala`;
+  const content = await call(commands.fsReadText(path));
+  const produced = await produceResolved({ ...projectContext(), path, content, line: 4 });
+  expect(produced?.config?.args).toEqual(["testOnly com.example.library.LibrarySuite"]);
+  // Running it through the store parses MUnit's output into the test tree.
+  const { id, output } = await runToEnd(produced!.config!);
+  const tests = runtime(id)!.tests!;
+  const log = `\n--- output ---\n${output.slice(-80).join("\n")}`;
+  expect(
+    tests.roots.map((r) => r.name),
+    log,
+  ).toEqual(["com.example.library.LibrarySuite"]);
+  expect(nodeStatus(tests.roots[0]!), log).toBe("passed");
+  // The suite's three tests all passed. MUnit names passing tests only in debug log mode, so
+  // the tree's counts come from the run's own summaries.
+  expect(tests.counts(), log).toMatchObject({ passed: 3, failed: 0 });
+});
