@@ -4362,6 +4362,31 @@ async fn fork_session_rejects_invalid_input_before_starting() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn old_session_cannot_replace_or_clear_current_usage_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let task = idle_task(&mgr, "usage limits").await;
+    let handle = mgr.task(&task.id).unwrap();
+    let connect = || Client::new(&handle, handle.shared.shutdown_epoch(), None);
+    let report = |client: &Client, limits: Value| {
+        client.on_notification("session/update", json!({"update": {"sessionUpdate": LIMITS_UPDATE, "limits": limits}}));
+    };
+    let old = connect();
+    report(&old, json!([{"window":"day","usedPercent":10.0}]));
+    assert_eq!(mgr.usage_limits("claude")[0].used_percent, 10.0);
+    mgr.clear_usage_limits("claude");
+    assert!(mgr.usage_limits("claude").is_empty());
+
+    let current = connect();
+    report(&current, json!([{"window":"day","usedPercent":20.0}]));
+    report(&old, json!([{"window":"day","usedPercent":90.0}]));
+    report(&old, json!([]));
+    assert_eq!(mgr.usage_limits("claude"), [AgentLimit { window: "day".into(), used_percent: 20.0, resets_ms: None }]);
+    report(&current, json!([]));
+    assert!(mgr.usage_limits("claude").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn usage_limits_and_late_settings() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());

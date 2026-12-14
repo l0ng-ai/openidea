@@ -358,6 +358,12 @@ type TaskRegistry = RwLock<HashMap<String, Arc<Task>>>;
 /// A [`AgentManager::providers`] listing in progress, which later callers wait for.
 type ProvidersFlight = Arc<(Mutex<Option<Vec<AgentProvider>>>, parking_lot::Condvar)>;
 
+#[derive(Default)]
+struct ProviderLimits {
+    generation: u64,
+    windows: Vec<AgentLimit>,
+}
+
 struct Shared {
     _checkpoint_store: Option<checkpoint_retention::StoreLease>,
     providers_flight: Mutex<Option<ProvidersFlight>>,
@@ -396,9 +402,7 @@ struct Shared {
     /// Last probe of each provider.
     probes: Mutex<HashMap<String, AgentProbe>>,
     /// Latest usage-limit windows reported by each provider for the configured account.
-    limits: RwLock<HashMap<String, Vec<AgentLimit>>>,
-    /// Monotonic invalidation generation per provider; rejects limit updates from older sessions.
-    limits_generation: RwLock<HashMap<String, u64>>,
+    limits: RwLock<HashMap<String, ProviderLimits>>,
     limits_changed_hook: RwLock<Option<LimitsChangedHook>>,
     /// ACP agents that answered `initialize` without `session/list` + `session/load`: the session
     /// import doesn't start them again.
@@ -468,23 +472,25 @@ impl Shared {
     }
 
     fn usage_limits(&self, provider: &str) -> Vec<AgentLimit> {
-        self.limits.read().get(provider).cloned().unwrap_or_default()
+        self.limits.read().get(provider).map(|p| p.windows.clone()).unwrap_or_default()
     }
 
     fn limits_generation(&self, provider: &str) -> u64 {
-        self.limits_generation.read().get(provider).copied().unwrap_or(0)
+        self.limits.read().get(provider).map_or(0, |p| p.generation)
     }
 
-    fn record_limits(&self, provider: String, limits: Vec<AgentLimit>) {
+    fn record_limits(&self, provider: String, limits: Vec<AgentLimit>, generation: u64) {
         let changed = {
-            let mut map = self.limits.write();
-            let prev = map.get(&provider).cloned().unwrap_or_default();
-            if limits.is_empty() {
-                map.remove(&provider);
-            } else {
-                map.insert(provider.clone(), limits.clone());
+            let mut cache = self.limits.write();
+            let entry = cache.entry(provider.clone()).or_default();
+            if entry.generation != generation {
+                return;
             }
-            prev != limits
+            let changed = entry.windows != limits;
+            if changed {
+                entry.windows.clone_from(&limits);
+            }
+            changed
         };
         self.emit(AgentEvent::Limits { provider: provider.clone(), limits });
         if changed && let Some(hook) = self.limits_changed_hook.read().clone() {
@@ -493,8 +499,12 @@ impl Shared {
     }
 
     fn clear_limits(&self, provider: &str) {
-        self.limits_generation.write().entry(provider.to_owned()).and_modify(|g| *g += 1).or_insert(1);
-        let removed = self.limits.write().remove(provider).is_some();
+        let removed = {
+            let mut cache = self.limits.write();
+            let entry = cache.entry(provider.to_owned()).or_default();
+            entry.generation += 1;
+            !std::mem::take(&mut entry.windows).is_empty()
+        };
         if removed {
             self.emit(AgentEvent::Limits { provider: provider.to_owned(), limits: Vec::new() });
             if let Some(hook) = self.limits_changed_hook.read().clone() {
@@ -1202,8 +1212,6 @@ struct Live {
     /// `session/load`: the process can be stopped between turns and the session reloaded.
     resumable: bool,
     init: acp::Negotiated,
-    /// `Shared::limits_generation` captured when this session opened.
-    limits_gen: u64,
     mcp_nonce: Option<Arc<McpSessionNonceGuard>>,
     _swarm_session: Option<Arc<swarm_mcp::SwarmSession>>,
 }
@@ -1218,8 +1226,6 @@ struct Task {
     connecting_peer: Mutex<Option<Peer>>,
     /// Rejects late messages from the previous provider after a handoff.
     provider_generation: AtomicU64,
-    /// `Shared::limits_generation` captured when the current session started opening.
-    session_limits_gen: AtomicU64,
     /// Serializes starting the agent.
     connecting: tokio::sync::Mutex<()>,
     /// Serializes replies from multiple windows to the same async question.
@@ -1425,7 +1431,6 @@ impl AgentManager {
             provider_env_pending: Mutex::new(pending),
             probes: Mutex::new(HashMap::new()),
             limits: RwLock::new(HashMap::new()),
-            limits_generation: RwLock::new(HashMap::new()),
             limits_changed_hook: RwLock::new(None),
             no_session_list: Mutex::default(),
             listed_sessions: Mutex::default(),
@@ -1527,7 +1532,7 @@ impl AgentManager {
 
     /// Replaces the cached usage-limit windows for `provider`, notifying listeners when they change.
     pub fn set_usage_limits(&self, provider: &str, limits: Vec<AgentLimit>) {
-        self.shared.record_limits(provider.to_owned(), limits);
+        self.shared.record_limits(provider.to_owned(), limits, self.shared.limits_generation(provider));
     }
 
     /// Clears cached usage-limit windows for `provider`, notifying listeners when any were cached.
@@ -5538,7 +5543,6 @@ impl Task {
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),
             provider_generation: AtomicU64::new(0),
-            session_limits_gen: AtomicU64::new(0),
             connecting: tokio::sync::Mutex::new(()),
             answering_questions: tokio::sync::Mutex::new(()),
             permissions: Mutex::new(HashMap::new()),
@@ -7505,8 +7509,11 @@ impl Task {
     ) -> Result<Live, SessionOpenError> {
         let verified_cwd =
             self.verify_worktree_cwd_confined().map_err(|e| SessionOpenError::no_fallback(e.to_string()))?;
-        let limits_gen = self.shared.limits_generation(provider_id);
-        self.session_limits_gen.store(limits_gen, Ordering::Release);
+        let client = Client::new(
+            self,
+            epoch,
+            saved.as_deref().filter(|_| pending_model.is_some() || spec.driver == provider::Driver::Copilot),
+        );
         let cwd = verified_cwd.as_path();
         let launch_cwd = cwd.to_path_buf();
         let base_id = spec.base_id().to_owned();
@@ -7569,11 +7576,6 @@ impl Task {
                 s.history.conversation.main.isolate_session(start as usize);
             }
         }
-        let client = Client::new(
-            self,
-            epoch,
-            saved.as_deref().filter(|_| pending_model.is_some() || spec.driver == provider::Driver::Copilot),
-        );
         let handler = acp::Dialect::wrap(client.clone());
         let started = match &remote {
             Some(remote) => self.connect_remote(&spec, remote, handler.clone(), on_stderr),
@@ -8101,7 +8103,6 @@ impl Task {
             embedded,
             resumable: can_load,
             init,
-            limits_gen,
             mcp_nonce,
             _swarm_session: swarm_session,
         })
@@ -8223,10 +8224,22 @@ impl Task {
     /// Applies a `session/update` of session `session` (the task's, or one of its subagents').
     #[cfg(test)]
     fn on_update(self: &Arc<Self>, session: Option<&str>, update: &Value) {
-        self.on_update_for_epoch(session, update, self.shared.shutdown_epoch());
+        let provider = self.state.lock().task.provider.clone();
+        self.on_update_for_epoch(
+            session,
+            update,
+            self.shared.shutdown_epoch(),
+            self.shared.limits_generation(&provider),
+        );
     }
 
-    fn on_update_for_epoch(self: &Arc<Self>, session: Option<&str>, update: &Value, epoch: u64) {
+    fn on_update_for_epoch(
+        self: &Arc<Self>,
+        session: Option<&str>,
+        update: &Value,
+        epoch: u64,
+        limits_generation: u64,
+    ) {
         if self.shared.shut_down_since(epoch) {
             return;
         }
@@ -8248,15 +8261,7 @@ impl Task {
             if !self.replaying.load(Ordering::Acquire) {
                 let provider = self.state.lock().task.provider.clone();
                 let limits = config::limits_of(update);
-                let session_gen = self
-                    .live
-                    .lock()
-                    .as_ref()
-                    .map(|l| l.limits_gen)
-                    .unwrap_or_else(|| self.session_limits_gen.load(Ordering::Acquire));
-                if limits.is_empty() || session_gen == self.shared.limits_generation(&provider) {
-                    self.shared.record_limits(provider, limits);
-                }
+                self.shared.record_limits(provider, limits, limits_generation);
             }
             return;
         }
@@ -8843,6 +8848,8 @@ impl Task {
 struct Client {
     task: Weak<Task>,
     provider_generation: u64,
+    /// The connection that sent a delayed update may already have been replaced.
+    limits_generation: u64,
     epoch: u64,
     opening_config: Mutex<Option<OpeningConfig>>,
 }
@@ -8858,6 +8865,7 @@ impl Client {
         Arc::new(Self {
             task: Arc::downgrade(task),
             provider_generation: task.provider_generation.load(Ordering::Acquire),
+            limits_generation: task.shared.limits_generation(&task.state.lock().task.provider),
             epoch,
             opening_config: Mutex::new(
                 opening_session.map(|id| OpeningConfig { session: id.to_owned(), options: None }),
@@ -8913,7 +8921,12 @@ impl Handler for Client {
                 }
                 return;
             }
-            task.on_update_for_epoch(params.get("sessionId").and_then(Value::as_str), update, self.epoch);
+            task.on_update_for_epoch(
+                params.get("sessionId").and_then(Value::as_str),
+                update,
+                self.epoch,
+                self.limits_generation,
+            );
         }
     }
 
