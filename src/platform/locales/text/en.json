@@ -6625,6 +6625,8 @@
   "Default location": "Default location",
   "Detected automatically": "Detected automatically",
   "No Android SDK was found. Choose its folder, or install it with Android Studio or the Android command-line tools.": "No Android SDK was found. Choose its folder, or install it with Android Studio or the Android command-line tools.",
+  "The Android module {name} has no unit tests": "The Android module {name} has no unit tests",
+  "No unit test task runs {className}. Run a test in src/androidTest from the editor: it needs a device.": "No unit test task runs {className}. Run a test in src/androidTest from the editor: it needs a device.",
   "The Android SDK lacks {packages}. Install with:": "The Android SDK lacks {packages}. Install with:",
   "Android SDK not found": "Android SDK not found",
   "Android SDK components missing": "Android SDK components missing",

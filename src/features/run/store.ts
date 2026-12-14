@@ -73,6 +73,7 @@ import { recordTestStates } from "./testing/states";
 import { packageScript, watchLaunch } from "./testing/watch";
 import { failedTestPaths, leafTestPaths, rerunFailedConfigs, testsConfigs } from "./testing/rerun";
 import { testsBySubproject } from "./testing/gradleSubprojects";
+import { followsVariant, withChosenVariant } from "./androidVariantRun";
 import {
   snapshotFailures,
   snapshotRunner,
@@ -1104,6 +1105,7 @@ async function startRunIn(
   const check = options.check;
   check?.signal.throwIfAborted();
   config = withMavenRunnerToggles(withRunTarget(config));
+  if (!options.launch && followsVariant(config)) config = await withChosenVariant(config);
   try {
     config = await withExpandedCwd(config);
   } catch (e) {
