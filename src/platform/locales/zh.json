@@ -528,6 +528,7 @@
   "menu.statusBarWidgets": "状态栏微件",
   "menu.code.quickDefinition": "快速定义",
   "menu.code.quickTypeDefinition": "快速类型定义",
+  "menu.view.showBytecode": "显示字节码",
   "menu.localHistory.recentChanges": "最近的更改",
   "menu.diff.compareWithClipboard": "与剪贴板比较",
   "menu.view.quickSwitchScheme": "快速切换方案…",

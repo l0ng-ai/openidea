@@ -6387,5 +6387,9 @@
   "Script finished: {ran} statement on {databases} databases.": "스크립트 완료: {databases}개 데이터베이스에서 쿼리 {ran}개.",
   "Script finished: {ran} statements on {databases} databases.": "스크립트 완료: {databases}개 데이터베이스에서 쿼리 {ran}개.",
   "{failedQueries} statement failed.": "쿼리 {failedQueries}개 실패.",
-  "{failedQueries} statements failed.": "쿼리 {failedQueries}개 실패."
+  "{failedQueries} statements failed.": "쿼리 {failedQueries}개 실패.",
+  "Show Bytecode": "바이트코드 표시",
+  "Shows the javap output of the compiled class at the caret": "캐럿 위치의 컴파일된 클래스에 대한 javap 출력을 표시합니다",
+  "{name} is not compiled yet": "{name}이(가) 아직 컴파일되지 않았습니다",
+  "{name} changed since it was compiled": "{name}이(가) 컴파일된 후 변경되었습니다"
 }

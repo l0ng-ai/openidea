@@ -14213,5 +14213,9 @@
   "Switch to SSH ({sshName})": "切换到 SSH（{sshName}）",
   "Switches this remote window from SSH to iroh P2P on the same running host daemon.": "在同一个正在运行的主机守护进程上，将此远程窗口从 SSH 切换为 iroh P2P。",
   "Switches this remote window from iroh P2P back to SSH on the same running host daemon.": "在同一个正在运行的主机守护进程上，将此远程窗口从 iroh P2P 切换回 SSH。",
-  "Unpair Remote Host from P2P": "取消远程主机的 P2P 配对"
+  "Unpair Remote Host from P2P": "取消远程主机的 P2P 配对",
+  "Show Bytecode": "显示字节码",
+  "Shows the javap output of the compiled class at the caret": "显示光标处已编译类的 javap 输出",
+  "{name} is not compiled yet": "{name} 尚未编译",
+  "{name} changed since it was compiled": "{name} 在编译后已更改"
 }

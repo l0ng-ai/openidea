@@ -10277,5 +10277,9 @@
   "Script finished: {ran} statement on {databases} databases.": "Скрипт выполнен: {ran} запрос на {databases} БД.",
   "Script finished: {ran} statements on {databases} databases.": "Скрипт выполнен: {ran} запросов на {databases} БД.",
   "{failedQueries} statement failed.": "{failedQueries} запрос не выполнился.",
-  "{failedQueries} statements failed.": "{failedQueries} запросов не выполнилось."
+  "{failedQueries} statements failed.": "{failedQueries} запросов не выполнилось.",
+  "Show Bytecode": "Показать байт-код",
+  "Shows the javap output of the compiled class at the caret": "Показывает вывод javap для скомпилированного класса под курсором",
+  "{name} is not compiled yet": "{name} ещё не скомпилирован",
+  "{name} changed since it was compiled": "{name} изменён после компиляции"
 }

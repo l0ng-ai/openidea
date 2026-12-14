@@ -1323,6 +1323,11 @@ export const commands = {
 	/**  Incremental build of the jdtls workspace serving `module` (e.g. before HotSwap). */
 	javaBuildWorkspace: (module: string, request: number | null) => typedError<JavaBuildStatus, IdeError>(__TAURI_INVOKE("java_build_workspace", { module, request })),
 	/**
+	 *  The compiled class `binary_name` (`pkg.Outer$Inner`) of `source`, looked up in the output
+	 *  directories of `module` (its test output too when `test`). Never builds.
+	 */
+	javaClassFile: (module: string, test: boolean, source: string, binaryName: string, request: RequestId) => typedError<JavaClassFile, IdeError>(__TAURI_INVOKE("java_class_file", { module, test, source, binaryName, request })),
+	/**
 	 *  The debug adapter for the JVMs of `module`: `java-debug` inside jdtls, or `java-analyzer`
 	 *  (`java-analyzer dap`) when jdtls doesn't serve the module and java-analyzer does.
 	 */
@@ -13558,6 +13563,13 @@ export type IssueLink = {
 export type JavaBuildStatus = "failed" | "succeeded" | 
 /**  Compiled, but some project has compile errors. */
 "withErrors" | "cancelled";
+
+/**  The `.class` file Show Bytecode found for a type. */
+export type JavaClassFile = 
+/**  `stale`: the source was saved after the class was compiled. */
+{ kind: "found"; path: IpcPath; stale: boolean } | 
+/**  The module's output has no such class yet. */
+{ kind: "missing" };
 
 /**
  *  One Java debug session's HotSwap reload (API 1.23): which session (its debug session id and

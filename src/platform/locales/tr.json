@@ -478,6 +478,7 @@
   "menu.statusBarWidgets": "Durum Çubuğu Bileşenleri",
   "menu.code.quickDefinition": "Hızlı Tanım",
   "menu.code.quickTypeDefinition": "Hızlı Tür Tanımı",
+  "menu.view.showBytecode": "Bytecode Göster",
   "menu.localHistory.recentChanges": "Son Değişiklikler",
   "menu.diff.compareWithClipboard": "Panoyla Karşılaştır",
   "menu.view.quickSwitchScheme": "Hızlı Şema Değiştir…",

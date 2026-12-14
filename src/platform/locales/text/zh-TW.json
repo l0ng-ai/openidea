@@ -9698,5 +9698,9 @@
   "Script finished: {ran} statement on {databases} databases.": "指令碼已完成：{databases} 個資料庫上 {ran} 條查詢。",
   "Script finished: {ran} statements on {databases} databases.": "指令碼已完成：{databases} 個資料庫上 {ran} 條查詢。",
   "{failedQueries} statement failed.": "{failedQueries} 條查詢失敗。",
-  "{failedQueries} statements failed.": "{failedQueries} 條查詢失敗。"
+  "{failedQueries} statements failed.": "{failedQueries} 條查詢失敗。",
+  "Show Bytecode": "顯示位元組碼",
+  "Shows the javap output of the compiled class at the caret": "顯示游標處已編譯類別的 javap 輸出",
+  "{name} is not compiled yet": "{name} 尚未編譯",
+  "{name} changed since it was compiled": "{name} 在編譯後已變更"
 }

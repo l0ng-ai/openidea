@@ -397,6 +397,7 @@
   "menu.toolbar.customize": "Personalizar barra de ferramentas principal…",
   "menu.code.quickDefinition": "Definição rápida",
   "menu.code.quickTypeDefinition": "Definição rápida de tipo",
+  "menu.view.showBytecode": "Mostrar bytecode",
   "menu.localHistory.recentChanges": "Alterações recentes",
   "menu.diff.compareWithClipboard": "Comparar com a área de transferência",
   "menu.view.quickSwitchScheme": "Troca rápida de esquema…",
