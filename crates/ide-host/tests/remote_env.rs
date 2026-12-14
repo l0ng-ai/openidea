@@ -248,6 +248,7 @@ fn server_environment_from_login_shell_and_devcontainer() {
         vec![],
         Some("not-linked".into()),
         ide_host::ops::Channel::new(|_: ide_build::SyncProgress| {}),
+        false,
     ));
     assert!(synced.is_err());
     assert_eq!(told(), before + 1);
