@@ -34,7 +34,7 @@ pub use conn::{Held, Pool, QueryResult, ResultColumn, TruncatedCell};
 pub use history::HistoryEntry;
 pub use plan::{PlanNode, PlanProperty};
 pub use source::{
-    DataSource, DbColor, DbDriver, DbDuckLake, DbDuckLakeKind, DbExternalTunnel, DbIntrospection, DbOptions,
+    DataSource, DbAuth, DbColor, DbDriver, DbDuckLake, DbDuckLakeKind, DbExternalTunnel, DbIntrospection, DbOptions,
     DbProperty, DbSchemaSelection, DbSnowflake, DbSnowflakeAuth, DbSourceFolder, DbSsh, DbSshAuth, DbSslMode, DbTxMode,
     DbVisibilityChange,
 };
@@ -969,7 +969,7 @@ impl DbManager {
     }
 
     async fn password(&self, source: &DataSource) -> Option<String> {
-        if source.duck_lake.is_some() {
+        if source.duck_lake.is_some() || (source.driver == DbDriver::SqlServer && source.auth == DbAuth::Windows) {
             return None;
         }
         match self
@@ -2702,6 +2702,17 @@ mod tests {
             reopened.secret(&DataSource::default(), secrets::ssh_key("s1"), true).await.as_deref(),
             Some("hunter2-tunnel")
         );
+    }
+
+    #[tokio::test]
+    async fn windows_auth_does_not_use_the_sql_login_password() -> IdeResult<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = manager(tmp.path());
+        let sql = DataSource { id: "sql".into(), driver: DbDriver::SqlServer, ..Default::default() };
+        db.set_password(&sql.id, Some("draft".into()), false).await?;
+        assert_eq!(db.password(&sql).await.as_deref(), Some("draft"));
+        assert_eq!(db.password(&DataSource { auth: DbAuth::Windows, ..sql }).await, None);
+        Ok(())
     }
 
     #[tokio::test]

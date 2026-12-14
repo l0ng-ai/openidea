@@ -4,6 +4,7 @@ import { provideNotificationService } from "@/workbench/contributions";
 import { matchFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
 import { supportsHotReload } from "./flutterHotReload";
 import { flutterType } from "./flutterType";
+import { formParams } from "./types";
 
 const device = (id: string, name: string, unavailable: string | null = null): FlutterDevice => ({
   id,
@@ -127,5 +128,21 @@ describe("Flutter run configurations", () => {
     expect(matchFlutterDevice("sam", devices)?.id).toBe("00008110-AB");
     expect(matchFlutterDevice("00008110", devices)?.id).toBe("00008110-AB");
     expect(matchFlutterDevice("chrome", devices)).toBeNull();
+  });
+
+  it("round-trips canonical Flutter args normalized from VS Code launch.json", () => {
+    const prod = config(["--flavor=prod"]);
+    const prodParams = formParams(prod, flutterType);
+    expect(prodParams).toEqual({ entry: "lib/main.dart", flavor: "prod", arguments: "" });
+    expect(flutterType.commandLine(prodParams!)?.args).toEqual(prod.args);
+
+    const devLlm = config(["--flavor=dev", "--dart-define=LLM_BASE_URL=http://localhost:8000"]);
+    const devLlmParams = formParams(devLlm, flutterType);
+    expect(devLlmParams).toEqual({
+      entry: "lib/main.dart",
+      flavor: "dev",
+      arguments: "--dart-define=LLM_BASE_URL=http://localhost:8000",
+    });
+    expect(flutterType.commandLine(devLlmParams!)?.args).toEqual(devLlm.args);
   });
 });

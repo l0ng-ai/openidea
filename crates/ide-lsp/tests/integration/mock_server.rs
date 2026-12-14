@@ -7760,6 +7760,85 @@ async fn candidates_skip_the_directories_the_server_covers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn references_stream_before_candidate_discovery_finishes() {
+    for cancel_after_first in [false, true] {
+        let (h, s) = scope_harness();
+        let (doc, a) = h.open("a.mk", "def target\n");
+        let b = h.root.join("b.mk");
+        std::fs::write(&b, "call target\n").unwrap();
+        h.wait_status("mock", ServerStatus::Ready).await;
+        eventually(|| s.docs.lock().len() == 1).await;
+
+        // The candidate scan can finish only after the first answer reaches the caller.
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(Some(wait));
+        h.mgr.set_candidates_hook(Box::new(move |q, _| {
+            let _ = wait.lock().take().unwrap().recv_timeout(Duration::from_secs(5));
+            ide_lsp::CandidateFiles { files: vec![q.root.join("b.mk")], limit_hit: false }
+        }));
+        let cancel = CancellationToken::new();
+        let release = Mutex::new(Some(release));
+        let shown = |refs: References| {
+            assert_eq!(refs.locations.len(), 1);
+            assert_eq!(refs.locations[0].path.to_path_buf(), a);
+            if cancel_after_first {
+                cancel.cancel();
+            }
+            release.lock().take().expect("duplicate first batch").send(()).expect("candidate scan already finished");
+        };
+        let result =
+            h.mgr.references_streaming(doc, Pos::new(0, 5), true, true, true, cancel.clone(), Some(&shown)).await;
+        assert!(release.lock().is_none());
+        if cancel_after_first {
+            assert_eq!(result.unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
+            assert_eq!(s.requested("textDocument/references").len(), 1);
+            assert_eq!(s.notified("textDocument/didOpen").len(), 1);
+        } else {
+            let refs = result.unwrap();
+            let mut paths: Vec<_> = refs.locations.iter().map(|l| l.path.to_path_buf()).collect();
+            paths.sort();
+            assert_eq!(paths, [a, b]);
+            assert_eq!(refs.incomplete, None);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn references_stream_only_the_retry_when_indexing_replaces_virtual_results() {
+    let (h, s) = scope_harness();
+    grep_candidates(&h);
+    let (doc, path) = h.open("a.mk", "def target\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let peer = s.peer();
+    peer.notify("$/progress", json!({ "token": "idx", "value": { "kind": "begin", "title": "Indexing" } })).unwrap();
+    h.wait_status("mock", ServerStatus::Busy).await;
+    // A virtual location is displayable but doesn't cover any workspace file, so the query retries.
+    let first = AtomicBool::new(true);
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method != "textDocument/references" {
+            return None;
+        }
+        if first.swap(false, Ordering::SeqCst) {
+            peer.notify("$/progress", json!({ "token": "idx", "value": { "kind": "end" } })).unwrap();
+            Some(json!(occurrences("jdt://contents/lib/Temporary.class", WORD)))
+        } else {
+            Some(json!(occurrences(&uri_of(&path), "def target\n")))
+        }
+    }));
+    let partials = Mutex::new(Vec::new());
+    let shown = |refs: References| partials.lock().push(refs.locations);
+    let refs = h
+        .mgr
+        .references_streaming(doc, Pos::new(0, 5), true, true, true, Default::default(), Some(&shown))
+        .await
+        .unwrap();
+    assert_eq!(s.requested("textDocument/references").len(), 2);
+    assert_eq!(refs.locations.len(), 1);
+    assert!(refs.locations[0].uri.is_none());
+    assert_eq!(*partials.lock(), [refs.locations]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn references_open_unopened_files_that_mention_the_name() {
     let (h, s) = scope_harness();
     let seen = grep_candidates(&h);

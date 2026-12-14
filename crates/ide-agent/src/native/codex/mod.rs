@@ -88,6 +88,7 @@ pub(crate) async fn discover(
     spec: ProviderSpec,
     cwd: std::path::PathBuf,
 ) -> Result<crate::catalogs::Discovered, String> {
+    let service_model = spec.service.as_ref().map(|s| s.model.clone());
     let spec = tokio::task::spawn_blocking({
         let cwd = cwd.clone();
         move || spec.resolve_for_launch(&cwd).prepare_node(&cwd)
@@ -111,7 +112,7 @@ pub(crate) async fn discover(
         peer.notify("initialized", Value::Null).map_err(|e| e.to_string())?;
         let mut models = list_models(&peer).await.map_err(|e| e.message)?;
         models.retain(|model| !model.hidden);
-        let mut settings = Settings::of(&json!({}), &models);
+        let mut settings = Settings::of(&json!({ "model": service_model }), &models);
         if settings.model.is_empty()
             && let Some(model) = models.first()
         {
@@ -134,7 +135,7 @@ pub(crate) async fn discover(
                 (model.id.clone(), levels)
             })
             .collect();
-        Ok(crate::catalogs::Discovered { config, commands: None, levels })
+        Ok(crate::catalogs::Discovered { resumed_without_models: false, config, commands: None, levels })
     })
     .await
     .map_err(|_| "Codex model discovery timed out".to_owned())?

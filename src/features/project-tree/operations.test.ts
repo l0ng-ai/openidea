@@ -311,6 +311,14 @@ describe("OS file imports", () => {
     roots.mockReturnValue([]);
   });
 
+  it("skips Java parsing for a clipboard larger than one million characters", async () => {
+    setOsClipboardForTests({});
+    clipboardText.mockResolvedValueOnce("class Huge {}" + " ".repeat(1_000_000));
+    await paste("/p/target");
+    expect(fs.nodes.has("/p/target/Huge.java")).toBe(false);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "No files on the clipboard" }));
+  });
+
   it("says the clipboard is empty when it holds neither files nor an image", async () => {
     setOsClipboardForTests({});
     await paste("/p/target");
@@ -400,6 +408,22 @@ describe("project clipboard ownership", () => {
     closeFileRefactorDialog();
   });
 
+  it.each(["text", "files", "image", "empty"])("probes only clipboard types on focus (%s)", async (type) => {
+    const invoke = vi.fn(async (command: string) =>
+      command === "clipboard_file_list" ? [] : command === `clipboard_has_${type}`,
+    );
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+    clipboardText.mockClear();
+    await refreshOsClipboard();
+    expect(clipboardText).not.toHaveBeenCalled();
+    expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual([
+      "clipboard_has_files",
+      "clipboard_has_image",
+      "clipboard_has_text",
+    ]);
+    expect(canPaste()).toBe(type !== "empty");
+  });
+
   const cases = [false, true].flatMap((handedOff) =>
     ["same", "other", "empty", "error"].flatMap((osList) =>
       [false, true].flatMap((cut) => ["focus", "paste"].map((entry) => ({ handedOff, osList, cut, entry }))),
@@ -424,7 +448,7 @@ describe("project clipboard ownership", () => {
     expect(canPaste()).toBe(!(handedOff && osList === "empty"));
     // canPaste only consults cached state, even when called repeatedly by menus.
     canPaste();
-    expect(files).toHaveBeenCalledTimes(1);
+    expect(files).toHaveBeenCalledTimes(entry === "paste" || handedOff ? 1 : 0);
     if (entry === "paste") {
       if (osList === "other") {
         expect(fs.nodes.has("/p/target/other.txt")).toBe(true);
@@ -492,7 +516,7 @@ describe("project clipboard ownership", () => {
       else await paste("/p/target");
       expect(writeText).toHaveBeenCalledWith("/p/source.txt");
       expect(setFiles).not.toHaveBeenCalled();
-      expect(files).toHaveBeenCalledTimes(1);
+      expect(files).toHaveBeenCalledTimes(entry === "paste" || handedOff ? 1 : 0);
       expect(useProjectTree.getState().clipboard).toBe(stale ? null : clipboard);
       expect(canPaste()).toBe(true);
       if (entry === "paste") {
@@ -556,24 +580,24 @@ describe("project clipboard ownership", () => {
   });
 
   it("joins a refresh that is still reading instead of reading again", async () => {
-    let finish!: (paths: string[]) => void;
-    const files = vi.fn(
+    let finish!: (available: boolean) => void;
+    const hasFiles = vi.fn(
       () =>
-        new Promise<string[]>((r) => {
+        new Promise<boolean>((r) => {
           finish = r;
         }),
     );
-    setOsClipboardForTests({ files, hasFiles: async () => false, setFiles: async () => true });
+    setOsClipboardForTests({ hasFiles });
     const first = refreshOsClipboard();
     const second = refreshOsClipboard();
     expect(second).toBe(first);
-    await vi.waitFor(() => expect(files).toHaveBeenCalledTimes(1));
-    finish([]);
+    await vi.waitFor(() => expect(hasFiles).toHaveBeenCalledTimes(1));
+    finish(false);
     await first;
     // Settled: the next focus reads again.
     void refreshOsClipboard();
-    await vi.waitFor(() => expect(files).toHaveBeenCalledTimes(2));
-    finish([]);
+    await vi.waitFor(() => expect(hasFiles).toHaveBeenCalledTimes(2));
+    finish(false);
   });
 
   it("waits for the hand-off before reading the OS clipboard", async () => {
