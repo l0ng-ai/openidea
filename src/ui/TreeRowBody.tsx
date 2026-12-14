@@ -1,7 +1,7 @@
 /**
  * Row pieces shared by the tree's real rows and its sticky rows, so both draw a node the same way.
  */
-import type { MouseEvent } from "react";
+import { isMacHost } from "@/platform/keymap";
 import { Icon } from "./icons";
 import { HighlightedText } from "./HighlightedText";
 import type { TreeProps, TreeRowState } from "./Tree";
@@ -45,18 +45,23 @@ interface TreeChevronProps {
   /**
    * Press on the chevron.
    */
-  onMouseDown: (event: MouseEvent) => void;
+  onToggle: () => void;
 }
 
 /**
  * The row's expand / collapse toggle (`data-tree-toggle`).
  */
-export function TreeChevron({ expandable, expanded, onMouseDown }: TreeChevronProps) {
+export function TreeChevron({ expandable, expanded, onToggle }: TreeChevronProps) {
   return (
     <span
       className={styles.chevron}
       data-tree-toggle
-      onMouseDown={onMouseDown}
+      onMouseDown={(event) => {
+        // Let the row handle context-menu presses, including Control-click on macOS.
+        if (!expandable || event.button !== 0 || (event.ctrlKey && isMacHost())) return;
+        event.stopPropagation();
+        onToggle();
+      }}
       onDoubleClick={(event) => event.stopPropagation()}
     >
       {expandable && <Icon name={expanded ? "chevron-down" : "chevron-right"} size={16} />}

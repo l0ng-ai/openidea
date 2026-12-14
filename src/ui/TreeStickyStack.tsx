@@ -216,13 +216,7 @@ export function TreeStickyStack<T>(props: TreeStickyStackProps<T>) {
                 <TreeChevron
                   expandable={row.expandable}
                   expanded={row.expanded}
-                  onMouseDown={(event) => {
-                    if (!row.expandable || event.button !== 0) {
-                      return;
-                    }
-                    event.stopPropagation();
-                    onStickyChevron?.(index, slot);
-                  }}
+                  onToggle={() => onStickyChevron?.(index, slot)}
                 />
                 <span className={styles.stickyContent}>
                   <TreeRowContent

@@ -1048,6 +1048,31 @@ describe("Tree sticky scroll", () => {
     expect(scrollTo).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "reserves macOS Control-click on the chevron for the context menu (sticky=%s)",
+    async (sticky) => {
+      const previousOs = usePlatform.getState().os;
+      usePlatform.setState({ os: "macos" });
+      setTreeStickyScroll({ enabled: sticky, maxRows: 5 });
+      try {
+        const onContextMenu = vi.fn();
+        const onExpandedChange = vi.fn();
+        const { tree } = mount({ stickyScroll: true, onContextMenu, onExpandedChange });
+        if (sticky) await scrollTree(tree, 300);
+        const row = sticky ? stickyRow(tree, "src") : within(tree).getByRole("treeitem", { name: "src" });
+        const chevron = row.querySelector("[data-tree-toggle]")!;
+        const offset = tree.scrollTop;
+        fireEvent.mouseDown(chevron, { button: 0, ctrlKey: true });
+        fireEvent.contextMenu(chevron, { ctrlKey: true });
+        expect(onExpandedChange).not.toHaveBeenCalled();
+        expect(onContextMenu).toHaveBeenCalledWith(stickySrc, new Set(["src"]), expect.anything());
+        expect(tree.scrollTop).toBe(offset);
+      } finally {
+        usePlatform.setState({ os: previousOs });
+      }
+    },
+  );
+
   it("collapses through the sticky chevron and keeps the folder under the pointer", async () => {
     setTreeStickyScroll({ enabled: true, maxRows: 5 });
     const onSelectionChange = vi.fn();

@@ -1217,9 +1217,7 @@ export function Tree<T>(props: TreeProps<T>) {
                 <TreeChevron
                   expandable={row.expandable}
                   expanded={row.expanded}
-                  onMouseDown={(e) => {
-                    if (!row.expandable || e.button !== 0) return;
-                    e.stopPropagation();
+                  onToggle={() => {
                     setExpanded(row, !row.expanded);
                     if (!row.expanded) return;
                     if (leadRow && isDescendant(byKey, leadRow.key, row.key)) selectIndex(v.index);
