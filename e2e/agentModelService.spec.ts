@@ -9,7 +9,7 @@ async function openAgents(page: Page) {
 }
 
 for (const theme of ["light", "dark"] as const) {
-  test(`stages, tests and edits an agent model service from the keyboard in ${theme}, also in a narrow window`, async ({
+  test(`stages, tests and edits a provider from the keyboard in ${theme}, also in a narrow window`, async ({
     workbench: page,
   }) => {
     await stubDesktop(page);
@@ -63,18 +63,18 @@ for (const theme of ["light", "dark"] as const) {
     const capture = async (step: string) => {
       if (shots) await settings.screenshot({ path: shots + "/" + step + "-" + theme + ".png", animations: "disabled" });
     };
-    const gear = launch.getByRole("button", { name: "Manage model services" });
+    const gear = launch.getByRole("button", { name: "Manage Providers" });
     await expect(gear).toBeVisible();
     await launch.getByRole("textbox", { name: "Environment variables" }).scrollIntoViewIfNeeded();
     await capture("agent");
     await gear.click();
-    const add = settings.getByRole("button", { name: "Add model service", exact: true });
-    const intro = settings.getByText("Connect a service once, then choose a model for each coding agent.");
+    const add = settings.getByRole("button", { name: "Add Provider", exact: true }).first();
+    const intro = settings.getByText("Connect a provider once, then choose a model for each coding agent.");
     await expect.poll(() => intro.evaluate((el) => el.clientWidth)).toBeGreaterThan(200);
     await capture("empty");
     await add.focus();
     await page.keyboard.press("Enter");
-    const dialog = page.getByRole("dialog", { name: "Add model service" });
+    const dialog = page.getByRole("dialog", { name: "Add Provider" });
     await expect(dialog.getByLabel("Name", { exact: true })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(add).toBeFocused();
@@ -119,7 +119,7 @@ for (const theme of ["light", "dark"] as const) {
     await capture("narrow");
     await page.setViewportSize({ width: 1400, height: 900 });
     await settings.getByText("Coding Agents", { exact: true }).first().click();
-    await launch.getByRole("button", { name: "Model service", exact: true }).click();
+    await launch.getByRole("button", { name: "Provider", exact: true }).click();
     await page.getByRole("option", { name: "Team gateway" }).click();
     await expect(launch.getByRole("button", { name: "Model", exact: true })).toContainText("demo-model");
     expect(await ipcCalls(page, "agent_set_model_services")).toEqual([]);
@@ -149,8 +149,8 @@ for (const theme of ["light", "dark"] as const) {
     await gear.click();
     await expect(settings.getByLabel("API key", { exact: true })).toHaveValue("");
     await expect(settings.getByRole("checkbox", { name: "demo-model" })).toBeDisabled();
-    await settings.getByRole("button", { name: "Remove model service" }).click();
-    const remove = page.getByRole("dialog", { name: "Remove model service" });
+    await settings.getByRole("button", { name: "Remove Provider" }).click();
+    const remove = page.getByRole("dialog", { name: "Remove Provider" });
     await expect(remove).toContainText("Claude Code");
     await remove.getByRole("button", { name: "Cancel" }).click();
     await url.fill("https://other.example.org");

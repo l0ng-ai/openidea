@@ -18,7 +18,7 @@ impl AiService {
                 _ => request.bearer_auth(key),
             };
         }
-        let failed = || IdeError::unavailable("Model service request failed");
+        let failed = || IdeError::unavailable("Provider request failed");
         let mut response = request.send().await.map_err(|_| failed())?;
         if !response.status().is_success() {
             return Err(IdeError::unavailable(format!("HTTP {}", response.status().as_u16())));

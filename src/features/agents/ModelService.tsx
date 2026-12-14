@@ -26,9 +26,9 @@ export function ModelServiceRow({
   if (!api || !supported) return null;
   if (field.error)
     return (
-      <Row label={<T>Model service</T>}>
+      <Row label={<T>Provider</T>}>
         <span role="alert" className={styles.error}>
-          <T>Could not load model services.</T>
+          <T>Could not load providers.</T>
         </span>
       </Row>
     );
@@ -46,13 +46,10 @@ export function ModelServiceRow({
   };
   return (
     <>
-      <Row
-        label={<T>Model service</T>}
-        hint={!services.length ? <T>Add a compatible model in Model Services.</T> : undefined}
-      >
+      <Row label={<T>Provider</T>} hint={!services.length ? <T>Add a compatible model in Providers.</T> : undefined}>
         <div className={styles.field}>
           <Select
-            aria-label="Model service"
+            aria-label="Provider"
             disabled={field.saving}
             value={current?.id ?? ""}
             options={[
@@ -67,7 +64,7 @@ export function ModelServiceRow({
           />
           <IconButton
             icon="settings"
-            title="Manage model services"
+            title="Manage Providers"
             action="file.settings"
             actionArg={"agents.modelServices" + (current ? "#" + current.id : "")}
           />

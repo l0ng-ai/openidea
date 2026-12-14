@@ -18,7 +18,7 @@ export function activateSettingsPages(): () => void {
   return registerSettingsPages([
     {
       id: "agents.modelServices",
-      title: "Model Services",
+      title: "Providers",
       group: AGENTS_GROUP,
       order: 452,
       bleed: true,
@@ -42,7 +42,7 @@ export function activateSettingsPages(): () => void {
         "Coding Agents",
         "cli",
         "model",
-        "model service",
+        "provider",
         "base url",
         "api key",
       ],

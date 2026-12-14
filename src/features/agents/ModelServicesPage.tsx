@@ -37,7 +37,7 @@ function AddService({
   return (
     <Dialog
       open
-      title="Add model service"
+      title="Add Provider"
       width={440}
       onClose={close}
       buttons={[
@@ -77,7 +77,7 @@ function AddService({
         </label>
         {duplicate && (
           <span role="alert">
-            <T>A model service with this name already exists.</T>
+            <T>A provider with this name already exists.</T>
           </span>
         )}
         {preset === "newApi" && (
@@ -126,7 +126,7 @@ export function ModelServicesPage() {
   if (field.error)
     return (
       <p role="alert">
-        <T>Could not load model services.</T>
+        <T>Could not load providers.</T>
       </p>
     );
   if (!data)
@@ -149,7 +149,7 @@ export function ModelServicesPage() {
   const remove = async (service: AiService) => {
     if (
       !(await confirm({
-        title: tx("Remove model service"),
+        title: tx("Remove Provider"),
         message: uses
           ? tx`Remove ${service.name}? These agents will use their own settings: ${uses}`
           : tx`Remove ${service.name}?`,
@@ -174,10 +174,10 @@ export function ModelServicesPage() {
               className={master.searchField}
               value={query}
               onChange={setQuery}
-              placeholder="Search services"
-              aria-label="Search services"
+              placeholder="Search providers"
+              aria-label="Search providers"
             />
-            <IconButton icon="plus" title="Add model service" disabled={field.saving} onClick={() => setAdding(true)} />
+            <IconButton icon="plus" title="Add Provider" disabled={field.saving} onClick={() => setAdding(true)} />
           </div>
         }
         listContent={
@@ -192,7 +192,7 @@ export function ModelServicesPage() {
               />
             ))}
             {!visible.length && (
-              <div className={master.emptyList}>{services.length ? <T>No results</T> : <T>No model services</T>}</div>
+              <div className={master.emptyList}>{services.length ? <T>No results</T> : <T>No providers</T>}</div>
             )}
           </div>
         }
@@ -227,16 +227,16 @@ export function ModelServicesPage() {
             !services.length && (
               <div className={styles.empty}>
                 <p className={master.detailDescription}>
-                  <T>Connect a service once, then choose a model for each coding agent.</T>
+                  <T>Connect a provider once, then choose a model for each coding agent.</T>
                 </p>
                 <Button icon="plus" onClick={() => setAdding(true)}>
-                  Add service
+                  Add Provider
                 </Button>
               </div>
             )
           )
         }
-        footerNote={tx("Choose a service and model in Coding Agents › Launch. Changes apply to new sessions.")}
+        footerNote={tx("Choose a provider and model in Coding Agents › Launch. Changes apply to new sessions.")}
       />
       {adding && <AddService services={services} add={add} close={() => setAdding(false)} />}
     </>
@@ -297,7 +297,7 @@ function ServiceEditor({
       model &&
       !(await confirm({
         title: tx("Test model"),
-        message: tx`Send “Reply OK” to ${model.id} at ${service.name}? The service may charge for this request.`,
+        message: tx`Send “Reply OK” to ${model.id} at ${service.name}? The provider may charge for this request.`,
         ok: tx("Test model"),
       }))
     )
@@ -327,12 +327,12 @@ function ServiceEditor({
     <div className={styles.editor}>
       <div className={master.detailHeader}>
         <div className={master.detailHeading}>
-          <h3 className={master.detailTitle}>{name || tx("Model service")}</h3>
+          <h3 className={master.detailTitle}>{name || tx("Provider")}</h3>
           {uses && <span className={master.detailMeta}>{tx`Used by: ${uses}`}</span>}
         </div>
         <div className={master.detailActions}>
           <IconButton icon="copy" title="Duplicate without API key" disabled={disabled} onClick={duplicate} />
-          <IconButton icon="trash" title="Remove model service" disabled={disabled} onClick={remove} />
+          <IconButton icon="trash" title="Remove Provider" disabled={disabled} onClick={remove} />
         </div>
       </div>
       <div className={styles.fields}>
@@ -348,7 +348,7 @@ function ServiceEditor({
         />
         {duplicateName && (
           <span role="alert" className={styles.hint}>
-            <T>A model service with this name already exists.</T>
+            <T>A provider with this name already exists.</T>
           </span>
         )}
         <label htmlFor="service-url">
@@ -382,7 +382,7 @@ function ServiceEditor({
             disabled={disabled}
             value={apiKey ?? ""}
             invalid={!!needsKey}
-            placeholder={hasKey && apiKey === null ? "Saved key · enter to replace" : "Optional for local services"}
+            placeholder={hasKey && apiKey === null ? "Saved key · enter to replace" : "Optional for local providers"}
             onChange={(e) => patch({ apiKey: e.target.value.trim() || null })}
           />
           {hasKey && apiKey === null && (

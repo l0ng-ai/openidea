@@ -124,7 +124,7 @@ impl AiService {
             }
         }
         if !(1..=120).contains(&self.timeout_seconds) {
-            return Err(IdeError::invalid("Invalid model service timeout"));
+            return Err(IdeError::invalid("Invalid provider timeout"));
         }
         Ok(())
     }
@@ -168,7 +168,7 @@ impl AiCatalog {
             Current(AiCatalog),
             Legacy { revision: String, services: Vec<LegacyService> },
         }
-        match serde_json::from_str(text).map_err(|_| IdeError::invalid("Cannot read model services"))? {
+        match serde_json::from_str(text).map_err(|_| IdeError::invalid("Cannot read provider settings"))? {
             Stored::Current(catalog) => Ok(catalog),
             Stored::Legacy { revision, services } => {
                 let mut catalog = Self { revision, ..Default::default() };
@@ -213,7 +213,7 @@ impl AiCatalog {
 
     fn write(&mut self, store: &dyn SecretStore) -> IdeResult<()> {
         self.revision = uuid::Uuid::new_v4().to_string();
-        store.set(STORE, &serde_json::to_string(self).map_err(|_| IdeError::invalid("Invalid model services"))?)
+        store.set(STORE, &serde_json::to_string(self).map_err(|_| IdeError::invalid("Invalid provider settings"))?)
     }
 
     pub fn remove_binding(store: &dyn SecretStore, consumer: &str) -> IdeResult<()> {
@@ -268,7 +268,7 @@ impl AiCatalog {
         let _guard = EDIT.lock();
         let previous = Self::read(store)?;
         if previous.revision != self.revision {
-            return Err(IdeError::invalid("Model services changed. Reopen Settings and try again."));
+            return Err(IdeError::invalid("Provider settings changed. Reopen Settings and try again."));
         }
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
@@ -281,12 +281,12 @@ impl AiCatalog {
                 || !names.insert(service.name.trim().to_lowercase())
                 || service.models.iter().any(|m| !valid_id(&m.id) || !models.insert((&m.id, m.protocol)))
             {
-                return Err(IdeError::invalid("Invalid or duplicate model service or model"));
+                return Err(IdeError::invalid("Invalid or duplicate provider or model"));
             }
         }
         for (consumer, selection) in &self.bindings {
             if !self.resolve(selection).is_some_and(|model| accept(consumer, &model)) {
-                return Err(IdeError::invalid("Incompatible model service assignment"));
+                return Err(IdeError::invalid("Incompatible provider assignment"));
             }
         }
         self.write(store)?;

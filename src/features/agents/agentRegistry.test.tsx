@@ -742,7 +742,7 @@ describe("Built-in executable overrides", () => {
     } else expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("shares compatible model services on Apply without disturbing the agent environment", async () => {
+  it("shares compatible providers on Apply without disturbing the agent environment", async () => {
     const commands = new FakeCommands();
     commands.list = [{ ...claudeProvider("claude"), env: { EXTRA: "keep" } }];
     const service = {
@@ -779,7 +779,7 @@ describe("Built-in executable overrides", () => {
     const save = vi.fn(async (services: AiCatalog) => services);
     commands.modelServices = { load: async () => data, save, test: vi.fn(), testModel: vi.fn() };
     await openCommands(commands);
-    const picker = await screen.findByRole("button", { name: "Model service" });
+    const picker = await screen.findByRole("button", { name: "Provider" });
     fireEvent.click(picker);
     expect(screen.queryByRole("option", { name: /Other/ })).toBeNull();
     fireEvent.click(await screen.findByRole("option", { name: /Team/ }));

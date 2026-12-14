@@ -132,7 +132,7 @@ pub(crate) fn configure(service: &ResolvedModel, spec: &mut ProviderSpec) -> Ide
             put("OPENIDEA_OPENCODE_API_KEY", key);
             put("OPENCODE_CONFIG_CONTENT", &config.to_string());
         }
-        _ => return Err(IdeError::invalid("Unsupported model service")),
+        _ => return Err(IdeError::invalid("Unsupported provider")),
     }
     Ok(())
 }

@@ -139,11 +139,11 @@ Tasks are saved per project and survive restarts. When the agent supports resumi
 
 **Install CLI** shows the npm command for supported built-in agents before running it. The command runs as your user on the project host, which can be your computer, an SSH host, a WSL distribution, or a dev container. Node.js and npm must be available there. OpenIDEA installs the CLI into its own data directory without needing sudo and enables **Sign In…** once it finds the executable. For agents without **Install CLI**, use the agent vendor's installer on the project host.
 
-In **Settings › Agents › Model Services**, click **+** and choose a preset. For New API, paste the channel connection JSON or enter the gateway root and key manually. The preset adds `/v1` for OpenAI requests. For other services, enter the base URL shown below. Use HTTPS or local HTTP on the project host. **Advanced** sets protocol-specific path prefixes and the timeout for tests.
+In **Settings › Agents › Providers**, click **Add Provider** and choose a preset. For New API, paste the channel connection JSON or enter the gateway root and key manually. The preset adds `/v1` for OpenAI requests. For other providers, enter the base URL shown below. Use HTTPS or local HTTP on the project host. **Advanced** sets protocol-specific path prefixes and the timeout for tests.
 
-**Test Connection** lists models without sending a prompt. Pick an ID from the list or enter it manually, then click **Add model**. Choose each model’s protocol to match the service and CLI. A gateway can serve multiple protocols at one address. **Test model** asks for confirmation before sending a short prompt that may incur charges.
+**Test Connection** lists models without sending a prompt. Pick an ID from the list or enter it manually, then click **Add model**. Choose each model’s protocol to match the provider and CLI. A gateway can serve multiple protocols at one address. **Test model** asks for confirmation before sending a short prompt that may incur charges.
 
-Under **Agents › Coding Agents**, select an agent and choose the service and model under **Launch**. Only enabled models with compatible protocols appear. Claude Code can also map Opus, Sonnet and Haiku to different IDs on the same service.
+Under **Agents › Coding Agents**, select an agent and choose the provider and model under **Launch**. Only enabled models with compatible protocols appear. Claude Code can also map Opus, Sonnet and Haiku to different IDs from the same provider.
 
 | Agent       | Protocol                                                                        | Example base URL                                 |
 | ----------- | ------------------------------------------------------------------------------- | ------------------------------------------------ |
@@ -153,7 +153,7 @@ Under **Agents › Coding Agents**, select an agent and choose the service and m
 | Qwen Code   | OpenAI Chat Completions                                                         | `https://api.openai.com/v1`                      |
 | OpenCode    | OpenAI Chat Completions, OpenAI Responses or Anthropic Messages with an API key | `http://localhost:11434/v1` for Chat Completions |
 
-**Apply** saves services with the project host's agent credentials. Only compatible agents and their copies can select a service. Editing a shared service changes it for all linked agents. The CLI gets the key when launched, including on a machine you select for a task. Service settings take precedence over matching launch variables for new sessions. Explicit task model choices can override the default. Choose **Use agent settings** to disconnect one agent, or **Remove model service** to delete it for all agents.
+**Apply** saves provider settings with the project host's agent credentials. Only compatible agents and their copies can select a provider. Editing a shared provider changes it for all linked agents. The CLI gets the key when launched, including on a machine you select for a task. Provider settings take precedence over matching launch variables for new sessions. Explicit task model choices can override the default. Choose **Use agent settings** to disconnect one agent, or **Remove Provider** to delete it for all agents.
 
 For a built-in ACP agent launched directly, such as OMP, **Launch › Additional arguments** appends arguments to its existing launch command. Separate arguments with spaces and quote values that contain spaces. **Apply** saves the arguments for the next process launch; the command preview shows the saved result. **Reset additional arguments** clears just this field, leaving the executable, environment and any hand-written `args` in the agent file alone.
 
