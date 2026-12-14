@@ -10,7 +10,7 @@ import { isAbsolutePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { jvmModuleDir } from "@/platform/javaLaunch";
 import { djangoLabel, djangoTestsOf, hasDjangoTests } from "./djangoTypes";
-import { androidFileTest, inGradleModule } from "./gradleModuleTests";
+import { androidFileTest, androidTestUnavailable, inGradleModule } from "./gradleModuleTests";
 import { pythonTargets } from "./pythonTargets";
 import { systemPython } from "./pythonTypes";
 import { cypressSelection, isCypressComponentSpec } from "./testing/cypress";
@@ -414,6 +414,7 @@ export function testConfigFor(
       const dir = jvmModuleDir(relPath, configs);
       const android = androidFileTest(base, dir, relPath, content);
       if (android !== undefined) return android && derived(android, relPath, {});
+      if (androidTestUnavailable(dir, relPath)) return null;
       const module = inGradleModule(base, dir, relPath);
       return derived(module, relPath, { args: [...module.args, "--tests", `*${stem(relPath)}`] });
     }
