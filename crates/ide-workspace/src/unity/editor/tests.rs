@@ -1,9 +1,42 @@
 //! The client against a fake Editor: a socket that answers as the OpenIDEA package does.
 use super::*;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::AtomicUsize;
 
-/// The fakes take the place of this process (the port comes from its id): one test at a time.
+/// Two processes can share a port: one test at a time.
 static PORT: Mutex<()> = Mutex::new(());
+
+/// A process in Unity's place, alive until dropped.
+struct Unity(Child);
+
+impl Unity {
+    /// The process id gives the port, which another program may hold or Windows may reserve:
+    /// tries processes until the port is free.
+    fn start() -> Self {
+        let mut busy = Vec::new();
+        while busy.len() < 100 {
+            // Waits for its input to end.
+            let mut command = Command::new(if cfg!(windows) { "cmd" } else { "cat" });
+            let unity = Self(command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap());
+            if UdpSocket::bind((Ipv4Addr::LOCALHOST, port(unity.id()))).is_ok() {
+                return unity;
+            }
+            busy.push(unity);
+        }
+        panic!("no free port for a fake Unity Editor");
+    }
+
+    fn id(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Unity {
+    fn drop(&mut self) {
+        // Closes its input first.
+        _ = self.0.wait();
+    }
+}
 
 type Hook = Box<dyn Fn() + Send>;
 
@@ -138,9 +171,10 @@ fn connected(words: &str) -> UnityEditorState {
 #[test]
 fn follows_the_editor_and_sends_commands() {
     let _port = PORT.lock();
-    let me = std::process::id();
-    let root = project(me);
-    let fake = FakeEditor::start(me, root.path(), Some(""));
+    let unity = Unity::start();
+    let pid = unity.id();
+    let root = project(pid);
+    let fake = FakeEditor::start(pid, root.path(), Some(""));
     let opened = Opened::new(root.path());
     opened.wait_for(connected(""));
     // The event follows the state.
@@ -172,9 +206,10 @@ fn follows_the_editor_and_sends_commands() {
 #[test]
 fn leaves_another_projects_editor_on_the_same_port_alone() {
     let _port = PORT.lock();
-    let me = std::process::id();
-    let (root, other) = (project(me), project(me));
-    let fake = FakeEditor::start(me, other.path(), Some("playing"));
+    let unity = Unity::start();
+    let pid = unity.id();
+    let (root, other) = (project(pid), project(pid));
+    let fake = FakeEditor::start(pid, other.path(), Some("playing"));
     let opened = Opened::new(root.path());
     opened.wait_for(UnityEditorState::NotConnected);
     assert!(opened.editor.send(UnityCommand::Stop).is_err());
@@ -186,7 +221,7 @@ fn leaves_another_projects_editor_on_the_same_port_alone() {
 #[test]
 fn a_stale_instance_file_means_no_editor() {
     let _port = PORT.lock();
-    let mut child = std::process::Command::new(if cfg!(windows) { "hostname" } else { "true" }).spawn().unwrap();
+    let mut child = Command::new(if cfg!(windows) { "hostname" } else { "true" }).spawn().unwrap();
     let dead = child.id();
     child.wait().unwrap();
     drop(child);
@@ -204,31 +239,33 @@ fn a_stale_instance_file_means_no_editor() {
 #[test]
 fn an_editor_without_the_package_or_with_another_one_is_not_connected() {
     let _port = PORT.lock();
-    let me = std::process::id();
-    let root = project(me);
+    let unity = Unity::start();
+    let pid = unity.id();
+    let root = project(pid);
     // 1.0.0 and no package: nothing listens.
     let opened = Opened::new(root.path());
     opened.wait_for(UnityEditorState::NotConnected);
     assert!(opened.editor.send(UnityCommand::Play).is_err());
 
     // The Visual Studio Editor package knows ProjectPath but not State.
-    let fake = FakeEditor::start(me, root.path(), None);
+    let fake = FakeEditor::start(pid, root.path(), None);
     assert!(opened.editor.send(UnityCommand::Play).is_err());
     assert_eq!(opened.editor.follow(), UnityEditorState::NotConnected);
     assert_eq!(fake.commands(), []);
     drop(fake);
 
     // Updating the package connects without reopening the project.
-    let _fake = FakeEditor::start(me, root.path(), Some(""));
+    let _fake = FakeEditor::start(pid, root.path(), Some(""));
     opened.wait_for(connected(""));
 }
 
 #[test]
 fn reconnects_after_a_domain_reload_and_a_restart() {
     let _port = PORT.lock();
-    let me = std::process::id();
-    let root = project(me);
-    let fake = FakeEditor::start(me, root.path(), Some("playing"));
+    let unity = Unity::start();
+    let pid = unity.id();
+    let root = project(pid);
+    let fake = FakeEditor::start(pid, root.path(), Some("playing"));
     let opened = Opened::new(root.path());
     opened.wait_for(connected("playing"));
 
@@ -239,7 +276,7 @@ fn reconnects_after_a_domain_reload_and_a_restart() {
         opened.editor.refresh_soon();
     }
     std::thread::sleep(REFRESH_DELAY * 2);
-    let fake = FakeEditor::start(me, root.path(), Some("playing"));
+    let fake = FakeEditor::start(pid, root.path(), Some("playing"));
     opened.wait_for(connected("playing"));
     std::thread::sleep(POLL);
     assert_eq!(fake.commands(), [(REFRESH, String::new())]);
@@ -248,46 +285,35 @@ fn reconnects_after_a_domain_reload_and_a_restart() {
     drop(fake);
     std::fs::remove_file(root.path().join("Library/EditorInstance.json")).unwrap();
     opened.wait_for(UnityEditorState::NotRunning);
-    write_instance(root.path(), me);
-    let _fake = FakeEditor::start(me, root.path(), Some(""));
+    write_instance(root.path(), pid);
+    let _fake = FakeEditor::start(pid, root.path(), Some(""));
     opened.wait_for(connected(""));
 }
 
-#[cfg(unix)]
 #[test]
 fn two_projects_reach_their_own_editors() {
     let _port = PORT.lock();
-    let me = std::process::id();
-    let mut children = Vec::new();
-    let other = loop {
-        let child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
-        let pid = child.id();
-        children.push(child);
-        if port(pid) != port(me) {
-            break pid;
-        }
-    };
-    let (a, b) = (project(me), project(other));
-    let (editor_a, editor_b) =
-        (FakeEditor::start(me, a.path(), Some("playing")), FakeEditor::start(other, b.path(), Some("")));
+    let unity_a = Unity::start();
+    let a = project(unity_a.id());
+    let editor_a = FakeEditor::start(unity_a.id(), a.path(), Some("playing"));
+    let unity_b = Unity::start();
+    let b = project(unity_b.id());
+    let editor_b = FakeEditor::start(unity_b.id(), b.path(), Some(""));
     let (opened_a, opened_b) = (Opened::new(a.path()), Opened::new(b.path()));
     opened_a.wait_for(connected("playing"));
     opened_b.wait_for(connected(""));
     opened_a.editor.send(UnityCommand::Stop).unwrap();
     eventually(|| !editor_a.received.lock().is_empty(), || "Stop".into());
     assert_eq!(editor_b.commands(), []);
-    for mut child in children {
-        _ = child.kill();
-        _ = child.wait();
-    }
 }
 
 #[test]
 fn refreshes_for_saved_assets_only_and_stops_with_the_project() {
     let _port = PORT.lock();
-    let me = std::process::id();
-    let root = project(me);
-    let fake = FakeEditor::start(me, root.path(), Some(""));
+    let unity = Unity::start();
+    let pid = unity.id();
+    let root = project(pid);
+    let fake = FakeEditor::start(pid, root.path(), Some(""));
     let opened = Opened::new(root.path());
     opened.wait_for(connected(""));
     assert!(opened.editor.imports(&root.path().join("Assets/Scripts/Player.cs")));
@@ -315,9 +341,10 @@ fn refreshes_for_saved_assets_only_and_stops_with_the_project() {
 #[test]
 fn sends_nothing_once_the_project_closes_or_loses_trust_during_a_question() {
     let _port = PORT.lock();
-    let me = std::process::id();
-    let root = project(me);
-    let fake = FakeEditor::start(me, root.path(), Some(""));
+    let unity = Unity::start();
+    let pid = unity.id();
+    let root = project(pid);
+    let fake = FakeEditor::start(pid, root.path(), Some(""));
     for close in [true, false] {
         // Not followed: only `send` asks.
         let (trusted, closed) = (Arc::new(AtomicBool::new(true)), CancellationToken::new());
@@ -338,11 +365,12 @@ fn sends_nothing_once_the_project_closes_or_loses_trust_during_a_question() {
 #[test]
 fn follows_unity_projects_only() {
     let _port = PORT.lock();
-    let me = std::process::id();
+    let unity = Unity::start();
+    let pid = unity.id();
     let temp = tempfile::tempdir().unwrap();
     std::fs::create_dir(temp.path().join("Library")).unwrap();
-    write_instance(temp.path(), me);
-    let fake = FakeEditor::start(me, temp.path(), Some(""));
+    write_instance(temp.path(), pid);
+    let fake = FakeEditor::start(pid, temp.path(), Some(""));
     let opened = Opened::new(temp.path());
     assert!(opened.editor.send(UnityCommand::Play).is_err());
     assert_eq!(fake.datagrams.load(Ordering::Acquire), 0);

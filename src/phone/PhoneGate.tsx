@@ -9,7 +9,7 @@ import { listen } from "@tauri-apps/api/event";
 import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { groupProjects } from "@/platform/projectList";
-import { call, commands, type ProjectInfo, type RecentProject } from "@/platform/ipc";
+import { call, commands, onIdeEvent, type ProjectInfo, type RecentProject } from "@/platform/ipc";
 import { tx, useTx } from "@/platform/i18n";
 import { localGlobalSettings, parseRemoteLocation, targetName } from "@/platform/remote";
 import { Button, Icon, IconButton, Input, T } from "@/ui";
@@ -26,7 +26,6 @@ import {
   phoneStatus,
   routeToDesktop,
   phoneDisconnect,
-  takePhoneReconnect,
   type PhoneStatus,
   type PairedDesktop,
   type PhoneSession,
@@ -42,6 +41,8 @@ import {
   onPhoneProjectsChanged,
   openPhoneProject,
 } from "./project";
+import { recoverPhone } from "./recovery";
+import { usePhoneRecovery } from "./session";
 import styles from "./PhoneGate.module.css";
 
 type Screen =
@@ -68,6 +69,7 @@ export function PhoneGate({
     host ? phoneHostLabel(name) : (desktopsNow.current.find((d) => d.id === name)?.name ?? name);
   const [hosts, setHosts] = useState<string[]>([]);
   const attempt = useRef(0);
+  const recovery = useRef<ReturnType<typeof recoverPhone> | null>(null);
 
   const reach = async (name: string, host: boolean, path?: string): Promise<boolean> => {
     const id = ++attempt.current;
@@ -127,12 +129,7 @@ export function PhoneGate({
     let live = true;
     void phoneStatus().then((status) => {
       if (!live) return;
-      const reconnect = takePhoneReconnect(status);
-      const path = lastPhoneProject();
-      if (reconnect && path) {
-        updateHistory(status);
-        void reach(reconnect.name, reconnect.host, path);
-      } else chooseConnection(status);
+      chooseConnection(status);
     });
     return () => {
       live = false;
@@ -153,11 +150,29 @@ export function PhoneGate({
     );
   };
 
-  const lost = useEffectEvent(() => {
-    if (screen.kind === "connecting" || (screen.kind === "projects" && !screen.disconnected)) disconnect();
+  const lost = useEffectEvent((takenOver = false) => {
+    if (usePhoneRecovery.getState().current) {
+      recovery.current?.lost(takenOver);
+      return;
+    }
+    if (screen.kind === "connecting") return disconnect();
+    if (screen.kind !== "projects" || screen.disconnected) return;
+    const path = lastPhoneProject();
+    if (visible || !path || !useProject.getState().project) return disconnect();
+    attempt.current++;
+    recovery.current = recoverPhone(
+      screen.session,
+      path,
+      (session) => {
+        attempt.current++;
+        setScreen({ kind: "projects", session });
+      },
+      disconnect,
+      takenOver,
+    );
   });
   const resume = useEffectEvent(async () => {
-    if (document.hidden) return;
+    if (document.hidden || usePhoneRecovery.getState().current) return;
     if (!navigator.onLine) return lost();
     if (screen.kind !== "projects" || screen.disconnected) return;
     // Backgrounded webviews can miss the native event. Ignore a check from an older picker.
@@ -166,11 +181,17 @@ export function PhoneGate({
     if (id === attempt.current && !status.connected) lost();
   });
   useEffect(() => {
-    const off = listen("phone://disconnected", lost);
-    window.addEventListener("offline", lost);
+    const onLost = () => lost();
+    const off = listen("phone://disconnected", onLost);
+    const offRemote = onIdeEvent("remoteConnectionLost", (event) => {
+      if (useProject.getState().project) lost(event.takenOver);
+    });
+    window.addEventListener("offline", onLost);
     document.addEventListener("visibilitychange", resume);
     return () => {
-      window.removeEventListener("offline", lost);
+      offRemote();
+      recovery.current?.stop();
+      window.removeEventListener("offline", onLost);
       document.removeEventListener("visibilitychange", resume);
       void off.then((f) => f());
     };

@@ -1,10 +1,20 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useProject } from "@/platform/project";
-import { commands } from "@/platform/ipc";
-import { forgetPhoneProject } from "./project";
+import { commands, emitLocalIdeEvent } from "@/platform/ipc";
+import { usePhoneRecovery } from "./session";
+import { PhoneRecoveryBanner } from "./PhoneRecoveryBanner";
 import { PhoneGate } from "./PhoneGate";
-import { allowHost, phoneConnect, phoneDisconnect, phoneHostConnect, phoneHostForget, phoneStatus } from "./route";
+import {
+  allowHost,
+  phoneConnect,
+  phoneDisconnect,
+  phoneHostConnect,
+  phoneHostForget,
+  phoneStatus,
+  reopenOnPhone,
+  routeToDesktop,
+} from "./route";
 
 const events = vi.hoisted(() => new Map<string, () => void>());
 vi.mock("@tauri-apps/api/event", async (original) => ({
@@ -25,6 +35,7 @@ vi.mock("./route", async (original) => ({
   phoneHostConnect: vi.fn(),
   phoneHostForget: vi.fn(),
   routeToDesktop: vi.fn(),
+  reopenOnPhone: vi.fn(),
 }));
 
 const desktops = [
@@ -39,40 +50,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.clearAllMocks();
   sessionStorage.clear();
   useProject.setState({ project: null });
-});
-
-it("switches straight to the picker after reconnecting, even while the list is loading", async () => {
-  const path = "/work/app";
-  sessionStorage.setItem("openidea.phone.reconnect", "host:box");
-  sessionStorage.setItem("openidea.phone.project", path);
-  vi.mocked(phoneStatus).mockResolvedValue({ desktops: [], hosts: ["box"], connected: false });
-  vi.mocked(phoneHostConnect).mockResolvedValue({
-    id: "host",
-    desktop: "box",
-    host: true,
-    commands: [],
-    os: "linux",
-    home: "/",
-  });
-  const open = vi.spyOn(commands, "openProject").mockResolvedValue({
-    status: "ok",
-    data: { root: path, name: "app", displayName: "app", trusted: true, isGit: false, settings: {} as never },
-  });
-  const recent = vi.spyOn(commands, "recentProjects").mockReturnValue(new Promise(() => {}));
-  const onOpened = vi.fn(async () => rerender(gate(false)));
-  const gate = (visible: boolean) => <PhoneGate visible={visible} onOpened={onOpened} />;
-  const { rerender } = render(gate(true));
-  await waitFor(() => expect(onOpened).toHaveBeenCalledOnce());
-  forgetPhoneProject();
-  rerender(gate(true));
-  expect(recent).toHaveBeenCalledOnce();
-  expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
-  expect(screen.queryByText("Opening the project…")).toBeNull();
-  expect(open).toHaveBeenCalledExactlyOnceWith(path);
 });
 
 it("waits for a choice and connects only to the selected desktop even when names match", async () => {
@@ -205,8 +187,20 @@ it("refreshes connections and reports a host forget failure after disconnecting"
   expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(2);
 });
 
-async function pickProject() {
-  vi.mocked(phoneStatus).mockResolvedValue({ desktops, hosts: [], connected: false });
+async function pickProject(host = false) {
+  vi.mocked(phoneStatus).mockResolvedValue({
+    desktops: host ? [] : desktops,
+    hosts: host ? ["box"] : [],
+    connected: false,
+  });
+  vi.mocked(phoneHostConnect).mockResolvedValue({
+    id: "host",
+    desktop: "box",
+    host: true,
+    commands: [],
+    os: "linux",
+    home: "/",
+  });
   vi.mocked(phoneConnect).mockResolvedValue({
     id: "first-id",
     desktop: "Laptop",
@@ -228,38 +222,134 @@ async function pickProject() {
     settings: {} as never,
   };
   const open = vi.spyOn(commands, "openProject").mockResolvedValue({ status: "ok", data });
+  vi.mocked(reopenOnPhone).mockResolvedValue(data);
   function App() {
     const visible = useProject((s) => !s.project);
     return <PhoneGate visible={visible} onOpened={async (project) => useProject.setState({ project })} />;
   }
-  render(<App />);
+  render(
+    <>
+      <App />
+      <PhoneRecoveryBanner />
+    </>,
+  );
   fireEvent.click((await screen.findAllByRole("button", { name: "Connect" }))[0]!);
   await screen.findByText("app");
   return { open, data };
 }
 
-it.each(["offline", "disconnected", "resume"])(
-  "returns to a usable picker on %s without reopening the project",
+it.each(["offline", "disconnected", "resume", "host"])(
+  "restores the same mounted project on %s without opening the picker",
   async (loss) => {
-    const { open } = await pickProject();
+    const { open, data } = await pickProject(loss === "host");
     fireEvent.click(screen.getByText("app"));
-    await waitFor(() => expect(useProject.getState().project).toBeTruthy());
+    await waitFor(() => expect(useProject.getState().project).toBe(data));
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(loss !== "offline");
     await act(async () => {
       if (loss === "offline") window.dispatchEvent(new Event("offline"));
       if (loss === "disconnected") events.get("phone://disconnected")!();
       if (loss === "resume") document.dispatchEvent(new Event("visibilitychange"));
+      if (loss === "host") emitLocalIdeEvent({ type: "remoteConnectionLost", host: "box", takenOver: false });
     });
-    expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
-    expect(sessionStorage.getItem("openidea.phone.project")).toBeNull();
-    expect(screen.getByText("other")).toBeTruthy();
+    if (loss === "offline") {
+      expect(usePhoneRecovery.getState().current?.phase).toBe("silent");
+      expect(phoneConnect).toHaveBeenCalledOnce();
+      online.mockReturnValue(true);
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+      });
+    }
+    expect(usePhoneRecovery.getState().current).toBeNull();
+    expect(useProject.getState().project).toBe(data);
+    expect(sessionStorage.getItem("openidea.phone.project")).toBe("/work/app");
     expect(phoneDisconnect).toHaveBeenCalledOnce();
     expect(open).toHaveBeenCalledOnce();
-    expect(phoneConnect).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole("button", { name: "Connections" }));
-    fireEvent.click(screen.getAllByRole("button", { name: "Connect" })[1]!);
-    expect(phoneConnect).toHaveBeenLastCalledWith("other-id");
+    expect(loss === "host" ? phoneHostConnect : phoneConnect).toHaveBeenCalledTimes(2);
+    expect(reopenOnPhone).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ host: loss === "host" }),
+      "/work/app",
+    );
   },
 );
+
+it("retries a transient connection failure and refuses to route a different project", async () => {
+  const { data } = await pickProject();
+  fireEvent.click(screen.getByText("app"));
+  await waitFor(() => expect(useProject.getState().project).toBe(data));
+  vi.useFakeTimers();
+  vi.mocked(phoneConnect).mockRejectedValueOnce(new Error("unreachable"));
+  vi.mocked(reopenOnPhone).mockResolvedValueOnce({ ...data, root: "/work/other" });
+  await act(async () => events.get("phone://disconnected")!());
+  expect(phoneConnect).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(phoneConnect).toHaveBeenCalledTimes(3);
+  expect(usePhoneRecovery.getState().current?.phase).toBe("failed");
+  expect(useProject.getState().project).toBe(data);
+  expect(routeToDesktop).toHaveBeenCalledOnce();
+});
+
+it("does not automatically take back a remote session from another window", async () => {
+  const { data } = await pickProject(true);
+  fireEvent.click(screen.getByText("app"));
+  await waitFor(() => expect(useProject.getState().project).toBe(data));
+  await act(async () => {
+    emitLocalIdeEvent({ type: "remoteConnectionLost", host: "box", takenOver: true });
+  });
+  fireEvent(window, new Event("online"));
+  expect(phoneHostConnect).toHaveBeenCalledOnce();
+  expect(screen.getByText("Retry")).toBeTruthy();
+  expect(useProject.getState().project).toBe(data);
+});
+
+it("offers a nonblocking hint, switch and retry as an outage continues", async () => {
+  const { data } = await pickProject();
+  fireEvent.click(screen.getByText("app"));
+  await waitFor(() => expect(useProject.getState().project).toBe(data));
+  vi.useFakeTimers();
+  const tick = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  vi.mocked(phoneConnect).mockReturnValueOnce(new Promise(() => {}));
+  act(() => events.get("phone://disconnected")!());
+  await tick(1999);
+  expect(screen.queryByRole("status")).toBeNull();
+  await tick(1);
+  expect(screen.getByText("Reconnecting…")).toBeTruthy();
+  expect(screen.queryByText("Switch Project…")).toBeNull();
+  await tick(13000);
+  expect(screen.getByText("Switch Project…")).toBeTruthy();
+  await tick(15000);
+  expect(screen.getByText("Retry")).toBeTruthy();
+  expect(useProject.getState().project).toBe(data);
+  await act(async () => usePhoneRecovery.getState().current!.retry());
+  expect(usePhoneRecovery.getState().current).toBeNull();
+  expect(useProject.getState().project).toBe(data);
+  expect(reopenOnPhone).toHaveBeenCalledOnce();
+});
+
+it("ignores a late reopen once the user leaves recovery and picks another project", async () => {
+  const { open, data } = await pickProject();
+  fireEvent.click(screen.getByText("app"));
+  await waitFor(() => expect(useProject.getState().project).toBe(data));
+  let finish!: () => void;
+  vi.mocked(reopenOnPhone).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve(data);
+    }),
+  );
+  await act(async () => events.get("phone://disconnected")!());
+  act(() => usePhoneRecovery.getState().current!.leave());
+  expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
+  open.mockResolvedValueOnce({ status: "ok", data: { ...data, root: "/work/other" } });
+  fireEvent.click(screen.getByText("other"));
+  await waitFor(() => expect(useProject.getState().project?.root).toBe("/work/other"));
+  await act(async () => finish());
+  expect(useProject.getState().project?.root).toBe("/work/other");
+  expect(usePhoneRecovery.getState().current).toBeNull();
+});
 
 it("ignores an open that finishes after going offline and lets the user choose another project", async () => {
   const { open, data } = await pickProject();

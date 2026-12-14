@@ -33,6 +33,25 @@ function Harness({ onClose }: { onClose?: (r: string) => void }) {
 }
 
 describe("Popup", () => {
+  it("skips a disabled autofocus control", () => {
+    render(
+      <Popup open anchor={{ x: 0, y: 0 }} onClose={() => {}}>
+        <input disabled data-autofocus />
+        <button data-autofocus>Choose</button>
+      </Popup>,
+    );
+    expect(document.activeElement).toBe(screen.getByText("Choose"));
+  });
+
+  it("keeps focus inside when the requested target cannot take focus", () => {
+    render(
+      <Popup open anchor={{ x: 0, y: 0 }} onClose={() => {}}>
+        <div data-autofocus />
+      </Popup>,
+    );
+    expect(document.activeElement).toBe(screen.getByRole("dialog"));
+  });
+
   it("closes on Escape, publishes popupOpen and restores focus", () => {
     const onClose = vi.fn();
     const anchorFocus = document.createElement("button");

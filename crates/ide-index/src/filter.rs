@@ -241,6 +241,33 @@ impl PathFilter {
         (self.include_root && path.starts_with(&self.root)).then_some((self.root.as_path(), None))
     }
 
+    /// The display paths and folders of the content roots strictly below `dir`, which its walk skips.
+    pub(crate) fn roots_below<'a>(&'a self, dir: &'a Path) -> impl Iterator<Item = (&'a str, &'a Path)> {
+        self.extra
+            .iter()
+            .filter(move |e| e.path != dir && e.path.starts_with(dir))
+            .map(|e| (e.name.as_str(), e.path.as_path()))
+    }
+
+    /// Whether files of another root can be displayed below `rel`, the display path of `dir`, or
+    /// other folders share it (lossy non-UTF-8 names): the index's per-folder counts then mix them.
+    pub(crate) fn display_shared(&self, dir: &Path, rel: &str) -> bool {
+        if rel.contains('\u{fffd}') {
+            return true;
+        }
+        let first = rel.split('/').next().unwrap_or_default();
+        if self.include_root {
+            return !dir.starts_with(&self.root)
+                || self.extra.iter().any(|e| !e.path.starts_with(&self.root) && e.name == first);
+        }
+        self.extra.iter().any(|e| !dir.starts_with(&e.path) && e.name == first)
+    }
+
+    /// The root `path` is walked with.
+    pub(crate) fn root_of(&self, path: &Path) -> Option<&Path> {
+        self.base_of(path).map(|(base, _)| base)
+    }
+
     /// Whether `path` is (at or) below one of the roots.
     pub(crate) fn contains(&self, path: &Path) -> bool {
         self.base_of(path).is_some()
@@ -380,12 +407,18 @@ impl PathFilter {
     /// All indexable files at or below `dir`, walked in parallel.
     /// Stops early (returning what was found so far) once `cancel` is set.
     pub(crate) fn walk(&self, dir: &Path, cancel: &AtomicBool) -> Vec<Found> {
+        self.walk_to(dir, None, cancel).0
+    }
+
+    /// [`Self::walk`], and whether it read every entry: after an unreadable entry or a
+    /// cancellation, files missing from it may still be on disk.
+    pub(crate) fn walk_checked(&self, dir: &Path, cancel: &AtomicBool) -> (Vec<Found>, bool) {
         self.walk_to(dir, None, cancel)
     }
 
     /// The indexable files directly in `dir`, classified by the same rules as [`Self::walk`].
     pub(crate) fn list_dir(&self, dir: &Path) -> Vec<Found> {
-        self.walk_to(dir, Some(1), &AtomicBool::new(false))
+        self.walk_to(dir, Some(1), &AtomicBool::new(false)).0
     }
 
     /// The files `keep` accepts directly in each of `dirs`, classified as [`Self::list_dir`] does.
@@ -445,21 +478,31 @@ impl PathFilter {
             .expect("one content root")
     }
 
-    fn walk_to(&self, dir: &Path, max_depth: Option<usize>, cancel: &AtomicBool) -> Vec<Found> {
-        let Some(mut builder) = self.walker(dir) else { return Vec::new() };
-        let Some((root, _)) = self.base_of(dir) else { return Vec::new() };
+    /// The files found, and whether every entry below `dir` was read.
+    fn walk_to(&self, dir: &Path, max_depth: Option<usize>, cancel: &AtomicBool) -> (Vec<Found>, bool) {
+        let Some(mut builder) = self.walker(dir) else { return (Vec::new(), true) };
+        let Some((root, _)) = self.base_of(dir) else { return (Vec::new(), true) };
         let matcher = Self::matcher(root);
         let (tx, rx) = mpsc::channel::<Vec<Found>>();
+        let incomplete = AtomicBool::new(false);
         builder.max_depth(max_depth).build_parallel().run(|| {
             let mut matcher = matcher.clone();
             let mut batch = Batch { tx: tx.clone(), items: Vec::with_capacity(256) };
+            let incomplete = &incomplete;
             Box::new(move |entry| {
                 if cancel.load(Ordering::Relaxed) {
+                    incomplete.store(true, Ordering::Relaxed);
                     return WalkState::Quit;
                 }
-                let Ok(entry) = entry else { return WalkState::Continue };
-                if entry.file_type().is_some_and(|t| t.is_file())
-                    && let Ok(meta) = entry.metadata()
+                let Ok(entry) = entry else {
+                    incomplete.store(true, Ordering::Relaxed);
+                    return WalkState::Continue;
+                };
+                let meta = entry.file_type().is_some_and(|t| t.is_file()).then(|| entry.metadata());
+                if matches!(meta, Some(Err(_))) {
+                    incomplete.store(true, Ordering::Relaxed);
+                }
+                if let Some(Ok(meta)) = meta
                     && let Ok(rel) = entry.path().strip_prefix(root)
                 {
                     let ignored = matcher.matched(rel, false).is_ignore();
@@ -477,7 +520,8 @@ impl PathFilter {
             })
         });
         drop(tx);
-        rx.into_iter().flatten().collect()
+        let found = rx.into_iter().flatten().collect();
+        (found, !incomplete.into_inner())
     }
 }
 
