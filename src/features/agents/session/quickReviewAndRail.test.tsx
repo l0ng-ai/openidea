@@ -154,10 +154,9 @@ describe("Stream TurnRail", () => {
     fireEvent.mouseEnter(nav);
     const dialog = await screen.findByRole("dialog", { name: "Conversation turns" });
     expect(within(dialog).getByRole("option", { name: "#1 First question" })).toBeVisible();
-    expect(within(dialog).getByRole("option", { name: "#3 Third question" })).toHaveAttribute(
-      "aria-current",
-      "location",
-    );
+    const activeOption = within(dialog).getByRole("option", { name: "#3 Third question" });
+    expect(activeOption).toHaveAttribute("aria-current", "location");
+    expect(activeOption).toHaveAttribute("aria-selected", "false");
     fireEvent.mouseLeave(nav);
     await new Promise((resolve) => setTimeout(resolve, 260));
     expect(screen.queryByRole("dialog", { name: "Conversation turns" })).not.toBeInTheDocument();
