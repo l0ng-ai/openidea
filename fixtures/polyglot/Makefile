@@ -13,7 +13,7 @@ worker:
 
 test:
 	cd api && go test ./...
-	python3 -m pytest worker
+	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest worker
 
 clean:
 	rm -rf bin
