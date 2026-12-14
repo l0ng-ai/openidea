@@ -298,10 +298,17 @@ impl ide_jsonrpc::Handler for DiscoveryUpdates {
 
 /// ACP v1 does not give expired session ids their own error code. OMP reports a
 /// generic `Internal error` and names the missing session in `data.details`.
+/// ACP also reports RESOURCE_NOT_FOUND (-32002) for a `session/resume` of a session
+/// the agent never persisted (an ephemeral discovery probe).
 pub(crate) fn session_gone(error: &ide_jsonrpc::RpcError) -> bool {
     let ide_jsonrpc::RpcError::Server { code, message, data } = error else {
         return false;
     };
+    // ACP RESOURCE_NOT_FOUND: claude-agent-acp answers -32002 "Resource not found" for a
+    // session that was never persisted (openidea#10140).
+    if *code == ide_jsonrpc::codes::RESOURCE_NOT_FOUND && message.to_ascii_lowercase().contains("resource not found") {
+        return true;
+    }
     if !matches!(*code, ide_jsonrpc::codes::INVALID_PARAMS | ide_jsonrpc::codes::INTERNAL_ERROR) {
         return false;
     }

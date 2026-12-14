@@ -203,6 +203,9 @@ pub mod codes {
     pub const CONTENT_MODIFIED: i64 = -32801;
     /// LSP `RequestCancelled`.
     pub const REQUEST_CANCELLED: i64 = -32800;
+    /// ACP: `session/resume` of a session the agent never persisted (Zed agent-client-protocol
+    /// maps SessionNotFoundError here). Not part of the JSON-RPC spec's reserved ranges.
+    pub const RESOURCE_NOT_FOUND: i64 = -32002;
 }
 
 /// Handles messages initiated by the remote side.

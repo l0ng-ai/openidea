@@ -96,6 +96,10 @@ fn session_gone_matches_missing_session_ids_in_message_and_data_details() {
         (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "details": "ACP session not found: s1" })), true),
         (codes::INVALID_PARAMS, "Invalid params", Some(json!({ "details": "Unknown session s1" })), true),
         (codes::INTERNAL_ERROR, "Internal error", Some(json!("ACP session not found: s1")), true),
+        // ACP RESOURCE_NOT_FOUND: claude-agent-acp answers -32002 "Resource not found" for a
+        // session that was never persisted (openidea#10140).
+        (codes::RESOURCE_NOT_FOUND, "Resource not found", Some(json!({ "sessionId": "a128b16f-..." })), true),
+        (codes::RESOURCE_NOT_FOUND, "Resource not found", None, true),
         (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "errorName": "SessionNotFoundError" })), false),
         (codes::INTERNAL_ERROR, "Internal error: handler panicked", None, false),
         (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "details": "Model catalog is empty" })), false),
