@@ -122,6 +122,8 @@
   margin: var(--space-2);
 }
 :global(:root[data-form-factor="phone"]) .inner {
+  /* Let long lists scroll instead of shrinking rows below their metadata. */
+  display: block;
   flex: 1;
   min-height: 0;
   overflow: auto;
