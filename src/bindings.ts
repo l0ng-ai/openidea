@@ -1050,6 +1050,11 @@ export const commands = {
 	 */
 	fsDelete: (path: string, permanently: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("fs_delete", { path, permanently })),
 	/**
+	 *  Deletes in selection order. Each attempted path returns null on success or its own error.
+	 *  Cancellation leaves the unattempted suffix out of the reply.
+	 */
+	fsDeleteMany: (paths: string[], permanently: boolean, request: RequestId) => typedError<(IdeError | null)[], IdeError>(__TAURI_INVOKE("fs_delete_many", { paths, permanently, request })),
+	/**
 	 *  Moves an item to the Trash (`permanently`: deletes it) and returns the snapshot for Project
 	 *  View Undo.
 	 */
