@@ -86,6 +86,7 @@ struct AppInfo {
     config_dir: IpcPath,
     data_dir: IpcPath,
     wayland: bool,
+    webkit_version: Option<String>,
     window_buttons: ide_core::platform::WindowButtonLayout,
 }
 
@@ -173,6 +174,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
             config_dir: c.host.config_dir.clone().into(),
             data_dir: c.host.data_dir.clone().into(),
             wayland: false,
+            webkit_version: None,
             window_buttons: ide_core::platform::WindowButtonLayout { left: vec![], right: vec![] },
         })
     });

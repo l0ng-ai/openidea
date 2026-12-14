@@ -6027,6 +6027,8 @@ export type AppInfo = {
 	dataDir: IpcPath,
 	/**  Linux on a Wayland display: GTK draws the frameless windows' shadow and resize edges. */
 	wayland: boolean,
+	/**  Linux: the WebKitGTK release the app runs against (`major.minor.micro`). */
+	webkitVersion: string | null,
 	/**  Caption buttons of the frameless title bar: the desktop's layout on Linux. */
 	windowButtons: WindowButtonLayout,
 };
