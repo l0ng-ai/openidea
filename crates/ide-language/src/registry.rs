@@ -113,7 +113,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("wgsl", include_str!("../../../languages/wgsl.toml")),
     ("xcconfig", include_str!("../../../languages/xcconfig.toml")),
     ("xml", include_str!("../../../languages/xml.toml")),
-    ("unity-yaml", include_str!("../../../languages/unityyaml.toml")),
+    ("unity-yaml", include_str!("../../../languages/unity-yaml.toml")),
     ("yaml", include_str!("../../../languages/yaml.toml")),
     ("zig", include_str!("../../../languages/zig.toml")),
 ];
