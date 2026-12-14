@@ -250,6 +250,8 @@ export const inlineBlameTheme = {
     fontWeight: "var(--git-blame-author-bold, inherit)",
     fontStyle: "var(--git-blame-author-italic, inherit)",
     textDecoration: "var(--git-blame-author-effect, none)",
+    // WebKit takes a decoration with a style or colour only through the prefixed property.
+    WebkitTextDecoration: "var(--git-blame-author-effect, none)",
   },
   ".cm-vcs-inline-blame-date": {
     color: "var(--git-blame-date, var(--fg-inlay))",
@@ -257,6 +259,7 @@ export const inlineBlameTheme = {
     fontWeight: "var(--git-blame-date-bold, inherit)",
     fontStyle: "var(--git-blame-date-italic, inherit)",
     textDecoration: "var(--git-blame-date-effect, none)",
+    WebkitTextDecoration: "var(--git-blame-date-effect, none)",
   },
   ".cm-vcs-inline-blame-subject": {
     color: "var(--git-blame-subject, var(--fg-inlay))",
@@ -264,6 +267,7 @@ export const inlineBlameTheme = {
     fontWeight: "var(--git-blame-subject-bold, inherit)",
     fontStyle: "var(--git-blame-subject-italic, inherit)",
     textDecoration: "var(--git-blame-subject-effect, none)",
+    WebkitTextDecoration: "var(--git-blame-subject-effect, none)",
   },
   ".cm-vcs-inline-blame-issue": {
     color: "var(--git-blame-issue, var(--fg-inlay))",
@@ -271,6 +275,7 @@ export const inlineBlameTheme = {
     fontWeight: "var(--git-blame-issue-bold, inherit)",
     fontStyle: "var(--git-blame-issue-italic, inherit)",
     textDecoration: "var(--git-blame-issue-effect, none)",
+    WebkitTextDecoration: "var(--git-blame-issue-effect, none)",
   },
   // An empty line has no code to separate from: the label sits at the line start, so the
   // caret stays at column 0 instead of jumping past the gap (`stepPastLineEnd` sets left:0).
