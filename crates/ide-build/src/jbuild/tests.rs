@@ -888,6 +888,31 @@ fn javac_options_follow_the_compiler_configuration() {
 }
 
 #[test]
+fn javac_options_join_annotation_processor_arguments() {
+    // javac's -A option is adjacent (`-Akey=value`): a value in a separate argument is read
+    // as a source file name and fails the build. maven-compiler-plugin joins the map form
+    // like this, so a POM that compiles with `mvn compile` must compile here too (#10063).
+    let set = SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(CompilerConfig {
+            compiler_arguments: [
+                ("AmoduleName".to_owned(), Some("testcenter-framework".to_owned())),
+                ("Xlint:all".to_owned(), Some("v".to_owned())),
+            ]
+            .into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let args = javac_options(&set, &[], Path::new("/gen"), Some(21));
+    assert!(args.iter().any(|a| a == "-AmoduleName=testcenter-framework"), "{args:?}");
+    assert!(!args.iter().any(|a| a == "-AmoduleName" || a == "testcenter-framework"), "{args:?}");
+    // Other map-form arguments stay two arguments, as maven-compiler-plugin passes them.
+    let key = args.iter().position(|a| a == "-Xlint:all").expect("-Xlint:all");
+    assert_eq!(args.get(key + 1).map(String::as_str), Some("v"), "{args:?}");
+}
+
+#[test]
 fn javac_options_keep_class_path_processors_running_on_jdk_23() {
     let set = |release: Option<&str>, proc: Option<&str>, processor_path: Option<Vec<PathBuf>>| SourceSet {
         output: PathBuf::from("/o"),
