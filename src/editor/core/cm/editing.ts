@@ -1316,24 +1316,26 @@ interface CaseEdit {
   insert: string;
 }
 
-/**
- * Apply each case edit once and map the selections together. The callback must return
- * edits in document order, with no overlap except for identical ranges.
- */
-function changeCase(view: EditorView, edit: (range: SelectionRange, index: number) => CaseEdit | null): boolean {
-  const { state } = view;
+/** A caret's word can overlap another caret's word or part of a selection. Merge before converting. */
+function caseTargets(state: EditorState, expand: (pos: number) => SelectionRange | null): EditorSelection {
+  const ranges = state.selection.ranges.map((r) => (r.empty ? (expand(r.head) ?? r) : r));
+  return EditorSelection.create(ranges, state.selection.mainIndex);
+}
+
+function changeCase(
+  view: EditorView,
+  targets: EditorSelection,
+  edit: (range: SelectionRange) => CaseEdit | null,
+): boolean {
   const edits: CaseEdit[] = [];
-  const ranges = state.selection.ranges.map((r, i) => {
-    const change = edit(r, i);
-    if (!change) return r;
-    // CodeMirror orders selections by position, so carets targeting the same word are consecutive.
-    const last = edits.at(-1);
-    if (last?.from !== change.from || last.to !== change.to) edits.push(change);
-    return r.empty ? EditorSelection.range(change.from, change.to) : r;
-  });
+  for (const range of targets.ranges) {
+    if (range.empty) continue;
+    const change = edit(range);
+    if (change) edits.push(change);
+  }
   if (!edits.length) return false;
-  const changes = state.changes(edits);
-  const selection = EditorSelection.create(ranges, state.selection.mainIndex).map(changes);
+  const changes = view.state.changes(edits);
+  const selection = targets.map(changes);
   view.dispatch({ changes, selection, userEvent: "input.case" });
   return true;
 }
@@ -1345,12 +1347,9 @@ function changeCase(view: EditorView, edit: (range: SelectionRange, index: numbe
 export const toggleCase: Command = (view) => {
   const { state } = view;
   if (state.readOnly) return false;
-  const targets = state.selection.ranges.map((r) => (r.empty ? state.wordAt(r.head) : r));
-  const lower = targets.some((t) => t && state.sliceDoc(t.from, t.to) !== state.sliceDoc(t.from, t.to).toLowerCase());
-  return changeCase(view, (_, i) => {
-    const t = targets[i];
-    return t ? { from: t.from, to: t.to, insert: caseOf(state, t.from, t.to, lower) } : null;
-  });
+  const targets = caseTargets(state, (pos) => state.wordAt(pos));
+  const lower = targets.ranges.some((t) => state.sliceDoc(t.from, t.to) !== state.sliceDoc(t.from, t.to).toLowerCase());
+  return changeCase(view, targets, ({ from, to }) => ({ from, to, insert: caseOf(state, from, to, lower) }));
 };
 
 const NAME_CHAR = /[\p{L}\p{N}_$-]/u;
@@ -1380,16 +1379,20 @@ export const cycleCase = (
     while (char(to)) to++;
     return { from, to };
   };
-  return changeCase(view, (r) => {
-    const name = r.empty ? nameAt(r.head) : r;
-    if (!name) return null;
+  const edit = (name: { from: number; to: number }) => {
     const span = wordSpan(state.sliceDoc(name.from, name.to));
     if (!span) return null;
     const from = name.from + span.from;
     const to = name.from + span.to;
     const insert = cycleIdentifierCase(state.sliceDoc(from, to), enabled);
     return insert === null ? null : { from, to, insert };
+  };
+  const targets = caseTargets(state, (pos) => {
+    const name = nameAt(pos);
+    const change = name && edit(name);
+    return change && EditorSelection.range(change.from, change.to);
   });
+  return changeCase(view, targets, edit);
 };
 
 export const transpose: Command = (view) => {

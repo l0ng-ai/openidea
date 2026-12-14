@@ -305,6 +305,14 @@ describe("toggle case", () => {
     toggleCase(v);
     expect(v.state.doc.toString()).toBe("abc def");
   });
+
+  it("toggles the union when a caret's word overlaps a selection", () => {
+    const v = make("h|e[llo wo]rld", history());
+    toggleCase(v);
+    expect(show(v)).toBe("[HELLO WO]rld");
+    expect(undo(v)).toBe(true);
+    expect(show(v)).toBe("h|e[llo wo]rld");
+  });
 });
 
 describe("cycle case", () => {
@@ -350,6 +358,12 @@ describe("cycle case", () => {
     const v = make("f|oo|_bar a|-name");
     cycleCase(v);
     expect(show(v)).toBe("[FOO_BAR] [aName]");
+  });
+
+  it("cycles an identifier once when a selection is inside a caret's identifier", () => {
+    const v = make("[fo]o_b|ar");
+    cycleCase(v);
+    expect(show(v)).toBe("[FOO_BAR]");
   });
 
   it("moves each caret to the next style", () => {
