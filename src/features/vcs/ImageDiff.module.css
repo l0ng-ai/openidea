@@ -19,6 +19,9 @@
   background: var(--bg-toolbar-selected, var(--bg-tree-selected));
   color: var(--fg-strong);
 }
+.modes > button {
+  min-height: var(--h-control);
+}
 .separator {
   height: 16px;
   border-inline-start: 1px solid var(--border-strong);

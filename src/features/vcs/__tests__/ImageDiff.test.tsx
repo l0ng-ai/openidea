@@ -110,23 +110,35 @@ it("refreshes for successive edits in an SVG staging editor opened after the ima
   }
 });
 
-it("remembers Highlight changed pixels for the next image diff", async () => {
+it("remembers the comparison mode for the next image diff", async () => {
   const size = { width: 1, height: 1 };
   const ready: ImageFrame = { kind: "ready", image: new Image(), intrinsic: size, size };
   vi.mocked(loadImageFrames).mockResolvedValue([ready, ready]);
-  const highlight = () => screen.getByRole("button", { name: "Highlight changed pixels" });
+  const modeButton = (name: string) => screen.getByRole("radio", { name });
   const first = render(<ImageDiff data={data} />);
-  await waitFor(() => expect(highlight()).toBeEnabled());
-  expect(highlight()).toHaveAttribute("aria-pressed", "false");
-  fireEvent.click(highlight());
+  await waitFor(() => expect(modeButton("Difference")).toBeEnabled());
+  expect(modeButton("Side by side")).toHaveAttribute("aria-checked", "true");
+  fireEvent.click(modeButton("Difference"));
+  expect(await screen.findByRole("region", { name: "Changed pixels" })).toBeInTheDocument();
   first.unmount();
 
   const second = render(<ImageDiff data={data} />);
-  expect(highlight()).toHaveAttribute("aria-pressed", "true");
+  expect(modeButton("Difference")).toHaveAttribute("aria-checked", "true");
   expect(await screen.findByRole("region", { name: "Changed pixels" })).toBeInTheDocument();
-  fireEvent.click(highlight());
+  fireEvent.click(modeButton("Side by side"));
+  expect(screen.queryByRole("region", { name: "Changed pixels" })).not.toBeInTheDocument();
   second.unmount();
 
   render(<ImageDiff data={data} />);
-  expect(highlight()).toHaveAttribute("aria-pressed", "false");
+  expect(modeButton("Side by side")).toHaveAttribute("aria-checked", "true");
+});
+
+it("opens a saved Highlight changed pixels in Difference", async () => {
+  const size = { width: 1, height: 1 };
+  const ready: ImageFrame = { kind: "ready", image: new Image(), intrinsic: size, size };
+  vi.mocked(loadImageFrames).mockResolvedValue([ready, ready]);
+  localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ imageHighlight: true }));
+  render(<ImageDiff data={data} />);
+  expect(screen.getByRole("radio", { name: "Difference" })).toHaveAttribute("aria-checked", "true");
+  expect(await screen.findByRole("region", { name: "Changed pixels" })).toBeInTheDocument();
 });

@@ -4,15 +4,30 @@ import { onEditorEvent } from "@/editor/api";
 import { isSvgPath } from "@/features/viewers/fileKinds";
 import { useForwardFocus } from "@/features/viewers/forwardFocus";
 import { useT, useTx } from "@/platform/i18n";
-import { Button, IconButton, Select, T } from "@/ui";
+import { Button, IconButton, SegmentedControl, Select, T } from "@/ui";
 import { useEditorDocuments } from "@/workbench/contributions";
 import { emptyStagedStatus, stagedDiffPath, stagedDocumentAtPath } from "./stagedDocument";
 import { sideFile, sideLabel, type DiffData } from "./diffInput";
-import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
+import { IMAGE_DIFF_MODES, loadDiffOptions, saveDiffOptions, type ImageDiffMode } from "./diffOptions";
 import { loadImageFrames, type ImageFrame } from "./imageDiffFrames";
 import { canComparePixels, imageBounds, paintPixelDifference, type ImageSize } from "./imagePixels";
 import { useVcs } from "./store";
 import styles from "./ImageDiff.module.css";
+
+/**
+ * The comparison modes the picker offers.
+ */
+const OFFERED_MODES = IMAGE_DIFF_MODES.filter(
+  (option) => option.value === "sideBySide" || option.value === "difference",
+);
+
+/**
+ * The remembered mode, or Side by side when the picker doesn't offer it.
+ */
+function initialMode(): ImageDiffMode {
+  const stored = loadDiffOptions().imageMode;
+  return OFFERED_MODES.some((option) => option.value === stored) ? stored : "sideBySide";
+}
 
 function frameSize(frame: ImageFrame) {
   return frame.kind === "ready" ? [frame.size] : [];
@@ -156,7 +171,7 @@ export function ImageDiff({
   }, [request]);
   const frames = loaded?.request === request ? loaded.frames : undefined;
   const labels = sides.map((side) => tx(sideLabel(side)));
-  const [highlight, setHighlight] = useState(() => loadDiffOptions().imageMode === "difference");
+  const [mode, setMode] = useState(initialMode);
   const [fit, setFit] = useState(true);
   const [pair, setPair] = useState("0-1");
   const pairs: readonly (readonly [number, number])[] = middle
@@ -167,6 +182,7 @@ export function ImageDiff({
       ]
     : [[0, 1]];
   const selected = pairs.find((p) => p.join("-") === pair) ?? pairs[0]!;
+  const highlight = mode === "difference";
   const visible = highlight ? selected : sides.map((_, i) => i);
   const bounds = imageBounds(visible.flatMap((i) => (frames?.[i] ? frameSize(frames[i]!) : [])));
   const hasImage = frames?.some((frame) => frame.kind === "ready");
@@ -174,20 +190,21 @@ export function ImageDiff({
   return (
     <div ref={forwardFocus ? root : undefined} tabIndex={-1} className={styles.root}>
       <div role="toolbar" aria-label={tx("Image diff")} className={styles.toolbar}>
-        <Button
-          size="small"
-          variant="ghost"
-          aria-pressed={highlight}
-          disabled={!hasImage && !highlight}
-          onClick={() => {
-            setHighlight(!highlight);
-            saveDiffOptions({ ...loadDiffOptions(), imageMode: highlight ? "sideBySide" : "difference" });
-            if (!highlight) setFit(false);
+        <SegmentedControl
+          className={styles.modes}
+          aria-label="Comparison mode"
+          value={mode}
+          options={OFFERED_MODES}
+          disabled={!hasImage}
+          onChange={(next) => {
+            setMode(next);
+            saveDiffOptions({ ...loadDiffOptions(), imageMode: next });
+            if (next === "difference") {
+              setFit(false);
+            }
           }}
-        >
-          Highlight changed pixels
-        </Button>
-        {highlight && middle && (
+        />
+        {mode !== "sideBySide" && middle && (
           <Select
             value={pair}
             options={pairs.map(([a, b]) => ({

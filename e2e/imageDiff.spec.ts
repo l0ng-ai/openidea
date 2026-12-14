@@ -21,6 +21,10 @@ async function pngVersions(page: Page) {
   });
 }
 
+function modeButton(page: Page, name: "Side by side" | "Swipe" | "Onion skin" | "Difference") {
+  return page.getByRole("toolbar", { name: "Image diff" }).getByRole("radio", { name });
+}
+
 async function expectCount(page: Page, count: number) {
   await expect(
     page.getByRole("status").filter({ hasText: new RegExp(`^${count} changed pixels?$`, "i") }),
@@ -53,9 +57,7 @@ test("Commit Changes renders a PNG and highlights one alpha-only change", async 
   );
   await page.keyboard.press("Meta+k");
   await page.getByRole("tree", { name: "Changes" }).getByText(file, { exact: true }).dblclick();
-  const toolbar = page.getByRole("toolbar", { name: "Image diff" });
-  const highlight = toolbar.getByRole("button", { name: "Highlight changed pixels" });
-  await highlight.click();
+  await modeButton(page, "Difference").click();
   await expectCount(page, 1);
   const mask = page.getByLabel("Pixel difference mask");
   await expect(mask).toBeVisible();
@@ -67,7 +69,7 @@ test("Commit Changes renders a PNG and highlights one alpha-only change", async 
   expect(pixels).toHaveLength(12);
   expect(pixels.filter((pixel) => pixel !== pixels[0])).toEqual([pixels[6]]);
   expect(pixels[6]).not.toBe(pixels[0]);
-  await highlight.click();
+  await modeButton(page, "Side by side").click();
   await expect(mask).toBeHidden();
   expect(await ipcCalls(page, "vcs_image_at")).toContainEqual({ path, rev: "HEAD" });
   expect(await ipcCalls(page, "fs_read_image")).toContainEqual({ path });
@@ -94,10 +96,9 @@ test("staged and unstaged PNG diffs compare the index with the specified side", 
       },
       { side, root: ROOT },
     );
-    const highlight = page.getByRole("button", { name: "Highlight changed pixels" });
-    await highlight.click();
+    await modeButton(page, "Difference").click();
     await expectCount(page, count);
-    await highlight.click();
+    await modeButton(page, "Side by side").click();
   }
 });
 
@@ -119,7 +120,7 @@ test("the three-way PNG diff labels each revision and compares all three pairs",
     await expect(page.getByRole("img", { name: label, exact: true })).toHaveAttribute("src", url);
   }
   const toolbar = page.getByRole("toolbar", { name: "Image diff" });
-  await toolbar.getByRole("button", { name: "Highlight changed pixels" }).click();
+  await modeButton(page, "Difference").click();
   await expectCount(page, 1);
   for (const [pair, count] of [
     ["Staged (index) ↔ Local Version", 2],
@@ -180,7 +181,7 @@ for (const ext of ["jpg", "jpeg", "webp", "svg"] as const) {
       { path, oldPath, ext },
     );
     const toolbar = page.getByRole("toolbar", { name: "Image diff" });
-    await toolbar.getByRole("button", { name: "Highlight changed pixels" }).click();
+    await modeButton(page, "Difference").click();
     await expectCount(page, ext === "svg" ? 0 : 48);
     expect(await ipcCalls(page, "fs_read_image")).toEqual([]);
     if (ext === "svg") {
@@ -234,7 +235,7 @@ for (const [scenario, count] of [
       const reads = await ipcCalls(page, "vcs_image_at");
       expect(new Set(reads.map((call) => call.rev))).toEqual(new Set([rev]));
     }
-    await page.getByRole("button", { name: "Highlight changed pixels" }).click();
+    await modeButton(page, "Difference").click();
     await expectCount(page, count);
     if (scenario === "cropped") {
       const changed = await page.getByLabel("Pixel difference mask").evaluate((element) => {
@@ -247,7 +248,7 @@ for (const [scenario, count] of [
   });
 }
 
-test("remembers Highlight changed pixels across image diffs and restarts", async ({ workbench: page }) => {
+test("remembers the comparison mode across image diffs and restarts", async ({ workbench: page }) => {
   const open = async () => {
     await stubDesktop(page);
     await page.evaluate(async (png) => {
@@ -261,24 +262,24 @@ test("remembers Highlight changed pixels across image diffs and restarts", async
         ),
       );
     }, originalPng);
-    return page.getByRole("button", { name: "Highlight changed pixels" });
+    return modeButton(page, "Difference");
   };
-  const highlight = await open();
-  await expect(highlight).toHaveAttribute("aria-pressed", "false");
-  await highlight.click();
+  const difference = await open();
+  await expect(modeButton(page, "Side by side")).toHaveAttribute("aria-checked", "true");
+  await difference.click();
   await expectCount(page, 0);
 
   await page.reload();
   await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
   await expect(page.locator("#splash")).toHaveCount(0);
   const restored = await open();
-  await expect(restored).toHaveAttribute("aria-pressed", "true");
+  await expect(restored).toHaveAttribute("aria-checked", "true");
   await expectCount(page, 0);
   await expect(page.getByRole("button", { name: "Fit to Window" })).toHaveAttribute("aria-pressed", "true");
-  await restored.click();
+  await modeButton(page, "Side by side").click();
 
   await page.reload();
   await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
   await expect(page.locator("#splash")).toHaveCount(0);
-  await expect(await open()).toHaveAttribute("aria-pressed", "false");
+  await expect(await open()).toHaveAttribute("aria-checked", "false");
 });

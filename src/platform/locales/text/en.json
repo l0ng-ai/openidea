@@ -2657,7 +2657,6 @@
   "Hide source": "Hide source",
   "High": "High",
   "High cost": "High cost",
-  "Highlight changed pixels": "Highlight changed pixels",
   "Highlight commits that have not been cherry-picked to the current branch": "Highlight commits that have not been cherry-picked to the current branch",
   "Highlight modified lines in error stripe on the scrollbar": "Highlight modified lines in error stripe on the scrollbar",
   "Highlight modified lines in the gutter": "Highlight modified lines in the gutter",
@@ -7318,5 +7317,9 @@
   "… {count} lines not shown …": "… {count} lines not shown …",
   "… {more} more lines": "… {more} more lines",
   "…and older commits": "…and older commits",
-  "⌘Enter": "⌘Enter"
+  "⌘Enter": "⌘Enter",
+  "Comparison mode": "Comparison mode",
+  "Difference": "Difference",
+  "Swipe": "Swipe",
+  "Onion skin": "Onion skin"
 }

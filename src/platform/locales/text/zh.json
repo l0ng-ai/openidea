@@ -5072,7 +5072,6 @@
   "High-risk permissions are equivalent to running arbitrary code on this machine.": "高风险权限相当于在这台计算机上运行任意代码。",
   "Highlight": "高亮显示",
   "Highlight Usages in File": "高亮文件中的用法",
-  "Highlight changed pixels": "高亮显示更改的像素",
   "Highlight commits that have not been cherry-picked to the current branch": "高亮尚未拣选到当前分支的提交",
   "Highlight directories that contain modified files in the Project tree": "在项目树中高亮显示包含已修改文件的目录",
   "Highlight hyperlinks": "高亮超链接",
@@ -14138,5 +14137,9 @@
   "↵ Apply · Esc Keep '{name}'": "↵ 应用 · Esc 保留 '{name}'",
   "↵ to finish, Esc to keep the name": "按 ↵ 完成，按 Esc 保留名称",
   "⌘Enter": "⌘Enter",
-  "⌥← / ⌥→ and ⌥⌫ stop at humps of camelCase names.": "⌥← / ⌥→ 和 ⌥⌫ 会在 camelCase 名称的驼峰处停止。"
+  "⌥← / ⌥→ and ⌥⌫ stop at humps of camelCase names.": "⌥← / ⌥→ 和 ⌥⌫ 会在 camelCase 名称的驼峰处停止。",
+  "Comparison mode": "比较模式",
+  "Difference": "差异",
+  "Swipe": "滑动对比",
+  "Onion skin": "洋葱皮"
 }
