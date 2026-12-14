@@ -1363,6 +1363,11 @@ export class EditorController implements SlotHost {
       try {
         const target = await call(commands.lspResolveClassFile(path));
         this.checkOpening(generation);
+        // A library class can resolve to a real file (a sources jar entry materialised on disk,
+        // or a server-kept source copy) rather than a virtual URI. Those must stay read-only too:
+        // mark the resolved path so isLibraryPath() keeps the document uneditable, just like the
+        // decompiled `jdt://` target. A project's own class resolving to its source is untouched.
+        if (isLibraryPath(path) && !isVirtualUri(target)) markLibraryFile(target);
         return this.openFileRequest(target, o, generation);
       } catch (e) {
         notifications().notify({ level: "warning", title: "Cannot open library class", body: String(e), group: "lsp" });

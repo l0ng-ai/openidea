@@ -75,7 +75,9 @@ import { projectScopeForPath } from "@/ui/folderPresentation";
 import { isConfiguredLibraryDirectory, prepareLibraryTargets } from "./addLibrary";
 import { contextMenuItems, newMenuItems, projectViewMenuGroupContext } from "./contextMenu";
 import { openNewPopup } from "./newPopupModel";
-import { presentationBadge, presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
+import { applyOutline, isNestedClassEntry, nestedClasses, nestedClassTree, type NestedClass } from "./classNesting";
+import { classKindIcon, presentationBadge, presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
+import { useClassKind } from "@/ui/classKinds";
 import {
   isModuleFolder,
   moduleFolderIcon,
@@ -439,6 +441,8 @@ const Row = memo(function Row({
     s.members && node.root && !node.icon ? s.projectTypes.get(node.path) : undefined,
   );
   const file = useJvmPresentation(node.dir || node.placeholder ? "" : node.path, node.entry?.mtimeMs);
+  const libraryClass = !node.dir && !node.placeholder && !node.icon && node.readOnly && /\.class$/i.test(node.path);
+  const classKind = useClassKind(libraryClass ? node.path : "");
   const expanded = useProjectTree((s) => node.dir && s.expanded.has(node.key));
   const holdsOpen = useProjectTree((s) => node.dir && holdsOpenFile(node.path, s.openFiles));
   const libraryDir = useProject((s) =>
@@ -457,7 +461,7 @@ const Row = memo(function Row({
         : PROJECT_TYPES[projectType].icon
       : node.dir || node.placeholder || node.icon
         ? iconFor(node, roots, root, build, detected, expanded, holdsOpen, libraryDir, webRoots)
-        : presentationIcon(node.path, file, roots, root, build.spring));
+        : (classKindIcon(classKind) ?? presentationIcon(node.path, file, roots, root, build.spring)));
   const moduleFolder =
     node.dir && !node.placeholder && !!root && isModuleFolder(relativePath(root, node.path), node.root, build.modules);
   const isEditing =
@@ -514,6 +518,15 @@ const Row = memo(function Row({
         {node.symlink && <Icon name="symlink-mark" size={16} className={styles.overlay} label="Symbolic link" />}
         {!!file?.runnable && icon !== "spring-boot" && icon !== "jvm-test" && (
           <Icon name="runnable-mark" size={16} className={styles.overlay} />
+        )}
+        {node.readOnly && (
+          <Icon
+            name="lock"
+            size={8}
+            className={clsx(styles.readOnlyBadge, dimIcon && styles.faded)}
+            style={{ width: 8, height: 8 }}
+            label={tx("Read-only")}
+          />
         )}
       </span>
       {isEditing && editing ? (
@@ -628,6 +641,44 @@ const MemberRow = memo(function MemberRow({
             {item.detail}
           </span>
         )}
+      </span>
+    </span>
+  );
+});
+
+/** A nested class of a library class file: the file's own icon plus a read-only badge. */
+const ClassRow = memo(function ClassRow({
+  node,
+  matches,
+  onClick,
+  onPointerDown,
+}: Pick<RowProps, "node" | "matches" | "onClick" | "onPointerDown">) {
+  // Read the declared type from the class file's access flags, exactly like a top-level
+  // library class row. The outline kind is only a fallback while the batch is in flight.
+  const bytecodeKind = useClassKind(node.classFilePath ?? "");
+  const icon = classKindIcon(bytecodeKind ?? node.classKind ?? null) ?? fileIconName(node.label, node.path);
+  return (
+    <span
+      className={styles.content}
+      data-project-key={node.key}
+      data-project-path={node.path}
+      data-project-icon={icon}
+      data-project-readonly
+      onClick={(e) => onClick(node, e)}
+      onPointerDown={(e) => onPointerDown(node, e)}
+    >
+      <span className={styles.iconStack}>
+        <Icon name={icon} size={16} className={styles.icon} />
+        <Icon
+          name="lock"
+          size={8}
+          className={styles.readOnlyBadge}
+          style={{ width: 8, height: 8 }}
+          label={tx("Read-only")}
+        />
+      </span>
+      <span className={styles.labelGroup}>
+        <HighlightedText className={styles.label} text={node.label} indices={matches} tone="accent" />
       </span>
     </span>
   );
@@ -753,6 +804,7 @@ export function ProjectView() {
   const unity = useProjectTree((s) => s.unity);
   const unityLocation = useRemote(() => unity && projectLocation(root));
   const outlines = useProjectTree((s) => s.outlines);
+  const listings = useProjectTree((s) => s.listings);
   const showMembers = options.showMembers;
 
   // Member rows per file, rebuilt only when an outline loads or drops.
@@ -761,6 +813,32 @@ export function ProjectView() {
     for (const [p, items] of outlines) map.set(p, fileMemberNodes(p, items));
     return map;
   }, [outlines]);
+
+  // Nested classes of read-only library class files. The tree comes from file
+  // names immediately; a loaded outline replaces each row's fallback location.
+  const { classChildren, hiddenClasses } = useMemo(() => {
+    const map = new Map<string, ProjectNode[]>();
+    const hidden = new Set<string>();
+    const collect = (list: readonly NestedClass[]) => {
+      for (const n of list) {
+        hidden.add(n.path);
+        collect(n.children);
+      }
+    };
+    for (const node of model.byKey.values()) {
+      if (node.dir || node.group || node.member || node.classChild || !/\.class$/i.test(node.path)) continue;
+      if (!isReadOnlyPath(node.key)) continue;
+      const listing = listings.get(parentOf(node.path));
+      if (!listing) continue;
+      const roots = nestedClasses(node.path, listing);
+      for (const entry of listing) if (isNestedClassEntry(entry, node.path)) hidden.add(entry.path);
+      if (!roots.length) continue;
+      collect(roots);
+      applyOutline(roots, outlines.get(node.path), node.path);
+      for (const [key, rows] of nestedClassTree(roots, node.key)) map.set(key, rows);
+    }
+    return { classChildren: map, hiddenClasses: hidden };
+  }, [model, listings, outlines]);
 
   // Open Files / All Changed Files: show new files' folders expanded.
   useEffect(() => autoExpand(model), [model]);
@@ -861,12 +939,14 @@ export function ProjectView() {
       n.dir
         ? !n.placeholder
         : n.member
-          ? n.member.children.length > 0
+          ? n.member.children.length > 0 || classChildren.has(n.key)
           : // A file whose outline came back empty (unsupported or no members) has nothing to show.
             !n.placeholder &&
             !n.group &&
-            (model.children.has(n.key) || (showMembers && (outlines.get(n.path)?.length ?? 1) > 0)),
-    [model.children, showMembers, outlines],
+            (model.children.has(n.key) ||
+              classChildren.has(n.key) ||
+              (showMembers && (outlines.get(n.path)?.length ?? 1) > 0)),
+    [model.children, classChildren, showMembers, outlines],
   );
 
   const loadChildren = useCallback(
@@ -878,11 +958,15 @@ export function ProjectView() {
 
   const getChildren = useCallback(
     (n: ProjectNode) => {
+      const nested = classChildren.get(n.key);
+      if (nested) return nested;
       if (n.member) return memberNodes(n.path, n.member.children);
-      const children = model.children.get(n.key);
-      const rows = !n.dir && !n.group ? outlineRows.get(n.path) : undefined;
-      if (!children) return rows;
-      const merged = rows ? [...children, ...rows] : children;
+      const listing = model.children.get(n.key);
+      const children = hiddenClasses.size ? listing?.filter((c) => !hiddenClasses.has(c.path)) : listing;
+      const rows = showMembers && !n.dir && !n.group ? outlineRows.get(n.path) : undefined;
+      const extra = nested ?? rows;
+      if (!children) return extra;
+      const merged = extra ? [...children, ...extra] : children;
       if (
         model.projectedDirectories?.has(n.key) ||
         !decorationProviders.size ||
@@ -897,9 +981,18 @@ export function ProjectView() {
         if (options.foldersFirst && a.dir !== b.dir) return a.dir ? -1 : 1;
         return compareNames(labels.get(a)!, labels.get(b)!);
       });
-      return rows ? [...sorted, ...rows] : sorted;
+      return extra ? [...sorted, ...extra] : sorted;
     },
-    [decorationProviders, model, options.foldersFirst, options.sortBy, outlineRows],
+    [
+      decorationProviders,
+      model,
+      options.foldersFirst,
+      options.sortBy,
+      outlineRows,
+      classChildren,
+      hiddenClasses,
+      showMembers,
+    ],
   );
 
   const onExpandedChange = useCallback((next: Set<string>, node: ProjectNode, open: boolean) => {
@@ -1313,7 +1406,9 @@ export function ProjectView() {
 
   const renderNode = useCallback(
     (node: ProjectNode, state: TreeRowState) =>
-      node.member ? (
+      node.classChild ? (
+        <ClassRow node={node} matches={state.matches} onClick={onRowClick} onPointerDown={onRowPointerDown} />
+      ) : node.member ? (
         <MemberRow node={node} matches={state.matches} onClick={onRowClick} onPointerDown={onRowPointerDown} />
       ) : (
         <Row

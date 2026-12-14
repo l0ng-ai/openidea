@@ -237,6 +237,9 @@ describe("Icon", () => {
 
 describe("fileIconName", () => {
   it.each([
+    ["API.java", "file-java"],
+    ["API.class", "class"],
+    ["API$Status.class", "class"],
     ["main.py", "file-python"],
     ["requirements.txt", "file-requirements"],
     ["requirements-dev.txt", "file-requirements"],

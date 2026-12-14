@@ -208,6 +208,14 @@
   pointer-events: none;
 }
 
+/* Lock mark on read-only library rows, in the bottom-right corner like IDEA. */
+.readOnlyBadge {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+
 /* OS folders over the blank area: they attach to the workspace, so the whole view is the target. */
 .viewDropTarget::after {
   content: "";

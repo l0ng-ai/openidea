@@ -33,6 +33,7 @@ import {
   useLibrarySourceOrigins,
 } from "@/platform/libraryOrigin";
 import { gitRevisionOf } from "@/platform/virtualDocs";
+import { isLibraryPath } from "@/editor/api";
 import {
   EDITOR_TAB_MIME,
   acceptsEditorDrop,
@@ -63,6 +64,7 @@ import {
   acquirePopup,
   EmptyState,
   fileIconName,
+  Icon,
   IconButton,
   Menu,
   SplitGroup,
@@ -314,6 +316,7 @@ function PaneView({ paneId }: { paneId: string }) {
   const tabs = useMemo(() => pane?.tabs ?? [], [pane]);
   const paths = tabs.map((t) => t.input.path ?? "");
   const textDirty = useDocMeta(useShallow((s) => paths.map((p) => !!s[p]?.dirty)));
+  const readOnlyTabs = useDocMeta(useShallow((s) => paths.map((p) => !!p && !!s[p]?.readOnly)));
   useEditorDocumentRevision();
   const dirty = tabs.map((tab, i) => inputDirty(tab.input, kinds) ?? textDirty[i] ?? false);
   const colors = useFileDecorations(useShallow(() => paths.map((p) => (p ? (getFileDecoration(p)?.color ?? "") : ""))));
@@ -377,7 +380,9 @@ function PaneView({ paneId }: { paneId: string }) {
     return tabs.map((t, i) => {
       const origin = t.input.kind === "file" ? origins[i] : null;
       const rawName = names[i]!;
-      const full = origin?.decompiled ? rawName.replace(/\.java$/i, ".class") : rawName;
+      // Library sources are real `.java` files on disk, but the tab shows the class they belong to.
+      const isLibrary = !!origin || (t.input.kind === "file" && !!t.input.path && isLibraryPath(t.input.path));
+      const full = isLibrary ? rawName.replace(/\.java$/i, ".class") : rawName;
       const dot = full.lastIndexOf(".");
       const kindTint = tabTint(t.input, kinds);
       const tint =
@@ -393,6 +398,7 @@ function PaneView({ paneId }: { paneId: string }) {
             ? (gitRevisionOf(t.input.path)?.revision.slice(0, 8) ?? basename(dirname(t.input.path)))
             : null;
       const kindMark = tabTrailing(t.input, kinds);
+      const libraryReadOnly = readOnlyTabs[i] && isLibrary;
       const file = t.input.kind === "file" && t.input.path ? files.get(t.input.path) : undefined;
       const title = markModified && dirty[i] ? `*${name}` : name;
       const prefix = t.input.kind === "file" && dupe ? (dupe.endsWith("/") ? dupe : `${dupe}/`) : null;
@@ -436,7 +442,12 @@ function PaneView({ paneId }: { paneId: string }) {
         // colour drops to `--file-tint-strength`, so a table matches its console.
         tintStrength: tints[i] || kindTint ? undefined : "var(--file-tint-strength)",
         tooltip: originTooltip ?? virtualTooltip(t.input) ?? (showFullPathOnHover ? (t.input.path ?? name) : undefined),
-        trailing: kindMark,
+        trailing: (
+          <>
+            {libraryReadOnly && <Icon name="lock" size={10} className={styles.readOnlyLock} label={tx("Read-only")} />}
+            {kindMark}
+          </>
+        ),
         editor:
           editing?.tabId === t.id ? (
             <TabRenameField
@@ -461,6 +472,7 @@ function PaneView({ paneId }: { paneId: string }) {
     tabLabels,
     tabIcons,
     origins,
+    readOnlyTabs,
     fileColors,
     hints,
     showExtension,

@@ -23,6 +23,11 @@
   flex: none;
   border-bottom: 1px solid var(--border-editor-tabs, var(--border));
 }
+.readOnlyLock {
+  flex: none;
+  margin-right: var(--space-1);
+  color: var(--fg-muted);
+}
 .tabRename {
   width: 18ch;
   min-width: 0;
