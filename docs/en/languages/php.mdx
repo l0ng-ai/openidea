@@ -95,7 +95,7 @@ Detected when the project has `composer.json` or a PHPUnit configuration:
 
 The PHPUnit run configuration type has **Target**, **Configuration file**, **Test filter** and **PHPUnit options** fields.
 
-**Run Context Configuration** (`⌃⇧R` / `Ctrl+Shift+F10`) runs a `*Test.php` file through the PHPUnit configuration, and any other PHP file with the selected interpreter. In `*Test.php` files and files under `test/` or `tests/`, gutter icons run a single test class or method, or a Pest test. Results appear in the test tree with **Rerun Failed Tests**. See [Testing](/en/guide/testing).
+**Run Context Configuration** (`⌃⇧R` / `Ctrl+Shift+F10`) runs a `*Test.php` file through the PHPUnit configuration, and any other PHP file with the selected interpreter. In `*Test.php` files and files under `test/` or `tests/`, gutter icons run a single test class or method, or a Pest test. Coding agents reach the same tests through the [MCP server](/en/guide/mcp): `get_run_configurations` with the file's `filePath` lists them, and `execute_run_configuration` runs one by its line. Results appear in the test tree with **Rerun Failed Tests**. See [Testing](/en/guide/testing).
 
 ## Debugging
 
