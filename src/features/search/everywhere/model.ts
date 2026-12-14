@@ -169,6 +169,8 @@ export type SeRow =
   | (SeItem & { section: SectionId });
 
 export interface SectionState {
+  /** Previous results kept visible until the first response to a new request. */
+  stale?: boolean;
   items: SeItem[];
   hasMore: boolean;
   loading: boolean;

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { deferred } from "@/test/deferred";
 import { registerAction } from "@/platform/actions";
 import { clearContext, getContext, setContext, type ContextKeys } from "@/platform/context";
 import { useProject } from "@/platform/project";
@@ -461,6 +462,53 @@ function clickOption(index: number, modifiers = {}) {
   fireEvent.mouseDown(row, modifiers);
   fireEvent.click(row, modifiers);
 }
+
+describe("Search Everywhere streaming results", () => {
+  it("opens the first visible file on Enter while workspace symbols are pending", async () => {
+    workspaceSymbols = () => new Promise(() => {});
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "" }));
+    const input = screen.getByLabelText("Search query");
+    fireEvent.change(input, { target: { value: "OrderController" } });
+    await tick();
+    expect(selectedOptions()[0]).toHaveTextContent("OrderController.kt");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/src/OrderController.kt", null, { side: false });
+  });
+
+  it("waits when the visible file still belongs to the previous query", async () => {
+    const next = deferred<Awaited<ReturnType<typeof findFiles>>>();
+    const input = await showDuplicateFiles();
+    findFiles = () => next.promise;
+    fireEvent.change(input, { target: { value: "Order" } });
+    await tick();
+    expect(selectedOptions()[0]).toHaveTextContent("index.ts");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(openLocation).not.toHaveBeenCalled();
+    await act(async () => next.resolve(await defaultFindFiles("Order", 1)));
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/src/OrderController.kt", null, { side: false });
+  });
+
+  it("keeps the keyboard selection when a better match arrives above it", async () => {
+    const late = deferred<Awaited<ReturnType<typeof settings>>>();
+    settings = () => late.promise;
+    findFiles = async () => duplicateFiles;
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "index" }));
+    await tick();
+    const input = screen.getByLabelText("Search query");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(selectedOptions()).toEqual([resultOptions()[1]]);
+    await act(async () => late.resolve([{ pageId: "editor", title: "Index", path: ["Editor"] }]));
+    expect(selectedOptions()).toEqual([resultOptions()[2]]);
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/two/index.ts", null, { side: false });
+  });
+});
 
 describe("Search Everywhere result actions", () => {
   it.each(["keyboard", "right click"] as const)("selects a file in the Project view from the %s menu", async (how) => {
