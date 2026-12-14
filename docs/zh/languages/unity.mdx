@@ -9,7 +9,7 @@ description: "把 OpenIDEA 设为 Unity 的外部脚本编辑器，浏览 Unity 
 
 <Steps>
   <Step title="添加包">
-    在 Unity 中打开 **Window › Package Manager**，点击 **+**，选择 **Install package from git URL…**，输入：
+    这个包需要 Unity 2021.3 或更高版本。在 Unity 中打开 **Window › Package Manager**，点击 **+**，选择 **Install package from git URL…**，输入：
 
     ```text
     https://github.com/l0ng-ai/openidea-unity.git#v1.1.0
@@ -22,7 +22,7 @@ description: "把 OpenIDEA 设为 Unity 的外部脚本编辑器，浏览 Unity 
     打开 **Edit › Preferences › External Tools**（macOS 上是 **Unity › Settings** 或 **Unity › Preferences**，再进入 **External Tools**），在 **External Script Editor** 中选择 **OpenIDEA**。列表里没有时，点 **Browse**，选择 `OpenIDEA.app`（macOS）、`openidea.exe`（Windows），或 `openidea` 可执行文件、AppImage（Linux）。
   </Step>
   <Step title="生成项目文件">
-    在 **Generate .csproj files for** 下勾选需要编辑的包类别（默认已勾选 **Embedded packages** 和 **Local packages**），再点击 **Regenerate project files**。
+    在 **Generate .csproj files for** 下勾选需要编辑的包类别（默认已勾选 **Embedded packages** 和 **Local packages**），再点击 **Regenerate project files**。如果使用 Unity 自带的 MSBuild 项目生成（Unity 7 及更新版本，或在 Unity 6.7 中启用了 **Enable MSBuild Compilation (Experimental)**），项目文件由 Unity 自己生成，没有可勾选的选项，也没有这个按钮。
   </Step>
 </Steps>
 
@@ -117,7 +117,7 @@ Unity 写出这些文件后，IDE 会自动感知并加载，无需重新打开�
 
 ### C# 项目文件
 
-[OpenIDEA 包](#安装-openidea-包)会生成并更新解决方案和项目文件。Unity 只通过编辑器包写出这些文件，而且只针对**外部脚本编辑器**里选中的编辑器。不安装这个包时，可以改用 [Visual Studio Editor](https://docs.unity3d.com/Packages/com.unity.ide.visualstudio@2.0/manual/index.html) 包（2.0.20 或更新版本）生成：先安装 [VS Code](https://code.visualstudio.com)，再选中 **Visual Studio Code**，点击 **Regenerate project files**，再切回 OpenIDEA。选中 OpenIDEA 期间，这些文件不会更新。如果使用 Unity 自带的 MSBuild 项目生成，项目文件由 Unity 自己写出，也没有 **Regenerate project files** 按钮，两个包都不需要。
+[OpenIDEA 包](#安装-openidea-包)会生成并更新解决方案和项目文件。在 Unity 7 之前，除非启用了实验性的 MSBuild 编译，Unity 只通过编辑器包写出这些文件，而且只针对**外部脚本编辑器**里选中的编辑器。不安装这个包时，可以改用 [Visual Studio Editor](https://docs.unity3d.com/Packages/com.unity.ide.visualstudio@2.0/manual/index.html) 包（2.0.20 或更新版本）生成：先安装 [VS Code](https://code.visualstudio.com)，再选中 **Visual Studio Code**，点击 **Regenerate project files**，再切回 OpenIDEA。选中 OpenIDEA 期间，这些文件不会更新。如果使用 Unity 自带的 MSBuild 项目生成，项目文件由 Unity 自己写出，也没有 **Regenerate project files** 按钮，两个包都不需要。
 
 这些文件下的表现：语言服务器加载整个解决方案，解析 `UnityEngine`、`UnityEditor` 类型和项目自己的程序集（程序集定义是项目引用），错误和警告与普通 C# 项目一致，**导航 › 声明或用法**可跳到反编译的 Unity 类型，或另一个程序集中的源码。`unity-app` 测试项目覆盖这些行为，OpenIDEA 包的测试也拿它核对生成结果，范围见[限制](#限制)。
 
