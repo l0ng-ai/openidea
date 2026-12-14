@@ -1720,6 +1720,7 @@ async fn rename_and_logout_use_their_app_server_actions() {
         replay_transcript(Scenario::Command("/logout"), command_transcript(&[("account/logout", json!({}))])).await;
     let session = session_of(&results, "new");
     assert_eq!(sent(&frames, "account/logout").len(), 1);
+    assert!(client.of(&session).iter().any(|u| u["sessionUpdate"] == crate::LIMITS_UPDATE && u["signedOut"] == true));
     assert_eq!(client.text(&session, "agent_message_chunk"), "Logged out from Codex account.");
 }
 

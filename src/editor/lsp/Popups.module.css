@@ -813,3 +813,12 @@
   overflow: auto;
   overflow-wrap: anywhere;
 }
+
+:global(:root[data-form-factor="phone"]) .subArrow {
+  width: var(--h-list-row);
+  height: var(--h-list-row);
+}
+:global(:root[data-form-factor="phone"]) .shortcut,
+:global(:root[data-form-factor="phone"]) .mnemonic {
+  display: none;
+}

@@ -223,12 +223,20 @@ pub async fn agent_preview_copilot_models(
     agents.preview_copilot_models(&account, model.as_deref()).await
 }
 
+fn clear_provider_limits_across_projects(host: &Host, provider: &str) {
+    for project in host.projects() {
+        project.agents.clear_usage_limits(provider);
+    }
+}
+
 /// Overrides built-in agent `id`'s command with `command` (its agent file keeps the
 /// built-in's driver and arguments), or returns it to auto-detection with `None`.
 #[command(trust = trusted)]
 pub fn agent_set_command(host: &Host, window: &str, id: String, command: Option<String>) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.set_builtin_command(&id, command)
+    host.project(window)?.agents.set_builtin_command(&id, command)?;
+    clear_provider_limits_across_projects(host, &id);
+    Ok(())
 }
 
 /// The installs agent `id`'s Executable setting can choose, with their versions, and the
@@ -257,7 +265,9 @@ pub fn agent_set_env(
     env: std::collections::BTreeMap<String, String>,
 ) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.set_builtin_env(&id, env)
+    host.project(window)?.agents.set_builtin_env(&id, env)?;
+    clear_provider_limits_across_projects(host, &id);
+    Ok(())
 }
 
 /// Default Copilot CLI sign-in status alongside authenticated `github.com` accounts in `gh`.
@@ -403,6 +413,7 @@ pub async fn agent_login_spawn(
 ) -> IdeResult<ide_terminal::TerminalInfo> {
     host.require_trust_if_project(window)?;
     let (cwd, mut launch, base) = resolve_login_launch(host, window, &id).await?;
+    clear_provider_limits_across_projects(host, &id);
     apply_remote_login_env(host, &cwd, false, &mut launch);
     use_device_auth(host.environment.is_remote(), &base, &mut launch.args);
     spawn_login_pty(host, window, cwd, launch, cols, rows, on_event)
@@ -433,8 +444,11 @@ pub async fn agent_gh_login_spawn(
 #[command(trust = trusted)]
 pub async fn agent_custom_save(host: &Host, window: &str, input: CustomAgentInput) -> IdeResult<()> {
     host.require_trust(window)?;
+    let id = input.id.clone();
     let agents = host.project(window)?.agents.clone();
-    host.blocking(move || agents.save_custom_agent(input)).await
+    host.blocking(move || agents.save_custom_agent(input)).await?;
+    clear_provider_limits_across_projects(host, &id);
+    Ok(())
 }
 
 /// Removes a custom agent's file (registry installs go through `agent_registry_remove`).
@@ -442,7 +456,10 @@ pub async fn agent_custom_save(host: &Host, window: &str, input: CustomAgentInpu
 pub async fn agent_custom_remove(host: &Host, window: &str, id: String) -> IdeResult<()> {
     host.require_trust(window)?;
     let agents = host.project(window)?.agents.clone();
-    host.blocking(move || agents.remove_custom_agent(&id)).await
+    let remove_id = id.clone();
+    host.blocking(move || agents.remove_custom_agent(&remove_id)).await?;
+    clear_provider_limits_across_projects(host, &id);
+    Ok(())
 }
 
 /// Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents.

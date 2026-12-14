@@ -78,7 +78,25 @@ impl Drop for DaemonGuard {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut reply = [0];
             if stream.write_all(test_build()).and_then(|_| stream.read_exact(&mut reply)).is_ok() && reply == *b"A" {
-                let request = r#"{"jsonrpc":"2.0","id":1,"method":"shutdown"}"#;
+                // Without `initialize` the connection stays pending, where `shutdown` has no effect.
+                let request = json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": { "version": rpc::PROTOCOL_VERSION },
+                })
+                .to_string();
+                let _ = write!(stream, "Content-Length: {}\r\n\r\n{request}", request.len());
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") && stream.read_exact(&mut reply).is_ok() {
+                    header.push(reply[0]);
+                }
+                let length = String::from_utf8_lossy(&header)
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length:")?.trim().parse().ok())
+                    .unwrap_or(0);
+                let _ = std::io::copy(&mut (&mut stream).take(length), &mut std::io::sink());
+                let request = r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#;
                 let _ = write!(stream, "Content-Length: {}\r\n\r\n{request}", request.len());
                 let _ = std::io::copy(&mut stream, &mut std::io::sink());
             }

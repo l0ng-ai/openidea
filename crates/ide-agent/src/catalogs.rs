@@ -856,6 +856,21 @@ impl AgentCatalogs {
         }
     }
 
+    // Signing out affects all projects using this account, even when the initiating project had no limits.
+    pub(crate) fn clear_peer_limits(&self, shared: &Shared, provider: &str) {
+        let peers: Vec<_> = self
+            .state
+            .lock()
+            .subscribers
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|s| s.paths.models_file == shared.paths.models_file && !std::ptr::eq(s.as_ref(), shared))
+            .collect();
+        for peer in peers {
+            peer.clear_limits(provider);
+        }
+    }
+
     fn subscribers(&self, shared: &Shared) -> Vec<Arc<Shared>> {
         self.state
             .lock()
