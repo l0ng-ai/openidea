@@ -76,3 +76,44 @@ test("project row actions open a nested menu without opening the folder", async 
   await expect(menu).toBeVisible();
   await expect(row).toHaveAttribute("aria-expanded", "false");
 });
+
+test("long open and recent project lists scroll without overlapping project details", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("[data-mobile-shell]").waitFor();
+  await stubDesktop(page);
+  await page.evaluate(() => {
+    const projects = Array.from({ length: 16 }, (_, i) => ({
+      name: `project-${i}`,
+      path: `/work/team/long-directory-name/project-${i}`,
+      branch: i % 3 ? `feature/long-branch-name-for-project-${i}` : null,
+      openedAtMs: 16 - i,
+    }));
+    const h = window.__ipc.handlers;
+    h.recent_projects = () => projects;
+    h.recent_project_groups = () => [];
+    h.window_open_projects = () => projects.slice(0, 5).map(({ name, path }) => ({ name, root: path, remote: null }));
+  });
+
+  await page.locator("[data-mobile-shell] header").getByRole("button", { name: "acme-api" }).tap();
+  const list = page.getByRole("listbox", { name: "Projects" });
+  await expect(list.getByText("Open Projects")).toBeVisible();
+  await expect(list.getByText("Recent Projects")).toBeVisible();
+  const projects = list.getByRole("option").filter({ hasText: "project-" });
+  await expect(projects).toHaveCount(16);
+  await expect(list.getByText(/^feature\//)).toHaveCount(10);
+  const overflow = await projects.evaluateAll((rows) =>
+    rows
+      .filter((row) => {
+        const box = row.getBoundingClientRect();
+        return Array.from(row.children).some((child) => {
+          const content = child.getBoundingClientRect();
+          return content.top < box.top - 1 || content.bottom > box.bottom + 1;
+        });
+      })
+      .map((row) => row.textContent),
+  );
+  expect(overflow).toEqual([]);
+  await projects.last().tap({ trial: true });
+  await expect(projects.last()).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("textbox", { name: "Search projects" })).toBeInViewport({ ratio: 1 });
+});

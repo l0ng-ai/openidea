@@ -2330,6 +2330,7 @@ impl PluginHost {
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::AgentLimitsChanged(_)
                     )
                 })
                 .collect(),
@@ -2483,6 +2484,7 @@ impl PluginHost {
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::AgentLimitsChanged(_)
                             | WorkbenchEvent::Timer(_)
                     )
                 {
@@ -2721,6 +2723,7 @@ impl PluginHost {
                             | EventKind::RunExited
                             | EventKind::TerminalExited
                             | EventKind::ContentTabAction
+                            | EventKind::AgentLimitsChanged
                             | EventKind::Timer
                     )
                 })

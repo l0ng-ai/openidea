@@ -439,7 +439,9 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     const v = resultView.current;
     const spec = v && make(v.state);
     if (!v || !spec) return;
-    v.dispatch(spec);
+    // Map the viewport through a single edit so a growing result doesn't pull it down to the new bottom.
+    if (reveal) v.dispatch(spec);
+    else v.dispatch({ effects: v.scrollSnapshot() }, spec);
     const first = reveal ? unresolved(v.state)[0] : undefined;
     if (first) moveTo(v, first.from);
   };
