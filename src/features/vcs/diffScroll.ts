@@ -902,7 +902,7 @@ export class UnalignedPanes implements DiffPanes {
 }
 
 /** Scrolls `view` to `top` through CodeMirror, which draws and measures the lines there first. */
-function scrollViewTo(view: EditorView, top: number) {
+export function scrollViewTo(view: EditorView, top: number) {
   const y = top - docOffset(view);
   const block = view.lineBlockAtHeight(y);
   view.dispatch({ effects: EditorView.scrollIntoView(block.from, { y: "start", yMargin: block.top - y }) });
