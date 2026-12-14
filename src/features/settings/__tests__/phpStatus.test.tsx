@@ -11,7 +11,8 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
   level: vi.fn(),
   set: vi.fn(),
-  find: vi.fn(),
+  extensions: vi.fn(),
+  named: vi.fn(),
   fsChanged: undefined as ((e: FsChange) => void) | undefined,
   component: null as React.ComponentType | null,
 }));
@@ -22,7 +23,12 @@ vi.mock("@/platform/ipc", () => ({
     if (name === "fsChanged") mocks.fsChanged = handler;
     return () => {};
   },
-  commands: { sdkPhpLanguageLevel: mocks.level, settingsSet: mocks.set, findFiles: mocks.find },
+  commands: {
+    sdkPhpLanguageLevel: mocks.level,
+    settingsSet: mocks.set,
+    indexFileExtensions: mocks.extensions,
+    findFilesNamed: mocks.named,
+  },
 }));
 vi.mock("@/workbench/contributions", () => ({
   notifications: () => ({ notify: mocks.notify }),
@@ -50,7 +56,8 @@ let dispose: () => void;
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.level.mockResolvedValue(fromComposer);
-  mocks.find.mockResolvedValue([{ path: "/project/index.php" }]);
+  mocks.extensions.mockResolvedValue([{ extension: "php", files: 1 }]);
+  mocks.named.mockResolvedValue([]);
   mocks.set.mockImplementation((_scope: string, _key: string, value: string) =>
     Promise.resolve({ languages: { php: { languageLevel: JSON.parse(value) } } }),
   );
@@ -78,15 +85,24 @@ const pick = async (label: string) => {
 
 describe("PHP language level status", () => {
   it("is left out of the status bar menus in a project without PHP", async () => {
-    await waitFor(() => expect(mocks.find).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.extensions).toHaveBeenCalled());
     expect(isStatusWidgetAvailable("php.languageLevel")).toBe(true);
     dispose();
-    mocks.find.mockResolvedValue([{ path: "/project/src/php.ts" }]);
+    mocks.extensions.mockResolvedValue([{ extension: "ts", files: 1 }]);
     dispose = activatePhpStatus();
     await waitFor(() => expect(isStatusWidgetAvailable("php.languageLevel")).toBe(false));
     dispose();
     expect(isStatusWidgetAvailable("php.languageLevel")).toBe(true);
     dispose = activatePhpStatus();
+  });
+
+  it("checks for an exact composer.json when there is no PHP source", async () => {
+    dispose();
+    mocks.extensions.mockResolvedValue([{ extension: "json", files: 5 }]);
+    mocks.named.mockResolvedValue(["/project/composer.json"]);
+    dispose = activatePhpStatus();
+    await waitFor(() => expect(mocks.named).toHaveBeenCalledWith("composer.json"));
+    expect(isStatusWidgetAvailable("php.languageLevel")).toBe(true);
   });
 
   it("stays hidden for other editors without asking the backend", async () => {
