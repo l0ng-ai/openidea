@@ -4377,6 +4377,7 @@ dependencies = [
  "blake3",
  "dunce",
  "encoding_rs",
+ "ide-ai",
  "ide-core",
  "ide-jsonrpc",
  "ide-mcp",
@@ -4398,6 +4399,21 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ide-ai"
+version = "0.1.60"
+dependencies = [
+ "ide-core",
+ "ide-http",
+ "parking_lot 0.12.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "specta",
+ "tokio",
  "uuid",
 ]
 
@@ -4716,6 +4732,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ide-agent",
+ "ide-ai",
  "ide-analysis",
  "ide-android",
  "ide-build",

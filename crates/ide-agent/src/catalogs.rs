@@ -153,6 +153,9 @@ impl LaunchContext {
             field(&mut hash, name.as_bytes());
             field(&mut hash, value.as_bytes());
         }
+        if let Some(service) = &self.spec.service {
+            field(&mut hash, &serde_json::to_vec(service).expect("serializable model service"));
+        }
         field(&mut hash, self.executable.to_string_lossy().as_bytes());
         if let Some(modified) = self.modified.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
             hash.update(&modified.as_nanos().to_le_bytes());
