@@ -605,6 +605,9 @@ test("CMake builds the selected target in Build before starting only the applica
   });
   await page.getByRole("button", { name: "Build 'hello [Release, release]'", exact: true }).click();
   const build = page.getByRole("region", { name: "Build", exact: true });
+  await expect(page.getByText(/Build completed successfully/).first()).toBeVisible();
+  await expect(build).toBeHidden();
+  await page.getByRole("button", { name: "Show Build", exact: true }).click();
   await expect(build.getByText("COMPILER_OUTPUT", { exact: true })).toBeVisible();
   expect(await ipcCalls(page, "run_start")).toHaveLength(0);
   expect(await ipcCalls(page, "build_run")).toEqual([expect.objectContaining({ cmake: "cmake:release:hello:build" })]);
