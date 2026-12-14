@@ -181,6 +181,7 @@ fn projects_without_android_keep_their_environment() {
                             vec![],
                             None,
                             progress,
+                            false,
                         )
                         .await
                         .unwrap();

@@ -362,9 +362,11 @@ async fn android_gradle_sync() {
             vec![],
             None,
             progress,
+            false,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .expect("a Gradle sync returns the workspace model");
         assert_eq!(model.gradle[0].sync_error, None, "SDK {sdk:?}");
         ops::build::android_modules(&p.host, WINDOW).await.unwrap()
     };

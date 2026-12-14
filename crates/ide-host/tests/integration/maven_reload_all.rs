@@ -29,7 +29,7 @@ async fn sync_member(
     offline: bool,
     profiles: Vec<String>,
     member: &Path,
-    last: bool,
+    want_model: bool,
 ) -> IdeResult<Option<BuildModel>> {
     let dir = Some(member.to_string_lossy().into_owned());
     ops::build::build_sync(
@@ -41,7 +41,7 @@ async fn sync_member(
         profiles,
         dir,
         ops::Channel::new(|_| {}),
-        !last,
+        !want_model,
     )
     .await
 }
@@ -153,13 +153,28 @@ async fn each_member_publishes_before_the_next_one_runs() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn only_the_last_member_returns_the_model() {
-    let f = fixture(&[RUNS, RUNS, RUNS], |_| {});
-    let request = RequestId::next();
-    for (i, member) in f.members.iter().enumerate() {
-        let last = i + 1 == f.members.len();
-        let reply = sync_member(&f.host, request, true, vec![], member, last).await.unwrap();
-        assert_eq!(reply.is_some(), last, "member {i}");
+    let tree = r#"printf '[INFO] --- dependency:3.8.1:tree (default-cli) @ app0 ---\n[INFO] g:app0:jar:1\n[INFO] \\- g:lib:jar:1:compile\n'"#;
+    let f = fixture(&[tree, RUNS, RUNS], |_| {});
+    let mut results = Vec::new();
+    for skip_intermediate in [true, false] {
+        let request = RequestId::next();
+        let before = f.events();
+        for (i, member) in f.members.iter().enumerate() {
+            let last = i + 1 == f.members.len();
+            let want_model = last || !skip_intermediate;
+            let reply = sync_member(&f.host, request, true, vec![], member, want_model).await.unwrap();
+            assert_eq!(reply.is_some(), want_model, "member {i}");
+            if last {
+                let mut model = reply.unwrap();
+                let maven = model.maven.as_mut().unwrap();
+                assert!(maven.synced_at.take().is_some());
+                assert_eq!(maven.projects[0].dependencies[0].artifact_id, "lib");
+                results.push(model);
+            }
+        }
+        assert_eq!(f.events() - before, f.members.len());
     }
+    assert_eq!(results[0], results[1]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
