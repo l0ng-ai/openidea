@@ -416,12 +416,13 @@ export function findNext(view: EditorView, { includeCurrent = false } = {}): boo
   const query = getSearchQuery(state);
   if (!query.valid) return false;
   const main = state.selection.main;
-  if (includeCurrent || !main.empty || query.literal) return cmFindNext(view);
+  if (query.literal) return cmFindNext(view);
 
   // A zero-width match ends where it starts. Let the cursor advance past it, including over surrogate pairs.
-  const cursor = query.getCursor(state, main.head);
+  const cursor = query.getCursor(state, main.to);
   let next = cursor.next();
-  if (!next.done && next.value.from === main.head && next.value.to === main.head) next = cursor.next();
+  if (!includeCurrent && !next.done && next.value.from === main.from && next.value.to === main.to) next = cursor.next();
+  // CodeMirror's wrap truncates the line at the caret, so even a fresh query can find a spurious `$`.
   if (next.done) next = query.getCursor(state).next();
   if (next.done) return false;
   selectMatch(view, next.value);

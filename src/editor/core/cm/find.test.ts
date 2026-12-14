@@ -130,6 +130,22 @@ describe("without a usable query", () => {
 });
 
 describe("whole-file regex navigation", () => {
+  it("does not invent a line end when a new search wraps at the caret", () => {
+    const v = make("foobar", { search: "(?=o$)", regexp: true });
+    v.dispatch({ selection: EditorSelection.cursor(3) });
+    expect(countMatches(v.state).total).toBe(0);
+    expect(findNext(v, { includeCurrent: true })).toBe(false);
+    expect(sel(v)).toEqual([3, 3]);
+  });
+
+  it("steps over a surrogate pair before looking for another empty match", () => {
+    const v = make("𠮷x", { search: "(?=.)", regexp: true });
+    expect(findNext(v)).toBe(true);
+    expect(sel(v)).toEqual([2, 2]);
+    expect(findPrevious(v)).toBe(true);
+    expect(sel(v)).toEqual([0, 0]);
+  });
+
   it.each([
     ["^", 0, 2, 4],
     ["$", 1, 3, 5],
