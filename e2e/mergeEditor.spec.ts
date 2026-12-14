@@ -621,3 +621,28 @@ test("says when every change is processed and saves the result from the notice",
   await expect.poll(async () => (await writes(page)).some((call) => call.command === "vcsStage")).toBe(true);
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
+
+test("Find opens the editor's find bar over the focused merge pane", async ({ page }) => {
+  await mountMerge(page);
+  const host = page.locator("#merge-host");
+  await result(page).locator(".cm-line").first().click();
+  await page.keyboard.press("Meta+F");
+  const bar = result(page).getByRole("search", { name: "Find in file" });
+  await expect(bar).toBeVisible();
+  await expect(host.locator(".cm-search")).toHaveCount(0);
+  await page.keyboard.type("total");
+  await expect(bar.getByText("1/1")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(bar).toHaveCount(0);
+
+  // Replace in the result; the read-only versions only find.
+  await result(page).locator(".cm-line").first().click();
+  await page.keyboard.press("Meta+R");
+  await expect(result(page).getByRole("search", { name: "Replace in file" })).toBeVisible();
+  const theirs = page.getByRole("region", { name: "Their version" });
+  await theirs.locator(".cm-line").first().click();
+  await page.keyboard.press("Meta+R");
+  await expect(theirs.getByRole("search", { name: "Find in file" })).toBeVisible();
+  await expect(result(page).getByRole("search")).toHaveCount(0);
+  await expect(host.locator(".cm-search")).toHaveCount(0);
+});
