@@ -797,6 +797,7 @@ it("routes Reload to the chosen independent build", async () => {
       "second",
       expect.anything(),
       false,
+      false,
     ),
   );
 });
@@ -928,7 +929,16 @@ it("offers builds found only in subfolders instead of syncing them on open", asy
   ]);
   offers[0]!.actions[0]!.run();
   await vi.waitFor(() =>
-    expect(mocks.sync).toHaveBeenCalledWith("maven", expect.any(Number), false, [], null, expect.anything(), false),
+    expect(mocks.sync).toHaveBeenCalledWith(
+      "maven",
+      expect.any(Number),
+      false,
+      [],
+      null,
+      expect.anything(),
+      false,
+      false,
+    ),
   );
 });
 

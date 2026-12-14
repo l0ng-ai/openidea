@@ -230,11 +230,21 @@ async fn kotlin_gradle() {
 async fn sync(fixture: &str, tool: ide_build::BuildTool) -> ide_build::BuildModel {
     let p = open(fixture).await;
     let progress = ops::Channel::new(|_: ide_build::SyncProgress| {});
-    let model =
-        ops::build::build_sync(&p.host, WINDOW, tool, ide_core::RequestId(1), false, vec![], None, progress, false)
-            .await
-            .unwrap()
-            .unwrap();
+    let model = ops::build::build_sync(
+        &p.host,
+        WINDOW,
+        tool,
+        ide_core::RequestId(1),
+        false,
+        vec![],
+        None,
+        progress,
+        false,
+        false,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     // The cached sync is what the next open shows.
     let reloaded = ops::build::build_model(&p.host, WINDOW).await.unwrap();
     assert_eq!(reloaded, model);
@@ -303,6 +313,7 @@ async fn maven_comment_edit_matches_a_full_sync() {
             vec![],
             None,
             progress,
+            false,
             false,
         )
         .await
@@ -445,6 +456,7 @@ async fn maven_comment_edit_after_a_reinstall_matches_a_full_sync() {
             None,
             progress,
             false,
+            false,
         )
         .await
         .unwrap()
@@ -472,6 +484,207 @@ async fn maven_comment_edit_after_a_reinstall_matches_a_full_sync() {
     let synced = full().await;
     assert_eq!(lib(&synced), ["commons-io"]);
     assert!(shown.stale || shown.projects == synced.projects, "shown {:?}, full sync {:?}", lib(&shown), lib(&synced));
+}
+
+/// An initial import that leaves a workspace member out must leave it as a full import would
+/// resolve it. A `settings.xml` profile turned on by a marker file overrides the version the
+/// member's POM selects: once the marker exists, the member is imported again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "project smoke: needs Maven and a JDK"]
+async fn maven_initial_import_matches_a_full_import() {
+    use ide_workspace::{SettingsStore, settings::SettingsScope};
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let member = |name: &str| {
+        let dir = base.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pom = format!(
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>{name}</artifactId><version>1</version>
+  <properties><commons-io.version>2.11.0</commons-io.version></properties>
+  <dependencies>
+    <dependency><groupId>commons-io</groupId><artifactId>commons-io</artifactId><version>${{commons-io.version}}</version></dependency>
+  </dependencies>
+</project>
+"#
+        );
+        std::fs::write(dir.join("pom.xml"), pom).unwrap();
+        dir
+    };
+    let (a, b, c) = (member("a"), member("b"), member("c"));
+    let (settings, marker) = (base.join("settings.xml"), base.join("newer"));
+    std::fs::write(&settings, "<settings/>").unwrap();
+    let ide = base.join("ide");
+    SettingsStore::load(&ide.join("config"), None)
+        .set(SettingsScope::Global, "languages.java.maven.userSettings", serde_json::json!(settings))
+        .unwrap();
+    let root = base.join("workspace");
+    ide_workspace::workspace::Workspace::save(&root, "Import", vec![a.clone(), b.clone()], true).unwrap();
+    let host = Arc::new(Host::new(common::host_config(&ide)));
+    for dir in [&root, &a, &b, &c] {
+        host.trust.decide(dir, true, false).unwrap();
+    }
+    host.open_project(WINDOW, &root).unwrap();
+    let sync = |dir: Option<&Path>, skip_current: bool| {
+        let host = &host;
+        let dir = dir.map(ide_core::ipc_path::to_ipc);
+        async move {
+            let progress = ops::Channel::new(|_: ide_build::SyncProgress| {});
+            ops::build::build_sync(
+                host,
+                WINDOW,
+                ide_build::BuildTool::Maven,
+                ide_core::RequestId::next(),
+                false,
+                vec![],
+                dir,
+                progress,
+                false,
+                skip_current,
+            )
+            .await
+            .unwrap();
+            ops::build::build_model(host, WINDOW).await.unwrap().maven.unwrap()
+        }
+    };
+    let project = |m: &ide_build::MavenModel, name: &str| {
+        let p = m.projects.iter().find(|p| p.artifact_id == name).unwrap();
+        assert!(m.sync_error.is_none(), "{:?}", m.sync_error);
+        p.clone()
+    };
+    let commons_io = |p: &ide_build::MavenProject| {
+        p.dependencies.iter().find(|d| d.artifact_id == "commons-io").unwrap().version.clone().unwrap_or_default()
+    };
+
+    // Only `a` synced, twice: a sync is verified when it reads the repository files the one before
+    // it read. The import of the workspace with `b` leaves `a` as it is.
+    sync(Some(&a), false).await;
+    let synced = project(&sync(Some(&a), false).await, "a");
+    assert_eq!(commons_io(&synced), "2.11.0");
+    let at = |dir: &Path| {
+        let cache = host.project(WINDOW).unwrap().build_cache_dir();
+        let json: serde_json::Value = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path().join("maven.json"))
+            .filter_map(|f| serde_json::from_slice(&std::fs::read(f).ok()?).ok())
+            .find(|j: &serde_json::Value| {
+                j["projects"][0]["key"] == format!("demo:{}", dir.file_name().unwrap().to_str().unwrap())
+            })
+            .unwrap();
+        json["at_ms"].as_f64().unwrap()
+    };
+    let before = at(&a);
+    let imported = sync(None, true).await;
+    assert_eq!(at(&a), before, "a verified sync is reused");
+    let full = sync(None, false).await;
+    assert_eq!(project(&imported, "a").dependencies, project(&full, "a").dependencies);
+
+    // The settings profile now turns on with a marker file, which then appears with a new member.
+    std::fs::write(
+        &settings,
+        format!(
+            "<settings><profiles><profile><id>newer</id><activation><file><exists>{}</exists></file></activation>\
+             <properties><commons-io.version>2.16.1</commons-io.version></properties></profile></profiles></settings>",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(commons_io(&project(&sync(Some(&a), false).await, "a")), "2.11.0");
+    std::fs::write(&marker, "").unwrap();
+    ide_workspace::workspace::Workspace::save(&root, "Import", vec![a.clone(), b.clone(), c.clone()], false).unwrap();
+    let imported = project(&sync(None, true).await, "a");
+    let full = project(&sync(None, false).await, "a");
+    assert_eq!(commons_io(&full), "2.16.1");
+    assert_eq!(
+        imported.dependencies,
+        full.dependencies,
+        "imported {}, full import {}",
+        commons_io(&imported),
+        commons_io(&full)
+    );
+}
+
+/// A release artifact installed again with another POM changes what a full import resolves, so
+/// an initial import that adds a member must not leave out a member whose tree it changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "project smoke: needs Maven and a JDK"]
+async fn maven_initial_import_after_a_reinstall_matches_a_full_import() {
+    use ide_workspace::{SettingsStore, settings::SettingsScope};
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let repo = linked_repository(&base);
+    let member = |name: &str| {
+        let dir = base.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("pom.xml"),
+            format!(
+                r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>{name}</artifactId><version>1</version>
+  <dependencies><dependency><groupId>zztest</groupId><artifactId>lib</artifactId><version>1.0</version></dependency></dependencies>
+</project>
+"#
+            ),
+        )
+        .unwrap();
+        dir
+    };
+    let (a, b, c) = (member("a"), member("b"), member("c"));
+    let ide = base.join("ide");
+    SettingsStore::load(&ide.join("config"), None)
+        .set(SettingsScope::Global, "languages.java.maven.localRepository", serde_json::json!(repo))
+        .unwrap();
+    let root = base.join("workspace");
+    ide_workspace::workspace::Workspace::save(&root, "Import", vec![a.clone()], true).unwrap();
+    let host = Arc::new(Host::new(common::host_config(&ide)));
+    for dir in [&root, &a, &b, &c] {
+        host.trust.decide(dir, true, false).unwrap();
+    }
+    host.open_project(WINDOW, &root).unwrap();
+    let sync = |skip_current: bool| {
+        let host = &host;
+        async move {
+            let progress = ops::Channel::new(|_: ide_build::SyncProgress| {});
+            ops::build::build_sync(
+                host,
+                WINDOW,
+                ide_build::BuildTool::Maven,
+                ide_core::RequestId::next(),
+                false,
+                vec![],
+                None,
+                progress,
+                false,
+                skip_current,
+            )
+            .await
+            .unwrap();
+            let model = ops::build::build_model(host, WINDOW).await.unwrap().maven.unwrap();
+            assert!(model.sync_error.is_none(), "{:?}", model.sync_error);
+            model
+        }
+    };
+    let lib = |m: &ide_build::MavenModel| {
+        let a = m.projects.iter().find(|p| p.artifact_id == "a").unwrap();
+        let lib = a.dependencies.iter().find(|d| d.artifact_id == "lib").unwrap();
+        lib.children.iter().map(|c| c.artifact_id.clone()).collect::<Vec<_>>()
+    };
+
+    // A sync is verified when it reads the repository files the one before it read.
+    sync(false).await;
+    assert!(lib(&sync(false).await).is_empty());
+    ide_workspace::workspace::Workspace::save(&root, "Import", vec![a.clone(), b.clone()], false).unwrap();
+    let imported = sync(true).await;
+    assert_eq!(lib(&imported), lib(&sync(false).await));
+
+    install_lib(&repo, COMMONS_IO);
+    ide_workspace::workspace::Workspace::save(&root, "Import", vec![a.clone(), b.clone(), c.clone()], false).unwrap();
+    let imported = sync(true).await;
+    let full = sync(false).await;
+    assert_eq!(lib(&full), ["commons-io"]);
+    assert_eq!(lib(&imported), lib(&full), "imported {:?}, full import {:?}", lib(&imported), lib(&full));
 }
 
 /// The launch classpath must come from the runner JDK, not the JDK that happened
@@ -584,6 +797,7 @@ async fn android_gradle_sync() {
             vec![],
             None,
             progress,
+            false,
             false,
         )
         .await

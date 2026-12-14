@@ -42,6 +42,7 @@ async fn sync_member(
         dir,
         ops::Channel::new(|_| {}),
         !want_model,
+        false,
     )
     .await
 }

@@ -214,7 +214,7 @@ function apply(model: BuildModel | null, registered: Registered) {
       const atRoot = model?.maven?.projects.some(
         (p) => (p.projectRoot ?? null) === member && (p.dir === "" || p.dir === member),
       );
-      if (atRoot || maven.linkedProjects.length > 0 || linkedByUser.has("maven")) requestSync("maven", member);
+      if (atRoot || maven.linkedProjects.length > 0 || linkedByUser.has("maven")) requestSync("maven", member, true);
       else offered.maven.push(member);
     }
   }

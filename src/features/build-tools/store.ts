@@ -768,18 +768,21 @@ export function initialExpanded(tool: BuildTool, model: BuildModel): Set<string>
 const TITLES: Record<BuildTool, string> = { maven: "Syncing Maven projects", gradle: "Syncing Gradle projects" };
 
 /** Tools to sync again once their running sync ends: its options changed meanwhile. */
-const queuedSyncs = new Map<BuildTool, Set<string | null>>();
+const queuedSyncs = new Map<BuildTool, Map<string | null, boolean>>();
 
 /** Builds linked this session (`maven`, `gradle:<dir>`): their first sync starts like a root build's. */
 export const linkedByUser = new Set<string>();
 
-/** Syncs `tool` now, or right after the sync in progress (which used the previous options). */
-export function requestSync(tool: BuildTool, buildDir: string | null = null) {
+/**
+ * Syncs `tool` now, or right after the sync in progress (which used the previous options).
+ * `skipCurrent`: an initial import, which leaves Maven members whose last sync still holds.
+ */
+export function requestSync(tool: BuildTool, buildDir: string | null = null, skipCurrent = false) {
   if (useBuild.getState().syncing[tool]) {
-    const queued = queuedSyncs.get(tool) ?? new Set<string | null>();
-    queued.add(buildDir);
+    const queued = queuedSyncs.get(tool) ?? new Map<string | null, boolean>();
+    queued.set(buildDir, skipCurrent && (queued.get(buildDir) ?? true));
     queuedSyncs.set(tool, queued);
-  } else void syncTool(tool, buildDir);
+  } else void syncTool(tool, buildDir, null, skipCurrent);
 }
 
 /** Reloads one Maven workspace member / linked Gradle build, or all builds when `buildDir` is null. */
@@ -787,6 +790,7 @@ export async function syncTool(
   tool: BuildTool,
   buildDir: string | null = null,
   staleRoots?: readonly string[] | null,
+  skipCurrent = false,
 ): Promise<void> {
   const state = useBuild.getState();
   const gen = generation;
@@ -843,7 +847,9 @@ export async function syncTool(
       // Only the last model is kept: the members before it skip building theirs.
       const skipModel = replies >= 0 && i < replies;
       // oxlint-disable-next-line no-await-in-loop -- roots sync in order; cancellation is checked between them and the last model wins
-      const reply = await call(commands.buildSync(tool, request, offline, profiles, dir, channel, skipModel));
+      const reply = await call(
+        commands.buildSync(tool, request, offline, profiles, dir, channel, skipModel, skipCurrent),
+      );
       if (!skipModel) next = reply;
     }
     if (!next) return;
@@ -886,11 +892,12 @@ export async function syncTool(
       setSync(undefined);
       upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: 1, done: true });
       const queued = queuedSyncs.get(tool);
-      const next = queued?.values().next();
+      const next = queued?.entries().next();
       if (next && !next.done && useBuild.getState().root === root) {
-        queued!.delete(next.value);
+        const [dir, skip] = next.value;
+        queued!.delete(dir);
         if (!queued!.size) queuedSyncs.delete(tool);
-        void syncTool(tool, next.value);
+        void syncTool(tool, dir, null, skip);
         // A member queued by hand runs first; the follow-up waits for it.
         if (scopedSync === request && scopedMissed && !ended)
           scopedSync = useBuild.getState().syncing.maven?.request ?? null;

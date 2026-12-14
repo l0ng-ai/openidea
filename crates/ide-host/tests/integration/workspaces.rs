@@ -549,3 +549,301 @@ async fn a_member_whose_folder_is_gone_can_be_removed_and_its_new_folder_attache
     ops::project::attach_workspace(&host, "main", &moved_to).unwrap();
     assert_eq!(Workspace::load(&primary).unwrap().unwrap().projects, [primary, moved_to]);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_initial_import_leaves_maven_members_whose_last_sync_still_holds() {
+    use ide_workspace::{SettingsStore, settings::SettingsScope};
+    use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let config_dir = base.join("config");
+    let calls = base.join("calls");
+    let pom = |artifact: &str| {
+        format!("<project><groupId>g</groupId><artifactId>{artifact}</artifactId><version>1</version></project>")
+    };
+    let members: Vec<_> = ["first", "second", "third"].into_iter().map(|name| base.join(name)).collect();
+    for member in &members {
+        let name = member.file_name().unwrap().to_str().unwrap();
+        fs::create_dir_all(member).unwrap();
+        fs::write(member.join("pom.xml"), pom(name)).unwrap();
+        // The first member's Maven edits the second's POM when asked to, as a build running meanwhile would.
+        let edit = format!(
+            "[ -f '{0}' ] && rm '{0}' && printf '%s' '{1}' > '{2}'",
+            base.join("edit").display(),
+            pom("edited"),
+            members[1].join("pom.xml").display()
+        );
+        let script = format!(
+            "#!/bin/sh\n# Apache Maven Wrapper startup batch script (a stand-in)\necho {name} >> '{}'\n{}\n{}\n[ -f '{}' ] && exit 1\nexit 0\n",
+            calls.display(),
+            // The effective POM and the tree of the project the POM names, as Maven prints them.
+            "a=$(sed -n 's:.*<artifactId>\\([^<]*\\)</artifactId>.*:\\1:p' pom.xml | head -n1)\n\
+             for x in \"$@\"; do case \"$x\" in -Doutput=*) printf '<project><groupId>g</groupId><artifactId>%s</artifactId></project>' \"$a\" > \"${x#-Doutput=}\";; esac; done\n\
+             printf '[INFO] --- dependency:3.8.1:tree (default-cli) @ %s ---\\n[INFO] g:%s:jar:1\\n' \"$a\" \"$a\"",
+            match name {
+                // Holds until cancelled when asked to, as a long Maven run would.
+                "first" => format!(
+                    "{edit}\n[ -f '{0}' ] && rm '{0}' && touch '{1}' && sleep 30",
+                    base.join("hang").display(),
+                    base.join("started").display(),
+                ),
+                // Stands for another window that just wrote a failed (or a later) sync of every other member.
+                "third" => format!(
+                    "[ -f '{0}' ] && rm '{0}' && while IFS= read -r d; do perl -pi -e 's/\"error\":null/\"error\":\"failed elsewhere\"/' \"$d/maven.json\"; printf '[\"extra\"]' > \"$d/maven-profiles.json\"; printf false > \"$d/maven-offline.json\"; done < '{1}'\n\
+                     [ -f '{2}' ] && rm '{2}' && while IFS= read -r d; do perl -pi -e 's/\"at_ms\":[0-9.e+]+/\"at_ms\":9999999999999.0/' \"$d/maven.json\"; printf '[\"extra\"]' > \"$d/maven-profiles.json\"; printf false > \"$d/maven-offline.json\"; done < '{1}'",
+                    base.join("corrupt").display(),
+                    base.join("others").display(),
+                    base.join("later").display(),
+                ),
+                _ => String::new(),
+            },
+            base.join(format!("fail-{name}")).display(),
+        );
+        let wrapper = member.join("mvnw");
+        fs::write(&wrapper, script).unwrap();
+        fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // Offline, the sync reads the effective POM only with a help plugin in the local repository.
+    let repo = base.join("repo");
+    let help = repo.join("org/apache/maven/plugins/maven-help-plugin/3.5.1");
+    fs::create_dir_all(&help).unwrap();
+    fs::write(help.join("maven-help-plugin-3.5.1.jar"), "").unwrap();
+    let global = SettingsStore::load(&config_dir, None);
+    global.set(SettingsScope::Global, "languages.java.maven.localRepository", serde_json::json!(repo)).unwrap();
+    for server in ["jdtls", "java-analyzer", "kmp-lsp"] {
+        global
+            .set(SettingsScope::Global, &format!("languageServers.{server}.enabled"), serde_json::json!(false))
+            .unwrap();
+    }
+    let root = base.join("workspace");
+    Workspace::save(&root, "Import", members.clone(), true).unwrap();
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, true, false).unwrap();
+    for member in &members {
+        host.trust.decide(member, true, false).unwrap();
+    }
+    host.open_project("main", &root).unwrap();
+    let ipc = |i: usize| ide_core::ipc_path::to_ipc(&members[i]);
+    let sync = |dir: Option<String>, profiles: &[&str], offline: bool, skip_current: bool| {
+        let profiles = profiles.iter().map(|p| p.to_string()).collect();
+        let channel = ops::Channel::new(|_: ide_build::SyncProgress| {});
+        ops::build::build_sync(
+            &host,
+            "main",
+            ide_build::BuildTool::Maven,
+            RequestId::next(),
+            offline,
+            profiles,
+            dir,
+            channel,
+            false,
+            skip_current,
+        )
+    };
+    // The members whose Maven ran since the last call.
+    let launched = || {
+        let ran: BTreeSet<String> = fs::read_to_string(&calls).unwrap_or_default().lines().map(str::to_owned).collect();
+        let _ = fs::remove_file(&calls);
+        ran.into_iter().collect::<Vec<_>>()
+    };
+    sync(None, &[], true, false).await.unwrap();
+    assert_eq!(launched(), ["first", "second", "third"]);
+    // A new window's import of each member, and of all at once.
+    for i in 0..3 {
+        sync(Some(ipc(i)), &[], true, true).await.unwrap();
+    }
+    sync(None, &[], true, true).await.unwrap();
+    assert!(launched().is_empty());
+    // Reload All runs every member.
+    sync(None, &[], true, false).await.unwrap();
+    assert_eq!(launched().len(), 3);
+
+    // A build file changed since the sync, also while the same import ran an earlier member.
+    fs::write(members[0].join("pom.xml"), pom("changed")).unwrap();
+    fs::write(base.join("edit"), "").unwrap();
+    sync(None, &[], true, true).await.unwrap();
+    assert_eq!(launched(), ["first", "second"]);
+    sync(None, &[], true, true).await.unwrap();
+    assert!(launched().is_empty());
+
+    // Other profiles or offline mode than the last sync's.
+    sync(Some(ipc(0)), &["extra"], true, true).await.unwrap();
+    assert_eq!(launched(), ["first"]);
+    sync(Some(ipc(0)), &["extra"], true, true).await.unwrap();
+    assert!(launched().is_empty());
+    sync(Some(ipc(0)), &[], true, true).await.unwrap();
+    assert_eq!(launched(), ["first"]);
+    sync(Some(ipc(2)), &[], false, true).await.unwrap();
+    assert_eq!(launched(), ["third"]);
+    // A request for all members runs only those it would run differently.
+    sync(None, &[], true, true).await.unwrap();
+    assert_eq!(launched(), ["third"]);
+
+    // The user settings file Maven reads: another file, or the same one edited.
+    let settings = base.join("settings.xml");
+    fs::write(&settings, "<settings/>").unwrap();
+    SettingsStore::load(&config_dir, Some(&members[2]))
+        .set(SettingsScope::Project, "languages.java.maven.userSettings", serde_json::json!(settings))
+        .unwrap();
+    sync(Some(ipc(2)), &[], true, true).await.unwrap();
+    assert_eq!(launched(), ["third"]);
+    sync(Some(ipc(2)), &[], true, true).await.unwrap();
+    assert!(launched().is_empty());
+    fs::write(&settings, "<settings><offline>true</offline></settings>").unwrap();
+    sync(Some(ipc(2)), &[], true, true).await.unwrap();
+    assert_eq!(launched(), ["third"]);
+
+    // The wrapper's distribution.
+    let wrapper = members[0].join(".mvn/wrapper");
+    fs::create_dir_all(&wrapper).unwrap();
+    fs::write(wrapper.join("maven-wrapper.properties"), "distributionUrl=3.8.8").unwrap();
+    sync(Some(ipc(0)), &[], true, true).await.unwrap();
+    assert_eq!(launched(), ["first"]);
+    fs::write(wrapper.join("maven-wrapper.properties"), "distributionUrl=3.9.9").unwrap();
+    sync(Some(ipc(0)), &[], true, true).await.unwrap();
+    assert_eq!(launched(), ["first"]);
+    sync(Some(ipc(0)), &[], true, true).await.unwrap();
+    assert!(launched().is_empty());
+    // `.mvn/maven.config` arguments that can name files Maven reads or ask for updates: never reused.
+    fs::write(members[0].join("ci.xml"), "<settings/>").unwrap();
+    for config in [
+        "-s=ci.xml\n",
+        "-U\n",
+        "-Pdev\n-s\nci.xml\n",
+        "-Ddummy=true -s ci.xml\n",
+        "-Ddummy=true\r-s\rci.xml\r",
+        "# comment\r-s\rci.xml\r",
+    ] {
+        fs::write(members[0].join(".mvn/maven.config"), config).unwrap();
+        sync(Some(ipc(0)), &[], true, true).await.unwrap();
+        sync(Some(ipc(0)), &[], true, true).await.unwrap();
+        assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 2, "{config}");
+        launched();
+    }
+    fs::write(members[0].join(".mvn/maven.config"), "-Pdev\n-D\nskipTests\n-T4\n").unwrap();
+    sync(Some(ipc(0)), &[], true, true).await.unwrap();
+    assert_eq!(launched(), ["first"]);
+    sync(Some(ipc(0)), &[], true, true).await.unwrap();
+    assert!(launched().is_empty());
+    // Nothing else in `.mvn` counts.
+    fs::write(wrapper.join("maven-wrapper.jar"), "jar").unwrap();
+    sync(Some(ipc(0)), &[], true, true).await.unwrap();
+    assert!(launched().is_empty());
+
+    // Updating snapshots online checks the repositories on every sync.
+    SettingsStore::load(&config_dir, Some(&members[1]))
+        .set(SettingsScope::Project, "languages.java.maven.updateSnapshots", serde_json::json!(true))
+        .unwrap();
+    let runs = || {
+        let count = fs::read_to_string(&calls).unwrap_or_default().lines().count();
+        let _ = fs::remove_file(&calls);
+        count
+    };
+    sync(Some(ipc(1)), &[], false, true).await.unwrap();
+    sync(Some(ipc(1)), &[], false, true).await.unwrap();
+    assert_eq!(runs(), 2);
+    // Offline there is nothing to update.
+    sync(Some(ipc(1)), &[], true, true).await.unwrap();
+    sync(Some(ipc(1)), &[], true, true).await.unwrap();
+    assert_eq!(runs(), 1);
+
+    // Another window syncs members this request left out, after they were checked, with other
+    // choices: those run in full, with this request's choices saved again.
+    let key = |root: &std::path::Path| {
+        let hash = root
+            .to_string_lossy()
+            .bytes()
+            .fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+        format!("{hash:016x}")
+    };
+    let window_cache = host.project("main").unwrap().build_cache_dir();
+    let others: Vec<_> = members[..2].iter().map(|m| window_cache.join(key(m))).collect();
+    assert!(others.iter().all(|d| d.join("maven.json").exists()));
+    fs::write(
+        base.join("others"),
+        others.iter().map(|d| d.display().to_string()).map(|d| d + "\n").collect::<String>(),
+    )
+    .unwrap();
+    let corrupt = base.join("corrupt");
+    fs::write(&corrupt, "").unwrap();
+    fs::write(members[2].join("pom.xml"), pom("third-changed")).unwrap();
+    sync(None, &[], true, true).await.unwrap();
+    assert!(!corrupt.exists());
+    assert_eq!(launched(), ["first", "second", "third"]);
+    for dir in &others {
+        assert!(ide_build::maven_profiles(dir).is_empty());
+        assert!(ide_build::maven_offline(dir));
+    }
+    sync(None, &[], true, true).await.unwrap();
+    assert!(launched().is_empty());
+    // Cancelled while it runs that member again: the other window's sync stays with its choices.
+    fs::write(&corrupt, "").unwrap();
+    fs::write(base.join("hang"), "").unwrap();
+    fs::write(members[2].join("pom.xml"), pom("third-again")).unwrap();
+    let id = RequestId::next();
+    let started = base.join("started");
+    let cancelled = async {
+        while !started.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        ops::project::cancel_request(&host, id);
+    };
+    let run = ops::build::build_sync(
+        &host,
+        "main",
+        ide_build::BuildTool::Maven,
+        id,
+        true,
+        vec![],
+        None,
+        ops::Channel::new(|_: ide_build::SyncProgress| {}),
+        false,
+        true,
+    );
+    let (result, ()) = tokio::join!(run, cancelled);
+    assert!(result.is_err());
+    assert_eq!(ide_build::maven_profiles(&others[0]), ["extra"]);
+    assert!(!ide_build::maven_offline(&others[0]));
+    launched();
+    sync(None, &[], true, true).await.unwrap();
+    launched();
+    // Another window's sync of those members that succeeds meanwhile stays, as it would after
+    // a run of every member.
+    sync(None, &[], true, true).await.unwrap();
+    assert!(launched().is_empty());
+    fs::write(base.join("later"), "").unwrap();
+    fs::write(members[2].join("pom.xml"), pom("third-later")).unwrap();
+    sync(None, &[], true, true).await.unwrap();
+    assert_eq!(launched(), ["third"]);
+    for dir in &others {
+        assert_eq!(ide_build::maven_profiles(dir), ["extra"]);
+        assert!(!ide_build::maven_offline(dir));
+    }
+
+    // A failed sync, and a cache written before its inputs were recorded.
+    fs::write(base.join("fail-second"), "").unwrap();
+    let failed = sync(Some(ipc(1)), &[], true, false).await.unwrap();
+    assert!(failed.unwrap().maven.unwrap().sync_error.is_some());
+    fs::remove_file(base.join("fail-second")).unwrap();
+    launched();
+    sync(Some(ipc(1)), &[], true, true).await.unwrap();
+    assert_eq!(launched(), ["second"]);
+    let mut stripped = 0;
+    let mut dirs = vec![base.clone()];
+    while let Some(dir) = dirs.pop() {
+        for path in fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.file_name().is_some_and(|name| name == "maven.json") {
+                let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                stripped += usize::from(json.as_object_mut().unwrap().remove("inputs").is_some());
+                fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+            }
+        }
+    }
+    assert_eq!(stripped, 3);
+    sync(Some(ipc(1)), &[], true, true).await.unwrap();
+    assert_eq!(launched(), ["second"]);
+}

@@ -96,7 +96,7 @@ fn maven_changed(maven: &ide_build::MavenModel) -> bool {
     maven.stale
 }
 
-fn needs_maven_reload(maven: &ide_build::MavenModel) -> bool {
+pub(super) fn needs_maven_reload(maven: &ide_build::MavenModel) -> bool {
     maven.stale || maven.sync_error.is_some() || maven.untracked_inputs
 }
 
