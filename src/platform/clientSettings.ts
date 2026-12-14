@@ -62,6 +62,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "editor.codeStyle.visualGuides",
   "terminal.tabName",
   "terminal.appTitleAsTabName",
+  "terminal.keepSshTabName",
   "terminal.audibleBell",
   "terminal.closeOnExit",
   "terminal.mouseReporting",

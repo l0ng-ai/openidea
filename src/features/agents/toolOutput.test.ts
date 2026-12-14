@@ -1,12 +1,15 @@
+import { gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentEvent, AgentTask } from "@/bindings";
 import { deferred } from "@/test/deferred";
-import { entriesKey } from "./model";
-import { connect, disconnect, loadEntries, useAgents } from "./store";
+import { withPage, firstEntry } from "./historyPage";
+import { entriesKey, turnNumbers, replyTurns } from "./model";
+import { connect, disconnect, loadEarlierEntries, loadEntries, useAgents } from "./store";
 
 const backend = vi.hoisted(() => ({
   channel: null as { onmessage: (event: AgentEvent) => void } | null,
   entries: vi.fn(),
+  page: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
@@ -23,6 +26,7 @@ vi.mock("@/platform/ipc", async (original) => ({
       return { status: "ok", data: [task] };
     },
     agentProviders: async () => ({ status: "ok", data: [] }),
+    agentEntriesMobile: backend.page,
     agentEntries: async () => ({ status: "ok", data: await backend.entries() }),
   },
 }));
@@ -130,4 +134,44 @@ describe("a running tool's output", () => {
     await loading;
     expect(output()).toBe("abcdefghi");
   });
+});
+
+it("keeps absolute tool, prompt and rollback indices on a phone page", () => {
+  const tail = withPage([shown()![0]!, call(null)], {
+    start: 40,
+    earlier: [
+      [0, "one"],
+      [22, "two"],
+    ],
+  });
+  useAgents.setState({ entries: new Map([["one", tail]]) });
+  emit(more(41, 0, "result"));
+  emit(entry(42, { type: "agent", text: "done" }));
+  expect(output()).toBe("result");
+  expect(turnNumbers(shown()!).get(0)).toBe(2);
+  expect(replyTurns(shown()!).get(2)?.turn).toBe(2);
+  emit({ type: "truncated", task: "one", length: 41 });
+  expect(shown()).toHaveLength(1);
+  expect(firstEntry(shown())).toBe(40);
+});
+
+it("keeps new replies received while prepending an older phone page", async () => {
+  const tail = withPage([shown()![0]!, call(null)], { start: 1, earlier: [] });
+  useAgents.setState({ entries: new Map([["one", tail]]) });
+  const older = { type: "agent", text: "prior" };
+  const request = deferred<void>();
+  backend.page.mockImplementationOnce(async () => {
+    await request.promise;
+    return {
+      status: "ok",
+      data: { start: 0, earlier: [], entries: gzipSync(JSON.stringify([older])).toString("base64"), images: [] },
+    };
+  });
+  const loading = loadEarlierEntries("one", null);
+  emit(more(2, 0, "output"));
+  emit(entry(3, { type: "agent", text: "done" }));
+  request.resolve();
+  await loading;
+  expect(shown()).toEqual([older, tail[0], call("output"), { type: "agent", text: "done" }]);
+  expect(firstEntry(shown())).toBe(0);
 });

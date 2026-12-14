@@ -7,7 +7,9 @@ import { ToolWindowHeader, useOwnToolWindowHeader } from "@/workbench/toolwindow
 import { usePlatform } from "@/platform/platformInfo";
 import { commands, isTauri } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
-import { workflowSettings } from "@/platform/workflowSettings";
+import { sshSessionConfigs, sshSessionName } from "@/platform/sshSessions";
+import type { SshConfigValid } from "@/platform/remoteSettings";
+import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import {
   Badge,
   dropZoneAt,
@@ -357,6 +359,19 @@ function availableShells(): Promise<string[]> {
   return shellList;
 }
 
+/** The saved SSH connections, one click each; "SSH Session…" below them leads to editing. */
+export function sshItems(configs: readonly SshConfigValid[]): MenuItem[] {
+  return configs
+    .filter((c) => c.host.trim())
+    .map((c) => ({
+      kind: "action",
+      action: "ssh.startSession",
+      arg: c.id,
+      label: sshSessionName(c),
+      verbatim: true,
+    }));
+}
+
 /** "zsh", or "bash (/opt/homebrew/bin/bash)" when several shells share a name. */
 export function shellItems(paths: string[]): MenuItem[] {
   const name = (p: string) =>
@@ -388,6 +403,9 @@ function focusActiveTab(raf: { current: number }) {
 
 /** A tab group's session tabs. */
 function GroupTabs({ group }: { group: string }) {
+  // tabTitle and tabFullTitle also depend on settings when the PTY is idle.
+  useWorkflowSettings((s) => s.terminal.appTitleAsTabName);
+  useWorkflowSettings((s) => s.terminal.keepSshTabName);
   const allTabs = useTerminals((s) => s.tabs);
   const selected = useTerminals((s) => s.selected[group] ?? null);
   const sessions = useTerminals((s) => s.sessions);
@@ -395,6 +413,18 @@ function GroupTabs({ group }: { group: string }) {
   const tabs = useMemo(() => groupTabs(allTabs, group), [allTabs, group]);
   const [renaming, setRenaming] = useState<{ id: string; anchor: Element } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [connections, setConnections] = useState<SshConfigValid[]>([]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    let live = true;
+    void sshSessionConfigs().then(
+      (configs) => live && setConnections(configs),
+      () => live && setConnections([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [menuOpen]);
   const [shells, setShells] = useState<string[]>([]);
   const menuRef = useRef<HTMLButtonElement>(null);
   const focusRaf = useRef(0);
@@ -470,6 +500,7 @@ function GroupTabs({ group }: { group: string }) {
   const renameTarget = renaming && tabs.find((t) => t.id === renaming.id);
   const sessionItems: MenuItem[] = [
     ...shellItems(shells),
+    ...sshItems(connections),
     { kind: "action", action: "ssh.startSession", label: "SSH Session…" },
     { kind: "separator" },
     { kind: "action", action: "file.settings", arg: "tools.terminal", label: "Settings", icon: "settings" },

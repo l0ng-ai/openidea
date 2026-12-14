@@ -525,6 +525,7 @@ export const intellijWindows: Record<string, string[]> = {
   "db.revertSelected": ["Ctrl+Alt+Z"],
   "db.copyAggregationResult": ["Ctrl+Shift+C"],
   "db.exportData": [],
+  "db.goToRelatedRows": [],
   "db.editCell": [],
   "db.showToolWindow": [],
   "agents.newTask": ["Ctrl+Alt+Shift+I"],

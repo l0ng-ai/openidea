@@ -39,6 +39,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.revertSelected": ["Meta+Alt+Z"],
   "db.copyAggregationResult": [],
   "db.exportData": [],
+  "db.goToRelatedRows": [],
   "db.editCell": [],
   "navigate.relatedSymbol": [],
   // vscode-clangd's clangd.switchheadersource.
