@@ -240,6 +240,26 @@ describe("http highlighting", () => {
     },
   );
 
+  it("highlights directives as keywords", () => {
+    const t = tokens("import ./auth.http\nrun #login\nrun ./orders.http (@host=x)\nGET https://example.test/a\n");
+    expect(t).toContainEqual(["keyword", "import"]);
+    expect(t.filter(([name, text]) => name === "keyword" && text === "run")).toHaveLength(2);
+    expect(t).toContainEqual(["link", "./auth.http"]);
+    expect(t).toContainEqual(["link", "#login"]);
+    expect(t).toContainEqual(["link", "./orders.http"]);
+    expect(t).toContainEqual(["keyword", "GET"]);
+
+    const body = tokens("POST /items\n\nimport ./x.http\nrun #nope\n");
+    expect(body).not.toContainEqual(["keyword", "import"]);
+    expect(body).not.toContainEqual(["keyword", "run"]);
+
+    const script = tokens("< {%\nimport ./a.http\nrun #login\n%}\nGET /a\n");
+    expect(script).toContainEqual(["comment", "import ./a.http"]);
+    expect(script).toContainEqual(["comment", "run #login"]);
+    expect(script).not.toContainEqual(["keyword", "import"]);
+    expect(script).not.toContainEqual(["keyword", "run"]);
+  });
+
   it("highlights the body of `< {%` in the preamble as a comment", () => {
     const t = tokens('< {%\nconst path = "/x";\n%}\nGET https://example.test/a\n');
     expect(t).toContainEqual(["meta", "< {%"]);

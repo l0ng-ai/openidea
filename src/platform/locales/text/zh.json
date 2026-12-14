@@ -13655,6 +13655,7 @@
   "This is not a Unity project": "这不是 Unity 项目",
   "Save Packages/manifest.json first, then try again.": "请先保存 Packages/manifest.json，然后重试。",
   "Refresh Comparison": "刷新比较",
+  "Place the caret on a request or a run line": "请将光标放在请求或 run 行上",
   "Optimize Prompt": "优化提示词",
   "Undo Prompt Optimization": "撤销提示词优化",
   "Prompt not replaced": "未替换提示词",

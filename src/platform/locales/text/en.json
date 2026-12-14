@@ -6819,6 +6819,7 @@
   "Refresh Comparison": "Refresh Comparison",
   "Bold underscored": "Bold underscored",
   "Dotted line": "Dotted line",
+  "Place the caret on a request or a run line": "Place the caret on a request or a run line",
   "Shorten it to {0} characters and try again.": "Shorten it to {0} characters and try again.",
   "Has the coding agent rewrite the prompt in the message box so it is clearer and more actionable, without changing what it asks for.": "Has the coding agent rewrite the prompt in the message box so it is clearer and more actionable, without changing what it asks for.",
   "Couldn't optimize the prompt": "Couldn't optimize the prompt",

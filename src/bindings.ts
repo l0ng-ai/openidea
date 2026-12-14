@@ -1176,7 +1176,7 @@ export const commands = {
 	 *  Sends request `index` of `text` (the editor buffer of `path`) and records
 	 *  the exchange in the response history. Cancel with `cancel_request(request)`.
 	 */
-	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env })),
+	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[]) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env, envPath, overrides })),
 	/**  A pasted `curl …` command as `.http` request text; `None` when it isn't one. */
 	httpFromCurl: (command: string) => __TAURI_INVOKE<string | null>("http_from_curl", { command }),
 	httpHistory: () => typedError<HttpHistoryEntry[], IdeError>(__TAURI_INVOKE("http_history")),
@@ -1184,6 +1184,11 @@ export const commands = {
 	httpHistoryGet: (id: string) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_history_get", { id })),
 	/**  The requests of an `.http` file (gutter run icons, Run All). */
 	httpRequests: (text: string) => typedError<HttpRequestBlock[], IdeError>(__TAURI_INVOKE("http_requests", { text })),
+	/**
+	 *  Expands the `run` directive at `index` into the requests it sends. Does not send them.
+	 *  File reads happen on the blocking pool.
+	 */
+	httpRunSteps: (request: RequestId, path: string | null, text: string, index: number) => typedError<RunStep[], IdeError>(__TAURI_INVOKE("http_run_steps", { request, path, text, index })),
 	/**
 	 *  Where `{{name}}` is defined in the environment files that apply to request file `path`
 	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
@@ -1468,6 +1473,7 @@ export const commands = {
 	formAnswers: FormAnswer[],
 } | null, IdeError>(__TAURI_INVOKE("lsp_resolve_command", { request, doc, server, command, answers })),
 	lspResolveCompletion: (doc: DocId, item: CompletionItem_Deserialize) => typedError<CompletionItem_Serialize, IdeError>(__TAURI_INVOKE("lsp_resolve_completion", { doc, item })),
+	lspResolveEnum: (request: RequestId, doc: DocId, server: ServerId, query: EnumQuery) => typedError<FormEnumEntry[], IdeError>(__TAURI_INVOKE("lsp_resolve_enum", { request, doc, server, query })),
 	lspRestart: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart", { server })),
 	/**  Restarts the language servers named `name` in every open project (after a tool update). */
 	lspRestartNamed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart_named", { name })),
@@ -10486,6 +10492,13 @@ export type EncodingSettings_Serialize = {
 
 export type EntryKind = "file" | "dir" | "symlink";
 
+/**  The entries a `lazyEnum` form field offers for `query` (`interactive/listEnum`). */
+export type EnumQuery = {
+	source: string,
+	config?: string | null,
+	query: string,
+};
+
 /**  What Reload Environment changed. */
 export type EnvReloaded = {
 	/**  Names of the variables new child processes now get differently (added, changed or removed). */
@@ -11169,19 +11182,36 @@ export type FontFamily = {
 	monospaced: boolean,
 };
 
-/**  The string form supported by gopls's experimental interactive command protocol. */
+/**
+ *  An answer of gopls's experimental interactive command protocol. Every input type the
+ *  client supports (string, enum, lazyEnum, file) answers with a string: text as typed,
+ *  an entry's `value` or a document URI.
+ */
 export type FormAnswer = {
 	id: string,
 	value: string,
 };
 
+/**  One option of an `enum` form field, or of a `lazyEnum`'s `interactive/listEnum` response. */
+export type FormEnumEntry = {
+	value: string,
+	description: string,
+};
+
 export type FormField = {
 	id: string,
 	description: string,
+	type: FormFieldType,
 	required: boolean,
 	default?: string | null,
 	error?: string | null,
 };
+
+/**
+ *  The input kind of an interactive form field (gopls's experimental protocol). Only the
+ *  kinds the client renders are parsed; anything else stays unsupported.
+ */
+export type FormFieldType = { kind: "string" } | { kind: "enum"; entries: FormEnumEntry[] } | { kind: "lazyEnum"; source: string; config?: string | null } | { kind: "file"; existence: number; type: number; filters?: string[] };
 
 export type FormatOptions = {
 	tabSize: number,
@@ -12122,6 +12152,8 @@ export type HttpRequestBlock = {
 	/**  First and last line (0-based, inclusive) of the block, separator excluded. */
 	startLine: number,
 	endLine: number,
+	/**  `"request"` or `"run"`. */
+	kind: string,
 };
 
 export type HttpResponse = {
@@ -17981,6 +18013,17 @@ export type RunStarted = {
 	id: string,
 	config: string,
 	debug: boolean,
+};
+
+/**
+ *  One request a `run` expands to. `file` is the file that contains the request.
+ *  `overrides` are closest-to-the-user first: an outer `(@…)` wins over an inner one.
+ */
+export type RunStep = {
+	file: IpcPath,
+	text: string,
+	index: number,
+	overrides: ([string, string])[],
 };
 
 /**
