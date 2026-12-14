@@ -36,7 +36,7 @@ import styles from "./Tree.module.css";
 import { T } from "./T";
 import { setContext } from "@/platform/context";
 import { isMacHost, registerKeyClaim } from "@/platform/keymap";
-import { useGivenTx } from "@/platform/i18n";
+import { tx, useGivenTx } from "@/platform/i18n";
 import { useTreeReorder, type TreeReorder } from "./treeReorder";
 import { startPointerDrag, type DragData } from "./pointerDrag";
 import { useTreeDirectoryContext } from "./treeDirectoryContext";
@@ -156,6 +156,8 @@ export interface TreeProps<T> {
   onJumpToSource?: (node: T, selection: ReadonlySet<string>) => void;
   /** Nodes Next / Previous Occurrence stops at (`TreeHandle.selectOccurrence`); default: leaves. */
   isOccurrence?: (node: T) => boolean;
+  /** Rows with a visible alternative to long press on phones. */
+  showPhoneMenu?: (node: T) => boolean;
   onContextMenu?: (node: T | null, selection: Set<string>, e: MouseEvent) => void;
 
   speedSearch?: boolean;
@@ -738,7 +740,7 @@ export function Tree<T>(props: TreeProps<T>) {
     return -1;
   };
 
-  const touch = useFormFactor((s) => s.touch);
+  const { touch, formFactor } = useFormFactor();
   const activate = (row: Row<T>, e: KeyboardEvent | MouseEvent) => {
     if (row.loading) return;
     const activates = typeof activateExpandable === "function" ? activateExpandable(row.node) : activateExpandable;
@@ -1158,6 +1160,7 @@ export function Tree<T>(props: TreeProps<T>) {
               matches,
               sticky: false,
             };
+            const menu = formFactor === "phone" && onContextMenu && props.showPhoneMenu?.(row.node);
             const tint = rowTint?.(row.node);
             return (
               <div
@@ -1166,7 +1169,7 @@ export function Tree<T>(props: TreeProps<T>) {
                 data-row={v.index}
                 data-tree-key={row.key}
                 role="treeitem"
-                aria-label={props.getAriaLabel?.(row.node)}
+                aria-label={props.getAriaLabel?.(row.node) ?? (menu ? getLabel(row.node) : undefined)}
                 aria-level={row.depth + 1}
                 aria-posinset={positions[v.index]![0]}
                 aria-setsize={positions[v.index]![1]}
@@ -1224,6 +1227,24 @@ export function Tree<T>(props: TreeProps<T>) {
                   }}
                 />
                 <TreeRowContent node={row.node} state={state} display={props} />
+                {menu && (
+                  <IconButton
+                    className={styles.rowMenu}
+                    title={tx`Actions for ${getLabel(row.node)}`}
+                    aria-haspopup="menu"
+                    icon="more-horizontal"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      scrollRef.current?.focus({ preventScroll: true });
+                      if (!isSelected) selectIndex(v.index, "single", "contextMenu");
+                      onContextMenu(row.node, isSelected ? new Set(selected) : new Set([row.key]), e);
+                    }}
+                  />
+                )}
               </div>
             );
           })}

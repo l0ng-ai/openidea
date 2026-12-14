@@ -1418,7 +1418,7 @@ async function openFrameSource(
   if (useDebug.getState().sessions[id]?.sourceError) patch(id, { sourceError: null });
   if (!frame.path || frame.missingSource) return;
   const selection = { line: frame.line, col: frame.column };
-  if (frame.decompiled) {
+  if (frame.decompiled || frame.adapterSource) {
     await openCodeLocation(frame.path, selection, { focus, scroll });
     return;
   }
