@@ -6083,6 +6083,10 @@ export type AppearanceSettings_Deserialize = {
 	compactMode?: boolean,
 	/**  IDEA "Use smaller indents in trees": tool window trees indent less per level. */
 	smallTreeIndents?: boolean,
+	/**  Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling. */
+	treeStickyScroll?: boolean,
+	/**  Most folders the sticky stack holds (1-20). */
+	treeStickyScrollMaxRows?: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling?: boolean,
 	fullPathInTitle?: boolean,
@@ -6173,6 +6177,10 @@ export type AppearanceSettings_Serialize = {
 	compactMode: boolean,
 	/**  IDEA "Use smaller indents in trees": tool window trees indent less per level. */
 	smallTreeIndents: boolean,
+	/**  Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling. */
+	treeStickyScroll: boolean,
+	/**  Most folders the sticky stack holds (1-20). */
+	treeStickyScrollMaxRows: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling: boolean,
 	fullPathInTitle: boolean,
