@@ -283,7 +283,9 @@ export function lspMarkerGutter<M, C = unknown>(ctx: EditorDocContext, options: 
         );
         if (stale()) return;
         if (hidden) {
-          this.skipped = true;
+          // Shown again before the pass ended: the view's shownAgain came first, so ask now.
+          if (view.dom.isConnected) this.refresh();
+          else this.skipped = true;
           return;
         }
         this.show(options.place(text, markers ?? []));

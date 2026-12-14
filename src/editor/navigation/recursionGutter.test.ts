@@ -409,6 +409,48 @@ describe("recursion gutter", () => {
     await vi.waitFor(() => expect(icons()).toHaveLength(6), { timeout: 2000 });
   });
 
+  it("asks again when its tab is shown before a pass that stopped while hidden ends", async () => {
+    const line = "  static int f() { B.f(); C.f(); return 0; }";
+    const at = (s: string, shift = 0) => ({ line: 1, col: line.indexOf(s) + shift });
+    ipc.lspGotos.mockImplementation(async (_r, _d, _k, positions: Pos[]) => ({
+      status: "ok",
+      data: positions.map((p) =>
+        p.col === at("B.f").col
+          ? [loc({ line: 0, col: 6 }, "/p/B.java")]
+          : p.col === at("C.f").col
+            ? [loc({ line: 0, col: 6 }, "/p/C.java")]
+            : [loc(at("f()"))],
+      ),
+    }));
+    const outline = [
+      {
+        name: "X",
+        kind: "class",
+        range: { start: { line: 0, col: 0 }, end: { line: 0, col: 20 } },
+        selection_range: { start: { line: 0, col: 6 }, end: { line: 0, col: 7 } },
+        children: [],
+      },
+    ];
+    let resumeB!: () => void;
+    let answerC!: (v: unknown) => void;
+    sync.whenAllSynced
+      .mockImplementationOnce(() => Promise.resolve())
+      .mockImplementationOnce(() => new Promise<void>((resolve) => (resumeB = resolve)));
+    ipc.docOutline.mockImplementationOnce(() => new Promise((resolve) => (answerC = resolve)));
+    ipc.docOutline.mockResolvedValue({ status: "ok", data: outline });
+    open("java", 1, ["class A {", line, "}"].join("\n"));
+    await vi.waitFor(() => expect(ipc.docOutline).toHaveBeenCalledOnce(), { timeout: 2000 });
+    const parent = view!.dom.parentElement!;
+    view!.dom.remove();
+    // B's outline is asked while hidden: the pass stops asking.
+    resumeB();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    parent.appendChild(view!.dom);
+    view!.dispatch({ effects: viewShown.of(null) });
+    answerC({ status: "ok", data: outline });
+    await vi.waitFor(() => expect(icons()).toHaveLength(1), { timeout: 2000 });
+  });
+
   it("drops a call the parser reads as an anonymous class's argument once it reaches the class body", async () => {
     const pad = Array.from({ length: 20000 }, () => "      // pad");
     const source = ["class A {", "  int f() {", "    new B(f(),", ...pad, "      1) {};", "    return 0;", "  }", "}"];
