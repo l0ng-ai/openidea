@@ -56,6 +56,7 @@ import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
+import { isToolWindowVisible } from "@/workbench/toolwindows/store";
 import { useContributions } from "@/workbench/contributions";
 import {
   ChangesBetweenDialog,
@@ -345,6 +346,7 @@ describe("CompareToolWindow", () => {
     const offs = registerCompareActions();
     render(<CompareToolWindow />);
     fireEvent.mouseDown(await screen.findByText("app.ts"), { button: 0 });
+    mocks.worktree.mockResolvedValueOnce({ status: "ok", data: [] });
     act(() => useVcs.setState({ repo: "/workspace/server" }));
     await act(async () => void (await executeAction("vcs.compare.refresh")));
     await waitFor(() => expect(mocks.worktree).toHaveBeenCalledTimes(2));
@@ -560,6 +562,16 @@ describe("comparison tabs", () => {
     expect(screen.queryByRole("tablist", { name: "Comparisons" })).toBeNull();
   });
 
+  it("hides the window when its last header tab closes", async () => {
+    showWorktreeComparison("main", "main");
+    renderCompare();
+    await screen.findByText("app.ts");
+    expect(isToolWindowVisible("compare")).toBe(true);
+    fireEvent.click(within(strip().parentElement!).getByRole("button", { name: "Close Tab" }));
+    expect(isToolWindowVisible("compare")).toBe(false);
+    expect(useContributions.getState().toolWindows.has("compare")).toBe(false);
+  });
+
   it("shows the number of open comparisons as the Compare tool window's badge", () => {
     function BadgeProbe() {
       const badge = useContributions((s) => s.toolWindows.get("compare")?.useBadge);
@@ -647,6 +659,31 @@ describe("the Compare trees' Show Diff shortcuts", () => {
     useKeymap.setState({ overrides: original });
     useCompareTool.getState().close();
     useProject.setState({ project: null });
+  });
+
+  it("swaps the comparison from the tree using the configured diff shortcut", async () => {
+    cleanups.push(registerCompareActions());
+    bind({ "diff.swapSides": ["Ctrl+D"] });
+    render(<CompareToolWindow />);
+    await pressOn("app.ts");
+    await waitFor(() => expect(useCompareTool.getState().swapped).toBe(true));
+    expect(screen.getByRole("button", { name: "Swap Sides" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("shows the same chained diff from the toolbar and shortcut before a file is selected", async () => {
+    bind({ "vcs.showDiff": ["Ctrl+D"] });
+    render(<CompareToolWindow />);
+    await screen.findByText("app.ts");
+    const button = screen.getByRole("button", { name: "Show Diff" });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    act(() => button.focus());
+    fireEvent.keyDown(button, ctrlD);
+    await waitFor(() => expect(mocks.openDiff).toHaveBeenCalledTimes(2));
+    const data = mocks.openDiff.mock.calls[0]![0] as DiffData;
+    expect(data.path).toBe("/workspace/client/src/app.ts");
+    expect(data.chain).toHaveLength(2);
+    expect(mocks.openDiff.mock.calls[1]![0]).toEqual(data);
   });
 
   it("opens the compared sides of the selected file in a new window, not its diff against HEAD", async () => {

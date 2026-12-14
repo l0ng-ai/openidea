@@ -4,7 +4,7 @@ import { commitKey, commitRepo, type RepoCommit } from "./multiRoot";
  * cherry-pick or revert, and the Git Log commit actions (Cherry-Pick, Revert
  * Commit, Reset Current Branch to Here, New Tag, Compare with Local).
  */
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState, type RefObject } from "react";
 import type {
   ApplyCommitOptions,
   ChangedFile,
@@ -1181,6 +1181,7 @@ export function ChangesBetweenDialog({
   swapped = false,
   onSelect,
   onFiles,
+  diffRoot,
   listOnly = false,
 }: {
   from: Revision;
@@ -1200,6 +1201,7 @@ export function ChangesBetweenDialog({
   onSelect?: (file: ComparisonFile | null) => void;
   /** Reports the comparison's files in tree order (the Compare tool window's Swap Sides). */
   onFiles?: (files: readonly ComparisonFile[]) => void;
+  diffRoot?: RefObject<Element | null>;
   /** Files only, each diff opening in the editor (the Compare tool window's narrow sidebar). */
   listOnly?: boolean;
 }) {
@@ -1360,6 +1362,7 @@ export function ChangesBetweenDialog({
       ) : null}
       {files && files.length > 0 ? (
         <ComparisonTree
+          diffRoot={diffRoot}
           tree={tree}
           current={current}
           onSelect={setCurrent}
@@ -1389,13 +1392,7 @@ export function ChangesBetweenDialog({
   );
   if (native) {
     const diffButton = (
-      <Button
-        variant={listOnly ? "primary" : "ghost"}
-        size={listOnly ? "normal" : "small"}
-        icon={listOnly ? undefined : "diff"}
-        disabled={!current}
-        onClick={showDiff}
-      >
+      <Button variant="ghost" size="small" icon="diff" disabled={!current} onClick={showDiff}>
         Show Diff
       </Button>
     );
