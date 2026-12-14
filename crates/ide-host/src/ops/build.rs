@@ -99,16 +99,6 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
             p.options = options.clone();
         }
     }
-    // A POM edit that touched only comments or layout keeps the last sync when everything else
-    // that sync read is as it was.
-    if let Some(m) = model.maven.as_ref().filter(|m| m.layout_only_edit) {
-        let options =
-            sync_options(root, settings, &model, ide_build::maven_offline(cache), &ide_build::maven_profiles(cache));
-        let unchanged = ide_build::maven_sync_inputs_unchanged(root, m, &options, &CancellationToken::new());
-        if let Some(m) = &mut model.maven {
-            m.stale = !unchanged;
-        }
-    }
     for g in &mut model.gradle {
         g.command = ide_sdk::apply::gradle_command(root, &root.join(&g.dir), settings).to_string_lossy().into_owned();
         g.env = ide_sdk::apply::gradle_build_env(root, &root.join(&g.dir), &g.command, settings, g.java_version);
@@ -200,7 +190,7 @@ fn load_declared(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
 /// The build model as [`sync_options`] syncs it: a load that differs in the JDK or the linked
 /// projects finds its own last sync out of date.
 pub(super) fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
-    ide_build::load_linked_with_jdk(
+    let mut model = ide_build::load_linked_with_jdk(
         root,
         cache,
         ide_sdk::apply::maven_local_repository(root, settings),
@@ -208,7 +198,21 @@ pub(super) fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> Bui
         &settings.languages.java.gradle,
         maven_jdk_version(root, settings),
         skip_maven_dir(root, settings),
-    )
+    );
+    // A POM edit that touched only comments or layout keeps the last sync when everything else
+    // that sync read is as it was.
+    if let Some(m) = model.maven.as_mut().filter(|m| m.layout_only_edit) {
+        let env = m
+            .projects
+            .iter()
+            .map(|p| ide_sdk::apply::maven_build_env(root, settings, p.java_version))
+            .find(|env| !env.is_empty())
+            .unwrap_or_default();
+        let (offline, profiles) = (ide_build::maven_offline(cache), ide_build::maven_profiles(cache));
+        let options = maven_sync_options(root, settings, env, offline, &profiles);
+        ide_build::confirm_layout_only_edit(root, cache, m, &options, &CancellationToken::new());
+    }
+    model
 }
 
 /// Report directories are searched only in the projects of the launched build, not
@@ -254,6 +258,16 @@ fn sync_options(
         .and_then(|m| m.projects.iter().find(|p| !p.env.is_empty()))
         .map(|p| p.env.clone())
         .unwrap_or_default();
+    maven_sync_options(root, settings, env, offline, profiles)
+}
+
+fn maven_sync_options(
+    root: &Path,
+    settings: &Settings,
+    env: std::collections::BTreeMap<String, String>,
+    offline: bool,
+    profiles: &[String],
+) -> SyncOptions {
     SyncOptions {
         offline,
         profiles: profiles.to_vec(),
