@@ -945,18 +945,25 @@ fn explicitly_searching_a_marked_external_link_keeps_other_exclusions() {
     std::os::unix::fs::symlink(shared.path(), p.path().join("tools")).unwrap();
     std::os::unix::fs::symlink(other.path(), shared.path().join("nested")).unwrap();
     std::os::unix::fs::symlink(shared.path().join(".git/objects"), p.path().join("metadata")).unwrap();
-    let marked = vec!["/tools".into(), "/tools/private".into(), "/metadata".into()];
-    let find = |scope: SearchScope| {
-        let mut exclude = scope.project_path_masks(p.path(), &marked);
+    let find = |scope: SearchScope, marked: &[String]| {
+        let mut exclude = scope.project_path_masks(p.path(), marked);
         exclude.push("*.log".into());
         run(p.path(), &SearchQuery { scope, exclude, ..query("hit") }).0
     };
     let directory = |dir: &str| SearchScope::Directory { path: p.path().join(dir).into() };
-    assert_eq!(paths(&find(directory("tools"))), ["tools/src/keep.txt"]);
-    assert_eq!(paths(&find(directory("tools/src"))), ["tools/src/keep.txt"]);
-    assert!(find(directory("tools/nested")).is_empty());
-    assert!(find(directory("metadata")).is_empty());
-    assert_eq!(paths(&find(SearchScope::Project)), ["local.txt"]);
+    for mut marks in [vec![], vec!["/tools".into()]] {
+        assert_eq!(paths(&find(SearchScope::Project, &marks)), ["local.txt"]);
+        assert_eq!(paths(&find(directory("tools"), &marks)), ["tools/private/secret.txt", "tools/src/keep.txt"]);
+        assert_eq!(paths(&find(directory("tools/private"), &marks)), ["tools/private/secret.txt"]);
+        marks.push("/tools/private".into());
+        assert_eq!(paths(&find(directory("tools"), &marks)), ["tools/src/keep.txt"]);
+        assert_eq!(paths(&find(directory("tools/private"), &marks)), ["tools/private/secret.txt"]);
+        assert_eq!(paths(&find(SearchScope::Project, &marks)), ["local.txt"]);
+    }
+    let marked = ["/tools".into(), "/metadata".into()];
+    assert_eq!(paths(&find(directory("tools/src"), &marked)), ["tools/src/keep.txt"]);
+    assert!(find(directory("tools/nested"), &marked).is_empty());
+    assert!(find(directory("metadata"), &marked).is_empty());
 }
 
 #[cfg(unix)]

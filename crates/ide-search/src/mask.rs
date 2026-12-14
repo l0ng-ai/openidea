@@ -14,8 +14,8 @@ impl crate::SearchScope {
         };
         let mut aliases = Vec::new();
         if let Some(selected) = selected.as_ref().and_then(|p| p.strip_prefix(root).ok())
-            && let Some(mark) = selected.ancestors().find(|p| paths.contains(p))
-            && let Some(target) = directory_target(root, selected, mark)
+            && paths.iter().any(|mark| selected.starts_with(mark))
+            && let Some(target) = directory_target(root, selected)
         {
             paths.retain(|mark| !selected.starts_with(mark));
             // A selected link is walked under its own name. Independent marks at its target
@@ -42,7 +42,7 @@ impl crate::SearchScope {
 }
 
 /// The walker follows an explicitly supplied root even though it skips links below it.
-fn directory_target(root: &Path, selected: &Path, mark: &Path) -> Option<std::path::PathBuf> {
+fn directory_target(root: &Path, selected: &Path) -> Option<std::path::PathBuf> {
     let safe =
         |p: &Path| p.components().all(|c| matches!(c, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")));
     if !safe(selected) {
@@ -53,14 +53,20 @@ fn directory_target(root: &Path, selected: &Path, mark: &Path) -> Option<std::pa
     if let Ok(target) = real.strip_prefix(real_root) {
         return safe(target).then(|| target.to_owned());
     }
-    // An excluded link can itself be the requested search root. Keep its project-relative
-    // name for masks, but don't let a link below it lead to a different external tree.
-    let link = root.join(mark);
-    if !link.is_symlink() || real.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")) {
+    if real.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")) {
         return None;
     }
-    let relative = real.strip_prefix(link.canonicalize().ok()?).ok()?;
-    Some(mark.join(relative))
+    // The first link, not the nearest exclusion, bounds the external tree. A directory
+    // below it may be marked independently, but a second link must not escape that tree.
+    let mut link = root.to_owned();
+    for part in selected {
+        link.push(part);
+        if link.is_symlink() {
+            let relative = real.strip_prefix(link.canonicalize().ok()?).ok()?;
+            return Some(link.strip_prefix(root).ok()?.join(relative));
+        }
+    }
+    None
 }
 
 /// Masks without a `/` match the file name; masks with one match the path
