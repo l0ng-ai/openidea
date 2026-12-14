@@ -878,10 +878,11 @@ export function mergeResults(results: readonly CompletionResult[]): CompletionRe
   return { from: longest.from, to: longest.to, options: same.flatMap((r) => r.options), validFor };
 }
 
-/** Rendering extras of contributed (non-LSP) options. */
+/** Optional metadata on contributed (non-LSP) options. */
 interface RichCompletion extends Completion {
   icon?: string | null;
   typeText?: string;
+  preferExact?: boolean;
 }
 
 /** Documents the server could not complete in, so typing doesn't ask again until a server is ready. */
@@ -1238,26 +1239,50 @@ export function smartTypeCompletion(view: EditorView): boolean {
   return started;
 }
 
+// CodeMirror concatenates pre-sorted sources in override order, ignoring boosts.
+// Share one query across both sides of the server list, including on prefix updates.
+const contributions = new WeakMap<EditorState, ReturnType<CompletionSource>>();
+
+async function contributedItems(ctx: CompletionContext, exact: boolean, sort: typeof sortByNearest) {
+  if (!contributions.has(ctx.state)) contributions.set(ctx.state, contributedSource(ctx));
+  const result = await contributions.get(ctx.state);
+  if (!result) return null;
+  if (result.filter === false) return exact ? null : result;
+  const options = exact ? result.options.filter((c: RichCompletion) => c.preferExact) : result.options;
+  if (!options.length) return { ...result, options };
+
+  function split(sorted: CompletionResult, typed: string): CompletionResult {
+    const { update } = sorted;
+    return {
+      ...sorted,
+      options: sorted.options.filter((c: RichCompletion) => (!!c.preferExact && c.label === typed) === exact),
+      update: update
+        ? (_cur, from, to, next) => {
+            const updated = update(sorted, from, to, next);
+            return updated && split(updated, next.state.sliceDoc(from, to));
+          }
+        : undefined,
+    };
+  }
+
+  const typed = ctx.state.sliceDoc(result.from, result.to ?? ctx.pos);
+  return split(sort({ ...result, options }, typed), typed);
+}
+
 /** Show suggestions as you type: sources only answer explicit requests when it is off. */
-function gated(source: CompletionSource): CompletionSource {
+function gated(source: CompletionSource, exact = false): CompletionSource {
   return (ctx) => {
     if (ctx.explicit && ctx.view) explicitLookups.add(ctx.view);
     if (ctx.state.field(smartLookup, false) && source !== claimingLspSource) return null;
     const only = exclusiveSource(ctx);
-    if (only) return source === contributedSource ? only(ctx) : null;
+    if (only) return source === contributedSource && !exact ? only(ctx) : null;
     // At a Java declaration's name only names fit: IDEA lists no live templates there, and
     // jdtls' own name proposals repeat the type (`orderBookOrderBook`).
     if (source !== variableNameSource && javaDeclarationAt(ctx)) return null;
     if (!ctx.explicit && (!editorPrefs().completion.autoPopup || inplaceRenameActive(ctx.state))) return null;
-    // Unchecked, the popup ranks by relevance: the server's own groups, then the nearest declaration.
-    if (!editorPrefs().completion.sortAlphabetically) {
-      return Promise.resolve(source(ctx)).then(
-        (r) => r && sortByNearest(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos)),
-      );
-    }
-    return Promise.resolve(source(ctx)).then(
-      (r) => r && sortAlphabetically(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos)),
-    );
+    const sort = editorPrefs().completion.sortAlphabetically ? sortAlphabetically : sortByNearest;
+    if (source === contributedSource) return contributedItems(ctx, exact, sort);
+    return Promise.resolve(source(ctx)).then((r) => r && sort(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos)));
   };
 }
 
@@ -1531,6 +1556,7 @@ export function completionExtension() {
     endSmartLookup,
     autocompletion({
       override: [
+        gated(contributedSource, true),
         gated(claimingLspSource),
         gated(contributedSource),
         gated(pathFallbackSource),
