@@ -26,6 +26,11 @@ export const useSystemFontStore = create<{ fonts: FontFamily[]; status: FontStat
   source: "bundled",
 }));
 let pending: Promise<void> | null = null;
+/** Resets the cached native catalog when switching backends (e.g. a phone connecting to another desktop). */
+export function resetSystemFonts(): void {
+  pending = null;
+  useSystemFontStore.setState({ fonts: bundledFonts, status: "idle", source: "bundled" });
+}
 function fallback(status: "error" | "browser") {
   // Even an empty successful native catalog is authoritative. A failed refresh
   // must never replace it with the old, necessarily incomplete candidate list.

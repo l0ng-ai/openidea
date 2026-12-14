@@ -1,8 +1,17 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InvokeRoute } from "@/platform/tauriCore";
+import { bundledFonts, useSystemFontStore } from "@/platform/systemFonts";
 import { closeOnDesktop, phoneDisconnect, phoneServes, routeToDesktop } from "./route";
 
-const backend = vi.hoisted(() => ({ invoke: vi.fn(), install: vi.fn<(route: InvokeRoute) => void>() }));
+const backend = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  install: vi.fn<(route: InvokeRoute) => void>(),
+  setRemoteUserFonts: vi.fn(),
+}));
+vi.mock("@/platform/fonts", async (original) => ({
+  ...(await original<typeof import("@/platform/fonts")>()),
+  setRemoteUserFonts: backend.setRemoteUserFonts,
+}));
 vi.mock("@/platform/tauriCore", async (original) => ({
   ...(await original<typeof import("@/platform/tauriCore")>()),
   Channel: class {},
@@ -133,4 +142,47 @@ it("rejects a late response even after reconnecting to the same machine", async 
   finish();
   await expect(old).rejects.toMatchObject({ kind: "cancelled" });
   expect(backend.invoke).toHaveBeenCalledTimes(2);
+});
+
+it("enables remote user fonts only when served and resets system fonts on desktop switch", async () => {
+  routeToDesktop({
+    id: "desktop-a",
+    desktop: "Mac",
+    host: false,
+    os: "macos",
+    home: "/Users/leo",
+    commands: ["open_project", "system_font_families", "user_font_data"],
+  });
+  expect(backend.setRemoteUserFonts).toHaveBeenLastCalledWith(true, "desktop-a");
+
+  useSystemFontStore.setState({
+    fonts: [{ name: "MesloLGM Nerd Font Mono", monospaced: true }],
+    status: "ready",
+    source: "native",
+  });
+
+  // Reconnecting to the same desktop keeps the loaded font catalog.
+  await phoneDisconnect();
+  expect(backend.setRemoteUserFonts).toHaveBeenLastCalledWith(false);
+  routeToDesktop({
+    id: "desktop-a",
+    desktop: "Mac",
+    host: false,
+    os: "macos",
+    home: "/Users/leo",
+    commands: ["open_project", "system_font_families", "user_font_data"],
+  });
+  expect(useSystemFontStore.getState().status).toBe("ready");
+
+  // Switching to another desktop or host without user_font_data disables it and resets the catalog.
+  routeToDesktop({
+    id: "host-b",
+    desktop: "Linux",
+    host: true,
+    os: "linux",
+    home: "/home/leo",
+    commands: ["open_project"],
+  });
+  expect(backend.setRemoteUserFonts).toHaveBeenLastCalledWith(false, "host-b");
+  expect(useSystemFontStore.getState()).toMatchObject({ fonts: bundledFonts, status: "idle", source: "bundled" });
 });
