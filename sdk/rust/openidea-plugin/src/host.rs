@@ -3186,10 +3186,10 @@ pub fn start_agent_task(task: &NewTask) -> Result<String, Error> {
     imp::start_agent_task(task)
 }
 /// Returns the latest usage-limit windows reported by `provider` in a session for the
-/// configured account (API 1.23). Requires the `agents.limits` capability. The host does
+/// configured account (API 1.24). Requires the `agents.limits` capability. The host does
 /// not poll upstream quota endpoints; an empty list is returned when the agent has not
 /// reported limits, is signed out, or has none.
-/// Needs `engines.openidea = "^1.23"`.
+/// Needs `engines.openidea = "^1.24"`.
 pub fn agent_usage_limits(provider: &str) -> Result<Vec<AgentUsageLimit>, Error> {
     imp::agent_usage_limits(provider)
 }

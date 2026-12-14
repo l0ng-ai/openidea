@@ -449,7 +449,7 @@ pub enum EventKind {
     /// `"java-classes-redefined"`, JSON `{session, config, classes, error}`; API 1.23).
     JavaClassesRedefined,
     /// An agent provider's cached usage limits changed or were cleared (`Event::Other`
-    /// `"agent-limits-changed"`, JSON `{provider}`, requires `agents.limits`; API 1.23).
+    /// `"agent-limits-changed"`, JSON `{provider}`, requires `agents.limits`; API 1.24).
     AgentLimitsChanged,
 }
 
@@ -1041,7 +1041,7 @@ pub struct NewTask {
     pub prompt: String,
     pub fork: Option<RecordedSession>,
 }
-/// One usage-limit window reported by an agent (API 1.23).
+/// One usage-limit window reported by an agent (API 1.24).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentUsageLimit {
@@ -1049,7 +1049,7 @@ pub struct AgentUsageLimit {
     pub used_percent: f64,
     pub resets_ms: Option<f64>,
 }
-/// Payload delivered by `agent-limits-changed` events (API 1.23).
+/// Payload delivered by `agent-limits-changed` events (API 1.24).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentLimitsChangedEvent {

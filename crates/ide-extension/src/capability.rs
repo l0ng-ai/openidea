@@ -77,7 +77,7 @@ pub enum Capability {
     JavaAgent,
     /// Fork a recorded native agent session into a new task in the open project (API 1.18).
     Agents,
-    /// Read usage limits reported by configured agents (API 1.23).
+    /// Read usage limits reported by configured agents (API 1.24).
     AgentsLimits,
     /// Read stdout and stderr lines from Run and Debug consoles in trusted projects (API 1.21).
     RunOutput,

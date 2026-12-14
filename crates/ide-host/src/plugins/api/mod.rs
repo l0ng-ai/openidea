@@ -100,7 +100,7 @@ pub trait PluginWorkspace: Send + Sync {
     ) -> Result<String, HostError> {
         Err(HostError::Failed("agent task unavailable".into()))
     }
-    /// Latest usage-limit windows reported by `provider` for the configured account (API 1.23).
+    /// Latest usage-limit windows reported by `provider` for the configured account (API 1.24).
     fn agent_usage_limits(
         &self,
         _client: Option<&str>,

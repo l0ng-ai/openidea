@@ -257,7 +257,7 @@ pub enum EventKind {
     /// A Java debug session redefined classes through HotSwap (API 1.23):
     /// JSON `{session, config, classes, error}` (`Event::Other`).
     JavaClassesRedefined,
-    /// An agent provider's cached usage limits changed or were cleared (API 1.23):
+    /// An agent provider's cached usage limits changed or were cleared (API 1.24):
     /// JSON `{provider}` (`Event::Other`, requires `agents.limits`).
     AgentLimitsChanged,
     Scheduled,
@@ -493,7 +493,7 @@ pub struct PluginResolvableCompletionList {
     pub incomplete: bool,
 }
 
-/// One usage-limit window reported by an agent (API 1.23).
+/// One usage-limit window reported by an agent (API 1.24).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentUsageLimit {
@@ -502,7 +502,7 @@ pub struct AgentUsageLimit {
     pub resets_ms: Option<f64>,
 }
 
-/// Payload delivered to `agent-limits-changed` event subscribers (API 1.23).
+/// Payload delivered to `agent-limits-changed` event subscribers (API 1.24).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentLimitsChangedEvent {
@@ -558,7 +558,7 @@ pub enum WorkbenchEvent {
     },
     /// A Java debug session redefined classes through HotSwap (API 1.23).
     JavaClassesRedefined(JavaClassesRedefined),
-    /// An agent provider's cached usage limits changed or were cleared (API 1.23).
+    /// An agent provider's cached usage limits changed or were cleared (API 1.24).
     AgentLimitsChanged(AgentLimitsChangedEvent),
     Scheduled,
     /// A timer this plugin set with `events.schedule` fired (API 1.21): its id.

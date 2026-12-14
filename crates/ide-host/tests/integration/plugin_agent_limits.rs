@@ -1,4 +1,4 @@
-//! API 1.23 `agents.limits`: capability gating, reading cached per-provider usage limits,
+//! API 1.24 `agents.limits`: capability gating, reading cached per-provider usage limits,
 //! empty results when unavailable or cleared, and live `agent-limits-changed` delivery.
 use crate::common;
 

@@ -275,7 +275,7 @@ struct State {
     agent_forks: Vec<(String, String, String)>,
     /// Each `start_agent_task` call's task (API 1.21).
     agent_tasks: Vec<NewTask>,
-    /// Cached usage limits by provider id (API 1.23).
+    /// Cached usage limits by provider id (API 1.24).
     agent_limits: BTreeMap<String, Vec<AgentUsageLimit>>,
     log_tabs: Vec<MockLogTab>,
     locations: Vec<(String, u32, u32)>,
@@ -1039,7 +1039,7 @@ impl MockHost {
     pub fn agent_tasks(&self) -> Vec<NewTask> {
         self.state.borrow().agent_tasks.clone()
     }
-    /// Sets the cached usage-limit windows returned by `agent_usage_limits(provider)` (API 1.23).
+    /// Sets the cached usage-limit windows returned by `agent_usage_limits(provider)` (API 1.24).
     /// Passing an empty list clears the provider's cached limits.
     pub fn set_agent_usage_limits(&self, provider: &str, limits: Vec<AgentUsageLimit>) {
         let mut s = self.state.borrow_mut();
@@ -1049,7 +1049,7 @@ impl MockHost {
             s.agent_limits.insert(provider.into(), limits);
         }
     }
-    /// Clears cached usage-limit windows for `provider` (API 1.23).
+    /// Clears cached usage-limit windows for `provider` (API 1.24).
     pub fn clear_agent_usage_limits(&self, provider: &str) {
         self.state.borrow_mut().agent_limits.remove(provider);
     }

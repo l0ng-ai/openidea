@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.23.0";
+pub const ENGINE_VERSION: &str = "1.24.0";
 /// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
 pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
@@ -429,7 +429,10 @@ impl Manifest {
             if matches!(cap, Capability::BuildRead) {
                 self.needs_api(&format!("capability `{cap}`"), 10)?;
             }
-            if matches!(cap, Capability::BuildRun | Capability::AgentsLimits) {
+            if matches!(cap, Capability::AgentsLimits) {
+                self.needs_api(&format!("capability `{cap}`"), 24)?;
+            }
+            if matches!(cap, Capability::BuildRun) {
                 self.needs_api(&format!("capability `{cap}`"), 23)?;
             }
             if matches!(cap, Capability::ClipboardRead) {
@@ -494,7 +497,10 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "build-synced" | "java-classes-redefined" | "agent-limits-changed"))
+            if matches!(event, ActivationEvent::Event(kind) if kind == "agent-limits-changed") {
+                self.needs_api(&format!("`{event}`"), 24)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "build-synced" | "java-classes-redefined"))
             {
                 self.needs_api(&format!("`{event}`"), 23)?;
             }
@@ -1167,6 +1173,24 @@ mod net_ask_api_tests {
             } else {
                 assert!(parsed.unwrap_err().contains("new in plugin API 1.21"), "{engine}");
             }
+        }
+    }
+
+    #[test]
+    fn agent_limits_require_api_1_24() {
+        for declaration in [
+            "activation = ['on-event:agent-limits-changed']",
+            "[capabilities]\nrequired = ['agents.limits']",
+            "[capabilities]\noptional = ['agents.limits']",
+        ] {
+            let manifest = |engine: &str| {
+                format!(
+                    "id='test'\nname='Test'\nversion='1.0.0'\nwasm='plugin.wasm'\nengines.openidea='{engine}'\n{declaration}"
+                )
+            };
+            let error = Manifest::parse(&manifest("^1.23")).unwrap_err();
+            assert!(error.contains("new in plugin API 1.24"), "{declaration}: {error}");
+            Manifest::parse(&manifest("^1.24")).unwrap();
         }
     }
 

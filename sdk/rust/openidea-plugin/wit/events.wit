@@ -1,4 +1,4 @@
-package openidea:plugin@1.23.0;
+package openidea:plugin@1.24.0;
 
 /// Workbench events, delivered in batches to `event-handler.handle`.
 interface events {
@@ -56,7 +56,7 @@ interface events {
     /// redefined, `error` the failure message when the reload failed (or the "JVM contains
     /// obsolete methods" note), so an agent plugin refreshes that JVM without redefining the
     /// classes again.
-    /// API 1.23 also delivers `agent-limits-changed` (JSON {provider}) through `other` when
+    /// API 1.24 also delivers `agent-limits-changed` (JSON {provider}) through `other` when
     /// an agent provider's cached usage limits change or are cleared; it requires `agents.limits`.
     /// Kinds: `file-opened`, `file-saved`, `document-changed` (versioned UTF-16
     /// replacements from explicit path subscriptions), `websocket-ready`

@@ -2026,7 +2026,12 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if matches!(kind, EventKind::BuildSynced | EventKind::JavaClassesRedefined | EventKind::AgentLimitsChanged)
+        if kind == EventKind::AgentLimitsChanged
+            && let Err(e) = self.host.require_api(kind.name(), 24)
+        {
+            return Ok(Err(to_wit(e)));
+        }
+        if matches!(kind, EventKind::BuildSynced | EventKind::JavaClassesRedefined)
             && let Err(e) = self.host.require_api(kind.name(), 23)
         {
             return Ok(Err(to_wit(e)));
@@ -4828,7 +4833,7 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
         Ok(self.host.start_agent_task(&client, &task.provider, &task.prompt, fork).map_err(to_wit))
     }
     fn usage_limits(&mut self, provider: String) -> Fallible<Vec<bindings::openidea::plugin::agents::UsageLimit>> {
-        if let Err(e) = self.host.require_api("agents.usage-limits", 23) {
+        if let Err(e) = self.host.require_api("agents.usage-limits", 24) {
             return Ok(Err(to_wit(e)));
         }
         if let Err(e) = self.require(Capability::AgentsLimits) {
