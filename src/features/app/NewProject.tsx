@@ -56,7 +56,7 @@ import {
   versionAtLeast,
   type Values,
 } from "./newProjectTemplate";
-import { defaultProjectDirectory, openProjectInWindow } from "./windows";
+import { defaultProjectDirectory, openProjectWithPolicy } from "./windows";
 import styles from "./newProject.module.css";
 
 const useNewProject = create<{ open: boolean }>(() => ({ open: false }));
@@ -79,7 +79,7 @@ export function openCreatedProject(dir: string) {
   void getCurrentWebviewWindow()
     .setFocus()
     .catch(() => {});
-  return openProjectInWindow(dir, useProject.getState().project !== null);
+  return openProjectWithPolicy(dir);
 }
 
 export function NewProjectOverlay() {
@@ -572,7 +572,7 @@ export function NewProjectDialog({
         return;
       }
       onClose();
-      await openProjectInWindow(dir, useProject.getState().project !== null);
+      await openProjectWithPolicy(dir);
     } catch (e) {
       if (isCancelled(e)) setJob(null);
       else setJob((j) => (j ? { ...j, error: errorText(e) } : j));
