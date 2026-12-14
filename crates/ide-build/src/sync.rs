@@ -122,12 +122,14 @@ fn hash_sbt_files(files: &[PathBuf]) -> String {
     })
 }
 
-/// Marks `build` (in `root`) as evaluated and whether its build files changed since.
+/// Marks `build` (in `root`) as evaluated, records the test tasks its last sync reported, and
+/// whether its build files changed since.
 pub fn apply_sbt_cache(root: &Path, cache_dir: &Path, build: &mut crate::sbt::SbtBuild) {
     let Some(cache) = read_cache::<SbtCache>(&crate::sbt::cache_dir(cache_dir, &build.dir), SBT_CACHE) else {
         return;
     };
     build.synced_at = Some(cache.at_ms);
+    crate::sbt::merge_test_tasks(build, &cache.projects, root);
     // A successful sync from before the projects reported their test tasks has not seen which
     // task runs a custom configuration's tests, so it offers a reload.
     build.stale = cache.hash != hash_sbt_files(&crate::sbt::build_files(&root.join(&build.dir)))
@@ -2231,6 +2233,51 @@ printf '@openidea-model\t%s\n' '{app}'
         old.error = Some("build failed".into());
         write_cache(&dir, SBT_CACHE, &old).unwrap();
         assert!(!state().1, "a failed sync waits for a build edit before offering another reload");
+    }
+
+    /// The public model carries the test tasks of the last sync, each with the source folders
+    /// of the configuration it runs; before the first sync the field is null.
+    #[cfg(unix)]
+    #[test]
+    fn sbt_load_exposes_the_reported_test_tasks() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("build.sbt"), "lazy val core = project\n").unwrap();
+        let report = serde_json::json!({
+            "id": "core",
+            "base": root.join("core"),
+            "configs": [
+                {"name": "test", "src": [root.join("core/src/test/scala")], "res": [], "test": true},
+                {"name": "myit", "src": [root.join("core/src/myit/scala")], "res": [], "test": true},
+            ],
+            "testTasks": ["MyIT/testOnly", "Test/testOnly"],
+        });
+        let launcher = root.join("sbt");
+        std::fs::write(&launcher, format!("#!/bin/sh\nprintf '@openidea-model\\t{report}\\n'\n")).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cache = root.join("cache");
+        let model = || crate::load_linked(&root, &cache, None, &Default::default(), &Default::default());
+        fn core(model: &crate::BuildModel) -> &crate::sbt::SbtProject {
+            model.sbt[0].projects.iter().find(|p| p.id == "core").unwrap()
+        }
+        // Before the first sync, no project knows its test tasks.
+        assert_eq!(core(&model()).test_tasks, None);
+        let build = crate::sbt::load(&root).remove(0);
+        sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        let task = |path: &str, folders: &[&str]| crate::sbt::SbtTestTask {
+            path: path.into(),
+            source_folders: folders.iter().map(|f| (*f).into()).collect(),
+        };
+        // The task path is scoped with the configuration's identifier (`MyIT`), the
+        // configuration is reported by its name (`myit`); the folders follow the former.
+        assert_eq!(
+            core(&model()).test_tasks,
+            Some(vec![
+                task("MyIT/testOnly", &["core/src/myit/scala"]),
+                task("Test/testOnly", &["core/src/test/scala"]),
+            ])
+        );
     }
 
     #[cfg(unix)]
