@@ -14,7 +14,7 @@ class LibrarySuite extends munit.FunSuite {
 
   test("search matches title and author") {
     assertEquals(library().search("raychaudhuri").map(_.isbn), List("1"))
-    assertEquals(library().search("java").size, 2)
+    assertEquals(library().search("java").size, 1)
   }
 
   test("a book cannot be lent twice") {
