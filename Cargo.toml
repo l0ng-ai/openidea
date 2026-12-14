@@ -27,6 +27,7 @@ ide-dap = { path = "crates/ide-dap" }
 ide-vcs = { path = "crates/ide-vcs" }
 ide-svn = { path = "crates/ide-svn" }
 ide-github = { path = "crates/ide-github" }
+ide-p4 = { path = "crates/ide-p4" }
 ide-terminal = { path = "crates/ide-terminal" }
 ide-run = { path = "crates/ide-run" }
 ide-workspace = { path = "crates/ide-workspace" }
@@ -40,6 +41,7 @@ ide-http = { path = "crates/ide-http" }
 ide-db = { path = "crates/ide-db" }
 ide-web = { path = "crates/ide-web" }
 ide-spell = { path = "crates/ide-spell" }
+ide-ai = { path = "crates/ide-ai" }
 ide-agent = { path = "crates/ide-agent" }
 ide-clipboard = { path = "crates/ide-clipboard" }
 ide-drag-out = { path = "crates/ide-drag-out" }

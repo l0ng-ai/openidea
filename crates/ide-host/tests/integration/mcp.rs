@@ -856,6 +856,51 @@ async fn reformat_uses_the_formatter_chain_and_preserves_a_dirty_buffer() {
     assert!(p.documents.is_dirty(doc.id).unwrap());
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn reformat_runs_laravel_pint_with_the_configured_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::create_dir_all(h.root.join("vendor/bin")).unwrap();
+    std::fs::create_dir_all(h.root.join("build")).unwrap();
+    std::fs::write(h.root.join("vendor/bin/pint"), "").unwrap();
+    std::fs::write(h.root.join("pint.json"), "{}").unwrap();
+    std::fs::write(h.root.join("build/pint.json"), "{}").unwrap();
+    // Stands in for `php vendor/bin/pint --config=<file> …`: indents the copy and names the configuration.
+    let php = h.root.join("fake-php");
+    std::fs::write(
+        &php,
+        "#!/bin/sh\nfor last; do :; done\nsed \"s/  echo/    echo/; s|CONFIG|${2#--config=}|\" \"$last\" > \"$last.new\" && mv \"$last.new\" \"$last\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&php, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let p = h.host.project("main").unwrap();
+    let set = |key: &str, value: Value| p.settings.set(ide_workspace::SettingsScope::Project, key, value).unwrap();
+    set("languages.php.interpreter", json!(php));
+    let text = "<?php\n  echo 'CONFIG';\n";
+    std::fs::write(h.root.join("src/Invoice.php"), text).unwrap();
+    std::fs::write(h.root.join("src/Order.php"), text).unwrap();
+
+    let diff = h.call("reformat_file", json!({"files":["src/Invoice.php"]})).await;
+    assert!(diff.contains("+    echo 'pint.json';"), "{diff}");
+    set("languages.php.pintConfig", json!("build/pint.json"));
+    let diff = h.call("reformat_file", json!({"files":["src/Order.php"]})).await;
+    assert!(diff.contains("+    echo 'build/pint.json';"), "{diff}");
+
+    // Pint chosen but missing: Reformat Code says what is missing; a save with format on save
+    // off is left alone.
+    std::fs::remove_file(h.root.join("vendor/bin/pint")).unwrap();
+    set("languages.php.formatter", json!("pint"));
+    set("editor.formatOnSave", json!(false));
+    let error = h.error("reformat_file", json!({"files":["src/Order.php"]})).await;
+    assert!(error.contains("Laravel Pint is selected to reformat PHP files"), "{error}");
+    let doc = p.documents.open(&h.root.join("src/Order.php")).unwrap();
+    let on_save = ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: true, tool: None };
+    let edits = ide_host::ops::lsp::lsp_format(&h.host, "main", doc.id, None, on_save).await.unwrap();
+    assert!(edits.is_empty(), "{edits:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn optimize_imports_is_a_write_tool_with_only_a_files_argument() {
     let h = Harness::new();

@@ -57,6 +57,8 @@ import { TestStatusBar, TestTreeView } from "./TestTreeView";
 import { StackTracePanel, useStackTraces, type StackTraceTab } from "./stackTrace";
 import { ThreadDumpPanel } from "./threadDump/ThreadDumpPanel";
 import { isJvmRun } from "./threadDump/actions";
+import { isDotnetRun } from "./dotnetDiagnostics/actions";
+import { CountersPanel, GcHeapPanel } from "./dotnetDiagnostics/DotnetDiagnosticsPanels";
 import { closeRunTab, runTabMenu } from "./runTabs";
 import { showApplicationUpdate, useApplicationUpdates } from "./applicationUpdate";
 import { isUpdatable } from "./updatePolicies";
@@ -136,11 +138,17 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const hasFlutterActions = supportsHotReload(session.config);
   const reloadable = canHotReload(session, useFlutterRunApps());
   const canDumpThreads = isJvmRun(session.config);
+  const hasDotnetDiagnostics = isDotnetRun(session.config);
   // Eight standard buttons with group spacing and insets, then 24 px plus gap per extra button
   // (Rerun Failed Tests in a test run, else Up / Down the Stack Trace, which overflow with the toggles).
   const fullToolbarWidth =
     228 +
-    26 * ((hasTests ? 1 : 2) + Number(canUpdateApplication) + Number(canDumpThreads) + 2 * Number(hasFlutterActions));
+    26 *
+      ((hasTests ? 1 : 2) +
+        Number(canUpdateApplication) +
+        Number(canDumpThreads) +
+        2 * Number(hasDotnetDiagnostics) +
+        2 * Number(hasFlutterActions));
   useLayoutEffect(() => {
     const pane = body.current;
     if (!hasRuntime || !pane || (!showLifecycle && !hasTests)) return;
@@ -379,6 +387,24 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 actionArg={session.id}
                 disabled={session.status !== "running"}
               />
+            )}
+            {hasDotnetDiagnostics && (
+              <>
+                <IconButton
+                  icon="counters"
+                  title="Show .NET Counters"
+                  action="run.dotnetCounters"
+                  actionArg={session.id}
+                  disabled={session.status !== "running"}
+                />
+                <IconButton
+                  icon="heap-snapshot"
+                  title="Capture .NET Heap Snapshot"
+                  action="run.dotnetHeapSnapshot"
+                  actionArg={session.id}
+                  disabled={session.status !== "running"}
+                />
+              </>
             )}
             {hasFlutterActions && (
               <>
@@ -691,6 +717,10 @@ export function RunView() {
           <SessionPanel key={id} session={current.session} />
         ) : current.trace.kind === "threads" ? (
           <ThreadDumpPanel key={id} tab={current.trace} />
+        ) : current.trace.kind === "dotnetCounters" ? (
+          <CountersPanel key={id} tab={current.trace} />
+        ) : current.trace.kind === "gcHeap" ? (
+          <GcHeapPanel key={id} tab={current.trace} />
         ) : (
           <StackTracePanel key={id} tab={current.trace} />
         )}

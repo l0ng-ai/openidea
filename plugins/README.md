@@ -1727,7 +1727,14 @@ log/blame return empty lists and diff returns `None`.
 | `project-tree-expanded` | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
 | `scheduled`             | —              | the `on-schedule` period elapsed                                                                                                                           |
 
-Events are batched: a running plugin gets them within a fraction of a second,
+Vim `input-mode-changed` flushes the frontend queue and wakes the event pump.
+Its subscribers bypass the idle delay. A subsequent mode change does not
+cancel the previous mode handler. While a delivery is outstanding for a
+plugin and window, later transitions wait in the bounded event queue. At
+capacity the latest mode is retained. Delivery is asynchronous, so a key
+may still arrive before a handler finishes.
+
+Most events are batched. A running plugin gets them within a fraction of a second,
 an idle one collects them for 2 s before it is woken, so frequent events
 (Key Promoter's actions) don't keep it alive. `files-changed` is already debounced
 by the project's watcher (100 ms quiet period, at most 1 s during a continuous

@@ -186,6 +186,8 @@ export const commands = {
 	 *  For native-config providers (Hermes), writes the agent's own config file directly.
 	 */
 	agentMemorySetAuto: (scope: McpScope, provider: string, mode: AutoMemoryMode) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_auto", { scope, provider, mode })),
+	/**  Shared model service profiles. Saved API keys never leave the project host. */
+	agentModelServices: () => typedError<AiCatalog, IdeError>(__TAURI_INVOKE("agent_model_services")),
 	/**  Reads or updates the project's pins, groups and manual task order. */
 	agentOrganize: (root: IpcPath, revision: number, organization: {
 	groups: AgentTaskGroup[],
@@ -312,6 +314,7 @@ export const commands = {
 	agentSetMcpOverrides: (task: string, overrides: { [key in string]: boolean }) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_set_mcp_overrides", { task, overrides })),
 	/**  Updates per-session memory overrides (auto-memory mode and per-entry modes) on `task`. */
 	agentSetMemoryOverrides: (task: string, overrides: AgentMemoryOverrides_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_set_memory_overrides", { task, overrides })),
+	agentSetModelServices: (services: AiCatalog) => typedError<AiCatalog, IdeError>(__TAURI_INVOKE("agent_set_model_services", { services })),
 	/**
 	 *  Overrides the recovery / network auto-retry window (`None` = global default,
 	 *  `Some(0)` = Off / Ask, `Some(minutes)` = override) for `task`.
@@ -371,6 +374,10 @@ export const commands = {
 	agentSwarmResume: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_resume", { swarm })),
 	/**  Stops every member's turn; nobody is woken until the swarm is resumed. */
 	agentSwarmStop: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_stop", { swarm })),
+	/**  Explicit, potentially billable test of one model. */
+	agentTestModel: (service: AiService, model: AiModel) => typedError<null, IdeError>(__TAURI_INVOKE("agent_test_model", { service, model })),
+	/**  Lists models without sending a prompt or saving edits. */
+	agentTestModelService: (service: AiService) => typedError<string[], IdeError>(__TAURI_INVOKE("agent_test_model_service", { service })),
 	/**
 	 *  Undo Accept: puts back the bytes `agent_accept_changes` replaced in the local checkout,
 	 *  leaving untouched any file edited by the user afterwards.
@@ -478,6 +485,11 @@ export const commands = {
 	 *  cancellable with `cancel_request(request)`.
 	 */
 	buildDotnetPublish: (file: string, options: string[], request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_publish", { file, options, request, clear, onEvent })),
+	/**
+	 *  Render a T4 template with `t4` (dotnet-t4), streaming like a build; cancellable with
+	 *  `cancel_request(request)`. Fails with a missing-tool error when `t4` is not installed.
+	 */
+	buildDotnetT4: (file: string, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_t4", { file, request, clear, onEvent })),
 	/**  Maven and Gradle projects of the window's project, from the build files plus the last sync. */
 	buildModel: () => typedError<BuildModel, IdeError>(__TAURI_INVOKE("build_model")),
 	/**
@@ -534,6 +546,8 @@ export const commands = {
 	 *  enabled state.
 	 */
 	clipboardHasImage: () => __TAURI_INVOKE<boolean>("clipboard_has_image"),
+	/**  Whether the clipboard offers plain text, without requesting its contents on focus. */
+	clipboardHasText: () => typedError<boolean, IdeError>(__TAURI_INVOKE("clipboard_has_text")),
 	/**
 	 *  The clipboard's image as a PNG data URL: for a paste whose event carried no files
 	 *  (WebKitGTK leaves `clipboardData` empty for a raw image, a screenshot), and for
@@ -981,6 +995,13 @@ export const commands = {
 	/**  Disk usage per volume name (`docker system df -v`). */
 	dockerVolumeSizes: (endpoint: DockerEndpoint) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("docker_volume_sizes", { endpoint })),
 	/**
+	 *  Streams the System.Runtime counters of `target`'s .NET program to `on_update` until the
+	 *  program exits or request `request` is cancelled; `dotnet-counters` then stops.
+	 */
+	dotnetCounters: (request: RequestId, target: DotnetTarget, onUpdate: Channel<DotnetCounters>) => typedError<null, IdeError>(__TAURI_INVOKE("dotnet_counters", { request, target, onUpdate })),
+	/**  Writes a `.gcdump` heap snapshot of `target`'s .NET program and reads its statistics. */
+	dotnetGcdump: (request: RequestId, target: DotnetTarget) => typedError<GcHeap, IdeError>(__TAURI_INVOKE("dotnet_gcdump", { request, target })),
+	/**
 	 *  "Clear caches": drops syntax trees and EditorConfig files of the window's
 	 *  project, shrinks the in-memory index and compacts its on-disk cache.
 	 *  Ends a process OpenIDEA started (a row of the memory breakdown) and its
@@ -1049,6 +1070,11 @@ export const commands = {
 	 *  off the main thread.
 	 */
 	fsDelete: (path: string, permanently: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("fs_delete", { path, permanently })),
+	/**
+	 *  Deletes in selection order. Each attempted path returns null on success or its own error.
+	 *  Cancellation leaves the unattempted suffix out of the reply.
+	 */
+	fsDeleteMany: (paths: string[], permanently: boolean, request: RequestId) => typedError<(IdeError | null)[], IdeError>(__TAURI_INVOKE("fs_delete_many", { paths, permanently, request })),
 	/**
 	 *  Moves an item to the Trash (`permanently`: deletes it) and returns the snapshot for Project
 	 *  View Undo.
@@ -1776,6 +1802,34 @@ export const commands = {
 	notebookUndo: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_undo", { id })),
 	notebookVariables: (id: string) => typedError<NotebookVariable[] | null, IdeError>(__TAURI_INVOKE("notebook_variables", { id })),
 	openProject: (path: string) => typedError<ProjectInfo_Serialize, IdeError>(__TAURI_INVOKE("open_project", { path })),
+	/**  The default changelist and the numbered pending ones, with their files. */
+	p4Changelists: (root: string | null) => typedError<PendingChangelist[], IdeError>(__TAURI_INVOKE("p4_changelists", { root })),
+	/**  Opens files for edit (new files for add) in `change`. */
+	p4Edit: (paths: string[], change: number | null) => typedError<OperationResult, IdeError>(__TAURI_INVOKE("p4_edit", { paths, change })),
+	/**  Integrates, merges or copies between two paths (or, on a stream client, from the parent stream). */
+	p4Integrate: (root: string | null, integration: P4Integration) => typedError<OperationResult, IdeError>(__TAURI_INVOKE("p4_integrate", { root, integration })),
+	p4Login: (root: string | null, password: string) => typedError<LoginStatus, IdeError>(__TAURI_INVOKE("p4_login", { root, password })),
+	/**
+	 *  Finds files changed outside Perforce below `paths` (empty = the workspace) and, unless
+	 *  `preview`, opens them.
+	 */
+	p4Reconcile: (root: string | null, paths: string[], change: number | null, preview: boolean) => typedError<OperationResult, IdeError>(__TAURI_INVOKE("p4_reconcile", { root, paths, change, preview })),
+	/**  Resolves `paths` (empty = everything unresolved) the way `mode` says. */
+	p4Resolve: (root: string | null, paths: string[], mode: ResolveMode) => typedError<OperationResult, IdeError>(__TAURI_INVOKE("p4_resolve", { root, paths, mode })),
+	/**  Reverts opened files of the workspace that did not change, in one changelist or (`None`) all of them. */
+	p4RevertUnchanged: (root: string | null, change: number | null) => typedError<OperationResult, IdeError>(__TAURI_INVOKE("p4_revert_unchanged", { root, change })),
+	/**  Deletes shelved files of a changelist (`depot_files` empty = its whole shelf). */
+	p4ShelfDelete: (root: string | null, change: number, depotFiles: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("p4_shelf_delete", { root, change, depotFiles })),
+	/**  Shelves files of a numbered changelist (`paths` empty = all of them). */
+	p4Shelve: (root: string | null, change: number, paths: string[]) => typedError<OperationResult, IdeError>(__TAURI_INVOKE("p4_shelve", { root, change, paths })),
+	/**  Syncs `paths` (empty = the workspace) to `rev` (`None` = head). With `preview`, reports only. */
+	p4Sync: (root: string | null, paths: string[], rev: string | null, force: boolean, preview: boolean) => typedError<OperationResult, IdeError>(__TAURI_INVOKE("p4_sync", { root, paths, rev, force, preview })),
+	/**  Files waiting for a resolve. */
+	p4Unresolved: (root: string | null) => typedError<UnresolvedFile[], IdeError>(__TAURI_INVOKE("p4_unresolved", { root })),
+	/**  Restores shelved files of `source` into `target` (`None` = the changelist they were shelved from). */
+	p4Unshelve: (root: string | null, source: number, target: number | null, depotFiles: string[], force: boolean) => typedError<OperationResult, IdeError>(__TAURI_INVOKE("p4_unshelve", { root, source, target, depotFiles, force })),
+	/**  The Perforce workspaces of the project. */
+	p4Workspaces: () => typedError<P4WorkspaceInfo[], IdeError>(__TAURI_INVOKE("p4_workspaces")),
 	/**  Files and folders that continue `prefix`, a path being typed in `from`. */
 	pathCompletions: (from: IpcPath, prefix: string) => typedError<PathCompletion[], IdeError>(__TAURI_INVOKE("path_completions", { from, prefix })),
 	/**  Laravel and Symfony route sources for the request-path index of Search Everywhere. */
@@ -2980,6 +3034,8 @@ export const commands = {
 	vcsApplyProjectPatch: (base: string, patch: string, paths: string[] | null) => typedError<ProjectPatchOutcome, IdeError>(__TAURI_INVOKE("vcs_apply_project_patch", { base, patch, paths })),
 	/**  Creates a changelist of the working copy at `repo`; returns its id. */
 	vcsBackendChangelistCreate: (repo: string | null, name: string, comment: string) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_create", { repo, name, comment })),
+	vcsBackendChangelistDelete: (repo: string | null, id: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_delete", { repo, id })),
+	vcsBackendChangelistEdit: (repo: string | null, id: string, name: string, comment: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_edit", { repo, id, name, comment })),
 	/**  Moves `paths` to changelist `id` of the working copy each belongs to. */
 	vcsBackendChangelistMove: (paths: string[], id: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_move", { paths, id })),
 	/**
@@ -3624,6 +3680,15 @@ export type ActiveTask = {
 export type ActiveTheme = {
 	pluginId: string,
 	theme: ThemeDef,
+};
+
+/**  A file a command acted on (`sync`, `reconcile`, `integrate`, `edit`…). */
+export type AffectedFile = {
+	path: IpcPath | null,
+	depotFile: string,
+	/**  `added`, `updated`, `deleted`, `refreshed` for a sync; the open action otherwise. */
+	action: string,
+	rev: number | null,
 };
 
 /**  What accepting a worktree task's changes copied into the local checkout. */
@@ -5928,6 +5993,45 @@ export type AgentUsage = {
 	cost?: AgentCost | null,
 };
 
+export type AiCatalog = {
+	revision: string,
+	services: AiService[],
+	bindings: { [key in string]: AiSelection },
+};
+
+export type AiModel = {
+	id: string,
+	protocol: AiProtocol,
+	enabled: boolean,
+};
+
+export type AiProtocol = "responses" | "chatCompletions" | "anthropic" | "anthropicBearer" | "gemini";
+
+export type AiSelection = {
+	serviceId: string,
+	model: string,
+	protocol: AiProtocol,
+	/**  Optional consumer-specific model slots on this service and protocol. */
+	overrides: { [key in string]: string },
+};
+
+export type AiService = {
+	id: string,
+	name: string,
+	preset: string,
+	baseUrl: string,
+	/**  Protocol used for discovery and newly added models. */
+	protocol: AiProtocol,
+	models: AiModel[],
+	openaiPath: string,
+	anthropicPath: string,
+	geminiPath: string,
+	timeoutSeconds: number,
+	/**  Null preserves the stored key, an empty string clears it. */
+	apiKey: string | null,
+	hasKey: boolean,
+};
+
 export type AmendTarget = {
 	commit: string,
 	head: HistoryTip,
@@ -7933,6 +8037,18 @@ export type ConflictKind =
 /**  Which version the user accepts, relative to the merge editor's labels. */
 export type ConflictSide = "ours" | "theirs";
 
+/**  The server, user and client of a workspace (`p4 info`). */
+export type Connection = {
+	serverAddress: string,
+	serverVersion: string,
+	user: string,
+	client: string,
+	clientRoot: IpcPath,
+	/**  The stream of a stream client (`//stream/main`). */
+	stream: string | null,
+	caseSensitive: boolean,
+};
+
 /**  The user's answer on an install or consent page. */
 export type Consent = {
 	/**
@@ -8284,6 +8400,7 @@ export type DataSource_Deserialize = {
 	port?: number | null,
 	database?: string,
 	user?: string,
+	auth?: DbAuth,
 	/**  SQLite database file (absolute, or relative to the project root). */
 	file?: IpcPath | null,
 	ssl?: DbSslMode,
@@ -8332,6 +8449,7 @@ export type DataSource_Serialize = {
 	port: number | null,
 	database: string,
 	user: string,
+	auth?: DbAuth,
 	/**  SQLite database file (absolute, or relative to the project root). */
 	file: IpcPath | null,
 	ssl: DbSslMode,
@@ -8402,6 +8520,13 @@ export type DateFormatSettings = {
 	/**  "Today", "Yesterday", "5 min ago". */
 	pretty?: boolean,
 };
+
+/**  How a data source signs in (DataGrip's Authentication choice). */
+export type DbAuth = 
+/**  The user and password of the data source. */
+"userPassword" | 
+/**  The signed-in Windows account (SQL Server integrated security, Windows only). */
+"windows";
 
 export type DbCatalogDatabase = {
 	name: string,
@@ -10010,6 +10135,24 @@ export type DocumentTextChange = {
 /**  A `dotnet` command the .NET tool window runs on a solution or project file. */
 export type DotnetCommand = "build" | "clean" | "restore";
 
+/**
+ *  The latest value of each System.Runtime counter the Counters tab shows; `None` until the
+ *  runtime reported it. Rates are per second.
+ */
+export type DotnetCounters = {
+	pid: number,
+	/**  Percent of all CPUs. */
+	cpu: number | null,
+	workingSetMb: number | null,
+	gcHeapMb: number | null,
+	gen0Gcs: number | null,
+	gen1Gcs: number | null,
+	gen2Gcs: number | null,
+	threadPoolQueue: number | null,
+	threadPoolThreads: number | null,
+	exceptions: number | null,
+};
+
 export type DotnetStatus = {
 	/**  `dotnet` is on the project's search path. */
 	found: boolean,
@@ -10019,6 +10162,12 @@ export type DotnetStatus = {
 	effective: string | null,
 	globalJson: GlobalJson | null,
 };
+
+/**
+ *  The process the Counters tab or a heap snapshot is about: a Run session's (the .NET program
+ *  in its process tree) or the program a debug session debugs.
+ */
+export type DotnetTarget = { kind: "run"; run: RunId } | { kind: "debug"; session: DebugSessionId };
 
 export type DotnetTestDiscovery = {
 	/**  The test assembly; TRX reports name it as the tests' `codeBase`. */
@@ -11275,6 +11424,30 @@ export type FunctionBreakpoint = {
 	condition: string | null,
 	hitCondition: string | null,
 	enabled: boolean,
+};
+
+/**  `dotnet-gcdump report` of a captured heap: live objects by type, largest first. */
+export type GcHeap = {
+	pid: number,
+	/**  The `.gcdump` file, for PerfView or Visual Studio. */
+	file: IpcPath,
+	bytes: number,
+	objects: number,
+	types: GcHeapType[],
+};
+
+export type GcHeapType = {
+	name: string,
+	/**  The assembly file, e.g. `System.Private.CoreLib.dll`; empty when the report names none. */
+	module: string,
+	count: number,
+	/**
+	 *  Bytes of one object, as `dotnet-gcdump report` lists them (the type's size from the
+	 *  first object it saw, so strings and arrays of other lengths differ).
+	 */
+	size: number,
+	/**  `size` × `count`: exact for fixed-size types, an estimate for strings and arrays. */
+	total: number,
 };
 
 export type GeneralSettings = {
@@ -13005,6 +13178,14 @@ export type Instruction_Serialize = {
 	symbol?: string | null,
 };
 
+export type IntegrateKind = 
+/**  `p4 integrate`: branch or propagate between two paths. */
+"integrate" | 
+/**  `p4 merge`: bring the source's changes in for resolving. */
+"merge" | 
+/**  `p4 copy`: make the target identical to the source. */
+"copy";
+
 export type IntellijThemeFile = {
 	/**  The `themeProvider` id (what `laf.xml` names), or the file name without `.theme.json`. */
 	id: string,
@@ -13712,7 +13893,7 @@ export type LanguagesSettings_Deserialize = {
 	pluginFormatters?: { [key in string]: string },
 	python?: PythonSettings,
 	node?: NodeSettings,
-	php?: PhpSettings,
+	php?: PhpSettings_Deserialize,
 	rust?: RustSettings,
 	go?: GoSettings,
 	typescript?: TypeScriptSettings_Deserialize,
@@ -13739,7 +13920,7 @@ export type LanguagesSettings_Serialize = {
 	pluginFormatters: { [key in string]: string },
 	python: PythonSettings,
 	node: NodeSettings,
-	php: PhpSettings,
+	php: PhpSettings_Serialize,
 	rust: RustSettings,
 	go: GoSettings,
 	typescript: TypeScriptSettings_Serialize,
@@ -14166,6 +14347,18 @@ export type LogcatLine = {
 	level: LogcatLevel,
 	tag: string,
 	message: string,
+	/**
+	 *  The writing process's name (`com.example.app:remote`, `/system/bin/surfaceflinger`),
+	 *  when the device's process list or ActivityManager named its PID.
+	 */
+	processName?: string | null,
+};
+
+export type LoginStatus = {
+	loggedIn: boolean,
+	user: string,
+	/**  Seconds until the ticket expires, when the server says. */
+	expiresIn: number | null,
 };
 
 export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" | 
@@ -15466,6 +15659,34 @@ export type OpenProject = {
 	remote: RemoteTarget | null,
 };
 
+/**  A file opened in the workspace (`p4 opened`, with its resolve state). */
+export type OpenedFile = {
+	path: IpcPath,
+	relPath: string,
+	depotFile: string,
+	/**  `edit`, `add`, `delete`, `branch`, `integrate`, `move/add`, `move/delete`, `import`, `archive`. */
+	action: string,
+	/**  The pending changelist holding it; 0 is the default changelist. */
+	change: number,
+	fileType: string,
+	haveRev: number | null,
+	headRev: number | null,
+	/**  A newer revision or an integration waits to be resolved. */
+	unresolved: boolean,
+	/**  Workspace-relative path the file was moved from (`move/add`). */
+	movedFrom: string | null,
+	locked: boolean,
+	/**  Others who have it opened, as `user@client`. */
+	otherOpen: string[],
+};
+
+/**  The outcome of a command over many files: what it did and what the server said. */
+export type OperationResult = {
+	files: AffectedFile[],
+	/**  Notes and warnings: "file(s) up-to-date", "must resolve before submitting"… */
+	messages: string[],
+};
+
 export type OutgoingCommits = {
 	remote: string,
 	branch: string,
@@ -15497,6 +15718,23 @@ export type OutlineItem = {
 export type OutputChunk = { kind: "stdout"; text: string } | { kind: "stderr"; text: string } | 
 /**  System message from the IDE (command line echo, exit code). */
 { kind: "system"; text: string };
+
+/**  What `p4_integrate` does: `source` into `target` (depot or local file arguments). */
+export type P4Integration = {
+	kind: IntegrateKind,
+	source: string,
+	target: string,
+	/**  The changelist receiving the opened files (`None` = default). */
+	change: number | null,
+	/**  Report what would be opened, without opening it. */
+	preview: boolean,
+};
+
+/**  A Perforce workspace of the project. */
+export type P4WorkspaceInfo = {
+	root: IpcPath,
+	connection: Connection,
+};
 
 /**  A text file of a package the UI generated, at its `/`-separated path in the package. */
 export type PackageFile = {
@@ -15612,6 +15850,17 @@ export type PathCompletion = {
 	dir: boolean,
 };
 
+/**  A pending changelist of this workspace with the files opened in it. */
+export type PendingChangelist = {
+	/**  0 is the default changelist. */
+	number: number,
+	description: string,
+	timeMs: number | null,
+	files: OpenedFile[],
+	/**  It has shelved files. */
+	shelved: boolean,
+};
+
 export type PendingCommitApply = {
 	source: CommitApplySource,
 	paths: IpcPath[],
@@ -15626,6 +15875,12 @@ export type PendingLimitRemoval = {
 	cpus: boolean,
 	memory: boolean,
 };
+
+/**
+ *  The formatter of PHP files. `Auto`: PHP-CS-Fixer when the project has its configuration, else
+ *  Laravel Pint when it has `pint.json`, else the language server.
+ */
+export type PhpFormatterChoice = "auto" | "phpCsFixer" | "pint" | "languageServer";
 
 /**  A PHP version and where it comes from. */
 export type PhpLanguageLevel = {
@@ -15658,7 +15913,9 @@ export type PhpLevelSource =
 /**  The lowest version `require.php` of `composer.json` allows. */
 "require";
 
-export type PhpSettings = {
+export type PhpSettings = PhpSettings_Serialize | PhpSettings_Deserialize;
+
+export type PhpSettings_Deserialize = {
 	/**  `php` CLI executable; empty = the one on `PATH`. */
 	interpreter?: string,
 	/**  Run PHP/Composer or Node/package-manager commands in this target; empty = project default, `local` = local. */
@@ -15684,6 +15941,48 @@ export type PhpSettings = {
 	 *  `~/`, or relative to the project.
 	 */
 	phpstanConfig?: string,
+	/**
+	 *  Laravel Pint configuration file for Reformat Code; empty = the `pint.json` beside the
+	 *  `vendor` folder of `vendor/bin/pint`. Absolute, `~/`, or relative to the project.
+	 */
+	pintConfig?: string,
+	/**  What Reformat Code formats PHP files with. */
+	formatter?: PhpFormatterChoice,
+};
+
+export type PhpSettings_Serialize = {
+	/**  `php` CLI executable; empty = the one on `PATH`. */
+	interpreter: string,
+	/**  Run PHP/Composer or Node/package-manager commands in this target; empty = project default, `local` = local. */
+	runTarget: string,
+	/**
+	 *  PHP version the language server checks the code against (`7.4`); empty = from
+	 *  `composer.json` (`config.platform.php`, else the lowest version `require.php` allows).
+	 */
+	languageLevel: string,
+	/**
+	 *  Folders outside the project whose code the language server indexes too (a platform a
+	 *  module extends); absolute, `~/`, or relative to the project.
+	 */
+	includePaths: string[],
+	/**
+	 *  Intelephense stub sets loaded on top of its defaults and the `ext-*` entries of
+	 *  `composer.json` (`wordpress`).
+	 */
+	stubs: string[],
+	/**
+	 *  PHPStan configuration file for checking saved files; empty = the `phpstan.neon`,
+	 *  `phpstan.neon.dist` or `phpstan.dist.neon` PHPStan finds in the project root. Absolute,
+	 *  `~/`, or relative to the project.
+	 */
+	phpstanConfig: string,
+	/**
+	 *  Laravel Pint configuration file for Reformat Code; empty = the `pint.json` beside the
+	 *  `vendor` folder of `vendor/bin/pint`. Absolute, `~/`, or relative to the project.
+	 */
+	pintConfig: string,
+	/**  What Reformat Code formats PHP files with. */
+	formatter: PhpFormatterChoice,
 };
 
 /**  A PHP interpreter's version and the Xdebug it loads. */
@@ -16570,6 +16869,12 @@ export type ProfileSpec =
  *  allocation modes the last frame of a JVM stack is the allocated type.
  */
 { kind: "folded"; profiler: string; dir: IpcPath; ext: string; base: IpcPath; jvmRoot: IpcPath | null; mode: ProfileMode } | 
+/**
+ *  The speedscope JSON `dotnet-trace` wrote: CPU samples of every thread. When the tracer
+ *  was ended before it converted (Stop on Windows ends the process tree at once), `tracer`
+ *  converts the `.nettrace` beside `file` first.
+ */
+{ kind: "speedscope"; file: IpcPath; tracer: string | null } | 
 /**  `perf script -i <data>` output. */
 { kind: "perf"; perf: string; data: IpcPath; cwd: IpcPath; env: { [key in string]: string } };
 
@@ -17641,6 +17946,18 @@ export type RequirementShortfall = {
 
 /**  `git reset` modes offered by Reset Current Branch to Here. */
 export type ResetMode = "soft" | "mixed" | "hard" | "keep";
+
+export type ResolveMode = 
+/**  `-am`: merge, leaving files with conflicts unresolved. */
+"merge" | 
+/**  `-as`: accept whichever side changed; skip files both changed. */
+"safe" | 
+/**  `-af`: merge and accept the result even with conflict markers. */
+"forceMerge" | 
+/**  `-ay`: keep the workspace file. */
+"yours" | 
+/**  `-at`: take the depot's file. */
+"theirs";
 
 /**  A mapping resolved by the backend for the Remote Host browser. */
 export type ResolvedMapping = {
@@ -20656,6 +20973,19 @@ export type UnrealProjectInfo = {
 	 *  only reason such a project offers no run configuration at all.
 	 */
 	engine: UnrealEngine | null,
+};
+
+/**  A file waiting for `p4 resolve`. */
+export type UnresolvedFile = {
+	path: IpcPath,
+	relPath: string,
+	/**  `content`, `filetype`, `move`, `delete`, `branch`… */
+	resolveType: string,
+	/**  The depot file the other side comes from and its revision. */
+	fromFile: string,
+	fromRev: number | null,
+	baseFile: string | null,
+	baseRev: number | null,
 };
 
 /**  A requirement the project's interpreter does not satisfy. */

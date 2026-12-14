@@ -7,7 +7,14 @@ import { useProject } from "@/platform/project";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { tx } from "@/platform/i18n";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
-import { call, commands, type ContainerPhp, type FlutterVersion, type Sdk } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  type ContainerPhp,
+  type FlutterVersion,
+  type PhpFormatterChoice,
+  type Sdk,
+} from "@/platform/ipc";
 import { inContainer } from "@/platform/remoteSettings";
 import { IconButton, Input, type SelectOption, T } from "@/ui";
 import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSettings";
@@ -126,6 +133,13 @@ const PHP_LEVEL_OPTIONS: SelectOption[] = PHP_LANGUAGE_LEVELS.map((level) =>
   level ? { value: level, label: level } : { value: "", label: "Auto", detail: "from composer.json" },
 );
 
+const PHP_FORMATTER_OPTIONS: SelectOption<PhpFormatterChoice>[] = [
+  { value: "auto", label: "Auto" },
+  { value: "phpCsFixer", label: "PHP-CS-Fixer" },
+  { value: "pint", label: "Laravel Pint" },
+  { value: "languageServer", label: "Language server" },
+];
+
 /** The `php` on `PATH` (what the Default interpreter runs), looked up while `enabled`. */
 function usePathPhp(enabled: boolean): string | null {
   const [path, setPath] = useState<string | null>(null);
@@ -200,6 +214,7 @@ function useContainerPhp(target: string | null) {
 export function PhpPage() {
   const [interpreter] = useSetting<string>("languages.php.interpreter");
   const [level, setLevel] = useSetting<string>("languages.php.languageLevel");
+  const [formatter, setFormatter] = useSetting<PhpFormatterChoice>("languages.php.formatter");
   const [includePaths, setIncludePaths] = useSetting<string[]>("languages.php.includePaths");
   const [stubs, setStubs] = useSetting<string[]>("languages.php.stubs");
   const { list } = useDetected("php");
@@ -222,6 +237,17 @@ export function PhpPage() {
           hint="The PHP version Intelephense checks the code against: newer syntax and functions are reported. Auto uses config.platform.php from composer.json, else the lowest version require.php allows."
         >
           <Select value={level} options={PHP_LEVEL_OPTIONS} onChange={setLevel} aria-label="PHP language level" />
+        </FieldRow>
+        <FieldRow
+          label="Reformat with"
+          hint="What Reformat Code and format on save run on PHP files. Auto uses PHP-CS-Fixer when the project has its configuration and vendor/bin/php-cs-fixer, else Laravel Pint when it has vendor/bin/pint and pint.json or the configuration file set below, else the language server."
+        >
+          <Select
+            value={formatter}
+            options={PHP_FORMATTER_OPTIONS}
+            onChange={setFormatter}
+            aria-label="Reformat with"
+          />
         </FieldRow>
         <PageLink page="editor.colorScheme.php">
           <T>Configure PHP colors…</T>
@@ -266,6 +292,16 @@ export function PhpPage() {
           file
         />
       </Section>
+      <Section title="Laravel Pint" stackFields>
+        <PathInput
+          k="languages.php.pintConfig"
+          label="Configuration file"
+          placeholder="pint.json"
+          hint="The configuration vendor/bin/pint reformats PHP files with. Empty uses the pint.json next to the vendor folder. Absolute, or relative to the project."
+          title="Select Laravel Pint Configuration File"
+          file
+        />
+      </Section>
       <Section title="CLI Interpreter" stackFields>
         <RunTargetRow language="php" />
         <SdkRow
@@ -282,7 +318,7 @@ export function PhpPage() {
           <>
             <Row
               label="Version"
-              hint="The PHP of the run target, which runs PHP scripts, PHPUnit, Composer, artisan, PHPStan and PHP-CS-Fixer. The interpreter above still runs the PHP-based language servers."
+              hint="The PHP of the run target, which runs PHP scripts, PHPUnit, Composer, artisan, PHPStan, PHP-CS-Fixer and Laravel Pint. The interpreter above still runs the PHP-based language servers."
             >
               <span className={styles.alignedField}>
                 {container.info
