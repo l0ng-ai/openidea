@@ -1,6 +1,10 @@
 {
   "Copy Branch Name": "Copy Branch Name",
   "Alphabetically": "Alphabetically",
+  "No server in this group will run": "No server in this group will run",
+  "Install PHPantom in Settings › Languages & Frameworks › Language Servers": "Install PHPantom in Settings › Languages & Frameworks › Language Servers",
+  "Install Phpactor in Settings › Languages & Frameworks › Language Servers (it runs on PHP)": "Install Phpactor in Settings › Languages & Frameworks › Language Servers (it runs on PHP)",
+  "Install Phoxite in Settings › Languages & Frameworks › Language Servers": "Install Phoxite in Settings › Languages & Frameworks › Language Servers",
   "Fields": "Fields",
   "Inherited": "Inherited",
   "Show": "Show",
