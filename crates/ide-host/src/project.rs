@@ -596,6 +596,8 @@ impl Host {
                     set_groovy_classpath(cfg, classpath, &effective);
                 }
                 ide_sdk::apply::server_protocol_overrides(cfg, &effective);
+                #[cfg(unix)]
+                crate::android_env::kotlin::configure(cfg, root, server_root, &build_cache, &effective);
                 // After the overrides: the PHP version they may set decides the storage.
                 ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
                 if cfg.name == "jdtls" {
