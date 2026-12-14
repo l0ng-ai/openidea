@@ -534,6 +534,8 @@ export const commands = {
 	 *  enabled state.
 	 */
 	clipboardHasImage: () => __TAURI_INVOKE<boolean>("clipboard_has_image"),
+	/**  Whether the clipboard offers plain text, without requesting its contents on focus. */
+	clipboardHasText: () => typedError<boolean, IdeError>(__TAURI_INVOKE("clipboard_has_text")),
 	/**
 	 *  The clipboard's image as a PNG data URL: for a paste whose event carried no files
 	 *  (WebKitGTK leaves `clipboardData` empty for a raw image, a screenshot), and for
