@@ -5,7 +5,7 @@ import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri, type RunConfig, type RunImportSource } from "@/platform/ipc";
 import { letterOf } from "@/platform/keymap";
-import { Button, Dialog, Icon, IconButton, Input, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
+import { Button, Dialog, Icon, IconButton, Input, SplitGroup, SplitHandle, SplitPanel, T, Toast } from "@/ui";
 import {
   notifications,
   useRunConfigTypes,
@@ -26,7 +26,7 @@ import {
   validateConfig,
   type ConfigErrors,
 } from "./configs";
-import { importConfigs, importLabel } from "./importConfigs";
+import { importConfigs, importLabel, type ImportFeedback } from "./importConfigs";
 import { targetName } from "./remote";
 import { saveEditedConfigs, selectConfig, useRun } from "./store";
 import { blankTemplate, COMPOUND, missingParams, newConfigOfType, templateId, typeFor, typeForConfig } from "./types";
@@ -174,10 +174,17 @@ function EditConfigsDialog() {
   // "Import from .vscode/launch.json": offered only when the project has the file.
   const [importSources, setImportSources] = useState<RunImportSource[]>([]);
   const [importing, setImporting] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<ImportFeedback | null>(null);
+  const [toastHovered, setToastHovered] = useState(false);
+  useEffect(() => {
+    if (!importFeedback || importFeedback.sticky || toastHovered) return;
+    const timer = setTimeout(() => setImportFeedback(null), 5000);
+    return () => clearTimeout(timer);
+  }, [importFeedback, toastHovered]);
   const runImport = async (source: RunImportSource, from: readonly RunConfig[]) => {
     setImporting(true);
     try {
-      const added = await importConfigs(source, from);
+      const added = await importConfigs(source, from, setImportFeedback);
       if (!added?.length) return;
       setDraft((d) => [...d, ...added]);
       setMode("configs");
@@ -768,6 +775,20 @@ function EditConfigsDialog() {
             </div>
           </SplitPanel>
         </SplitGroup>
+        {importFeedback && (
+          <div
+            className={styles.editFloatingToast}
+            onPointerEnter={() => setToastHovered(true)}
+            onPointerLeave={() => setToastHovered(false)}
+          >
+            <Toast
+              level={importFeedback.toastLevel}
+              title={importFeedback.title}
+              body={importFeedback.body}
+              onClose={() => setImportFeedback(null)}
+            />
+          </div>
+        )}
       </div>
       {adding && <AddConfigPopup anchor={adding} onPick={add} onClose={() => setAdding(null)} />}
     </Dialog>

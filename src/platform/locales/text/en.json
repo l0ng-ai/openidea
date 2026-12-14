@@ -6817,5 +6817,10 @@
   "Save Packages/manifest.json first, then try again.": "Save Packages/manifest.json first, then try again.",
   "Refresh Comparison": "Refresh Comparison",
   "Bold underscored": "Bold underscored",
-  "Dotted line": "Dotted line"
+  "Dotted line": "Dotted line",
+  "All configurations from {file} are already imported": "All configurations from {file} are already imported",
+  "1 configuration is already in this list.": "1 configuration is already in this list.",
+  "{existingCount} configurations are already in this list.": "{existingCount} configurations are already in this list.",
+  "No run configurations found in {file}": "No run configurations found in {file}",
+  "No new run configurations from {file}": "No new run configurations from {file}"
 }

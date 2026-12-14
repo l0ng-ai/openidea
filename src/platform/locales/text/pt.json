@@ -2968,7 +2968,6 @@
   "Import from .vscode/launch.json": "Importar de .vscode/launch.json",
   "Import Run Configurations from .vscode/launch.json": "Importar configurações de execução de .vscode/launch.json",
   "Cannot import run configurations": "Não é possível importar as configurações de execução",
-  "No run configurations imported from {file}": "Nenhuma configuração de execução importada de {file}",
   "Imported {n} run configuration from {file}": "{n} configuração de execução importada de {file}",
   "Imported {n} run configurations from {file}": "{n} configurações de execução importadas de {file}",
   "Skipped '{name}': {reason}": "'{name}' ignorada: {reason}",

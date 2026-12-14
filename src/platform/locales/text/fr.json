@@ -5642,7 +5642,6 @@
   "The file can't be read: {detail}": "Impossible de lire le fichier : {detail}",
   "Its configuration '{member}' isn't imported": "Sa configuration '{member}' n'est pas importée",
   "Not a configuration with a name": "Il ne s'agit pas d'une configuration nommée",
-  "No run configurations imported from {file}": "Aucune configuration d'exécution importée depuis {file}",
   "Imported {n} run configuration from {file}": "{n} configuration d'exécution importée depuis {file}",
   "Imported {n} run configurations from {file}": "{n} configurations d'exécution importées depuis {file}",
   "Skipped '{name}': {reason}": "'{name}' ignorée : {reason}",

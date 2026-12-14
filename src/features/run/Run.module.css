@@ -658,10 +658,18 @@
   flex-direction: column;
 }
 .editBody {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   height: min(520px, calc(100vh - 200px));
   min-height: 0;
+}
+.editFloatingToast {
+  position: absolute;
+  right: var(--space-3);
+  bottom: var(--space-3);
+  z-index: 3;
+  max-width: min(360px, calc(100% - var(--space-6)));
 }
 .editSplit {
   flex: 1;
