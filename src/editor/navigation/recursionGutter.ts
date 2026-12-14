@@ -249,6 +249,28 @@ function visibleCandidates(view: EditorView): RecursiveCallCandidate[] {
   return out;
 }
 
+/**
+ * Calls `stale` when another file may change what this document's names resolve to: the events Code
+ * Vision counts follow, this document's own edits refresh through the view.
+ */
+export const watchOtherFiles =
+  (ctx: EditorDocContext) =>
+  (stale: () => void): (() => void) => {
+    const offs = [
+      onEditorEvent((e) => {
+        if ((e.type === "docChanged" && e.doc !== ctx.doc) || e.type === "docClosed") stale();
+      }),
+      onIdeEvent("docPatched", (e) => {
+        if (e.doc !== ctx.doc) stale();
+      }),
+      onIdeEvent("workspaceEditApplied", stale),
+      onIdeEvent("fsChanged", (e) => {
+        if (affectsMarkers([...e.created, ...e.modified, ...e.removed])) stale();
+      }),
+    ];
+    return () => offs.forEach((off) => off());
+  };
+
 /** Definition positions asked per request: the calls and their qualifiers. */
 const BATCH_POSITIONS = 60;
 const backoff = featureBackoff();
@@ -328,23 +350,8 @@ export function recursionGutter(ctx: EditorDocContext): Extension {
       u.viewportChanged ||
       syntaxTree(u.state) !== syntaxTree(u.startState) ||
       foldedRanges(u.state) !== foldedRanges(u.startState),
-    // Another file changing can declare an overload or a class a call resolves to: the events Code Vision
-    // counts follow, this document's own edits refresh through the view.
-    watch: (stale) => {
-      const offs = [
-        onEditorEvent((e) => {
-          if ((e.type === "docChanged" && e.doc !== ctx.doc) || e.type === "docClosed") stale();
-        }),
-        onIdeEvent("docPatched", (e) => {
-          if (e.doc !== ctx.doc) stale();
-        }),
-        onIdeEvent("workspaceEditApplied", stale),
-        onIdeEvent("fsChanged", (e) => {
-          if (affectsMarkers([...e.created, ...e.modified, ...e.removed])) stale();
-        }),
-      ];
-      return () => offs.forEach((off) => off());
-    },
+    // Another file changing can declare an overload or a class a call resolves to.
+    watch: watchOtherFiles(ctx),
     backoff,
     place: (doc, calls) => calls.map((p) => ({ marker: p, pos: posToOffset(doc, p) })),
     kind: () => "recursion",

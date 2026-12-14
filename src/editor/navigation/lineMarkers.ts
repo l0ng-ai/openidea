@@ -391,7 +391,7 @@ export function targetName(lines: readonly string[] | null | undefined, target: 
 
 const MAX_NAMES = 8;
 
-function nameList(names: readonly string[]): string {
+export function nameList(names: readonly string[]): string {
   const unique = [...new Set(names)].sort((a, b) => a.localeCompare(b));
   const shown = unique.slice(0, MAX_NAMES).join(", ");
   return unique.length > MAX_NAMES ? tx`${shown} and ${unique.length - MAX_NAMES} more` : shown;
