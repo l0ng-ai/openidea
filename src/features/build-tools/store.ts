@@ -214,6 +214,8 @@ let scopedSync: RequestId | null = null;
 let scopedMissed = false;
 /** The next model load is that follow-up. */
 let followUp = false;
+/** The members a follow-up handed to another reload found changed; null once an external change came since. */
+let handedRoots: readonly string[] | null = null;
 
 /**
  * A build file changed outside the editor (VCS update, another tool): the next model load
@@ -280,12 +282,17 @@ export async function loadModel(): Promise<void> {
       const running = useBuild.getState().syncing.maven;
       // A follow-up skips members listed only for inputs the hash can't see: the reload just read them.
       // An external change since the reload ended is an ordinary one.
-      const roots = followUp && !external && maven?.staleRoots ? (maven.changedRoots ?? []) : maven?.staleRoots;
+      const found = followUp && !external && maven?.staleRoots ? (maven.changedRoots ?? []) : maven?.staleRoots;
+      const pending = followUp;
+      // A pom saved in the IDE while the reload that took the follow-up over ran is not the follow-up's to reload.
+      const roots = pending && !external && handedRoots ? found?.filter((r) => handedRoots!.includes(r)) : found;
       followUp = false;
       if (maven?.stale && maven.syncedAt !== null && !running && roots?.length !== 0)
         void syncTool("maven", null, roots);
       // The running reload skips members outside its list: pick them up once it ends.
-      else if (maven?.stale && running && running.request === scopedSync) scopedMissed = true;
+      // A follow-up that finds another reload running hands itself to that one.
+      else if (maven?.stale && running && (running.request === scopedSync || pending))
+        [scopedSync, scopedMissed, handedRoots] = [running.request, true, external ? null : (roots ?? null)];
       if (external && model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt();
     }
   } catch (e) {
@@ -764,6 +771,8 @@ export async function syncTool(
   let ended = false;
   const taskId = `build-sync:${tool}`;
   const cancel = () => {
+    // Stop drops the follow-up, as cancelSync does.
+    if (tool === "maven") followUp = false;
     if (scopedSync === request) [scopedSync, scopedMissed] = [null, false];
     void commands.cancelRequest(request);
   };
@@ -848,7 +857,8 @@ export async function syncTool(
         if (!queued!.size) queuedSyncs.delete(tool);
         void syncTool(tool, next.value);
         // A member queued by hand runs first; the follow-up waits for it.
-        if (scopedSync === request && scopedMissed) scopedSync = useBuild.getState().syncing.maven?.request ?? null;
+        if (scopedSync === request && scopedMissed && !ended)
+          scopedSync = useBuild.getState().syncing.maven?.request ?? null;
       } else if (scopedSync === request && scopedMissed && !ended && useBuild.getState().root === root) {
         // Let the backend choose again from the hashes as they are now.
         followUp = true;

@@ -35,14 +35,15 @@ export const useFormFactor = create<FormFactorState>(() => ({
 }));
 
 const COARSE_POINTER = "(pointer: coarse)";
-const ANY_FINE_POINTER = "(any-pointer: fine)";
+// Android WebView also reports a fine pointer for a stylus on touch-only phones.
+const FINE_WITH_HOVER = "(any-pointer: fine) and (any-hover: hover)";
 
 /** Detects the form factor now and on every change, mirroring it on `root` and the context keys. */
 export function installFormFactor(win: Window = window, root: HTMLElement = win.document.documentElement): () => void {
   const coarse = win.matchMedia(COARSE_POINTER);
-  const fine = win.matchMedia(ANY_FINE_POINTER);
+  const mouse = win.matchMedia(FINE_WITH_HOVER);
   const update = () => {
-    const next = classifyFormFactor(coarse.matches && !fine.matches, win.innerWidth, win.innerHeight);
+    const next = classifyFormFactor(coarse.matches && !mouse.matches, win.innerWidth, win.innerHeight);
     const prev = useFormFactor.getState();
     if (prev.formFactor !== next.formFactor || prev.touch !== next.touch) useFormFactor.setState(next, true);
     root.dataset.formFactor = next.formFactor;
@@ -52,11 +53,11 @@ export function installFormFactor(win: Window = window, root: HTMLElement = win.
   };
   update();
   coarse.addEventListener("change", update);
-  fine.addEventListener("change", update);
+  mouse.addEventListener("change", update);
   win.addEventListener("resize", update);
   return () => {
     coarse.removeEventListener("change", update);
-    fine.removeEventListener("change", update);
+    mouse.removeEventListener("change", update);
     win.removeEventListener("resize", update);
   };
 }

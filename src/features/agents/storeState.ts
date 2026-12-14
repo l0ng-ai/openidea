@@ -10,7 +10,6 @@ import type {
   AgentProvider,
   AgentTask,
   ExternalSession,
-  MobileChatMessage,
 } from "@/bindings";
 import type { ComposerDraft } from "./composerModel";
 import { EMPTY_ORGANIZE, type TaskOrganize } from "./organize";
@@ -38,8 +37,6 @@ export function sessionLocation(): SessionLocation {
   return useFormFactor.getState().formFactor === "phone" ? "toolWindow" : useAgents.getState().sessionLocation;
 }
 
-export type ConversationPreview = MobileChatMessage[];
-
 export interface AgentsState {
   loaded: boolean;
   /** Tasks running a `!` command from their composer. */
@@ -59,7 +56,7 @@ export interface AgentsState {
   entryRevisions: Map<string, number>;
   /** Local echoes while an idle task accepts its next message. Never part of backend history. */
   pendingPrompts: Map<string, Extract<AgentEntry, { type: "user" }>>;
-  entryLoads: Map<string, { error: string | null; preview?: ConversationPreview }>;
+  entryLoads: Map<string, { error: string | null }>;
   changes: Map<string, AgentChange[]>;
   /** The task's uncommitted changes and commits, when the Changes pane groups by commit. */
   groupedChanges: Map<string, AgentChanges>;
@@ -86,7 +83,7 @@ export interface AgentsState {
   history: string[];
   /** The user's groups and pins of the tool window's list. */
   organize: TaskOrganize;
-  /** Project the organize state belongs to (its storage key); null until the tasks load. */
+  /** Desktop cache key of the task list. Phones and auxiliary windows use the host only. */
   organizeRoot: string | null;
   /** Sessions on this machine that no task holds yet (#312). */
   external: ExternalSession[];

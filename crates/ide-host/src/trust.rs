@@ -405,6 +405,7 @@ impl crate::Host {
             }
             // Before anything runs `git` (a `/usr/bin` shim that follows `DEVELOPER_DIR`): set or cleared.
             crate::xcode_env::apply(&project);
+            crate::android_env::apply(&project);
             // Restricted Mode decides which mailmaps the Log and the Git metadata watch follow.
             let repos = project.repos();
             if let Some(watch) = &project.git_metadata {

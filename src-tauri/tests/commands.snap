@@ -35,6 +35,7 @@ agent_delete                                 trusted            project_host bin
 agent_dismiss_interrupted                    always             project_host bindings async
 agent_entries                                always             project_host bindings async
 agent_entries_mobile                         always             project_host bindings async
+agent_entry_image                            always             project_host bindings async
 agent_executables                            trusted            project_host bindings async
 agent_external_sessions                      trusted            project_host bindings async
 agent_fork                                   trusted            project_host bindings async
@@ -46,6 +47,7 @@ agent_import_session                         trusted            project_host bin
 agent_judge_batch                            trusted            project_host bindings async
 agent_login_spawn                            outside_restricted project_host bindings async
 agent_mark_read                              always             project_host bindings async
+agent_mark_unread                            always             project_host bindings async
 agent_mcp_discover_sources                   always             project_host bindings async
 agent_mcp_import                             always             project_host bindings sync
 agent_mcp_import_selected                    always             project_host bindings async
@@ -62,6 +64,7 @@ agent_memory_list                            always             project_host bin
 agent_memory_promote                         trusted            project_host bindings async
 agent_memory_reset_provider                  always             project_host bindings async
 agent_memory_set_auto                        always             project_host bindings async
+agent_organize                               always             project_host bindings async
 agent_plugins_add_marketplace                always             project_host bindings async
 agent_plugins_browse_marketplace             always             project_host bindings async
 agent_plugins_install                        always             project_host bindings async
@@ -126,6 +129,8 @@ agent_unsubscribe                            always             project_host bin
 analysis_locate_duplicates                   always             project_host bindings async
 android_devices                              trusted            desktop      bindings async
 android_logcat                               trusted            desktop      bindings async
+android_modules                              always             project_host bindings async
+android_sdk_status                           always             project_host bindings async
 app_build_info                               always             desktop      bindings sync
 app_cancel_quit                              always             desktop      bindings sync
 app_check_update                             always             desktop      bindings async
@@ -698,6 +703,7 @@ profiler_prepare                             trusted            desktop      bin
 project_current                              always             project_host bindings sync
 project_rename                               always             desktop      bindings sync
 project_roots                                always             project_host bindings spawn
+project_shared                               always             project_host bindings sync
 project_trust_add_location                   always             desktop      bindings async
 project_trust_list                           always             project_host bindings sync
 project_trust_remove_location                always             project_host bindings async
@@ -740,6 +746,7 @@ remote_list                                  always             project_host bin
 remote_mkdir                                 trusted            project_host bindings async
 remote_of                                    always             project_host bindings sync
 remote_open                                  always             project_host bindings async
+remote_read_bytes                            trusted            project_host bindings async
 remote_rename                                trusted            project_host bindings async
 remote_resolve_root                          always             project_host bindings async
 remote_stop_backend                          always             desktop      bindings async
