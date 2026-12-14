@@ -321,9 +321,9 @@ async function processNames(deps: CloseDeps): Promise<string[]> {
   return [...new Set(await deps.runningProcesses().catch(() => []))].filter(Boolean);
 }
 
-/** A failed check asks as if the project closes with this window. */
-async function isShared(deps: CloseDeps): Promise<boolean> {
-  return (await deps.projectShared?.().catch(() => false)) ?? false;
+/** On failure ask about both running processes and drafts that might stay behind. */
+async function isShared(deps: CloseDeps): Promise<boolean | null> {
+  return deps.projectShared ? deps.projectShared().catch(() => null) : false;
 }
 
 async function agentTasksForClose(deps: CloseDeps): Promise<readonly RunningAgentTask[]> {
@@ -543,9 +543,8 @@ export async function confirmLeave(
   const stopsProject = local && !shared;
   const confirmTerminate = stopsProject && workflowSettings().run.confirmTerminate;
   const confirmTerminateAgents = stopsProject && confirmTerminateAgentsEnabled(useProject.getState().settings);
-  // Only a project's last window carries its untitled buffers away: leaving a project another window
-  // has open would leave them there without a tab, so they count as for Welcome.
-  const keep = keepUntitled && !shared;
+  // Only the last local viewer can transfer drafts into another desktop project.
+  const keep = keepUntitled && local && shared === false;
   return decideClose(
     {
       quitting: false,

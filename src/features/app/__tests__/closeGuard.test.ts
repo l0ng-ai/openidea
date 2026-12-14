@@ -352,6 +352,32 @@ it("Don't Save leaves a shared project without saving or closing its documents",
   }
 });
 
+it.each(["remote", "unknown sharing status"])(
+  "asks about drafts that cannot be safely carried from a project (%s)",
+  async (source) => {
+    const service = await import("@/workbench/contributions");
+    const remote = await import("@/platform/remote");
+    const { confirmLeave } = await import("../closeGuard");
+    const window = vi.spyOn(remote, "isRemoteWindow").mockReturnValue(source === "remote");
+    const editor = vi.spyOn(service, "maybeEditorService").mockReturnValue({
+      dirtyDocumentIds: () => [7],
+      untitledDirtyDocumentIds: () => [7],
+    } as never);
+    try {
+      const { d, asked } = deps([{ button: "cancel", checked: false }]);
+      d.projectShared = vi.fn(async () => {
+        throw new Error("unavailable");
+      });
+      await expect(confirmLeave(d, "source", true)).resolves.toBe(false);
+      expect(asked).toHaveLength(1);
+      expect(d.projectShared).toHaveBeenCalledTimes(source === "remote" ? 0 : 1);
+    } finally {
+      window.mockRestore();
+      editor.mockRestore();
+    }
+  },
+);
+
 it("Close Project of a remote window does not ask whether the project is shared", async () => {
   const remote = await import("@/platform/remote");
   const { confirmLeave } = await import("../closeGuard");
