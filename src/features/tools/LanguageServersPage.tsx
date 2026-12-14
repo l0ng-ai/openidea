@@ -42,6 +42,7 @@ import {
   ToolSettings,
   useLanguageChoices,
 } from "./ServerSettings";
+import { runningServer, serverChoiceToggles, serverChoiceValue } from "./serverChoice";
 import { serverKey, type ServerEntry } from "./serverConfig";
 import {
   cancelInstall,
@@ -337,17 +338,12 @@ function ServerChoice({
   );
   const label = common.length ? tx`Language server for ${common.join(", ")}` : tx("Language server");
   const enabled = names.filter((n) => servers[n]?.enabled !== false);
-  const value =
-    enabled.length === names.length
-      ? "auto"
-      : enabled.length === 0
-        ? "none"
-        : enabled.length === 1
-          ? enabled[0]!
-          : null;
-  const running = members.find((t) => enabled.includes(t.name) && t.status !== "missing");
+  const value = serverChoiceValue(names, servers);
+  const running = runningServer(members, enabled);
+  const missing = members.find((t) => t.name === value && t.status === "missing");
+  const warningId = useId();
   const choose = (choice: string) => {
-    for (const n of names) setServerEnabled(form, n, choice === "auto" || choice === n);
+    for (const { name, enabled: on } of serverChoiceToggles(names, choice)) setServerEnabled(form, name, on);
   };
   const order = members.map((t) => shortName(t, common)).join(" → ");
   const extra = (choice: "auto" | "none", text: string, hint: string) => (
@@ -377,15 +373,29 @@ function ServerChoice({
           <Radio
             name={group}
             checked={value === t.name}
-            onChange={() => choose(t.name)}
+            onChange={() => {
+              choose(t.name);
+              table.onSelect(t.name);
+            }}
             aria-label={tx`Use only ${t.displayName}`}
+            aria-describedby={t === missing ? warningId : undefined}
           />
         )}
         trailing={(t) =>
-          t === running && (
+          t === running ? (
             <span className={clsx(styles.tag, styles.runTag)}>
               <T>In use</T>
             </span>
+          ) : (
+            t === missing && (
+              <span
+                id={warningId}
+                className={styles.warnTag}
+                title={tx(t.installHint ?? t.unavailableReason ?? undefined)}
+              >
+                <T>No server in this group will run</T>
+              </span>
+            )
           )
         }
         before={extra("auto", tx("Automatic"), tx`First available: ${order}`)}

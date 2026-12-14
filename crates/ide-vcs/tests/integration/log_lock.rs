@@ -98,8 +98,12 @@ fn paused_git(dir: &Path, started: &Path, release: &Path) -> std::path::PathBuf 
 
 type Marks = Vec<(String, Option<bool>)>;
 
+/// The current-branch mark per commit, independent of the walk's order: the indexed summary and
+/// the Git CLI walk may each return a valid topological order but pick different ones.
 fn marks(log: Vec<ide_vcs::Commit>) -> Marks {
-    log.into_iter().map(|c| (c.id, c.on_current_branch)).collect()
+    let mut marks: Marks = log.into_iter().map(|c| (c.id, c.on_current_branch)).collect();
+    marks.sort();
+    marks
 }
 
 /// `main` and `other` diverge after the first commit; `main` is checked out. Returns a

@@ -25,7 +25,7 @@ import {
   type TestResults,
   type TestStatus,
 } from "./testing";
-import { parseComparison } from "./testing/comparison";
+import { nodeComparison } from "./testing/comparison";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { AUTO_TEST_DELAYS, autoTestDelay, setAutoTestDelay } from "./autoRerun";
 import { ExportTestResultsDialog } from "./ExportTestResultsDialog";
@@ -83,7 +83,7 @@ function saveTestFilters(f: TestFilters) {
 
 /** "Show Diff" for an assertion failure: Expected on the left, Actual on the right. */
 export function showTestDiff(node: TestNode): boolean {
-  const c = parseComparison(node.output);
+  const c = nodeComparison(node);
   if (!c) return false;
   void executeAction("diff.compareTexts", {
     path: `${node.path.join("/")}.txt`,
@@ -278,7 +278,7 @@ export function TestTreeView({
     const located = n.location ?? firstLocated(n)?.location;
     const path = located ? await resolveTarget(located, cwd, module, container).catch(() => null) : null;
     // Rust's `left` / `right` don't say which side is expected; the output excerpt shows them as written.
-    const parsed = parseComparison(n.output);
+    const parsed = nodeComparison(n);
     const comparison = parsed?.labels ? null : parsed;
     await executeAction(DIAGNOSE, {
       name,
@@ -318,7 +318,7 @@ export function TestTreeView({
           { kind: "separator" },
         );
       }
-      if (ids.length === 1 && nodeStatus(node) === "failed" && parseComparison(node.output))
+      if (ids.length === 1 && nodeStatus(node) === "failed" && nodeComparison(node))
         items.push({ label: "Show Diff", icon: "diff", run: () => void showTestDiff(node) });
       if (onUpdateSnapshots && canUpdateSnapshots?.(ids))
         items.push({ label: "Update Snapshot", icon: "rerun", run: () => onUpdateSnapshots(ids) });

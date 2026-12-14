@@ -17,6 +17,7 @@ export interface DecorationSegment {
   fontWeight?: string;
   fontStyle?: string;
   textDecoration?: string;
+  textDecorationThickness?: string;
 }
 
 export interface FileDecoration {

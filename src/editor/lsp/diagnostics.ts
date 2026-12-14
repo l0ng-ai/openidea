@@ -326,6 +326,7 @@ const diagnosticsSync = ViewPlugin.fromClass(
 const errorEffect = {
   textDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
   WebkitTextDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
+  textDecorationThickness: "var(--editor-error-decoration-thickness, auto)",
   fontWeight: "var(--wave-error-bold, inherit)",
   fontStyle: "var(--wave-error-italic, inherit)",
   textDecorationSkipInk: "none",
@@ -335,6 +336,7 @@ const errorEffect = {
 const warningEffect = {
   textDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
   WebkitTextDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
+  textDecorationThickness: "var(--editor-warning-decoration-thickness, auto)",
   fontWeight: "var(--wave-warning-bold, inherit)",
   fontStyle: "var(--wave-warning-italic, inherit)",
   // Light schemes paint the warning as a background: fill the whole row like the selection
@@ -361,6 +363,7 @@ const lintTheme = EditorView.theme({
   ".cm-lintRange.cm-lsp-typo": {
     textDecoration: "var(--wave-typo-effect, underline wavy var(--wave-typo, var(--success)))",
     WebkitTextDecoration: "var(--wave-typo-effect, underline wavy var(--wave-typo, var(--success)))",
+    textDecorationThickness: "var(--wave-typo-effect-thickness, auto)",
     fontWeight: "var(--wave-typo-bold, inherit)",
     fontStyle: "var(--wave-typo-italic, inherit)",
     textDecorationSkipInk: "none",
@@ -378,6 +381,7 @@ const lintTheme = EditorView.theme({
   ".cm-lintRange.cm-lsp-deprecated": {
     textDecoration: "var(--fg-deprecated-effect, line-through var(--fg-deprecated, var(--fg-muted)))",
     WebkitTextDecoration: "var(--fg-deprecated-effect, line-through var(--fg-deprecated, var(--fg-muted)))",
+    textDecorationThickness: "var(--fg-deprecated-effect-thickness, auto)",
     fontWeight: "var(--fg-deprecated-bold, inherit)",
     fontStyle: "var(--fg-deprecated-italic, inherit)",
   },
@@ -385,10 +389,12 @@ const lintTheme = EditorView.theme({
   ".cm-lintRange-error.cm-lsp-typo, .cm-lintRange-error.cm-lsp-unnecessary": {
     textDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
     WebkitTextDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
+    textDecorationThickness: "var(--editor-error-decoration-thickness, auto)",
   },
   ".cm-lintRange-warning.cm-lsp-typo, .cm-lintRange-warning.cm-lsp-unnecessary": {
     textDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
     WebkitTextDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
+    textDecorationThickness: "var(--editor-warning-decoration-thickness, auto)",
   },
   // The active warning keeps its fill: it is an image now, which the transparent colour below
   // does not touch.

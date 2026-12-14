@@ -983,6 +983,24 @@ export async function setPreviewTabEnabled(on: boolean): Promise<void> {
   }
 }
 
+/**
+ * Turns the sticky folders of the Project view on or off (Settings › Appearance).
+ *
+ * @param on - Whether trees pin the folders containing the top row.
+ */
+export async function setTreeStickyScrollEnabled(on: boolean): Promise<void> {
+  try {
+    const settings = await call(commands.settingsSet("global", "appearance.treeStickyScroll", JSON.stringify(on)));
+    useProject.setState({ settings });
+  } catch (error) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot change the setting",
+      body: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Loading
 
