@@ -56,6 +56,7 @@ fn tool_groups(local_desktop: bool) -> Vec<(&'static str, Vec<tool::Tool>)> {
                 check::check_files(),
                 symbols::get_symbol_info(),
                 symbols::find_references(),
+                symbols::find_implementations(),
                 symbols::get_call_hierarchy(),
             ],
         ),
