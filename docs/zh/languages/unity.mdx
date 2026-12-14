@@ -12,10 +12,12 @@ description: "把 OpenIDEA 设为 Unity 的外部脚本编辑器，浏览 Unity 
     这个包需要 Unity 2021.3 或更高版本。在 Unity 中打开 **Window › Package Manager**，点击 **+**，选择 **Install package from git URL…**，输入：
 
     ```text
-    https://github.com/l0ng-ai/openidea-unity.git#v1.1.0
+    https://github.com/l0ng-ai/openidea-unity.git#stable
     ```
 
-    这个包在 [l0ng-ai/openidea-unity](https://github.com/l0ng-ai/openidea-unity) 单独开发、单独发版；把 `v1.1.0` 换成它最新的发布标签。安装时 Unity 需要 `PATH` 上有 [Git](https://git-scm.com)。也可以在 `Packages/manifest.json` 的 `dependencies` 中加入 `"com.openidea.ide"`，值为同一个 URL。
+    `stable` 指向最新的发布版本。Unity 会把安装时的提交记在 `Packages/packages-lock.json` 里：要换成更新的版本，请用同一个地址重新安装一次。
+
+    这个包在 [l0ng-ai/openidea-unity](https://github.com/l0ng-ai/openidea-unity) 单独开发、单独发版。安装时 Unity 需要 `PATH` 上有 [Git](https://git-scm.com)。也可以在 `Packages/manifest.json` 的 `dependencies` 中加入 `"com.openidea.ide"`，值为同一个 URL。
 
   </Step>
   <Step title="选择 OpenIDEA">
