@@ -3,6 +3,8 @@ import * as phoneRoute from "@/phone/route";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTask, ProjectInfo } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { loadOrganize, saveOrganize } from "./organize";
+import { pinTasks } from "./storeOrganize";
 import { HOME_KEY, SESSION_KIND, TOOL_WINDOW, sessionKey } from "./model";
 import {
   HOME,
@@ -13,6 +15,7 @@ import {
   retrySubmittedDraft,
   sendMessage,
   startTask,
+  setTasksUnread,
   submittedDraft,
   updateComposer,
   updateDraft,
@@ -26,6 +29,8 @@ const backend = vi.hoisted(() => ({
   subscribe: vi.fn(),
   providers: vi.fn(),
   mobileSubscribe: vi.fn(),
+  organize: vi.fn(),
+  markUnread: vi.fn(),
   open: vi.fn(),
   close: vi.fn(),
   show: vi.fn(),
@@ -43,6 +48,8 @@ vi.mock("@/platform/ipc", async (original) => ({
   isTauri: () => true,
   commands: {
     agentCreate: backend.create,
+    agentOrganize: backend.organize,
+    agentMarkUnread: backend.markUnread,
     agentFork: backend.fork,
     agentPrompt: backend.prompt,
     agentSubscribe: backend.subscribe,
@@ -96,9 +103,11 @@ const setProject = (root: string | null) =>
 
 beforeEach(() => {
   disconnect();
+  localStorage.clear();
   vi.resetAllMocks();
   backend.closeAvailable = true;
   backend.close.mockResolvedValue(true);
+  backend.organize.mockResolvedValue(ok([false, 0, { groups: [], groupOf: {}, pinned: [], order: {} }]));
   backend.providers.mockResolvedValue(ok([]));
   backend.tasks = [task("source")];
   backend.subscribe.mockImplementation(async () => ok(backend.tasks));
@@ -146,6 +155,92 @@ it("restores every task field from the phone subscription without a second subsc
   } finally {
     served.mockRestore();
   }
+});
+
+const layout = {
+  groups: [{ id: "g", name: "Review" }],
+  groupOf: { other: "g" },
+  pinned: ["a", "b", "c"],
+  order: { pinned: ["c", "b", "a"] },
+};
+const records = ["source", "a", "b", "c", "other"].map((id) => task(id));
+
+it("seeds the shared list from the desktop and listens for edits from the phone", async () => {
+  backend.tasks = records;
+  saveOrganize("/project-a", layout);
+  backend.organize.mockResolvedValue(ok([true, 1, layout]));
+  await connect();
+  expect(backend.organize).toHaveBeenCalledWith("/project-a", 0, layout);
+  const channel = backend.subscribe.mock.calls[0]![0];
+  channel.onmessage({ type: "taskOrganization", revision: 2, organization: { ...layout, pinned: ["source"] } });
+  channel.onmessage({ type: "taskOrganization", revision: 1, organization: layout });
+  expect(useAgents.getState().organize.pinned).toEqual(["source"]);
+  expect(loadOrganize("/project-a").pinned).toEqual(["source"]);
+  disconnect();
+  channel.onmessage({ type: "taskOrganization", revision: 3, organization: layout });
+  expect(useAgents.getState().organize.pinned).toEqual([]);
+});
+
+it("ignores the phone's old pin, then reapplies a phone edit over a concurrent desktop change", async () => {
+  const served = vi.spyOn(phoneRoute, "phoneServes").mockImplementation((name) => name !== "agent_subscribe_mobile");
+  try {
+    backend.tasks = records;
+    saveOrganize("/project-a", { ...layout, pinned: ["source"] });
+    backend.organize.mockResolvedValueOnce(ok([false, 1, layout]));
+    await connect();
+    expect(backend.organize).toHaveBeenCalledWith("/project-a", 0, null);
+    expect(useAgents.getState().organize).toEqual(layout);
+    const desktop = { ...layout, pinned: ["a", "b"] };
+    const merged = { ...layout, pinned: ["a", "b", "source"] };
+    backend.organize.mockResolvedValueOnce(ok([false, 2, desktop])).mockResolvedValueOnce(ok([true, 3, merged]));
+    pinTasks(["source"], true);
+    await vi.waitFor(() => expect(backend.organize).toHaveBeenLastCalledWith("/project-a", 2, merged));
+    expect(useAgents.getState().organize).toEqual(merged);
+  } finally {
+    served.mockRestore();
+  }
+});
+
+it("keeps a second edit made before the host acknowledges the first one", async () => {
+  backend.tasks = records;
+  backend.organize.mockResolvedValueOnce(ok([false, 1, layout]));
+  await connect();
+  const channel = backend.subscribe.mock.calls[0]![0];
+  const reply = deferred();
+  const first = { ...layout, pinned: [...layout.pinned, "source"] };
+  const second = { ...first, pinned: [...first.pinned, "other"] };
+  backend.organize.mockReturnValueOnce(reply.promise).mockResolvedValueOnce(ok([true, 3, second]));
+  pinTasks(["source"], true);
+  channel.onmessage({ type: "taskOrganization", revision: 2, organization: first });
+  pinTasks(["other"], true);
+  reply.resolve(ok([true, 2, first]));
+  await vi.waitFor(() => expect(backend.organize).toHaveBeenLastCalledWith("/project-a", 2, second));
+  expect(useAgents.getState().organize).toEqual(second);
+});
+
+it("ignores a delayed task list from the project the phone left", async () => {
+  const reply = deferred();
+  backend.tasks = records;
+  backend.organize.mockReturnValueOnce(reply.promise);
+  const connecting = connect();
+  await vi.waitFor(() => expect(backend.organize).toHaveBeenCalledOnce());
+  disconnect();
+  setProject("/project-b");
+  await connect();
+  reply.resolve(ok([false, 7, layout]));
+  await connecting;
+  expect(useAgents.getState().organize.pinned).toEqual([]);
+});
+
+it("shares manual unread marks and clears completed tasks read on another device", async () => {
+  backend.markUnread.mockResolvedValue(ok(null));
+  await connect();
+  setTasksUnread(["source"], true);
+  expect(backend.markUnread).toHaveBeenCalledWith("source");
+  const channel = backend.subscribe.mock.calls[0]![0];
+  channel.onmessage({ type: "task", task: { ...task("source"), unread: true } });
+  channel.onmessage({ type: "task", task: { ...task("source"), unread: false } });
+  expect(useAgents.getState().unread.has("source")).toBe(false);
 });
 
 it("shows the project tasks while provider discovery is pending", async () => {

@@ -25,6 +25,7 @@ export {
   registerDropTarget,
   setDragRequiresAlt,
   startPointerDrag,
+  type DragData,
   type DragSession,
   type DropEdge,
 } from "./pointerDrag";

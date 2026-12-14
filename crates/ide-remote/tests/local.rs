@@ -77,6 +77,15 @@ async fn local_deployment_and_browser_share_all_paths() {
     let entries = service.list(&connection, target.join("app/src/nested").to_str().unwrap()).await.unwrap();
     assert_eq!(entries[0].name, "a.txt");
     let cached = service.open_remote(&connection, remote_file.to_str().unwrap()).await.unwrap();
+    // Bounded read enforces size/folder checks without touching or overwriting the edit cache.
+    std::fs::write(&cached, "unsaved edit").unwrap();
+    let read_ok = service.read_remote(&connection, remote_file.to_str().unwrap(), 64).await.unwrap();
+    assert_eq!(read_ok, b"downloaded");
+    assert_eq!(std::fs::read_to_string(&cached).unwrap(), "unsaved edit");
+    let err = service.read_remote(&connection, remote_file.to_str().unwrap(), 2).await.unwrap_err();
+    assert!(err.message.contains("exceeds maximum size"), "{err:?}");
+    let dir_err = service.read_remote(&connection, target.join("app").to_str().unwrap(), 1024).await.unwrap_err();
+    assert!(dir_err.message.contains("folder"), "{dir_err:?}");
     std::fs::write(&cached, "remote edit").unwrap();
     assert!(service.on_saved(&settings, &root, &cached).await.unwrap().unwrap().errors.is_empty());
     assert_eq!(std::fs::read_to_string(&remote_file).unwrap(), "remote edit");

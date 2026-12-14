@@ -5,7 +5,7 @@
  */
 import { Channel, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import { invokeRuntime, setInvokeRoute, setMachineRoute, type InvokeRoute } from "@/platform/tauriCore";
-import type { ChannelFrame } from "@/platform/ipc";
+import type { ChannelFrame, ProjectInfo } from "@/platform/ipc";
 import { encodeArgs } from "@/platform/remote";
 import { tx } from "@/platform/i18n";
 
@@ -48,24 +48,17 @@ let served = new Set<string>();
 let activeSession: PhoneSession | undefined;
 let closing = new Set<Promise<unknown>>();
 
-// Only a reload triggered by a lost workbench connection should reconnect on its own.
-const reconnectKey = "openidea.phone.reconnect";
-
-export function reloadPhoneSession() {
-  if (activeSession) {
-    const { host, desktop, id } = activeSession;
-    sessionStorage.setItem(reconnectKey, host ? `host:${desktop}` : `desktop:${id}`);
-  }
-  location.reload();
+/** Stop routing immediately. Never wait for a round trip to leave an offline project. */
+export function phoneDisconnect() {
+  activeSession = undefined;
+  served.clear();
+  return invokeRuntime<null>("phone_disconnect");
 }
 
-export function takePhoneReconnect(status: PhoneStatus) {
-  const target = sessionStorage.getItem(reconnectKey);
-  sessionStorage.removeItem(reconnectKey);
-  if (target?.startsWith("host:") && status.hosts.includes(target.slice(5)))
-    return { name: target.slice(5), host: true };
-  const desktop = status.desktops.find((d) => target === `desktop:${d.id}`);
-  return desktop && { name: desktop.id, host: false };
+/** Open on the new connection before installing it as the workbench route. */
+export async function reopenOnPhone(session: PhoneSession, path: string) {
+  const args = session.commands.includes("mobile_close_project") ? { path, keepOpen: true } : { path };
+  return (await desktopInvoke("open_project", args)) as ProjectInfo;
 }
 
 export function phoneServes(command: string): boolean {
@@ -73,10 +66,14 @@ export function phoneServes(command: string): boolean {
 }
 
 async function desktopInvoke(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<unknown> {
+  const session = activeSession;
   const { json, channels } = encodeArgs(args);
   const onChannel = new Channel<ChannelFrame>();
-  onChannel.onmessage = (frame) => channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
+  onChannel.onmessage = (frame) => {
+    if (session === activeSession) channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
+  };
   const result = await invokeRuntime<string>("remote_invoke", { cmd, args: json, onChannel }, options);
+  if (session !== activeSession) throw { kind: "cancelled", message: tx("Server disconnected"), data: null };
   return JSON.parse(result);
 }
 
