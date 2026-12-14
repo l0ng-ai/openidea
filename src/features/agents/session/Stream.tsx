@@ -1,5 +1,6 @@
 import type { AgentEntry, AgentImage, AgentTask } from "@/bindings";
 import { executeAction } from "@/platform/actions";
+import { canRevealInFileManager, revealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { formatMessage, tx, useTx } from "@/platform/i18n";
 import {
   Button,
@@ -1333,10 +1334,21 @@ export function Stream({
                 loadWhenStill();
               if (!follow.position.stick && shownRow.current === null) takeShownRow();
             }}
-            // Copy, plus Quote for a selection: replies to it in the composer.
+            // Copy, Reveal in File Manager for a file path, plus Quote for a selection.
             onContextMenu={(e) => {
               const text = selectionIn(e.currentTarget);
               const items = copyMenuFor(e.target) ?? [];
+              const pathEl =
+                e.target instanceof Element ? e.target.closest<HTMLElement>("code[data-path], [data-ref-path]") : null;
+              const filePath = pathEl?.dataset.path ?? pathEl?.dataset.refPath;
+              if (filePath && canRevealInFileManager()) {
+                if (items.length) items.push({ kind: "separator" });
+                items.push({
+                  label: revealInFileManagerLabel(),
+                  icon: "folder-open",
+                  run: () => void revealInFileManager(filePath),
+                });
+              }
               if (text.trim() && task.status !== "archived") {
                 items.push({
                   kind: "action",
