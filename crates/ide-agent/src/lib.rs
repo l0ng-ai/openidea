@@ -499,9 +499,16 @@ impl Shared {
     }
 
     fn clear_limits(&self, provider: &str) {
+        self.clear_limits_if_current(provider, None);
+    }
+
+    fn clear_limits_if_current(&self, provider: &str, generation: Option<u64>) -> bool {
         let removed = {
             let mut cache = self.limits.write();
             let entry = cache.entry(provider.to_owned()).or_default();
+            if generation.is_some_and(|g| g != entry.generation) {
+                return false;
+            }
             entry.generation += 1;
             !std::mem::take(&mut entry.windows).is_empty()
         };
@@ -511,6 +518,7 @@ impl Shared {
                 hook(provider);
             }
         }
+        true
     }
 
     fn resolve_provider_env(&self) {
@@ -8260,8 +8268,13 @@ impl Task {
         if kind == LIMITS_UPDATE {
             if !self.replaying.load(Ordering::Acquire) {
                 let provider = self.state.lock().task.provider.clone();
-                let limits = config::limits_of(update);
-                self.shared.record_limits(provider, limits, limits_generation);
+                if update["signedOut"] == true {
+                    if self.shared.clear_limits_if_current(&provider, Some(limits_generation)) {
+                        self.shared.paths.catalogs.clear_peer_limits(&self.shared, &provider);
+                    }
+                } else {
+                    self.shared.record_limits(provider, config::limits_of(update), limits_generation);
+                }
             }
             return;
         }

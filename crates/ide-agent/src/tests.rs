@@ -4386,6 +4386,42 @@ async fn old_session_cannot_replace_or_clear_current_usage_limits() {
     assert!(mgr.usage_limits("claude").is_empty());
 }
 
+#[tokio::test]
+async fn sign_out_clears_usage_limits_across_projects_and_rejects_late_updates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::default());
+    let other = manager_at(&tmp.path().join("other"), &mgr.shared.paths.models_file, Arc::default());
+    let unrelated = manager(&tmp.path().join("unrelated"), Arc::default());
+    for peer in [&other, &unrelated] {
+        mgr.shared.paths.catalogs.subscribe(&peer.shared);
+        peer.set_usage_limits("claude", vec![AgentLimit { window: "day".into(), used_percent: 12.0, resets_ms: None }]);
+    }
+    let task = idle_task(&mgr, "signed out").await;
+    let handle = mgr.task(&task.id).unwrap();
+    let client = Client::new(&handle, handle.shared.shutdown_epoch(), None);
+    let logout = || {
+        client.on_notification(
+            "session/update",
+            json!({"update": {
+                "sessionUpdate": LIMITS_UPDATE, "limits": [], "signedOut": true
+            }}),
+        )
+    };
+    logout();
+    assert!(other.usage_limits("claude").is_empty(), "even when this project's own cache was empty");
+    assert_eq!(unrelated.usage_limits("claude").len(), 1);
+    client.on_notification(
+        "session/update",
+        json!({"update": {
+            "sessionUpdate": LIMITS_UPDATE, "limits": [{"window":"day","usedPercent":99.0}]
+        }}),
+    );
+    assert!(mgr.usage_limits("claude").is_empty());
+    other.set_usage_limits("claude", vec![AgentLimit { window: "day".into(), used_percent: 5.0, resets_ms: None }]);
+    logout();
+    assert_eq!(other.usage_limits("claude").len(), 1, "ignore an old session's delayed logout");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn usage_limits_and_late_settings() {
     let tmp = tempfile::tempdir().unwrap();
