@@ -547,12 +547,13 @@ impl LoginAttempts {
         // dropped while we are here, which also keeps the map bounded in practice.
         map.retain(|_, (start, _)| start.is_none_or(|s| s.elapsed() < LOGIN_FAILURE_WINDOW));
         if map.len() >= LOGIN_MAX_TRACKED_CLIENTS && !map.contains_key(&client) {
-            // Full map: evict the client whose window started longest ago (or the
-            // first never-failed entry) rather than dropping the new client, whose
-            // failures must still count towards the lockout.
+            // Full map: evict the client whose failure window is the oldest
+            // (greatest elapsed, so closest to natural expiry); a `None` start
+            // has no failures yet and stays. The new client is never dropped,
+            // so its failures still count towards the lockout.
             let victim = map
                 .iter()
-                .min_by_key(|(_, (start, _))| start.map(|s| s.elapsed()).unwrap_or(LOGIN_FAILURE_WINDOW))
+                .max_by_key(|(_, (start, _))| start.map(|s| s.elapsed()).unwrap_or(Duration::ZERO))
                 .map(|(ip, _)| *ip);
             if let Some(victim) = victim {
                 map.remove(&victim);
@@ -577,6 +578,39 @@ impl LoginAttempts {
             }
             _ => LOGIN_FAILURE_WINDOW.as_secs(),
         }
+    }
+
+    #[cfg(test)]
+    fn tracked_clients(&self) -> Vec<IpAddr> {
+        self.inner.lock().keys().copied().collect()
+    }
+}
+
+#[cfg(test)]
+mod login_attempts_tests {
+    use super::*;
+
+    #[test]
+    fn overflow_evicts_the_oldest_window_and_keeps_newer_locks() {
+        let attempts = LoginAttempts::default();
+        let base: IpAddr = IpAddr::from([10, 0, 0, 0]);
+        // Fill the map with one window per client; client 0's window is the oldest.
+        for i in 0..LOGIN_MAX_TRACKED_CLIENTS as u32 {
+            attempts.record_failure(IpAddr::from([10, 0, (i >> 8) as u8, i as u8]));
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let oldest = base;
+        let newest = IpAddr::from([10, 0, ((LOGIN_MAX_TRACKED_CLIENTS - 1) >> 8) as u8, (LOGIN_MAX_TRACKED_CLIENTS - 1) as u8]);
+
+        // One more failure from a new client evicts the oldest window, not the newest.
+        let newcomer = IpAddr::from([10, 1, 0, 0]);
+        attempts.record_failure(newcomer);
+        let tracked = attempts.tracked_clients();
+        assert!(!tracked.contains(&oldest), "the oldest window must be evicted on overflow");
+        assert!(tracked.contains(&newest), "the newest recorded window must survive");
+        assert!(tracked.contains(&newcomer), "the overflowing client must be tracked");
     }
 }
 
