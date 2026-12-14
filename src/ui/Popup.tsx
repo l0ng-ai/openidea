@@ -350,8 +350,12 @@ function PopupInner({
       el.focus({ preventScroll: true });
     }
     if (!autoFocus) return;
-    const target = el.querySelector<HTMLElement>("[data-autofocus]") ?? el.querySelector<HTMLElement>(FOCUSABLE) ?? el;
+    const target =
+      el.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)") ??
+      el.querySelector<HTMLElement>(FOCUSABLE) ??
+      el;
     (touch && target.matches(TEXT_FIELD) ? el : target).focus({ preventScroll: true });
+    if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
   }, [autoFocus, document]);
 
   const drag = (e: ReactPointerEvent<HTMLDivElement>) => {

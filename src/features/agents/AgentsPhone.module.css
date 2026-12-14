@@ -103,6 +103,9 @@ button.sectionHead {
   font: inherit;
   text-align: left;
 }
+.row.member {
+  padding-inline-start: calc(2 * var(--space-4));
+}
 .row:active {
   background: var(--bg-hover);
 }

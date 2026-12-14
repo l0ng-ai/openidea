@@ -118,3 +118,19 @@ it("drops queued work on disconnect and routes only after a new connection", asy
   expect(backend.invoke).toHaveBeenCalledExactlyOnceWith("phone_disconnect");
   await expect(connect()("open_project")).resolves.toEqual([]);
 });
+
+it("rejects a late response even after reconnecting to the same machine", async () => {
+  const route = connect();
+  let finish!: () => void;
+  backend.invoke.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve("[]");
+    }),
+  );
+  const old = route("agent_subscribe");
+  await phoneDisconnect();
+  connect();
+  finish();
+  await expect(old).rejects.toMatchObject({ kind: "cancelled" });
+  expect(backend.invoke).toHaveBeenCalledTimes(2);
+});

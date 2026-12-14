@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SshConfigValid } from "@/platform/remoteSettings";
+import { sshItems } from "./TerminalView";
 import { FIT_SETTLE_MS, PROCESS_RESIZE_DELAY_MS, fitScheduler, settledResize } from "./fit";
 import { isAllowedIdeAction, isAllowedIdeShortcut, terminalKeyAction } from "./keys";
 import { matchCounter } from "./FindBar";
@@ -522,6 +524,19 @@ describe("terminalFont", () => {
   });
 });
 
+describe("new session menu", () => {
+  it("lists each saved SSH connection that has a host, by name or user@host", () => {
+    const config = (id: string, name: string, host: string) =>
+      ({ id, name, host, user: "deploy", port: null }) as unknown as SshConfigValid;
+    const items = sshItems([config("a", "Build box", "b1"), config("b", "", "b2"), config("c", "Draft", "")]);
+    expect(items).toMatchObject([
+      { action: "ssh.startSession", arg: "a", label: "Build box" },
+      { action: "ssh.startSession", arg: "b", label: "deploy@b2" },
+    ]);
+    expect(items).toHaveLength(2);
+  });
+});
+
 describe("terminal tab titles", () => {
   const tab: TerminalTab = {
     id: "t1",
@@ -559,6 +574,22 @@ describe("terminal tab titles", () => {
     expect(tabTitle(tab, snap(long))).toHaveLength(30);
     expect(tabTitle(tab, snap(long))).toBe(trimMiddle(long, 30));
     expect(tabFullTitle(tab, snap(long))).toBe(long);
+  });
+
+  it("can keep an SSH connection's name over the remote host's title", () => {
+    const ssh = snap("deploy@build-01: ~");
+    ssh.s1!.ssh = true;
+    expect(tabTitle(tab, ssh)).toBe("deploy@build-01: ~");
+    useProject.setState({
+      settings: { terminal: { keepSshTabName: true, appTitleAsTabName: "always" } } as unknown as Settings,
+    });
+    try {
+      expect(tabTitle(tab, ssh)).toBe("Local");
+      expect(tabFullTitle(tab, ssh)).toBe("Local");
+      expect(tabTitle(tab, snap("vim notes.md"))).toBe("vim notes.md");
+    } finally {
+      useProject.setState({ settings: null });
+    }
   });
 
   it("uses the program's title always or never, per Settings › Terminal", () => {

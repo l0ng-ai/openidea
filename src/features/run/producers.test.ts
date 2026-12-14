@@ -2063,3 +2063,85 @@ it("nested Ruby scripts use their own source paths relative to their cwd", () =>
     spy.mockRestore();
   }
 });
+
+it("gutter targets and context of a ScalaTest file run its suite and one test on sbt", () => {
+  const content = [
+    "package com.acme.calc", // 0
+    "import org.scalatest.funsuite.AnyFunSuite", // 1
+    "", // 2
+    "class CalcTest extends AnyFunSuite {", // 3
+    '  test("adds numbers") {', // 4
+    "    assert(1 + 1 === 2)", // 5
+    "  }", // 6
+    "}", // 7
+  ].join("\n");
+  const input: ContextInput = {
+    root: ROOT,
+    path: `${ROOT}/src/test/scala/CalcTest.scala`,
+    configs: [cfg({ id: "sbt:test", kind: "sbt", command: "sbt", args: ["test"], isTest: true })],
+    content,
+    line: 4,
+  };
+  // The gutter's targets…
+  expect(fileTargets(input, content).map((t) => [t.kind, t.path.join("/")])).toEqual([
+    ["suite", "CalcTest"],
+    ["test", "CalcTest/adds numbers"],
+  ]);
+  // …and the context at the test produce the same run: sbt's `testOnly` with ScalaTest's filter.
+  expect(produceContext(input, OPTIMISTIC)?.config?.args).toEqual([
+    'testOnly com.acme.calc.CalcTest -- -t "adds numbers"',
+  ]);
+});
+
+it("scopes one sbt command to the closest model project, even with different file and class names", () => {
+  const content = [
+    "package calc",
+    "class First extends munit.FunSuite {",
+    "  /*",
+    '  test("comment") {}',
+    "  */",
+    '  test("a.b (1)") {}',
+    "}",
+    "class Other extends org.scalatest.funsuite.AnyFunSuite {",
+    '  test("adds 1") {}',
+    "}",
+  ].join("\n");
+  const input = {
+    root: ROOT,
+    path: ROOT + "/libs/core/src/test/scala/First.scala",
+    content,
+    configs: [cfg({ id: "sbt:test", kind: "sbt", command: "./sbt", args: ["test"], isTest: true })],
+  };
+  const previous = useBuildModel.getState().model;
+  try {
+    useBuildModel.setState({
+      model: {
+        maven: null,
+        gradle: [],
+        sbt: [
+          { dir: "", command: "./sbt", version: null, projects: [{ dir: "libs/core", id: "engine", root: false }] },
+        ],
+      },
+    });
+    expect(fileTargets(input, content).map((t) => t.line)).toEqual([1, 5, 7, 8]);
+    expect(produceContext({ ...input, line: 5 }, OPTIMISTIC)?.config?.args).toEqual([
+      'engine/testOnly calc.First -- "calc.First.a.b (1)"',
+    ]);
+    expect(produceContext({ ...input, line: 8 }, OPTIMISTIC)?.config?.args).toEqual([
+      'engine/testOnly calc.Other -- -t "adds 1"',
+    ]);
+  } finally {
+    useBuildModel.setState({ model: previous });
+  }
+});
+
+it("does not fall back to a file run for an unfilterable Scala test", () => {
+  const input = {
+    root: ROOT,
+    path: ROOT + "/src/test/scala/CalcTest.scala",
+    content: 'class CalcTest {\n  test("unknown") {}\n}',
+    line: 1,
+    configs: [cfg({ id: "sbt:test", kind: "sbt", command: "sbt", args: ["test"], isTest: true })],
+  };
+  expect(produceContext(input, OPTIMISTIC)).toBeNull();
+});
