@@ -30,7 +30,9 @@ What each action runs:
 
 Maven and Gradle use the wrapper or installation configured in Settings (see below). A TypeScript project without a `tsconfig.json` but with a `build` script runs that script.
 
-Output streams into the **Build** tool window (bottom). Compiler errors and warnings are grouped by file, appear in the Problems view and are underlined in the editor. **Stop Build** cancels a running build.
+By default, builds run in the background and show progress in the status bar. The **Build** tool window opens on failure. To see the output after a successful build, click **Show Build** in the notification. You can change when the window opens under **Settings › Build, Execution, Deployment › Compiler**.
+
+The **Build** tool window streams the output. Compiler errors and warnings are grouped by file, appear in the Problems view and are underlined in the editor. **Stop Build** cancels a running build.
 
 ## Maven
 

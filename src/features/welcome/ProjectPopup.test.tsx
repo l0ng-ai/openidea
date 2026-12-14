@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { OpenProject, RecentProject, RecentProjectGroup } from "@/platform/ipc";
@@ -17,6 +18,11 @@ vi.mock("@/phone/project", () => ({
       refreshPhoneProjects = undefined;
     };
   },
+}));
+
+vi.mock("@/phone/route", () => ({
+  phoneServes: () => true,
+  phoneLink: async () => null,
 }));
 
 const openRecent = vi.fn();
@@ -67,8 +73,21 @@ describe("ProjectPopup", () => {
     );
     try {
       await screen.findByText("local");
+      open = [{ name: "tauri", root: "/srv/tauri", current: false, remote: { kind: "ssh", config: "box" } }];
       recent = [...recent, { ...project("tauri", 2), path: "ssh://box/srv/tauri" }];
       await act(async () => refreshPhoneProjects?.());
+      await screen.findByText("Open Projects");
+      expect(screen.getAllByText("tauri")).toHaveLength(1);
+      const user = userEvent.setup();
+      const list = screen.getByRole("listbox");
+      list.focus();
+      await user.tab();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close Project" }));
+      await user.tab({ shift: true });
+      expect(document.activeElement).toBe(list);
+      open = [];
+      await act(async () => refreshPhoneProjects?.());
+      expect(screen.queryByText("Open Projects")).toBeNull();
       fireEvent.click(await screen.findByText("tauri"));
       expect(openRecent).toHaveBeenCalledWith(recent[1], null);
     } finally {

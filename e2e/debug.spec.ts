@@ -526,3 +526,36 @@ test("Variables keeps evaluation, watches and expression history together in a n
   await historyButton.click();
   await expect(menu.getByRole("menuitem")).toHaveText(["order.total", "order.total + tax"]);
 });
+
+test("types directly at the debug prompt across successive reads", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 940, height: 740 });
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const stateModule = "/src/features/debugger/state.ts";
+    const workbenchModule = "/src/workbench/contributions.ts";
+    const { adoptSession, appendConsole, handleDebugEvent } = await import(/* @vite-ignore */ stateModule);
+    const { toolWindowService } = await import(/* @vite-ignore */ workbenchModule);
+    adoptSession(98, { name: "Lox", adapter: "java-analyzer" });
+    handleDebugEvent(98, { kind: "programInput" });
+    appendConsole(98, "stdout", "> ");
+    window.__ipc.handlers.debug_send_input = ({ text }) => {
+      appendConsole(98, "stdout", `${text}> `);
+      return null;
+    };
+    toolWindowService().show("debug", true);
+  });
+  const log = page.getByRole("log", { name: "Debug console" });
+  await log.getByText(">", { exact: true }).click();
+  await page.keyboard.type("hello");
+  await page.keyboard.press("Enter");
+  await expect(log).toContainText("> hello");
+  await expect(log.getByRole("textbox")).toBeFocused();
+  await page.keyboard.type("8533");
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => ipcCalls(page, "debug_send_input"))
+    .toEqual([
+      { session: 98, text: "hello\n" },
+      { session: 98, text: "8533\n" },
+    ]);
+});

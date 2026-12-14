@@ -44,7 +44,7 @@ async fn run(text: &str, content_type: &'static str, body: &'static [u8]) -> (Ht
     let text = format!("@url = http://{}\n{text}", listener.local_addr().unwrap());
     let server = tokio::spawn(serve(listener, content_type, body));
     let file = dir.path().join("requests.http");
-    let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(dir.path()), env: None };
+    let input = RunInput::new(&text, 0, Some(&file), Some(dir.path()), None);
     let cancel = CancellationToken::new();
     tokio::time::timeout(Duration::from_secs(10), async {
         let exchange = ide_http::run(input, &Default::default(), &cancel).await.unwrap().0;

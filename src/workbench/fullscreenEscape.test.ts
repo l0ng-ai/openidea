@@ -43,6 +43,12 @@ describe("Escape in full screen", () => {
     expect(seen).toBe(false);
   });
 
+  it("is left to an input method that took it", () => {
+    const e = new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(false);
+  });
+
   it("is left alone outside full screen and on other systems", () => {
     fullscreen = false;
     expect(escape(document.body).defaultPrevented).toBe(false);

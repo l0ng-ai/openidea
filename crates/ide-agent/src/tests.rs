@@ -3,6 +3,8 @@
 use super::*;
 use tokio::io::duplex;
 
+mod svn;
+
 #[test]
 fn permission_uses_its_own_command_payload() {
     let command = "python3 -c 'import pathlib\npathlib.Path(\"a.txt\").touch()'";
@@ -484,6 +486,11 @@ impl Handler for FakeAgent {
                     self.say(&session, "second turn");
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
+                if text == "wake immediately" {
+                    self.update(&session, json!({"sessionUpdate": SESSION_STATE_UPDATE, "state": "running"}));
+                    self.say(&session, "awake");
+                    return Ok(json!({"stopReason": "end_turn"}));
+                }
                 if text == "background" {
                     // A command that outlives the turn, as the agent reports it.
                     self.update(
@@ -763,7 +770,7 @@ async fn change_reads_share_a_budget_until_the_blocking_work_finishes() {
         let (release, gate) = tokio::sync::oneshot::channel::<()>();
         releases.push(release);
         let (started, finished) = (started.clone(), finished.clone());
-        let mut read = Box::pin(read_changes(&mgr.shared, move || {
+        let mut read = Box::pin(read_changes(&mgr.shared, tmp.path().to_path_buf(), move |_| {
             started.send(()).unwrap();
             gate.blocking_recv().unwrap();
             finished.send(()).unwrap();
@@ -4362,6 +4369,67 @@ async fn fork_session_rejects_invalid_input_before_starting() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn old_session_cannot_replace_or_clear_current_usage_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let task = idle_task(&mgr, "usage limits").await;
+    let handle = mgr.task(&task.id).unwrap();
+    let connect = || Client::new(&handle, handle.shared.shutdown_epoch(), None);
+    let report = |client: &Client, limits: Value| {
+        client.on_notification("session/update", json!({"update": {"sessionUpdate": LIMITS_UPDATE, "limits": limits}}));
+    };
+    let old = connect();
+    report(&old, json!([{"window":"day","usedPercent":10.0}]));
+    assert_eq!(mgr.usage_limits("claude")[0].used_percent, 10.0);
+    mgr.clear_usage_limits("claude");
+    assert!(mgr.usage_limits("claude").is_empty());
+
+    let current = connect();
+    report(&current, json!([{"window":"day","usedPercent":20.0}]));
+    report(&old, json!([{"window":"day","usedPercent":90.0}]));
+    report(&old, json!([]));
+    assert_eq!(mgr.usage_limits("claude"), [AgentLimit { window: "day".into(), used_percent: 20.0, resets_ms: None }]);
+    report(&current, json!([]));
+    assert!(mgr.usage_limits("claude").is_empty());
+}
+
+#[tokio::test]
+async fn sign_out_clears_usage_limits_across_projects_and_rejects_late_updates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::default());
+    let other = manager_at(&tmp.path().join("other"), &mgr.shared.paths.models_file, Arc::default());
+    let unrelated = manager(&tmp.path().join("unrelated"), Arc::default());
+    for peer in [&other, &unrelated] {
+        mgr.shared.paths.catalogs.subscribe(&peer.shared);
+        peer.set_usage_limits("claude", vec![AgentLimit { window: "day".into(), used_percent: 12.0, resets_ms: None }]);
+    }
+    let task = idle_task(&mgr, "signed out").await;
+    let handle = mgr.task(&task.id).unwrap();
+    let client = Client::new(&handle, handle.shared.shutdown_epoch(), None);
+    let logout = || {
+        client.on_notification(
+            "session/update",
+            json!({"update": {
+                "sessionUpdate": LIMITS_UPDATE, "limits": [], "signedOut": true
+            }}),
+        )
+    };
+    logout();
+    assert!(other.usage_limits("claude").is_empty(), "even when this project's own cache was empty");
+    assert_eq!(unrelated.usage_limits("claude").len(), 1);
+    client.on_notification(
+        "session/update",
+        json!({"update": {
+            "sessionUpdate": LIMITS_UPDATE, "limits": [{"window":"day","usedPercent":99.0}]
+        }}),
+    );
+    assert!(mgr.usage_limits("claude").is_empty());
+    other.set_usage_limits("claude", vec![AgentLimit { window: "day".into(), used_percent: 5.0, resets_ms: None }]);
+    logout();
+    assert_eq!(other.usage_limits("claude").len(), 1, "ignore an old session's delayed logout");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn usage_limits_and_late_settings() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());
@@ -5714,6 +5782,32 @@ async fn an_idle_agent_waits_for_its_background_tasks_before_it_stops() {
     mgr.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_autonomous_turn_can_start_before_the_prompt_has_settled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("wake immediately"), provider: "codex".into(), ..Default::default() })
+        .await
+        .unwrap();
+    let live = mgr.task(&task.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while live.state.lock().autonomous != AutonomousTurn::Running {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(live.state.lock().task.status, AgentStatus::Running);
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    assert_eq!(live.state.lock().task.queue.len(), 1);
+    agent.update("s1", json!({"sessionUpdate": SESSION_STATE_UPDATE, "state": "idle"}));
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert_eq!(agent.prompts.lock().len(), 2);
+    mgr.shutdown();
+}
+
 /// The agent can wake itself after its turn to report a background task: that is a turn
 /// too, so the composer shows it running and messages sent meanwhile queue. Its own idle
 /// report ends it.
@@ -6295,6 +6389,7 @@ fn a_running_tools_output_is_sent_as_appends() {
         ended_ms: None,
         command: None,
         description: None,
+        attribution: None,
     };
     let running = |output| call(AgentToolStatus::Running, output);
     let event = |streamed: &mut Streamed, session: Session, i, entry: &AgentEntry| {
@@ -7543,6 +7638,65 @@ async fn a_local_task_in_a_repository_without_commits_lists_and_rolls_back_its_c
     }
 }
 
+fn optimization_request(model: &str, mode: &str) -> NewAgentTask {
+    NewAgentTask {
+        prompt: text("run tests"),
+        provider: "claude".into(),
+        config: vec![
+            AgentConfigChoice { id: "model".into(), value: model.into() },
+            AgentConfigChoice { id: "mode".into(), value: mode.into() },
+        ],
+        isolation: Isolation::Local,
+        ephemeral: true,
+        prompt_optimization: true,
+        ..Default::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prompt_optimization_denies_even_whitelisted_commands_and_omits_mcp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    agent.extra_options.lock().push(json!({
+        "id":"mode", "category":"mode", "type":"select", "currentValue":"read-only",
+        "options":[{"value":"read-only","name":"Read Only"}]
+    }));
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_mcp_executable_hook(Box::new(|| Some(PathBuf::from("/opt/openidea/openidea-server"))));
+    mgr.set_security_hook(Arc::new(|| ide_core::settings::AgentSecuritySettings {
+        allowed_commands: vec!["cargo test".into()],
+        blocked_commands: vec![],
+    }));
+    let task = mgr.create(optimization_request("big", "read-only")).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "chose none")), "{entries:?}");
+    assert!(mgr.set_config(&task.id, "model", "small".into()).await.is_err());
+    assert!(mgr.prompt(&task.id, text("another turn"), false).await.is_err());
+    assert!(agent.mcp_calls.lock().iter().all(|(_, servers)| servers.is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prompt_optimization_requires_a_live_read_only_mode_and_the_selected_model() {
+    // The fake acknowledges switching to "small" without reporting the active model.
+    for (model, mode, offers_read_only) in
+        [("big", "ask", false), ("big", "read-only", false), ("gone", "read-only", true), ("small", "read-only", true)]
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent::default());
+        if offers_read_only {
+            agent.extra_options.lock().push(json!({
+                "id":"mode", "category":"mode", "type":"select", "currentValue":"read-only",
+                "options":[{"value":"read-only","name":"Read Only"}]
+            }));
+        }
+        let mgr = manager(tmp.path(), agent.clone());
+        let task = mgr.create(optimization_request(model, mode)).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Failed).await;
+        assert!(agent.prompts.lock().is_empty());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn security_policy_auto_approves_whitelist_and_rejects_blacklist() {
     use ide_core::settings::AgentSecuritySettings;
@@ -7894,6 +8048,7 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
             ephemeral: false,
+            prompt_optimization: false,
             swarm: false,
         })
         .await
@@ -7959,6 +8114,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
             memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
             idle: false,
             ephemeral: false,
+            prompt_optimization: false,
             swarm: false,
         })
         .await
@@ -8011,6 +8167,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
             memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::ReadOnly) }),
             idle: false,
             ephemeral: false,
+            prompt_optimization: false,
             swarm: false,
         })
         .await
@@ -8041,6 +8198,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
                 memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
                 idle: false,
                 ephemeral: false,
+                prompt_optimization: false,
                 swarm: false,
             })
             .await
@@ -8092,6 +8250,7 @@ async fn per_session_skill_overrides_filter_commands_persist_and_reload_when_idl
             ]),
             memory_overrides: None,
             ephemeral: false,
+            prompt_optimization: false,
             swarm: false,
         })
         .await
@@ -8240,6 +8399,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
             ephemeral: false,
+            prompt_optimization: false,
             swarm: false,
         })
         .await
@@ -8270,6 +8430,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
             ephemeral: false,
+            prompt_optimization: false,
             swarm: false,
         })
         .await
@@ -10779,4 +10940,53 @@ async fn acp_client_approval_returns_when_model_stops_offering_native_bypass() {
         after.config,
     );
     mgr.shutdown();
+}
+
+#[tokio::test]
+async fn restoring_tasks_does_not_read_provider_secrets() {
+    #[derive(Default)]
+    struct Reads(std::sync::atomic::AtomicUsize);
+    impl EnvSecrets for Reads {
+        fn get(&self, _: &str) -> Option<String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some("resolved".into())
+        }
+        fn set(&self, _: &str, _: &str) -> IdeResult<()> {
+            unreachable!()
+        }
+        fn delete(&self, _: &str) {
+            unreachable!()
+        }
+        fn keys(&self, _: &str) -> Vec<String> {
+            vec![]
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(dir, agent.clone());
+    let task = idle_task(&mgr, "saved").await;
+    shut_down(&mgr, &agent).await;
+    let agents = dir.join("agents");
+    provider::set_builtin_env(&agents, None, "claude", [("EXAMPLE".into(), String::new())].into()).unwrap();
+    let reads = Arc::new(Reads::default());
+    let restored = AgentManager::new(
+        AgentPaths {
+            project_root: dir.to_path_buf(),
+            store_dir: dir.join("store"),
+            worktrees_dir: dir.join("worktrees"),
+            models_file: dir.join("models.json"),
+            cli_dir: dir.join("agent-cli"),
+            custom_agents_dir: Some(agents),
+            home_dir: Some(dir.to_path_buf()),
+            env_secrets: Some(reads.clone()),
+            catalogs: Arc::default(),
+        },
+        tokio::runtime::Handle::current(),
+    );
+    assert!(restored.has_task(&task.id));
+    assert!(restored.has_provider("claude"));
+    assert_eq!(reads.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(restored.shared.spec("claude").unwrap().env.contains(&("EXAMPLE".into(), "resolved".into())));
 }

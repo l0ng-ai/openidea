@@ -3,7 +3,13 @@
  * shape, defaults and normalisation (mirrors `ide-core::settings`).
  */
 import { useMemo } from "react";
-import type { MarkdownPreviewLayout, MarkdownSoftLineBreaks, MdxExecutionPolicy } from "@/bindings";
+import type {
+  MarkdownDefaultViewMode,
+  MarkdownPreviewLayout,
+  MarkdownSoftLineBreaks,
+  MdxExecutionPolicy,
+  PhpFormatterChoice,
+} from "@/bindings";
 import { useProject } from "./project";
 
 export interface GoBuildTags {
@@ -76,6 +82,9 @@ const DEFAULT_RUFF_FORMATTER: LanguagesValid["ruff"] = {
   ...DEFAULT_PYTHON_FORMATTER,
   fixOnSave: false,
 };
+
+/** What Reformat Code formats PHP files with (Settings › PHP › Reformat with). */
+const PHP_FORMATTERS: readonly PhpFormatterChoice[] = ["auto", "phpCsFixer", "pint", "languageServer"];
 
 /** `languages.php.languageLevel` values, newest first; `""` = Auto (from `composer.json`). */
 export const PHP_LANGUAGE_LEVELS = [
@@ -201,6 +210,8 @@ export interface LanguagesValid {
   flutter: { sdk: string };
   /** `Xcode.app` (or its `Contents/Developer`) the project's Apple tools use; empty = `xcode-select`'s. */
   swift: { xcode: string };
+  /** Android SDK folder (empty = `local.properties` / `ANDROID_HOME` / default) and build variants by Gradle path. */
+  android: { sdk: string; buildVariants: Record<string, string> };
   /** The running Unity Editor imports saved files. */
   unity: { refreshOnSave: boolean };
   node: {
@@ -216,6 +227,8 @@ export interface LanguagesValid {
     includePaths: string[];
     stubs: string[];
     phpstanConfig: string;
+    pintConfig: string;
+    formatter: PhpFormatterChoice;
   };
   rust: {
     toolchain: string;
@@ -282,6 +295,7 @@ export interface LanguagesValid {
     };
   };
   markdown: {
+    defaultViewMode: MarkdownDefaultViewMode;
     previewLayout: MarkdownPreviewLayout;
     /** Preview font size in px; `null` follows the editor font size. */
     previewFontSize: number | null;
@@ -357,9 +371,19 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   zig: { zig: "" },
   flutter: { sdk: "" },
   swift: { xcode: "" },
+  android: { sdk: "", buildVariants: {} },
   unity: { refreshOnSave: true },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
-  php: { runTarget: "", interpreter: "", languageLevel: "", includePaths: [], stubs: [], phpstanConfig: "" },
+  php: {
+    runTarget: "",
+    interpreter: "",
+    languageLevel: "",
+    includePaths: [],
+    stubs: [],
+    phpstanConfig: "",
+    pintConfig: "",
+    formatter: "auto",
+  },
   rust: { toolchain: "", stdlib: "", checkOnSave: true, checkOnTheFly: false, checkCommand: "check", rustfmtArgs: "" },
   go: {
     goroot: "",
@@ -403,6 +427,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     },
   },
   markdown: {
+    defaultViewMode: "remember",
     previewLayout: "sideBySide",
     previewFontSize: null,
     softLineBreaks: "standard",
@@ -436,6 +461,8 @@ const text = (v: unknown, d: string) => (typeof v === "string" ? v.trim() : d);
 const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
   typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : d;
+const markdownDefaultViewMode = (v: unknown): MarkdownDefaultViewMode =>
+  oneOf(v, ["remember", "editor", "split", "live", "preview"], DEFAULT_LANGUAGES.markdown.defaultViewMode);
 const markdownPreviewLayout = (v: unknown): MarkdownPreviewLayout =>
   oneOf(v, ["sideBySide", "stacked"], DEFAULT_LANGUAGES.markdown.previewLayout);
 const markdownSoftLineBreaks = (v: unknown): MarkdownSoftLineBreaks =>
@@ -526,6 +553,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
   const zig = obj(l.zig);
   const flutter = obj(l.flutter);
   const swift = obj(l.swift);
+  const android = obj(l.android);
   const unity = obj(l.unity);
   const node = obj(l.node);
   const php = obj(l.php);
@@ -562,6 +590,14 @@ export function validateLanguages(raw: unknown): LanguagesValid {
     zig: { zig: text(zig.zig, d.zig.zig) },
     flutter: { sdk: text(flutter.sdk, d.flutter.sdk) },
     swift: { xcode: text(swift.xcode, d.swift.xcode) },
+    android: {
+      sdk: text(android.sdk, d.android.sdk),
+      buildVariants: Object.fromEntries(
+        Object.entries(obj(android.buildVariants)).filter(
+          (entry): entry is [string, string] => typeof entry[1] === "string",
+        ),
+      ),
+    },
     unity: { refreshOnSave: bool(unity.refreshOnSave, d.unity.refreshOnSave) },
     node: {
       runTarget: text(node.runTarget, ""),
@@ -576,6 +612,8 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       includePaths: strings(php.includePaths),
       stubs: strings(php.stubs),
       phpstanConfig: text(php.phpstanConfig, d.php.phpstanConfig),
+      pintConfig: text(php.pintConfig, d.php.pintConfig),
+      formatter: oneOf(php.formatter, PHP_FORMATTERS, d.php.formatter),
     },
     rust: {
       toolchain: text(rust.toolchain, d.rust.toolchain),
@@ -645,6 +683,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       },
     },
     markdown: {
+      defaultViewMode: markdownDefaultViewMode(markdown.defaultViewMode),
       previewLayout: markdownPreviewLayout(markdown.previewLayout),
       previewFontSize: previewSize(markdown.previewFontSize),
       softLineBreaks: markdownSoftLineBreaks(markdown.softLineBreaks),
@@ -683,6 +722,14 @@ export function markdownCommandSettings(
 /** Reactive `markdownPreviewFontSize` of the open project. */
 export function useMarkdownPreviewFontSize(): number {
   return useProject((s) => markdownPreviewFontSize(s.settings));
+}
+
+export function currentMarkdownDefaultViewMode(): MarkdownDefaultViewMode {
+  return markdownDefaultViewMode(useProject.getState().settings?.languages?.markdown?.defaultViewMode);
+}
+
+export function useMarkdownDefaultViewMode(): MarkdownDefaultViewMode {
+  return useProject((s) => markdownDefaultViewMode(s.settings?.languages?.markdown?.defaultViewMode));
 }
 
 export function useMarkdownPreviewLayout(): MarkdownPreviewLayout {

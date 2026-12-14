@@ -30,18 +30,22 @@ export type ResizeTarget = {
 export const REPOSITORY_WIDTH = 100;
 /** IDEA fits its root column to the longest root name, up to this (`RootCellRenderer.ROOT_NAME_MAX_WIDTH`). */
 const REPOSITORY_MAX_WIDTH = 300;
-/** The colour square before the name: 10px wide with 3px on its right (`.repoColor`). */
-const REPOSITORY_SWATCH = 13;
+/** The name's 4px insets on either side (`NewUiRootCellRenderer.getRootNameInsets`). */
+const REPOSITORY_NAME_INSETS = 8;
+/** The column without names: a 4px colour stripe 2px from the edge (`RootCellRenderer.NEW_UI_ROOT_INDICATOR_WIDTH`). */
+const REPOSITORY_STRIPE_WIDTH = 10;
 
 let measureContext: CanvasRenderingContext2D | null | undefined;
 let fitted: { key: string; width: number; roots: readonly string[]; version: number } | undefined;
 
 /**
- * The Repository column's width: the one the user dragged, else wide enough for the longest
- * repository name (between `REPOSITORY_WIDTH` and `REPOSITORY_MAX_WIDTH`), so the names that tell
- * a repository from its worktrees are not cut to the same prefix.
+ * The Repository column's width: the stripe alone without Root Names; with them, the one the user
+ * dragged, else wide enough for the longest repository name (between `REPOSITORY_WIDTH` and
+ * `REPOSITORY_MAX_WIDTH`), so the names that tell a repository from its worktrees are not cut to
+ * the same prefix.
  */
 export function repositoryWidth(options: LogOptions): number {
+  if (!options.showRootNames) return REPOSITORY_STRIPE_WIDTH;
   return options.columnWidths.repository ?? fittedRepositoryWidth(useVcs.getState().roots);
 }
 
@@ -98,7 +102,7 @@ function fittedRepositoryWidth(roots: readonly string[]): number {
   if (!measureContext) return REPOSITORY_WIDTH;
   measureContext.font = font;
   const text = names.reduce((widest, name) => Math.max(widest, measureContext!.measureText(name).width), 0);
-  const width = Math.min(REPOSITORY_MAX_WIDTH, Math.max(REPOSITORY_WIDTH, Math.ceil(text) + REPOSITORY_SWATCH));
+  const width = Math.min(REPOSITORY_MAX_WIDTH, Math.max(REPOSITORY_WIDTH, Math.ceil(text) + REPOSITORY_NAME_INSETS));
   // Measured in a fallback font while the UI font loads: measure again after `loadingdone`.
   if (document.fonts?.check(measureContext.font) === false) void document.fonts.load(measureContext.font);
   else fitted = { key, width, roots, version: fontVersion };

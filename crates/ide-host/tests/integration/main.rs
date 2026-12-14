@@ -7,6 +7,8 @@ mod agent_env_secrets;
 mod agent_mcp;
 #[cfg(unix)]
 mod agent_model_refresh;
+#[cfg(unix)]
+mod android_problems;
 mod attached_excludes;
 mod binary_args;
 #[cfg(unix)]
@@ -24,18 +26,22 @@ mod distribution;
 mod docker_run_targets_real;
 mod external_log;
 mod gradle_linkage;
+mod groovy_excluded_classpath;
 mod ij_svn_roots;
 mod ilspy;
+mod java_analyzer_encoding;
 mod java_build;
 mod jdtls_excluded_checkout;
 mod light_edit;
 mod maven_external;
+mod maven_reload_all;
 mod mcp;
 mod mcp_secrets;
 mod nav_inheritance;
 #[cfg(windows)]
 mod network_images;
 mod open_project;
+mod plugin_agent_limits;
 mod plugin_clipboard;
 mod plugin_code_semantics;
 mod plugin_commit;

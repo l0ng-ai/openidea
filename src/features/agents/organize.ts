@@ -1,7 +1,6 @@
 /**
  * How the Agents tool window arranges the project's tasks: the user's own groups and the
- * tasks pinned above them. Kept per project in `localStorage`, like the other panel
- * preferences; the tasks themselves stay the backend's.
+ * tasks pinned above them. Shared by the project's host, cached on the desktop.
  */
 import type { AgentTask } from "@/bindings";
 import { tx } from "@/platform/i18n";

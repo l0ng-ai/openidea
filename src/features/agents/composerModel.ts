@@ -340,7 +340,7 @@ interface IndexMatch {
   path: string;
   relPath: string;
   score: number;
-  /** Matched characters of `relPath`. */
+  /** Matched UTF-16 indices of `relPath`. */
   indices?: number[];
 }
 
@@ -733,7 +733,8 @@ export const modeOption = (config: readonly AgentConfigOption[]) => config.find(
 
 /**
  * An icon per permission mode, by what it lets the agent do (mode ids differ per agent:
- * Claude `acceptEdits`, Gemini `auto_edit`, Codex `full-access`…). Unknown modes ask.
+ * Claude `acceptEdits`, Gemini `auto_edit`, Codex `full-access`…). Unknown modes ask. Codex's
+ * `auto-review` has its own icon: a reviewer agent answers the requests `auto` puts to the user.
  */
 export function modeIcon(mode: string): string {
   const m =
@@ -746,6 +747,7 @@ export function modeIcon(mode: string): string {
   if (m.includes("bypass") || m === "yolo" || m.includes("fullaccess") || m === "dangerous") return "unlock";
   if (m.includes("readonly") || m === "ask" || m === "chat") return "eye";
   if (m.includes("edit") || m === "code") return "edit";
+  if (m === "autoreview") return "toolwindow-inspection";
   if (m === "auto" || m === "agent" || m.includes("autopilot")) return "run";
   return "lock";
 }

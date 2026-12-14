@@ -166,7 +166,7 @@ id = "table"
 title = "Table"
 patterns = ["*.csv", "*.tsv"]   # 1–16 个文件名通配符，不能含目录
 priority = "default"            # 或 "option"：只能通过“打开方式”使用
-layout = "tab"                  # 或 "split" / "preview"：显示在文本编辑器旁边
+layout = "tab"                  # "tab"、"split"、"preview"，或 "tabs"（API 1.24 底部 Text/视图标签页）
 # web = "web/index.html"        # 用网页代替代码渲染的内容
 ```
 
@@ -175,7 +175,8 @@ layout = "tab"                  # 或 "split" / "preview"：显示在文本编�
   （`editor.open-as-text`，API 1.19）做同样的事：像 `host::open_editor` 一样打开文件，但总是用文本编辑器。
 - `layout = "split"` 或 `"preview"` 时，文件在文本编辑器中打开，插件编辑器显示在旁边，标签栏中出现
   **仅编辑器** / **编辑器和预览** / **仅预览** 切换，和 Markdown 一样；取值决定文件打开时的初始布局。
-  `"tab"`（默认）是独立的标签页。
+  `"tabs"`（API 1.24）在文本编辑器底部显示 `Text` | `<标题>` 切换标签栏，默认停留在 **Text** 页，点击底部标签（或调用
+  `host::reveal_view`）即可切换到插件视图，同时保持文本文档打开；调用 `openLocation` 会切回 **Text**。`"tab"`（默认）是独立的标签页。
 - 在 `render` 和 `handle` 中，`ctx.editor()` 就是该编辑器的文档。用 `document()` 读取，
   用 `apply_edits(version, edits)` 修改。同一文件的文本编辑器会同步变化，撤销/重做共用一份历史，
   保存、修改标记和关闭提示都归文档所有。
@@ -244,17 +245,19 @@ web = "web/index.html"   # 页面；它所在的目录就是它能加载的范�
   只能访问页面自己的文件。请使用相对路径构建（Vite：`base: "./"`）。
 - 页面脚本运行前就能用到与 HTML 主体相同的 `openidea` 对象，另外还有：
 
-| `window.openidea`                    | 作用                                                                                        |
-| ------------------------------------ | ------------------------------------------------------------------------------------------- |
-| `document.get()`                     | 自定义编辑器文档的 `{ version, text, readOnly, name }`（工具窗口中没有）                    |
-| `document.size()`                    | 当前二进制文件的字节数                                                                      |
-| `document.readRange(offset, length)` | 从当前二进制文件的字节偏移处读取最多 1 MiB，返回 `Uint8Array`；到达文件末尾时可能更短       |
-| `document.edit(version, edits)`      | 把 `[{ from, to, insert }]`（UTF-16 偏移）作为一次可撤销修改应用；版本不符时以 `stale` 拒绝 |
-| `document.replace(version, text)`    | 同上，但替换整个文本                                                                        |
-| `document.onChange(fn)`              | 其他地方（文本编辑器、撤销、另一个窗口）修改后收到 `{ version, text }`                      |
-| `saveFile({ name, data, filters? })` | IDE 的保存对话框；返回所选路径或 `null`                                                     |
-| `openFile({ filters? })`             | IDE 的打开对话框；返回 `{ name, data }` 或 `null`                                           |
-| `postMessage` / `onMessage`          | 与插件代码（如果有）互发消息                                                                |
+| `window.openidea`                    | 作用                                                                                                                                                                                  |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `document.get()`                     | 自定义编辑器文档的 `{ version, text, readOnly, name }`（工具窗口中没有）                                                                                                              |
+| `document.size()`                    | 当前二进制文件的字节数                                                                                                                                                                |
+| `document.readRange(offset, length)` | 从当前二进制文件的字节偏移处读取最多 1 MiB，返回 `Uint8Array`；到达文件末尾时可能更短                                                                                                 |
+| `document.edit(version, edits)`      | 把 `[{ from, to, insert }]`（UTF-16 偏移）作为一次可撤销修改应用；版本不符时以 `stale` 拒绝                                                                                           |
+| `document.replace(version, text)`    | 同上，但替换整个文本                                                                                                                                                                  |
+| `document.onChange(fn)`              | 其他地方（文本编辑器、撤销、另一个窗口）修改后收到 `{ version, text }`                                                                                                                |
+| `saveFile({ name, data, filters? })` | IDE 的保存对话框；返回所选路径或 `null`                                                                                                                                               |
+| `openFile({ filters? })`             | IDE 的打开对话框；返回 `{ name, data }` 或 `null`                                                                                                                                     |
+| `onFileDrop(fn)`                     | 显式订阅拖入的文件（`Array<{ name, data }>` 字节数组，单次最多 10 个文件、每个最大 16 MiB，不含宿主机路径），支持项目视图、提交变更、Remote Host 及操作系统窗口拖放；返回取消订阅函数 |
+| `onFileDragState(fn)`                | 文件拖过已订阅的页面时回调 `{ active: boolean }`，用于展示拖放遮罩；返回取消订阅函数                                                                                                  |
+| `postMessage` / `onMessage`          | 与插件代码（如果有）互发消息                                                                                                                                                          |
 
 页面获得焦点时，它自己不处理的 IDE 快捷键（保存、关闭、查找操作等）仍然有效；编辑类按键交给页面。
 声明 `clipboard` 权限后，页面可以使用 `navigator.clipboard`。

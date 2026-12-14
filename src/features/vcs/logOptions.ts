@@ -44,6 +44,8 @@ export interface LogOptions {
   showLineStats: boolean;
   showDetails: boolean;
   showRepository: boolean;
+  /** IDEA's Root Names (`SHOW_ROOT_NAMES`): the Repository column names each repository next to its colour stripe. */
+  showRootNames: boolean;
   showOnlyAffected: boolean;
   changesFromParents: boolean;
   diffLocation: DiffLocation;
@@ -82,6 +84,7 @@ export const DEFAULT_LOG_OPTIONS: LogOptions = {
   showLineStats: false,
   showDetails: true,
   showRepository: true,
+  showRootNames: false,
   showOnlyAffected: false,
   changesFromParents: false,
   diffLocation: "editor",

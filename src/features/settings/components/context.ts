@@ -59,8 +59,8 @@ export function useSettingsFormFor(pageId: string, scope: Scope): SettingsForm {
       useValue: (key: string) => useStagedValue(scope, key),
       set: (key: string, value: unknown) => stage(pageId, scope, key, value),
       setMapEntry: (key: string, path: string[], value: unknown) => stageMapEntry(pageId, scope, key, path, value),
-      useExternal: <T>(key: string, base: T, apply: (value: T) => Promise<T>) =>
-        useExternalValue(pageId, key, base, apply),
+      useExternal: <T>(key: string, base: T, apply: (value: T) => Promise<T>, ownerPage = pageId) =>
+        useExternalValue(ownerPage, key, base, apply),
     }),
     [pageId, scope],
   );

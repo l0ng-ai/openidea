@@ -95,6 +95,7 @@ import {
   replaceViewBadges,
   setViewBadge,
 } from "./views/viewStore";
+import { revealCustomEditorTab, selectTextBottomTabForPath } from "./views/editorLayout";
 import { revealWindowView } from "./views/viewWindows";
 import { openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
@@ -494,7 +495,8 @@ function post(event: WorkbenchEvent) {
   }
   // Project-tree expand notes must appear with the folder, not after the 500ms
   // workbench batch — flush this event (and anything already queued) immediately.
-  if (event.kind === "projectTreeExpanded") {
+  // Vim mode consumers (e.g. IMEs) also need to react before the next keystroke.
+  if (event.kind === "projectTreeExpanded" || event.kind === "inputModeChanged") {
     queue.push(event);
     if (postTimer) {
       clearTimeout(postTimer);
@@ -872,6 +874,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "editorOpen": {
       const r = e.selection;
+      if (e.asText || r) selectTextBottomTabForPath(e.path);
       void maybeEditorService()?.openFile(e.path, {
         focus: true,
         selection: r ? { line: r.start.line, col: r.start.col, endLine: r.end.line, endCol: r.end.col } : undefined,
@@ -1003,21 +1006,35 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       });
       return true;
     case "openWebTab": {
-      upsertWebTab(e.pluginId, e.tab);
+      upsertWebTab(e.pluginId, e.tab, e.iconSvg);
       const edge =
-        e.tab.placement === "splitRight" ? "right" : e.tab.placement === "splitBottom" ? "bottom" : undefined;
+        e.tab.placement === "splitLeft"
+          ? "left"
+          : e.tab.placement === "splitRight"
+            ? "right"
+            : e.tab.placement === "splitBottom"
+              ? "bottom"
+              : undefined;
+      const beside =
+        e.tab.placement === "besideLeft"
+          ? "left"
+          : e.tab.placement === "besideRight"
+            ? "right"
+            : e.tab.placement === "besideBottom"
+              ? "bottom"
+              : undefined;
       void maybeEditorService()?.openInput(
         {
           kind: PLUGIN_WEB_TAB_EDITOR_KIND,
           key: webTabInputKey(e.pluginId, e.tab.tabId, e.tab.key),
           data: webTabInputData(e.pluginId, e.tab),
         },
-        { focus: e.tab.focus, edge },
+        beside ? { focus: e.tab.focus, beside, singleton: true, refreshData: true } : { focus: e.tab.focus, edge },
       );
       return true;
     }
     case "updateWebTab":
-      patchWebTab(e.pluginId, e.tabId, e.key, e.patch);
+      patchWebTab(e.pluginId, e.tabId, e.key, e.patch, e.iconSvg);
       return true;
     case "closeWebTab":
       void maybeEditorService()?.closeInput?.(webTabInputKey(e.pluginId, e.tabId, e.key));
@@ -1026,6 +1043,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       deliverWebTabMessage(e.pluginId, e.tabId, e.key, e.message);
       return true;
     case "openLocation":
+      selectTextBottomTabForPath(e.path);
       void maybeEditorService()?.openFile(e.path, { selection: { line: e.line, col: e.column }, focus: true });
       return true;
     case "copyToClipboard":
@@ -1056,7 +1074,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       void answerClipboard(e.requestId, e.pluginId);
       return true;
     case "revealView":
-      if (!openPluginDialog(e.pluginId, e.view)) {
+      if (!openPluginDialog(e.pluginId, e.view) && !revealCustomEditorTab(e.pluginId, e.view)) {
         revealWindowView(e.pluginId, e.view);
       }
       return true;

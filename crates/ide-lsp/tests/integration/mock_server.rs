@@ -1382,6 +1382,60 @@ async fn roslyn_hears_a_new_source_files_project_as_changed() {
     }
 }
 
+/// Roslyn looks for projects only when it starts, so those Unity generates later are opened for
+/// it, git-ignored or not (#9925): each once, without the copies in ignored folders. One opened
+/// before a project it references is reported as changed to resolve the reference.
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_is_sent_the_projects_created_while_it_runs() {
+    for ignored in [false, true] {
+        let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+        h.open("Player.cs", "class Player {}");
+        h.wait_status(ROSLYN, ServerStatus::Ready).await;
+        let s = h.launcher.state(ROSLYN);
+        let write = |name: &str, text: &str| {
+            let path = h.root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let notify = |created: &[PathBuf], ignored: &[PathBuf]| {
+            h.mgr.watched_files_changed_with_ignored(created, &[], &[], &[], [ignored, &[], &[]]);
+        };
+        let game = write(
+            "Game.csproj",
+            r#"<Project><ItemGroup><ProjectReference Include="Core.csproj"/></ItemGroup></Project>"#,
+        );
+        let editor = write("Editor.csproj", "<Project />");
+        let solution = write("Game.slnx", "<Solution />");
+        let cached = write("Library/PackageCache/Sample.csproj", "<Project />");
+        let gone = h.root.join("Gone.csproj");
+        let batch = [game.clone(), editor.clone(), game.clone(), solution, gone];
+        if ignored {
+            notify(&[], &[&batch[..], &[cached]].concat());
+        } else {
+            notify(&batch, &[cached]);
+        }
+        eventually(|| !s.notified("project/open").is_empty()).await;
+        assert_eq!(s.notified("project/open"), [json!({ "projects": [uri_of(&game), uri_of(&editor)] })]);
+        assert!(s.notified("workspace/didChangeWatchedFiles").is_empty());
+
+        let core = write("Core.csproj", "<Project />");
+        let batch = [core.clone(), game.clone()];
+        if ignored {
+            notify(&[], &batch)
+        } else {
+            notify(&batch, &[])
+        }
+        eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+        assert_eq!(s.notified("project/open")[1..], [json!({ "projects": [uri_of(&core)] })]);
+        assert_eq!(
+            s.notified("workspace/didChangeWatchedFiles"),
+            [json!({ "changes": [{ "uri": uri_of(&game), "type": 2 }] })]
+        );
+        h.mgr.shutdown_all().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn servers_without_document_sync_keep_open_document_watches() {
     let h = harness(&[("mock", json!({ "textDocumentSync": 0 }))]);
@@ -3878,7 +3932,7 @@ async fn open_java_files_are_checked_again_after_a_project_update() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_project_update_refreshes_java_tokens_and_inheritance() {
+async fn a_project_update_refreshes_java_libraries_tokens_and_inheritance() {
     let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
     let _ = h.open("A.java", "class A { private String name; }");
     h.wait_status("jdtls", ServerStatus::Ready).await;
@@ -3902,7 +3956,10 @@ async fn a_project_update_refreshes_java_tokens_and_inheritance() {
 
     // A later import may add tokens and implementation targets to open editors.
     state.peer().notify("language/status", json!({ "type": "ProjectStatus", "message": "OK" })).unwrap();
-    eventually(|| refreshes() == [LspRefreshKind::SemanticTokens, LspRefreshKind::Inheritance]).await;
+    eventually(|| {
+        refreshes() == [LspRefreshKind::JavaClasspath, LspRefreshKind::SemanticTokens, LspRefreshKind::Inheritance]
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -7703,6 +7760,85 @@ async fn candidates_skip_the_directories_the_server_covers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn references_stream_before_candidate_discovery_finishes() {
+    for cancel_after_first in [false, true] {
+        let (h, s) = scope_harness();
+        let (doc, a) = h.open("a.mk", "def target\n");
+        let b = h.root.join("b.mk");
+        std::fs::write(&b, "call target\n").unwrap();
+        h.wait_status("mock", ServerStatus::Ready).await;
+        eventually(|| s.docs.lock().len() == 1).await;
+
+        // The candidate scan can finish only after the first answer reaches the caller.
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(Some(wait));
+        h.mgr.set_candidates_hook(Box::new(move |q, _| {
+            let _ = wait.lock().take().unwrap().recv_timeout(Duration::from_secs(5));
+            ide_lsp::CandidateFiles { files: vec![q.root.join("b.mk")], limit_hit: false }
+        }));
+        let cancel = CancellationToken::new();
+        let release = Mutex::new(Some(release));
+        let shown = |refs: References| {
+            assert_eq!(refs.locations.len(), 1);
+            assert_eq!(refs.locations[0].path.to_path_buf(), a);
+            if cancel_after_first {
+                cancel.cancel();
+            }
+            release.lock().take().expect("duplicate first batch").send(()).expect("candidate scan already finished");
+        };
+        let result =
+            h.mgr.references_streaming(doc, Pos::new(0, 5), true, true, true, cancel.clone(), Some(&shown)).await;
+        assert!(release.lock().is_none());
+        if cancel_after_first {
+            assert_eq!(result.unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
+            assert_eq!(s.requested("textDocument/references").len(), 1);
+            assert_eq!(s.notified("textDocument/didOpen").len(), 1);
+        } else {
+            let refs = result.unwrap();
+            let mut paths: Vec<_> = refs.locations.iter().map(|l| l.path.to_path_buf()).collect();
+            paths.sort();
+            assert_eq!(paths, [a, b]);
+            assert_eq!(refs.incomplete, None);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn references_stream_only_the_retry_when_indexing_replaces_virtual_results() {
+    let (h, s) = scope_harness();
+    grep_candidates(&h);
+    let (doc, path) = h.open("a.mk", "def target\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let peer = s.peer();
+    peer.notify("$/progress", json!({ "token": "idx", "value": { "kind": "begin", "title": "Indexing" } })).unwrap();
+    h.wait_status("mock", ServerStatus::Busy).await;
+    // A virtual location is displayable but doesn't cover any workspace file, so the query retries.
+    let first = AtomicBool::new(true);
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method != "textDocument/references" {
+            return None;
+        }
+        if first.swap(false, Ordering::SeqCst) {
+            peer.notify("$/progress", json!({ "token": "idx", "value": { "kind": "end" } })).unwrap();
+            Some(json!(occurrences("jdt://contents/lib/Temporary.class", WORD)))
+        } else {
+            Some(json!(occurrences(&uri_of(&path), "def target\n")))
+        }
+    }));
+    let partials = Mutex::new(Vec::new());
+    let shown = |refs: References| partials.lock().push(refs.locations);
+    let refs = h
+        .mgr
+        .references_streaming(doc, Pos::new(0, 5), true, true, true, Default::default(), Some(&shown))
+        .await
+        .unwrap();
+    assert_eq!(s.requested("textDocument/references").len(), 2);
+    assert_eq!(refs.locations.len(), 1);
+    assert!(refs.locations[0].uri.is_none());
+    assert_eq!(*partials.lock(), [refs.locations]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn references_open_unopened_files_that_mention_the_name() {
     let (h, s) = scope_harness();
     let seen = grep_candidates(&h);
@@ -8713,7 +8849,7 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
     let server = h.mgr.servers()[0].id;
     assert_eq!(
         s.requested("initialize")[0]["capabilities"]["experimental"]["interactiveResolve"],
-        json!({"inputTypes": ["string"]})
+        json!({"inputTypes": ["string", "enum", "lazyEnum", "file"]})
     );
     let new_file = h.root.join("probe_test.go");
     let insert = |text: &str| json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": text});
@@ -8828,6 +8964,121 @@ async fn gopls_interactive_command_validates_before_execution_and_applies_edits(
         std::fs::read_to_string(&new_file).unwrap().replace("\r\n", "\n"),
         "package probe_test\n\nimport \"testing\"\n"
     );
+}
+
+/// gopls asks the remaining interactive input types for its newer refactorings: `enum` (a
+/// static choice, e.g. a struct-tag naming rule), `lazyEnum` (a symbol search the client
+/// queries with `interactive/listEnum`) and `file` (a document URI). The client capability
+/// advertises all of them, their forms parse, and the entries round-trip.
+#[tokio::test(flavor = "multi_thread")]
+async fn gopls_interactive_enum_lazy_enum_and_file_fields_are_supported() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({"interactiveResolveProvider": {"kinds": ["command"]}});
+    caps["executeCommandProvider"] = json!({"commands": ["gopls.modify_tags"]});
+    let h = harness(&[("gopls", caps)]);
+    let (doc, _) = h.open("probe.mk", "type T struct{}\n");
+    h.wait_status("gopls", ServerStatus::Ready).await;
+    let s = h.launcher.state("gopls");
+    let server = h.mgr.servers()[0].id;
+    assert_eq!(
+        s.requested("initialize")[0]["capabilities"]["experimental"]["interactiveResolve"],
+        json!({"inputTypes": ["string", "enum", "lazyEnum", "file"]})
+    );
+    *s.responder.lock() = Some(Arc::new(move |_, method, p| {
+        if method == "command/resolve" {
+            return Some(json!({
+                "command": p["command"], "arguments": p["arguments"],
+                "formFields": [
+                    {"id": "transform", "description": "Naming convention", "required": true,
+                     "type": {"kind": "enum", "entries": [{"value": "snakecase", "description": "snake_case"}, {"value": "camelcase", "description": "camelCase"}]},
+                     "default": "camelcase"},
+                    {"id": "interface", "description": "Interface", "required": true,
+                     "type": {"kind": "lazyEnum", "source": "workspaceSymbol", "config": {"kinds": [11]}}},
+                    {"id": "output", "description": "Output file", "required": false,
+                     "type": {"kind": "file", "existence": 3, "type": 1, "filters": ["go"]}},
+                ],
+            }));
+        }
+        if method == "interactive/listEnum" {
+            assert_eq!(p["source"], json!("workspaceSymbol"));
+            assert_eq!(p["config"], json!({"kinds": [11]}));
+            return Some(json!([{ "value": "io.Reader", "description": "interface io.Reader" }]));
+        }
+        None
+    }));
+    let token = ide_core::CancellationToken::new;
+    let command = Command { title: "Tags".into(), command: "gopls.modify_tags".into(), arguments: vec![] };
+    let form = h.mgr.resolve_command(doc, server, command, vec![], token()).await.unwrap().unwrap();
+    let [transform, interface, output] = &form.form_fields[..] else { panic!("three fields") };
+    assert_eq!(transform.id, "transform");
+    match &transform.field_type {
+        FormFieldType::Enum { entries } => {
+            assert_eq!(entries[0].value, "snakecase");
+            assert_eq!(entries[0].description, "snake_case");
+        }
+        other => panic!("enum field: {other:?}"),
+    }
+    match &interface.field_type {
+        FormFieldType::LazyEnum { source, config } => {
+            assert_eq!(source, "workspaceSymbol");
+            assert_eq!(config.as_ref().unwrap(), &json!({"kinds": [11]}));
+        }
+        other => panic!("lazyEnum field: {other:?}"),
+    }
+    match &output.field_type {
+        FormFieldType::File { existence, file_type, filters } => {
+            assert_eq!(*existence, 3);
+            assert_eq!(*file_type, 1);
+            assert_eq!(filters, &["go"]);
+        }
+        other => panic!("file field: {other:?}"),
+    }
+    // A lazyEnum's entries come from the server as the user types, echoing source and config.
+    let entries = h
+        .mgr
+        .resolve_enum(
+            doc,
+            server,
+            EnumQuery { source: "workspaceSymbol".into(), config: Some(json!({"kinds": [11]})), query: "read".into() },
+            token(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].value, "io.Reader");
+    assert_eq!(entries[0].description, "interface io.Reader");
+    assert_eq!(s.requested("interactive/listEnum")[0]["query"], json!("read"));
+    // A server without interactive resolution resolves nothing instead of erroring.
+    let plain = harness(&[("plain", incremental_caps())]);
+    let (pdoc, _) = plain.open("probe.mk", "x\n");
+    plain.wait_status("plain", ServerStatus::Ready).await;
+    let pserver = plain.mgr.servers()[0].id;
+    let entries = plain
+        .mgr
+        .resolve_enum(
+            pdoc,
+            pserver,
+            EnumQuery { source: "workspaceSymbol".into(), config: None, query: String::new() },
+            token(),
+        )
+        .await
+        .unwrap();
+    assert!(entries.is_empty());
+    // A kind the client does not render (bool, number, list) still refuses the command.
+    *s.responder.lock() = Some(Arc::new(move |_, method, p| {
+        if method == "command/resolve" {
+            return Some(json!({
+                "command": p["command"], "arguments": p["arguments"],
+                "formFields": [{"id": "count", "description": "Times", "required": false, "type": {"kind": "number"}}],
+            }));
+        }
+        None
+    }));
+    let command = Command { title: "Tags".into(), command: "gopls.modify_tags".into(), arguments: vec![] };
+    let err = h.mgr.resolve_command(doc, server, command, vec![], token()).await.unwrap_err();
+    assert!(err.message.contains("unsupported command input type"), "{err}");
+    h.mgr.shutdown_all().await;
+    plain.mgr.shutdown_all().await;
 }
 
 /// bash-language-server formats a whole file with `Position.create(Number.MAX_VALUE,
@@ -11681,6 +11932,69 @@ async fn extract_interface_falls_back_to_jdtls_without_capability() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cancelling_imported_java_libraries_stops_a_slow_classpath_request() {
+    let h = harness_configured("java", "java", &[("jdtls", incremental_caps())], |_| {});
+    h.open("Main.java", "class Main {}");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let server = h.launcher.state("jdtls");
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    *server.responder.lock() = Some(Arc::new(move |_, method, params| {
+        (method == "workspace/executeCommand" && params["command"] == "java.project.getClasspaths").then(|| {
+            held.hold();
+            Value::Null
+        })
+    }));
+    let revision = h.mgr.java_classpath_revision();
+    server.peer().notify("language/status", json!({"type":"ServiceReady"})).unwrap();
+    eventually(|| h.mgr.java_classpath_revision() > revision).await;
+    let cancel = CancellationToken::new();
+    let scan = h.mgr.imported_java_libraries(vec![h.root.clone()], &cancel);
+    let stop = async {
+        eventually(|| gate.entered()).await;
+        cancel.cancel();
+    };
+    let result = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(scan, stop) }).await;
+    gate.open();
+    assert!(result.unwrap().0.is_empty());
+    eventually(|| !server.notified("$/cancelRequest").is_empty()).await;
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imported_java_libraries_follow_running_servers_only() {
+    for (name, method) in [("java-analyzer", "java-analyzer/projectClasspath"), ("jdtls", "workspace/executeCommand")] {
+        let h = harness_configured("java", "java", &[(name, incremental_caps())], |_| {});
+        let cancel = CancellationToken::new();
+        let modules = vec![h.root.clone()];
+        assert!(h.mgr.imported_java_libraries(modules.clone(), &cancel).await.is_empty());
+        assert!(h.mgr.servers().is_empty());
+        h.open("Main.java", "class Main {}");
+        h.wait_status(name, ServerStatus::Ready).await;
+        let server = h.launcher.state(name);
+        let revision = h.mgr.java_classpath_revision();
+        if name == "jdtls" {
+            server.respond(method, json!({"classpaths": ["/main.jar"], "modulepaths": ["/test.jar"]}));
+            server.peer().notify("language/status", json!({"type":"ServiceReady"})).unwrap();
+        } else {
+            server.respond(method, json!({"classPaths": ["/main.jar"], "modulePaths": ["/test.jar"]}));
+            server.peer().notify("$/progress", json!({"token":"java-analyzer/load", "value":{"kind":"end"}})).unwrap();
+        }
+        eventually(|| h.mgr.java_classpath_revision() > revision).await;
+        let paths = h.mgr.imported_java_libraries(modules, &cancel).await;
+        assert_eq!(paths[&h.root], [PathBuf::from("/main.jar"), PathBuf::from("/test.jar")]);
+        let requests = server.requested(method);
+        if name == "jdtls" {
+            let req = requests.iter().find(|r| r["command"] == "java.project.getClasspaths").unwrap();
+            assert_eq!(req["arguments"][1], r#"{"scope":"test"}"#);
+        } else {
+            assert_eq!(requests[0]["scope"], "test");
+        }
+        h.mgr.shutdown_all().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn library_source_origin_asks_running_java_analyzer_only() {
     const METHOD: &str = "java-analyzer/sourceOrigin";
     let h = harness_configured(
@@ -12834,6 +13148,27 @@ async fn a_late_caller_asks_again_only_within_its_own_timeout() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn jdk_source_reuses_module_instead_of_starting_a_whole_project_import() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    // Probing the Java configuration registers a route without starting it.
+    assert!(!h.mgr.java_served_by_jdtls(&h.root));
+    let module = h.root.join("app");
+    std::fs::create_dir(&module).unwrap();
+    std::fs::write(module.join("pom.xml"), "<project/>").unwrap();
+    let (main, _) = h.open("app/Main.java", "class Main {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+
+    let cache = tempfile::tempdir().unwrap();
+    let source = DocId::next();
+    h.mgr.did_open(source, &cache.path().join("ArrayList.java"), &h.lang, 1, "class ArrayList {}");
+    assert_eq!(h.mgr.document_servers(source), h.mgr.document_servers(main));
+    assert_eq!(h.launcher.state("java-analyzer").launches.load(Ordering::SeqCst), 1);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn linked_maven_projects_side_by_side_share_one_java_analyzer() {
     // #9493: three independent Maven projects (no aggregator POM above them) linked in the
     // opened folder. Each would otherwise get its own server, and the others' classes
@@ -13098,5 +13433,27 @@ async fn removing_a_member_folder_stops_sharing_its_java_analyzer() {
     eventually(|| state.requested("initialize").iter().any(|init| init["rootUri"] == uri_of(&members[0]))).await;
     let init = state.requested("initialize").pop().unwrap();
     assert_eq!(folder_uris(&init), [json!(uri_of(&members[0]))]);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_reloads_a_startup_project_when_its_reference_appears() {
+    let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+    let game = h.root.join("Game.csproj");
+    std::fs::write(&game, r#"<Project><ItemGroup><ProjectReference Include="Core.csproj"/></ItemGroup></Project>"#)
+        .unwrap();
+    h.open("Player.cs", "class Player {}");
+    h.wait_status(ROSLYN, ServerStatus::Ready).await;
+    let s = h.launcher.state(ROSLYN);
+    let core = h.root.join("Core.csproj");
+    std::fs::write(&core, "<Project />").unwrap();
+    h.mgr.watched_files_changed(std::slice::from_ref(&core), &[], &[], &[]);
+    eventually(|| !s.notified("project/open").is_empty()).await;
+    assert_eq!(s.notified("project/open"), [json!({ "projects": [uri_of(&core)] })]);
+    eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+    assert_eq!(
+        s.notified("workspace/didChangeWatchedFiles"),
+        [json!({ "changes": [{ "uri": uri_of(&game), "type": 2 }] })]
+    );
     h.mgr.shutdown_all().await;
 }

@@ -324,36 +324,93 @@ pub async fn sdk_php_composer_install(
     .await
 }
 
-fn build_libraries(
+type LibraryBuild = (super::build::workspace::Scope, ide_build::BuildModel);
+
+/// Reports and Gradle user homes belong to individual workspace members.
+fn library_builds(
     root: &std::path::Path,
     cache: &std::path::Path,
     config: &std::path::Path,
     settings: ide_core::settings::Settings,
     cancel: &ide_core::CancellationToken,
+) -> Vec<LibraryBuild> {
+    super::build::workspace::scopes_in(root, cache, config, settings)
+        .unwrap_or_default()
+        .into_iter()
+        .take_while(|_| !cancel.is_cancelled())
+        .map(|scope| {
+            let model = super::build::load(&scope.root, &scope.cache, &scope.settings);
+            (scope, model)
+        })
+        .collect()
+}
+
+fn build_libraries(
+    builds: &[LibraryBuild],
+    classpaths: &std::collections::HashMap<PathBuf, Vec<PathBuf>>,
+    cancel: &ide_core::CancellationToken,
 ) -> Vec<ide_sdk::libraries::LibraryGroup> {
     let mut groups = Vec::new();
-    // Dependency Analyzer stores reports in each member's cache. Each member may
-    // also use its own Gradle home and Maven repository.
-    for scope in super::build::workspace::scopes_in(root, cache, config, settings).unwrap_or_default() {
+    for (scope, model) in builds {
         if cancel.is_cancelled() {
             break;
         }
-        let model = super::build::load(&scope.root, &scope.cache, &scope.settings);
-        let deps: Vec<_> = ide_build::dependency_coordinates(&scope.root, &model, &scope.cache)
-            .into_iter()
-            .map(|c| ide_sdk::libraries::BuildDependency {
-                gradle: c.gradle,
-                group: c.group_id,
-                artifact: c.artifact_id,
-                version: c.version,
-            })
-            .collect();
+        let deps: Vec<_> =
+            ide_build::dependency_coordinates_with_classpaths(&scope.root, model, &scope.cache, classpaths)
+                .into_iter()
+                .map(|c| ide_sdk::libraries::BuildDependency {
+                    gradle: c.gradle,
+                    group: c.group_id,
+                    artifact: c.artifact_id,
+                    version: c.version,
+                })
+                .collect();
         if cancel.is_cancelled() {
             break;
         }
         groups.extend(ide_sdk::libraries::dependency_groups(&scope.root, &scope.settings, &deps));
     }
     ide_sdk::libraries::merge_groups(groups)
+}
+
+async fn stream_build_libraries(
+    mut builds: Vec<LibraryBuild>,
+    classpaths: impl std::future::Future<Output = std::collections::HashMap<PathBuf, Vec<PathBuf>>>,
+    cancel: &ide_core::CancellationToken,
+    fanout: Channel<Vec<ide_sdk::libraries::LibraryGroup>>,
+) -> Result<Vec<ide_sdk::libraries::LibraryGroup>, tokio::task::JoinError> {
+    // A slow Java import must not hide known Maven jars or Gradle reports. Give a ready
+    // server a short head start so its selected versions appear without a provisional pass.
+    tokio::pin!(classpaths);
+    let mut streamed = false;
+    let paths = match tokio::time::timeout(std::time::Duration::from_millis(200), &mut classpaths).await {
+        Ok(paths) => paths,
+        Err(_) => {
+            let token = cancel.clone();
+            let (models, known) = tokio::task::spawn_blocking(move || {
+                let groups = build_libraries(&builds, &Default::default(), &token);
+                (builds, groups)
+            })
+            .await?;
+            builds = models;
+            if !known.is_empty() && !cancel.is_cancelled() {
+                let _ = fanout.send(known.clone());
+                streamed = true;
+            }
+            let paths = classpaths.await;
+            if paths.is_empty() {
+                return Ok(known);
+            }
+            paths
+        }
+    };
+    let token = cancel.clone();
+    let groups = tokio::task::spawn_blocking(move || build_libraries(&builds, &paths, &token)).await?;
+    // Batches are additive. Only the final response can replace an earlier version.
+    if !streamed && !cancel.is_cancelled() {
+        let _ = fanout.send(groups.clone());
+    }
+    Ok(groups)
 }
 
 /// SDK / library source folders shown under "External Libraries" in the Project view,
@@ -370,17 +427,37 @@ pub async fn sdk_project_libraries(
     let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
     let config = host.config_dir.clone();
     let cancel = host.begin_project_request(window, request);
+    let (exclusions, matcher) = match project.cached_excluded_dirs(&settings) {
+        Some(hit) => hit,
+        None => {
+            let (project, settings) = (project.clone(), settings.clone());
+            match host.blocking(move || Ok(project.excluded_dirs(&settings))).await {
+                Ok(dirs) => dirs,
+                Err(e) => {
+                    host.end_request(request);
+                    return Err(e);
+                }
+            }
+        }
+    };
     let container = container_python::library_group(host, &root, &settings);
-    let settings_key = serde_json::to_string(&(&settings.languages, &settings.project_structure)).unwrap_or_default();
+    let settings_key = serde_json::to_string(&(
+        &settings.languages,
+        &settings.project_structure,
+        project.lsp.java_classpath_revision(),
+    ))
+    .unwrap_or_default();
     let result = project
         .libraries_flight
         .run(
-            |epoch| (epoch, settings_key.clone()),
+            // A scan with other excluded folders is never joined.
+            |epoch| (epoch, settings_key.clone(), exclusions),
             &cancel,
             on_groups,
             |leader_cancel, fanout| {
-                let (root, cache, settings, container, config) =
-                    (root.clone(), cache.clone(), settings.clone(), container.clone(), config.clone());
+                let lsp = project.lsp.clone();
+                let (root, cache, settings, container, config, matcher) =
+                    (root.clone(), cache.clone(), settings.clone(), container.clone(), config.clone(), matcher.clone());
                 async move {
                     let libraries = {
                         let (root, settings, cancel, on_groups) =
@@ -389,10 +466,13 @@ pub async fn sdk_project_libraries(
                             if let Some(group) = &container {
                                 let _ = on_groups.send(vec![group.clone()]);
                             }
+                            let skip_dir =
+                                |dir: &std::path::Path| crate::project::is_excluded_dir(&root, &matcher, dir);
                             let groups = ide_sdk::libraries::project_libraries_stream(
                                 &root,
                                 &settings,
                                 &[],
+                                &skip_dir,
                                 &cancel,
                                 &|groups| {
                                     let _ = on_groups.send(groups);
@@ -401,18 +481,20 @@ pub async fn sdk_project_libraries(
                             container.into_iter().chain(groups).collect::<Vec<_>>()
                         })
                     };
-                    let dependencies = {
+                    let dependencies = async {
                         let cancel = leader_cancel.clone();
-                        tokio::task::spawn_blocking(move || {
-                            if cancel.is_cancelled() {
-                                return Vec::new();
-                            }
-                            let groups = build_libraries(&root, &cache, &config, settings, &cancel);
-                            if !cancel.is_cancelled() {
-                                let _ = fanout.send(groups.clone());
-                            }
-                            groups
+                        let builds = tokio::task::spawn_blocking(move || {
+                            library_builds(&root, &cache, &config, settings, &cancel)
                         })
+                        .await?;
+                        let modules = builds
+                            .iter()
+                            .flat_map(|(scope, model)| {
+                                model.gradle.iter().flat_map(|g| &g.projects).map(|p| scope.root.join(&p.dir))
+                            })
+                            .collect();
+                        let classpaths = lsp.imported_java_libraries(modules, &leader_cancel);
+                        stream_build_libraries(builds, classpaths, &leader_cancel, fanout).await
                     };
                     let (libraries, dependencies) = tokio::join!(libraries, dependencies);
                     if leader_cancel.is_cancelled() {
@@ -633,6 +715,47 @@ mod tests {
     use crate::HostConfig;
     use std::path::Path;
 
+    #[tokio::test]
+    async fn slow_classpaths_stream_known_dependencies_then_replace_the_selected_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let home = root.join("gradle-home");
+        std::fs::write(root.join("build.gradle"), "dependencies { implementation 'g:lib:1' }").unwrap();
+        let jar = |version: &str| {
+            let dir = home.join(format!("caches/modules-2/files-2.1/g/lib/{version}/abc"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join(format!("lib-{version}.jar"));
+            std::fs::write(&file, "").unwrap();
+            file
+        };
+        jar("1");
+        let selected = jar("2");
+        let mut settings = ide_core::settings::Settings::default();
+        settings.languages.java.gradle.user_home = home.display().to_string();
+        let cancel = ide_core::CancellationToken::new();
+        let builds = library_builds(&root, &root.join("cache"), &root.join("config"), settings, &cancel);
+        let (send, mut batches) = tokio::sync::mpsc::unbounded_channel();
+        let (release, reply) = tokio::sync::oneshot::channel();
+        let groups = Channel::new(move |batch| {
+            let _ = send.send(batch);
+        });
+        let scan = stream_build_libraries(builds, async { reply.await.unwrap() }, &cancel, groups);
+        let check = async {
+            let first = tokio::time::timeout(std::time::Duration::from_secs(3), batches.recv())
+                .await
+                .expect("known dependencies should arrive before the server replies")
+                .unwrap();
+            assert_eq!(first.len(), 1);
+            assert_eq!(first[0].name, "Gradle: g:lib:1");
+            release.send(std::collections::HashMap::from([(root, vec![selected])])).unwrap();
+        };
+        let (result, ()) = tokio::join!(scan, check);
+        let result = result.unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].name, "Gradle: g:lib:2");
+        assert!(batches.try_recv().is_err(), "do not append the selected version to the provisional batch");
+    }
+
     #[test]
     fn external_libraries_use_workspace_members_gradle_reports() {
         let tmp = tempfile::tempdir().unwrap();
@@ -641,7 +764,7 @@ mod tests {
         let cache = root.join("cache");
         let config = root.join("config");
         std::fs::create_dir_all(&member).unwrap();
-        std::fs::write(member.join("build.gradle"), "").unwrap();
+        std::fs::write(member.join("build.gradle"), "dependencies { implementation 'g:example' }").unwrap();
         ide_workspace::workspace::Workspace::save(&root, "Workspace", vec![member.clone()], true).unwrap();
         let home = root.join("gradle-home");
         ide_workspace::SettingsStore::load(&config, Some(&member))
@@ -649,7 +772,14 @@ mod tests {
             .unwrap();
         let dir = home.join("caches/modules-2/files-2.1/g/example/1/abc");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("example-1.jar"), "").unwrap();
+        let jar = dir.join("example-1.jar");
+        std::fs::write(&jar, "").unwrap();
+        let cancel = ide_core::CancellationToken::new();
+        let builds = || library_builds(&root, &cache, &config, Default::default(), &cancel);
+        let paths = std::collections::HashMap::from([(member.clone(), vec![jar])]);
+        let groups = build_libraries(&builds(), &paths, &cancel);
+        assert!(groups.iter().any(|g| g.name == "Gradle: g:example:1"), "{groups:?}");
+
         let build = ide_build::gradle::load(&member).unwrap();
         let report = ide_build::GradleReport {
             project: ":".into(),
@@ -664,7 +794,7 @@ mod tests {
         let member_cache = cache.join(crate::project::project_key(&member));
         std::fs::create_dir_all(&member_cache).unwrap();
         ide_build::save_gradle_report(&member, &member_cache, &build, &report).unwrap();
-        let groups = build_libraries(&root, &cache, &config, Default::default(), &ide_core::CancellationToken::new());
+        let groups = build_libraries(&builds(), &Default::default(), &cancel);
         assert!(groups.iter().any(|g| g.name == "Gradle: g:example:1"), "{groups:?}");
     }
 
@@ -852,6 +982,208 @@ mod tests {
         assert_eq!(&*list[0].project, other.as_path());
         assert_eq!(&*list[0].sdk.path, python.as_path());
         assert_eq!(list[0].sdk.name, "Python 3.12 (shop)");
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn project_libraries_skip_excluded_folders_without_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        for dir in ["", "scratch/clone"] {
+            let package = root.join(dir);
+            std::fs::create_dir_all(package.join("node_modules/dep")).unwrap();
+            std::fs::write(package.join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
+        }
+        // A workspace member in the excluded folder is skipped too.
+        std::fs::write(root.join("package.json"), r#"{"workspaces":["scratch/*"],"dependencies":{"dep":"1"}}"#)
+            .unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let listed = |groups: &[ide_sdk::libraries::LibraryGroup]| -> Vec<PathBuf> {
+            groups.iter().flat_map(|g| &g.roots).map(|r| r.path.0.clone()).collect()
+        };
+
+        let before = sdk_project_libraries(&host, "main", RequestId(1), Channel::new(|_| {})).await.unwrap();
+        assert!(listed(&before).iter().any(|p| p.starts_with(root.join("scratch"))), "{before:?}");
+
+        host.project("main")
+            .unwrap()
+            .settings
+            .set(ide_workspace::SettingsScope::Project, "projectStructure.excluded", serde_json::json!(["scratch"]))
+            .unwrap();
+        let after = listed(&sdk_project_libraries(&host, "main", RequestId(2), Channel::new(|_| {})).await.unwrap());
+        assert!(after.contains(&root.join("node_modules/dep")), "{after:?}");
+        assert!(!after.iter().any(|p| p.starts_with(root.join("scratch"))), "{after:?}");
+
+        let settings = &host.project("main").unwrap().settings;
+        settings
+            .set(ide_workspace::SettingsScope::Project, "projectStructure.excluded", serde_json::json!([]))
+            .unwrap();
+        let back = listed(&sdk_project_libraries(&host, "main", RequestId(3), Channel::new(|_| {})).await.unwrap());
+        assert!(back.iter().any(|p| p.starts_with(root.join("scratch"))), "{back:?}");
+        settings.set(ide_workspace::SettingsScope::Project, "files.exclude", serde_json::json!(["scratch"])).unwrap();
+        let files = listed(&sdk_project_libraries(&host, "main", RequestId(4), Channel::new(|_| {})).await.unwrap());
+        assert!(files.contains(&root.join("node_modules/dep")), "{files:?}");
+        assert!(!files.iter().any(|p| p.starts_with(root.join("scratch"))), "{files:?}");
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn project_libraries_follow_detected_roots_written_without_a_new_epoch() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        for dir in ["", "scratch/clone"] {
+            std::fs::create_dir_all(root.join(dir).join("node_modules/dep")).unwrap();
+            std::fs::write(root.join(dir).join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
+        }
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let project = host.project("main").unwrap();
+        let (generation, matcher) = project.excluded_dirs(&project.settings.effective());
+        let again = project.excluded_dirs(&project.settings.effective());
+        assert_eq!(again.0, generation);
+        assert!(std::sync::Arc::ptr_eq(&again.1, &matcher));
+        let listed = |groups: Vec<ide_sdk::libraries::LibraryGroup>| -> Vec<PathBuf> {
+            groups.into_iter().flat_map(|g| g.roots).map(|r| r.path.0).collect()
+        };
+        let before = listed(sdk_project_libraries(&host, "main", RequestId(1), Channel::new(|_| {})).await.unwrap());
+        assert!(before.iter().any(|p| p.starts_with(root.join("scratch"))), "{before:?}");
+
+        // A watcher batch bumps the scan epoch before it writes the detected roots.
+        project.detected_roots.write().push(ide_workspace::SourceFolder {
+            path: "scratch".into(),
+            kind: ide_workspace::roots::RootKind::Excluded,
+            detected_from: Some("build.gradle".into()),
+        });
+        let after = listed(sdk_project_libraries(&host, "main", RequestId(2), Channel::new(|_| {})).await.unwrap());
+        assert!(after.contains(&root.join("node_modules/dep")), "{after:?}");
+        assert!(!after.iter().any(|p| p.starts_with(root.join("scratch"))), "{after:?}");
+        assert_ne!(project.excluded_dirs(&project.settings.effective()).0, generation);
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn excluded_folders_follow_a_pom_edit() {
+        use std::time::{Duration, Instant};
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(root.join("a/child/target")).unwrap();
+        std::fs::write(root.join("a/pom.xml"), "<project/>").unwrap();
+        std::fs::write(root.join("a/child/pom.xml"), "<project/>").unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let project = host.project("main").unwrap();
+        project
+            .settings
+            .set(
+                ide_workspace::SettingsScope::Project,
+                "languages.java.maven.unlinkedProjects",
+                serde_json::json!(["a/pom.xml"]),
+            )
+            .unwrap();
+        // Only the detected build output, not the default `**/target`.
+        project.settings.set(ide_workspace::SettingsScope::Project, "files.exclude", serde_json::json!([])).unwrap();
+        let excluded = || {
+            let (_, matcher) = project.excluded_dirs(&project.settings.effective());
+            crate::project::is_excluded_dir(&root, &matcher, &root.join("a/child/target"))
+        };
+        assert!(excluded(), "`child` is linked: its build output is excluded");
+
+        // `child` becomes a module of the unlinked project: its folders are no longer excluded.
+        // Written once the watcher is up, as the other watcher tests do.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        std::fs::write(root.join("a/pom.xml"), "<project><modules><module>child</module></modules></project>").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while excluded() {
+            assert!(Instant::now() < deadline, "the exclusions kept the old POM");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_member_excluded_in_its_own_window_reloads_the_workspace_window() {
+        use std::time::{Duration, Instant};
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let (root, nested) = (base.join("app"), base.join("app/mod"));
+        for dir in [&root, &nested, &nested.join("scratch")] {
+            std::fs::create_dir_all(dir.join("node_modules/dep")).unwrap();
+            std::fs::write(dir.join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
+        }
+        ide_workspace::workspace::Workspace::attach(&root, "app", vec![root.clone(), nested.clone()]).unwrap();
+        use std::sync::Arc;
+        let reloads = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = reloads.clone();
+        let sink_for = move |window: &str| -> ide_core::event::SharedSink {
+            let (seen, window) = (seen.clone(), window.to_owned());
+            Arc::new(move |e: ide_core::IdeEvent| {
+                if matches!(e, ide_core::IdeEvent::ProjectRootsChanged { .. }) {
+                    seen.lock().unwrap().push(window.clone());
+                }
+            })
+        };
+        let host = Host::new(HostConfig {
+            sink_for: Box::new(sink_for),
+            local_data_dir: base.join("local"),
+            ..HostConfig::for_test(&base)
+        });
+        for dir in [&root, &nested] {
+            host.trust.decide(dir, true, false).unwrap();
+        }
+        host.open_project("a", &root).unwrap();
+        host.open_project("b", &nested).unwrap();
+        reloads.lock().unwrap().clear();
+
+        crate::ops::project::set_settings(
+            &host,
+            "b",
+            ide_workspace::SettingsScope::Project,
+            "projectStructure.excluded",
+            r#"["scratch"]"#,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !reloads.lock().unwrap().iter().any(|w| w == "a") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(reloads.lock().unwrap().iter().any(|w| w == "a"), "{:?}", reloads.lock().unwrap());
+        let groups = sdk_project_libraries(&host, "a", RequestId(1), Channel::new(|_| {})).await.unwrap();
+        let listed: Vec<PathBuf> = groups.iter().flat_map(|g| &g.roots).map(|r| r.path.0.clone()).collect();
+        assert!(!listed.iter().any(|p| p.starts_with(nested.join("scratch"))), "{listed:?}");
+        host.close_project("a");
+        host.close_project("b");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn project_libraries_skip_folders_a_nested_workspace_project_excludes() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let (root, nested) = (base.join("app"), base.join("app/mod"));
+        for dir in [&root, &nested, &nested.join("scratch")] {
+            std::fs::create_dir_all(dir.join("node_modules/dep")).unwrap();
+            std::fs::write(dir.join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
+        }
+        std::fs::create_dir_all(nested.join(".openidea")).unwrap();
+        std::fs::write(nested.join(".openidea/settings.toml"), "[projectStructure]\nexcluded = [\"scratch\"]\n")
+            .unwrap();
+        ide_workspace::workspace::Workspace::attach(&root, "app", vec![root.clone(), nested.clone()]).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        for dir in [&root, &nested] {
+            host.trust.decide(dir, true, false).unwrap();
+        }
+        host.open_project("main", &root).unwrap();
+
+        let groups = sdk_project_libraries(&host, "main", RequestId(1), Channel::new(|_| {})).await.unwrap();
+        let listed: Vec<PathBuf> = groups.iter().flat_map(|g| &g.roots).map(|r| r.path.0.clone()).collect();
+        assert!(listed.contains(&nested.join("node_modules/dep")), "{listed:?}");
+        assert!(!listed.iter().any(|p| p.starts_with(nested.join("scratch"))), "{listed:?}");
         host.close_project("main");
     }
 

@@ -1,6 +1,50 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[test]
+fn empty_relays_leave_the_production_relay_map_untouched() {
+    let default = RelayMode::Default.relay_map();
+    let map = pairing_relays(RelayMode::Default, &[]).relay_map();
+    assert_eq!(map.len(), default.len());
+    for url in default.urls::<Vec<_>>() {
+        assert_eq!(map.get(&url), default.get(&url));
+    }
+    assert_eq!(pairing_relays(RelayMode::Staging, &[]), RelayMode::Staging);
+    assert_eq!(pairing_relays(RelayMode::Disabled, &[]), RelayMode::Disabled);
+}
+
+#[test]
+fn configured_relays_are_added_and_the_default_one_is_not_implied() {
+    let default = RelayMode::Default.relay_map();
+    let builtin: RelayUrl = OPENIDEA_RELAY.parse().unwrap();
+    assert!(!default.urls::<Vec<_>>().contains(&builtin));
+
+    let configured = parse_relays("https://relay.example.net, not-a-url,, https://relay2.example:3340");
+    assert_eq!(configured.len(), 2);
+    let map = pairing_relays(RelayMode::Default, &configured).relay_map();
+    assert_eq!(map.len(), default.len() + 2);
+    assert!(map.get(&builtin).is_none());
+    for url in &configured {
+        assert!(map.get(url).is_some());
+    }
+}
+
+#[test]
+fn parse_relays_takes_commas_and_whitespace() {
+    assert!(parse_relays("").is_empty());
+    assert!(parse_relays("  ,\t ").is_empty());
+    assert_eq!(parse_relays("https://a.example https://b.example").len(), 2);
+}
+
+#[test]
+fn configured_relays_falls_back_to_builtin_when_empty_or_invalid() {
+    let builtin: RelayUrl = OPENIDEA_RELAY.parse().unwrap();
+    assert_eq!(configured_relays(""), vec![builtin.clone()]);
+    assert_eq!(configured_relays("  , not-a-url "), vec![builtin]);
+    let custom = configured_relays("https://relay.example.net");
+    assert_eq!(custom, vec!["https://relay.example.net".parse::<RelayUrl>().unwrap()]);
+}
+
 async fn endpoint(alpns: Vec<Vec<u8>>) -> Endpoint {
     bind_local(!alpns.is_empty()).await
 }
@@ -80,7 +124,7 @@ async fn a_direct_connection_survives_desktop_restart() {
             Arc::new(|| {}),
         )
     };
-    let first = bind_desktop(&key_file).await.unwrap();
+    let first = bind_desktop(&key_file, &[]).await.unwrap();
     let port = first.bound_sockets().into_iter().find(SocketAddr::is_ipv4).unwrap().port();
     let addr = EndpointAddr::new(first.id()).with_ip_addr(SocketAddr::from(([127, 0, 0, 1], port)));
     let first = start(first);
@@ -90,9 +134,22 @@ async fn a_direct_connection_survives_desktop_restart() {
     assert_eq!(echo(&mut send, &mut recv).await, b"ping");
     conn.close(0u32.into(), b"bye");
     first.endpoint.close().await;
+    let sockets = first.endpoint.bound_sockets();
     drop(first);
 
-    let second = start(bind_desktop(&key_file).await.unwrap());
+    // In production the old process exits. Here the accept task still has to drop its endpoint.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for socket in sockets {
+            while let Err(e) = std::net::UdpSocket::bind(socket) {
+                assert_eq!(e.kind(), std::io::ErrorKind::AddrInUse);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    })
+    .await
+    .expect("old desktop released its ports");
+
+    let second = start(bind_desktop(&key_file, &[]).await.unwrap());
     assert_eq!(second.endpoint.id(), addr.id);
     assert!(second.endpoint.bound_sockets().iter().any(|socket| socket.is_ipv4() && socket.port() == port));
     let (_conn, _, mut send, mut recv) = connect(&phone, addr, "Pixel", None).await.unwrap();

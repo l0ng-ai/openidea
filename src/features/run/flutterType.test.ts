@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FlutterDevice, RunConfig } from "@/platform/ipc";
 import { provideNotificationService } from "@/workbench/contributions";
-import { matchFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
+import { matchFlutterDevice, parseFlutterRun, useFlutterDevices } from "@/workbench/flutterDevices";
 import { supportsHotReload } from "./flutterHotReload";
+import { isFlutterMachineRun } from "./flutterMachine";
 import { flutterType } from "./flutterType";
+import { formParams } from "./types";
 
 const device = (id: string, name: string, unavailable: string | null = null): FlutterDevice => ({
   id,
@@ -101,6 +103,38 @@ describe("Flutter run configurations", () => {
     ]);
   });
 
+  it.each(["-t", "--target=child.dart", "-d", "--device-id=child", "--release", "--flavor", "--flavor=child"])(
+    "keeps %s as a Dart app argument when reopening the Flutter form",
+    (value) => {
+      const extra = ["--dart-entrypoint-args", value, "--verbose"];
+      const c = config(["-d", "macos", "--profile", "--flavor=prod", ...extra]);
+      const params = formParams(c, flutterType);
+      expect(params).toEqual({
+        entry: "lib/main.dart",
+        device: "macos",
+        mode: "profile",
+        flavor: "prod",
+        arguments: extra.join(" "),
+      });
+      expect(flutterType.commandLine(params!)!.args).toEqual(c.args);
+      expect(parseFlutterRun(c.args).rest).toEqual(["--profile", "--flavor=prod", ...extra]);
+    },
+  );
+
+  it("ignores app flags for hot reload and still sees real flags after the pairs", () => {
+    const args = ["--dart-entrypoint-args", "--release", "--dart-entrypoint-args", "--no-hot"];
+    expect(supportsHotReload(config(args))).toBe(true);
+    expect(supportsHotReload(config([...args, "--release"]))).toBe(false);
+  });
+
+  it("adds the tool's --machine flag even when the app receives the same argument", async () => {
+    const c = config(["--dart-entrypoint-args", "--machine"]);
+    expect(isFlutterMachineRun(c)).toBe(false);
+    const launch = await flutterType.prepareLaunch!(c);
+    expect(launch.args).toEqual([...c.args, "-d", "macos", "--machine"]);
+    expect(isFlutterMachineRun(launch)).toBe(true);
+  });
+
   it("runs on the toolbar's device, with --machine", async () => {
     const launch = await flutterType.prepareLaunch!(config([]));
     expect(launch.args.slice(-3)).toEqual(["-d", "macos", "--machine"]);
@@ -127,5 +161,21 @@ describe("Flutter run configurations", () => {
     expect(matchFlutterDevice("sam", devices)?.id).toBe("00008110-AB");
     expect(matchFlutterDevice("00008110", devices)?.id).toBe("00008110-AB");
     expect(matchFlutterDevice("chrome", devices)).toBeNull();
+  });
+
+  it("round-trips canonical Flutter args normalized from VS Code launch.json", () => {
+    const prod = config(["--flavor=prod"]);
+    const prodParams = formParams(prod, flutterType);
+    expect(prodParams).toEqual({ entry: "lib/main.dart", flavor: "prod", arguments: "" });
+    expect(flutterType.commandLine(prodParams!)?.args).toEqual(prod.args);
+
+    const devLlm = config(["--flavor=dev", "--dart-define=LLM_BASE_URL=http://localhost:8000"]);
+    const devLlmParams = formParams(devLlm, flutterType);
+    expect(devLlmParams).toEqual({
+      entry: "lib/main.dart",
+      flavor: "dev",
+      arguments: "--dart-define=LLM_BASE_URL=http://localhost:8000",
+    });
+    expect(flutterType.commandLine(devLlmParams!)?.args).toEqual(devLlm.args);
   });
 });

@@ -16,8 +16,10 @@ import {
   ensureWebTabState,
   getWebTabDecl,
   onWebTabMessage,
+  registerWebTabSvgIcon,
   removeWebTab,
   resolveBuiltinTabIcon,
+  resolveWebTabIconData,
   useWebTabDecls,
   useWebTabs,
   webTabDeclKey,
@@ -51,10 +53,21 @@ export function pluginWebTabTitle(input: EditorInput): string {
 export function pluginWebTabIcon(input: EditorInput): string {
   const live = useWebTabs.getState().tabs[input.key];
   const data = parseInputData(input);
-  const override = resolveBuiltinTabIcon(live?.icon ?? data?.icon);
-  if (override) return override;
   const pluginId = live?.pluginId ?? data?.pluginId;
   const tabId = live?.tabId ?? data?.tabId;
+
+  const iconData = resolveWebTabIconData(live?.iconData);
+  if (iconData) return iconData;
+
+  const iconSvg = live?.iconSvg;
+  if (pluginId && iconSvg) {
+    const ext = registerWebTabSvgIcon(pluginId, iconSvg);
+    if (ext) return ext;
+  }
+
+  const override = resolveBuiltinTabIcon(live ? live.icon : data?.icon);
+  if (override) return override;
+
   if (pluginId && tabId) {
     const decl = getWebTabDecl(pluginId, tabId);
     if (decl) return decl.resolvedIcon;
@@ -84,14 +97,31 @@ export function onClosePluginWebTab(input: EditorInput): void {
     .catch((err: unknown) => console.warn(`plugin ${data.pluginId}: ${errorText(err)}`));
 }
 
-/** Trailing status dot in the tab strip (`views.open-web-tab` / `views.update-web-tab`). */
+/** Trailing status dot or count pill in the tab strip (`views.open-web-tab` / `views.update-web-tab` / `views.set-web-tab-badge`). */
 export function PluginWebTabTrailing({ input }: { input: EditorInput }) {
   const translate = useTx();
   const data = parseInputData(input);
   const live = useWebTabs((s) => s.tabs[input.key]);
-  const badge = live?.badge ?? data?.badge ?? null;
+
+  // Hydrate restored background tabs mounted in the tab strip so live badge updates apply
+  // immediately even before the user switches focus to that tab.
+  useEffect(() => {
+    if (data) ensureWebTabState(input.key, data);
+  }, [input.key, data]);
+
+  const badge = live ? live.badge : (data?.badge ?? null);
   if (!badge || badge === "none") return null;
-  const label = live?.badgeTooltip ?? data?.badgeTooltip ?? translate("Unread activity");
+  const badgeText = live ? live.badgeText : (data?.badgeText ?? null);
+  const label = (live ? live.badgeTooltip : data?.badgeTooltip) ?? translate("Unread activity");
+  if (badgeText) {
+    return (
+      <span {...tooltipAttrs(label, undefined, true)} className={styles.badge}>
+        <Badge tone={badge} className={styles.count}>
+          {badgeText}
+        </Badge>
+      </span>
+    );
+  }
   return (
     <span {...tooltipAttrs(label, undefined, true)} className={styles.badge}>
       <Badge dot tone={badge}>
@@ -121,7 +151,7 @@ function PluginWebTabBody({ inputKey, data }: { inputKey: string; data: PluginWe
   }, [inputKey, data]);
 
   const title = live?.title ?? data.title;
-  const params = live?.params ?? data.params ?? null;
+  const params = live ? live.params : (data.params ?? null);
   const hasCode = plugin?.hasCode ?? false;
   const enabled = plugin?.enabled ?? false;
 

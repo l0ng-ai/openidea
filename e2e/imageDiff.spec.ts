@@ -246,3 +246,39 @@ for (const [scenario, count] of [
     }
   });
 }
+
+test("remembers Highlight changed pixels across image diffs and restarts", async ({ workbench: page }) => {
+  const open = async () => {
+    await stubDesktop(page);
+    await page.evaluate(async (png) => {
+      const input = "/src/features/vcs/diffInput.ts";
+      const { openDiff, commitFileDiffData } = await import(/* @vite-ignore */ input);
+      window.__ipc.handlers.vcs_image_at = () => "data:image/png;base64," + png;
+      await openDiff(
+        commitFileDiffData(
+          { id: "22222222", shortId: "22222222", parents: ["11111111"], repo: "/dev/acme-api" },
+          { path: "snapshot.png", kind: "modified" },
+        ),
+      );
+    }, originalPng);
+    return page.getByRole("button", { name: "Highlight changed pixels" });
+  };
+  const highlight = await open();
+  await expect(highlight).toHaveAttribute("aria-pressed", "false");
+  await highlight.click();
+  await expectCount(page, 0);
+
+  await page.reload();
+  await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
+  await expect(page.locator("#splash")).toHaveCount(0);
+  const restored = await open();
+  await expect(restored).toHaveAttribute("aria-pressed", "true");
+  await expectCount(page, 0);
+  await expect(page.getByRole("button", { name: "Fit to Window" })).toHaveAttribute("aria-pressed", "true");
+  await restored.click();
+
+  await page.reload();
+  await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
+  await expect(page.locator("#splash")).toHaveCount(0);
+  await expect(await open()).toHaveAttribute("aria-pressed", "false");
+});

@@ -1,4 +1,5 @@
 /** Zustand state container for the Agents feature. */
+import { useMemo } from "react";
 import { create } from "zustand";
 import { useFormFactor } from "@/platform/formFactor";
 import type {
@@ -10,7 +11,6 @@ import type {
   AgentProvider,
   AgentTask,
   ExternalSession,
-  MobileChatMessage,
 } from "@/bindings";
 import type { ComposerDraft } from "./composerModel";
 import { EMPTY_ORGANIZE, type TaskOrganize } from "./organize";
@@ -38,8 +38,6 @@ export function sessionLocation(): SessionLocation {
   return useFormFactor.getState().formFactor === "phone" ? "toolWindow" : useAgents.getState().sessionLocation;
 }
 
-export type ConversationPreview = MobileChatMessage[];
-
 export interface AgentsState {
   loaded: boolean;
   /** Tasks running a `!` command from their composer. */
@@ -47,6 +45,7 @@ export interface AgentsState {
   /** Why the tasks could not be loaded. */
   error: string | null;
   tasks: Map<string, AgentTask>;
+  quietTasks: Set<string>;
   /** Tasks with unseen replies or status changes in this project. */
   unread: Set<string>;
   /** Entries of the tasks (and subagents) opened in this window, by `entriesKey`. */
@@ -59,7 +58,7 @@ export interface AgentsState {
   entryRevisions: Map<string, number>;
   /** Local echoes while an idle task accepts its next message. Never part of backend history. */
   pendingPrompts: Map<string, Extract<AgentEntry, { type: "user" }>>;
-  entryLoads: Map<string, { error: string | null; preview?: ConversationPreview }>;
+  entryLoads: Map<string, { error: string | null }>;
   changes: Map<string, AgentChange[]>;
   /** The task's uncommitted changes and commits, when the Changes pane groups by commit. */
   groupedChanges: Map<string, AgentChanges>;
@@ -86,7 +85,7 @@ export interface AgentsState {
   history: string[];
   /** The user's groups and pins of the tool window's list. */
   organize: TaskOrganize;
-  /** Project the organize state belongs to (its storage key); null until the tasks load. */
+  /** Desktop cache key of the task list. Phones and auxiliary windows use the host only. */
   organizeRoot: string | null;
   /** Sessions on this machine that no task holds yet (#312). */
   external: ExternalSession[];
@@ -111,6 +110,7 @@ export const useAgents = create<AgentsState>(() => ({
   shellRunning: new Set(),
   error: null,
   tasks: new Map(),
+  quietTasks: new Set(),
   unread: new Set(),
   entries: new Map(),
   entryRevisions: new Map(),
@@ -144,3 +144,15 @@ export const useAgents = create<AgentsState>(() => ({
   pinnedModels: load<string[]>(PINNED_MODELS_KEY, []),
   scrollPositions: new Map(),
 }));
+
+/** A prompt rewrite or generated commit message isn't a conversation the user can open. */
+export function useListedTasks() {
+  const tasks = useAgents((s) => s.tasks);
+  const quiet = useAgents((s) => s.quietTasks);
+  return useMemo(() => {
+    if (!quiet.size) return tasks;
+    const listed = new Map(tasks);
+    for (const id of quiet) listed.delete(id);
+    return listed;
+  }, [tasks, quiet]);
+}

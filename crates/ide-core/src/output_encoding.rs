@@ -8,7 +8,7 @@
 //!   forerunners (JDK 8–18) on the command line, plus `file.encoding=UTF-8` for a
 //!   UTF-8 console, the default charset of JDK 18+, which logging frameworks' console
 //!   appenders write in on older JDKs too.
-//! - Build tools and launcher scripts (Maven, Gradle, sbt, …): the same `std*.encoding`
+//! - Build tools and launcher scripts (Maven, Gradle, sbt, …): standard stream encoding
 //!   properties in `JAVA_TOOL_OPTIONS`, the one variable every JVM reads, so the JVMs
 //!   they fork get them too (`spring-boot:run`, Surefire, `bootRun`, test workers).
 //!   Each JVM then reports "Picked up JAVA_TOOL_OPTIONS: …" on stderr (which a build tool
@@ -182,7 +182,9 @@ fn decode_windows_code_page(bytes: &[u8], cp: u32, flags: u32) -> Option<String>
     (written > 0).then(|| String::from_utf16_lossy(&wide[..written as usize]))
 }
 
-const STD_PROPERTIES: &[&str] = &["stdout.encoding", "stderr.encoding", "sun.stdout.encoding", "sun.stderr.encoding"];
+const STREAM_PROPERTIES: &[&str] = &["stdout.encoding", "stderr.encoding"];
+const STD_PROPERTIES: &[&str] =
+    &[STREAM_PROPERTIES[0], STREAM_PROPERTIES[1], "sun.stdout.encoding", "sun.stderr.encoding"];
 const FILE_ENCODING: &str = "file.encoding";
 const TOOL_OPTIONS: &str = "JAVA_TOOL_OPTIONS";
 const SPRING_BOOT_JVM_ARGS: &str = "-Dspring-boot.run.jvmArguments=";
@@ -356,7 +358,15 @@ fn fix_kind(
                 }
             }
             if !sets(&tool_options, STD_PROPERTIES) {
-                let added = options(STD_PROPERTIES, encoding).join(" ");
+                // On JDK 17 setting both sun.* streams can change when the JVM resolves its
+                // default charset, changing how javac reads sources without an explicit encoding.
+                // UTF-8 consoles already accept native output from older build JVMs on Windows.
+                let properties = if matches!(kind, Kind::Maven | Kind::Gradle) && is_utf8(encoding) {
+                    STREAM_PROPERTIES
+                } else {
+                    STD_PROPERTIES
+                };
+                let added = options(properties, encoding).join(" ");
                 let value = match tool_options.trim() {
                     "" => {
                         out.notice = Some(format!("Picked up {TOOL_OPTIONS}: {added}"));
@@ -572,6 +582,7 @@ mod tests {
         "-Dsun.stdout.encoding=UTF-8",
         "-Dsun.stderr.encoding=UTF-8",
     ];
+    const BUILD_UTF8: &str = "-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8";
     const TOOL_UTF8: &str =
         "-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8";
 
@@ -645,30 +656,24 @@ mod tests {
     /// that never see `MAVEN_OPTS` / `GRADLE_OPTS`: the options go where every JVM reads them.
     #[test]
     fn build_tools_reach_the_jvms_they_fork() {
-        for program in [
-            "mvn.cmd",
-            "mvnw.cmd",
-            r"C:\maven\bin\mvn.cmd",
-            "mvnd.cmd",
-            "gradlew.bat",
-            "gradle.bat",
-            "sbt.bat",
-            "kotlinc.bat",
-        ] {
+        for program in ["mvn.cmd", "mvnw.cmd", r"C:\maven\bin\mvn.cmd", "mvnd.cmd", "gradlew.bat", "gradle.bat"] {
             let f = run(program, &["spring-boot:run"], &[], "UTF-8", true);
-            assert_eq!(tool_env(&f), Some(TOOL_UTF8), "{program}");
-            assert_eq!(f.notice.as_deref(), Some(format!("Picked up JAVA_TOOL_OPTIONS: {TOOL_UTF8}").as_str()));
+            assert_eq!(tool_env(&f), Some(BUILD_UTF8), "{program}");
+            assert_eq!(f.notice.as_deref(), Some(format!("Picked up JAVA_TOOL_OPTIONS: {BUILD_UTF8}").as_str()));
             assert!(f.java_args.is_empty());
             assert!(!tool_env(&f).unwrap().contains("file.encoding"), "a build's source encoding is left alone");
         }
         // Existing options are kept, from the configuration or the inherited environment; the
         // JVMs then print the user's own variable, which stays visible.
         let f = run("mvn.cmd", &[], &[(TOOL_OPTIONS, "-javaagent:a.jar")], "UTF-8", true);
-        assert_eq!(tool_env(&f), Some(format!("-javaagent:a.jar {TOOL_UTF8}").as_str()));
+        assert_eq!(tool_env(&f), Some(format!("-javaagent:a.jar {BUILD_UTF8}").as_str()));
         assert!(f.notice.is_none());
         let inherited =
             fix("gradlew.bat", &[], &BTreeMap::new(), |k| (k == TOOL_OPTIONS).then(|| "-Xss4m".into()), "UTF-8", true);
-        assert_eq!(tool_env(&inherited), Some(format!("-Xss4m {TOOL_UTF8}").as_str()));
+        assert_eq!(tool_env(&inherited), Some(format!("-Xss4m {BUILD_UTF8}").as_str()));
+        for program in ["sbt.bat", "kotlinc.bat"] {
+            assert_eq!(tool_env(&run(program, &[], &[], "UTF-8", true)), Some(TOOL_UTF8));
+        }
         for program in ["python.exe", "python3", "python3.12", "py.exe", "uv.exe", "poetry"] {
             assert_eq!(
                 run(program, &[], &[], "UTF-8", true).env,
@@ -698,6 +703,18 @@ mod tests {
         assert!(boot(&["package"], &[]).is_none());
         assert!(run("mvn", &["spring-boot:run"], &[], "GBK", true).args.is_none());
         assert!(run("mvn", &["spring-boot:run"], &[], "UTF-8", false).args.is_none());
+    }
+
+    #[test]
+    fn build_console_does_not_change_the_compilers_default_charset() {
+        for (program, key, goal) in [("mvnw.cmd", "MAVEN_OPTS", "compile"), ("gradlew.bat", "GRADLE_OPTS", "build")] {
+            let args = &[goal];
+            let env = &[(key, "-Dfile.encoding=MS936")];
+            let fix = run(program, args, env, "UTF-8", true);
+            assert_eq!(fix.env, [(TOOL_OPTIONS.to_owned(), BUILD_UTF8.to_owned())]);
+            let gbk = run(program, args, env, "GBK", true);
+            assert_eq!(tool_env(&gbk), Some(TOOL_UTF8.replace("UTF-8", "GBK").as_str()));
+        }
     }
 
     #[test]
@@ -745,12 +762,13 @@ mod tests {
         for l in [
             "mvn spring-boot:run -pl ruoyi-admin",
             "\"C:\\Program Files\\Maven\\bin\\mvn.cmd\" test",
-            "java -jar app.jar",
+            "gradlew.bat build",
         ] {
             let f = line(l);
-            assert_eq!(tool_env(&f), Some(TOOL_UTF8), "{l}");
+            assert_eq!(tool_env(&f), Some(BUILD_UTF8), "{l}");
             assert!(f.java_args.is_empty());
         }
+        assert_eq!(tool_env(&line("java -jar app.jar")), Some(TOOL_UTF8));
         assert_eq!(line("python manage.py runserver").env[0].0, "PYTHONIOENCODING");
         assert_eq!(line("npm run dev && echo done"), EncodingFix::default());
         assert_eq!(fix_command_line("mvn test", &BTreeMap::new(), |_| None, "UTF-8", false), EncodingFix::default());

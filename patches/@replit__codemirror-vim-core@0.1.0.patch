@@ -32,7 +32,35 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..6c116e897bd22bc2d43c351f5ca21560
        } else {
          /**@type{import("./types").PromptOptions} */
          var promptOptions = {
-@@ -2582,6 +2591,8 @@ export function initVim(CM) {
+@@ -2416,14 +2425,21 @@
+           vim.lastHPos = endCh;
+       }
+       var repeat = motionArgs.repeat+(motionArgs.repeatOffset||0);
+-      var line = motionArgs.forward ? cur.line + repeat : cur.line - repeat;
+       var first = cm.firstLine();
+       var last = cm.lastLine();
+-      var posV = cm.findPosV(cur, (motionArgs.forward ? repeat : -repeat), 'line', vim.lastHSPos);
+-      var hasMarkedText = motionArgs.forward ? posV.line > line : posV.line < line;
+-      if (hasMarkedText) {
+-        line = posV.line;
+-        endCh = posV.ch;
++      // OpenIDEA: a pixel hit test can overshoot a line even without a fold.
++      // Line blocks include folded text, wrapped rows, and block widgets.
++      var view = cm.cm6;
++      var line = cur.line;
++      var block = view.lineBlockAt(cm.indexFromPos(cur));
++      for (var step = 0; step < repeat; step++) {
++        var next = motionArgs.forward ? block.to + 1 : block.from - 1;
++        if (next < 0 || next > view.state.doc.length) {
++          if (line == (motionArgs.forward ? last : first)) line += motionArgs.forward ? 1 : -1;
++          break;
++        }
++        block = view.lineBlockAt(next);
++        line = view.state.doc.lineAt(block.from).number - 1;
+       }
+       // Vim go to line begin or line end when cursor at first/last line and
+       // move to previous/next line is triggered.
+@@ -2582,6 +2598,8 @@ export function initVim(CM) {
        if (head.sticky == "before") head.ch--;
        return head;
      },
@@ -41,14 +69,14 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..6c116e897bd22bc2d43c351f5ca21560
      textObjectManipulation: function(cm, head, motionArgs, vim) {
        // TODO: lots of possible exceptions that can be thrown here. Try da(
        //     outside of a () block.
-@@ -2956,3 +2967,6 @@
+@@ -2956,3 +2974,6 @@
        var repeat = actionArgs.repeat || 1;
        var forward = actionArgs.forward;
 +      var request = { forward: forward, repeat: repeat, handled: false };
 +      CM.signal(cm, 'openidea-vim-jump-walk', request);
 +      if (request.handled) return;
        var jumpList = vimGlobalState.jumpList;
-@@ -3423,6 +3437,8 @@ export function initVim(CM) {
+@@ -3423,6 +3444,8 @@ export function initVim(CM) {
          cm.replaceSelection(text);
        }
      },
@@ -57,12 +85,12 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..6c116e897bd22bc2d43c351f5ca21560
      oneNormalCommand: function(cm, actionArgs, vim) {
        exitInsertMode(cm, true);
        vim.insertModeReturn = true;
-@@ -4139,3 +4155,4 @@
+@@ -4139,3 +4162,4 @@
      if (!cursorEqual(oldCur, newCur)) {
        vimGlobalState.jumpList.add(cm, oldCur, newCur);
 +      CM.signal(cm, 'openidea-vim-jump', oldCur);
      }
-@@ -5870,6 +5887,15 @@ export function initVim(CM) {
+@@ -5870,6 +5894,15 @@ export function initVim(CM) {
            };
          }
        } else {

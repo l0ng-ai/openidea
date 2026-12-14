@@ -86,6 +86,7 @@ struct AppInfo {
     config_dir: IpcPath,
     data_dir: IpcPath,
     wayland: bool,
+    webkit_version: Option<String>,
     window_buttons: ide_core::platform::WindowButtonLayout,
 }
 
@@ -173,6 +174,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
             config_dir: c.host.config_dir.clone().into(),
             data_dir: c.host.data_dir.clone().into(),
             wayland: false,
+            webkit_version: None,
             window_buttons: ide_core::platform::WindowButtonLayout { left: vec![], right: vec![] },
         })
     });
@@ -372,6 +374,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         ("file_dialog_needs_gtk", Always),
         ("clipboard_has_files", Always),
         ("clipboard_has_image", Always),
+        ("clipboard_has_text", Always),
     ] {
         dispatcher.add(noop_false, trust, |_| async move { Ok(false) });
     }
@@ -469,7 +472,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
 
     dispatcher.add("http_requests", TrustClass::Trusted, |c| async move {
         let text: String = c.arg("text")?;
-        Ok(ide_http::parse::requests(&text))
+        ide_http::parse::requests(&text)
     });
 
     dispatcher.add("http_from_curl", TrustClass::Trusted, |c| async move {

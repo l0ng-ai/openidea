@@ -401,6 +401,11 @@ fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResu
                             ChangeKind::Conflicted
                         }
                         EntryStatus::Change(WtChange::Removed) => ChangeKind::Deleted,
+                        EntryStatus::Change(WtChange::SubmoduleModification(sub))
+                            if untracked_only(&repo, &rela_path, &sub)? =>
+                        {
+                            continue;
+                        }
                         // `content_change` is `None` when only the executable bit changed:
                         // still a modification `git status` lists and `git commit` records.
                         EntryStatus::Change(_) => ChangeKind::Modified,
@@ -481,6 +486,23 @@ fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResu
     }
 
     Ok((map, conflicts))
+}
+
+/// A submodule's untracked files belong to its own changes, not the parent's gitlink (#9092).
+/// `check_dirty` stops at the first hit. If that's untracked, check for tracked edits too,
+/// without walking untracked files again or collecting a full diff for every submodule.
+fn untracked_only(repo: &gix::Repository, path: &gix::bstr::BString, sub: &gix::submodule::Status) -> IdeResult<bool> {
+    if sub.checked_out_head_id != sub.index_id
+        || !matches!(sub.changes.as_deref(),
+            Some([gix::status::Item::IndexWorktree(WtItem::DirectoryContents { entry, .. })])
+                if entry.status == gix::dir::entry::Status::Untracked)
+    {
+        return Ok(false);
+    }
+    let Some(mut modules) = repo.submodules().map_err(gx)? else { return Ok(false) };
+    let Some(module) = modules.find(|m| m.path().is_ok_and(|p| p == *path)) else { return Ok(false) };
+    let tracked = module.status(gix::submodule::config::Ignore::Untracked, true).map_err(gx)?;
+    Ok(tracked.is_dirty() == Some(false))
 }
 
 /// Keeps `git status` from rewriting the index with refreshed stat data. Such a write is not
@@ -565,8 +587,10 @@ fn parse_porcelain_v2(out: &str, ignored: &IgnoredNames) -> Entries {
                 let fields = if tag == "1" { 8 } else { 9 };
                 let mut parts = rest.splitn(fields, ' ');
                 let xy = parts.next().unwrap_or("..").as_bytes();
-                let Some(path) = parts.nth(fields - 2) else { continue };
-                let worktree = xy.get(1).copied().and_then(kind);
+                let sub = parts.next();
+                let Some(path) = parts.nth(fields - 3) else { continue };
+                // S..U has only untracked content. The parent may still have a staged gitlink.
+                let worktree = xy.get(1).copied().filter(|&c| c != b'M' || sub != Some("S..U")).and_then(kind);
                 let e = map.entry(path.to_owned()).or_default();
                 e.staged = xy.first().copied().and_then(kind);
                 // Intent to add shows as `.A`. Git pairs an intent-to-add file with a deleted one
