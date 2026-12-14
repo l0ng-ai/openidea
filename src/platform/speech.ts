@@ -22,10 +22,14 @@ let cached: SpeechSynthesisVoice[] | null = null;
 export function speechVoices(): SpeechSynthesisVoice[] {
   if (cached) return cached;
   // An empty list isn't kept: the voices may not be loaded yet.
-  const voices = speechSynthesisOrNull()?.getVoices() ?? [];
-  if (!voices.length) return NO_VOICES;
-  cached = voices;
-  return cached;
+  try {
+    const voices = speechSynthesisOrNull()?.getVoices();
+    if (!voices?.length) return NO_VOICES;
+    cached = voices;
+    return cached;
+  } catch {
+    return NO_VOICES;
+  }
 }
 
 const listeners = new Set<() => void>();
@@ -55,10 +59,15 @@ function listen(speech: SpeechSynthesis): () => void {
 
 /** Settings and the Agents window share the single legacy handler and can unmount in either order. */
 export function subscribeSpeechVoices(changed: () => void): () => void {
-  const speech = speechSynthesisOrNull();
-  if (!speech) return () => {};
+  try {
+    const speech = speechSynthesisOrNull();
+    if (!speech) return () => {};
+    detach ??= listen(speech);
+  } catch (error) {
+    console.warn("Voice change notifications unavailable", error);
+    return () => {};
+  }
   listeners.add(changed);
-  detach ??= listen(speech);
   return () => {
     listeners.delete(changed);
     if (!listeners.size) {
