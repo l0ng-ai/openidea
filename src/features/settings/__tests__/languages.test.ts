@@ -153,11 +153,21 @@ describe("languages settings", () => {
       includePaths: [],
       stubs: [],
       phpstanConfig: "",
+      pintConfig: "",
+      formatter: "auto",
     });
     expect(validateLanguages({ php: { phpstanConfig: " build/phpstan.neon " } }).php.phpstanConfig).toBe(
       "build/phpstan.neon",
     );
     expect(validateLanguages({ php: { phpstanConfig: 3 } }).php.phpstanConfig).toBe("");
+    expect(validateLanguages({ php: { pintConfig: " build/pint.json " } }).php.pintConfig).toBe("build/pint.json");
+    expect(validateLanguages({ php: { pintConfig: 3 } }).php.pintConfig).toBe("");
+    for (const formatter of ["auto", "phpCsFixer", "pint", "languageServer"]) {
+      expect(validateLanguages({ php: { formatter } }).php.formatter).toBe(formatter);
+    }
+    for (const formatter of ["tidy", "Pint", 1, null]) {
+      expect(validateLanguages({ php: { formatter } }).php.formatter).toBe("auto");
+    }
     const lists = validateLanguages({ php: { includePaths: [" ../platform ", "", 3, "../platform"], stubs: "redis" } });
     expect(lists.php.includePaths).toEqual(["../platform"]);
     expect(lists.php.stubs).toEqual([]);

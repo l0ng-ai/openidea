@@ -178,6 +178,15 @@ describe("t / locales", () => {
     expect(txTemplate("Retry failed")).toBe(`${tx("Retry")}失败`);
     expect(txTemplate("Sync with OS")).toBe("与操作系统同步");
     expect(txTemplate("Something else entirely")).toBe("Something else entirely");
+    expect(txTemplate("Laravel Pint: configuration file /work/shop/build/pint.json does not exist")).toBe(
+      "Laravel Pint：配置文件 /work/shop/build/pint.json 不存在",
+    );
+    expect(txTemplate("Laravel Pint: PHP is not installed")).toBe("Laravel Pint：未安装 PHP");
+    expect(
+      txTemplate(
+        "Laravel Pint is selected to reformat PHP files, but the project has no vendor/bin/pint or no pint.json",
+      ),
+    ).toBe("已选择 Laravel Pint 重新格式化 PHP 文件，但项目中没有 vendor/bin/pint 或 pint.json");
     expect(
       txTemplate(
         "The PHP language server can't rename this symbol; renaming only the plugin's indexed names would leave it half renamed",

@@ -316,6 +316,55 @@ pub async fn fs_delete(host: &Host, window: &str, path: PathBuf, permanently: Op
     delete_with_history(host, window, path, false, permanently == Some(true)).await.map(|_| ())
 }
 
+/// Deletes in selection order. Each attempted path returns null on success or its own error.
+/// Cancellation leaves the unattempted suffix out of the reply.
+#[command(trust = always)]
+pub async fn fs_delete_many(
+    host: &Host,
+    window: &str,
+    paths: Vec<PathBuf>,
+    permanently: bool,
+    request: RequestId,
+) -> IdeResult<Vec<Option<IdeError>>> {
+    let project = host.project(window).ok();
+    let cancel = host.begin_request(request);
+    let result = host
+        .blocking(move || {
+            let roots = project.as_ref().map(|p| (p.repos(), p.backends()));
+            let mut by_repo = std::collections::BTreeMap::<PathBuf, Vec<PathBuf>>::new();
+            let mut results = Vec::with_capacity(paths.len());
+            for path in paths {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                let deleted = match delete_item(project.as_deref(), &path, false, permanently) {
+                    Ok((_, deleted)) => deleted,
+                    Err(error) => {
+                        results.push(Some(error));
+                        continue;
+                    }
+                };
+                results.push(None);
+                let Some((repos, backends)) = &roots else { continue };
+                if let Some(backend) = crate::project::backend_for(backends, repos, &path) {
+                    let _ = backend.files_deleted(&deleted);
+                } else if let Some(repo) = repos.for_path(&path) {
+                    by_repo.entry(repo.root().to_owned()).or_default().extend(deleted);
+                }
+            }
+            // Even after cancellation, remove completed additions from the index. One Git diff per root.
+            if let Some(project) = project {
+                for (root, deleted) in by_repo {
+                    let _ = project.with_repo_at(Some(&root), |repo| ide_vcs::Backend::files_deleted(repo, &deleted));
+                }
+            }
+            Ok(results)
+        })
+        .await;
+    host.end_request(request);
+    result
+}
+
 /// Moves an item to the Trash (`permanently`: deletes it) and returns the snapshot for Project
 /// View Undo.
 #[command(trust = always)]
@@ -351,6 +400,19 @@ fn delete_recorded(
     undoable: bool,
     permanently: bool,
 ) -> IdeResult<DeletionUndo> {
+    let (undo, paths) = delete_item(project, path, undoable, permanently)?;
+    if let Some(p) = project {
+        let _ = p.with_backend_of(path, |r| r.files_deleted(&paths));
+    }
+    Ok(undo)
+}
+
+fn delete_item(
+    project: Option<&Project>,
+    path: &Path,
+    undoable: bool,
+    permanently: bool,
+) -> IdeResult<(DeletionUndo, Vec<PathBuf>)> {
     let paths = ide_workspace::file_ops::deletion_paths(path)?;
     let mut undo = DeletionUndo::default();
     if let Some(p) = project {
@@ -367,11 +429,7 @@ fn delete_recorded(
     } else {
         ide_workspace::file_ops::delete(path)?;
     }
-    // A checkout backend opens the paths for delete; Git's hook is a no-op.
-    if let Some(p) = project {
-        let _ = p.with_backend_of(path, |r| r.files_deleted(&paths));
-    }
-    Ok(undo)
+    Ok((undo, paths))
 }
 
 #[command(trust = always)]
@@ -597,6 +655,7 @@ ide_command::domain!(
     fs_create_file,
     fs_create_file_bytes,
     fs_delete,
+    fs_delete_many,
     fs_delete_with_undo,
     fs_entry_kind,
     fs_has_trash,
