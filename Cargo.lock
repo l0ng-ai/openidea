@@ -7739,6 +7739,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "webkit2gtk",
+ "webkit2gtk-sys",
  "webview2-com",
  "whoami",
  "windows",

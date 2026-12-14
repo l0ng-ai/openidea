@@ -14,6 +14,8 @@ interface PlatformInfo {
   framelessTitleBar: boolean;
   /** Linux on a Wayland display: GTK draws the frameless windows' shadow and resize edges. */
   wayland: boolean;
+  /** Linux: the WebKitGTK release (`major.minor.micro`) the app runs against. */
+  webkitVersion: string | null;
   /** Caption buttons per side of the frameless title bar, left to right (the desktop's layout on Linux). */
   windowButtons: WindowButtonLayout;
 }
@@ -32,6 +34,7 @@ export const usePlatform = create<PlatformInfo>(() => {
     overlayTitleBar: desktop && os === "macos",
     framelessTitleBar: desktop && (os === "windows" || os === "linux"),
     wayland: false,
+    webkitVersion: null,
     windowButtons: isWebMode() ? { left: [], right: [] } : DEFAULT_WINDOW_BUTTONS,
   };
 });
@@ -48,6 +51,7 @@ export async function loadPlatformInfo() {
       overlayTitleBar: !web && info.platform === "macos",
       framelessTitleBar: !web && (info.platform === "windows" || info.platform === "linux"),
       wayland: !web && info.wayland,
+      webkitVersion: web ? null : (info.webkitVersion ?? null),
       windowButtons: web ? { left: [], right: [] } : (info.windowButtons ?? DEFAULT_WINDOW_BUTTONS),
     });
   } catch {
