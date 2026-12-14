@@ -6,9 +6,7 @@ import sbt.librarymanagement.{Configuration, ModuleID, UpdateReport}
 // command parser can resolve them. Every project gets a structure line and a dependency line
 // (allRequirements), and the build-level `openideaReport` prints the lines of all projects of
 // the build, aggregated by the root or not (as IntelliJ's structure extractor does), without
-// compiling anything. The structure line also lists the project's configurations — custom
-// ones like an IntegrationTest included, with their folders and whether they are test
-// configurations.
+// compiling anything. The structure line also lists the project's configurations and scoped testOnly tasks.
 package object openidea {
   val openideaReportLine = taskKey[String]("this project's structure line")
   val openideaDepsLine = taskKey[String]("this project's dependency line")
@@ -61,7 +59,8 @@ object OpenIdeaReport extends AutoPlugin {
       val mainRes = json((Compile / unmanagedResourceDirectories).value)
       val testRes = json((Test / unmanagedResourceDirectories).value)
       val tgt = quoted(target.value.getAbsolutePath)
-      val configs = configuration.?.all(ScopeFilter(configurations = inAnyConfiguration)).value
+      val configurations = configuration.?.all(ScopeFilter(configurations = inAnyConfiguration)).value
+      val configs = configurations
         .zip(unmanagedSourceDirectories.?.all(ScopeFilter(configurations = inAnyConfiguration)).value)
         .zip(unmanagedResourceDirectories.?.all(ScopeFilter(configurations = inAnyConfiguration)).value)
         .collect { case ((Some(config), src), res) =>
@@ -72,7 +71,22 @@ object OpenIdeaReport extends AutoPlugin {
           s"""{"name":${quoted(name)},"src":${json(src)},"res":${json(res)},"test":$test}"""
         }
         .mkString("[", ",", "]")
-      s"""@openidea-model\t{"id":$id,"org":$org,"version":$ver,"base":$base,"mainSrc":$mainSrc,"testSrc":$testSrc,"mainRes":$mainRes,"testRes":$testRes,"configs":$configs,"target":$tgt}"""
+      // A configuration extending Test can delegate testOnly to Test. Inspect the exact
+      // scope without running the task, including tasks installed on non-Test configurations.
+      val data = settingsData.value
+      val projectRef = thisProjectRef.value
+      val testTasks = configurations
+        .flatten
+        .filter { c =>
+          val scope = Scope(Select(projectRef), Select(ConfigKey(c.name)), Zero, Zero)
+          data.getDirect(scope, testOnly.key).isDefined
+        }
+        .map(c => s"${c.id}/testOnly")
+        .distinct
+        .sorted
+        .map(quoted)
+        .mkString("[", ",", "]")
+      s"""@openidea-model\t{"id":$id,"org":$org,"version":$ver,"base":$base,"mainSrc":$mainSrc,"testSrc":$testSrc,"mainRes":$mainRes,"testRes":$testRes,"configs":$configs,"testTasks":$testTasks,"target":$tgt}"""
     },
     // The update report holds every configuration of the project, so one resolution answers for
     // the compile and the test classpath. A project whose dependencies do not resolve still

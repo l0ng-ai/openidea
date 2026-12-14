@@ -108,6 +108,9 @@ struct SbtCache {
     /// The resolved dependencies of the projects; empty in caches from before they were read.
     #[serde(default)]
     deps: Vec<crate::sbt::ReportedSbtDependencies>,
+    /// The projects report their test tasks; older caches are stale.
+    #[serde(default)]
+    test_tasks: bool,
 }
 
 /// Like [`hash_gradle_files`]: a comment or whitespace edit does not make the sync stale.
@@ -125,7 +128,10 @@ pub fn apply_sbt_cache(root: &Path, cache_dir: &Path, build: &mut crate::sbt::Sb
         return;
     };
     build.synced_at = Some(cache.at_ms);
-    build.stale = cache.hash != hash_sbt_files(&crate::sbt::build_files(&root.join(&build.dir)));
+    // A successful sync from before the projects reported their test tasks has not seen which
+    // task runs a custom configuration's tests, so it offers a reload.
+    build.stale = cache.hash != hash_sbt_files(&crate::sbt::build_files(&root.join(&build.dir)))
+        || (cache.error.is_none() && !cache.test_tasks);
 }
 
 /// The projects of the last sbt sync of `cache_dir`, memoised on the cache file's mtime and
@@ -811,7 +817,7 @@ pub fn sync_sbt(
         Vec::new()
     };
     let error = if !out.success { Some(error_summary(&out)) } else { truncation_note(&out) };
-    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects, hash: input_hash, deps };
+    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects, hash: input_hash, deps, test_tasks: true };
     write_cache(&cache_dir, SBT_CACHE, &cache)?;
     Ok(error)
 }
@@ -1942,6 +1948,58 @@ mod tests {
         assert!(!compile.test);
     }
 
+    /// A custom test configuration gets its own test task path next to the standard one, and a
+    /// project without one has only the standard task (#9887). The custom configuration's name
+    /// avoids sbt's built-in `it` (IntegrationTest), which extends `runtime`, not `test`.
+    /// Needs sbt (`OPENIDEA_TEST_SBT`, else `sbt` on the search path) and a JDK.
+    #[test]
+    fn sbt_sync_reports_test_tasks_for_custom_test_configurations() {
+        let sbt = std::env::var_os("OPENIDEA_TEST_SBT")
+            .map(PathBuf::from)
+            .or_else(|| ide_core::process::find_executable("sbt", &ide_core::tool_path::search_path()));
+        let Some(sbt) = sbt else {
+            eprintln!("skipped: needs sbt (OPENIDEA_TEST_SBT)");
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let files = [
+            ("project/build.properties", "sbt.version=1.10.7\n"),
+            (
+                "build.sbt",
+                "lazy val MyIT = config(\"myit\").extend(Test)\n\
+                 lazy val Alias = config(\"alias\").extend(Test)\n\
+                 lazy val Checks = config(\"checks\").extend(Runtime)\n\
+                 lazy val core = project.configs(MyIT, Alias, Checks)\n\
+                 .settings(inConfig(MyIT)(Defaults.testSettings), inConfig(Checks)(Defaults.testSettings))\n",
+            ),
+        ];
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut build = crate::sbt::load(&root).remove(0);
+        build.command = sbt.to_string_lossy().into_owned();
+        let cache = root.join(".cache");
+        let error =
+            sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        assert_eq!(error, None);
+        let projects = reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""));
+        let core = projects.iter().find(|p| p.id == "core").expect("core reported");
+        // The configuration's identifier scopes the task path, as sbt's shell resolves it.
+        // Alias delegates to Test. Checks defines its own task despite extending Runtime.
+        assert_eq!(
+            core.test_tasks,
+            ["Checks/testOnly", "MyIT/testOnly", "Test/testOnly"],
+            "core reported {:?}",
+            core.test_tasks
+        );
+        for p in projects.iter().filter(|p| p.id != "core") {
+            assert_eq!(p.test_tasks, ["Test/testOnly"], "{} reported {:?}", p.id, p.test_tasks);
+        }
+    }
+
     /// The sync leaves Isolated Projects and the configuration cache on (#8261): the second sync
     /// reuses the cache, and both cache what the same build reports without Isolated Projects.
     /// Needs `JAVA_HOME` and Gradle (`OPENIDEA_TEST_GRADLE`, else `gradle` on the search path).
@@ -2099,6 +2157,39 @@ mod tests {
                 ("core/target".to_string(), crate::gradle::ReportedRoot::Excluded),
             ]
         );
+    }
+
+    /// A cache from before the projects reported their test tasks is stale, so the next reload
+    /// reads them again (#9887).
+    #[cfg(unix)]
+    #[test]
+    fn sbt_sync_marks_a_cache_without_test_tasks_stale() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("build.sbt"), "lazy val core = project\n").unwrap();
+        let report = serde_json::json!({"id": "core", "base": root.join("core"), "testTasks": ["Test/testOnly"]});
+        let launcher = root.join("sbt");
+        std::fs::write(&launcher, format!("#!/bin/sh\nprintf '@openidea-model\\t{report}\\n'\n")).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let build = crate::sbt::load(root).remove(0);
+        let cache = root.join("cache");
+        sync_sbt(root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        let state = || {
+            let mut b = crate::sbt::load(root).remove(0);
+            apply_sbt_cache(root, &cache, &mut b);
+            (reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""))[0].test_tasks.clone(), b.stale)
+        };
+        assert_eq!(state(), (vec!["Test/testOnly".to_string()], false), "a fresh sync reads the test tasks");
+        // Rewrite the cache as one from before the test tasks were read: same content, no flag.
+        let dir = crate::sbt::cache_dir(&cache, "");
+        let mut old: SbtCache = read_cache(&dir, SBT_CACHE).unwrap();
+        old.test_tasks = false;
+        write_cache(&dir, SBT_CACHE, &old).unwrap();
+        assert!(state().1, "a cache from before the test tasks were read is stale");
+        old.error = Some("build failed".into());
+        write_cache(&dir, SBT_CACHE, &old).unwrap();
+        assert!(!state().1, "a failed sync waits for a build edit before offering another reload");
     }
 
     #[cfg(unix)]

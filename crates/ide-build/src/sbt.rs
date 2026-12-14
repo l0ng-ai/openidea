@@ -337,6 +337,11 @@ pub struct ReportedSbtProject {
     /// or `test_src`.
     #[serde(default)]
     pub configs: Vec<ReportedSbtConfig>,
+    /// The project's test tasks as task paths scoped with the configuration's identifier
+    /// (`Test/testOnly`, and `MyIT/testOnly` for a custom configuration with test settings);
+    /// empty in caches from before they were read.
+    #[serde(default)]
+    pub test_tasks: Vec<String>,
     /// Absolute build output folder.
     #[serde(default)]
     pub target: Option<String>,
@@ -550,6 +555,18 @@ lazy val projectSettings = Seq(scalacOptions += "-deprecation")
         // A line without configurations (an older plugin) reads as none.
         let old = parse_reported_projects("@openidea-model\t{\"id\":\"core\",\"base\":\"/p/core\"}\n");
         assert!(old[0].configs.is_empty());
+    }
+
+    #[test]
+    fn reported_test_tasks_parse_from_marker_lines() {
+        let output = "@openidea-model\t{\"id\":\"core\",\"base\":\"/p/core\",\
+            \"testTasks\":[\"MyIT/testOnly\",\"Test/testOnly\"]}\n\
+            @openidea-model\t{\"id\":\"web\",\"base\":\"/p/web\"}\n";
+        let projects = parse_reported_projects(output);
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[0].test_tasks, ["MyIT/testOnly", "Test/testOnly"]);
+        // A line without test tasks (an older plugin) parses as none.
+        assert!(projects[1].test_tasks.is_empty());
     }
 
     #[test]
