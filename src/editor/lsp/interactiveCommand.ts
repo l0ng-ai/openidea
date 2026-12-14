@@ -212,6 +212,8 @@ async function collectAnswer(
   }
 }
 
+const MAX_FORM_ROUNDS = 32;
+
 /** Interactive resolution starts on invocation only, never while rendering a preview. */
 export async function runInteractiveCodeAction(doc: number, selected: CodeAction): Promise<boolean> {
   let action = selected;
@@ -223,9 +225,15 @@ export async function runInteractiveCodeAction(doc: number, selected: CodeAction
     let form = await request(action.title, (r) =>
       commands.lspResolveCommand(r, doc, action.server, action.command!, answers),
     );
+    let previous: string | undefined;
+    let rounds = 0;
     while (form?.formFields.length) {
       const current: CommandForm = form;
-      const field = current.formFields[0]!;
+      // gopls returns the entire form until every answer is valid, including accepted fields.
+      const field = current.formFields.find((f) => f.error || !current.formAnswers.some((a) => a.id === f.id));
+      if (!field) break;
+      if ((field.id === previous && !field.error) || ++rounds > MAX_FORM_ROUNDS) throw new Error(tx("Command failed"));
+      previous = field.id;
       // oxlint-disable-next-line no-await-in-loop -- each prompt's answers feed the next form request; user prompts must be sequential
       const collected = await collectAnswer(action.title, doc, action.server, current, field);
       if (!collected) return false;

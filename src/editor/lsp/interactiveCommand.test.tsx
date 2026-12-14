@@ -196,6 +196,54 @@ describe("interactive code actions", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it.each(["confirm", "cancel"])("advances past the accepted gopls tag name to %s the transform", async (step) => {
+    const asked: CommandForm = {
+      command: action.command!,
+      formAnswers: [],
+      formFields: [
+        { id: "addTags", description: "Tags", required: true, type: { kind: "string" } },
+        {
+          id: "transform",
+          description: "Naming convention",
+          required: true,
+          type: { kind: "enum", entries: [{ value: "snakecase", description: "snake_case" }] },
+        },
+      ],
+    };
+    const tags = { id: "addTags", value: "json" };
+    const answers = [tags, { id: "transform", value: "snakecase" }];
+    // gopls returns the entire form, including accepted fields, while any answer is pending.
+    resolve
+      .mockResolvedValueOnce(ok(asked))
+      .mockResolvedValueOnce(ok({ ...asked, formAnswers: [tags] }))
+      .mockResolvedValueOnce(ok({ ...asked, formAnswers: answers }));
+    const result = runInteractiveCodeAction(7, action);
+    await screen.findByRole("textbox", { name: "Tags" });
+    await submit("json");
+    expect(screen.getByRole("option").textContent).toBe("snake_case");
+    expect(execute).not.toHaveBeenCalled();
+    if (step === "cancel") {
+      await act(async () => press(screen.getByRole("dialog"), "Escape", "Escape"));
+      expect(await result).toBe(false);
+      expect(execute).not.toHaveBeenCalled();
+      return;
+    }
+    await pickFirst();
+    expect(await result).toBe(true);
+    expect(resolve.mock.calls[2]![4]).toEqual(answers);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(execute.mock.calls[0]!.slice(1)).toEqual([7, action, answers]);
+  });
+
+  it("fails a command when the server drops the answer and repeats the same field without an error", async () => {
+    const result = runInteractiveCodeAction(7, action).catch((e: Error) => e);
+    await screen.findByRole("textbox");
+    await submit("io.Writer");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await result).toBeInstanceOf(Error);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("answers an enum field with the picked entry's value", async () => {
     // gopls' modify_tags asks the naming convention as an enum of fixed entries.
     const field = {
