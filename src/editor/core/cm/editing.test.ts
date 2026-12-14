@@ -285,6 +285,13 @@ describe("toggle case", () => {
     expect(show(v)).toBe("one [TWO] three");
   });
 
+  it("returns false without changing the editor state when there is no word at the caret", () => {
+    const v = make("one | two");
+    const before = v.state;
+    expect(toggleCase(v)).toBe(false);
+    expect(v.state).toBe(before);
+  });
+
   it("toggles a word just once for multiple carets and maps the other selections", () => {
     const v = make("s|tr|aße w|orld", history());
     toggleCase(v);

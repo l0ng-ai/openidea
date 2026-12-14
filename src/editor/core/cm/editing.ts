@@ -1316,13 +1316,17 @@ interface CaseEdit {
   insert: string;
 }
 
-/** Several carets can resolve to the same word. Replace it once and map the selections together. */
+/**
+ * Apply each case edit once and map the selections together. The callback must return
+ * edits in document order, with no overlap except for identical ranges.
+ */
 function changeCase(view: EditorView, edit: (range: SelectionRange, index: number) => CaseEdit | null): boolean {
   const { state } = view;
   const edits: CaseEdit[] = [];
   const ranges = state.selection.ranges.map((r, i) => {
     const change = edit(r, i);
     if (!change) return r;
+    // CodeMirror orders selections by position, so carets targeting the same word are consecutive.
     const last = edits.at(-1);
     if (last?.from !== change.from || last.to !== change.to) edits.push(change);
     return r.empty ? EditorSelection.range(change.from, change.to) : r;
