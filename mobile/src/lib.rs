@@ -115,6 +115,7 @@ struct Phone {
     connection: Mutex<Option<Arc<Connection>>>,
     /// One connection attempt at a time.
     connecting: tokio::sync::Mutex<()>,
+    cancel_connect: tokio::sync::watch::Sender<()>,
 }
 
 impl Phone {
@@ -122,7 +123,16 @@ impl Phone {
         self.endpoint
             .get_or_try_init(|| async {
                 let key = ide_pair::load_or_create_key(&self.key_file).map_err(|e| failure("io", e))?;
-                ide_pair::endpoint_builder(key).bind().await.map_err(|e| failure("unavailable", e))
+                // Some webviews never report going offline. Bound a silent link without
+                // imposing a deadline on long-running commands over a healthy connection.
+                let transport = iroh::endpoint::QuicTransportConfig::builder()
+                    .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(10_000).into()))
+                    .build();
+                ide_pair::endpoint_builder(key)
+                    .transport_config(transport)
+                    .bind()
+                    .await
+                    .map_err(|e| failure("unavailable", e))
             })
             .await
     }
@@ -174,6 +184,14 @@ impl Phone {
 
     fn current(&self) -> Option<Arc<Connection>> {
         self.connection.lock().clone()
+    }
+
+    fn disconnect(&self) {
+        let mut slot = self.connection.lock();
+        self.cancel_connect.send_replace(());
+        if let Some(c) = slot.take() {
+            c.link.close(0u32.into(), b"disconnected");
+        }
     }
 }
 
@@ -311,6 +329,23 @@ async fn connect(
     code: Option<&str>,
     host: bool,
 ) -> Reply<PhoneSession> {
+    let attempt = phone.cancel_connect.subscribe();
+    let mut cancelled = attempt.clone();
+    tokio::select! {
+        biased;
+        _ = cancelled.changed() => Err(failure("cancelled", "connection cancelled")),
+        result = establish(app, phone, desktop, code, host, attempt) => result,
+    }
+}
+
+async fn establish(
+    app: &AppHandle,
+    phone: &Phone,
+    desktop: &PairedDesktop,
+    code: Option<&str>,
+    host: bool,
+    attempt: tokio::sync::watch::Receiver<()>,
+) -> Reply<PhoneSession> {
     let _one = phone.connecting.lock().await;
     let endpoint = phone.endpoint().await?;
     let (link, addr) = dial(endpoint, &desktop.addr, code.is_none()).await?;
@@ -342,8 +377,16 @@ async fn connect(
         channels,
         next_channel: AtomicU64::new(1),
     });
-    if let Some(old) = phone.connection.lock().replace(current.clone()) {
-        old.link.close(0u32.into(), b"replaced");
+    {
+        let mut slot = phone.connection.lock();
+        // A cancellation can race the last poll of the handshake.
+        if attempt.has_changed().unwrap_or(true) {
+            current.link.close(0u32.into(), b"cancelled");
+            return Err(failure("cancelled", "connection cancelled"));
+        }
+        if let Some(old) = slot.replace(current.clone()) {
+            old.link.close(0u32.into(), b"replaced");
+        }
     }
     let watching = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -482,6 +525,12 @@ async fn phone_host_forget(app: AppHandle, phone: State<'_, Phone>, name: String
     phone.save_hosts(&hosts)
 }
 
+/// Leave the transport immediately, even when the peer cannot acknowledge a close.
+#[tauri::command]
+fn phone_disconnect(phone: State<'_, Phone>) {
+    phone.disconnect();
+}
+
 /// Forgets the paired desktop `desktop`, disconnecting from it when it is the current connection.
 #[tauri::command]
 fn phone_forget(phone: State<'_, Phone>, desktop: String) -> Reply<()> {
@@ -591,6 +640,7 @@ pub fn run() {
                 endpoint: tokio::sync::OnceCell::new(),
                 connection: Mutex::default(),
                 connecting: tokio::sync::Mutex::new(()),
+                cancel_connect: tokio::sync::watch::Sender::new(()),
             });
             Ok(())
         })
@@ -599,6 +649,7 @@ pub fn run() {
             phone_link,
             phone_pair,
             phone_connect,
+            phone_disconnect,
             phone_forget,
             phone_host_save,
             phone_host_connect,
@@ -624,6 +675,7 @@ mod tests {
             endpoint: tokio::sync::OnceCell::new(),
             connection: Mutex::default(),
             connecting: tokio::sync::Mutex::new(()),
+            cancel_connect: tokio::sync::watch::Sender::new(()),
         }
     }
 
@@ -654,6 +706,49 @@ mod tests {
         phone.remember_desktop(PairedDesktop { name: "Work Laptop".into(), ..laptop.clone() }).unwrap();
         assert_eq!(phone.desktops().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Work Laptop", "Mac mini"]);
         assert_eq!(phone.desktop(&laptop.id()).unwrap().name, "Work Laptop");
+    }
+
+    #[tokio::test]
+    async fn disconnect_releases_pending_commands_without_forgetting_the_desktop() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = phone(dir.path());
+        let server = ide_pair::bind_local(true).await;
+        let client = ide_pair::bind_local(false).await;
+        let saved = PairedDesktop { name: "Laptop".into(), addr: server.addr() };
+        phone.remember_desktop(saved.clone()).unwrap();
+        let (link, server_link) = tokio::join!(client.connect(saved.addr.clone(), ide_pair::ALPN), async {
+            server.accept().await.unwrap().await.unwrap()
+        });
+        let link = link.unwrap();
+        let (send, recv) = link.open_bi().await.unwrap();
+        let peer = Peer::connect(recv, send, Arc::new(ide_jsonrpc::NoopHandler));
+        *phone.connection.lock() = Some(Arc::new(Connection {
+            link,
+            peer: peer.clone(),
+            scope: String::new(),
+            session: PhoneSession {
+                id: saved.id(),
+                desktop: saved.name.clone(),
+                host: false,
+                commands: vec![],
+                os: String::new(),
+                home: String::new(),
+            },
+            channels: Channels::default(),
+            next_channel: AtomicU64::new(1),
+        }));
+        let request = peer.request::<_, Value>("invoke", json!({}), None);
+        tokio::pin!(request);
+        tokio::select! {
+            _ = &mut request => panic!("server hasn't replied"),
+            streams = server_link.accept_bi() => {
+                let _streams = streams.unwrap();
+                phone.disconnect();
+                assert!(phone.current().is_none());
+                assert!(phone.desktop(&saved.id()).is_some());
+                assert!(tokio::time::timeout(Duration::from_secs(2), request).await.unwrap().is_err());
+            }
+        }
     }
 
     #[tokio::test]

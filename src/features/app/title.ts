@@ -35,9 +35,10 @@ export function installWindowTitle(): () => void {
     const { project, settings } = useProject.getState();
     const fullPath = settings?.appearance?.fullPathInTitle === true;
     const host = useRemote.getState().session?.host ?? null;
+    const active = useEditorRegistry.getState().active;
     const title = windowTitle(
       project?.displayName || project?.name,
-      useEditorRegistry.getState().active?.ctx.path,
+      active?.tabPath ?? active?.ctx.path,
       fullPath,
       host,
     );

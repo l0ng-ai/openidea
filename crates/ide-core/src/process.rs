@@ -1063,7 +1063,7 @@ fn child_env_changes(dir: Option<&Path>) -> Vec<(OsString, Option<OsString>)> {
 }
 
 /// Whether two variable names are the same variable: Windows ignores case (`Path` is `PATH`).
-fn same_key(a: &OsStr, b: &OsStr) -> bool {
+pub(crate) fn same_key(a: &OsStr, b: &OsStr) -> bool {
     if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
 }
 
