@@ -112,15 +112,26 @@ pub fn coreclr_editor(cwd: &std::path::Path) -> IdeResult<Vec<AttachableProcess>
     coreclr_editor_if(cwd, is_unity_editor)
 }
 
-/// A crashed Editor leaves `EditorInstance.json` behind and Windows soon reuses its process id.
+/// A crashed Editor leaves `EditorInstance.json` behind, and its process id can be reused.
+#[cfg(windows)]
 fn is_unity_editor(pid: u32) -> bool {
-    #[cfg(windows)]
     match editor_process_ids() {
-        Ok(editors) => return editors.contains(&pid),
-        Err(error) => tracing::warn!(%error, "Unity process filtering failed; trusting EditorInstance.json"),
+        Ok(editors) => editors.contains(&pid),
+        Err(error) => {
+            tracing::warn!(%error, "Unity process filtering failed; trusting EditorInstance.json");
+            true
+        }
     }
-    let _ = pid;
-    true
+}
+
+/// A crashed Editor leaves `EditorInstance.json` behind, and its process id can be reused.
+#[cfg(unix)]
+fn is_unity_editor(pid: u32) -> bool {
+    #[cfg(target_os = "macos")]
+    let exe = crate::attach::exe_path(pid).map(PathBuf::from);
+    #[cfg(not(target_os = "macos"))]
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    exe.is_some_and(|path| path.file_name().is_some_and(|name| name == "Unity"))
 }
 
 fn coreclr_editor_if(cwd: &std::path::Path, is_editor: impl Fn(u32) -> bool) -> IdeResult<Vec<AttachableProcess>> {
@@ -240,7 +251,6 @@ mod tests {
         .unwrap();
         // The test process is alive but is not Unity: its id stands for a reused one.
         assert!(coreclr_editor_if(root, |_| false).unwrap().is_empty());
-        #[cfg(windows)]
         assert!(coreclr_editor(root).unwrap().is_empty());
 
         let rows = coreclr_editor_if(root, |_| true).unwrap();
