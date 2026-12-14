@@ -25,16 +25,36 @@ pub fn configure_inlay_hints(cfg: &mut LanguageServerConfig, settings: &Settings
         return;
     }
     let inlay = &settings.editor.inlay;
-    let option = |on: bool| json!({ "enable": on });
+    // Metals picks the kebab-case section first and accepts either spelling of
+    // each kind. Fill defaults under the existing keys to avoid shadowing overrides.
+    let metals = cfg.settings.as_ref().and_then(|own| own.get("metals"));
+    let section = if metals.is_some_and(|m| m.get("inlay-hints").is_none() && m.get("inlayHints").is_some()) {
+        "inlayHints"
+    } else {
+        "inlay-hints"
+    };
+    let own_hints = metals.and_then(|m| m.get(section)).and_then(Value::as_object);
     let mut hints = serde_json::Map::new();
+    let mut option = |key: &str, on: bool| {
+        let mut camel = String::new();
+        let mut upper = false;
+        for ch in key.chars() {
+            if ch != '-' {
+                camel.push(if upper { ch.to_ascii_uppercase() } else { ch });
+            }
+            upper = ch == '-';
+        }
+        let name = if own_hints.is_some_and(|m| m.contains_key(&camel)) { camel } else { key.into() };
+        hints.insert(name, json!({ "enable": on }));
+    };
     for key in TYPE_HINTS {
-        hints.insert(key.into(), option(inlay.types));
+        option(key, inlay.types);
     }
     for key in PARAMETER_HINTS {
-        hints.insert(key.into(), option(inlay.parameters));
+        option(key, inlay.parameters);
     }
-    hints.insert("closing-labels".into(), option(inlay.closing_labels));
-    let mut merged = json!({ "metals": { "inlay-hints": Value::Object(hints) } });
+    option("closing-labels", inlay.closing_labels);
+    let mut merged = json!({ "metals": { (section): Value::Object(hints) } });
     if let Some(own) = cfg.settings.take() {
         ide_sdk::apply::merge(&mut merged, own);
     }
@@ -98,6 +118,28 @@ mod tests {
         cfg.settings = Some(own);
         configure_inlay_hints(&mut cfg, &Settings::default());
         assert_eq!(cfg.settings.unwrap()["metals"]["x"], 1);
+    }
+
+    #[test]
+    fn camel_case_overrides_survive_both_server_steps() {
+        for section in ["inlayHints", "inlay-hints"] {
+            let mut cfg = server("metals");
+            cfg.settings = Some(json!({"metals": { (section): {
+                "inferredTypes": {"enable": false}, "implicit-arguments": {"enable": false}
+            }}}));
+            let settings = Settings::default();
+            crate::ts_code_style::configure_inlay_hints(&mut cfg, &settings);
+            configure_inlay_hints(&mut cfg, &settings);
+            let merged = cfg.settings.unwrap();
+            let metals = &merged["metals"];
+            assert_eq!(metals.as_object().unwrap().len(), 1);
+            let hints = &metals[section];
+            assert_eq!(hints["inferredTypes"]["enable"], false);
+            assert!(hints.get("inferred-types").is_none());
+            assert_eq!(hints["implicit-arguments"]["enable"], false);
+            assert_eq!(hints["closing-labels"]["enable"], true);
+            assert!(merged.get("typescript").is_none());
+        }
     }
 
     #[test]
