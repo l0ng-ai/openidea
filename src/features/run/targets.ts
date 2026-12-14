@@ -6,6 +6,7 @@
  * Line-based regex detection (cheap, no parser), plus the run configuration for
  * one target derived from the project's detected test configurations.
  */
+import { inTripleQuotes, pythonTargets } from "./pythonTargets";
 import { goTargets } from "./goTargets";
 import { csharpTargets } from "./csharpTargets";
 import { formatArgs } from "./configs";
@@ -222,43 +223,6 @@ function pestTargets(lines: string[]): RunTarget[] {
   return out;
 }
 
-function pythonTargets(lines: string[]): RunTarget[] {
-  const out: RunTarget[] = [];
-  const classes: Array<{ indent: number; name: string; test: boolean; unittest: boolean }> = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (!line.trim() || /^\s*#/.test(line)) continue;
-    const indent = indentOf(line);
-    while (classes.length && classes[classes.length - 1]!.indent >= indent) classes.pop();
-    const cls = /^\s*class\s+(\w+)\s*(?:\(([^)]*))?/.exec(line);
-    if (cls) {
-      // pytest collects `Test*` classes; unittest (and Django) any `TestCase` subclass.
-      const unittest = /TestCase\b/.test(cls[2] ?? "");
-      const test = (/^Test/.test(cls[1]!) || unittest) && classes.every((c) => c.test);
-      classes.push({ indent, name: cls[1]!, test, unittest });
-      if (test)
-        out.push({
-          line: i,
-          kind: "suite",
-          name: cls[1]!,
-          path: classes.map((c) => c.name),
-          ...(unittest ? { unittest } : {}),
-        });
-      continue;
-    }
-    const def = /^\s*(?:async\s+)?def\s+(test\w*)\s*\(/.exec(line);
-    if (def && classes.every((c) => c.test)) {
-      const path = [...classes.map((c) => c.name), def[1]!];
-      const unittest = classes.length > 0 && classes[classes.length - 1]!.unittest;
-      out.push({ line: i, kind: "test", name: path.join("."), path, ...(unittest ? { unittest } : {}) });
-      continue;
-    }
-    if (indent === 0 && /^if\s+__name__\s*==\s*['"]__main__['"]\s*:/.test(line))
-      out.push({ line: i, kind: "main", name: "main", path: [] });
-  }
-  return out;
-}
-
 /** Whether the docstring starting at or after line `from` holds `>>>` examples. */
 function docstringHasExamples(lines: readonly string[], from: number): boolean {
   let i = from;
@@ -272,17 +236,6 @@ function docstringHasExamples(lines: readonly string[], from: number): boolean {
     if (body.includes(quote)) return false;
   }
   return false;
-}
-
-/** Whether each line starts inside a triple-quoted string. */
-function inTripleQuotes(lines: readonly string[]): boolean[] {
-  let open: string | null = null;
-  return lines.map((line) => {
-    const inside = open !== null;
-    // Only triple quotes are tracked; one in a one-line string or a comment throws it off.
-    for (const [quote] of line.matchAll(/"""|'''/g)) open = open === null ? quote : open === quote ? null : open;
-    return inside;
-  });
 }
 
 /** The line after a `def` / `class` header at `from` (which may span lines), or -1 when its body is on the header's line. */
@@ -305,12 +258,11 @@ function bodyLine(lines: readonly string[], from: number): number {
  * Docstrings with `>>>` examples, as doctest finds them: the module's, and those of classes and
  * functions at module level or in classes (not in functions). The path is the qualified name.
  */
-function pythonDoctestTargets(lines: string[]): RunTarget[] {
+function pythonDoctestTargets(lines: string[], strings = inTripleQuotes(lines)): RunTarget[] {
   const out: RunTarget[] = [];
   const first = lines.findIndex((l) => l.trim() && !/^\s*#/.test(l));
   if (first >= 0 && docstringHasExamples(lines, first))
     out.push({ line: first, kind: "suite", name: "module", path: [], doctest: true });
-  const strings = inTripleQuotes(lines);
   const scopes: Array<{ indent: number; name: string; cls: boolean }> = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -603,15 +555,13 @@ export function specsInSpecDirectory(configs: readonly RunConfig[]): boolean {
 }
 
 /**
- * Run targets of a file (relative path picks the language). `django`: a Django project, where
- * `tests.py` (Django's default test module) holds tests too. `testDirectory`: JS files in `test/`
+ * Run targets of a file (relative path picks the language). `testDirectory`: JS files in `test/`
  * hold tests whatever their name (`testsInTestDirectory`); `specDirectory`: the same for `spec/`
  * (`specsInSpecDirectory`).
  */
 export function detectRunTargets(
   text: string,
   relPath: string,
-  django = false,
   testDirectory = false,
   specDirectory = false,
   cargoRoots: readonly string[] = [],
@@ -631,15 +581,11 @@ export function detectRunTargets(
         ? jsTargets(lines)
         : [];
     case "python": {
-      const targets = pythonTargets(lines).filter(
-        (t) =>
-          t.kind === "main" ||
-          /(^|\/)(test_[^/]*|[^/]*_test)\.py$|(^|\/)tests?\//.test(relPath) ||
-          (django && /(^|\/)tests\.py$/.test(relPath)),
-      );
+      const strings = inTripleQuotes(lines);
+      const targets = pythonTargets(lines, strings);
       // Docstring examples in any module; a line that is a test already keeps its test.
       const module = (relPath.split("/").pop() ?? relPath).replace(/\.py$/, "");
-      const doctests = pythonDoctestTargets(lines)
+      const doctests = pythonDoctestTargets(lines, strings)
         .filter((d) => !targets.some((t) => t.line === d.line))
         .map((d) => (d.path.length ? d : { ...d, name: module }));
       return [...targets, ...doctests].sort((a, b) => a.line - b.line);
