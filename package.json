@@ -100,7 +100,7 @@
     "@xterm/xterm": "6.1.0-beta.338",
     "anser": "^2.3.5",
     "clsx": "^2.1.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "elkjs": "0.9.3",
     "emmet": "2.4.11",
     "immer": "^11.1.21",
