@@ -340,6 +340,8 @@ function ServerChoice({
   const enabled = names.filter((n) => servers[n]?.enabled !== false);
   const value = serverChoiceValue(names, servers);
   const running = runningServer(members, enabled);
+  const missing = members.find((t) => t.name === value && t.status === "missing");
+  const warningId = useId();
   const choose = (choice: string) => {
     for (const { name, enabled: on } of serverChoiceToggles(names, choice)) setServerEnabled(form, name, on);
   };
@@ -376,6 +378,7 @@ function ServerChoice({
               table.onSelect(t.name);
             }}
             aria-label={tx`Use only ${t.displayName}`}
+            aria-describedby={t === missing ? warningId : undefined}
           />
         )}
         trailing={(t) =>
@@ -384,13 +387,13 @@ function ServerChoice({
               <T>In use</T>
             </span>
           ) : (
-            value === t.name &&
-            t.status === "missing" && (
+            t === missing && (
               <span
-                className={clsx(styles.tag, styles.warnTag)}
-                title={(t.installHint ?? t.unavailableReason) ? tx((t.installHint ?? t.unavailableReason)!) : undefined}
+                id={warningId}
+                className={styles.warnTag}
+                title={tx(t.installHint ?? t.unavailableReason ?? undefined)}
               >
-                <T>Not installed — no server will run</T>
+                <T>No server in this group will run</T>
               </span>
             )
           )

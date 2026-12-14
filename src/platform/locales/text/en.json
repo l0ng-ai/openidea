@@ -1,6 +1,9 @@
 {
   "Alphabetically": "Alphabetically",
-  "Not installed — no server will run": "Not installed — no server will run",
+  "No server in this group will run": "No server in this group will run",
+  "Install PHPantom in Settings › Languages & Frameworks › Language Servers": "Install PHPantom in Settings › Languages & Frameworks › Language Servers",
+  "Install Phpactor in Settings › Languages & Frameworks › Language Servers (it runs on PHP)": "Install Phpactor in Settings › Languages & Frameworks › Language Servers (it runs on PHP)",
+  "Install Phoxite in Settings › Languages & Frameworks › Language Servers": "Install Phoxite in Settings › Languages & Frameworks › Language Servers",
   "Fields": "Fields",
   "Inherited": "Inherited",
   "Show": "Show",
