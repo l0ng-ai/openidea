@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AiModel, AiService, AiProtocol, AiSelection } from "@/bindings";
 import { tx } from "@/platform/i18n";
-import { Button, Checkbox, Dialog, EditableCombo, IconButton, Input, SearchField, Select, T } from "@/ui";
+import { Button, Checkbox, Dialog, EditableCombo, EmptyState, IconButton, Input, SearchField, Select, T } from "@/ui";
 import { useSettingsPageFocus } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { modelServices, protocolLabels, useModelServices } from "@/workbench/modelServices";
@@ -118,11 +118,22 @@ export function ModelServicesPage() {
     if (focus) consume();
   }, [focus, consume]);
   useEffect(() => {
+    if (field.unsupported) return;
     void tauriCommands.providers().then(
       (agents) => setNames(Object.fromEntries(agents.map((a) => ["agent/" + a.id, a.name]))),
       () => {},
     );
-  }, []);
+  }, [field.unsupported]);
+  if (field.unsupported)
+    return (
+      <EmptyState>
+        {field.unsupported === "desktop" ? (
+          <T>Update OpenIDEA on the paired computer to manage providers.</T>
+        ) : (
+          <T>Update the remote OpenIDEA server to manage providers.</T>
+        )}
+      </EmptyState>
+    );
   if (field.error)
     return (
       <p role="alert">

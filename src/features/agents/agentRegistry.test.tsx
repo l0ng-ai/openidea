@@ -14,6 +14,8 @@ import type {
 import { IpcError, commands as ipcCommands } from "@/platform/ipc";
 import * as openUrlMod from "@/platform/openUrl";
 import { disableRemote, enableRemote } from "@/platform/remote";
+import { usePairedHost } from "@/platform/hostCommands";
+import { ModelServicesPage } from "./ModelServicesPage";
 import { setLocale, tx } from "@/platform/i18n";
 import { iconMarkup } from "@/ui/icons";
 import { MessagesHost } from "@/workbench/messages";
@@ -478,6 +480,53 @@ const claudeProvider = (command: string): AgentProvider => ({
   config: [],
   commands: [],
   source: { kind: "builtin" },
+});
+
+describe("Providers on the phone", () => {
+  function Providers() {
+    const form = useSettingsFormFor("agents.modelServices", "global");
+    return (
+      <SettingsFormContext.Provider value={form}>
+        <ModelServicesPage />
+      </SettingsFormContext.Provider>
+    );
+  }
+
+  afterEach(() => {
+    usePairedHost.setState(null, true);
+    vi.restoreAllMocks();
+  });
+
+  it.each([true, false])("identifies the host to update and loads after reconnect (direct: %s)", async (host) => {
+    const load = vi.spyOn(ipcCommands, "agentModelServices").mockResolvedValue({
+      status: "ok",
+      data: { revision: "r", services: [], bindings: {} },
+    });
+    vi.spyOn(ipcCommands, "agentProviders").mockResolvedValue({ status: "ok", data: [] });
+    usePairedHost.setState({ host, commands: ["agent_providers"] }, true);
+    render(<Providers />);
+    expect(
+      screen.getByText(host ? /Update the remote OpenIDEA server/ : /Update OpenIDEA on the paired computer/),
+    ).toBeVisible();
+    expect(load).not.toHaveBeenCalled();
+
+    act(() =>
+      usePairedHost.setState(
+        {
+          host,
+          commands: [
+            "agent_model_services",
+            "agent_set_model_services",
+            "agent_test_model_service",
+            "agent_test_model",
+          ],
+        },
+        true,
+      ),
+    );
+    expect(await screen.findByText("No providers")).toBeVisible();
+    expect(load).toHaveBeenCalledOnce();
+  });
 });
 
 describe("Built-in executable overrides", () => {

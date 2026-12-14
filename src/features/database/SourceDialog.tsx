@@ -29,6 +29,8 @@ import { executeAction } from "@/platform/actions";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import { tx, txPart, useTx, useTxTemplate } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
+import { hostSupports } from "@/platform/hostCommands";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { hostOs, useRemote } from "@/platform/remote";
 import { sshLabel as configLabel } from "@/platform/remoteSettings";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
@@ -657,7 +659,8 @@ export function SourceDialog({
   const oracle = s.driver === "oracle";
   const snowflake = s.driver === "snowflake";
   // Same drivers an SSH tunnel carries: a helper such as `kubectl port-forward` forwards a TCP port.
-  const externalAvailable = !sqlite && !snowflake && !jdbc && isTauri() && !remote && !s.pluginOwner;
+  const externalAvailable =
+    !sqlite && !snowflake && !jdbc && isTauri() && !remote && !hasMachineRoute() && !s.pluginOwner;
   const sf: DbSnowflake = { ...blankSnowflake(), ...s.snowflake };
   const urlOnly = !sqlite && !jdbc && !!s.urlOnly;
   const parsedUrl = urlOnly ? parseSourceUrl(s.url ?? "") : null;
@@ -1022,6 +1025,8 @@ export function SourceDialog({
     try {
       const source = { ...draft, properties: draft.properties?.filter((p) => p.name?.trim()) ?? [] };
       // An older host can discard DuckLake settings when saving a regular source.
+      if (source.duckLake && !hostSupports("db_approve_ducklake_source"))
+        throw new Error(tx("Update the remote OpenIDEA server to save DuckLake data sources."));
       if (source.duckLake) await call(commands.dbApproveDucklakeSource(source));
       else if (jdbc && !source.global) await call(commands.dbApproveJdbcSource(source));
       if (source.externalTunnel) await call(commands.dbApproveExternalTunnel(source));

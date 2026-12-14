@@ -23,7 +23,7 @@ export function ModelServiceRow({
   const api = backend.modelServices;
   const supported = protocols[agent.base ?? agent.id];
   const field = useModelServices(supported ? api : undefined, refresh);
-  if (!api || !supported) return null;
+  if (!api || !supported || field.unsupported) return null;
   if (field.error)
     return (
       <Row label={<T>Provider</T>}>

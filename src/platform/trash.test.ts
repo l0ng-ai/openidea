@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { usePairedHost } from "./hostCommands";
 import { useRemote } from "./remote";
 import { hostTrash } from "./trash";
 
@@ -15,6 +16,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 afterEach(() => {
   useRemote.setState({ session: null });
+  usePairedHost.setState(null, true);
   fsHasTrash.mockReset();
 });
 
@@ -35,5 +37,13 @@ it("is unknown when an older server lacks the command, and asks again later", as
   fsHasTrash.mockRejectedValueOnce(new Error("unknown command"));
   expect(await hostTrash()).toBe("unknown");
   fsHasTrash.mockResolvedValue(true);
+  expect(await hostTrash()).toBe("trash");
+});
+
+it("checks Trash again when the phone switches from a direct host to a desktop", async () => {
+  fsHasTrash.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  usePairedHost.setState({ host: true, commands: ["fs_has_trash"] }, true);
+  expect(await hostTrash()).toBe("none");
+  usePairedHost.setState({ host: false, commands: ["fs_has_trash"] }, true);
   expect(await hostTrash()).toBe("trash");
 });

@@ -13777,6 +13777,8 @@
   "Select an available model to optimize the prompt": "请选择可用的模型以优化提示词",
   "The rewrite changed a reference, command or image placeholder.": "改写后的内容更改了引用、命令或图片占位符。",
   "Provider": "模型提供商",
+  "Update OpenIDEA on the paired computer to manage providers.": "请更新已配对电脑上的 OpenIDEA，以管理模型提供商。",
+  "Update the remote OpenIDEA server to manage providers.": "请更新远程 OpenIDEA 服务器，以管理模型提供商。",
   "Could not load providers.": "无法加载模型提供商。",
   "Remove Provider": "移除模型提供商",
   "Use agent settings": "使用智能体自身设置",

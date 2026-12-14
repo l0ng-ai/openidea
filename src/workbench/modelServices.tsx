@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AiCatalog, AiModel, AiService, AiProtocol, AiSelection } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
+import { usePairedHost } from "@/platform/hostCommands";
 import { Select } from "@/ui";
 import { useSettingsForm } from "./contributions/settings";
 
@@ -27,7 +28,17 @@ export const protocolLabels: Record<AiProtocol, string> = {
   gemini: "Gemini",
 };
 
-export function useModelServices(api: ModelServicesApi | undefined, refresh?: () => Promise<void>) {
+const providerCommands = [
+  "agent_model_services",
+  "agent_set_model_services",
+  "agent_test_model_service",
+  "agent_test_model",
+];
+
+export function useModelServices(backend: ModelServicesApi | undefined, refresh?: () => Promise<void>) {
+  const paired = usePairedHost();
+  const unsupported = paired && !providerCommands.every((cmd) => paired.commands.includes(cmd));
+  const api = unsupported ? undefined : backend;
   const [base, setBase] = useState<AiCatalog | null>(null);
   const [error, setError] = useState(false);
   const form = useSettingsForm();
@@ -47,7 +58,10 @@ export function useModelServices(api: ModelServicesApi | undefined, refresh?: ()
     let live = true;
     api.load().then(
       (data) => {
-        if (live) setBase(data);
+        if (live) {
+          setError(false);
+          setBase(data);
+        }
       },
       () => {
         if (live) setError(true);
@@ -57,7 +71,7 @@ export function useModelServices(api: ModelServicesApi | undefined, refresh?: ()
       live = false;
     };
   }, [api]);
-  return { ...field, error };
+  return { ...field, error, unsupported: unsupported ? (paired.host ? "server" : "desktop") : null };
 }
 
 export function compatibleServices(catalog: AiCatalog, protocols: AiProtocol[]) {

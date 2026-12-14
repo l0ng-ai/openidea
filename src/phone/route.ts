@@ -6,6 +6,7 @@
 import { Channel, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import { invokeRuntime, setInvokeRoute, setMachineRoute, type InvokeRoute } from "@/platform/tauriCore";
 import type { ChannelFrame, ProjectInfo } from "@/platform/ipc";
+import { usePairedHost } from "@/platform/hostCommands";
 import { encodeArgs } from "@/platform/remote";
 import { setRemoteUserFonts, uiIconFaces } from "@/platform/fonts";
 import { loadSystemFonts, resetSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
@@ -47,14 +48,13 @@ function runsOnPhone(cmd: string): boolean {
 }
 
 let served = new Set<string>();
-let activeSession: PhoneSession | undefined;
 let lastFontSession: { id: string; userFonts: boolean } | undefined;
 let closing = new Set<Promise<unknown>>();
 
 /** Stop routing immediately. Never wait for a round trip to leave an offline project. */
 export function phoneDisconnect() {
-  activeSession = undefined;
   served.clear();
+  usePairedHost.setState(null, true);
   setRemoteUserFonts(false);
   return invokeRuntime<null>("phone_disconnect");
 }
@@ -70,14 +70,14 @@ export function phoneServes(command: string): boolean {
 }
 
 async function desktopInvoke(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<unknown> {
-  const session = activeSession;
+  const session = usePairedHost.getState();
   const { json, channels } = encodeArgs(args);
   const onChannel = new Channel<ChannelFrame>();
   onChannel.onmessage = (frame) => {
-    if (session === activeSession) channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
+    if (session === usePairedHost.getState()) channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
   };
   const result = await invokeRuntime<string>("remote_invoke", { cmd, args: json, onChannel }, options);
-  if (session !== activeSession) throw { kind: "cancelled", message: tx("Server disconnected"), data: null };
+  if (session !== usePairedHost.getState()) throw { kind: "cancelled", message: tx("Server disconnected"), data: null };
   return JSON.parse(result);
 }
 
@@ -86,7 +86,6 @@ const discoveryCommands = new Set(["find_files", "find_files_named", "run_config
 
 /** Sends this window's commands to the desktop of `session` from now on. */
 export function routeToDesktop(session: PhoneSession) {
-  activeSession = session;
   closing = new Set();
   served = new Set(session.commands);
   const userFonts = served.has("user_font_data");
@@ -109,7 +108,7 @@ export function routeToDesktop(session: PhoneSession) {
       // Project listeners all run synchronously. Let the subscription start even if its listener runs last.
       return Promise.resolve().then(async () => {
         await subscription;
-        if (version !== projectVersion || activeSession !== session)
+        if (version !== projectVersion || usePairedHost.getState() !== session)
           throw { kind: "cancelled", message: "Project changed", data: null };
         return desktopInvoke(cmd, args, options);
       });
@@ -120,7 +119,7 @@ export function routeToDesktop(session: PhoneSession) {
       if (!closing.size) return open();
       const version = projectVersion;
       return Promise.allSettled(closing).then(() => {
-        if (version !== projectVersion || activeSession !== session)
+        if (version !== projectVersion || usePairedHost.getState() !== session)
           throw { kind: "cancelled", message: "Project changed", data: null };
         return open();
       });
@@ -136,13 +135,14 @@ export function routeToDesktop(session: PhoneSession) {
   // The phone's own backend only pairs and forwards: "this machine" is the desktop too.
   setInvokeRoute(route);
   setMachineRoute(route);
+  usePairedHost.setState(session, true);
   // The phone reuses its workbench, so startup font discovery only runs on the first desktop.
   if (switched || useSystemFontStore.getState().status === "error") {
     resetSystemFonts();
     document.documentElement.style.removeProperty("--font-icons");
     if (served.has("system_font_families")) {
       void loadSystemFonts().then(() => {
-        if (activeSession !== session || !userFonts) return;
+        if (usePairedHost.getState() !== session || !userFonts) return;
         const faces = uiIconFaces();
         if (faces.length) document.documentElement.style.setProperty("--font-icons", faces.join(", "));
       });
