@@ -95,7 +95,7 @@ Each application module of the last Gradle sync gets an **Android App** run conf
 | Launch flags  | Added to `am start`                                                                       |
 | Install flags | `adb install` options; `-r -t` by default, `-d` allows a downgrade                        |
 
-When the installed app's signature or version blocks the install, the notification offers **Uninstall and Run…**, which deletes the app's data on the device after you confirm. After a start, **Show Logcat** opens Logcat filtered to `package:mine`.
+When the installed app's signature or version blocks the install, the notification offers **Uninstall and Run…**, which deletes the app's data on the device after you confirm. After a start, **Show Logcat** opens Logcat filtered to `package:mine`. Errors from AAPT2, manifest merging, KSP/KAPT and R8/D8 appear in the **Problems** tool window and link back to their source files.
 
 ### Debug
 
