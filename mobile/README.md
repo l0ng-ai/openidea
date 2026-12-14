@@ -27,6 +27,8 @@ On the desktop, run **Pair Mobile Device…**, select **Copy Pairing Code**, and
 
 The desktop, phone and `openidea-server` share the endpoint builder in `crates/ide-pair`. It adds the OpenIDEA relay in China to iroh's production relays. Each endpoint measures the candidates and chooses a home relay. Direct connections and n0 address lookup remain enabled. The phone's link indicator shows the active path type and round-trip time.
 
+The relay is configurable: Settings › Tools › Mobile Pairing lists the relay URLs (`[mobile] relayUrls` in `settings.toml`, comma-separated), defaulting to `https://122.51.164.233` — point it at your own relay to cut latency, or when the built-in one is unreachable. `openidea-server` reads the same setting from its config directory; the phone reads its own `relays.json` (a JSON array of the same URLs) from its app data directory, falling back to the built-in relay without one. Invalid URLs are skipped with a warning, and a change takes effect on restart. When the desktop pairs over a different relay, the pairing ticket carries it, so the phone reaches the desktop without extra configuration.
+
 ## Releasing
 
 `.github/workflows/mobile.yml` builds both platforms at the workspace version. Push a `mobile-v<version>` tag on a commit with that version: the iOS build goes to TestFlight and a signed arm64 APK goes to a draft `mobile-v<version>` release. A manual run of the workflow builds and signs both without uploading. Pull requests that touch the phone app build both unsigned.

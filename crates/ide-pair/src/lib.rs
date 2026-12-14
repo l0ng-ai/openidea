@@ -175,30 +175,51 @@ pub fn load_or_create_key(file: &Path) -> std::io::Result<SecretKey> {
     Ok(key)
 }
 
-const OPENIDEA_RELAY: &str = "https://122.51.164.233";
+/// The default pairing relay (`https://122.51.164.233`): also the default value of the
+/// `mobile.relayUrls` setting, so an unconfigured setup pairs through it.
+pub const OPENIDEA_RELAY: &str = "https://122.51.164.233";
 
-fn pairing_relays(mode: RelayMode) -> RelayMode {
+/// Parses the configured relay URLs (`Tools › Mobile Pairing`, separated by commas or
+/// whitespace); invalid ones are skipped with a warning so one bad URL cannot take pairing down.
+pub fn parse_relays(value: &str) -> Vec<RelayUrl> {
+    value
+        .split([',', ' ', '\t', '\n', '\r'])
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .filter_map(|url| match url.parse::<RelayUrl>() {
+            Ok(url) => Some(url),
+            Err(e) => {
+                tracing::warn!("ignoring invalid pairing relay {url:?}: {e}");
+                None
+            }
+        })
+        .collect()
+}
+
+fn pairing_relays(mode: RelayMode, configured: &[RelayUrl]) -> RelayMode {
     if mode != RelayMode::Default {
         return mode;
     }
     let map = mode.relay_map();
-    let url: RelayUrl = OPENIDEA_RELAY.parse().expect("OpenIDEA relay URL");
-    map.insert(url.clone(), Arc::new(url.into()));
+    for url in configured {
+        map.insert(url.clone(), Arc::new(url.clone().into()));
+    }
     RelayMode::Custom(map)
 }
 
-/// Shared by desktops, remote hosts and phones. Keep n0 address lookup and let
-/// iroh measure the OpenIDEA relay alongside the default production relays.
-pub fn endpoint_builder(key: SecretKey) -> iroh::endpoint::Builder {
+/// Shared by desktops, remote hosts and phones. Keep n0 address lookup and let iroh measure the
+/// configured relays alongside the default production relays.
+pub fn endpoint_builder(key: SecretKey, relays: &[RelayUrl]) -> iroh::endpoint::Builder {
     Endpoint::builder(iroh::endpoint::presets::N0)
         .secret_key(key)
-        .relay_mode(pairing_relays(iroh::endpoint::default_relay_mode()))
+        .relay_mode(pairing_relays(iroh::endpoint::default_relay_mode(), relays))
 }
 
-/// The desktop's endpoint: its key from `key_file`, accepting phones.
-pub async fn bind_desktop(key_file: &Path) -> Result<Endpoint, PairError> {
+/// The desktop's endpoint: its key from `key_file`, accepting phones over the configured
+/// `relays` (the setting's value, whose default is [`OPENIDEA_RELAY`]).
+pub async fn bind_desktop(key_file: &Path, relays: &[RelayUrl]) -> Result<Endpoint, PairError> {
     let key = load_or_create_key(key_file)?;
-    let builder = || endpoint_builder(key.clone()).alpns(vec![ALPN.to_vec()]);
+    let builder = || endpoint_builder(key.clone(), relays).alpns(vec![ALPN.to_vec()]);
     // Keep direct LAN addresses usable across desktop restarts, even when the relay is offline.
     let port_file = key_file.with_extension("ports.json");
     let saved: Vec<SocketAddr> =
