@@ -661,9 +661,7 @@ export function BranchesPanel() {
             const items =
               repo && repo !== currentRepository
                 ? menu.flatMap((item) =>
-                    n?.branch &&
-                    "label" in item &&
-                    (item.label === "Delete" || item.label === "Update Selected" || item.label === "Copy Branch Name")
+                    n?.branch && "label" in item && (item.label === "Delete" || item.label === "Update Selected")
                       ? [item]
                       : inRepo(repo, [item]),
                   )

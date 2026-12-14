@@ -34,11 +34,14 @@ import { tx } from "@/platform/i18n";
 
 type Run = (fn: () => unknown) => () => void;
 
-function copyBranchNameItem(names: string | readonly string[], run: Run): MenuItem {
+function copyBranchNameItem(name: string, selected: readonly BranchUpdateTarget[], done: () => void): MenuItem {
+  const names = selected.flatMap(({ branch }) => (branch ? [branch.name] : []));
   return {
+    kind: "action",
+    action: "vcs.copySelectedBranchName",
     label: "Copy Branch Name",
-    icon: "copy",
-    run: run(() => executeAction("vcs.copySelectedBranchName", names)),
+    arg: names.length ? names : name,
+    before: done,
   };
 }
 
@@ -182,7 +185,7 @@ export function branchMenu(
       ...trackedActions,
       { kind: "separator" },
       { label: "Rename…", run: run(() => renameBranch(b)) },
-      copyBranchNameItem(b.name, run),
+      copyBranchNameItem(b.name, selected, done),
       favoriteItem,
       history,
       ...extensionItems,
@@ -238,7 +241,7 @@ export function branchMenu(
   items.push(
     { kind: "separator" },
     ...(b.remote ? [] : [{ label: "Rename…", run: run(() => renameBranch(b)) }]),
-    copyBranchNameItem(selected.length ? selected.flatMap((s) => (s.branch ? [s.branch.name] : [])) : b.name, run),
+    copyBranchNameItem(b.name, selected, done),
     favoriteItem,
     {
       label: "Delete",
@@ -328,6 +331,7 @@ export function commonBranchMenu(
   current: string | null = null,
   done: () => void = () => {},
   checkedOutInWorktree = false,
+  selected: readonly BranchUpdateTarget[] = [],
 ): MenuItem[] {
   // A Git branch: a working copy among the roots takes no part.
   const roots = all.filter((root) => vcsKindOf(root) === "git");
@@ -362,7 +366,7 @@ export function commonBranchMenu(
       pushBranchItem(b.name, run, roots),
       { kind: "separator" },
       rename,
-      copyBranchNameItem(b.name, run),
+      copyBranchNameItem(b.name, selected, done),
       ...extensionItems,
     ];
   const { heads } = useVcs.getState();
@@ -429,7 +433,7 @@ export function commonBranchMenu(
       pushBranchItem(b.name, run, roots),
       { kind: "separator" },
       rename,
-      copyBranchNameItem(b.name, run),
+      copyBranchNameItem(b.name, selected, done),
       {
         label: "Delete",
         danger: true,
@@ -442,7 +446,7 @@ export function commonBranchMenu(
       { kind: "separator" },
       ...pullBranchItems(b.name, current, run, roots),
       { kind: "separator" },
-      copyBranchNameItem(b.name, run),
+      copyBranchNameItem(b.name, selected, done),
       {
         label: "Delete",
         danger: true,
@@ -461,10 +465,8 @@ export function inRepo(root: string, items: MenuItem[]): MenuItem[] {
     });
   return items.map((item): MenuItem => {
     if (item.kind === "separator" || item.kind === "header") return item;
-    // Copying a branch name needs only the name string and must not switch repository focus.
-    if ("label" in item && item.label === "Copy Branch Name") return item;
     if (item.kind === "action") {
-      if (isGitActionArgument(item.arg)) return item;
+      if (item.action === "vcs.copySelectedBranchName" || isGitActionArgument(item.arg)) return item;
       return {
         label: item.label ?? item.action,
         icon: item.icon ?? undefined,
@@ -501,7 +503,7 @@ export function mergedBranchMenu(
     void fn();
   };
   const several = new Set(selected.map((t) => t.branch?.name)).size > 1;
-  const own = commonBranchMenu(common, roots, current, done, checkedOutInWorktree).filter(
+  const own = commonBranchMenu(common, roots, current, done, checkedOutInWorktree, selected).filter(
     (item) =>
       !several || item.kind === "action" || !("label" in item) || (item.label !== "Update" && item.label !== "Delete"),
   );

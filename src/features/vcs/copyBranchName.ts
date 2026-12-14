@@ -37,6 +37,7 @@ export const copyBranchNameActions: Action[] = [
   },
   {
     id: "vcs.copySelectedBranchName",
+    hidden: true,
     title: "Copy Branch Name",
     category: "Git",
     icon: "copy",
