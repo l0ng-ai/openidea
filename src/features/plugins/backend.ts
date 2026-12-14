@@ -42,7 +42,7 @@ import type {
   Viewport,
   WorkbenchEvent,
 } from "@/bindings";
-import { toBase64 } from "@/platform/base64";
+import { fromBase64, toBase64 } from "@/platform/base64";
 import { choosePath } from "@/platform/choosePath";
 import { tx } from "@/platform/i18n";
 import { useRemote } from "@/platform/remote";
@@ -230,13 +230,6 @@ export interface FileFilter {
  * custom schemes (WebView2 maps them onto `http://<scheme>.localhost`).
  */
 export const webSchemeUrl = sandboxFrameUrl;
-
-function fromBase64(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
-}
 
 let windowEventChain: Promise<void> = Promise.resolve();
 

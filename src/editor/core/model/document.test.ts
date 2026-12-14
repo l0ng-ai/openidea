@@ -67,6 +67,29 @@ function setup(files: Record<string, string>, settings = {}) {
 afterEach(() => useDocMeta.setState({}, true));
 
 describe("DocumentManager + slots", () => {
+  it("keeps a mounted editor and its offline typing when a host assigns a new document id", async () => {
+    const { manager, backend, frame } = setup({ "/p/a.txt": "abc" });
+    const model = await manager.acquire("/p/a.txt");
+    const slot = new EditorSlot(model, "t1", host);
+    try {
+      const original = model.doc;
+      model.sync.pause();
+      await backend.close(original);
+      backend.files.set("/p/a.txt", "remote abc");
+      slot.dispatchLocal({ changes: { from: 3, insert: "!" }, userEvent: "input.type" });
+      await frame();
+      await manager.resumeDocuments(new AbortController().signal);
+      await frame();
+      expect(model.doc).not.toBe(original);
+      expect(manager.byId.get(model.doc)).toBe(model);
+      expect(manager.byId.has(original)).toBe(false);
+      expect(slot.currentState().doc.toString()).toBe("remote abc!");
+      expect(await backend.snapshot(model.doc)).toMatchObject({ text: "remote abc!", dirty: true });
+    } finally {
+      manager.stop();
+    }
+  });
+
   it("emits a versioned document change from a real local edit", async () => {
     const { manager, frame } = setup({ "/p/a.txt": "abc" });
     const model = await manager.acquire("/p/a.txt");
