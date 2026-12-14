@@ -116,6 +116,26 @@ describe("detectRunTargets", () => {
     ]);
   });
 
+  it("python: keeps methods in a multiline TestCase declaration", () => {
+    const src = "class MathChecks(\n    unittest.TestCase,\n):\n    def test_add(self): pass";
+    const targets = detectRunTargets(src, "checks.py");
+    expect(pick(targets)).toEqual([
+      [0, "suite", "MathChecks"],
+      [3, "test", "MathChecks/test_add"],
+    ]);
+    expect(targets.every((t) => t.unittest)).toBe(true);
+  });
+
+  it("python: ignores local tests inside a multiline function declaration", () => {
+    const src = "def main(\n    number=1,\n):\n    def test_local(): return number";
+    expect(detectRunTargets(src, "test_script.py")).toEqual([]);
+  });
+
+  it("python: triple quotes in a comment do not hide tests", () => {
+    const src = '# """Example\ndef test_add(): pass';
+    expect(pick(detectRunTargets(src, "test_real.py"))).toEqual([[1, "test", "test_add"]]);
+  });
+
   it("python: ignores examples in strings, local functions and classes without tests", () => {
     const src = [
       '"""',

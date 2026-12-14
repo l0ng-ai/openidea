@@ -6,7 +6,7 @@
  * Line-based regex detection (cheap, no parser), plus the run configuration for
  * one target derived from the project's detected test configurations.
  */
-import { inTripleQuotes, pythonTargets } from "./pythonTargets";
+import { inTripleQuotes, pythonBodyLine, pythonTargets } from "./pythonTargets";
 import { goTargets } from "./goTargets";
 import { csharpTargets } from "./csharpTargets";
 import { formatArgs } from "./configs";
@@ -238,22 +238,6 @@ function docstringHasExamples(lines: readonly string[], from: number): boolean {
   return false;
 }
 
-/** The line after a `def` / `class` header at `from` (which may span lines), or -1 when its body is on the header's line. */
-function bodyLine(lines: readonly string[], from: number): number {
-  let depth = 0;
-  for (let i = from; i < lines.length; i++) {
-    // A `#` in a string of the header is taken as a comment.
-    const code = lines[i]!.replace(/#.*$/, "");
-    for (let k = 0; k < code.length; k++) {
-      const c = code[k]!;
-      if ("([{".includes(c)) depth++;
-      else if (")]}".includes(c)) depth--;
-      else if (c === ":" && depth === 0) return code.slice(k + 1).trim() ? -1 : i + 1;
-    }
-  }
-  return -1;
-}
-
 /**
  * Docstrings with `>>>` examples, as doctest finds them: the module's, and those of classes and
  * functions at module level or in classes (not in functions). The path is the qualified name.
@@ -275,7 +259,7 @@ function pythonDoctestTargets(lines: string[], strings = inTripleQuotes(lines)):
     const cls = m[1] === "class";
     const reachable = scopes.every((s) => s.cls);
     scopes.push({ indent, name: m[2]!, cls });
-    const body = bodyLine(lines, i);
+    const body = pythonBodyLine(lines, i);
     if (reachable && body >= 0 && docstringHasExamples(lines, body)) {
       // One segment, as the results name the object (`[file, "Stock.take", example]`), so the icon shows its state.
       const name = scopes.map((s) => s.name).join(".");

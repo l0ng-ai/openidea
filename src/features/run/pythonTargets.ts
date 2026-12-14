@@ -5,10 +5,43 @@ export function inTripleQuotes(lines: readonly string[]): boolean[] {
   let open: string | null = null;
   return lines.map((line) => {
     const inside = open !== null;
-    // Only triple quotes are tracked; one in a one-line string or a comment throws it off.
-    for (const [quote] of line.matchAll(/"""|'''/g)) open = open === null ? quote : open === quote ? null : open;
+    if (!line.includes('"""') && !line.includes("'''")) return inside;
+    let quote: string | null = open;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i]!;
+      if (c === "\\") i++;
+      else if (quote) {
+        if (line.startsWith(quote, i)) {
+          i += quote.length - 1;
+          quote = null;
+        }
+      } else if (c === "#") break;
+      else if (c === '"' || c === "'") {
+        quote = line.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+        i += quote.length - 1;
+      }
+    }
+    open = quote?.length === 3 ? quote : null;
     return inside;
   });
+}
+
+/** The line after a `def` / `class` header at `from` (which may span lines), or -1 when its body is on the header's line. */
+export function pythonBodyLine(lines: readonly string[], from: number): number {
+  let depth = 0;
+  for (let i = from; i < lines.length; i++) {
+    // Stop at the next declaration if this header is incomplete.
+    if (i > from && /^\s*(?:class|(?:async\s+)?def)\s+/.test(lines[i]!)) return -1;
+    // A `#` in a string of the header is taken as a comment.
+    const code = lines[i]!.replace(/#.*$/, "");
+    for (let k = 0; k < code.length; k++) {
+      const c = code[k]!;
+      if ("([{".includes(c)) depth++;
+      else if (")]}".includes(c)) depth--;
+      else if (c === ":" && depth === 0) return code.slice(k + 1).trim() ? -1 : i + 1;
+    }
+  }
+  return -1;
 }
 
 /** Test declarations and script entry points shared by file runs and the gutter. */
@@ -32,7 +65,20 @@ export function pythonTargets(lines: string[], strings = inTripleQuotes(lines)):
     skipBody = undefined;
     closeClasses(indent);
     const parent = classes.at(-1);
-    const cls = /^\s*class\s+(\w+)\s*(?:\(([^)]*))?/.exec(line);
+    // A closing parenthesis at column zero still belongs to the declaration.
+    const declaration = i;
+    if (/^\s*(?:class|(?:async\s+)?def)\s+\w+\s*\(/.test(line)) {
+      const body = pythonBodyLine(lines, i);
+      if (body > i) i = body - 1;
+    }
+    const header =
+      i === declaration
+        ? line
+        : lines
+            .slice(declaration, i + 1)
+            .map((l) => l.replace(/#.*$/, ""))
+            .join(" ");
+    const cls = /^\s*class\s+(\w+)\s*(?:\(([^)]*))?/.exec(header);
     if (cls) {
       const name = cls[1]!;
       const unittest = /TestCase\b/.test(cls[2] ?? "");
@@ -41,12 +87,12 @@ export function pythonTargets(lines: string[], strings = inTripleQuotes(lines)):
         continue;
       }
       const path = [...(parent?.suite.path ?? []), name];
-      const suite: RunTarget = { line: i, kind: "suite", name, path, ...(unittest ? { unittest } : {}) };
+      const suite: RunTarget = { line: declaration, kind: "suite", name, path, ...(unittest ? { unittest } : {}) };
       classes.push({ indent, suite, start: out.length });
       out.push(suite);
       continue;
     }
-    const def = /^\s*(?:async\s+)?def\s+(\w+)\s*\(/.exec(line);
+    const def = /^\s*(?:async\s+)?def\s+(\w+)\s*\(/.exec(header);
     if (def) {
       skipBody = indent;
       const name = def[1]!;
@@ -58,7 +104,7 @@ export function pythonTargets(lines: string[], strings = inTripleQuotes(lines)):
         skipBody = parent.indent;
       } else if (name.startsWith("test")) {
         const path = [...(parent?.suite.path ?? []), name];
-        out.push({ line: i, kind: "test", name: path.join("."), path, ...(unittest ? { unittest } : {}) });
+        out.push({ line: declaration, kind: "test", name: path.join("."), path, ...(unittest ? { unittest } : {}) });
       }
       continue;
     }
