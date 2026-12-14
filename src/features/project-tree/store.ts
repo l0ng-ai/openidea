@@ -315,6 +315,15 @@ function treeOptions(s: ProjectTreeState): TreeOptions {
   return s.individualFolders.size ? { ...s.options, individualFolders: s.individualFolders } : s.options;
 }
 
+/** The contributed roots the current pane lists. Unity generates a C# project per assembly: its pane hides them. */
+function paneViewRoots(
+  s: ProjectTreeState,
+  extras: ReadonlyMap<string, ProjectViewRootContribution>,
+): ProjectViewRootContribution[] {
+  const roots = projectViewRoots(extras);
+  return s.mode === "unity" && s.unity && !s.options.showUnityGenerated ? roots.filter((r) => !r.generated) : roots;
+}
+
 function selectNativeModel(s: ProjectTreeState): TreeModel {
   const files = filesOf(s);
   const facets = useProject.getState().settings?.projectStructure?.facets;
@@ -350,7 +359,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     ...attached.flatMap((p) => webResourceRoots(p.root, p.structure.facets)),
   ];
   if (webRoots.length) options = { ...options, resourceRoots: new Set(webRoots) };
-  const contributed = projectViewRoots(extras);
+  const contributed = paneViewRoots(s, extras);
   const memberRoots = s.members
     ?.map((path) => ({ path, label: s.memberNames[path] ?? nameOf(path), icon: "" }))
     .sort((a, b) => {
@@ -1546,7 +1555,7 @@ function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTa
   const state = get();
   const project = state.root;
   if (!project) return null;
-  const contributed = projectViewRoots(useProjectViewRoots.getState().roots);
+  const contributed = paneViewRoots(state, useProjectViewRoots.getState().roots);
   const folders = extraFolders(contributed);
   const usesBeforeProject = state.mode === "project" || state.mode === "unity" || state.mode === "unreal";
   const beforeFolders = usesBeforeProject ? folders.filter((r) => r.beforeProject && r.path !== undefined) : [];
