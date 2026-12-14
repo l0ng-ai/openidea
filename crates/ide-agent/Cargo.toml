@@ -11,13 +11,12 @@ base64.workspace = true
 blake3.workspace = true
 ide-vfs.workspace = true
 ide-core.workspace = true
-ide-http.workspace = true
+ide-ai.workspace = true
 ide-mcp.workspace = true
 ide-jsonrpc.workspace = true
 ide-sdk.workspace = true
 ide-vcs.workspace = true
 ide-tools = { path = "../ide-tools" }
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true

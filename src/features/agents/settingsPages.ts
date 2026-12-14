@@ -17,6 +17,15 @@ import {
 export function activateSettingsPages(): () => void {
   return registerSettingsPages([
     {
+      id: "agents.modelServices",
+      title: "Model Services",
+      group: AGENTS_GROUP,
+      order: 452,
+      bleed: true,
+      keywords: ["model", "provider", "api key", "base url", "new api", "openai", "anthropic", "gemini", "ollama"],
+      component: lazyComponent(() => import("./ModelServicesPage").then((m) => m.ModelServicesPage)),
+    },
+    {
       id: REGISTRY_PAGE,
       title: "Coding Agents",
       group: AGENTS_GROUP,

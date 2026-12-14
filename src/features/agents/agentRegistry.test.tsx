@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type {
   AcpImportOutcome,
   AgentLoginEvent,
-  AgentModelServices,
+  AiCatalog,
   AgentProvider,
   AgentRegistry,
   CopilotAuthStatus,
@@ -750,17 +750,34 @@ describe("Built-in executable overrides", () => {
       name: "Team",
       protocol: "anthropic" as const,
       baseUrl: "https://example.org",
-      agents: ["opencode"],
-      model: "alpha",
+      preset: "custom",
+      openaiPath: "",
+      anthropicPath: "",
+      geminiPath: "",
+      timeoutSeconds: 12,
+      models: [
+        { id: "alpha", protocol: "anthropic" as const, enabled: true },
+        { id: "off", protocol: "anthropic" as const, enabled: false },
+      ],
       hasKey: true,
       apiKey: null,
     };
-    const data: AgentModelServices = {
+    const data: AiCatalog = {
       revision: "r",
-      services: [service, { ...service, id: "two", name: "Other", protocol: "responses", agents: ["codex"] }],
+      services: [
+        service,
+        {
+          ...service,
+          id: "two",
+          name: "Other",
+          protocol: "responses",
+          models: [{ id: "other", protocol: "responses", enabled: true }],
+        },
+      ],
+      bindings: { "agent/opencode": { serviceId: "one", model: "alpha", protocol: "anthropic", overrides: {} } },
     };
-    const save = vi.fn(async (services: AgentModelServices) => services);
-    commands.modelServices = { load: async () => data, save, test: vi.fn() };
+    const save = vi.fn(async (services: AiCatalog) => services);
+    commands.modelServices = { load: async () => data, save, test: vi.fn(), testModel: vi.fn() };
     await openCommands(commands);
     const picker = await screen.findByRole("button", { name: "Model service" });
     fireEvent.click(picker);
@@ -771,7 +788,7 @@ describe("Built-in executable overrides", () => {
     await act(async () => fireEvent.click(apply()));
     expect(save).toHaveBeenCalledWith({
       ...data,
-      services: [{ ...service, agents: ["opencode", "claude"] }, data.services[1]],
+      bindings: { ...data.bindings, "agent/claude": data.bindings["agent/opencode"] },
     });
     expect(commands.savedEnv).toEqual([]);
     fireEvent.click(picker);

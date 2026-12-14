@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import type { AgentProvider, AgentModelServices } from "../src/bindings";
+import type { AgentProvider, AiCatalog } from "../src/bindings";
 import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 async function openAgents(page: Page) {
@@ -38,14 +38,15 @@ for (const theme of ["light", "dark"] as const) {
         commands: [],
         source: { kind: "builtin" },
       };
-      let saved: AgentModelServices = { revision: "", services: [] };
+      let saved: AiCatalog = { revision: "", services: [], bindings: {} };
       Object.assign(window.__ipc.handlers, {
         settings_get_global: () => ({}),
         agent_registry_list: () => ({ agents: [], warning: null }),
         agent_providers: () => [claude],
         agent_model_services: () => saved,
+        agent_test_model: () => null,
         agent_test_model_service: () => ["demo-model", "second-model"],
-        agent_set_model_services: ({ services }: { services: AgentModelServices }) => {
+        agent_set_model_services: ({ services }: { services: AiCatalog }) => {
           saved = {
             ...services,
             revision: "1",
@@ -58,11 +59,19 @@ for (const theme of ["light", "dark"] as const) {
 
     const settings = await openAgents(page);
     const launch = settings.getByRole("region", { name: "Launch" });
-    const add = launch.getByRole("button", { name: "Add model service" });
     const shots = process.env.OPENIDEA_MODEL_SERVICE_SHOTS;
-    await expect(add).toBeVisible();
+    const capture = async (step: string) => {
+      if (shots) await settings.screenshot({ path: shots + "/" + step + "-" + theme + ".png", animations: "disabled" });
+    };
+    const gear = launch.getByRole("button", { name: "Manage model services" });
+    await expect(gear).toBeVisible();
     await launch.getByRole("textbox", { name: "Environment variables" }).scrollIntoViewIfNeeded();
-    if (shots) await settings.screenshot({ path: shots + "/after-1-" + theme + ".png", animations: "disabled" });
+    await capture("agent");
+    await gear.click();
+    const add = settings.getByRole("button", { name: "Add model service", exact: true });
+    const intro = settings.getByText("Connect a service once, then choose a model for each coding agent.");
+    await expect.poll(() => intro.evaluate((el) => el.clientWidth)).toBeGreaterThan(200);
+    await capture("empty");
     await add.focus();
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Add model service" });
@@ -71,51 +80,80 @@ for (const theme of ["light", "dark"] as const) {
     await expect(add).toBeFocused();
     await page.keyboard.press("Enter");
     await dialog.getByLabel("Name", { exact: true }).fill("Team gateway");
-    const url = dialog.getByLabel("Base URL");
-    await url.fill("https://user@example.org");
-    const testConnection = dialog.getByRole("button", { name: "Test Connection" });
-    await expect(testConnection).toBeDisabled();
-    await url.fill("https://gateway.example.org");
-    await dialog.getByLabel("API key", { exact: true }).fill("example-only");
+    const json = dialog.getByLabel("New API connection JSON (optional)");
+    await json.fill(
+      JSON.stringify({ _type: "newapi_channel_conn", url: "https://gateway.example.org/v1", key: "example-only" }),
+    );
+    await expect(json).toHaveAttribute("type", "password");
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    const url = settings.getByLabel("Base URL", { exact: true });
+    await expect(url).toHaveValue("https://gateway.example.org");
+    const testConnection = settings.getByRole("button", { name: "Test Connection" });
     await testConnection.click();
-    await expect(dialog.getByRole("status")).toContainText("Models found: 2");
-    const model = dialog.getByRole("combobox", { name: "Model ID" });
+    await expect(settings.getByRole("status").filter({ hasText: "Models found: 2" })).toBeVisible();
+    const model = settings.getByRole("combobox", { name: "Model ID" });
     await model.focus();
     await page.keyboard.press("ArrowDown");
     await page.getByRole("option", { name: "demo-model", exact: true }).click();
-    await expect(model).toHaveValue("demo-model");
-    if (shots) await dialog.screenshot({ path: shots + "/after-2-" + theme + ".png", animations: "disabled" });
+    const addModel = settings.getByRole("button", { name: "Add model", exact: true });
+    await addModel.click();
+    await settings.getByRole("button", { name: "Protocol for demo-model" }).click();
+    await page.getByRole("option", { name: "Anthropic Messages (API key)" }).click();
+    await model.fill("manual-model");
+    await addModel.click();
+    await expect(settings.getByRole("checkbox", { name: "manual-model" })).toBeChecked();
+    expect(await ipcCalls(page, "agent_test_model")).toEqual([]);
+    await capture("models");
+    const probe = settings.getByRole("button", { name: "Test model", exact: true }).first();
+    await probe.click();
+    const confirmation = page.getByRole("dialog", { name: "Test model", exact: true });
+    await expect(confirmation).toContainText("may charge");
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+    expect(await ipcCalls(page, "agent_test_model")).toEqual([]);
+    await probe.click();
+    await confirmation.getByRole("button", { name: "Test model" }).click();
+    await expect(settings.getByText("Model responded: demo-model")).toBeVisible();
+    expect(await ipcCalls(page, "agent_test_model")).toHaveLength(1);
     await page.setViewportSize({ width: 520, height: 760 });
-    await expect.poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-    if (shots) await dialog.screenshot({ path: shots + "/narrow-" + theme + ".png", animations: "disabled" });
-    await dialog.getByRole("button", { name: "OK", exact: true }).click();
-    expect(await ipcCalls(page, "agent_set_model_services")).toEqual([]);
+    await expect.poll(() => settings.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await capture("narrow");
     await page.setViewportSize({ width: 1400, height: 900 });
-    await settings.getByRole("button", { name: "Apply", exact: true }).click();
-    await expect(settings.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
+    await settings.getByText("Coding Agents", { exact: true }).first().click();
+    await launch.getByRole("button", { name: "Model service", exact: true }).click();
+    await page.getByRole("option", { name: "Team gateway" }).click();
+    await expect(launch.getByRole("button", { name: "Model", exact: true })).toContainText("demo-model");
+    expect(await ipcCalls(page, "agent_set_model_services")).toEqual([]);
+    const apply = settings.getByRole("button", { name: "Apply", exact: true });
+    await apply.click();
+    await expect(apply).toBeDisabled();
     expect(await ipcCalls(page, "agent_set_model_services")).toMatchObject([
       {
         services: {
           services: [
             {
               name: "Team gateway",
-              agents: ["claude"],
-              model: "demo-model",
-              protocol: "anthropic",
               apiKey: "example-only",
+              openaiPath: "/v1",
+              models: [
+                { id: "demo-model", protocol: "anthropic" },
+                { id: "manual-model", protocol: "chatCompletions" },
+              ],
             },
           ],
+          bindings: { "agent/claude": { model: "demo-model", protocol: "anthropic" } },
         },
       },
     ]);
     await expect(launch.getByRole("textbox", { name: "Environment variables" })).toHaveValue("");
-    if (shots) await settings.screenshot({ path: shots + "/after-3-" + theme + ".png", animations: "disabled" });
-    await launch.getByRole("button", { name: "Edit model service" }).click();
-    const edit = page.getByRole("dialog", { name: "Edit model service" });
-    await expect(edit.getByLabel("API key", { exact: true })).toHaveValue("");
-    await edit.getByLabel("Base URL").fill("https://other.example.org");
-    await expect(edit.getByRole("button", { name: "Test Connection" })).toBeDisabled();
-    await expect(edit.getByRole("button", { name: "OK", exact: true })).toBeDisabled();
-    await page.keyboard.press("Escape");
+    await capture("assigned");
+    await gear.click();
+    await expect(settings.getByLabel("API key", { exact: true })).toHaveValue("");
+    await expect(settings.getByRole("checkbox", { name: "demo-model" })).toBeDisabled();
+    await settings.getByRole("button", { name: "Remove model service" }).click();
+    const remove = page.getByRole("dialog", { name: "Remove model service" });
+    await expect(remove).toContainText("Claude Code");
+    await remove.getByRole("button", { name: "Cancel" }).click();
+    await url.fill("https://other.example.org");
+    await expect(testConnection).toBeDisabled();
   });
 }

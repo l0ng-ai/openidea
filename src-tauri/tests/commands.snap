@@ -124,6 +124,7 @@ agent_swarm_move_member                      trusted            project_host bin
 agent_swarm_remove_member                    always             project_host bindings sync
 agent_swarm_resume                           trusted            project_host bindings sync
 agent_swarm_stop                             always             project_host bindings sync
+agent_test_model                             trusted            project_host bindings async
 agent_test_model_service                     trusted            project_host bindings async
 agent_unaccept_changes                       trusted            project_host bindings async
 agent_unarchive                              always             project_host bindings sync

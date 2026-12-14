@@ -39,7 +39,7 @@ pub(crate) struct ProviderSpec {
     pub args: Vec<String>,
     /// Number of trailing arguments added by the built-in agent's settings.
     pub additional_args_len: usize,
-    pub service: Option<crate::AgentModelService>,
+    pub service: Option<ide_ai::ResolvedModel>,
     pub env: Vec<(String, String)>,
     /// How to sign in when the agent reports it needs authentication.
     pub login_hint: String,
@@ -233,7 +233,7 @@ impl ProviderSpec {
 
     pub(crate) fn with_model_service(mut self) -> IdeResult<Self> {
         if let Some(service) = self.service.take() {
-            service.configure(&mut self)?;
+            crate::model_services::configure(&service, &mut self)?;
         }
         Ok(self)
     }
@@ -2113,18 +2113,10 @@ mod tests {
         };
         let original = load_specs();
         assert!(original.iter().all(|spec| spec.service.is_none()));
-        let profile = crate::AgentModelService {
-            id: "service".into(),
-            name: "My service".into(),
-            protocol: crate::AgentModelProtocol::Anthropic,
-            base_url: "https://example.org".into(),
-            model: "new".into(),
-            agents: vec!["claude".into(), "work".into()],
-            api_key: Some("test-only".into()),
-            has_key: true,
-        };
-        let mut settings = crate::AgentModelServices { revision: String::new(), services: vec![profile] };
-        settings.write(&secrets).unwrap();
+        secrets.set("model-services/v1", &serde_json::json!({
+            "revision":"old","services":[{"id":"service","name":"My service","protocol":"anthropic",
+            "baseUrl":"https://example.org","model":"new","agents":["claude","work"],"apiKey":"test-only","hasKey":true}]
+        }).to_string()).unwrap();
         let specs = load_specs();
         for spec in specs.iter().filter(|spec| spec.base_id() == "claude") {
             assert_eq!(spec.env, original.iter().find(|other| other.id == spec.id).unwrap().env);

@@ -187,7 +187,7 @@ export const commands = {
 	 */
 	agentMemorySetAuto: (scope: McpScope, provider: string, mode: AutoMemoryMode) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_auto", { scope, provider, mode })),
 	/**  Shared model service profiles. Saved API keys never leave the project host. */
-	agentModelServices: () => typedError<AgentModelServices, IdeError>(__TAURI_INVOKE("agent_model_services")),
+	agentModelServices: () => typedError<AiCatalog, IdeError>(__TAURI_INVOKE("agent_model_services")),
 	/**  Reads or updates the project's pins, groups and manual task order. */
 	agentOrganize: (root: IpcPath, revision: number, organization: {
 	groups: AgentTaskGroup[],
@@ -314,7 +314,7 @@ export const commands = {
 	agentSetMcpOverrides: (task: string, overrides: { [key in string]: boolean }) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_set_mcp_overrides", { task, overrides })),
 	/**  Updates per-session memory overrides (auto-memory mode and per-entry modes) on `task`. */
 	agentSetMemoryOverrides: (task: string, overrides: AgentMemoryOverrides_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_set_memory_overrides", { task, overrides })),
-	agentSetModelServices: (services: AgentModelServices) => typedError<AgentModelServices, IdeError>(__TAURI_INVOKE("agent_set_model_services", { services })),
+	agentSetModelServices: (services: AiCatalog) => typedError<AiCatalog, IdeError>(__TAURI_INVOKE("agent_set_model_services", { services })),
 	/**
 	 *  Overrides the recovery / network auto-retry window (`None` = global default,
 	 *  `Some(0)` = Off / Ask, `Some(minutes)` = override) for `task`.
@@ -374,8 +374,10 @@ export const commands = {
 	agentSwarmResume: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_resume", { swarm })),
 	/**  Stops every member's turn; nobody is woken until the swarm is resumed. */
 	agentSwarmStop: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_stop", { swarm })),
+	/**  Explicit, potentially billable test of one model. */
+	agentTestModel: (service: AiService, model: AiModel) => typedError<null, IdeError>(__TAURI_INVOKE("agent_test_model", { service, model })),
 	/**  Lists models without sending a prompt or saving edits. */
-	agentTestModelService: (service: AgentModelService) => typedError<string[], IdeError>(__TAURI_INVOKE("agent_test_model_service", { service })),
+	agentTestModelService: (service: AiService) => typedError<string[], IdeError>(__TAURI_INVOKE("agent_test_model_service", { service })),
 	/**
 	 *  Undo Accept: puts back the bytes `agent_accept_changes` replaced in the local checkout,
 	 *  leaving untouched any file edited by the user afterwards.
@@ -4591,25 +4593,6 @@ export type AgentModelPricing = {
 	tiers?: { [key in string]: AgentTokenPricing },
 };
 
-export type AgentModelProtocol = "responses" | "chatCompletions" | "anthropic" | "anthropicBearer" | "gemini";
-
-export type AgentModelService = {
-	id: string,
-	name: string,
-	protocol: AgentModelProtocol,
-	baseUrl: string,
-	model: string,
-	agents: string[],
-	/**  Null keeps the saved key for the same endpoint. Empty clears it. */
-	apiKey: string | null,
-	hasKey: boolean,
-};
-
-export type AgentModelServices = {
-	revision: string,
-	services: AgentModelService[],
-};
-
 export type AgentPermissionOption = {
 	id: string,
 	name: string,
@@ -5944,6 +5927,45 @@ export type AgentUsage = {
 	size: number,
 	/**  What the session has cost so far (ACP `usage_update.cost`), when the agent reports it. */
 	cost?: AgentCost | null,
+};
+
+export type AiCatalog = {
+	revision: string,
+	services: AiService[],
+	bindings: { [key in string]: AiSelection },
+};
+
+export type AiModel = {
+	id: string,
+	protocol: AiProtocol,
+	enabled: boolean,
+};
+
+export type AiProtocol = "responses" | "chatCompletions" | "anthropic" | "anthropicBearer" | "gemini";
+
+export type AiSelection = {
+	serviceId: string,
+	model: string,
+	protocol: AiProtocol,
+	/**  Optional consumer-specific model slots on this service and protocol. */
+	overrides: { [key in string]: string },
+};
+
+export type AiService = {
+	id: string,
+	name: string,
+	preset: string,
+	baseUrl: string,
+	/**  Protocol used for discovery and newly added models. */
+	protocol: AiProtocol,
+	models: AiModel[],
+	openaiPath: string,
+	anthropicPath: string,
+	geminiPath: string,
+	timeoutSeconds: number,
+	/**  Null preserves the stored key, an empty string clears it. */
+	apiKey: string | null,
+	hasKey: boolean,
 };
 
 export type AmendTarget = {

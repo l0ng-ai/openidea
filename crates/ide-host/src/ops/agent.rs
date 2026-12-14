@@ -155,7 +155,7 @@ pub async fn agent_providers(host: &Host, window: &str) -> IdeResult<Vec<AgentPr
 
 /// Shared model service profiles. Saved API keys never leave the project host.
 #[command(trust = trusted)]
-pub async fn agent_model_services(host: &Host, window: &str) -> IdeResult<ide_agent::AgentModelServices> {
+pub async fn agent_model_services(host: &Host, window: &str) -> IdeResult<ide_ai::AiCatalog> {
     host.require_trust(window)?;
     let agents = host.project(window)?.agents.clone();
     host.blocking(move || agents.model_services()).await
@@ -165,8 +165,8 @@ pub async fn agent_model_services(host: &Host, window: &str) -> IdeResult<ide_ag
 pub async fn agent_set_model_services(
     host: &Host,
     window: &str,
-    services: ide_agent::AgentModelServices,
-) -> IdeResult<ide_agent::AgentModelServices> {
+    services: ide_ai::AiCatalog,
+) -> IdeResult<ide_ai::AiCatalog> {
     host.require_trust(window)?;
     let agents = host.project(window)?.agents.clone();
     host.blocking(move || agents.set_model_services(services)).await
@@ -174,15 +174,25 @@ pub async fn agent_set_model_services(
 
 /// Lists models without sending a prompt or saving edits.
 #[command(trust = trusted)]
-pub async fn agent_test_model_service(
-    host: &Host,
-    window: &str,
-    service: ide_agent::AgentModelService,
-) -> IdeResult<Vec<String>> {
+pub async fn agent_test_model_service(host: &Host, window: &str, service: ide_ai::AiService) -> IdeResult<Vec<String>> {
     host.require_trust(window)?;
     let agents = host.project(window)?.agents.clone();
     let resolved = host.blocking(move || agents.resolve_model_service(service)).await?;
     resolved.list_models().await
+}
+
+/// Explicit, potentially billable test of one model.
+#[command(trust = trusted)]
+pub async fn agent_test_model(
+    host: &Host,
+    window: &str,
+    service: ide_ai::AiService,
+    model: ide_ai::AiModel,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    let resolved = host.blocking(move || agents.resolve_model_service(service)).await?;
+    resolved.test_model(&model).await
 }
 
 /// Hermes Agent profiles on this machine (`default` first); empty without Hermes.
@@ -3517,6 +3527,7 @@ ide_command::domain!(
     agent_model_services,
     agent_set_model_services,
     agent_test_model_service,
+    agent_test_model,
     agent_reconcile_interrupted,
     agent_refresh_models,
     agent_registry_install,
