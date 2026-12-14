@@ -14102,6 +14102,8 @@ export type LogcatLine = {
 export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" | 
 /**  An import or classpath update may have changed inheritance search results. */
 "inheritance" | 
+/**  A Java import completed. The resolved libraries may have changed. */
+"javaClasspath" | 
 /**  The Dart server published a document's Flutter outline. */
 "flutterOutline" | 
 /**  Spring bean markers of open documents may have changed. */
