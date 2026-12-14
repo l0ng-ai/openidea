@@ -16,6 +16,7 @@ import { intentionsChanged, isLibraryPath, scrollbarMarks, shownAgain, type Scro
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { rangeToOffsets } from "./positions";
 import { lspDoc } from "./lsp";
+import { javaUnresolvedTypeClass } from "./unresolvedTypes";
 import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/localAppearance";
 import { showHint } from "./hint";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -144,11 +145,13 @@ export interface EditorDiagnostic extends LintDiagnostic {
 /**
  * Backend diagnostics → lint diagnostics for `doc` (empty ranges widened to one character).
  * `place` gives an item's offsets in `doc` when its range refers to an earlier text.
+ * `extraClass` adds a language's own mark class beside the shared ones.
  */
 export function toLintDiagnostics(
   doc: Text,
   items: readonly Diagnostic[],
   place: (d: Diagnostic) => { from: number; to: number } = (d) => rangeToOffsets(doc, d.range),
+  extraClass?: (d: Diagnostic) => string | null,
 ): EditorDiagnostic[] {
   const out: EditorDiagnostic[] = items.map((d) => {
     let { from, to } = place(d);
@@ -161,6 +164,7 @@ export function toLintDiagnostics(
       d.unnecessary && "cm-lsp-unnecessary",
       d.deprecated && "cm-lsp-deprecated",
       isTypoStyled(d) && "cm-lsp-typo",
+      extraClass?.(d),
     ].filter(Boolean);
     return {
       from,
@@ -300,6 +304,8 @@ const diagnosticsSync = ViewPlugin.fromClass(
           this.view.state.doc,
           items.map(({ d }) => d),
           (d) => this.place(sourceOf.get(d)!, d),
+          // Java greys type references its server reports as unresolved.
+          this.view.state.facet(lspDoc)?.language === "java" ? javaUnresolvedTypeClass : undefined,
         );
         const tr = setDiagnostics(this.view.state, lint);
         this.view.dispatch({
@@ -384,6 +390,14 @@ const lintTheme = EditorView.theme({
     textDecorationThickness: "var(--fg-deprecated-effect-thickness, auto)",
     fontWeight: "var(--fg-deprecated-bold, inherit)",
     fontStyle: "var(--fg-deprecated-italic, inherit)",
+  },
+  // A type reference a Java server reports as unresolved (a missing import) is muted grey over
+  // any syntax or semantic colour, like IDEA de-emphasises it; its error underline stays.
+  ".cm-lintRange.cm-lsp-unresolved-type": {
+    color: "var(--fg-unresolved, var(--fg-muted)) !important",
+  },
+  ".cm-lintRange.cm-lsp-unresolved-type *": {
+    color: "var(--fg-unresolved, var(--fg-muted)) !important",
   },
   // An error or warning on the same range (merged into one mark) keeps its underline.
   ".cm-lintRange-error.cm-lsp-typo, .cm-lintRange-error.cm-lsp-unnecessary": {
