@@ -353,6 +353,7 @@ function liveTemplateOptions(
       label: t.abbrev,
       typeText: t.description,
       type: "snippet",
+      preferExact: true,
       boost: word && t.abbrev === word.text ? 5 : -5,
       apply: (view: EditorView, _c: Completion, from: number, to: number) => {
         const current = templateSites(view.state, from, to);
