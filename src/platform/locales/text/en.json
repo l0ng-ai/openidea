@@ -7299,5 +7299,6 @@
   "1 configuration is already in this list.": "1 configuration is already in this list.",
   "{existingCount} configurations are already in this list.": "{existingCount} configurations are already in this list.",
   "No run configurations found in {file}": "No run configurations found in {file}",
-  "No new run configurations from {file}": "No new run configurations from {file}"
+  "No new run configurations from {file}": "No new run configurations from {file}",
+  "Editor view": "Editor view"
 }
