@@ -2000,6 +2000,30 @@ pub async fn build_dotnet_ef(
     run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
 }
 
+/// Render a T4 template with `t4` (dotnet-t4), streaming like a build; cancellable with
+/// `cancel_request(request)`. Fails with a missing-tool error when `t4` is not installed.
+#[command(trust = trusted)]
+pub async fn build_dotnet_t4(
+    host: &Host,
+    window: &str,
+    file: std::path::PathBuf,
+    request: RequestId,
+    clear: Vec<std::path::PathBuf>,
+    on_event: Channel<BuildEvent>,
+) -> IdeResult<BuildResult> {
+    let data = host.local_data_dir.clone();
+    let program = blocking(move || {
+        ide_tools::Tools::new(&data)
+            .info("t4", &[])?
+            .path
+            .map(ide_core::IpcPath::into_path_buf)
+            .ok_or_else(|| IdeError::missing_tool("t4"))
+    })
+    .await?;
+    let plan = move |file: &Path| compile::t4_plan(&program, file);
+    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+}
+
 /// `dotnet build` / `clean` / `restore` of a solution or project from the .NET tool window,
 /// streaming like a build; cancellable with `cancel_request(request)`.
 #[allow(clippy::too_many_arguments)]
@@ -2813,6 +2837,7 @@ ide_command::domain!(
     build_dotnet_ef,
     build_dotnet_format,
     build_dotnet_publish,
+    build_dotnet_t4,
     build_model,
     build_run,
     build_sync,
