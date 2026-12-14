@@ -296,16 +296,22 @@ impl ide_jsonrpc::Handler for DiscoveryUpdates {
     }
 }
 
-/// ACP v1 does not give expired session ids their own error code.
+/// ACP v1 does not give expired session ids their own error code. OMP reports a
+/// generic `Internal error` and names the missing session in `data.details`.
 pub(crate) fn session_gone(error: &ide_jsonrpc::RpcError) -> bool {
-    matches!(error, ide_jsonrpc::RpcError::Server { code, message, .. }
-    if matches!(*code, ide_jsonrpc::codes::INVALID_PARAMS | ide_jsonrpc::codes::INTERNAL_ERROR)
-        && {
-            let lower = message.to_ascii_lowercase();
-            lower.contains("unknown session")
-                || lower.contains("session not found")
-                || lower.contains("session is not resumable")
-        })
+    let ide_jsonrpc::RpcError::Server { code, message, data } = error else {
+        return false;
+    };
+    if !matches!(*code, ide_jsonrpc::codes::INVALID_PARAMS | ide_jsonrpc::codes::INTERNAL_ERROR) {
+        return false;
+    }
+    let gone = |text: &str| {
+        let lower = text.to_ascii_lowercase();
+        lower.contains("unknown session")
+            || lower.contains("session not found")
+            || lower.contains("session is not resumable")
+    };
+    gone(message) || data.as_ref().and_then(|d| d.get("details")).and_then(Value::as_str).is_some_and(gone)
 }
 
 fn discovery_error(error: ide_jsonrpc::RpcError) -> String {

@@ -86,6 +86,28 @@ fn service_warming_up_matches_opencode_startup_races_only() {
     }
 }
 
+#[test]
+fn session_gone_matches_missing_session_ids_in_message_and_data_details() {
+    for (code, message, data, expected) in [
+        (codes::INVALID_PARAMS, "Unknown session: s1", None, true),
+        (codes::INTERNAL_ERROR, "session not found: s1", None, true),
+        (codes::INTERNAL_ERROR, "Session is not resumable", None, true),
+        // OMP reports a generic message and names the missing session in `data.details`.
+        (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "details": "ACP session not found: s1" })), true),
+        (codes::INVALID_PARAMS, "Invalid params", Some(json!({ "details": "Unknown session s1" })), true),
+        (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "errorName": "SessionNotFoundError" })), false),
+        (codes::INTERNAL_ERROR, "Internal error: handler panicked", None, false),
+        (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "details": "Model catalog is empty" })), false),
+        (AUTH_REQUIRED, "session not found: s1", None, false),
+    ] {
+        assert_eq!(
+            discover::session_gone(&RpcError::Server { code, message: message.into(), data: data.clone() }),
+            expected,
+            "code={code}, message={message:?}, data={data:?}"
+        );
+    }
+}
+
 /// The messages of a fixture going `dir` (`in` or `out`).
 pub(crate) fn frames(fixture: &str, dir: &str) -> Vec<Value> {
     fixture
