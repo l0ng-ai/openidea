@@ -104,6 +104,35 @@ describe("TestTreeView", () => {
     );
   });
 
+  it("context menu: Show Diff of the expected and actual values the runner reported (PHPUnit)", () => {
+    const r = new TestResults();
+    r.apply([
+      {
+        type: "result",
+        path: ["QuoteTest", "testBreakdown"],
+        status: "failed",
+        comparison: { expected: "Array (\n    'grams' => 4800\n)", actual: "Array (\n    'grams' => 4700\n)" },
+      },
+      { type: "output", path: ["QuoteTest", "testBreakdown"], line: "Failed asserting that two arrays are equal." },
+    ]);
+    r.finish(1);
+    render(
+      <>
+        <TestTreeView results={r} version={1} cwd="/p" selected={null} onSelect={() => {}} running={false} />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.contextMenu(screen.getByText("testBreakdown"));
+    fireEvent.click(screen.getByText("Show Diff"));
+    expect(actions.executeAction).toHaveBeenCalledWith(
+      "diff.compareTexts",
+      expect.objectContaining({
+        left: { text: "Array (\n    'grams' => 4800\n)", label: "Expected" },
+        right: { text: "Array (\n    'grams' => 4700\n)", label: "Actual" },
+      }),
+    );
+  });
+
   it("context menu: Update Snapshot on a snapshot mismatch and its suite, not on other failures", () => {
     const onUpdateSnapshots = vi.fn();
     const canUpdateSnapshots = vi.fn((ids: string[]) => ids[0] !== "other");
@@ -141,6 +170,39 @@ describe("TestTreeView", () => {
       expected: "1",
       actual: "2",
       output: ["org.opentest4j.AssertionFailedError: expected: <1> but was: <2>"],
+    });
+  });
+
+  it("context menu: Diagnose with Agent passes the values the runner reported", async () => {
+    onTestFinished(
+      registerActions([{ id: "agents.diagnoseTestFailure", title: "Diagnose with Agent", run: () => {} }]),
+    );
+    const r = new TestResults();
+    r.apply([
+      {
+        type: "result",
+        path: ["QuoteTest", "testBreakdown"],
+        status: "failed",
+        comparison: { expected: "Array (\n    'grams' => 4800\n)", actual: "Array (\n    'grams' => 4700\n)" },
+      },
+      { type: "output", path: ["QuoteTest", "testBreakdown"], line: "Failed asserting that two arrays are equal." },
+    ]);
+    r.finish(1);
+    render(
+      <>
+        <TestTreeView results={r} version={1} cwd="/p" selected={null} onSelect={() => {}} running={false} />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.contextMenu(screen.getByText("testBreakdown"));
+    await act(async () => fireEvent.click(screen.getByText("Diagnose with Agent")));
+    expect(actions.executeAction).toHaveBeenCalledWith("agents.diagnoseTestFailure", {
+      name: "testBreakdown",
+      path: null,
+      line: undefined,
+      expected: "Array (\n    'grams' => 4800\n)",
+      actual: "Array (\n    'grams' => 4700\n)",
+      output: ["Failed asserting that two arrays are equal."],
     });
   });
 

@@ -4,7 +4,15 @@
  * requests into the `generated-requests.http` scratch and open it.
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
-import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import {
+  Decoration,
+  EditorView,
+  GutterMarker,
+  ViewPlugin,
+  WidgetType,
+  type DecorationSet,
+  type ViewUpdate,
+} from "@codemirror/view";
 import {
   activeEditor,
   gutterIconsOn,
@@ -15,21 +23,28 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { appendGeneratedRequests } from "../generatedRequests";
+import { executeAction } from "@/platform/actions";
+import { writeClipboardText } from "@/platform/clipboard";
+import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
-import { gutterIconMarkup, showContextMenu, type MenuItem } from "@/ui";
+import { gutterIconMarkup, iconMarkup, showContextMenu, type MenuItem } from "@/ui";
 import { notifications, type MenuGroupContext } from "@/workbench/contributions";
 import { constantPool } from "./constants";
 import { springAt, springControllers, type Controller, type Endpoint } from "./endpoints";
 import { findClientItems } from "./feignNavigation";
-import { bodyLookup, findHost, renderRequest, skeleton, type SourceReader } from "./request";
+import { bodyLookup, findHost, renderRequest, requestAddress, skeleton, type SourceReader } from "./request";
 import { parseSource } from "./source";
 import styles from "../HttpClient.module.css";
 
 export const SPRING_LANGUAGES = new Set(["java", "kotlin"]);
 export const GENERATE_REQUEST = "http.generateSpringRequest";
 export const GENERATE_CONTROLLER_REQUESTS = "http.generateSpringControllerRequests";
+
+export const URL_ACTIONS = "http.springUrlActions";
+export const COPY_URL = "http.copySpringUrl";
+export const MODULE_ENDPOINTS = "http.showModuleEndpoints";
 
 export const sourceReader: SourceReader = {
   read: async (path) => {
@@ -138,12 +153,21 @@ export function menuGroupItems(ctx: MenuGroupContext): MenuItem[] {
   return springMenuItems(path, ctx.text, e.view.state.selection.main.head);
 }
 
-/** The generate actions at the caret of the active editor. */
-export async function generateAtCaret(scope: "endpoint" | "controller"): Promise<void> {
+/** Where an action works: `arg.offset` (the URL icon that was clicked), else the caret. */
+export function springTarget(arg?: unknown) {
   const e = activeEditor();
-  if (!e || !SPRING_LANGUAGES.has(e.ctx.language)) return;
+  if (!e || !SPRING_LANGUAGES.has(e.ctx.language)) return null;
+  const { offset, path } = (arg ?? {}) as { offset?: number; path?: string };
   const text = e.view.state.doc.toString();
-  const { controller, endpoint } = springAt(controllersIn(text), e.view.state.selection.main.head);
+  const at = offset ?? e.view.state.selection.main.head;
+  return { view: e.view, sourcePath: e.ctx.path, text, at, path, ...springAt(controllersIn(text), at) };
+}
+
+/** The generate actions at the caret of the active editor. */
+export async function generateAtCaret(scope: "endpoint" | "controller", arg?: unknown): Promise<void> {
+  const target = springTarget(arg);
+  if (!target) return;
+  const { sourcePath, text, controller, endpoint, path } = target;
   const endpoints = scope === "endpoint" ? (endpoint ? [endpoint] : []) : (controller?.endpoints ?? []);
   if (!endpoints.length) {
     notifications().notify({
@@ -154,9 +178,9 @@ export async function generateAtCaret(scope: "endpoint" | "controller"): Promise
     return;
   }
   await generateRequests(
-    e.ctx.path,
+    sourcePath,
     text,
-    endpoints.map((x) => ({ endpoint: x })),
+    endpoints.map((x) => ({ endpoint: x, path })),
   );
 }
 
@@ -182,11 +206,11 @@ const marksField = StateField.define<Mark[]>({
   },
 });
 
-function computeMarks(state: EditorState): Mark[] {
+function computeMarks(state: EditorState, controllers: Controller[]): Mark[] {
   const doc = state.doc;
   const marks: Mark[] = [];
   const lineStart = (offset: number) => doc.lineAt(Math.min(offset, doc.length)).from;
-  for (const c of controllersIn(doc.toString())) {
+  for (const c of controllers) {
     if (c.endpoints.length)
       marks.push({
         pos: lineStart(c.offset),
@@ -208,6 +232,115 @@ function computeMarks(state: EditorState): Mark[] {
   return marks.filter((m, i) => marks.findIndex((x) => x.pos === m.pos) === i);
 }
 
+// --- URL icons -------------------------------------------------------------------
+
+/** The globe before a mapping's path string. */
+class UrlWidget extends WidgetType {
+  override eq() {
+    return true;
+  }
+  override toDOM(view: EditorView) {
+    const el = document.createElement("button");
+    el.type = "button";
+    // Alt+Enter and Find Action are the keyboard's way in; Tab stays with the editor.
+    el.tabIndex = -1;
+    el.className = styles.urlIcon ?? "";
+    el.title = tx("Actions for URL");
+    el.setAttribute("aria-label", el.title);
+    el.innerHTML = (iconMarkup("web", 14) ?? "") + (iconMarkup("chevron-down", 10) ?? "");
+    el.addEventListener("mousedown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      // The popup's actions work in the active editor: make it this one, and get focus back on close.
+      view.focus();
+      const rect = el.getBoundingClientRect();
+      showUrlActions(view.posAtDOM(el), { x: rect.left, y: rect.bottom + 2 });
+    });
+    return el;
+  }
+  override ignoreEvent() {
+    return true;
+  }
+}
+
+const urlWidget = Decoration.widget({ widget: new UrlWidget(), side: -1 });
+
+const setUrls = StateEffect.define<DecorationSet>();
+
+const urlsField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setUrls)) return e.value;
+    return value.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+function computeUrls(state: EditorState, controllers: Controller[]): DecorationSet {
+  const offsets = controllers.flatMap((c) => [...c.urls, ...c.endpoints.flatMap((e) => e.urls)]);
+  return Decoration.set(
+    offsets.filter((at) => at <= state.doc.length).map((at) => urlWidget.range(at)),
+    true,
+  );
+}
+
+/** "Actions for URL" of the mapping at `offset` (the method's, else the controller's class mapping). */
+function showUrlActions(offset: number, at: { x: number; y: number }): boolean {
+  const target = springTarget({ offset });
+  const { controller, endpoint } = target ?? {};
+  const paths = endpoint?.paths ?? (controller?.urls.length ? controller.paths : []);
+  if (!paths.length) return false;
+  const item = (action: string, label: string, icon: string): MenuItem =>
+    paths.length > 1
+      ? {
+          label,
+          icon,
+          submenu: paths.map((path) => ({
+            label: path,
+            verbatim: true,
+            run: () => void executeAction(action, { offset, path }),
+          })),
+        }
+      : { kind: "action", action, label, icon, arg: { offset } };
+  const items: MenuItem[] = [item(COPY_URL, "Copy Full URL", "copy")];
+  if (endpoint) items.push(item(GENERATE_REQUEST, "Generate Request in HTTP Client", "file-http"));
+  else if (controller!.endpoints.length)
+    items.push({ kind: "action", action: GENERATE_CONTROLLER_REQUESTS, icon: "file-http", arg: { offset } });
+  items.push({ kind: "action", action: MODULE_ENDPOINTS, icon: "toolwindow-endpoints", arg: { offset } });
+  showContextMenu(at, items, { title: "Actions for URL" });
+  return true;
+}
+
+/** The action "Actions for URL": the popup at the caret. */
+export function urlActionsAtCaret(): void {
+  const target = springTarget();
+  if (!target) return;
+  const coords = target.view.coordsAtPos(target.at);
+  if (!showUrlActions(target.at, { x: coords?.left ?? 0, y: (coords?.bottom ?? 0) + 2 }))
+    notifications().notify({ level: "info", title: "No Spring request mapping at the caret", key: "http-generate" });
+}
+
+export async function copyUrlAtCaret(arg?: unknown): Promise<void> {
+  const target = springTarget(arg);
+  if (!target) return;
+  const path = target.path ?? target.endpoint?.paths[0] ?? target.controller?.paths[0];
+  if (path === undefined) {
+    notifications().notify({ level: "info", title: "No Spring request mapping at the caret", key: "http-generate" });
+    return;
+  }
+  try {
+    const root = useProject.getState().project?.root ?? null;
+    await writeClipboardText(requestAddress(await findHost(target.sourcePath, root, sourceReader), path));
+  } catch (err) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot copy the URL",
+      body: err instanceof Error ? err.message : String(err),
+      key: "http-generate",
+    });
+  }
+}
+
 class SpringMarker extends GutterMarker {
   constructor(readonly mark: Mark) {
     super();
@@ -222,7 +355,7 @@ class SpringMarker extends GutterMarker {
     el.title = this.mark.title;
     el.setAttribute("role", "button");
     el.setAttribute("aria-label", this.mark.title);
-    el.innerHTML = gutterIconMarkup("file-http") ?? "";
+    el.innerHTML = gutterIconMarkup("gutter-spring-request") ?? "";
     return el;
   }
 }
@@ -244,7 +377,11 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
       schedule(delay: number) {
         clearTimeout(this.timer);
         this.timer = setTimeout(() => {
-          const found = computeMarks(this.view.state);
+          const controllers = controllersIn(this.view.state.doc.toString());
+          const found = computeMarks(this.view.state, controllers);
+          const urls = computeUrls(this.view.state, controllers);
+          if (!RangeSet.eq([this.view.state.field(urlsField)], [urls]))
+            this.view.dispatch({ effects: setUrls.of(urls) });
           const cur = this.view.state.field(marksField);
           const same =
             cur.length === found.length &&
@@ -272,6 +409,20 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
     const text = view.state.doc.toString();
     const { controller, endpoint } = springAt(controllersIn(text), view.state.selection.main.head);
     const out: ContributedIntention[] = [];
+    // "Actions for URL" on the lines that show the globe.
+    const line = view.state.doc.lineAt(view.state.selection.main.head);
+    let url: number | null = null;
+    view.state.field(urlsField).between(line.from, line.to, (from) => {
+      url = from;
+      return false;
+    });
+    if (url !== null)
+      out.push({
+        id: URL_ACTIONS,
+        label: "Actions for URL",
+        icon: "web",
+        run: () => urlActionsAtCaret(),
+      });
     if (endpoint)
       out.push({
         id: GENERATE_REQUEST,
@@ -295,6 +446,7 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
   };
   return [
     marksField,
+    urlsField,
     detector,
     intentionProviders.of(intentions),
     // In the shared icon area, after the run icons.

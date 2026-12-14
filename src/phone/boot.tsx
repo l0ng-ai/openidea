@@ -3,12 +3,15 @@ import { useEffect, useRef, useState, type ComponentType } from "react";
 import { mountWindowRoot } from "../windowBoot";
 import { registerActions } from "@/platform/actions";
 import { closeProject, confirmLeaveProject, useProject } from "@/platform/project";
-import { onIdeEvent, type ProjectInfo } from "@/platform/ipc";
-import { maybeEditorService } from "@/workbench/contributions";
+import { commands, type ProjectInfo } from "@/platform/ipc";
+import { usePairedHost } from "@/platform/hostCommands";
+import { maybeEditorService, registerWorkbenchBanner } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
-import { ask, showError } from "@/workbench/messages";
+import { ask, confirm, showError } from "@/workbench/messages";
 import { forgetPhoneProject, lastPhoneProject } from "./project";
-import { closeOnDesktop, phoneServes, phoneError, reloadPhoneSession } from "./route";
+import { closeOnDesktop, phoneServes, phoneError } from "./route";
+import { usePhoneRecovery } from "./session";
+import { PhoneRecoveryBanner } from "./PhoneRecoveryBanner";
 import { PhoneGate } from "./PhoneGate";
 import { installPhoneViewport } from "./viewport";
 import { installAndroidSystemBars } from "./systemBars";
@@ -20,12 +23,15 @@ export function bootPhone(): void {
   // File choosers browse the desktop's files, where every command runs.
   setCommandsRunElsewhere(true);
   if (import.meta.env.DEV) void import("./devEval").then((m) => m.installPhoneEval());
+  registerWorkbenchBanner({ id: "phone.recovery", component: PhoneRecoveryBanner });
   mountWindowRoot(PhoneApp);
 }
 
 function PhoneApp() {
   const [Workbench, setWorkbench] = useState<ComponentType | null>(null);
-  const [picking, setPicking] = useState(true);
+  // Unmount the workbench in the same render that would show its desktop Welcome screen.
+  const hasProject = useProject((s) => s.project !== null);
+  const picking = !hasProject || !Workbench;
   const startup = useRef<Promise<ComponentType> | null>(null);
   // Fetch the workbench code while the phone connects or shows its picker. Activating it
   // needs a project and its route, so that still happens in opened().
@@ -34,12 +40,42 @@ function PhoneApp() {
   }, []);
 
   useEffect(() => {
-    async function leave(saveConfirmed = false) {
-      if (!(await confirmLeaveProject(false, saveConfirmed))) return false;
+    async function leave(intent: "switch" | "detach" | "close") {
+      const recovery = usePhoneRecovery.getState().current;
+      if (recovery) {
+        if (
+          maybeEditorService()?.dirtyDocumentIds?.().length &&
+          !(await confirm({
+            title: tx("Switch Project…"),
+            message: tx("Changes made while offline may be lost if you switch projects."),
+            ok: tx("Switch Project…"),
+            icon: "warning",
+          }))
+        )
+          return false;
+        recovery.leave();
+        return true;
+      }
+      const session = usePairedHost.getState();
+      const root = useProject.getState().project?.root;
+      if (!(await confirmLeaveProject(false, intent === "close"))) return false;
+      if (root !== useProject.getState().project?.root) return false;
+      if (session !== usePairedHost.getState()) {
+        maybeEditorService()?.cancelClose?.();
+        return false;
+      }
+      if (intent === "switch") {
+        // The gate already has the last project list. Only the next open needs to wait for detach.
+        void commands.closeProject().catch((error: unknown) => {
+          if (session === usePairedHost.getState()) void showError(tx("Switch Project…"), phoneError(error));
+        });
+        forgetPhoneProject();
+        useProject.setState({ project: null, lightEdit: false });
+        return true;
+      }
       try {
         await closeProject();
         forgetPhoneProject();
-        setPicking(true);
         return true;
       } catch (error) {
         maybeEditorService()?.cancelClose?.();
@@ -49,13 +85,20 @@ function PhoneApp() {
 
     return registerActions([
       {
+        id: "phone.reconnect",
+        title: "Reconnect",
+        category: "File",
+        hidden: true,
+        run: () => usePhoneRecovery.getState().current?.retry(),
+      },
+      {
         id: "phone.projectsAndConnections",
         title: "Switch Project…",
         category: "File",
         icon: "remote",
         run: async () => {
           try {
-            await leave();
+            await leave("switch");
           } catch (e) {
             await showError(tx("Switch Project…"), phoneError(e));
           }
@@ -77,7 +120,7 @@ function PhoneApp() {
           try {
             // Direct hosts and older desktops only support detaching the current view.
             if (!phoneServes("mobile_close_project")) {
-              if (path === current) await leave();
+              if (path === current) await leave("detach");
               return;
             }
             const result = await ask({
@@ -87,7 +130,7 @@ function PhoneApp() {
               icon: "warning",
             });
             if (result.button !== "close" || current !== lastPhoneProject()) return;
-            if (path === current && !(await leave(true))) return;
+            if (path === current && !(await leave("close"))) return;
             await closeOnDesktop(path);
           } catch (e) {
             await showError(tx("Close Project"), phoneError(e));
@@ -96,11 +139,6 @@ function PhoneApp() {
       },
     ]);
   }, []);
-
-  useEffect(() => {
-    if (picking) return;
-    return onIdeEvent("remoteConnectionLost", reloadPhoneSession);
-  }, [picking]);
 
   const opened = async (project: ProjectInfo) => {
     useProject.setState({ project, settings: project.settings, lightEdit: false });
@@ -112,12 +150,11 @@ function PhoneApp() {
       });
     const view = await startup.current;
     setWorkbench(() => view);
-    setPicking(false);
   };
   return (
     <>
-      <PhoneGate visible={picking} onPicking={() => setPicking(true)} onOpened={opened} />
-      {!picking && Workbench && <Workbench />}
+      <PhoneGate visible={picking} onOpened={opened} />
+      {!picking && <Workbench />}
     </>
   );
 }

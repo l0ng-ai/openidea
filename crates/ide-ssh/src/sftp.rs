@@ -229,6 +229,15 @@ impl SftpFs {
         self.download_cancellable(remote, local, &CancellationToken::new()).await
     }
 
+    /// Reads `remote` into memory up to `max_bytes`, stopping immediately if the stream exceeds the cap.
+    pub async fn read_bounded(&self, remote: &str, max_bytes: u64) -> IdeResult<Vec<u8>> {
+        let mut input = self.sftp.open(remote).await.map_err(|e| err(remote, e))?;
+        let mut buf = Vec::new();
+        let cancel = CancellationToken::new();
+        crate::filesystem::copy_stream_bounded(&mut input, &mut buf, &cancel, Some(max_bytes)).await?;
+        Ok(buf)
+    }
+
     /// Streams `remote` into `local`, aborting promptly and cleaning up partial data on cancel or error.
     pub async fn download_cancellable(&self, remote: &str, local: &Path, cancel: &CancellationToken) -> IdeResult<()> {
         if cancel.is_cancelled() {

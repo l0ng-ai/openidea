@@ -85,6 +85,14 @@ export interface AppearanceExtras {
   compactMode: boolean;
   /** IDEA "Use smaller indents in trees": tool window trees indent less per level. */
   smallTreeIndents: boolean;
+  /**
+   * Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling.
+   */
+  treeStickyScroll: boolean;
+  /**
+   * Most folders the sticky stack holds, within `TREE_STICKY_MAX_ROWS`.
+   */
+  treeStickyScrollMaxRows: number;
   /** IDEA "Smooth scrolling" (Linux: WebKitGTK animates each mouse wheel step). */
   smoothScrolling: boolean;
   fullPathInTitle: boolean;
@@ -176,6 +184,10 @@ export interface NotificationsValid {
 
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
 export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
+/**
+ * Range of the "Maximum number of folders" setting for sticky folders in trees.
+ */
+export const TREE_STICKY_MAX_ROWS = { min: 1, max: 20 } as const;
 
 export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   syncWithOs: false,
@@ -193,6 +205,8 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   differentToolWindowBackground: false,
   compactMode: false,
   smallTreeIndents: false,
+  treeStickyScroll: false,
+  treeStickyScrollMaxRows: 5,
   smoothScrolling: true,
   fullPathInTitle: false,
   projectTabsFitNames: false,
@@ -288,6 +302,8 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     differentToolWindowBackground: b("differentToolWindowBackground"),
     compactMode: b("compactMode"),
     smallTreeIndents: b("smallTreeIndents"),
+    treeStickyScroll: b("treeStickyScroll"),
+    treeStickyScrollMaxRows: int(a.treeStickyScrollMaxRows, d.treeStickyScrollMaxRows, TREE_STICKY_MAX_ROWS),
     smoothScrolling: b("smoothScrolling"),
     fullPathInTitle: b("fullPathInTitle"),
     projectTabsFitNames: b("projectTabsFitNames"),

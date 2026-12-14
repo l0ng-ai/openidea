@@ -60,9 +60,44 @@ test("swiping back from Font keeps the Settings sheet and its expanded tree", as
   await touch.move(225);
   await expect.poll(async () => (await options.boundingBox())!.x).toBeGreaterThan(190);
   expect((await dialog.boundingBox())!.x).toBe(0);
+  const detail = await dialog.locator("[data-phone-detail]").elementHandle();
+  const leftmost = detail!.evaluate(
+    (el) =>
+      new Promise<number>((resolve) => {
+        let left = Infinity;
+        const sample = () => {
+          if (!el.isConnected) return resolve(left);
+          left = Math.min(left, el.getBoundingClientRect().x);
+          requestAnimationFrame(sample);
+        };
+        sample();
+      }),
+  );
   await touch.up();
   await expect(font).toBeVisible();
   await expect(options).toHaveCount(0);
+  expect(await leftmost).toBeGreaterThan(190);
+});
+
+test("a back swipe takes over an unfinished push without jumping or drifting", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings", exact: true }).tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("treeitem", { name: "Editor", exact: true }).tap();
+  // Stop partway through the push so the gesture always interrupts the same frame.
+  await page.addStyleTag({ content: "[data-phone-detail] { animation-play-state: paused; animation-delay: -52ms }" });
+  await dialog.getByRole("treeitem", { name: "Font", exact: true }).tap();
+  const detail = dialog.locator("[data-phone-detail]");
+  const start = (await detail.boundingBox())!.x;
+  expect(start).toBeGreaterThan(50);
+  const touch = await finger(page);
+  await touch.down(5);
+  await touch.move(55);
+  await expect(detail).toHaveAttribute("data-swiping", "x");
+  expect((await detail.boundingBox())!.x).toBeCloseTo(start + 50, 0);
+  await touch.cancel();
+  await expect(detail).not.toHaveAttribute("data-swiping", "x");
+  expect((await detail.boundingBox())!.x).toBeCloseTo(0, 0);
 });
 
 test("cancelling a tab drag at the edge leaves the saved order intact", async ({ page }) => {

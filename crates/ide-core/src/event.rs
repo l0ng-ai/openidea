@@ -139,6 +139,10 @@ pub enum IdeEvent {
         root: crate::IpcPath,
         trusted: bool,
     },
+    /// What the project's Android SDK is, or what it lacks, may have changed (Settings › Android).
+    AndroidSdkChanged {
+        root: crate::IpcPath,
+    },
     /// The project's direnv environment (`.envrc`) could not be loaded, or a file it is read
     /// from changed and it can be reloaded.
     Direnv {
@@ -516,6 +520,8 @@ pub enum LspRefreshKind {
     CodeLens,
     /// An import or classpath update may have changed inheritance search results.
     Inheritance,
+    /// A Java import completed. The resolved libraries may have changed.
+    JavaClasspath,
     /// The Dart server published a document's Flutter outline.
     FlutterOutline,
     /// Spring bean markers of open documents may have changed.

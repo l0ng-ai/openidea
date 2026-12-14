@@ -44,6 +44,16 @@ struct ExcludedDirs {
     matcher: Arc<globset::GlobSet>,
 }
 
+/// Short-lived cache of the project's agent observability catalog (MCP servers, skills, memories,
+/// agent plugins, IDE WASM plugins) so high-frequency `agent_session_observability` refreshes
+/// during streaming turns avoid repeated filesystem discovery.
+pub(crate) struct CachedObservabilityCatalog {
+    pub(crate) catalog: Arc<ide_agent::ObservabilityCatalog>,
+    pub(crate) fingerprint: String,
+    pub(crate) generation: u64,
+    pub(crate) built_at: std::time::Instant,
+}
+
 /// Everything bound to one open project folder.
 pub struct Project {
     pub(crate) trusted: Arc<AtomicBool>,
@@ -109,8 +119,8 @@ pub struct Project {
     pub(crate) java_launches: crate::ops::java::cache::Sessions,
     /// Reasons this window was already told why Kotlin is debugged with kotlin-debug-adapter.
     pub(crate) kotlin_debug_notices: Mutex<HashSet<&'static str>>,
-    /// Files each Xcode configuration's last `xcodebuild` reported problems in, by configuration id.
-    pub(crate) xcodebuild_problems: Arc<Mutex<HashMap<String, Vec<PathBuf>>>>,
+    /// What the last builds reported, for the next ones to replace.
+    pub(crate) build_problems: Arc<crate::build_problems::BuildProblems>,
     /// The completion only some plugins asked to complete again ([`crate::ops::lsp::lsp_completion`]).
     pub(crate) completion_session: Mutex<Option<crate::ops::lsp::CompletionSession>>,
     pub(crate) starter_session: Mutex<Option<crate::ops::build::StarterSession>>,
@@ -164,6 +174,10 @@ pub struct Project {
     exclusions_epoch: Arc<std::sync::atomic::AtomicU64>,
     /// [`groovy_exclusions_key`] the language servers were last configured with.
     groovy_exclusions: Arc<Mutex<Vec<String>>>,
+    /// Cached agent observability catalog, invalidated on settings/asset changes or TTL expiry.
+    pub(crate) observability_catalog: Mutex<Option<CachedObservabilityCatalog>>,
+    /// Serializes workspace observability index read -> snapshot -> write -> ack transactions.
+    pub(crate) observability_index_lock: Arc<Mutex<()>>,
     /// Keeps `ide_sdk::libraries` watcher-backed caches active while `watcher` is healthy.
     pub(crate) _library_watch: Arc<Mutex<Option<ide_sdk::libraries::WatchedLibraryRoot>>>,
     /// A LightEdit window's loose files ([`Host::open_light`]): global settings only,
@@ -436,6 +450,7 @@ impl Host {
                 ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
                 crate::ts_code_style::configure(cfg, server_root, &effective);
                 crate::ts_code_style::configure_inlay_hints(cfg, &effective);
+                crate::metals::configure_inlay_hints(cfg, &effective);
                 ide_sdk::apply::configure_vue_module_resolution(cfg, &data_dir);
                 ide_sdk::apply::configure_path_aliases(cfg, server_root, &data_dir);
                 let css_modules = ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit");
@@ -531,6 +546,7 @@ impl Host {
                         lang_level,
                     );
                     let generated_workspace = !cfg.args.iter().any(|arg| arg == "-data");
+                    ide_sdk::apply::configure_gradle_runtime(cfg, root, server_root, &effective);
                     ide_sdk::java::configure_jdtls(
                         cfg,
                         server_root,
@@ -548,7 +564,6 @@ impl Host {
                         // metadata directory while keeping independent editor buffers.
                         scope_java_workspace(cfg, window_root);
                     }
-                    ide_sdk::apply::configure_gradle_runtime(cfg, root, server_root, &effective);
                     let gradle_dirs: Vec<_> = std::iter::once(data_dir.join("gradle"))
                         .chain(dirs::cache_dir().map(|dir| dir.join("openidea").join("gradle")))
                         .collect();
@@ -596,6 +611,8 @@ impl Host {
                     set_groovy_classpath(cfg, classpath, &effective);
                 }
                 ide_sdk::apply::server_protocol_overrides(cfg, &effective);
+                #[cfg(unix)]
+                crate::android_env::kotlin::configure(cfg, root, server_root, &build_cache, &effective);
                 // After the overrides: the PHP version they may set decides the storage.
                 ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
                 if cfg.name == "jdtls" {
@@ -1220,7 +1237,7 @@ impl Host {
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
             kotlin_debug_notices: Mutex::default(),
-            xcodebuild_problems: Arc::default(),
+            build_problems: Arc::default(),
             completion_session: Mutex::default(),
             starter_session: Mutex::default(),
             db,
@@ -1245,6 +1262,8 @@ impl Host {
             excluded_dirs: Mutex::default(),
             exclusions_epoch,
             groovy_exclusions,
+            observability_catalog: Mutex::default(),
+            observability_index_lock: Arc::default(),
             _library_watch: library_watch,
             files_events_active,
             light: false,
@@ -1298,6 +1317,7 @@ impl Host {
         ));
         // Before anything starts a language server or a tool in the project; a trusted project only.
         crate::xcode_env::apply(&project);
+        crate::android_env::apply(&project);
         self.insert_project(window, project.clone());
         let carried_untitled = Some(restore_untitled(&project, carried));
         // A module's sources use the encoding of its POM. Reading the build model can take a while in a
@@ -1401,6 +1421,19 @@ impl Host {
         {
             let settings = settings.clone();
             agents.set_security_hook(Arc::new(move || settings.effective().agent_security));
+        }
+        {
+            let plugin_host = self.plugin_host.clone();
+            agents.set_limits_changed_hook(Arc::new(move |provider| {
+                if let Some(plugins) = plugin_host.read().upgrade() {
+                    plugins.post_events(
+                        None,
+                        vec![ide_plugin::WorkbenchEvent::AgentLimitsChanged(ide_plugin::AgentLimitsChangedEvent {
+                            provider: provider.to_owned(),
+                        })],
+                    );
+                }
+            }));
         }
         {
             let settings = settings.clone();
@@ -1704,7 +1737,7 @@ impl Host {
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
             kotlin_debug_notices: Mutex::default(),
-            xcodebuild_problems: Arc::default(),
+            build_problems: Arc::default(),
             completion_session: Mutex::default(),
             starter_session: Mutex::default(),
             db,
@@ -1729,6 +1762,8 @@ impl Host {
             excluded_dirs: Mutex::default(),
             exclusions_epoch: Arc::default(),
             groovy_exclusions: Arc::default(),
+            observability_catalog: Mutex::default(),
+            observability_index_lock: Arc::default(),
             _library_watch: Arc::default(),
             files_events_active: Arc::new(AtomicBool::new(false)),
             light: true,
@@ -1822,6 +1857,7 @@ impl Project {
         self.run_configs_flight.invalidate();
         self.vcs_status_flight.invalidate();
         self.libraries_flight.invalidate();
+        *self.observability_catalog.lock() = None;
     }
 
     /// LightEdit: follow external changes to the files of `dir` (its own entries only).
@@ -2514,7 +2550,13 @@ impl Project {
             &self.build_cache_dir(),
             &with_external(&self.detected_roots.read(), &self.external_roots.read()),
         );
-        let detected = with_gradle_roots(&self.root, &self.build_cache_dir(), &settings.languages.java.gradle, &sbt);
+        let detected = with_gradle_roots(
+            &self.root,
+            &self.build_cache_dir(),
+            &settings.languages.java.gradle,
+            &settings.languages.android.build_variants,
+            &sbt,
+        );
         linked_roots(&self.root, &settings, &detected)
     }
 
@@ -3401,9 +3443,15 @@ fn with_gradle_roots(
     root: &Path,
     build_cache: &Path,
     settings: &ide_core::settings::GradleSettings,
+    variants: &std::collections::BTreeMap<String, String>,
     detected: &[SourceFolder],
 ) -> Vec<SourceFolder> {
-    overlay_reported_roots(root, "Gradle", ide_build::gradle_source_roots(root, build_cache, settings), detected)
+    overlay_reported_roots(
+        root,
+        "Gradle",
+        ide_build::gradle_source_roots(root, build_cache, settings, variants),
+        detected,
+    )
 }
 
 fn overlay_reported_roots(
@@ -3415,6 +3463,8 @@ fn overlay_reported_roots(
     use ide_build::gradle::ReportedRoot;
     use ide_workspace::roots::RootKind;
     let mut out: Vec<SourceFolder> = Vec::new();
+    // Another Android build variant's folders: static detection must not mark them either.
+    let mut hidden: Vec<String> = Vec::new();
     for (dir, kind, project) in reported {
         if !dir.is_dir() {
             continue;
@@ -3426,6 +3476,10 @@ fn overlay_reported_roots(
             ReportedRoot::Resources => RootKind::Resources,
             ReportedRoot::TestResources => RootKind::TestResources,
             ReportedRoot::Excluded => RootKind::Excluded,
+            ReportedRoot::Hidden => {
+                hidden.push(path);
+                continue;
+            }
         };
         if !out.iter().any(|f| f.path == path) {
             // `<module>/<tag>`, like the `<module>/build.gradle` static detection reports, so the
@@ -3450,7 +3504,16 @@ fn overlay_reported_roots(
             out.push(SourceFolder { path, kind, detected_from: Some(detected_from) });
         }
     }
-    out.extend(detected.iter().filter(|d| !out.iter().any(|o| o.path == d.path)).cloned().collect::<Vec<_>>());
+    // A custom `srcDir` may name a parent of the folders static detection finds; excluded
+    // folders inside it stay excluded.
+    let is_hidden = |d: &SourceFolder| {
+        hidden.iter().any(|h| {
+            d.path == *h || (!h.is_empty() && d.kind != RootKind::Excluded && Path::new(&d.path).starts_with(h))
+        })
+    };
+    out.extend(
+        detected.iter().filter(|d| !out.iter().any(|o| o.path == d.path) && !is_hidden(d)).cloned().collect::<Vec<_>>(),
+    );
     out
 }
 
@@ -4402,7 +4465,7 @@ mod gradle_roots_tests {
                 detected_from: Some("lib/build.gradle".into()),
             },
         ];
-        let out = with_gradle_roots(&root, &cache, &Default::default(), &detected);
+        let out = with_gradle_roots(&root, &cache, &Default::default(), &Default::default(), &detected);
         let got: Vec<_> = out.iter().map(|f| (f.path.as_str(), f.detected_from.as_deref())).collect();
         assert_eq!(
             got,
@@ -4435,7 +4498,7 @@ mod gradle_roots_tests {
         let guessed = SourceFolder { path: "src/it/java".into(), kind: RootKind::Source, detected_from: None };
         let other = SourceFolder { path: "web".into(), kind: RootKind::Source, detected_from: None };
         std::fs::write(root.join("build.gradle"), "").unwrap();
-        let out = with_gradle_roots(&root, &cache, &Default::default(), &[guessed, other.clone()]);
+        let out = with_gradle_roots(&root, &cache, &Default::default(), &Default::default(), &[guessed, other.clone()]);
         let abs = |p: PathBuf| ide_workspace::roots::normalize(&s(p));
         let owner = format!("{}/Gradle", svc.to_string_lossy().replace('\\', "/"));
         let got: Vec<_> = out.iter().map(|f| (f.path.clone(), f.kind, f.detected_from.as_deref())).collect();
@@ -4487,7 +4550,7 @@ mod gradle_roots_tests {
         ]});
         std::fs::write(cache.join("gradle.json"), json.to_string()).unwrap();
         std::fs::write(app.join("build.gradle"), "").unwrap();
-        let out = with_gradle_roots(&app, &cache, &Default::default(), &[]);
+        let out = with_gradle_roots(&app, &cache, &Default::default(), &Default::default(), &[]);
         let abs = |p: PathBuf| ide_workspace::roots::normalize(&s(p));
         let got: Vec<_> = out.iter().map(|f| (f.path.clone(), f.detected_from.as_deref())).collect();
         assert_eq!(
@@ -4500,6 +4563,30 @@ mod gradle_roots_tests {
                 (abs(ext_win), Some("Gradle")),
             ]
         );
+    }
+
+    #[test]
+    fn static_roots_inside_another_variants_folder_are_not_marked() {
+        use ide_build::gradle::ReportedRoot;
+        use ide_workspace::roots::RootKind;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        for d in ["src/release/java", "src/release/shared", "src/release/out", "src/releaseNotes/java"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let reported = vec![
+            (root.join("src/release"), ReportedRoot::Hidden, root.clone()),
+            (root.join("src/release/shared"), ReportedRoot::Source, root.clone()),
+        ];
+        let folder = |path: &str, kind| SourceFolder { path: path.into(), kind, detected_from: None };
+        let detected = [
+            folder("src/release/java", RootKind::Source),
+            folder("src/release/out", RootKind::Excluded),
+            folder("src/releaseNotes/java", RootKind::Source),
+        ];
+        let out = overlay_reported_roots(&root, "Gradle", reported, &detected);
+        let got: Vec<_> = out.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(got, ["src/release/shared", "src/release/out", "src/releaseNotes/java"]);
     }
 
     #[cfg(unix)]
@@ -4528,7 +4615,7 @@ mod gradle_roots_tests {
         ]});
         std::fs::write(cache.join("gradle.json"), json.to_string()).unwrap();
         std::fs::write(app.join("build.gradle"), "").unwrap();
-        let out = with_gradle_roots(&app, &cache, &Default::default(), &[]);
+        let out = with_gradle_roots(&app, &cache, &Default::default(), &Default::default(), &[]);
         let abs = |p: PathBuf| ide_workspace::roots::normalize(&s(p));
         let got: Vec<_> = out.iter().map(|f| (f.path.clone(), f.detected_from.as_deref())).collect();
         assert_eq!(

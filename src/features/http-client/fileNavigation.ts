@@ -9,7 +9,8 @@ import type { Text } from "@codemirror/state";
 import { registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
 import { call, commands } from "@/platform/ipc";
-import { HTTP_LANGUAGE } from "./editor";
+import { HTTP_LANGUAGE, isImportDirectiveLine } from "./editor";
+import { isDirectivePosition } from "./scriptScan";
 
 /** The file named on the line at `offset`, as document offsets; `response` for a `<>` line. */
 export function fileReferenceAt(
@@ -17,6 +18,17 @@ export function fileReferenceAt(
   offset: number,
 ): { value: string; from: number; to: number; response: boolean } | null {
   const line = doc.lineAt(offset);
+  const directive = /^(\s*(?:import|run)\s+)(\S+)/.exec(line.text);
+  if (directive && !directive[2]!.startsWith("#")) {
+    if (!isDirectivePosition(doc.iterLines(), line.number)) return null;
+    // A JavaScript `import` is not a directive.
+    if (directive[1]!.trim() === "import" && !isImportDirectiveLine(line.text)) return null;
+    const value = directive[2]!;
+    const from = line.from + directive[1]!.length;
+    const to = from + value.length;
+    if (offset >= from && offset <= to) return { value, from, to, response: false };
+    return null;
+  }
   const m = /^(\s*(<>|>>!?|<|>)\s+)(\S(?:.*\S)?)\s*$/.exec(line.text);
   // `> {% … %}` is an inline handler script, not a file.
   if (!m || m[3]!.startsWith("{%")) return null;

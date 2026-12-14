@@ -16,6 +16,7 @@ import { intentionsChanged, isLibraryPath, scrollbarMarks, shownAgain, type Scro
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { rangeToOffsets } from "./positions";
 import { lspDoc } from "./lsp";
+import { javaUnresolvedTypeClass } from "./unresolvedTypes";
 import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/localAppearance";
 import { showHint } from "./hint";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -144,11 +145,13 @@ export interface EditorDiagnostic extends LintDiagnostic {
 /**
  * Backend diagnostics → lint diagnostics for `doc` (empty ranges widened to one character).
  * `place` gives an item's offsets in `doc` when its range refers to an earlier text.
+ * `extraClass` adds a language's own mark class beside the shared ones.
  */
 export function toLintDiagnostics(
   doc: Text,
   items: readonly Diagnostic[],
   place: (d: Diagnostic) => { from: number; to: number } = (d) => rangeToOffsets(doc, d.range),
+  extraClass?: (d: Diagnostic) => string | null,
 ): EditorDiagnostic[] {
   const out: EditorDiagnostic[] = items.map((d) => {
     let { from, to } = place(d);
@@ -161,6 +164,7 @@ export function toLintDiagnostics(
       d.unnecessary && "cm-lsp-unnecessary",
       d.deprecated && "cm-lsp-deprecated",
       isTypoStyled(d) && "cm-lsp-typo",
+      extraClass?.(d),
     ].filter(Boolean);
     return {
       from,
@@ -300,6 +304,8 @@ const diagnosticsSync = ViewPlugin.fromClass(
           this.view.state.doc,
           items.map(({ d }) => d),
           (d) => this.place(sourceOf.get(d)!, d),
+          // Java greys type references its server reports as unresolved.
+          this.view.state.facet(lspDoc)?.language === "java" ? javaUnresolvedTypeClass : undefined,
         );
         const tr = setDiagnostics(this.view.state, lint);
         this.view.dispatch({
@@ -326,6 +332,7 @@ const diagnosticsSync = ViewPlugin.fromClass(
 const errorEffect = {
   textDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
   WebkitTextDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
+  textDecorationThickness: "var(--editor-error-decoration-thickness, auto)",
   fontWeight: "var(--wave-error-bold, inherit)",
   fontStyle: "var(--wave-error-italic, inherit)",
   textDecorationSkipInk: "none",
@@ -335,6 +342,7 @@ const errorEffect = {
 const warningEffect = {
   textDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
   WebkitTextDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
+  textDecorationThickness: "var(--editor-warning-decoration-thickness, auto)",
   fontWeight: "var(--wave-warning-bold, inherit)",
   fontStyle: "var(--wave-warning-italic, inherit)",
   // Light schemes paint the warning as a background: fill the whole row like the selection
@@ -361,6 +369,7 @@ const lintTheme = EditorView.theme({
   ".cm-lintRange.cm-lsp-typo": {
     textDecoration: "var(--wave-typo-effect, underline wavy var(--wave-typo, var(--success)))",
     WebkitTextDecoration: "var(--wave-typo-effect, underline wavy var(--wave-typo, var(--success)))",
+    textDecorationThickness: "var(--wave-typo-effect-thickness, auto)",
     fontWeight: "var(--wave-typo-bold, inherit)",
     fontStyle: "var(--wave-typo-italic, inherit)",
     textDecorationSkipInk: "none",
@@ -378,17 +387,28 @@ const lintTheme = EditorView.theme({
   ".cm-lintRange.cm-lsp-deprecated": {
     textDecoration: "var(--fg-deprecated-effect, line-through var(--fg-deprecated, var(--fg-muted)))",
     WebkitTextDecoration: "var(--fg-deprecated-effect, line-through var(--fg-deprecated, var(--fg-muted)))",
+    textDecorationThickness: "var(--fg-deprecated-effect-thickness, auto)",
     fontWeight: "var(--fg-deprecated-bold, inherit)",
     fontStyle: "var(--fg-deprecated-italic, inherit)",
+  },
+  // A type reference a Java server reports as unresolved (a missing import) is muted grey over
+  // any syntax or semantic colour, like IDEA de-emphasises it; its error underline stays.
+  ".cm-lintRange.cm-lsp-unresolved-type": {
+    color: "var(--fg-unresolved, var(--fg-muted)) !important",
+  },
+  ".cm-lintRange.cm-lsp-unresolved-type *": {
+    color: "var(--fg-unresolved, var(--fg-muted)) !important",
   },
   // An error or warning on the same range (merged into one mark) keeps its underline.
   ".cm-lintRange-error.cm-lsp-typo, .cm-lintRange-error.cm-lsp-unnecessary": {
     textDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
     WebkitTextDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
+    textDecorationThickness: "var(--editor-error-decoration-thickness, auto)",
   },
   ".cm-lintRange-warning.cm-lsp-typo, .cm-lintRange-warning.cm-lsp-unnecessary": {
     textDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
     WebkitTextDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
+    textDecorationThickness: "var(--editor-warning-decoration-thickness, auto)",
   },
   // The active warning keeps its fill: it is an image now, which the transparent colour below
   // does not touch.

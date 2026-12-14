@@ -34,6 +34,36 @@ module.exports = ({ typescript }) => ({
         return undefined;
       }
     };
+    // Volar wraps Vue 2.6 options in Vue.extend. In JS, omitted data or computed
+    // infer `any`, making the entire instance intersection `any` (#10116).
+    // Default these overloads to TS's `unknown` in the resolved package's snapshot.
+    const getSnapshot = host.getScriptSnapshot?.bind(host);
+    if (getSnapshot) {
+      host.getScriptSnapshot = (fileName) => {
+        const snapshot = getSnapshot(fileName);
+        const suffix = /[\\/]types[\\/]vue\.d\.ts$/.exec(fileName);
+        if (!snapshot || !suffix) return snapshot;
+        const manifest = readFile(fileName.slice(0, suffix.index) + "/package.json");
+        if (!manifest) return snapshot;
+        try {
+          const pkg = JSON.parse(manifest);
+          if (pkg.name !== "vue" || !/^2\.6\.\d+$/.test(pkg.version)) return snapshot;
+        } catch {
+          return snapshot;
+        }
+        const source = snapshot.getText(0, snapshot.getLength());
+        const text = source
+          .replace(
+            "extend<Data, Methods, Computed, PropNames extends string = never>",
+            "extend<Data = unknown, Methods = unknown, Computed = unknown, PropNames extends string = never>",
+          )
+          .replace(
+            "extend<Data, Methods, Computed, Props>",
+            "extend<Data = unknown, Methods = unknown, Computed = unknown, Props = unknown>",
+          );
+        return text === source ? snapshot : ts.ScriptSnapshot.fromString(text);
+      };
+    }
     // TypeScript probes `<specifier>.d.vue.ts` for a `.vue` import under
     // `allowArbitraryExtensions`; answer `true` when the `.vue` itself is on disk.
     const moduleResolutionHost = {

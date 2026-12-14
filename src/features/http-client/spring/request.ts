@@ -142,13 +142,15 @@ export interface RenderOptions {
   body?: Json;
 }
 
+/** The address of `path` on `host`, `{var}` written as a request variable. */
+export const requestAddress = (host: string, path: string) => `${host}${pathVariables(path)}`;
+
 /** One `### Name` request block, ending with a line break. */
 export function renderRequest(e: Endpoint, opts: RenderOptions): string {
-  const path = pathVariables(opts.path ?? e.paths[0] ?? "/");
   const query = e.query.map((q) => `${q.name}=${q.value ?? `{{${q.name}}}`}`).join("&");
   const lines = [
     `### ${e.className}.${e.methodName}`,
-    `${e.httpMethod} ${opts.host}${path}${query ? `?${query}` : ""}`,
+    `${e.httpMethod} ${requestAddress(opts.host, opts.path ?? e.paths[0] ?? "/")}${query ? `?${query}` : ""}`,
   ];
   const headers = [...e.headers];
   const contentType = e.consumes ?? (e.bodyType ? "application/json" : null);

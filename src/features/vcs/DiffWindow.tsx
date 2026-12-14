@@ -17,6 +17,7 @@ import { call, commands, isTauri, type DiffLaunch } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { installDiffWindowSave } from "./diffWindowSave";
 import { installInclusionSync } from "./inclusionSync";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { restoreRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { Spinner, T, isPopupOpen, lazyComponent } from "@/ui";
@@ -353,10 +354,10 @@ export function installDiffEditorHost(): () => void {
   };
 }
 
-/** Opens one diff in a window of this project window; outside Tauri, `fallback` runs instead.
+/** Opens one diff in a window of this project window; without desktop windows, `fallback` runs instead.
  * Resolves once the window is on its way (the caller may dismiss a diff dialog it replaces). */
 export async function showDiffWindow(data: DiffData, fallback: () => void): Promise<boolean> {
-  if (!isTauri()) {
+  if (!isTauri() || hasMachineRoute()) {
     fallback();
     return true;
   }

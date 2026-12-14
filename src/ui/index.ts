@@ -25,12 +25,14 @@ export {
   registerDropTarget,
   setDragRequiresAlt,
   startPointerDrag,
+  type DragData,
   type DragSession,
   type DropEdge,
 } from "./pointerDrag";
 export * from "./Tree";
 export * from "./List";
 export * from "./Popup";
+export * from "./PickerPopup";
 export * from "./Menu";
 export * from "./Dialog";
 export * from "./Splitter";

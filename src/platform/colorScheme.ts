@@ -626,12 +626,16 @@ const SCHEME_VARS = new Set<string>([
   // Font style of token-less attributes (`overrideDeclarations` writes them for custom schemes too).
   ...ATTRIBUTES.flatMap((a) => {
     const base = a.fg ?? a.effect;
-    return !a.token && a.fontStyle && base ? [`${base}-bold`, `${base}-italic`, `${a.effect ?? base}-effect`] : [];
+    return !a.token && a.fontStyle && base
+      ? [`${base}-bold`, `${base}-italic`, `${a.effect ?? base}-effect`, `${a.effect ?? base}-effect-thickness`]
+      : [];
   }),
   "--syn-comment-style",
   "--syn-doc-comment-tag-effect",
   "--editor-error-decoration",
+  "--editor-error-decoration-thickness",
   "--editor-warning-decoration",
+  "--editor-warning-decoration-thickness",
   "--editor-warning-background",
   "--border-gutter",
   "--border-indent-guide-active",
@@ -872,10 +876,27 @@ export function boldWeight(bold: boolean): string {
 
 export const EFFECT_CSS: Record<string, (c: string) => string> = {
   underline: (c) => `underline ${c}`,
+  boldUnderline: (c) => `underline ${c}`,
+  boldDotted: (c) => `underline dotted ${c}`,
   wave: (c) => `underline wavy ${c}`,
   strikeout: (c) => `line-through ${c}`,
   none: () => "none",
 };
+
+/**
+ * The line weight of an effect, for `text-decoration-thickness`. WebKit before Safari 26.2 rejects a
+ * `text-decoration` shorthand that carries a thickness, so the weight travels in its own variable,
+ * `<effect variable>-thickness`, which every renderer of an effect reads after the shorthand.
+ */
+const EFFECT_THICKNESS: Record<string, string> = { boldUnderline: "2px", boldDotted: "2px" };
+
+/** An effect variable and its thickness. Both are always written: an `auto` resets a bold value set below. */
+function effectDeclarations(name: string, effect: string, color: string): Array<[string, string]> {
+  return [
+    [name, EFFECT_CSS[effect]?.(color) ?? "none"],
+    [`${name}-thickness`, EFFECT_THICKNESS[effect] ?? "auto"],
+  ];
+}
 
 /** Explicitly removes a scheme colour; unlike an unset field, this must survive as an override. */
 export const CLEAR_COLOR = "transparent";
@@ -907,9 +928,8 @@ export function overrideDeclarations(
     if (attr.effect && (setOrCleared(o.effectColor) || o.effect)) {
       const style = o.effect ?? attr.defaultEffect ?? "wave";
       const color = setOrCleared(o.effectColor) ? o.effectColor! : `var(${attr.effect})`;
-      const decoration = EFFECT_CSS[style]?.(color) ?? "none";
-      if (attr.id === "error") out.push(["--editor-error-decoration", decoration]);
-      if (attr.id === "warning") out.push(["--editor-warning-decoration", decoration]);
+      if (attr.id === "error") out.push(...effectDeclarations("--editor-error-decoration", style, color));
+      if (attr.id === "warning") out.push(...effectDeclarations("--editor-warning-decoration", style, color));
     }
     if (attr.token) {
       const t = attr.token;
@@ -920,10 +940,13 @@ export function overrideDeclarations(
       }
       if (setOrCleared(o.background)) out.push([`--syn-${t}-bg`, o.background]);
       if (o.effect)
-        out.push([
-          `--syn-${t}-effect`,
-          EFFECT_CSS[o.effect]?.(setOrCleared(o.effectColor) ? o.effectColor! : "currentColor") ?? "none",
-        ]);
+        out.push(
+          ...effectDeclarations(
+            `--syn-${t}-effect`,
+            o.effect,
+            setOrCleared(o.effectColor) ? o.effectColor! : "currentColor",
+          ),
+        );
     } else if (attr.fontStyle) {
       // Token-less attributes whose renderer applies font style (the Git blame segments)
       // carry it on `--<fg>-*`, mirroring the token scheme's `--syn-<token>-*` family.
@@ -932,12 +955,13 @@ export function overrideDeclarations(
         if (o.bold !== undefined) out.push([`${base}-bold`, boldWeight(o.bold)]);
         if (o.italic !== undefined) out.push([`${base}-italic`, o.italic ? "italic" : "normal"]);
         if (o.effect)
-          out.push([
-            `${attr.effect ?? base}-effect`,
-            EFFECT_CSS[o.effect]?.(
+          out.push(
+            ...effectDeclarations(
+              `${attr.effect ?? base}-effect`,
+              o.effect,
               setOrCleared(o.effectColor) ? o.effectColor! : attr.effect ? `var(${attr.effect})` : "currentColor",
-            ) ?? "none",
-          ]);
+            ),
+          );
       }
     }
   }
@@ -1036,11 +1060,13 @@ export function resolvedSchemeTokens(
 const hexIn = (value: string | undefined): string | undefined =>
   value?.match(/#(?:[0-9a-f]{3}|[0-9a-f]{6})\b/i)?.[0]?.toLowerCase();
 
-const effectFromCss = (value: string | undefined): TextAttributesOverride["effect"] => {
+/** The effect a scheme's CSS draws; `thickness` is its `-thickness` companion, which tells a bold line apart. */
+const effectFromCss = (value: string | undefined, thickness?: string): TextAttributesOverride["effect"] => {
   if (!value) return undefined;
   if (/line-through/i.test(value)) return "strikeout";
   if (/wavy/i.test(value)) return "wave";
-  if (/underline/i.test(value)) return "underline";
+  if (/dotted/i.test(value)) return "boldDotted";
+  if (/underline/i.test(value)) return thickness && thickness !== "auto" ? "boldUnderline" : "underline";
   if (/none/i.test(value)) return "none";
   return undefined;
 };
@@ -1121,7 +1147,8 @@ export function resolvedAttribute(
   const background = attr.bg ? vars.get(attr.bg) : token ? syn("-bg") : undefined;
   const stripe = attr.stripe ? vars.get(attr.stripe) : undefined;
   const effectCss = attr.effect ? vars.get(attr.effect) : token ? syn("-effect") : undefined;
-  const effect = own?.effect ?? effectFromCss(effectCss) ?? attr.defaultEffect;
+  const effectThickness = !attr.effect && token ? syn("-effect-thickness") : undefined;
+  const effect = own?.effect ?? effectFromCss(effectCss, effectThickness) ?? attr.defaultEffect;
   const out: TextAttributesOverride = {};
   if (isHexColor(foreground)) out.foreground = foreground.toLowerCase();
   if (isHexColor(background)) out.background = background.toLowerCase();

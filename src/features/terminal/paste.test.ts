@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Terminal } from "@xterm/xterm";
+import * as ipc from "@/platform/ipc";
 import { commands } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
 import { installTerminalPaste, pasteIntoTerminal, pasteTerminalClipboard, type TerminalPasteTarget } from "./paste";
@@ -180,6 +181,22 @@ function imageEvent(blob: Blob, text = "") {
 function remoteTarget(current = () => true): TerminalPasteTarget {
   return { id: 42 as TerminalPasteTarget["id"], supported: true, remote: true, shell: "sh", current };
 }
+
+it("stores pasted media with the owner of a desktop SSH PTY", async () => {
+  const store = vi.spyOn(ipc, "callDesktop").mockResolvedValue("/tmp/image");
+  const routed = vi.spyOn(commands, "termStoreImage");
+  const host = document.createElement("div");
+  const remove = installTerminalPaste(host, vi.fn(), () => ({ ...remoteTarget(), desktopPty: true }));
+  try {
+    host.dispatchEvent(imageEvent(image()));
+    await vi.waitFor(() =>
+      expect(store).toHaveBeenCalledWith("term_store_image", expect.objectContaining({ id: 42, mime: "image/png" })),
+    );
+    expect(routed).not.toHaveBeenCalled();
+  } finally {
+    remove();
+  }
+});
 
 it.each(["event", "menu"])("rejects oversized %s images before reading or uploading", async (route) => {
   usePlatform.setState({ os: "windows" }); // the WebView menu path; macOS reads natively

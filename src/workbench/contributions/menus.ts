@@ -44,6 +44,8 @@ export interface ProjectViewRootContribution extends ProjectViewRootEntry {
   scope?: "scratches";
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
+  /** Read from generated project files: the Unity pane lists it only with Show Generated Files. */
+  generated?: boolean;
 }
 
 export const useProjectViewRoots = create<{ roots: Map<string, ProjectViewRootContribution> }>(() => ({

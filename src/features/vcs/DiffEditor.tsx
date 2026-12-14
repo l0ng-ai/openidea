@@ -57,6 +57,7 @@ import { tx } from "@/platform/i18n";
 import { DiffFilesPopup } from "./DiffFilesPopup";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { Button, Icon, IconButton, Select, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
@@ -1739,7 +1740,7 @@ function TwoPaneDiff({
   };
   /** Show Diff in External Tool: the panes' text, or a saved file where a side is one. */
   const externalDiff = useWorkflowSettings((s) => s.externalDiff);
-  const canExternal = externalDiff.enabled && !!externalDiff.path && !binary && !metadataLoading;
+  const canExternal = externalDiff.enabled && !!externalDiff.path && !binary && !metadataLoading && !hasMachineRoute();
   const showInExternalTool = () => {
     const views = viewsRef.current;
     if (!views || !canExternal) return false;

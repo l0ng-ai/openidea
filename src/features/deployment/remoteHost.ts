@@ -1,9 +1,11 @@
 /** Remote Host tool window operations: list, open, create, rename, delete and download remote files. */
+import { fromBase64 } from "@/platform/base64";
 import { tx, txTemplate } from "@/platform/i18n";
 import { choosePath, choosePaths } from "@/platform/choosePath";
 import { call, commands, isCancelled, nextRequestId, type RemoteEntry } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import type { DeploymentServerValid } from "@/platform/remoteSettings";
+import { workflowSettings } from "@/platform/workflowSettings";
 import { copyText } from "@/ui";
 import { editorService, notifications, projectViewSelection } from "@/workbench/contributions";
 import { promptInput } from "@/workbench/inputDialogs";
@@ -14,6 +16,7 @@ import {
   localPathForRemote,
   remoteName,
   remoteParent,
+  resolveRemoteHostTarget,
   targetConnection,
   targetSecretKey,
   toRemoteHostTarget,
@@ -130,6 +133,27 @@ export async function openRemote(targetLike: RemoteHostLike, entry: RemoteEntry)
     await editorService().openFile(local, { focus: true });
   } catch (e) {
     fail(`Cannot open ${entry.name}`, e);
+  }
+}
+
+/** Reads a Remote Host file into memory up to `maxBytes` without touching the edit cache. */
+export async function readRemoteFile(
+  serverId: string,
+  remotePath: string,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  const target = resolveRemoteHostTarget(workflowSettings().deployment, workflowSettings().ssh.configs, serverId);
+  if (!target) return null;
+  try {
+    const b64 = await withSsh(
+      targetSecretKey(target),
+      () => call(commands.remoteReadBytes(targetConnection(target), remotePath, maxBytes)),
+      { cancelOnDismiss: true },
+    );
+    return fromBase64(b64);
+  } catch (err) {
+    if (isCancelled(err)) throw err;
+    return null;
   }
 }
 

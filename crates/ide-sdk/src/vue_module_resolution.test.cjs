@@ -11,6 +11,7 @@
 // resolves; SKIP (exit 0) without TypeScript; anything else fails.
 
 const fs = require("node:fs");
+const assert = require("node:assert/strict");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -160,6 +161,39 @@ if (detail && detail.extension !== ".ts") {
   console.error(`FAIL script extension: got ${JSON.stringify(detail.extension)}, expected ".ts" (lang="ts")`);
 }
 
+// The resolved package owns the declaration, including in a workspace with multiple Vue versions.
+const declaration = [
+  "  extend<Data, Methods, Computed, PropNames extends string = never>(options?: A): X;",
+  "  extend<Data, Methods, Computed, Props>(options?: B): Y;",
+  "  extend<Props>(definition: C): Z;",
+].join("\n");
+const original = ts.ScriptSnapshot.fromString(declaration);
+const snapshots = { ...sysHost, getScriptSnapshot: () => original };
+plugin({ typescript: ts }).create({ languageService: {}, languageServiceHost: snapshots });
+for (const [name, version] of [
+  ["vue", "2.6.10"],
+  ["vue", "2.7.16"],
+  ["vue", "3.5.0"],
+  ["other", "2.6.10"],
+]) {
+  const dir = path.join(root, version, "node_modules", name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version }));
+  const snapshot = snapshots.getScriptSnapshot(path.join(dir, "types/vue.d.ts"));
+  if (name === "vue" && version === "2.6.10") {
+    assert.equal(
+      snapshot.getText(0, snapshot.getLength()),
+      [
+        "  extend<Data = unknown, Methods = unknown, Computed = unknown, PropNames extends string = never>(options?: A): X;",
+        "  extend<Data = unknown, Methods = unknown, Computed = unknown, Props = unknown>(options?: B): Y;",
+        "  extend<Props>(definition: C): Z;",
+      ].join("\n"),
+    );
+  } else {
+    assert.equal(snapshot, original);
+  }
+  assert.equal(snapshots.getScriptSnapshot(path.join(dir, "types/options.d.ts")), original);
+}
 fs.rmSync(root, { recursive: true, force: true });
 if (failures > 0 || mixed === undefined) {
   console.error(`${failures} failure(s)`);

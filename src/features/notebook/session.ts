@@ -3,6 +3,7 @@ import type { EditorState } from "@codemirror/state";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import type {
   JupyterServer,
+  NotebookCell,
   NotebookCellDoc,
   NotebookSnapshot,
   NotebookEdit,
@@ -157,6 +158,20 @@ function conflictsWithReload(before: NotebookSnapshot, after: NotebookSnapshot, 
   });
 }
 
+// Kernel output, counts and timing can change while the user types.
+function conflictsWithRebase(before: NotebookSnapshot, after: NotebookSnapshot, pending: Pending[]): boolean {
+  const strip = ({ outputs: _outputs, executionCount: _count, metadata, ...content }: NotebookCell) => {
+    const { execution: _timing, ...rest } = object(metadata);
+    return { ...content, metadata: rest };
+  };
+  return pending.some(({ edit }) => {
+    if (edit.type !== "setSource") return false;
+    const stale = before.cells.find((entry) => entry.id === edit.cell);
+    const fresh = after.cells.find((entry) => entry.id === edit.cell);
+    return !stale || !fresh || JSON.stringify(strip(stale)) !== JSON.stringify(strip(fresh));
+  });
+}
+
 /** One session/queue per file; tabs and mounted React views do not own its lifetime. */
 export class NotebookSession {
   private state: NotebookViewState = {
@@ -179,7 +194,7 @@ export class NotebookSession {
   private loading: Promise<void> | null = null;
   private pending: Pending[] = [];
   private reloading = Promise.resolve();
-  private reloadConflict = false;
+  private reloadConflict: "disk" | "rebase" | null = null;
   private pumping: Promise<void> | null = null;
   private blocked = false;
   private disposed = false;
@@ -399,7 +414,7 @@ export class NotebookSession {
     if (!reloaded || this.disposed || this.state.snapshot?.id !== reloaded.id) return;
     // Check the whole queue before sending any edits. Keep local editor state (including
     // the selection) for the drafts still overlaid on the incoming snapshot.
-    this.reloadConflict = conflictsWithReload(snapshot, reloaded, this.pending);
+    this.reloadConflict = conflictsWithReload(snapshot, reloaded, this.pending) ? "disk" : null;
     const drafts = new Set(this.pendingSources().map(({ cell }) => cell));
     for (const id of this.editors.keys()) if (!drafts.has(id)) this.editors.delete(id);
     this.output.reset();
@@ -498,11 +513,13 @@ export class NotebookSession {
                 item.edit.type === "redo"
               )
                 throw error;
+              const stale = snapshot;
               // oxlint-disable-next-line no-await-in-loop -- out-of-sync recovery refetches the snapshot before rebasing; the queue stays blocked meanwhile.
               snapshot = await this.backend.get(snapshot.id);
+              // The refetch advances the base of every queued draft, including later cells.
+              if (conflictsWithRebase(stale, snapshot, this.pending)) this.reloadConflict = "rebase";
               this.accept(snapshot);
-              // Semantic stable-id rebase, once. Missing/deleted targets remain pending
-              // with an actionable backend error rather than silently dropping user intent.
+              if (this.reloadConflict) continue;
               // oxlint-disable-next-line no-await-in-loop -- the rebased edit must commit before the next queued edit is processed.
               const result = await this.backend.edit(snapshot.id, snapshot.version, item.edit);
               item.committed = true;
@@ -733,9 +750,11 @@ export class NotebookSession {
       if (this.pumping) await this.pumping.catch(() => {});
       const snapshot = this.state.snapshot;
       if (!snapshot) return;
-      const reloaded = await this.backend.reload(snapshot.id);
+      // A conflicting rebase can be another window's unsaved edit. Only our draft is disposable.
+      const reloaded =
+        this.reloadConflict === "rebase" ? await this.backend.get(snapshot.id) : await this.backend.reload(snapshot.id);
       this.pending = [];
-      this.reloadConflict = false;
+      this.reloadConflict = null;
       this.blocked = false;
       this.editors.clear();
       this.output.reset();
