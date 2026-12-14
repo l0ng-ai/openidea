@@ -449,6 +449,8 @@
 }
 
 .sheetBackdrop.bottomBackdrop {
+  /* A submenu sheet can sit over an anchored popup. */
+  z-index: var(--z-popup);
   align-items: flex-end;
   background: var(--bg-scrim);
 }

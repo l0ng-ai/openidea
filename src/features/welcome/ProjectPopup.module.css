@@ -116,3 +116,20 @@
   flex: none;
   align-self: center;
 }
+
+.phoneSearch {
+  flex: none;
+  margin: var(--space-2);
+}
+:global(:root[data-form-factor="phone"]) .inner {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+:global(:root[data-form-factor="phone"]) .row {
+  min-height: var(--h-button);
+}
+:global(:root[data-form-factor="phone"]) .close {
+  width: var(--h-button);
+  height: var(--h-button);
+}

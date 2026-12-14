@@ -810,14 +810,17 @@ function onEntryEvent(s: AgentsState, e: EntryEvent) {
   const current = s.entries.get(key);
   if (!current) return;
   if (e.type === "append" || e.type === "toolOutput") {
-    // Streamed text writes into the conversation it grows: copying it per chunk is O(entries)
-    // work and allocation. The revision tells subscribers to read the changed conversation instead.
     const index = e.index - firstEntry(current);
     if (index < 0) return;
-    const changed = appendEntryInPlace(current, index, e.from, e.text);
-    if (changed === null) void loadEntries(e.task, e.subagent);
-    else if (changed) bumpEntryRevision(key);
-    return;
+    // The first nonblank text moves the turn's actions to this reply (replyTurns).
+    // Publish a new list for that change. Other chunks only replace individual entries.
+    const entry = current[index];
+    if (entry?.type !== "agent" || entry.text.trim() || !e.text.trim()) {
+      const changed = appendEntryInPlace(current, index, e.from, e.text);
+      if (changed === null) void loadEntries(e.task, e.subagent);
+      else if (changed) bumpEntryRevision(key);
+      return;
+    }
   }
   const next = applyEntryEvent(current, e);
   if (!next) void loadEntries(e.task, e.subagent);

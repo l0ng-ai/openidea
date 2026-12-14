@@ -1,4 +1,13 @@
 {
+  "Search Options": "搜索选项",
+  "Terminal Keys": "终端按键",
+  "Send Terminal Key": "发送终端按键",
+  "Left Arrow": "向左键",
+  "Right Arrow": "向右键",
+  "Down Arrow": "向下键",
+  "Up Arrow": "向上键",
+  "Esc": "Esc 键",
+  "Ctrl+C": "Ctrl+C 键",
   "Alphabetically": "按字母顺序",
   "No server in this group will run": "本组不会启动任何语言服务器",
   "Install PHPantom in Settings › Languages & Frameworks › Language Servers": "在设置 › 语言和框架 › 语言服务器中安装 PHPantom",
