@@ -706,6 +706,22 @@
 .editItem:hover {
   background: var(--bg-hover);
 }
+.editItemDragging {
+  opacity: 0.55;
+}
+.editItemDropTarget,
+.editItemDropTarget:hover {
+  background: var(--bg-tree-selected);
+  color: var(--fg-strong);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.editDisclosure {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  align-items: center;
+  justify-content: center;
+}
 .editItemSelected,
 .editItemSelected:hover {
   background: var(--bg-selected-strong);
