@@ -43,6 +43,8 @@ test("Clone Repository keeps URL, directory, and depth usable when the dialog na
   await depth.fill("0");
   const clone = dialog.getByRole("button", { name: "Clone", exact: true });
   await expect(clone).toBeDisabled();
+  await url.press("Enter");
+  expect(await ipcCalls(page, "vcs_clone")).toEqual([]);
   await depth.fill("3");
 
   await page.setViewportSize({ width: 1050, height: 750 });
@@ -55,7 +57,8 @@ test("Clone Repository keeps URL, directory, and depth usable when the dialog na
   await expect(depth).toHaveValue("3");
 
   await page.setViewportSize({ width: 440, height: 620 });
-  await clone.click();
+  await expect(clone).toBeEnabled();
+  await url.press("Enter");
   await expect
     .poll(() => ipcCalls(page, "vcs_clone"))
     .toEqual([expect.objectContaining({ url: REPO, dest: "/dev/workspaces/billing-service", depth: 3 })]);

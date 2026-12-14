@@ -324,36 +324,93 @@ pub async fn sdk_php_composer_install(
     .await
 }
 
-fn build_libraries(
+type LibraryBuild = (super::build::workspace::Scope, ide_build::BuildModel);
+
+/// Reports and Gradle user homes belong to individual workspace members.
+fn library_builds(
     root: &std::path::Path,
     cache: &std::path::Path,
     config: &std::path::Path,
     settings: ide_core::settings::Settings,
     cancel: &ide_core::CancellationToken,
+) -> Vec<LibraryBuild> {
+    super::build::workspace::scopes_in(root, cache, config, settings)
+        .unwrap_or_default()
+        .into_iter()
+        .take_while(|_| !cancel.is_cancelled())
+        .map(|scope| {
+            let model = super::build::load(&scope.root, &scope.cache, &scope.settings);
+            (scope, model)
+        })
+        .collect()
+}
+
+fn build_libraries(
+    builds: &[LibraryBuild],
+    classpaths: &std::collections::HashMap<PathBuf, Vec<PathBuf>>,
+    cancel: &ide_core::CancellationToken,
 ) -> Vec<ide_sdk::libraries::LibraryGroup> {
     let mut groups = Vec::new();
-    // Dependency Analyzer stores reports in each member's cache. Each member may
-    // also use its own Gradle home and Maven repository.
-    for scope in super::build::workspace::scopes_in(root, cache, config, settings).unwrap_or_default() {
+    for (scope, model) in builds {
         if cancel.is_cancelled() {
             break;
         }
-        let model = super::build::load(&scope.root, &scope.cache, &scope.settings);
-        let deps: Vec<_> = ide_build::dependency_coordinates(&scope.root, &model, &scope.cache)
-            .into_iter()
-            .map(|c| ide_sdk::libraries::BuildDependency {
-                gradle: c.gradle,
-                group: c.group_id,
-                artifact: c.artifact_id,
-                version: c.version,
-            })
-            .collect();
+        let deps: Vec<_> =
+            ide_build::dependency_coordinates_with_classpaths(&scope.root, model, &scope.cache, classpaths)
+                .into_iter()
+                .map(|c| ide_sdk::libraries::BuildDependency {
+                    gradle: c.gradle,
+                    group: c.group_id,
+                    artifact: c.artifact_id,
+                    version: c.version,
+                })
+                .collect();
         if cancel.is_cancelled() {
             break;
         }
         groups.extend(ide_sdk::libraries::dependency_groups(&scope.root, &scope.settings, &deps));
     }
     ide_sdk::libraries::merge_groups(groups)
+}
+
+async fn stream_build_libraries(
+    mut builds: Vec<LibraryBuild>,
+    classpaths: impl std::future::Future<Output = std::collections::HashMap<PathBuf, Vec<PathBuf>>>,
+    cancel: &ide_core::CancellationToken,
+    fanout: Channel<Vec<ide_sdk::libraries::LibraryGroup>>,
+) -> Result<Vec<ide_sdk::libraries::LibraryGroup>, tokio::task::JoinError> {
+    // A slow Java import must not hide known Maven jars or Gradle reports. Give a ready
+    // server a short head start so its selected versions appear without a provisional pass.
+    tokio::pin!(classpaths);
+    let mut streamed = false;
+    let paths = match tokio::time::timeout(std::time::Duration::from_millis(200), &mut classpaths).await {
+        Ok(paths) => paths,
+        Err(_) => {
+            let token = cancel.clone();
+            let (models, known) = tokio::task::spawn_blocking(move || {
+                let groups = build_libraries(&builds, &Default::default(), &token);
+                (builds, groups)
+            })
+            .await?;
+            builds = models;
+            if !known.is_empty() && !cancel.is_cancelled() {
+                let _ = fanout.send(known.clone());
+                streamed = true;
+            }
+            let paths = classpaths.await;
+            if paths.is_empty() {
+                return Ok(known);
+            }
+            paths
+        }
+    };
+    let token = cancel.clone();
+    let groups = tokio::task::spawn_blocking(move || build_libraries(&builds, &paths, &token)).await?;
+    // Batches are additive. Only the final response can replace an earlier version.
+    if !streamed && !cancel.is_cancelled() {
+        let _ = fanout.send(groups.clone());
+    }
+    Ok(groups)
 }
 
 /// SDK / library source folders shown under "External Libraries" in the Project view,
@@ -384,7 +441,12 @@ pub async fn sdk_project_libraries(
         }
     };
     let container = container_python::library_group(host, &root, &settings);
-    let settings_key = serde_json::to_string(&(&settings.languages, &settings.project_structure)).unwrap_or_default();
+    let settings_key = serde_json::to_string(&(
+        &settings.languages,
+        &settings.project_structure,
+        project.lsp.java_classpath_revision(),
+    ))
+    .unwrap_or_default();
     let result = project
         .libraries_flight
         .run(
@@ -393,6 +455,7 @@ pub async fn sdk_project_libraries(
             &cancel,
             on_groups,
             |leader_cancel, fanout| {
+                let lsp = project.lsp.clone();
                 let (root, cache, settings, container, config, matcher) =
                     (root.clone(), cache.clone(), settings.clone(), container.clone(), config.clone(), matcher.clone());
                 async move {
@@ -418,18 +481,20 @@ pub async fn sdk_project_libraries(
                             container.into_iter().chain(groups).collect::<Vec<_>>()
                         })
                     };
-                    let dependencies = {
+                    let dependencies = async {
                         let cancel = leader_cancel.clone();
-                        tokio::task::spawn_blocking(move || {
-                            if cancel.is_cancelled() {
-                                return Vec::new();
-                            }
-                            let groups = build_libraries(&root, &cache, &config, settings, &cancel);
-                            if !cancel.is_cancelled() {
-                                let _ = fanout.send(groups.clone());
-                            }
-                            groups
+                        let builds = tokio::task::spawn_blocking(move || {
+                            library_builds(&root, &cache, &config, settings, &cancel)
                         })
+                        .await?;
+                        let modules = builds
+                            .iter()
+                            .flat_map(|(scope, model)| {
+                                model.gradle.iter().flat_map(|g| &g.projects).map(|p| scope.root.join(&p.dir))
+                            })
+                            .collect();
+                        let classpaths = lsp.imported_java_libraries(modules, &leader_cancel);
+                        stream_build_libraries(builds, classpaths, &leader_cancel, fanout).await
                     };
                     let (libraries, dependencies) = tokio::join!(libraries, dependencies);
                     if leader_cancel.is_cancelled() {
@@ -650,6 +715,47 @@ mod tests {
     use crate::HostConfig;
     use std::path::Path;
 
+    #[tokio::test]
+    async fn slow_classpaths_stream_known_dependencies_then_replace_the_selected_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let home = root.join("gradle-home");
+        std::fs::write(root.join("build.gradle"), "dependencies { implementation 'g:lib:1' }").unwrap();
+        let jar = |version: &str| {
+            let dir = home.join(format!("caches/modules-2/files-2.1/g/lib/{version}/abc"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join(format!("lib-{version}.jar"));
+            std::fs::write(&file, "").unwrap();
+            file
+        };
+        jar("1");
+        let selected = jar("2");
+        let mut settings = ide_core::settings::Settings::default();
+        settings.languages.java.gradle.user_home = home.display().to_string();
+        let cancel = ide_core::CancellationToken::new();
+        let builds = library_builds(&root, &root.join("cache"), &root.join("config"), settings, &cancel);
+        let (send, mut batches) = tokio::sync::mpsc::unbounded_channel();
+        let (release, reply) = tokio::sync::oneshot::channel();
+        let groups = Channel::new(move |batch| {
+            let _ = send.send(batch);
+        });
+        let scan = stream_build_libraries(builds, async { reply.await.unwrap() }, &cancel, groups);
+        let check = async {
+            let first = tokio::time::timeout(std::time::Duration::from_secs(3), batches.recv())
+                .await
+                .expect("known dependencies should arrive before the server replies")
+                .unwrap();
+            assert_eq!(first.len(), 1);
+            assert_eq!(first[0].name, "Gradle: g:lib:1");
+            release.send(std::collections::HashMap::from([(root, vec![selected])])).unwrap();
+        };
+        let (result, ()) = tokio::join!(scan, check);
+        let result = result.unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].name, "Gradle: g:lib:2");
+        assert!(batches.try_recv().is_err(), "do not append the selected version to the provisional batch");
+    }
+
     #[test]
     fn external_libraries_use_workspace_members_gradle_reports() {
         let tmp = tempfile::tempdir().unwrap();
@@ -658,7 +764,7 @@ mod tests {
         let cache = root.join("cache");
         let config = root.join("config");
         std::fs::create_dir_all(&member).unwrap();
-        std::fs::write(member.join("build.gradle"), "").unwrap();
+        std::fs::write(member.join("build.gradle"), "dependencies { implementation 'g:example' }").unwrap();
         ide_workspace::workspace::Workspace::save(&root, "Workspace", vec![member.clone()], true).unwrap();
         let home = root.join("gradle-home");
         ide_workspace::SettingsStore::load(&config, Some(&member))
@@ -666,7 +772,14 @@ mod tests {
             .unwrap();
         let dir = home.join("caches/modules-2/files-2.1/g/example/1/abc");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("example-1.jar"), "").unwrap();
+        let jar = dir.join("example-1.jar");
+        std::fs::write(&jar, "").unwrap();
+        let cancel = ide_core::CancellationToken::new();
+        let builds = || library_builds(&root, &cache, &config, Default::default(), &cancel);
+        let paths = std::collections::HashMap::from([(member.clone(), vec![jar])]);
+        let groups = build_libraries(&builds(), &paths, &cancel);
+        assert!(groups.iter().any(|g| g.name == "Gradle: g:example:1"), "{groups:?}");
+
         let build = ide_build::gradle::load(&member).unwrap();
         let report = ide_build::GradleReport {
             project: ":".into(),
@@ -681,7 +794,7 @@ mod tests {
         let member_cache = cache.join(crate::project::project_key(&member));
         std::fs::create_dir_all(&member_cache).unwrap();
         ide_build::save_gradle_report(&member, &member_cache, &build, &report).unwrap();
-        let groups = build_libraries(&root, &cache, &config, Default::default(), &ide_core::CancellationToken::new());
+        let groups = build_libraries(&builds(), &Default::default(), &cancel);
         assert!(groups.iter().any(|g| g.name == "Gradle: g:example:1"), "{groups:?}");
     }
 

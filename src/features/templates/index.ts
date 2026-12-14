@@ -103,6 +103,7 @@ function newFileAction(t: FileTemplate): Action {
 // Generic templates (including JavaScript and TypeScript) and user or plugin templates
 // have no project type restriction.
 const templateProjectTypes: Partial<Record<string, readonly ProjectType[]>> = {
+  vue: ["vite", "node"],
   svelte: ["vite", "node"],
   rust: ["cargo"],
   python: ["python"],

@@ -10,6 +10,7 @@ describe("IntelliJ IDEA Classic (macOS)", () => {
 
   it("uses the classic Mac bindings where they differ from macOS", () => {
     expect(classic["navigate.gotoClass"]).toEqual(["Meta+N"]);
+    expect(classic["project.newFile"]).toEqual(["Ctrl+N", "Ctrl+Enter"]);
     expect(classic["navigate.declaration"]).toContain("Meta+B");
     expect(classic["code.deleteLine"]).toEqual(["Meta+Y"]);
     expect(classic["code.extendSelection"]).toEqual(["Meta+W"]);

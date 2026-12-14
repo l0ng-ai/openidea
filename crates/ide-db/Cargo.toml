@@ -42,6 +42,8 @@ open = "5"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+# SQL Server integrated security (Windows credentials) through SSPI.
+tiberius = { workspace = true, features = ["winauth"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",

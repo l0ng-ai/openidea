@@ -755,8 +755,9 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
         reconcile_targets(&project, &mut targets);
         // A click lands the editor on the working copy, so the servers go back
         // with it before anything else is analysed: a held revision poisons
-        // the diagnostics of every file that references this one.
-        if exact && !targets.is_empty() {
+        // the diagnostics of every file that references this one. A click
+        // without an answer goes back too: it stays on the diff.
+        if exact {
             project.lsp.restore_revision_path(&path, false, None);
         }
         return Ok(targets);
@@ -772,11 +773,10 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
         // The flip exists only to answer this click. With targets in hand the
         // editor leaves the diff for the working copy, so the servers follow
         // it back at once — the same tab would otherwise be analysed against
-        // the revision's text it does not show. A query without targets keeps
-        // the session for the diff's own hovers.
-        if !targets.is_empty() {
-            project.lsp.restore_revision_path(&path, false, None);
-        }
+        // the revision's text it does not show. A click without an answer
+        // goes back too: it stays on the diff, and a held revision poisons
+        // the diagnostics of every file that references this one.
+        project.lsp.restore_revision_path(&path, false, None);
         return Ok(targets);
     }
 
@@ -838,6 +838,91 @@ async fn mapped_working_goto(project: &crate::Project, doc: DocId, path: &Path, 
     let mut targets = project.lsp.goto_with(doc, Pos { line: mapped_line, col }, GotoKind::Definition, false).await?;
     reconcile_targets(project, &mut targets);
     Ok(targets)
+}
+
+/// A revision's hits in the file itself carry the revision's line numbers,
+/// while the editor opens the working copy: translate them through the file's
+/// own diff, as [`revision_targets`] does for a jump.
+fn map_revision_references(refs: &mut References, revision: &str, working: &str, path: &Path) {
+    // One diff of the file's two texts, shared by every hit: re-running it per
+    // location would diff the whole file again for each result.
+    let lines = LineMap::new(revision, working);
+    fn one(location: &mut Location, lines: &LineMap, path: &Path) {
+        if location.path.as_ref() != path {
+            return;
+        }
+        let line = lines.map(location.range.start.line);
+        let delta = i64::from(line) - i64::from(location.range.start.line);
+        location.range.start.line = line;
+        location.range.end.line = (i64::from(location.range.end.line) + delta).max(0) as u32;
+    }
+    for location in &mut refs.locations {
+        one(location, &lines, path);
+    }
+    for hit in &mut refs.classified {
+        one(&mut hit.location, &lines, path);
+    }
+}
+
+/// Find Usages inside a Git revision's blob: the blob's text is swapped onto
+/// the working document (see [`revision_targets`]), so the servers answer as if
+/// the file already read that way. The working document not being open leaves
+/// nothing to swap and no results; the ordinary path would only ask the servers
+/// with a URI they reject.
+#[allow(clippy::too_many_arguments)]
+async fn revision_references(
+    host: &Host,
+    window: &str,
+    uri: &str,
+    pos: Pos,
+    include_declaration: bool,
+    project_wide: bool,
+    libraries: bool,
+    cancel: CancellationToken,
+    on_partial: &super::Channel<References>,
+) -> IdeResult<References> {
+    let project = host.project(window)?;
+    let path = crate::ops::vcs::revision_blob_path(uri)?;
+    let Some(target) = project.documents.by_path(&path) else {
+        return Ok(References::default());
+    };
+    // The pane already holds the blob's text as an open document: exactly what
+    // it shows, decoded the way its encoding was reloaded. Reading it here (as
+    // [`revision_targets`] does) keeps the search on the text the user sees.
+    let Some(revision) = project.documents.text_of(std::path::Path::new(uri)).filter(|t| !t.is_empty()) else {
+        return Ok(References::default());
+    };
+    let working = working_text(&project, &path);
+    let partial = |mut refs: References| {
+        if let Some(working) = &working {
+            map_revision_references(&mut refs, &revision, working, &path);
+        }
+        let _ = on_partial.send(refs);
+    };
+    let outcome = project
+        .lsp
+        .revision_references(
+            target,
+            &revision,
+            pos,
+            include_declaration,
+            project_wide,
+            libraries,
+            cancel,
+            Some(&partial),
+        )
+        .await;
+    // The search is over, with or without an answer: the working copy goes
+    // back at once, as a click's jump does, instead of leaving the servers
+    // on the revision until the next request or edit needs it. `check_busy`
+    // keeps a concurrent revision search on its text — the last one out
+    // restores.
+    project.lsp.restore_revision_path(&path, true, None);
+    let mut result = outcome?;
+    if let Some(working) = &working {
+        map_revision_references(&mut result, &revision, working, &path);
+    }
+    Ok(result)
 }
 
 #[command(trust = trusted)]
@@ -1592,6 +1677,26 @@ pub async fn lsp_references(
     libraries: bool,
     on_partial: super::Channel<References>,
 ) -> IdeResult<References> {
+    // The revision pane's document: its `git-revision:` URI never reaches the
+    // servers (they reject it), so the search runs through the working copy
+    // swapped to the blob's text instead — the same isolation as a jump.
+    if let Some(uri) = is_revision_document(host, window, doc) {
+        let cancel = host.begin_request(request);
+        let result = revision_references(
+            host,
+            window,
+            &uri,
+            pos,
+            include_declaration,
+            project_wide,
+            libraries,
+            cancel,
+            &on_partial,
+        )
+        .await;
+        host.end_request(request);
+        return result;
+    }
     // Java: without `libraries`, the dependencies and the JDK are not searched.
     let project = host.project(window)?;
     let lsp = project.lsp.clone();
@@ -3201,6 +3306,22 @@ pub async fn lsp_resolve_command(
 }
 
 #[command(trust = trusted)]
+pub async fn lsp_resolve_enum(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    server: ServerId,
+    query: EnumQuery,
+) -> IdeResult<Vec<FormEnumEntry>> {
+    // Lists a lazyEnum form field's entries for the user's query; never applies edits.
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = lsp.resolve_enum(doc, server, query, cancel).await;
+    host.end_request(request);
+    result
+}
+#[command(trust = trusted)]
 pub async fn lsp_execute_code_action(
     host: &Host,
     window: &str,
@@ -4317,6 +4438,30 @@ mod revision_tests {
         // Beyond either end: not shared — the switch is the safe answer.
         assert!(!super::shared_line(head, "a\nb\n", 9));
     }
+
+    #[test]
+    fn revision_hits_map_onto_the_working_copy() {
+        use super::*;
+        let revision = "a\nb\nc\n";
+        let working = "a\nX\nb\nc\n";
+        let path = std::path::PathBuf::from("C:/repo/src/Main.java");
+        let mut refs = References::default();
+        refs.locations.push(Location {
+            path: path.clone().into(),
+            range: Range { start: Pos::new(1, 0), end: Pos::new(1, 3) },
+            uri: None,
+        });
+        refs.locations.push(Location {
+            path: std::path::PathBuf::from("C:/repo/src/Other.java").into(),
+            range: Range { start: Pos::new(1, 0), end: Pos::new(1, 3) },
+            uri: None,
+        });
+        map_revision_references(&mut refs, revision, working, &path);
+        // Line 1 ("b") moved down by the inserted line; the other file's hit stands.
+        assert_eq!(refs.locations[0].range.start.line, 2);
+        assert_eq!(refs.locations[0].range.end.line, 2);
+        assert_eq!(refs.locations[1].range.start.line, 1);
+    }
 }
 
 ide_command::domain!(
@@ -4384,6 +4529,7 @@ ide_command::domain!(
     lsp_resolve_class_file,
     lsp_resolve_code_action,
     lsp_resolve_command,
+    lsp_resolve_enum,
     lsp_resolve_completion,
     lsp_restart,
     lsp_restore_revision,

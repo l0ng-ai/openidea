@@ -15,6 +15,7 @@ import {
 } from "@/platform/ipc";
 import { downloadJdkActions } from "@/platform/jdk";
 import { followLaunchBuild } from "@/workbench/contributions";
+import { debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -608,6 +609,27 @@ export function registerDebugActions(): () => void {
 
   return registerActions([
     {
+      // Android Debug (🐞): the run configuration's Debug button and Attach to Android Process call it.
+      id: "debug.androidApp",
+      title: "Debug Android App",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: async ({ arg }) => {
+        const a = arg as { request: AndroidDebugRequest; config?: RunConfig };
+        try {
+          await debugAndroidApp(a.request, a.config);
+        } catch (e) {
+          notifications().notify({
+            group: "run",
+            level: "error",
+            title: tx`Cannot debug ${a.request.applicationId}`,
+            body: e instanceof Error ? e.message : String(e),
+          });
+        }
+      },
+    },
+    {
       id: "debug.pluginStart",
       title: "Debug Plugin Configuration",
       category: "Debug",
@@ -906,6 +928,37 @@ export function registerDebugActions(): () => void {
       },
     },
     {
+      id: "debug.dotnetCounters",
+      title: "Show .NET Counters",
+      category: "Debug",
+      icon: "counters",
+      keywords: ["dotnet-counters", "counters", "cpu", "gc", "memory"],
+      when: "debugSessionDotnet",
+      run: async () => {
+        const s = activeSession();
+        if (!s) return;
+        const root = rootOf(s);
+        await executeAction("run.openDotnetCounters", { target: { kind: "debug", session: root.id }, name: root.name });
+      },
+    },
+    {
+      id: "debug.dotnetHeapSnapshot",
+      title: "Capture .NET Heap Snapshot",
+      category: "Debug",
+      icon: "heap-snapshot",
+      keywords: ["dotnet-gcdump", "gcdump", "memory", "heap", "snapshot"],
+      when: "debugSessionDotnet",
+      run: async () => {
+        const s = activeSession();
+        if (!s) return;
+        const root = rootOf(s);
+        await executeAction("run.openDotnetHeapSnapshot", {
+          target: { kind: "debug", session: root.id },
+          name: root.name,
+        });
+      },
+    },
+    {
       id: "debug.startPageProfile",
       title: "Start CPU Profile",
       description: "Record where the debugged page spends its time",
@@ -971,6 +1024,7 @@ export function registerDebugActions(): () => void {
       icon: "edit-source",
       keywords: ["memory", "class", "instances"],
       when: "projectOpen",
+      sharedKeyWhen: "debugMemoryFocus",
       run: ({ arg }) => {
         const s = activeSession();
         const name =

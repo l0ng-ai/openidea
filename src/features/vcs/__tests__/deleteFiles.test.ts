@@ -1,19 +1,34 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { FileStatus } from "@/bindings";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetPairedProject, usePairedHost } from "@/platform/hostCommands";
+import { setInvokeRoute, setMachineRoute } from "@/platform/tauriCore";
+import type { FileStatus, RemoteSession } from "@/bindings";
 import type { MenuItem } from "@/ui";
 import type { ChangeNode } from "../changes";
 
 const mocks = vi.hoisted(() => ({
   confirm: vi.fn(),
   fsDelete: vi.fn(),
+  fsDeleteMany: vi.fn(),
+  notify: vi.fn(),
+  schedule: vi.fn(),
+  refresh: vi.fn(),
   call: vi.fn(),
   ask: vi.fn(),
   trash: vi.fn(async (): Promise<"trash" | "none" | "unknown"> => "trash"),
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
-  return { ...real, call: mocks.call, commands: { ...real.commands, fsDelete: mocks.fsDelete } };
+  return {
+    ...real,
+    call: mocks.call,
+    commands: { ...real.commands, fsDelete: mocks.fsDelete, fsDeleteMany: mocks.fsDeleteMany },
+  };
 });
+vi.mock("../store", async (original) => ({
+  ...(await original<typeof import("../store")>()),
+  scheduleRefresh: mocks.schedule,
+  refreshNow: mocks.refresh,
+}));
 vi.mock("@/workbench/messages", async (original) => ({
   ...(await original<typeof import("@/workbench/messages")>()),
   ask: mocks.ask,
@@ -27,6 +42,10 @@ vi.mock("../dialogs", async (original) => ({
   confirmDialog: mocks.confirm,
 }));
 
+const { onFileOperation } = await import("@/platform/fileOps");
+const { routeToDesktop } = await import("@/phone/route");
+const { useRemote } = await import("@/platform/remote");
+const { provideNotificationService } = await import("@/workbench/contributions");
 const { IpcError } = await import("@/platform/ipc");
 const { deletableFiles, nodeMenu } = await import("../CommitView");
 const { deleteFiles } = await import("../changeOps");
@@ -38,21 +57,26 @@ const file = (rel: string, unstaged: FileStatus["unstaged"], staged: FileStatus[
 const deleteItem = (menu: MenuItem[]) =>
   menu.find((i) => i.kind !== "separator" && "label" in i && i.label === "Delete…");
 
+const operation = vi.fn();
+let dispose: () => void;
+afterEach(() => {
+  dispose();
+  usePairedHost.setState(null, true);
+  setMachineRoute(null);
+  setInvokeRoute(null);
+  useRemote.setState({ session: null });
+});
 beforeEach(() => {
+  dispose = onFileOperation(operation);
+  provideNotificationService({ notify: mocks.notify });
   vi.clearAllMocks();
   mocks.trash.mockResolvedValue("trash");
   mocks.fsDelete.mockImplementation((path: string, permanently: boolean | null) => ({ path, permanently }));
-  mocks.call.mockResolvedValue(null);
+  mocks.fsDeleteMany.mockImplementation((paths: string[], permanently: boolean) => ({ paths, permanently }));
+  mocks.call.mockImplementation(async (req) => req?.paths?.map(() => null) ?? null);
 });
 
-/** The Trash refuses `refused`; the rest go to the Trash, and every permanent delete works. */
-const trashRefuses = (...refused: string[]) =>
-  mocks.call.mockImplementation(async (req: unknown) => {
-    const del = req as { path?: string; permanently?: boolean | null } | null;
-    if (del?.path && !del.permanently && refused.includes(del.path))
-      throw new IpcError({ kind: "unavailable", message: "no Trash here.", data: { type: "trashUnavailable" } });
-    return null;
-  });
+const refused = { kind: "unavailable", message: "no Trash here.", data: { type: "trashUnavailable" } };
 const deleteCalls = () => mocks.fsDelete.mock.calls.map(([path, permanently]) => [path, permanently]);
 
 describe("Delete… in the Changes view", () => {
@@ -72,19 +96,115 @@ describe("Delete… in the Changes view", () => {
     expect(deletableFiles([])).toEqual([]);
   });
 
-  it("asks first, then deletes each file", async () => {
+  it("deletes 150 files in one request with one notification and refresh after confirmation", async () => {
+    const paths = Array.from({ length: 150 }, (_, i) => `/p/build/${i}.txt`);
     mocks.confirm.mockResolvedValueOnce(false);
-    await deleteFiles(["/p/a.txt"]);
+    await deleteFiles(paths);
+    expect(mocks.fsDeleteMany).not.toHaveBeenCalled();
     expect(mocks.fsDelete).not.toHaveBeenCalled();
 
     mocks.confirm.mockResolvedValueOnce(true);
+    await deleteFiles(paths);
+    expect(mocks.fsDeleteMany).toHaveBeenCalledExactlyOnceWith(paths, false, expect.any(Number));
+    expect(mocks.fsDelete).not.toHaveBeenCalled();
+    expect(operation).toHaveBeenCalledExactlyOnceWith({ kind: "deleted", paths });
+    expect(mocks.schedule).toHaveBeenCalledExactlyOnceWith(0);
+    expect(mocks.refresh).not.toHaveBeenCalled();
+  });
+
+  it("publishes completed deletions only and skips the permanent retry after cancellation", async () => {
+    mocks.confirm.mockResolvedValue(true);
+    mocks.call.mockResolvedValueOnce([null, refused]);
+    await deleteFiles(["/p/a.txt", "/p/b.txt", "/p/c.txt"]);
+    expect(operation).toHaveBeenCalledExactlyOnceWith({ kind: "deleted", paths: ["/p/a.txt"] });
+    expect(mocks.ask).not.toHaveBeenCalled();
+    expect(mocks.fsDelete).not.toHaveBeenCalled();
+  });
+
+  it("keeps individual errors separate from the files successfully deleted", async () => {
+    mocks.confirm.mockResolvedValue(true);
+    mocks.call.mockResolvedValueOnce([null, { kind: "io", message: "read only" }, null]);
+    await deleteFiles(["/p/a.txt", "/p/b.txt", "/p/c.txt"]);
+    expect(operation).toHaveBeenCalledExactlyOnceWith({ kind: "deleted", paths: ["/p/a.txt", "/p/c.txt"] });
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ body: "b.txt: read only" }));
+    expect(mocks.ask).not.toHaveBeenCalled();
+  });
+
+  it("uses the single-file command when the remote route has no batch command", async () => {
+    mocks.confirm.mockResolvedValue(true);
+    useRemote.setState({ session: { commands: ["fs_delete"] } as RemoteSession });
     await deleteFiles(["/p/a.txt", "/p/b.txt"]);
-    expect(mocks.fsDelete.mock.calls.map((c) => c[0])).toEqual(["/p/a.txt", "/p/b.txt"]);
+    expect(mocks.fsDeleteMany).not.toHaveBeenCalled();
+    expect(deleteCalls()).toEqual([
+      ["/p/a.txt", false],
+      ["/p/b.txt", false],
+    ]);
+  });
+
+  it.each([false, true])("uses the paired command list for phone deletions (direct host: %s)", async (host) => {
+    const session = { id: "test", desktop: "Mac", os: "macos", home: "/", host };
+    const paths = ["/p/a.txt", "/p/b.txt"];
+    mocks.confirm.mockResolvedValue(true);
+    routeToDesktop({ ...session, commands: ["fs_delete"] });
+    await deleteFiles(paths);
+    expect(mocks.fsDeleteMany).not.toHaveBeenCalled();
+    expect(deleteCalls()).toEqual(paths.map((path) => [path, false]));
+    expect(operation).toHaveBeenCalledExactlyOnceWith({ kind: "deleted", paths });
+
+    routeToDesktop({ ...session, commands: ["fs_delete", "fs_delete_many"] });
+    await deleteFiles(paths);
+    expect(mocks.fsDeleteMany).toHaveBeenCalledExactlyOnceWith(paths, false, expect.any(Number));
+    mocks.call.mockRejectedValueOnce(new IpcError({ kind: "unavailable", message: "Lost the connection" }));
+    await deleteFiles(paths);
+    expect(mocks.fsDelete).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["reconnect", "switch"])("stops a single-file fallback on phone %s", async (change) => {
+    const session = { host: false, commands: ["fs_delete"] };
+    usePairedHost.setState(session, true);
+    mocks.confirm.mockResolvedValue(true);
+    mocks.call.mockImplementationOnce(async () => {
+      if (change === "switch") resetPairedProject(session);
+      else usePairedHost.setState({ ...session }, true);
+      return null;
+    });
+    await deleteFiles(["/p/a.txt", "/p/b.txt"]);
+    expect(deleteCalls()).toEqual([["/p/a.txt", false]]);
+  });
+
+  it("falls back on older servers only when the method is missing, never after a transport error", async () => {
+    mocks.confirm.mockResolvedValue(true);
+    const paths = ["/p/a.txt", "/p/b.txt"];
+    useRemote.setState({ session: { commands: ["fs_delete", "fs_delete_many"] } as RemoteSession });
+    mocks.call.mockRejectedValueOnce(
+      new IpcError({ kind: "protocol", message: "command fs_delete_many is not available remotely" }),
+    );
+    await deleteFiles(paths);
+    expect(deleteCalls()).toEqual([
+      ["/p/a.txt", false],
+      ["/p/b.txt", false],
+    ]);
+    expect(operation).toHaveBeenCalledExactlyOnceWith({ kind: "deleted", paths });
+
+    mocks.fsDelete.mockClear();
+    mocks.call.mockRejectedValueOnce(new IpcError({ kind: "unavailable", message: "Lost the connection" }));
+    await deleteFiles(paths);
+    expect(mocks.fsDelete).not.toHaveBeenCalled();
+    expect(operation).toHaveBeenCalledOnce();
+  });
+
+  it("still reports the successful Trash moves if the permanent retry loses the connection", async () => {
+    mocks.confirm.mockResolvedValue(true);
+    mocks.call.mockResolvedValueOnce([refused, null, refused]).mockRejectedValueOnce(new Error("Lost the connection"));
+    mocks.ask.mockResolvedValueOnce({ button: "delete", checked: false });
+    await deleteFiles(["/p/a.txt", "/p/b.txt", "/p/c.txt"]);
+    expect(operation).toHaveBeenCalledExactlyOnceWith({ kind: "deleted", paths: ["/p/b.txt"] });
+    expect(mocks.fsDelete).not.toHaveBeenCalled();
   });
 
   it("asks once whether to delete the files the Trash refused, and keeps them on Cancel", async () => {
     mocks.confirm.mockResolvedValue(true);
-    trashRefuses("/p/a.txt", "/p/c.txt");
+    mocks.call.mockResolvedValueOnce([refused, null, refused]);
     mocks.ask.mockResolvedValueOnce({ button: "cancel", checked: false });
     await deleteFiles(["/p/a.txt", "/p/b.txt", "/p/c.txt"]);
     expect(mocks.ask).toHaveBeenCalledOnce();
@@ -95,20 +215,14 @@ describe("Delete… in the Changes view", () => {
         { id: "cancel", label: "Cancel", primary: true },
       ],
     });
-    expect(deleteCalls()).toEqual([
-      ["/p/a.txt", false],
-      ["/p/b.txt", false],
-      ["/p/c.txt", false],
-    ]);
+    expect(mocks.fsDeleteMany).toHaveBeenCalledOnce();
+    expect(operation).toHaveBeenCalledExactlyOnceWith({ kind: "deleted", paths: ["/p/b.txt"] });
 
-    mocks.fsDelete.mockClear();
+    mocks.call.mockResolvedValueOnce([refused, null, refused]);
     mocks.ask.mockResolvedValueOnce({ button: "delete", checked: false });
-    await deleteFiles(["/p/a.txt", "/p/b.txt"]);
-    expect(deleteCalls()).toEqual([
-      ["/p/a.txt", false],
-      ["/p/b.txt", false],
-      ["/p/a.txt", true],
-    ]);
+    await deleteFiles(["/p/a.txt", "/p/b.txt", "/p/c.txt"]);
+    expect(mocks.fsDeleteMany).toHaveBeenLastCalledWith(["/p/a.txt", "/p/c.txt"], true, expect.any(Number));
+    expect(operation).toHaveBeenLastCalledWith({ kind: "deleted", paths: ["/p/a.txt", "/p/b.txt", "/p/c.txt"] });
   });
 
   it("says up front when the host has no Trash and then deletes permanently", async () => {

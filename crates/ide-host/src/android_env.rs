@@ -4,6 +4,9 @@
 //! terminals. After a Gradle sync, a missing SDK, `platform-tools` or compile platform is reported
 //! with the `sdkmanager` command that installs it.
 
+#[cfg(unix)]
+pub(crate) mod kotlin;
+
 use crate::project::Project;
 use ide_android::SdkSource;
 use ide_core::IdeEvent;
@@ -78,6 +81,19 @@ fn effective_sdk(resolved: Option<(PathBuf, SdkSource)>, root: &Path) -> Option<
     ide_core::project_env::direnv_android_sdk(root)
         .map(|(var, dir)| (root.join(dir), SdkSource::Environment(var)))
         .or(resolved)
+}
+
+/// The SDK folder whose `adb` and `emulator` the device chooser runs: the one Settings › Android
+/// shows. `None` unless it exists and the project is trusted, since the repository can name it.
+/// Reads no build script; asked for only once a sync reported Android modules.
+pub fn tools_sdk(project: &Project) -> Option<PathBuf> {
+    let trusted = project.is_trusted() && !project.light;
+    tools_sdk_in(trusted, &project.root, &project.settings.effective())
+}
+
+fn tools_sdk_in(trusted: bool, root: &Path, settings: &Settings) -> Option<PathBuf> {
+    let (dir, _) = trusted.then(|| effective_sdk(resolve(root, settings), root)).flatten()?;
+    dir.is_dir().then_some(dir)
 }
 
 /// The SDK Gradle builds with: AGP takes `sdk.dir` of `local.properties` over the environment its
@@ -316,6 +332,23 @@ pub async fn after_gradle_sync(project: &Project) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_tools_come_from_the_shown_sdk_of_a_trusted_project_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, sdk) = (dir.path().join("p"), dir.path().join("sdk"));
+        std::fs::create_dir_all(root.join("android")).unwrap();
+        std::fs::create_dir_all(&sdk).unwrap();
+        std::fs::write(root.join("android/settings.gradle"), "").unwrap();
+        std::fs::write(root.join("android/local.properties"), "sdk.dir=../../sdk\n").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.java.gradle.linked_projects = Some(vec!["android".into()]);
+        let found = tools_sdk_in(true, &root, &settings).expect("the linked build's local.properties");
+        assert!(same_dir(&found, &sdk));
+        assert_eq!(tools_sdk_in(false, &root, &settings), None, "a restricted project can't pick the adb that runs");
+        settings.languages.android.sdk = dir.path().join("gone").to_string_lossy().into_owned();
+        assert_eq!(tools_sdk_in(true, &root, &settings), None, "a missing SDK has no tools");
+    }
 
     #[test]
     fn only_a_trusted_android_project_gets_an_sdk() {

@@ -13,7 +13,7 @@ use crate::server::{Running, Server};
 use crate::text::DocText;
 use crate::types::{HierarchyItem, ReferencesIncomplete};
 use crate::{DocSnap, LspManager, Target};
-use futures::StreamExt;
+use futures::{StreamExt, TryFutureExt};
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
 use lsp_types as lsp;
 use serde_json::json;
@@ -116,7 +116,7 @@ impl LspManager {
     /// Runs `query` on `t`; then again with the project files that mention the
     /// symbol at `pos` outside `covered(first)` and the server's analysis scope opened.
     /// A first answer that is empty while the server indexes is retried once
-    /// indexing ends. `first_found` gets the first answer before the other files are searched.
+    /// indexing ends. `first_found` can show the answer while candidate discovery is still running.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn widened<R, F, Fut>(
         &self,
@@ -138,15 +138,29 @@ impl LspManager {
         let word = search_word(snap, pos).filter(|_| t.caps().open_close && snap.language.as_str() != "go");
         let reports_scope = has_command(t, COVERED_FILES);
         let limit = if reports_scope { MAX_SCOPE_CANDIDATES } else { MAX_CANDIDATES };
+        let widening = word.is_some() && self.candidates_hook.read().is_some();
+        let initial = query().map_ok(|first| {
+            // A retry replaces the initial answer, including any virtual locations.
+            let retry = indexing && covered(&first).is_empty();
+            if widening && !retry && !cancel.is_cancelled() {
+                first_found(&first);
+            }
+            (first, retry)
+        });
         let candidates = async {
             let w = word?;
             let skip = if reports_scope { self.covered_roots(t, cancel).await } else { Vec::new() };
             self.candidates(t, w, limit, skip, cancel).await
         };
-        let (first, candidates) = futures::join!(query(), candidates);
-        let mut first = first?;
-        if indexing && covered(&first).is_empty() && t.server.wait_indexed(INDEX_WAIT, cancel).await {
-            first = query().await?;
+        let (first, candidates) = futures::join!(initial, candidates);
+        let (mut first, retry) = first?;
+        if retry {
+            if t.server.wait_indexed(INDEX_WAIT, cancel).await {
+                first = query().await?;
+            }
+            if candidates.is_some() && !cancel.is_cancelled() {
+                first_found(&first);
+            }
         }
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
@@ -158,9 +172,6 @@ impl LspManager {
         if candidates.limit_hit {
             incomplete = incomplete.or(Some(ReferencesIncomplete::TooManyFiles));
         }
-        // Opening the other candidate files and asking again takes the server a while: what it
-        // found in its own scope can be shown meanwhile.
-        first_found(&first);
         let known: HashSet<PathBuf> = covered(&first).into_iter().chain([snap.path.clone()]).collect();
         let files: Vec<PathBuf> = candidates.files.into_iter().filter(|f| !known.contains(f)).collect();
         let mut files = self.files_beyond_scope(t, files, cancel).await;

@@ -6,7 +6,7 @@
 //! unversioned file, `svn rm` for a missing one); the commit is `svn commit` of
 //! the chosen paths.
 
-use crate::cli::{args, is_absent, target, url_target};
+use crate::cli::{args, is_absent, not_committed, target, url_target};
 use crate::unversioned;
 use crate::workspace::{BATCH, Rev, WorkingCopy, decode, normalize, unescape_url};
 use crate::xml::{self, LogEntry, StatusEntry};
@@ -637,8 +637,22 @@ impl WorkingCopy {
         };
         let root = [self.root().to_path_buf()];
         let paths = if paths.is_empty() { &root[..] } else { paths };
+        let options = argv.clone();
         argv.extend(paths.iter().map(|p| self.diff_target(p, pegged)));
-        if pegged { self.remote(&argv, cancel) } else { self.run(&argv) }
+        let result = if pegged { self.remote(&argv, cancel) } else { self.run(&argv) };
+        match (result, against, paths) {
+            // A path added here: compared with the repository's one at that revision, and as
+            // all new when there is none.
+            (Err(e), Rev::Other(rev), [path]) if not_committed(&e) => {
+                let mut there = self.diff_target(path, false);
+                there.push(format!("@{rev}"));
+                match self.remote(&[options, vec![there]].concat(), cancel) {
+                    Err(e) if is_absent(&e) => self.diff(paths, &Rev::Base, cancel),
+                    result => result,
+                }
+            }
+            (result, ..) => result,
+        }
     }
 
     /// The unified diff of one file's working change; an unversioned file is all new.
@@ -1471,6 +1485,23 @@ impl Backend for WorkingCopy {
             .or_else(|| repository.root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned))
     }
 
+    fn versioned_files(&self, folder: &Path) -> IdeResult<Vec<PathBuf>> {
+        // Verbose status names the unchanged files too; ignored ones stay out of it.
+        let entries = self.entries_at(&[folder.to_path_buf()], &["--verbose"])?;
+        Ok(entries.iter().filter(|e| e.item != "unversioned").map(|e| PathBuf::from(&e.path)).collect())
+    }
+
+    fn deleted_files(&self, paths: &[PathBuf]) -> IdeResult<Vec<(PathBuf, bool)>> {
+        // `status` names what `svn rm` took in a deleted folder only when verbose.
+        let entries = self.entries_at(paths, &["--verbose"])?;
+        let parents = parents(&entries);
+        Ok(entries
+            .iter()
+            .filter(|e| matches!(e.item.as_str(), "missing" | "deleted") && !parents.contains(Path::new(&e.path)))
+            .map(|e| (PathBuf::from(&e.path), e.item == "missing"))
+            .collect())
+    }
+
     fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>> {
         WorkingCopy::file_bytes_at(self, path, rev)
     }
@@ -1652,14 +1683,11 @@ impl Backend for WorkingCopy {
     fn file_mode_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<String>> {
         let rev = Rev::parse(rev);
         // The working side reads the working properties; an unversioned file is a plain file.
-        let mut argv = args(["proplist", "--xml"]);
-        if rev != Rev::Working {
-            argv.extend(args(["-r", rev.arg()]));
-        }
-        argv.push(target(path));
-        let result = match rev {
-            Rev::Other(_) => self.remote(&argv, None),
-            _ => self.run(&argv),
+        let head = ["proplist", "--xml"];
+        let result = match &rev {
+            Rev::Other(rev) => self.pegged_at(&head, path, rev, None),
+            Rev::Base => self.run(&[args(head), args(["-r", "BASE"]), vec![target(path)]].concat()),
+            Rev::Working => self.run(&[args(head), vec![target(path)]].concat()),
         };
         let names = match result {
             Ok(out) => xml::property_names(&out)?,
@@ -1848,7 +1876,7 @@ impl Backend for WorkingCopy {
                 }
             }
             // Not committed yet: no history.
-            Err(e) if is_absent(&e) => return Ok(Vec::new()),
+            Err(e) if is_absent(&e) || not_committed(&e) => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
         // `123` or `r123` also finds that revision, as a hash finds a Git commit.

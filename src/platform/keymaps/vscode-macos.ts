@@ -39,6 +39,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.revertSelected": ["Meta+Alt+Z"],
   "db.copyAggregationResult": [],
   "db.exportData": [],
+  "db.goToRelatedRows": [],
   "db.editCell": [],
   "navigate.relatedSymbol": [],
   // vscode-clangd's clangd.switchheadersource.
@@ -348,6 +349,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "project.cut": ["Meta+X"],
   "project.paste": ["Meta+V"],
   "project.copyAbsolutePath": ["Meta+Alt+C"],
+  "view.jumpToSource": [],
   "project.open": ["Meta+Down"],
   "project.quickPreview": ["Space"],
   // Explorer: Open to the Side.
@@ -503,6 +505,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "image.copyImage": [],
   "image.showColorPicker": [],
   "markdown.editorOnly": [],
+  "markdown.livePreview": [],
   "markdown.editorAndPreview": ["Meta+K V"],
   "markdown.previewOnly": ["Meta+Shift+V"],
   // Diff editor (VS Code: workbench.action.compareEditor.nextChange / previousChange)

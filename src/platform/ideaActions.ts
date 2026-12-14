@@ -3,6 +3,10 @@
  * `<Action>()`, and imported IDEA keymaps.
  */
 export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
+  EditSource: "view.jumpToSource",
+  ProjectViewEditSource: "project.open",
+  "XDebugger.JumpToSource": "debug.jumpToSource",
+  "Diff.OpenInEditor": "diff.jumpToSource",
   PopupHector: "editor.highlightingLevel",
   GotoDeclaration: "navigate.declaration",
   GotoImplementation: "navigate.implementation",

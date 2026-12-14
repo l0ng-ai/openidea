@@ -5,11 +5,12 @@
  * shows the app's own output and the tool's messages as plain lines.
  */
 import type { RunConfig } from "@/platform/ipc";
+import { flutterRunOptions } from "@/workbench/flutterDevices";
 import { useFlutterRunApps, type FlutterRunApp } from "@/workbench/flutterRunApps";
 import { TestStdout } from "./testing/types";
 
 export const isFlutterMachineRun = (c: RunConfig) =>
-  c.kind === "flutter" && c.args[0] === "run" && c.args.includes("--machine");
+  c.kind === "flutter" && c.args[0] === "run" && flutterRunOptions(c.args).some(([arg]) => arg === "--machine");
 
 type Params = Record<string, unknown>;
 

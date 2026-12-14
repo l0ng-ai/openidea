@@ -962,6 +962,26 @@ impl IndexData {
         doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
     }
 
+    /// Removes, in a single pass over the indexed paths, every file below one of `dirs` that
+    /// `stale` accepts given its nearest such folder; returns their paths.
+    pub(crate) fn remove_stale_below(
+        &mut self,
+        dirs: &HashMap<&Path, u32>,
+        stale: impl Fn(&Path, &Path) -> bool,
+    ) -> Vec<PathBuf> {
+        #[cfg(test)]
+        {
+            self.key_scans += 1;
+        }
+        let doomed: Vec<PathBuf> = self
+            .by_path
+            .keys()
+            .filter(|p| p.ancestors().skip(1).find(|a| dirs.contains_key(a)).is_some_and(|dir| stale(p, dir)))
+            .cloned()
+            .collect();
+        doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
+    }
+
     /// Reclaims the space of replaced/removed files once it dominates a table.
     fn compact_if_needed(&mut self) {
         if self.hot.dead_text > 1 << 16 && self.hot.dead_text * 2 > self.hot.text.len() {

@@ -109,10 +109,22 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
     },
     [selected, mount],
   );
-  /** Marks the selection about to be set as the caret's, before its selectionchange. */
-  const markKeyboardSelection = useCallback(() => {
-    keyboard.current = mount;
-  }, [mount]);
+  /** A jump can recycle the anchor before the browser dispatches selectionchange. */
+  const markKeyboardSelection = useCallback(
+    (jump?: { anchor: number; focus: number }) => {
+      keyboard.current = mount;
+      if (jump)
+        setSelected({
+          start: Math.min(jump.anchor, jump.focus),
+          end: Math.max(jump.anchor, jump.focus),
+          dragging: false,
+          ends: true,
+          collapsed: false,
+          mount,
+        });
+    },
+    [mount],
+  );
   /** Whether the live selection was made with the keyboard. */
   const keyboardSelection = useCallback(() => keyboard.current === mount, [mount]);
   return {

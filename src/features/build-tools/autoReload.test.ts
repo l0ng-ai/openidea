@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { BuildModel, MavenModel, ProjectInfo } from "@/platform/ipc";
+import { IpcError, type BuildModel, type MavenModel, type ProjectInfo } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { cancelTask } from "@/workbench/tasks";
 import {
@@ -13,7 +13,7 @@ import {
   useBuild,
 } from "./store";
 
-const mocks = vi.hoisted(() => ({ model: vi.fn(), sync: vi.fn() }));
+const mocks = vi.hoisted(() => ({ model: vi.fn(), sync: vi.fn(), sbt: vi.fn(), synced: vi.fn(), notify: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   return {
@@ -25,10 +25,16 @@ vi.mock("@/platform/ipc", async (original) => {
       buildModel: mocks.model,
       runConfigs: () => Promise.resolve([]),
       buildSync: mocks.sync,
+      sbtSync: mocks.sbt,
       cancelRequest: () => Promise.resolve(),
     },
   };
 });
+vi.mock("@/workbench/contributions", async (original) => ({
+  ...(await original<typeof import("@/workbench/contributions")>()),
+  notifyBuildSynced: mocks.synced,
+  notifications: () => ({ notify: mocks.notify, expire: () => {} }),
+}));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
   Channel: class {
@@ -225,16 +231,13 @@ describe("a member changed outside the IDE during an automatic reload", () => {
   });
 
   it("does not start sbt from the follow-up", async () => {
-    const sbt = vi.fn(() => new Promise(() => {}));
-    const ipc = await import("@/platform/ipc");
-    (ipc.commands as unknown as { sbtSync: unknown }).sbtSync = sbt;
     mocks.model.mockResolvedValue({
       ...stale(["/ws/b"]),
       sbt: [{ stale: true, syncedAt: 1, dir: "/ws/s" }],
     } as unknown as BuildModel);
     finishA(stale(["/ws/b"]));
     await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/b"]));
-    expect(sbt).not.toHaveBeenCalled();
+    expect(mocks.sbt).not.toHaveBeenCalled();
   });
 
   it("runs a member queued by hand first", async () => {
@@ -363,5 +366,286 @@ describe("a member changed outside the IDE during an automatic reload", () => {
     mocks.model.mockResolvedValue(stale(["/ws/b", "/ws/c"]));
     finishA(stale(["/ws/b", "/ws/c"]));
     await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/b", "/ws/c"]));
+  });
+});
+describe("a member changed outside the IDE during another Maven reload", () => {
+  const [A, B, C] = ["/ws/a", "/ws/b", "/ws/c"] as const;
+  const roots = [A, B, C];
+  // `untracked`: members listed for inputs the hash can't see, never in `changedRoots`.
+  const stale = (changed: string[], untracked: string[] = []): BuildModel => {
+    const all = [...changed, ...untracked];
+    return {
+      ...model(changed.length > 0),
+      maven: {
+        ...maven(changed.length > 0),
+        staleRoots: all,
+        changedRoots: changed,
+        projects: roots.map((projectRoot) => ({ projectRoot })) as MavenModel["projects"],
+      },
+    };
+  };
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+  const cancelled = () =>
+    new IpcError({ kind: "cancelled", message: "cancelled" } as ConstructorParameters<typeof IpcError>[0]);
+  const synced = () => mocks.sync.mock.calls.map((args) => args[4]);
+  // A few macrotask turns: enough for the chained loads and syncs a step starts.
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  /** A change outside the IDE whose model load returns `m`. */
+  const external = async (m: BuildModel) => {
+    mocks.model.mockResolvedValue(m);
+    noteExternalBuildChange();
+    await loadModel();
+    await settle();
+  };
+  /** Starts reloading a by hand, or as the automatic reload of a changed member; returns its sync. */
+  async function reloadA(how: "by hand" | "automatically") {
+    const sync = deferred<BuildModel>();
+    mocks.sync.mockReturnValueOnce(sync.promise);
+    if (how === "by hand") void syncTool("maven", A);
+    else await external(stale([A]));
+    await settle();
+    return sync;
+  }
+
+  beforeEach(async () => {
+    useProject.setState({
+      project: { root: "/ws", trusted: true, workspace: { version: 1, name: "ws", projects: roots } } as ProjectInfo,
+    });
+    mocks.sync.mockReset().mockResolvedValue(stale([]));
+    mocks.model.mockReset().mockResolvedValue(stale([]));
+    await loadModel();
+  });
+
+  it("reloads it once a member reload started by hand ends", async () => {
+    const a = await reloadA("by hand");
+    await external(stale([B]));
+    a.resolve(stale([B]));
+    await settle();
+    expect(synced()).toEqual([A, B]);
+  });
+
+  it("asks the backend again after Reload All, which may already have read the change", async () => {
+    const reads = [deferred<BuildModel>(), deferred<BuildModel>(), deferred<BuildModel>()];
+    for (const read of reads) mocks.sync.mockReturnValueOnce(read.promise);
+    void syncTool("maven");
+    await settle();
+    reads[0]!.resolve(stale([]));
+    await settle();
+    // b changes after Reload All read it; c is read after the change.
+    await external(stale([B, C]));
+    reads[1]!.resolve(stale([B, C]));
+    await settle();
+    mocks.model.mockResolvedValue(stale([B]));
+    reads[2]!.resolve(stale([B]));
+    await settle();
+    expect(synced()).toEqual([...roots, B]);
+  });
+
+  it("leaves a project outside a workspace as main does, where no reload is scoped", async () => {
+    useProject.setState({ project: { root: "/p", trusted: true } as ProjectInfo });
+    mocks.model.mockResolvedValue(model(false));
+    await loadModel();
+    const sync = deferred<BuildModel>();
+    mocks.sync.mockReturnValueOnce(sync.promise);
+    void syncTool("maven");
+    await external(model(true));
+    sync.resolve(model(true));
+    await settle();
+    expect(mocks.sync).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves it as main does while a member was never synced", async () => {
+    const a = await reloadA("by hand");
+    const unsynced = (m: BuildModel): BuildModel => ({ ...m, maven: { ...m.maven!, syncedAt: null } });
+    await external(unsynced(stale([B])));
+    const reads = mocks.model.mock.calls.length;
+    a.resolve(unsynced(stale([B])));
+    await settle();
+    expect(mocks.model.mock.calls.length).toBe(reads);
+    expect(synced()).toEqual([A]);
+  });
+
+  it("runs a member queued by hand first", async () => {
+    const a = await reloadA("by hand");
+    requestSync("maven", B);
+    await external(stale([C]));
+    a.resolve(stale([C]));
+    await settle();
+    expect(synced()).toEqual([A, B, C]);
+  });
+
+  it("does not repeat a member listed only for inputs the hash can't see", async () => {
+    const a = await reloadA("by hand");
+    await external(stale([B], [C]));
+    a.resolve(stale([B], [C]));
+    await settle();
+    expect(synced()).toEqual([A, B]);
+  });
+
+  it("still reloads it when Maven reports a build error", async () => {
+    const a = await reloadA("by hand");
+    await external(stale([B]));
+    const broken = stale([B]);
+    a.resolve({ ...broken, maven: { ...broken.maven!, syncError: "Failed to execute goal" } });
+    await settle();
+    expect(synced()).toEqual([A, B]);
+  });
+
+  it.each(["status bar", "tool window"])("leaves it to the user after Stop from the %s", async (from) => {
+    const a = await reloadA("by hand");
+    await external(stale([B]));
+    if (from === "status bar") cancelTask("build-sync:maven");
+    else cancelSync("maven");
+    // Maven answered before it saw the cancellation.
+    a.resolve(stale([B]));
+    await settle();
+    await loadModel();
+    await settle();
+    expect(synced()).toEqual([A]);
+  });
+
+  it("leaves it to the user when Stop came before the change's model load returned", async () => {
+    const a = await reloadA("by hand");
+    const load = deferred<BuildModel>();
+    mocks.model.mockReturnValueOnce(load.promise).mockResolvedValue(stale([B]));
+    noteExternalBuildChange();
+    void loadModel();
+    cancelTask("build-sync:maven");
+    load.resolve(stale([B]));
+    await settle();
+    a.resolve(stale([B]));
+    await settle();
+    expect(synced()).toEqual([A]);
+  });
+
+  it("does not restart Maven if Stop completed before the external model read", async () => {
+    const a = await reloadA("by hand");
+    const load = deferred<BuildModel>();
+    mocks.model.mockReturnValueOnce(load.promise);
+    noteExternalBuildChange();
+    const reading = loadModel();
+    cancelSync("maven");
+    a.reject(cancelled());
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    load.resolve(stale([B]));
+    await reading;
+    expect(synced()).toEqual([A]);
+  });
+
+  it("does not hand a change seen by a stopped reload to the next one", async () => {
+    const a = await reloadA("by hand");
+    const load = deferred<BuildModel>();
+    mocks.model.mockReturnValueOnce(load.promise).mockResolvedValue(stale([B]));
+    noteExternalBuildChange();
+    void loadModel();
+    cancelTask("build-sync:maven");
+    a.reject(cancelled());
+    await settle();
+    const c = deferred<BuildModel>();
+    mocks.sync.mockReturnValueOnce(c.promise);
+    void syncTool("maven", C);
+    await settle();
+    load.resolve(stale([B]));
+    await settle();
+    c.resolve(stale([B]));
+    await settle();
+    expect(synced()).toEqual([A, C]);
+  });
+
+  it("drops it when the reload fails, like the automatic reload", async () => {
+    const a = await reloadA("by hand");
+    await external(stale([B]));
+    a.reject(new Error("Maven failed"));
+    await settle();
+    await loadModel();
+    await settle();
+    expect(synced()).toEqual([A]);
+  });
+
+  // The follow-up is the automatic reload's: a reload started by hand behaves as it does.
+  describe.each(["by hand", "automatically"] as const)("when a is reloaded %s", (how) => {
+    it("also reloads a pom saved in the IDE meanwhile", async () => {
+      const a = await reloadA(how);
+      noteIdeSave("/ws/c/pom.xml");
+      await external(stale([B, C]));
+      a.resolve(stale([B, C]));
+      await settle();
+      expect(synced()).toEqual([A, B, C]);
+    });
+
+    it("does not repeat a member reloaded while the follow-up was reading the model", async () => {
+      const a = await reloadA(how);
+      await external(stale([B]));
+      const load = deferred<BuildModel>();
+      mocks.model.mockReturnValueOnce(load.promise).mockResolvedValue(stale([]));
+      a.resolve(stale([B]));
+      await settle();
+      await syncTool("maven", B);
+      await settle();
+      load.resolve(stale([B]));
+      await settle();
+      expect(synced()).toEqual([A, B]);
+    });
+
+    it("keeps changes made after the follow-up started reading the model", async () => {
+      const a = await reloadA(how);
+      await external(stale([B]));
+      const load = deferred<BuildModel>();
+      // c's pom and a build.sbt change after the follow-up's load read the hashes.
+      const sbtStale = { sbt: [{ stale: true, syncedAt: 1 }] } as unknown as BuildModel;
+      mocks.model.mockReturnValueOnce(load.promise).mockResolvedValue({ ...stale([C]), ...sbtStale });
+      mocks.sbt.mockResolvedValue(stale([]));
+      a.resolve(stale([B]));
+      await settle();
+      noteExternalBuildChange();
+      load.resolve(stale([B]));
+      await settle();
+      // The change's own load, after the debounce.
+      await loadModel();
+      await settle();
+      expect(synced()).toEqual([A, B, C]);
+      expect(mocks.sbt).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the result of a concurrent Gradle sync", async () => {
+      const a = await reloadA(how);
+      await external(stale([B]));
+      const gradle = deferred<BuildModel>();
+      mocks.sync.mockReturnValueOnce(gradle.promise);
+      const gradleSync = syncTool("gradle");
+      await settle();
+      a.resolve(stale([B]));
+      await settle();
+      gradle.resolve({ ...stale([]), gradle: [{ syncedAt: 2, syncError: null }] } as unknown as BuildModel);
+      await gradleSync;
+      await settle();
+      expect(useBuild.getState().model?.gradle?.[0]?.syncedAt).toBe(2);
+    });
+
+    it("reports a concurrent Gradle sync failure", async () => {
+      const a = await reloadA(how);
+      await external(stale([B]));
+      const gradle = deferred<BuildModel>();
+      mocks.sync.mockReturnValueOnce(gradle.promise);
+      const gradleSync = syncTool("gradle");
+      await settle();
+      a.resolve(stale([B]));
+      await settle();
+      mocks.synced.mockClear();
+      mocks.notify.mockClear();
+      gradle.resolve({ ...stale([]), gradle: [{ syncedAt: 2, syncError: "boom" }] } as unknown as BuildModel);
+      await gradleSync;
+      await settle();
+      expect(mocks.synced).toHaveBeenCalledWith("gradle", false);
+      expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Gradle sync failed" }));
+    });
   });
 });

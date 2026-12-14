@@ -95,6 +95,7 @@ import {
   replaceViewBadges,
   setViewBadge,
 } from "./views/viewStore";
+import { revealCustomEditorTab, selectTextBottomTabForPath } from "./views/editorLayout";
 import { revealWindowView } from "./views/viewWindows";
 import { openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
@@ -494,7 +495,8 @@ function post(event: WorkbenchEvent) {
   }
   // Project-tree expand notes must appear with the folder, not after the 500ms
   // workbench batch — flush this event (and anything already queued) immediately.
-  if (event.kind === "projectTreeExpanded") {
+  // Vim mode consumers (e.g. IMEs) also need to react before the next keystroke.
+  if (event.kind === "projectTreeExpanded" || event.kind === "inputModeChanged") {
     queue.push(event);
     if (postTimer) {
       clearTimeout(postTimer);
@@ -872,6 +874,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "editorOpen": {
       const r = e.selection;
+      if (e.asText || r) selectTextBottomTabForPath(e.path);
       void maybeEditorService()?.openFile(e.path, {
         focus: true,
         selection: r ? { line: r.start.line, col: r.start.col, endLine: r.end.line, endCol: r.end.col } : undefined,
@@ -1040,6 +1043,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       deliverWebTabMessage(e.pluginId, e.tabId, e.key, e.message);
       return true;
     case "openLocation":
+      selectTextBottomTabForPath(e.path);
       void maybeEditorService()?.openFile(e.path, { selection: { line: e.line, col: e.column }, focus: true });
       return true;
     case "copyToClipboard":
@@ -1070,7 +1074,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       void answerClipboard(e.requestId, e.pluginId);
       return true;
     case "revealView":
-      if (!openPluginDialog(e.pluginId, e.view)) {
+      if (!openPluginDialog(e.pluginId, e.view) && !revealCustomEditorTab(e.pluginId, e.view)) {
         revealWindowView(e.pluginId, e.view);
       }
       return true;

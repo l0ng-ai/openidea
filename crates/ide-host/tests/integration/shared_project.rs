@@ -386,3 +386,46 @@ async fn desktop_and_phone_share_task_organization() {
     assert_eq!(serde_json::to_value(saved).unwrap(), serde_json::to_value(list).unwrap());
     host.close_project(DESKTOP);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn notebook_close_releases_only_the_last_window() {
+    use ide_notebook::NotebookEdit;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = project_root(&tmp);
+    let path = root.join("shared.ipynb");
+    let file = serde_json::json!({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [{"id": "a", "cell_type": "code", "metadata": {}, "source": "before",
+                   "outputs": [], "execution_count": null}]
+    });
+    std::fs::write(&path, file.to_string()).unwrap();
+    let (host, _) = host(tmp.path());
+    let path = path.to_string_lossy().into_owned();
+    host.open_project(DESKTOP, &root).unwrap();
+    host.open_project(PHONE, &root).unwrap();
+    let open = |window| ops::notebook::notebook_open(&host, window, path.clone());
+    let first = open(DESKTOP).await.unwrap();
+    let id = first.id;
+    assert_eq!(open(PHONE).await.unwrap().id, id);
+    assert_eq!(open(PHONE).await.unwrap().id, id);
+    let edit = NotebookEdit::SetSource { cell: "a".into(), source: "unsaved".into() };
+    ops::notebook::notebook_edit(&host, DESKTOP, id.clone(), first.version, edit).await.unwrap();
+    ops::notebook::notebook_close(&host, PHONE, id.clone()).await.unwrap();
+    ops::notebook::notebook_close(&host, PHONE, id.clone()).await.unwrap();
+    let current = ops::notebook::notebook_get(&host, DESKTOP, id.clone()).unwrap();
+    assert!(current.dirty);
+    assert_eq!(current.cells[0].source, "unsaved");
+    ops::notebook::notebook_close(&host, DESKTOP, id.clone()).await.unwrap();
+    assert!(ops::notebook::notebook_get(&host, DESKTOP, id).is_err());
+
+    let orphan = open(PHONE).await.unwrap().id;
+    host.close_project(PHONE);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while ops::notebook::notebook_get(&host, DESKTOP, orphan.clone()).is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    host.close_project(DESKTOP);
+}

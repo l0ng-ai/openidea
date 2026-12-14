@@ -1,6 +1,7 @@
 /** Agent tasks of the open project, mirrored from `ide-agent` through `agentSubscribe`. */
 import { firstEntry, historyPage, withHistoryTimeout, withPage } from "./historyPage";
 import { bindMobileImages, clearMobileImages, originalImages } from "./mobileImages";
+import { hostSupports } from "@/platform/hostCommands";
 import { phoneServes } from "@/phone/route";
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
@@ -456,17 +457,29 @@ export function setTasksUnread(tasks: readonly string[], value: boolean) {
 }
 
 function markUnread(task: string) {
-  const current = useAgents.getState().tasks.get(task);
+  const { tasks, quietTasks } = useAgents.getState();
+  const current = tasks.get(task);
   if (current && current.status !== "archived" && !viewing(task) && !quietTasks.has(task)) setUnread(task, true);
 }
 
-/** Tasks the IDE runs on its own account (a generated commit message): no notifications, no unread mark. */
-const quietTasks = new Set<string>();
+// A cancelled turn can finish after deletion. Only internal, single-use task ids are never reopened.
+const retiredQuietTasks = new Set<string>();
 
+/** Internal turns stay observable by their caller, outside the task list and notifications. */
 export function runQuietly(task: string): () => void {
-  quietTasks.add(task);
+  useAgents.setState((s) => ({ quietTasks: new Set(s.quietTasks).add(task) }));
   setUnread(task, false);
-  return () => void quietTasks.delete(task);
+  return () => {
+    const s = useAgents.getState();
+    if (!s.quietTasks.has(task)) return;
+    // The delete reply can arrive before the removal event.
+    retiredQuietTasks.add(task);
+    const tasks = new Map(s.tasks);
+    tasks.delete(task);
+    const quietTasks = new Set(s.quietTasks);
+    quietTasks.delete(task);
+    useAgents.setState({ tasks, quietTasks });
+  };
 }
 
 export function markVisible(task: string): () => void {
@@ -720,7 +733,7 @@ export async function connect(resume?: AbortSignal): Promise<void> {
     organizeRoot,
     organize: pruneOrganize(loadOrganize(organizeRoot), tasks),
   });
-  const organizationReady = startOrganizationSync(root);
+  const organizationReady = hostSupports("agent_organize") ? startOrganizationSync(root) : undefined;
   if (pending) {
     for (const key of refresh) {
       const slash = key.indexOf("/");
@@ -810,14 +823,17 @@ function onEntryEvent(s: AgentsState, e: EntryEvent) {
   const current = s.entries.get(key);
   if (!current) return;
   if (e.type === "append" || e.type === "toolOutput") {
-    // Streamed text writes into the conversation it grows: copying it per chunk is O(entries)
-    // work and allocation. The revision tells subscribers to read the changed conversation instead.
     const index = e.index - firstEntry(current);
     if (index < 0) return;
-    const changed = appendEntryInPlace(current, index, e.from, e.text);
-    if (changed === null) void loadEntries(e.task, e.subagent);
-    else if (changed) bumpEntryRevision(key);
-    return;
+    // The first nonblank text moves the turn's actions to this reply (replyTurns).
+    // Publish a new list for that change. Other chunks only replace individual entries.
+    const entry = current[index];
+    if (entry?.type !== "agent" || entry.text.trim() || !e.text.trim()) {
+      const changed = appendEntryInPlace(current, index, e.from, e.text);
+      if (changed === null) void loadEntries(e.task, e.subagent);
+      else if (changed) bumpEntryRevision(key);
+      return;
+    }
   }
   const next = applyEntryEvent(current, e);
   if (!next) void loadEntries(e.task, e.subagent);
@@ -947,6 +963,7 @@ export function releaseClosedTaskCache(taskId: string) {
 }
 
 export function disconnect() {
+  retiredQuietTasks.clear();
   for (const restore of [...pendingRestores]) restore();
   stopOrganizationSync();
   generation++;
@@ -961,6 +978,7 @@ export function disconnect() {
     loaded: false,
     error: null,
     tasks: new Map(),
+    quietTasks: new Set(),
     unread: new Set(),
     entries: new Map(),
     entryRevisions: new Map(),
@@ -993,6 +1011,7 @@ function onEvent(e: AgentEvent) {
       receiveOrganization(e.revision, e.organization);
       break;
     case "task": {
+      if (retiredQuietTasks.has(e.task.id)) return;
       const prev = s.tasks.get(e.task.id);
       useAgents.setState({ tasks: new Map(s.tasks).set(e.task.id, e.task) });
       if (
@@ -1024,11 +1043,13 @@ function onEvent(e: AgentEvent) {
       break;
     }
     case "attention": {
+      if (retiredQuietTasks.has(e.task)) return;
       markUnread(e.task);
       notifyAttention(e.task, e.reason);
       break;
     }
     case "removed": {
+      if (s.quietTasks.has(e.id)) retiredQuietTasks.add(e.id);
       clearTaskMaps(e.id);
       const tasks = new Map(s.tasks);
       tasks.delete(e.id);
@@ -1116,7 +1137,7 @@ function onEvent(e: AgentEvent) {
 function notifyAttention(taskId: string, reason: "finished" | "input" | "failed") {
   // The project window remains responsible for task notifications.
   if (auxiliaryWindow()) return;
-  if (viewing(taskId) || quietTasks.has(taskId)) return;
+  if (viewing(taskId) || useAgents.getState().quietTasks.has(taskId)) return;
   const task = useAgents.getState().tasks.get(taskId);
   const title = task?.title ?? "Agent";
   const body =

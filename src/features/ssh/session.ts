@@ -4,7 +4,8 @@ import type { TerminalInfo } from "@/bindings";
 import { openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
+import { call, callDesktop, commands } from "@/platform/ipc";
+import { sshSessionConfigs, sshSessionName } from "@/platform/sshSessions";
 import { sshLabel, type SshConfigValid } from "@/platform/remoteSettings";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
@@ -23,7 +24,7 @@ export function sessionItems(
     const label = sshLabel(c);
     return {
       id: c.id,
-      label: c.name.trim() || label || c.id,
+      label: sshSessionName(c),
       detail: c.name.trim() && label !== c.name ? label : undefined,
       icon: "terminal",
       disabled: c.host.trim() ? null : tx("No host"),
@@ -81,8 +82,11 @@ const defaultDeps: ConnectDeps = {
       okLabel: tx("Connect"),
       validate: (v) => (v ? null : "Value must not be empty"),
     }),
-  trustHost: (id) => call(commands.sshTrustHost(id)),
-  setSecret: (id, secret, save) => commands.sshSetSecret(id, secret, save),
+  // The connection this session retries was opened by the desktop's `ssh_open_terminal`, so
+  // the host key it left pending lives in the desktop's SshManager — also in a remote window,
+  // whose server answers `ssh_trust_host` for its own connections (#9993).
+  trustHost: (id) => callDesktop("ssh_trust_host", { id }),
+  setSecret: (id, secret, save) => callDesktop("ssh_set_secret", { id, secret, save }),
 };
 
 /**
@@ -133,7 +137,7 @@ export function sessionArg(arg: unknown): { id: string | null; cwd: string | nul
 }
 
 export async function startSshSession(id: string, cwd: string | null = null) {
-  const config = workflowSettings().ssh.configs.find((c) => c.id === id);
+  const config = (await sshSessionConfigs()).find((c) => c.id === id);
   if (!config) {
     notifications().notify({
       level: "error",
@@ -144,14 +148,18 @@ export async function startSshSession(id: string, cwd: string | null = null) {
     return;
   }
   await executeAction("terminal.runCommand", {
-    name: config.name.trim() || sshLabel(config) || config.id,
+    name: sshSessionName(config),
+    ssh: true,
+    // The session's PTY is opened by the desktop (`ssh_open_terminal` is a desktop command):
+    // even in a remote window its input and close must reach the desktop (#9993).
+    desktopPty: true,
     spawn: (cols: number, rows: number, output: Channel<string>) => openSshTerminal(config, cwd, cols, rows, output),
   });
 }
 
-export function chooseSshSession() {
+export async function chooseSshSession() {
   const items = sessionItems(
-    workflowSettings().ssh.configs,
+    await sshSessionConfigs(),
     (id) => void startSshSession(id),
     () => void executeAction("file.settings", SSH_SETTINGS_PAGE),
   );

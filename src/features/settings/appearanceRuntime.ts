@@ -14,6 +14,7 @@ import { useProject } from "@/platform/project";
 import { loadSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
 import { setDragRequiresAlt } from "@/ui";
 import { setCompactMode } from "@/ui/density";
+import { setTreeStickyScroll } from "@/ui/treeStickyScroll";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { DEFAULT_SETTINGS, validateSettings, type ValidSettings } from "./model/schema";
 import type { BackgroundImageValid } from "./model/behaviorSchema";
@@ -52,6 +53,7 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
 
   flag(root, "compact", a.compactMode);
   setCompactMode(a.compactMode);
+  setTreeStickyScroll({ enabled: a.treeStickyScroll, maxRows: a.treeStickyScrollMaxRows });
   flag(root, "contrastScrollbars", a.contrastScrollbars);
   flag(root, "redGreen", a.redGreenVision);
   flag(root, "reduceMotion", a.reduceMotion);
@@ -116,9 +118,11 @@ export function applyBackgroundImage(bg: BackgroundImageValid, root: HTMLElement
     bgPath = "";
     bgLoad++;
     for (const name of [...BG_VARS, ...BG_LAYOUT_VARS]) root.style.removeProperty(name);
+    delete root.dataset.backgroundImageScope;
     setBackgroundUrl(root, null);
     return;
   }
+  root.dataset.backgroundImageScope = bg.scope;
   const fill = FILLS[bg.fill];
   root.style.setProperty("--background-image-opacity", String(bg.opacity / 100));
   root.style.setProperty("--background-image-size", fill.size);

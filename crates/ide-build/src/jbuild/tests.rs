@@ -354,7 +354,7 @@ impl Fixture {
 
     /// Builds the launch of `app` (its tests when `test`).
     fn launch(&self, test: bool) -> LaunchOutputs {
-        self.build(Target::Launch { module: &self.root.join("app"), test })
+        self.build(Target::Launch { module: &self.root.join("app"), test, include_provided: false })
     }
 
     fn build(&self, target: Target) -> LaunchOutputs {
@@ -433,7 +433,9 @@ fn a_real_maven_compile_goal_can_be_skipped_with_a_cached_reactor() {
         return;
     };
     let module = f.root.join("app");
-    let go = |ignored: &[String]| f.try_build(Target::Launch { module: &module, test: false }, ignored).unwrap();
+    let go = |ignored: &[String]| {
+        f.try_build(Target::Launch { module: &module, test: false, include_provided: false }, ignored).unwrap()
+    };
     let goal = "org.apache.maven.plugins:maven-jar-plugin:jar";
     assert!(matches!(go(&[]), Built::Unsupported(reason) if reason.contains(goal)));
     f.steps();
@@ -608,6 +610,54 @@ fn maven_classpath_lists_dependencies_in_maven_order() {
 }
 
 #[test]
+fn spring_boot_includes_provided_dependencies_in_maven_order() {
+    let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let mut project = ProjectModel {
+        main: SourceSet {
+            output: "classes".into(),
+            classpath: paths(&["compile", "provided", "system"]),
+            runtime_classpath: paths(&["compile", "runtime", "system"]),
+            ..Default::default()
+        },
+        test: SourceSet {
+            output: "test-classes".into(),
+            runtime_classpath: paths(&["classes", "compile", "provided", "test", "runtime", "system"]),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let runtime = paths(&["classes", "compile", "runtime", "system"]);
+    assert_eq!(class_paths(&project, false, false), runtime);
+    assert_eq!(class_paths(&project, false, true), paths(&["classes", "compile", "provided", "runtime", "system"]));
+    assert_eq!(
+        class_paths(&project, true, true),
+        paths(&["test-classes", "classes", "compile", "provided", "test", "runtime", "system"])
+    );
+    project.gradle_path = Some(":app".into());
+    assert_eq!(class_paths(&project, false, true), runtime);
+}
+
+#[test]
+fn spring_boot_can_run_with_a_provided_reactor_module() {
+    let pom = APP_POM.replace("</dependency>", "<scope>provided</scope></dependency>");
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &pom),
+        ("lib/src/main/java/l/L.java", "package l; public class L {}"),
+        ("app/src/main/java/a/A.java", "package a; public class A { l.L provided; }"),
+    ]) else {
+        return;
+    };
+    let module = f.root.join("app");
+    let lib = f.out("t.lib/classes");
+    let boot = f.build(Target::Launch { module: &module, test: false, include_provided: true });
+    assert_eq!(boot.failure, None, "{:?}", boot.messages);
+    assert!(boot.class_paths.contains(&lib));
+    assert_eq!(f.java_build(&[]).recorded_launch(&module, false, true), Some(boot.class_paths));
+    assert!(!f.launch(false).class_paths.contains(&lib));
+    assert!(f.launch(true).class_paths.contains(&lib));
+}
+
+#[test]
 fn maps_resources_to_the_output_paths_the_build_tool_writes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap();
@@ -620,6 +670,16 @@ fn maps_resources_to_the_output_paths_the_build_tool_writes() {
         output: output.clone(),
         resources: vec![
             ResourceRoot { directory: resources.clone(), ..Default::default() },
+            ResourceRoot {
+                directory: resources.clone(),
+                target_path: Some(root.join("target/classes").to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            ResourceRoot {
+                directory: resources.clone(),
+                target_path: Some("../external".into()),
+                ..Default::default()
+            },
             // A `<targetPath>` and an `<includes>` pattern, as a POM can configure them.
             ResourceRoot {
                 directory: resources,
@@ -639,6 +699,77 @@ fn maps_resources_to_the_output_paths_the_build_tool_writes() {
             output.join("META-INF/app.properties"),
         ])
     );
+}
+
+#[test]
+fn redirects_interpolated_resource_targets_in_a_resource_only_maven_module() {
+    let lib = LIB_POM.replace(
+        "</project>",
+        r#"<build>
+          <resources>
+            <resource>
+              <directory>src/main/resources</directory>
+              <targetPath>${project.build.outputDirectory}</targetPath>
+            </resource>
+            <resource>
+              <directory>src/export</directory>
+              <targetPath>${project.build.directory}/export</targetPath>
+            </resource>
+          </resources>
+          <testResources><testResource>
+            <directory>src/test/resources</directory>
+            <targetPath>${project.build.testOutputDirectory}/config</targetPath>
+          </testResource></testResources>
+        </build></project>"#,
+    );
+    let Some(f) = Fixture::new(&[
+        ("lib/pom.xml", &lib),
+        ("lib/src/main/resources/jdbc.properties", "port=1"),
+        ("lib/src/test/resources/test.properties", "test=true"),
+        ("lib/src/export/data.txt", "external"),
+        ("app/src/main/java/a/A.java", "package a; public class A {}"),
+    ]) else {
+        return;
+    };
+    let first = f.launch(false);
+    assert_eq!(first.failure, None, "{:?}", first.messages);
+    assert!(first.class_paths.contains(&f.out("t.lib/classes")));
+    let jdbc = f.out("t.lib/classes/jdbc.properties");
+    assert_eq!(fs::read_to_string(&jdbc).unwrap(), "port=1");
+    assert!(f.out("t.lib/test-classes/config/test.properties").is_file());
+    assert!(f.root.join("lib/target/export/data.txt").is_file());
+    assert!(!f.root.join("lib/target/classes/jdbc.properties").exists());
+
+    f.write("lib/src/main/resources/jdbc.properties", "port=22");
+    let steps = f.steps_of_launch();
+    assert!(steps.iter().any(|s| s.contains("-pl t:lib") && s.contains("resources:resources")), "{steps:?}");
+    assert_eq!(fs::read_to_string(&jdbc).unwrap(), "port=22");
+    let state = state_path_of(&model::reactor_dir(&f.cache, f.key), "t:lib", false, "resource-outputs");
+    let recorded: BTreeSet<PathBuf> = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+    assert_eq!(recorded, BTreeSet::from([jdbc]));
+    assert!(f.steps_of_launch().is_empty());
+}
+
+#[test]
+fn repairs_resource_records_outside_the_output_without_deleting_the_files() {
+    let Some(f) = Fixture::new(&[
+        ("lib/src/main/resources/jdbc.properties", "port=1"),
+        ("app/src/main/java/a/A.java", "package a; public class A {}"),
+    ]) else {
+        return;
+    };
+    assert_eq!(f.launch(false).failure, None);
+    let jdbc = f.out("t.lib/classes/jdbc.properties");
+    fs::remove_file(&jdbc).unwrap();
+    f.write("lib/target/classes/jdbc.properties", "terminal build");
+    let external = f.root.join("lib/target/classes/jdbc.properties");
+    let state = state_path_of(&model::reactor_dir(&f.cache, f.key), "t:lib", false, "resource-outputs");
+    model::write_json(&state, &[&external]).unwrap();
+
+    assert!(f.steps_of_launch().iter().any(|s| s.contains("resources:resources")));
+    assert_eq!(fs::read_to_string(external).unwrap(), "terminal build");
+    assert_eq!(fs::read_to_string(jdbc).unwrap(), "port=1");
+    assert!(f.steps_of_launch().is_empty());
 }
 
 #[test]
@@ -888,6 +1019,31 @@ fn javac_options_follow_the_compiler_configuration() {
 }
 
 #[test]
+fn javac_options_join_annotation_processor_arguments() {
+    // javac's -A option is adjacent (`-Akey=value`): a value in a separate argument is read
+    // as a source file name and fails the build. maven-compiler-plugin joins the map form
+    // like this, so a POM that compiles with `mvn compile` must compile here too (#10063).
+    let set = SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(CompilerConfig {
+            compiler_arguments: [
+                ("AmoduleName".to_owned(), Some("testcenter-framework".to_owned())),
+                ("Xlint:all".to_owned(), Some("v".to_owned())),
+            ]
+            .into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let args = javac_options(&set, &[], Path::new("/gen"), Some(21));
+    assert!(args.iter().any(|a| a == "-AmoduleName=testcenter-framework"), "{args:?}");
+    assert!(!args.iter().any(|a| a == "-AmoduleName" || a == "testcenter-framework"), "{args:?}");
+    // Other map-form arguments stay two arguments, as maven-compiler-plugin passes them.
+    let key = args.iter().position(|a| a == "-Xlint:all").expect("-Xlint:all");
+    assert_eq!(args.get(key + 1).map(String::as_str), Some("v"), "{args:?}");
+}
+
+#[test]
 fn javac_options_keep_class_path_processors_running_on_jdk_23() {
     let set = |release: Option<&str>, proc: Option<&str>, processor_path: Option<Vec<PathBuf>>| SourceSet {
         output: PathBuf::from("/o"),
@@ -1083,7 +1239,7 @@ fn leaves_gradle_projects_with_other_compilers_to_gradle() {
         service: &f.service,
         jdk: &jdk,
     };
-    let target = Target::Launch { module: &f.root.join("app"), test: false };
+    let target = Target::Launch { module: &f.root.join("app"), test: false, include_provided: false };
     match build.build(target, BuildKind::Build, &CancellationToken::new(), &|_| {}) {
         Ok(Built::Unsupported(reason)) => assert!(reason.contains("GroovyCompile"), "{reason}"),
         Ok(Built::Done(outputs)) => panic!("built: {outputs:?}"),
@@ -1715,7 +1871,7 @@ fn workspace(projects: &[(&str, String)], installed: &[String], files: &[(&str, 
         linked_projects: projects.iter().map(|(dir, _)| format!("{dir}/pom.xml")).collect(),
         ..Default::default()
     };
-    let mut model = crate::load_linked(&root, &cache, Some(repo), &settings, &Default::default());
+    let mut model = crate::load_linked(&root, &cache, Some(repo), &settings, &Default::default(), &Default::default());
     for p in &mut model.maven.as_mut().unwrap().projects {
         p.command = mvn.to_string_lossy().into_owned();
         p.options.extend(options.iter().cloned());
@@ -1770,7 +1926,7 @@ fn a_launch_runs_linked_workspace_projects_instead_of_their_installed_snapshots(
     assert!(built.class_paths.contains(&core_out), "{:?}", built.class_paths);
     assert!(!built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
     assert_eq!(run_app(&built.class_paths), "workspace");
-    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false), Some(built.class_paths));
+    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false, false), Some(built.class_paths));
 
     // Unchanged: nothing compiles. A body change compiles the workspace project alone.
     assert_eq!(f.steps_of_launch(), Vec::<String>::new());
@@ -1825,7 +1981,7 @@ fn a_launch_builds_a_chain_of_linked_projects_that_were_never_installed_once_eac
 
     // Building `core` alone prepares `app` again, which keeps the classpath it last built with.
     f.build(Target::Module(&f.root.join("core")));
-    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false), Some(built.class_paths));
+    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false, false), Some(built.class_paths));
 }
 
 #[test]
@@ -2106,7 +2262,7 @@ fn assert_runs_with_helper(f: &Fixture) {
     assert_eq!(run_app(&built.class_paths), "helper dependency", "{:?}", built.class_paths);
     assert!(built.class_paths.iter().any(|p| p.ends_with("t/helper/1/helper-1.jar")), "{:?}", built.class_paths);
     assert!(!built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
-    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false), Some(built.class_paths));
+    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false, false), Some(built.class_paths));
 }
 
 #[test]

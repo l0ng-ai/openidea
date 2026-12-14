@@ -3,7 +3,8 @@ import { useEffect, useRef, useState, type ComponentType } from "react";
 import { mountWindowRoot } from "../windowBoot";
 import { registerActions } from "@/platform/actions";
 import { closeProject, confirmLeaveProject, useProject } from "@/platform/project";
-import type { ProjectInfo } from "@/platform/ipc";
+import { commands, type ProjectInfo } from "@/platform/ipc";
+import { usePairedHost } from "@/platform/hostCommands";
 import { maybeEditorService, registerWorkbenchBanner } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { ask, confirm, showError } from "@/workbench/messages";
@@ -39,7 +40,7 @@ function PhoneApp() {
   }, []);
 
   useEffect(() => {
-    async function leave(saveConfirmed = false) {
+    async function leave(intent: "switch" | "detach" | "close") {
       const recovery = usePhoneRecovery.getState().current;
       if (recovery) {
         if (
@@ -55,7 +56,23 @@ function PhoneApp() {
         recovery.leave();
         return true;
       }
-      if (!(await confirmLeaveProject(false, saveConfirmed))) return false;
+      const session = usePairedHost.getState();
+      const root = useProject.getState().project?.root;
+      if (!(await confirmLeaveProject(false, intent === "close"))) return false;
+      if (root !== useProject.getState().project?.root) return false;
+      if (session !== usePairedHost.getState()) {
+        maybeEditorService()?.cancelClose?.();
+        return false;
+      }
+      if (intent === "switch") {
+        // The gate already has the last project list. Only the next open needs to wait for detach.
+        void commands.closeProject().catch((error: unknown) => {
+          if (session === usePairedHost.getState()) void showError(tx("Switch Project…"), phoneError(error));
+        });
+        forgetPhoneProject();
+        useProject.setState({ project: null, lightEdit: false });
+        return true;
+      }
       try {
         await closeProject();
         forgetPhoneProject();
@@ -81,7 +98,7 @@ function PhoneApp() {
         icon: "remote",
         run: async () => {
           try {
-            await leave();
+            await leave("switch");
           } catch (e) {
             await showError(tx("Switch Project…"), phoneError(e));
           }
@@ -103,7 +120,7 @@ function PhoneApp() {
           try {
             // Direct hosts and older desktops only support detaching the current view.
             if (!phoneServes("mobile_close_project")) {
-              if (path === current) await leave();
+              if (path === current) await leave("detach");
               return;
             }
             const result = await ask({
@@ -113,7 +130,7 @@ function PhoneApp() {
               icon: "warning",
             });
             if (result.button !== "close" || current !== lastPhoneProject()) return;
-            if (path === current && !(await leave(true))) return;
+            if (path === current && !(await leave("close"))) return;
             await closeOnDesktop(path);
           } catch (e) {
             await showError(tx("Close Project"), phoneError(e));

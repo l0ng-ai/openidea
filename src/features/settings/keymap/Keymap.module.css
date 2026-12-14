@@ -134,6 +134,16 @@
   padding-inline: var(--space-2);
 }
 
+.inherited {
+  flex: none;
+  color: var(--link);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+.inherited:hover {
+  text-decoration: underline;
+}
+
 /* recorder */
 .mousePad {
   display: flex;

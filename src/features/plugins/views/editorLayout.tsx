@@ -9,11 +9,12 @@
 import clsx from "clsx";
 import { useRef, type ReactNode } from "react";
 import { create } from "zustand";
+import { useTabs } from "@/editor/core/controller";
 import { useActions } from "@/platform/actions";
 import { evaluateWhen, useContextKeys } from "@/platform/context";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
-import { FloatingToolbar, IconButton, SplitGroup, SplitHandle, SplitPanel } from "@/ui";
-import { useMenuSlotItems } from "@/workbench/contributions";
+import { FloatingToolbar, IconButton, SplitGroup, SplitHandle, SplitPanel, Tabs } from "@/ui";
+import { registerTextEditorWrapper, useMenuSlotItems } from "@/workbench/contributions";
 import { keepFocusOnPress } from "@/workbench/focus";
 import { CustomEditorPreview, type CustomEditorDecl } from "./customEditor";
 import styles from "./PluginView.module.css";
@@ -148,4 +149,173 @@ export function layoutWrapper(pluginId: string, decl: CustomEditorDecl) {
       </div>
     );
   };
+}
+
+// --- bottom tab strip (`layout = "tabs"`) ------------------------------------
+
+interface TabsEditorEntry {
+  key: string;
+  pluginId: string;
+  decl: CustomEditorDecl;
+  matches: (path: string) => boolean;
+}
+
+const useTabsEditors = create<{ entries: TabsEditorEntry[] }>(() => ({ entries: [] }));
+const useBottomTabs = create<{ activeByTab: Record<string, string> }>(() => ({ activeByTab: {} }));
+
+const TABS_WRAPPER_ID = "plugin.customEditorTabs";
+let disposeTabsWrapper: (() => void) | null = null;
+let unsubscribeTabsPrune: (() => void) | null = null;
+
+function setBottomTab(tabId: string, active: string) {
+  useBottomTabs.setState((s) => {
+    const current = s.activeByTab[tabId];
+    if (active === "text") {
+      if (current === undefined) return s;
+      const next = { ...s.activeByTab };
+      delete next[tabId];
+      return { activeByTab: next };
+    }
+    if (current === active) return s;
+    return { activeByTab: { ...s.activeByTab, [tabId]: active } };
+  });
+}
+
+function pruneClosedBottomTabs(panes: ReturnType<typeof useTabs.getState>["panes"]) {
+  const { activeByTab } = useBottomTabs.getState();
+  const keys = Object.keys(activeByTab);
+  if (keys.length === 0) return;
+  const live = new Set<string>();
+  for (const pane of Object.values(panes)) {
+    for (const tab of pane.tabs) live.add(tab.id);
+  }
+  let changed = false;
+  const next: Record<string, string> = {};
+  for (const id of keys) {
+    if (live.has(id)) next[id] = activeByTab[id]!;
+    else changed = true;
+  }
+  if (changed) useBottomTabs.setState({ activeByTab: next });
+}
+
+function tabsMatchesPath(path: string): boolean {
+  return useTabsEditors.getState().entries.some((e) => e.matches(path));
+}
+
+/** True while a `layout = "tabs"` wrapper shows a plugin tab instead of the text editor. */
+export function usePluginTabsSourceHidden(tabId: string): boolean {
+  const active = useBottomTabs((s) => s.activeByTab[tabId]);
+  return useTabsEditors((s) => !!active && active !== "text" && s.entries.some((e) => e.key === active));
+}
+
+function PluginTabsEditorLayout({ path, tabId, children }: { path: string; tabId: string; children: ReactNode }) {
+  const entries = useTabsEditors((s) => s.entries);
+  const active = useBottomTabs((s) => s.activeByTab[tabId]);
+  const matching = entries.filter((e) => e.matches(path));
+  const activeEntry = matching.find((e) => e.key === active) ?? null;
+  const activeId = activeEntry?.key ?? "text";
+  return (
+    <div className={styles.tabsEditor}>
+      <div className={clsx(styles.tabsSource, activeEntry && styles.tabsHidden)}>
+        {matching.map((e) => (
+          <CustomEditorToolbar key={e.key} pluginId={e.pluginId} decl={e.decl} />
+        ))}
+        {children}
+      </div>
+      {activeEntry && (
+        <div className={styles.tabsView}>
+          <CustomEditorPreview pluginId={activeEntry.pluginId} decl={activeEntry.decl} path={path} />
+        </div>
+      )}
+      <Tabs
+        variant="compact"
+        className={styles.bottomTabs}
+        items={[
+          { id: "text", label: "Text" },
+          ...matching.map((e) => ({ id: e.key, label: e.decl.title, verbatim: true })),
+        ]}
+        activeId={activeId}
+        onSelect={(id) => setBottomTab(tabId, id)}
+        aria-label={tx("Editor view")}
+      />
+    </div>
+  );
+}
+
+/** Registers a `layout = "tabs"` custom editor under the shared bottom-tab wrapper. */
+export function registerTabsCustomEditor(
+  pluginId: string,
+  decl: CustomEditorDecl,
+  matches: (path: string) => boolean,
+): () => void {
+  const key = `${pluginId}/${decl.id}`;
+  let disposed = false;
+  useTabsEditors.setState((s) => ({
+    entries: [...s.entries.filter((e) => e.key !== key), { key, pluginId, decl, matches }],
+  }));
+  if (!disposeTabsWrapper) {
+    disposeTabsWrapper = registerTextEditorWrapper({
+      id: TABS_WRAPPER_ID,
+      matches: tabsMatchesPath,
+      component: PluginTabsEditorLayout,
+      useSourceHidden: usePluginTabsSourceHidden,
+    });
+    unsubscribeTabsPrune = useTabs.subscribe((state, prev) => {
+      if (state.panes !== prev.panes) pruneClosedBottomTabs(state.panes);
+    });
+  }
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    useTabsEditors.setState((s) => ({ entries: s.entries.filter((e) => e.key !== key) }));
+    if (useTabsEditors.getState().entries.length === 0) {
+      disposeTabsWrapper?.();
+      disposeTabsWrapper = null;
+      unsubscribeTabsPrune?.();
+      unsubscribeTabsPrune = null;
+      useBottomTabs.setState({ activeByTab: {} });
+    }
+  };
+}
+
+/** Switches an open matching editor tab to the given `layout = "tabs"` custom editor. */
+export function revealCustomEditorTab(pluginId: string, editorId: string): boolean {
+  const key = `${pluginId}/${editorId}`;
+  const entry = useTabsEditors.getState().entries.find((e) => e.key === key);
+  if (!entry) return false;
+  const { panes, activePane } = useTabs.getState();
+  const order =
+    activePane && panes[activePane]
+      ? [
+          panes[activePane],
+          ...Object.entries(panes)
+            .filter(([id]) => id !== activePane)
+            .map(([, p]) => p),
+        ]
+      : Object.values(panes);
+  for (const pane of order) {
+    const activeTab = pane.active ? pane.tabs.find((t) => t.id === pane.active) : undefined;
+    const candidates = activeTab ? [activeTab, ...pane.tabs.filter((t) => t.id !== activeTab.id)] : pane.tabs;
+    const hit = candidates.find((t) => t.input.path && entry.matches(t.input.path));
+    if (hit) {
+      setBottomTab(hit.id, key);
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Switches any open `layout = "tabs"` editor for `path` back to its `Text` tab. */
+export function selectTextBottomTabForPath(path: string): void {
+  const target = path.replace(/\\/g, "/");
+  const { panes } = useTabs.getState();
+  const { activeByTab } = useBottomTabs.getState();
+  for (const pane of Object.values(panes)) {
+    for (const tab of pane.tabs) {
+      const tabPath = tab.input.path?.replace(/\\/g, "/");
+      if (tabPath && tabPath === target && activeByTab[tab.id] && activeByTab[tab.id] !== "text") {
+        setBottomTab(tab.id, "text");
+      }
+    }
+  }
 }
