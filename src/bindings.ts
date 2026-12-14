@@ -1252,7 +1252,7 @@ export const commands = {
 	 *  A Maven module is built by the IDE's Java build, except for a `debug` launch the language
 	 *  server serves: java-debug's HotSwap reloads the classes the language server compiles.
 	 */
-	javaResolveLaunch: (module: string, test: boolean, debug: boolean, policy: BuildPolicy, request: RequestId, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, debug, policy, request, onEvent })),
+	javaResolveLaunch: (module: string, test: boolean, debug: boolean, policy: BuildPolicy, request: RequestId, includeProvided: boolean, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, debug, policy, request, includeProvided, onEvent })),
 	/**
 	 *  Downloads the latest `vendor` JDK of Java `version` into `location` (default:
 	 *  [`jdk_download_location`]), streaming progress through `on_event`; cancellable
@@ -8968,7 +8968,8 @@ export type DbTablePage = {
 export type DbTableSize = {
 	name: string,
 	dataBytes: number,
-	indexBytes: number,
+	/**  Some MySQL-compatible engines report NULL for INDEX_LENGTH. */
+	indexBytes: number | null,
 	totalBytes: number,
 };
 
@@ -14145,6 +14146,8 @@ export type LogcatLine = {
 export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" | 
 /**  An import or classpath update may have changed inheritance search results. */
 "inheritance" | 
+/**  A Java import completed. The resolved libraries may have changed. */
+"javaClasspath" | 
 /**  The Dart server published a document's Flutter outline. */
 "flutterOutline" | 
 /**  Spring bean markers of open documents may have changed. */
@@ -15244,6 +15247,8 @@ export type NewAgentTask_Deserialize = {
 	 *  restart, and the agent keeps no session history of its own for it.
 	 */
 	ephemeral?: boolean,
+	/**  Restrict this ephemeral task to rewriting a draft with a verified model and read-only mode. */
+	promptOptimization?: boolean,
 	/**  Starts a swarm: the task becomes its coordinator. */
 	swarm?: boolean,
 };
@@ -15276,6 +15281,8 @@ export type NewAgentTask_Serialize = {
 	 *  restart, and the agent keeps no session history of its own for it.
 	 */
 	ephemeral: boolean,
+	/**  Restrict this ephemeral task to rewriting a draft with a verified model and read-only mode. */
+	promptOptimization?: boolean,
 	/**  Starts a swarm: the task becomes its coordinator. */
 	swarm?: boolean,
 };
@@ -20589,7 +20596,7 @@ compileErrors: boolean };
 export type UnityPackage = 
 /**  Also when the project takes it from a folder, a fork or an untagged revision. */
 "installed" | "missing" | 
-/**  Added from a tag older than the version the IDE needs. */
+/**  Added from a tag older than the version the IDE offers. */
 "outdated" | 
 /**  The manifest is missing or invalid. */
 "unreadable";

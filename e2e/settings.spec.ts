@@ -314,6 +314,14 @@ test("Vue Language Server accepts a manual managed version in Settings", async (
           languages: ["Vue"],
           installMethod: "npm",
         },
+        {
+          ...sample,
+          name: "vtsls",
+          displayName: "vtsls",
+          command: "vtsls",
+          languages: ["TypeScript", "Vue"],
+          status: "installed",
+        },
       ]),
     );
   });
@@ -325,6 +333,8 @@ test("Vue Language Server accepts a manual managed version in Settings", async (
     .getByRole("list", { name: "Languages", exact: true })
     .getByRole("button", { name: /^Vue\b/ })
     .click();
+  await expect(dialog.getByRole("button", { name: "Install Missing (1)" })).toBeVisible();
+  await expect(dialog.getByRole("note").filter({ hasText: "Vue Language Server" })).toBeVisible();
   await dialog.locator('[data-tool="vue-language-server"]').click();
   const version = dialog.getByLabel(/Vue Language Server version/);
   await expect(version).toBeEmpty();

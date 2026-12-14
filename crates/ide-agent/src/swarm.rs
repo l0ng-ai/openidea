@@ -1395,6 +1395,7 @@ impl AgentManager {
             memory_overrides: coordinator.memory_overrides.as_deref().cloned(),
             idle: false,
             ephemeral: false,
+            prompt_optimization: false,
             swarm: false,
         };
         // The preface needs the branch, which the worktree gets as the task is created: the

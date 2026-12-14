@@ -57,6 +57,7 @@ async function updateSpringBoot(config: RunConfig, mode: UpdateMode, debugging: 
     followLaunchBuild(request, tx`Build before launch: ${config.name}`),
     // HotSwap reloads what the Java language server compiles.
     debugging,
+    parsed.classpath === "runtime",
   );
   if (info.build === "failed" || info.build === "withErrors" || info.build === "cancelled")
     throw updateBuildError(info);
