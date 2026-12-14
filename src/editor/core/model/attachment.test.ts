@@ -239,6 +239,41 @@ describe("attached document views (editable diff side)", () => {
     tab.dispose();
   });
 
+  it("routes Cyrillic Undo and Redo in a shared editor to the file tab's history", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+    const { manager } = setup({ "/p/a.txt": "one" });
+    const model = await manager.acquire("/p/a.txt");
+    const tab = new EditorSlot(model, "t1", host);
+    const att = await attachDocument(manager, "/p/a.txt", { sharedHistory: true });
+    const view = new EditorView({ doc: att.text(), extensions: att.extension, parent: document.body });
+    try {
+      tab.dispatchLocal({ changes: { from: 3, insert: "!" }, userEvent: "input.type" });
+      view.focus();
+      const press = (shiftKey: boolean) =>
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: shiftKey ? "Я" : "я",
+            code: "KeyZ",
+            ctrlKey: true,
+            shiftKey,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      expect(press(false)).toBe(false);
+      expect(tab.currentState().doc.toString()).toBe("one");
+      expect(view.state.doc.toString()).toBe("one");
+      expect(press(true)).toBe(false);
+      expect(tab.currentState().doc.toString()).toBe("one!");
+      expect(view.state.doc.toString()).toBe("one!");
+    } finally {
+      view.destroy();
+      att.release();
+      tab.dispose();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("keeps the document open while attached and makes backend patches undoable without tabs", async () => {
     const { backend, manager } = setup({ "/p/b.txt": "abc" });
     const att = await attachDocument(manager, "/p/b.txt");
