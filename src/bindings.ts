@@ -15534,8 +15534,8 @@ export type PatchSource =
 { from: "staging"; entries: StagingPatchEntry[]; reverse: boolean } | 
 /**  Changes made by these commits (oldest first). */
 { from: "commits"; commits: string[]; reverse: boolean } | 
-/**  Selected files between two revisions, including both paths of a rename. */
-{ from: "revisions"; before: string; after: string; paths: string[] };
+/**  Selected files between revisions. A null endpoint denotes the working tree. */
+{ from: "revisions"; before: string | null; after: string | null; paths: string[] };
 
 export type PatchTarget = "project" | "repository";
 
