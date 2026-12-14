@@ -484,6 +484,11 @@ impl Handler for FakeAgent {
                     self.say(&session, "second turn");
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
+                if text == "wake immediately" {
+                    self.update(&session, json!({"sessionUpdate": SESSION_STATE_UPDATE, "state": "running"}));
+                    self.say(&session, "awake");
+                    return Ok(json!({"stopReason": "end_turn"}));
+                }
                 if text == "background" {
                     // A command that outlives the turn, as the agent reports it.
                     self.update(
@@ -5772,6 +5777,32 @@ async fn an_idle_agent_waits_for_its_background_tasks_before_it_stops() {
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(!live(&mgr, &task.id));
     assert_eq!(mgr.task(&task.id).unwrap().state.lock().task.status, AgentStatus::Ready, "not an error");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_autonomous_turn_can_start_before_the_prompt_has_settled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("wake immediately"), provider: "codex".into(), ..Default::default() })
+        .await
+        .unwrap();
+    let live = mgr.task(&task.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while live.state.lock().autonomous != AutonomousTurn::Running {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(live.state.lock().task.status, AgentStatus::Running);
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    assert_eq!(live.state.lock().task.queue.len(), 1);
+    agent.update("s1", json!({"sessionUpdate": SESSION_STATE_UPDATE, "state": "idle"}));
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert_eq!(agent.prompts.lock().len(), 2);
     mgr.shutdown();
 }
 
