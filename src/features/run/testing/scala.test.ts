@@ -272,3 +272,47 @@ describe("scala: a mixed sbt run", () => {
     expect(nodeOutput(junitFailed).some((l) => l.includes("values are not the same"))).toBe(false);
   });
 });
+
+describe("sbt 1.10.7 with MUnit 1.0.4", () => {
+  it("keeps compact suite headers, failure details and the application frame", () => {
+    const r = results(
+      createTestParser(sbtCfg),
+      `calc.AddSuite:
+  + adds 1 0.005s
+==> X calc.AddSuite.adds 10  0.008s munit.FailException: src/test/scala/Examples.scala:8 assertion failed
+    at munit.FunSuite.assert(FunSuite.scala:11)
+    at calc.AddSuite.$anonfun$new$6(Examples.scala:8)
+[info] AddSpec:
+[info] - adds 1`,
+    );
+    expect(leaf(r, "calc.AddSuite", "adds 1")?.own).toBe("passed");
+    const failed = leaf(r, "calc.AddSuite", "adds 10")!;
+    expect(failed.own).toBe("failed");
+    expect(failed.output[0]).toContain("assertion failed");
+    expect(failed.location).toMatchObject({ path: "src/test/scala/Examples.scala", line: 8 });
+  });
+
+  it("accepts an ignore before the suite header and a successful aggregate", () => {
+    const r = results(
+      createTestParser(sbtCfg),
+      `==> i calc.AddSuite.adds 10 ignored 0.0s
+calc.AddSuite:
+  + adds 1 0.002s
+[info] Passed: Total 2, Failed 0, Errors 0, Passed 2, Ignored 1`,
+    );
+    expect(leaf(r, "calc.AddSuite", "adds 10")?.own).toBe("skipped");
+    expect(r.summary).toMatchObject({ passed: 2, failed: 0, skipped: 1 });
+  });
+
+  it("ignores sbt task lists and skips framework frames before user code", () => {
+    const r = results(
+      createTestParser(sbtCfg),
+      `[info] - unrelated
+[error] Test calc.AddTest.adds10 failed: java.lang.AssertionError: null, took 0.001 sec
+[error]     at org.junit.Assert.fail(Assert.java:89)
+[error]     at calc.AddTest.adds10(Examples.scala:12)`,
+    );
+    expect(r.roots.map((n) => n.name)).toEqual(["calc.AddTest"]);
+    expect(leaf(r, "calc.AddTest", "adds10")?.location?.line).toBe(12);
+  });
+});

@@ -86,6 +86,7 @@ type FrameworkConfig = Pick<RunConfig, "kind" | "command" | "args"> &
   Partial<Pick<RunConfig, "testRunner" | "env" | "watch">>;
 
 export function frameworkFor(config: FrameworkConfig): Framework {
+  if (config.kind === "sbt") return "scala";
   const cmd = [config.command, ...config.args].join(" ");
   // A `package.json` script names its runner only in package.json: detection records it.
   if (config.testRunner === "playwright" || /\bplaywright\s+test\b/.test(cmd)) return "playwright";
@@ -126,8 +127,6 @@ export function frameworkFor(config: FrameworkConfig): Framework {
     case "gradle":
     case "maven":
       return "jvm";
-    case "sbt":
-      return "scala";
     case "ruby":
     case "rake":
     case "rspec":
@@ -145,7 +144,7 @@ export function frameworkFor(config: FrameworkConfig): Framework {
   if (/(^|[/\\\s])(phpunit|pest)(\.phar|\.bat)?(\s|$)/.test(cmd)) return "phpunit";
   if (/\bgo\s+test\b/.test(cmd)) return "go";
   if (/(^|[/\\\s])swift(\.exe)?\s+test(\s|$)/.test(cmd)) return "swift";
-  if (/(^|[/\\\s])sbt(\.cmd|\.bat|\.sh)?(\s|$)/i.test(cmd)) return "scala";
+  if (/(^|[/\\\s])sbtx?(\.cmd|\.bat|\.sh)?(\s|$)/i.test(cmd)) return "scala";
   if (/\b(gradlew?|mvnw?)\b/.test(cmd)) return "jvm";
   return "auto";
 }
