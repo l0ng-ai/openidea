@@ -210,8 +210,7 @@ pub(crate) const LIMITS_UPDATE: &str = "openidea_limits";
 /// A native agent's own update: the background tasks its session runs
 /// (see [`TaskState::background_tasks`]).
 pub(crate) const BACKGROUND_TASKS_UPDATE: &str = "openidea_background_tasks";
-/// A native agent's own update: an autonomous turn — one it started itself after a turn
-/// ended, such as when a background task woke it — began or ended.
+/// A turn the agent started on its own (for example, on a background wake) began or ended.
 pub(crate) const SESSION_STATE_UPDATE: &str = "openidea_session_state";
 /// A native agent's diagnostic, including warnings emitted before a session exists.
 pub(crate) const WARNING_NOTIFICATION: &str = "_openidea/warning";
@@ -1002,6 +1001,14 @@ impl std::ops::DerefMut for StoredHistory {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutonomousTurn {
+    Idle,
+    /// The agent woke before the prompt that preceded it finished settling.
+    Pending,
+    Running,
+}
+
 struct TaskState {
     task: AgentTask,
     session_id: Option<String>,
@@ -1031,9 +1038,7 @@ struct TaskState {
     pending_judge: Option<NewAgentBatchTarget>,
     /// A turn is running or about to (prompts arriving now are queued).
     busy: bool,
-    /// `busy` is an autonomous turn the agent started itself (a background task woke it),
-    /// not one of our prompts: its own idle report ends it.
-    autonomous: bool,
+    autonomous: AutonomousTurn,
     /// Prompt handed to a spawned `run()` before `show_prompt` has appended it to `entries`,
     /// so a shutdown landing in between still preserves it.
     pending_prompt: Option<AgentPrompt>,
@@ -5452,7 +5457,7 @@ impl Task {
                 applied_files,
                 pending_judge: file.pending_judge,
                 busy: false,
-                autonomous: false,
+                autonomous: AutonomousTurn::Idle,
                 pending_prompt: None,
                 active_scheduled_turn: None,
                 background_tasks: Vec::new(),
@@ -5657,34 +5662,42 @@ impl Task {
     /// and Stop cancels it; the agent's own idle report ends it.
     fn set_autonomous(self: &Arc<Self>, running: bool, epoch: u64) {
         if running {
-            let started = {
+            {
                 let mut s = self.state.lock();
-                if self.shared.shut_down_since(epoch) || s.busy || s.task.status != AgentStatus::Ready {
+                if self.shared.shut_down_since(epoch) || s.autonomous != AutonomousTurn::Idle {
                     return;
                 }
-                s.autonomous = true;
+                if s.busy {
+                    if s.task.status == AgentStatus::Running {
+                        s.autonomous = AutonomousTurn::Pending;
+                    }
+                    return;
+                }
+                if !matches!(s.task.status, AgentStatus::Ready | AgentStatus::Running) {
+                    return;
+                }
+                s.autonomous = AutonomousTurn::Running;
                 s.busy = true;
                 s.active_scheduled_turn = None;
                 s.change_status(AgentStatus::Running, None);
-                true
-            };
-            if started {
-                self.persist_for_epoch(epoch);
-                self.emit_task();
             }
+            self.persist_for_epoch(epoch);
+            self.emit_task();
             return;
         }
         let (dirty, stopped, next) = {
             let mut s = self.state.lock();
-            if self.shared.shut_down_since(epoch) || !s.autonomous {
+            if self.shared.shut_down_since(epoch) {
+                return;
+            }
+            let previous = std::mem::replace(&mut s.autonomous, AutonomousTurn::Idle);
+            if previous != AutonomousTurn::Running {
                 return;
             }
             if s.task.status == AgentStatus::Archived {
-                s.autonomous = false;
                 s.busy = false;
                 return;
             }
-            s.autonomous = false;
             let stopped = self.explicit_stop.swap(false, Ordering::AcqRel);
             self.cancel_pending.store(false, Ordering::Release);
             self.send_now.store(false, Ordering::Release);
@@ -5742,6 +5755,10 @@ impl Task {
         }
         {
             let mut s = self.state.lock();
+            if s.busy {
+                // A new turn already took over after the previous one released the task.
+                return false;
+            }
             s.change_status(status, error);
             if mark_unread {
                 s.task.unread = true;
@@ -5927,7 +5944,7 @@ impl Task {
             if was_live || s.busy || in_flight {
                 let was_waiting_for_input = s.task.status == AgentStatus::NeedsInput;
                 s.busy = false;
-                s.autonomous = false;
+                s.autonomous = AutonomousTurn::Idle;
                 if let Some(unsent) = s.pending_prompt.take()
                     && !archived
                 {
@@ -6430,6 +6447,19 @@ impl Task {
                 if self.shared.shut_down_since(epoch) {
                     return;
                 }
+                // A wake during TURN_GRACE already owns any new tools and permissions.
+                // Keep the queue and the running status until its idle report.
+                if s.autonomous == AutonomousTurn::Pending {
+                    if result.is_ok() && s.task.status != AgentStatus::Archived {
+                        s.autonomous = AutonomousTurn::Running;
+                        s.active_scheduled_turn = None;
+                        if explicit_stop {
+                            self.explicit_stop.store(true, Ordering::Release);
+                        }
+                        return;
+                    }
+                    s.autonomous = AutonomousTurn::Idle;
+                }
                 let changed = self.end_turn(&mut s, Some(now_ms()));
                 let archived = s.task.status == AgentStatus::Archived;
                 let go_on = !archived
@@ -6665,7 +6695,7 @@ impl Task {
             let dirty = s.history.conversation.settle(now);
             let approval_mode = config::approval_fingerprint(&s.task.config);
             s.busy = false;
-            s.autonomous = false;
+            s.autonomous = AutonomousTurn::Idle;
             s.active_scheduled_turn = None;
             if reason == InterruptionReason::NetworkTimeout {
                 s.task.background.clear();
@@ -6934,7 +6964,7 @@ impl Task {
             dirty.push((None, i));
             s.task.background.clear();
             s.busy = false;
-            s.autonomous = false;
+            s.autonomous = AutonomousTurn::Idle;
             s.active_scheduled_turn = None;
             match failure.limit {
                 Some(resets) => {
@@ -8181,7 +8211,7 @@ impl Task {
             return;
         }
         if kind == SESSION_STATE_UPDATE {
-            if !self.replaying.load(Ordering::Acquire) {
+            if !self.replaying.load(Ordering::Acquire) && self.state.lock().session_id.as_deref() == session {
                 match update.get("state").and_then(Value::as_str) {
                     Some("running") => self.set_autonomous(true, epoch),
                     Some("idle") => self.set_autonomous(false, epoch),

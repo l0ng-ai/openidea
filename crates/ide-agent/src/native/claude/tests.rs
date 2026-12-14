@@ -1145,6 +1145,50 @@ async fn record_claude_fixtures() {
     }
 }
 
+/// Claude Code 2.1.332 sends init and result without session_state_changed when
+/// a background task wakes it. Stop must interrupt that turn, not the next prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_wake_without_session_state_can_be_stopped() {
+    let mut process = load_fixture("simple").remove(0);
+    process.retain(|f| !matches!(f, Frame::Cli(m) if m["subtype"] == "session_state_changed"));
+    let wake = || {
+        [
+            Frame::Cli(json!({"type": "system", "subtype": "task_notification", "status": "completed"})),
+            Frame::Cli(json!({"type": "system", "subtype": "init"})),
+            Frame::Cli(json!({"type": "system", "subtype": "status", "status": "requesting"})),
+            Frame::Cli(json!({"type": "system", "subtype": "status", "status": "requesting"})),
+        ]
+    };
+    let result = |reason: &str| {
+        Frame::Cli(json!({
+            "type": "result", "origin": {"kind": "task-notification"}, "terminal_reason": reason,
+        }))
+    };
+    process.extend(wake());
+    process.push(result("completed"));
+    process.extend(wake());
+    process.extend([
+        Frame::Shim(json!({"type": "control_request", "request_id": "stop", "request": {"subtype": "interrupt"}})),
+        Frame::Cli(json!({"type": "control_response", "response": {"subtype": "success", "request_id": "stop"}})),
+        result("aborted_tools"),
+        Frame::Shim(json!({"type": "user", "uuid": "next-prompt"})),
+        Frame::Cli(json!({"type": "result", "origin": {"kind": "human"}, "user_message_uuid": "next-prompt"})),
+    ]);
+    let cli = replay_cli(vec![process]);
+    let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let h = Harness::connect(cli.clone(), dir.path().into(), dir.path().join("p"), cwd.path().into(), Vec::new()).await;
+    let s = h.new_session().await;
+    let states = || h.updates(&s, SESSION_STATE_UPDATE).into_iter().map(|u| u["state"].clone()).collect::<Vec<_>>();
+    h.prompt(&s, "start").await.unwrap();
+    h.settle().await;
+    assert_eq!(states(), ["running", "idle", "running"]);
+    h.client.notify("session/cancel", json!({ "sessionId": s })).unwrap();
+    h.settle().await;
+    assert_eq!(states(), ["running", "idle", "running", "idle"]);
+    assert_eq!(h.prompt(&s, "next").await.unwrap()["stopReason"], "end_turn");
+    assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+}
+
 /// A stop that reaches the shim before its prompt (they race) still stops the turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_ahead_of_its_prompt_cancels_it() {
@@ -1409,10 +1453,22 @@ fn api_retries_are_announced() {
 
 #[test]
 fn a_turnless_session_state_is_autonomous() {
-    assert_eq!(autonomous_state(&json!({"state": "running"}), false), Some("running"));
-    assert_eq!(autonomous_state(&json!({"state": "idle"}), false), Some("idle"));
-    assert_eq!(autonomous_state(&json!({"state": "running"}), true), None);
-    assert_eq!(autonomous_state(&json!({"state": "requires_action"}), false), None);
+    let state = |state: &str| {
+        autonomous_state(&json!({
+            "type": "system", "subtype": "session_state_changed", "state": state,
+        }))
+    };
+    assert_eq!(state("running"), Some(true));
+    assert_eq!(state("idle"), Some(false));
+    assert_eq!(state("requires_action"), None);
+    assert_eq!(autonomous_state(&json!({"type": "system", "subtype": "task_notification"})), None);
+    assert_eq!(autonomous_state(&json!({"type": "result", "origin": {"kind": "human"}})), None);
+    assert_eq!(
+        autonomous_state(&json!({
+            "type": "system", "subtype": "status", "status": "requesting", "parent_tool_use_id": "child",
+        })),
+        None
+    );
 }
 
 #[test]
