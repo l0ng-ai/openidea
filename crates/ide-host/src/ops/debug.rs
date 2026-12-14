@@ -1012,7 +1012,8 @@ pub async fn debug_unity_processes(host: &Host, window: &str) -> IdeResult<Vec<a
     if ide_workspace::unity::runtime_from_version(info.editor_version.as_deref())
         == ide_workspace::unity::UnityRuntime::CoreClr
     {
-        return unity::coreclr_editor(&project.root);
+        let root = project.root.clone();
+        return host.blocking(move || unity::coreclr_editor(&root)).await;
     }
     let command = ide_sdk::apply::tool_command(&project.root, &project.settings.effective(), "unity-debug")
         .map(|p| p.to_string_lossy().into_owned());
