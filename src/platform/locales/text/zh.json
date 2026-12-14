@@ -14220,5 +14220,17 @@
   "{name} is not compiled yet": "{name} 尚未编译",
   "{name} changed since it was compiled": "{name} 在编译后已更改",
   "Show Bytecode works on a Java source file": "请在 Java 源文件中使用“显示字节码”",
-  "No class at the caret to show the bytecode of": "光标处没有可显示字节码的类"
+  "No class at the caret to show the bytecode of": "光标处没有可显示字节码的类",
+  "this project": "仅此项目",
+  "disabled here": "此项目已禁用",
+  "Disable Globally": "全局禁用",
+  "Disable for This Project": "仅在此项目中禁用",
+  "Enable Only for This Project": "仅在此项目中启用",
+  "Enable for This Project": "仅在此项目中启用",
+  "Enable Globally": "全局启用",
+  "Enable/disable scope": "启用/禁用范围",
+  "Scope options for {0}": "{0} 的范围选项",
+  "Enabled for this project (disabled globally)": "仅在此项目中启用（全局已禁用）",
+  "Disabled for this project (enabled globally)": "在此项目中已禁用（全局已启用）",
+  "Disabled for project": "此项目已禁用"
 }

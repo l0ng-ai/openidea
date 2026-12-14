@@ -200,6 +200,19 @@ export async function setPluginEnabled(id: string, enabled: boolean): Promise<bo
   return done;
 }
 
+export async function setPluginProjectEnabled(
+  id: string,
+  enabled: boolean | null,
+  onlyThisProject = false,
+): Promise<boolean> {
+  const verb = enabled === false ? "disable" : "enable";
+  const done = await withBusy(id, `Could not ${verb} ${nameOf(id)}`, () =>
+    pluginsBackend().setProjectEnabled(id, enabled, onlyThisProject),
+  );
+  if (done && (onlyThisProject || enabled !== false)) await adoptIconTheme(id);
+  return done;
+}
+
 export function reloadPlugin(id: string): Promise<boolean> {
   return withBusy(id, `Could not reload ${nameOf(id)}`, () => pluginsBackend().reload(id));
 }

@@ -7396,5 +7396,18 @@
   "{name} is not compiled yet": "{name} is not compiled yet",
   "{name} changed since it was compiled": "{name} changed since it was compiled",
   "Show Bytecode works on a Java source file": "Show Bytecode works on a Java source file",
-  "No class at the caret to show the bytecode of": "No class at the caret to show the bytecode of"
+  "No class at the caret to show the bytecode of": "No class at the caret to show the bytecode of",
+  "this project": "this project",
+  "disabled here": "disabled here",
+  "Disable Globally": "Disable Globally",
+  "Disable for This Project": "Disable for This Project",
+  "Enable Only for This Project": "Enable Only for This Project",
+  "Enable for This Project": "Enable for This Project",
+  "Enable Globally": "Enable Globally",
+  "Enable/disable scope": "Enable/disable scope",
+  "Scope options for {0}": "Scope options for {0}",
+  "Enabled for this project (disabled globally)": "Enabled for this project (disabled globally)",
+  "Disabled for this project (enabled globally)": "Disabled for this project (enabled globally)",
+  "This project": "This project",
+  "Disabled for project": "Disabled for project"
 }

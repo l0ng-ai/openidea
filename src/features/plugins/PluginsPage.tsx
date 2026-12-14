@@ -60,6 +60,7 @@ import {
   approvePluginNetSetting,
   forgetPluginNetSetting,
   setPluginEnabled,
+  setPluginProjectEnabled,
   uninstallPlugin,
   updateAllPlugins,
   usePlugins,
@@ -254,9 +255,19 @@ function useCollapsed(): [ReadonlySet<string>, (key: string) => void] {
 
 function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; selected: boolean; onSelect: () => void }) {
   const busy = usePlugins((s) => !!s.busy[plugin.id]);
+  const project = useProject((s) => s.project);
   const update = useMarketUpdate(plugin);
+  const projectOverride = plugin.projectOverride ?? null;
+  const openContextMenu = (e: MouseEvent<HTMLLIElement>) => {
+    if (!project || plugin.source === "dev" || busy) return;
+    e.preventDefault();
+    showContextMenu({ x: e.clientX, y: e.clientY }, scopeMenuItems(plugin));
+  };
   return (
-    <li className={clsx(styles.row, selected && styles.rowSelected, !plugin.enabled && styles.rowDisabled)}>
+    <li
+      className={clsx(styles.row, selected && styles.rowSelected, !plugin.enabled && styles.rowDisabled)}
+      onContextMenu={openContextMenu}
+    >
       <button
         type="button"
         className={styles.rowMain}
@@ -274,6 +285,8 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
             {plugin.source !== "installed" && (
               <span className={styles.devTag}>{plugin.source === "linked" ? tx("linked") : tx("dev")}</span>
             )}
+            {projectOverride === true && <span className={styles.projectTag}>{tx("this project")}</span>}
+            {projectOverride === false && <span className={styles.projectOffTag}>{tx("disabled here")}</span>}
             {plugin.status === "failed" && (
               <Badge dot tone="danger">
                 {tx("Failed")}
@@ -292,7 +305,7 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
         className={styles.rowCheck}
         checked={plugin.enabled}
         disabled={busy}
-        onChange={(on) => void setPluginEnabled(plugin.id, on)}
+        onChange={(on) => void toggleCheckboxEnabled(plugin, on)}
         aria-label={plugin.enabled ? tx`Disable ${plugin.name}` : tx`Enable ${plugin.name}`}
       />
     </li>
@@ -415,23 +428,78 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
 }
 
 /** Asks before disabling a plugin that enabled plugins need: they stop with it. */
-async function toggleEnabled(plugin: PluginInfo): Promise<void> {
+async function confirmDisableDependents(plugin: PluginInfo): Promise<boolean> {
   const needing = plugin.dependents.filter((d) => d.enabled).map((d) => d.name);
-  if (plugin.enabled && plugin.status !== "failed" && needing.length > 0) {
-    const names = needing.join(", ");
-    const confirmed = await confirm({
-      title: tx("Disable plugin"),
-      message:
-        needing.length === 1
-          ? tx`${names} needs ${plugin.name} and stops while it is disabled. Disable it anyway?`
-          : tx`${names} need ${plugin.name} and stop while it is disabled. Disable it anyway?`,
-      ok: tx("Disable"),
-      icon: "warning",
-    });
-    if (!confirmed) return;
+  if (needing.length === 0) return true;
+  const names = needing.join(", ");
+  return confirm({
+    title: tx("Disable plugin"),
+    message:
+      needing.length === 1
+        ? tx`${names} needs ${plugin.name} and stops while it is disabled. Disable it anyway?`
+        : tx`${names} need ${plugin.name} and stop while it is disabled. Disable it anyway?`,
+    ok: tx("Disable"),
+    icon: "warning",
+  });
+}
+
+async function toggleCheckboxEnabled(plugin: PluginInfo, nextEnabled: boolean): Promise<void> {
+  if (!nextEnabled && !(await confirmDisableDependents(plugin))) return;
+  if (plugin.projectOverride != null) {
+    await setPluginProjectEnabled(plugin.id, nextEnabled);
+  } else {
+    await setPluginEnabled(plugin.id, nextEnabled);
   }
-  // Enabling an enabled plugin stops and starts it again: that is "Restart".
-  await setPluginEnabled(plugin.id, !plugin.enabled || plugin.status === "failed");
+}
+
+async function toggleEnabled(plugin: PluginInfo): Promise<void> {
+  const restart = plugin.enabled && plugin.status === "failed";
+  const nextEnabled = !plugin.enabled || restart;
+  if (!nextEnabled && !(await confirmDisableDependents(plugin))) return;
+  // Preserve project scope when toggling or restarting a plugin with an active project override.
+  if (plugin.projectOverride != null) {
+    await setPluginProjectEnabled(plugin.id, nextEnabled);
+  } else {
+    // Enabling an enabled plugin stops and starts it again: that is "Restart".
+    await setPluginEnabled(plugin.id, nextEnabled);
+  }
+}
+
+function scopeMenuItems(plugin: PluginInfo): MenuItem[] {
+  const globalEnabled = plugin.globalEnabled ?? plugin.enabled;
+  const override = plugin.projectOverride ?? null;
+  const disableGlobally = () =>
+    void confirmDisableDependents(plugin).then((ok) => ok && setPluginEnabled(plugin.id, false));
+  const disableProject = () =>
+    void confirmDisableDependents(plugin).then((ok) => ok && setPluginProjectEnabled(plugin.id, false));
+  const enableGlobally = () => void setPluginEnabled(plugin.id, true);
+  const enableProject = () => void setPluginProjectEnabled(plugin.id, true);
+  const enableOnlyProject = () => void setPluginProjectEnabled(plugin.id, true, true);
+
+  if (globalEnabled && override === null) {
+    return [
+      { label: "Disable Globally", run: disableGlobally },
+      { label: "Disable for This Project", run: disableProject },
+      { kind: "separator" },
+      { label: "Enable Only for This Project", run: enableOnlyProject },
+    ];
+  }
+  if (globalEnabled && override === false) {
+    return [
+      { label: "Enable for This Project", run: enableProject },
+      { label: "Disable Globally", run: disableGlobally },
+    ];
+  }
+  if (!globalEnabled && override === true) {
+    return [
+      { label: "Disable for This Project", run: disableProject },
+      { label: "Enable Globally", run: enableGlobally },
+    ];
+  }
+  return [
+    { label: "Enable Globally", run: enableGlobally },
+    { label: "Enable for This Project", run: enableProject },
+  ];
 }
 
 function DetailTabs({ notes, overview }: { notes: string | null; overview: ReactNode }) {
@@ -787,6 +855,7 @@ function authorContacts(entries: readonly string[]) {
 
 function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   const locale = useI18n((s) => s.locale);
+  const project = useProject((s) => s.project);
   const t = usePluginT(plugin.id);
   const busy = usePlugins((s) => !!s.busy[plugin.id]);
   const update = useMarketUpdate(plugin);
@@ -796,18 +865,35 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const { authors, emails } = authorContacts(plugin.authors);
   const author = vendorOf(authors) || plugin.publisher;
+  const projectOverride = plugin.projectOverride ?? null;
+  const canScope = !!project && plugin.source !== "dev";
   const description =
     localizePluginText(null, plugin.descriptionLocales, locale) ?? (plugin.description ? t(plugin.description) : null);
   const notes =
     localizePluginText(null, plugin.changeNotesLocales, locale) ?? (plugin.changeNotes ? t(plugin.changeNotes) : null);
+  const openScopeMenu = (e: MouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    showContextMenu({ x: r.left, y: r.bottom + 2 }, scopeMenuItems(plugin));
+  };
   const toggle = (
-    <Button
-      variant={plugin.enabled ? "secondary" : "primary"}
-      disabled={busy}
-      onClick={() => void toggleEnabled(plugin)}
-    >
-      {plugin.enabled ? (plugin.status === "failed" ? "Restart" : "Disable") : "Enable"}
-    </Button>
+    <span className={styles.toggleGroup}>
+      <Button
+        variant={plugin.enabled ? "secondary" : "primary"}
+        disabled={busy}
+        onClick={() => void toggleEnabled(plugin)}
+      >
+        {plugin.enabled ? (plugin.status === "failed" ? "Restart" : "Disable") : "Enable"}
+      </Button>
+      {canScope && (
+        <IconButton
+          icon="chevron-down"
+          title="Enable/disable scope"
+          aria-label={tx`Scope options for ${plugin.name}`}
+          disabled={busy}
+          onClick={openScopeMenu}
+        />
+      )}
+    </span>
   );
 
   const overview = (
@@ -834,6 +920,20 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
           <T>Code:</T>
         </dt>
         <dd>{plugin.hasCode ? tx("WebAssembly component (sandboxed)") : tx("None — contributions only")}</dd>
+        {canScope && (
+          <>
+            <dt>
+              <T>Scope:</T>
+            </dt>
+            <dd>
+              {projectOverride === true
+                ? tx("Enabled for this project (disabled globally)")
+                : projectOverride === false
+                  ? tx("Disabled for this project (enabled globally)")
+                  : tx("Global")}
+            </dd>
+          </>
+        )}
         {homepage && (
           <>
             <dt>
@@ -924,6 +1024,8 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
               </div>
               <div className={styles.titleLine}>
                 <Badge tone={status.tone}>{tx(status.label)}</Badge>
+                {projectOverride === true && <Badge tone="accent">{tx("This project")}</Badge>}
+                {projectOverride === false && <Badge tone="neutral">{tx("Disabled for project")}</Badge>}
                 {plugin.source !== "installed" && (
                   <Badge tone="warning">
                     {plugin.source === "linked" ? tx("Linked plugin") : tx("Project plugin")}

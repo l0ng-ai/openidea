@@ -276,6 +276,11 @@ impl Connection {
         serde_json::to_string(&self.target).unwrap_or_default()
     }
 
+    /// Canonical persistence key for this remote project (trust store & per-project plugin scope).
+    pub(crate) fn project_key(&self) -> String {
+        ide_host::trust::remote_key(&self.target_key(), &self.root)
+    }
+
     pub(crate) fn host_peer(&self) -> Option<Peer> {
         (!self.stopping.load(Ordering::Relaxed) && !self.peer.is_closed()).then(|| self.peer.clone())
     }
@@ -1303,7 +1308,11 @@ pub async fn remote_connect(
         }
     });
     let plugins = state.plugins.clone();
+    let remote_keys: std::collections::BTreeSet<String> =
+        state.remote_dev.all().into_iter().map(|(_, c)| c.project_key()).collect();
     tauri::async_runtime::spawn(async move {
+        let p = plugins.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || p.set_remote_projects(remote_keys)).await;
         sync_plugin_languages(&plugins, &connection, &label).await;
         sync_plugin_packages(&plugins, &connection, &label).await;
     });
@@ -1330,7 +1339,7 @@ pub async fn sync_plugin_languages(plugins: &ide_host::plugins::PluginHost, c: &
     let call = Invoke {
         window: SERVER_WINDOW.to_owned(),
         cmd: SYNC_COMMAND.into(),
-        args: serde_json::json!({ "languages": plugins.remote_languages() }),
+        args: serde_json::json!({ "languages": plugins.remote_languages_for(Some(&c.project_key())) }),
     };
     match c.peer.request::<_, SyncReport>("invoke", call, None).await {
         Ok(report) => {
@@ -1395,7 +1404,11 @@ pub async fn sync_plugin_packages(plugins: &Arc<ide_host::plugins::PluginHost>, 
         return;
     }
     let host = plugins.clone();
-    let Ok(packages) = tauri::async_runtime::spawn_blocking(move || host.remote_packages()).await else { return };
+    let project_key = c.project_key();
+    let Ok(packages) = tauri::async_runtime::spawn_blocking(move || host.remote_packages_for(Some(&project_key))).await
+    else {
+        return;
+    };
     let digests: HashMap<String, String> = packages.iter().map(|p| (p.id.clone(), p.digest.clone())).collect();
     let sync = |files: serde_json::Value| Invoke {
         window: SERVER_WINDOW.to_owned(),
@@ -1670,7 +1683,11 @@ pub fn remote_trust_set(window: Window, state: State<'_, AppState>, trusted: boo
     if trusted {
         let plugins = state.plugins.clone();
         let label = AppState::owner_window(window.label()).to_owned();
+        let remote_keys: std::collections::BTreeSet<String> =
+            state.remote_dev.all().into_iter().map(|(_, c)| c.project_key()).collect();
         tauri::async_runtime::spawn(async move {
+            let p = plugins.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || p.set_remote_projects(remote_keys)).await;
             sync_plugin_languages(&plugins, &c, &label).await;
             sync_plugin_packages(&plugins, &c, &label).await;
         });
@@ -1907,6 +1924,10 @@ pub fn remote_cancel_connect(window: Window, state: State<'_, AppState>) {
 pub fn remote_disconnect(window: Window, state: State<'_, AppState>) {
     state.host.mcp_reports.remove_remote(AppState::owner_window(window.label()));
     state.remote_dev.disconnect(AppState::owner_window(window.label()));
+    let plugins = state.plugins.clone();
+    let remote_keys: std::collections::BTreeSet<String> =
+        state.remote_dev.all().into_iter().map(|(_, c)| c.project_key()).collect();
+    tauri::async_runtime::spawn_blocking(move || plugins.set_remote_projects(remote_keys));
     state.mobile.projects_changed();
     crate::window_groups::notify_changed(window.app_handle());
 }

@@ -68,7 +68,7 @@ impl PluginHost {
         for item in self.ui.items(POINT, None) {
             let Ok(plugin) = self.get(&item.plugin_id) else { continue };
             if !matches!(plugin.status(), PluginStatus::Active | PluginStatus::Inactive)
-                || plugin.dev_root.as_deref().is_some_and(|r| r != root)
+                || !self.enabled_for_project(&plugin, Some(root))
             {
                 continue;
             }
@@ -131,7 +131,7 @@ impl PluginHost {
         for item in self.ui.items(ui_points::VIEWS, None) {
             let Ok(plugin) = self.get(&item.plugin_id) else { continue };
             if !matches!(plugin.status(), PluginStatus::Active | PluginStatus::Inactive)
-                || plugin.dev_root.as_deref().is_some_and(|r| r != root)
+                || !self.enabled_for_project(&plugin, Some(root))
             {
                 continue;
             }

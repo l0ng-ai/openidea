@@ -450,7 +450,7 @@ impl PluginHost {
     ) -> Vec<Arc<LoadedPlugin>> {
         self.provider_plugins(kind, &doc.language)
             .into_iter()
-            .filter(|p| p.dev_root.as_ref().is_none_or(|r| doc.path.starts_with(r)) && keep(p.id()))
+            .filter(|p| self.enabled_for_path(p, &doc.path) && keep(p.id()))
             .collect()
     }
     fn edit_calls_plugins<R: Send + 'static>(
@@ -560,9 +560,7 @@ impl PluginHost {
     }
 
     pub(super) fn has_document_providers(&self, kind: ProviderKind, doc: &ProviderDocument) -> bool {
-        self.provider_plugins(kind, &doc.language)
-            .into_iter()
-            .any(|p| p.dev_root.as_ref().is_none_or(|r| doc.path.starts_with(r)))
+        self.provider_plugins(kind, &doc.language).into_iter().any(|p| self.enabled_for_path(&p, &doc.path))
     }
 
     pub fn provide_completion(
@@ -785,7 +783,7 @@ impl PluginHost {
         } else {
             self.provider_plugins(ProviderKind::Diagnostics, language)
         };
-        plugins.into_iter().filter(|p| p.dev_root.is_none() || p.dev_root.as_deref() == project).collect()
+        plugins.into_iter().filter(|p| self.enabled_for_project(p, project)).collect()
     }
 
     pub(super) fn provide_project_diagnostics(
@@ -820,7 +818,7 @@ impl PluginHost {
         let mut plugins = self
             .provider_plugins(ProviderKind::Diagnostics, &doc.language)
             .into_iter()
-            .filter(|p| p.dev_root.is_none() || p.dev_root.as_deref() == project)
+            .filter(|p| self.enabled_for_project(p, project))
             .peekable();
         if plugins.peek().is_none() {
             return Vec::new();
@@ -867,10 +865,8 @@ impl PluginHost {
         if ranges.is_empty() || nodes.is_empty() || cancel.is_cancelled() {
             return Vec::new();
         }
-        let plugins: Vec<_> = self
-            .syntax_decoration_plugins(&doc.language)
-            .filter(|p| p.dev_root.as_ref().is_none_or(|root| doc.path.starts_with(root)))
-            .collect();
+        let plugins: Vec<_> =
+            self.syntax_decoration_plugins(&doc.language).filter(|p| self.enabled_for_path(p, &doc.path)).collect();
         if plugins.is_empty() || ide_plugin::validate_syntax_snapshot(&doc.text, ranges, nodes).is_err() {
             return Vec::new();
         }

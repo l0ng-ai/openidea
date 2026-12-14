@@ -2130,6 +2130,11 @@ export const commands = {
 	/**  Sets the marketplace index URL (an `https://…/index.json` or a local path; `None` for the default). */
 	pluginSetMarketUrl: (url: string | null) => __TAURI_INVOKE<void>("plugin_set_market_url", { url }),
 	/**
+	 *  Sets or clears a per-project enablement override for `id` in this window's project.
+	 *  When `only_this_project` is true, disables `id` globally and enables it exclusively for this project.
+	 */
+	pluginSetProjectEnabled: (id: string, enabled: boolean | null, onlyThisProject: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_project_enabled", { id, enabled, onlyThisProject })),
+	/**
 	 *  Stores a plugin secret (`None` or empty deletes it). The value never goes back to the UI or the plugin.
 	 *  The keychain call takes up to hundreds of milliseconds, so it runs on the blocking pool.
 	 */
@@ -16836,7 +16841,12 @@ export type PluginInfo = {
 	source: PluginSource,
 	/**  Package directory. */
 	path: IpcPath,
+	/**  Effective enablement in the requesting window's project (or globally when no project is open). */
 	enabled: boolean,
+	/**  Global enablement, before any per-project override. */
+	globalEnabled?: boolean,
+	/**  Explicit per-project override for the requesting window's project (`None` inherits `global_enabled`). */
+	projectOverride?: boolean | null,
 	status: PluginStatus,
 	error: string | null,
 	hasCode: boolean,
