@@ -14,7 +14,15 @@ import clsx from "clsx";
 import { usePlatform } from "@/platform/platformInfo";
 import { Icon } from "./icons";
 import { Button, IconButton } from "./Button";
-import { FOCUSABLE, dismissPopups, onWindowDeactivate, openLayer, trapTab, type LayerHandle } from "./popupState";
+import {
+  FOCUSABLE,
+  dismissPopups,
+  onWindowDeactivate,
+  openLayer,
+  topPopupElement,
+  trapTab,
+  type LayerHandle,
+} from "./popupState";
 import { PopupAncestry } from "./Popup";
 import { tx, useGivenTx } from "@/platform/i18n";
 import { selectableText } from "./selectableText";
@@ -117,7 +125,7 @@ export interface SheetNav {
   title?: ReactNode;
 }
 
-const SheetNavContext = createContext<(nav: SheetNav | null) => void>(() => {});
+export const SheetNavContext = createContext<(nav: SheetNav | null) => void>(() => {});
 
 /** A dialog's content at a sub-page: on a phone the header's Cancel becomes `‹ backLabel`. */
 export function useSheetNav(nav: SheetNav | null) {
@@ -146,7 +154,13 @@ function SheetHeader({
   return (
     <div className={styles.sheetHeader} data-dialog-titlebar="">
       {nav ? (
-        <button type="button" className={styles.sheetRound} aria-label={given(nav.backLabel)} onClick={nav.back}>
+        <button
+          type="button"
+          className={styles.sheetRound}
+          aria-label={given(nav.backLabel)}
+          title={given(nav.backLabel)}
+          onClick={nav.back}
+        >
           <Icon name="chevron-left" size={18} />
         </button>
       ) : (
@@ -154,6 +168,7 @@ function SheetHeader({
           type="button"
           className={styles.sheetRound}
           aria-label={given(cancel?.label ?? "Cancel")}
+          title={given(cancel?.label ?? "Cancel")}
           onClick={cancel?.onClick ?? onClose}
         >
           <Icon name="close" size={16} />
@@ -447,11 +462,16 @@ function DialogInner({
     return installSwipe(el, {
       axis: "y",
       accept: (_touch, event) => {
+        if (topPopupElement() !== el) return false;
         const target = event.target as Element;
+        if (target.closest("input, textarea, select, [contenteditable=true], [role=slider]")) return false;
         if (target.closest("[data-dialog-titlebar]")) return true;
         return phoneBottomSheet && !scrolledFromTop(target, el);
       },
-      target: () => (phoneBottomSheet ? el : el.closest<HTMLElement>("[data-dialog-backdrop]")),
+      target: () => {
+        if (topPopupElement() !== el) return null;
+        return phoneBottomSheet ? el : el.closest<HTMLElement>("[data-dialog-backdrop]");
+      },
       complete: () => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)(),
     });
   }, [sheet, phoneBottomSheet]);
@@ -474,10 +494,10 @@ function DialogInner({
     let previous = document.activeElement as HTMLElement | null;
     const el = ref.current;
     // Content first (an alert's checkbox is not content), then the default button; never the title bar's close button.
-    // On a phone focusing a field would open the keyboard over the page: the dialog itself takes focus.
+    // Keep a menu’s active item focused. Focusing a text field would open the keyboard over the page.
     const target =
       useFormFactor.getState().formFactor === "phone" && !el?.hasAttribute("data-alert")
-        ? el
+        ? (el?.querySelector<HTMLElement>('[role="menu"] [tabindex="0"]') ?? el)
         : (el?.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)") ??
           (el?.hasAttribute("data-alert")
             ? null
@@ -507,6 +527,7 @@ function DialogInner({
     if (takesFocusRef.current) {
       engage();
       target?.focus({ preventScroll: true });
+      if (el && !el.contains(document.activeElement)) el.focus({ preventScroll: true });
     }
     const ownsPrimaryEnter = (e: KeyboardEvent) =>
       primaryEnterRef.current &&

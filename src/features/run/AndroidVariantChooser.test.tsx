@@ -42,6 +42,7 @@ const module = (path: string, kind: string, selected: string, variants: string[]
   unitTestTask: null,
   androidTestTask: null,
   launcherActivity: null,
+  sourceRoots: [],
 });
 const app = module(":app", "application", "freeDebug", ["freeDebug", "freeRelease", "paidDebug", "paidRelease"]);
 const core = module(":core", "library", "debug", ["debug", "release"]);
@@ -91,6 +92,29 @@ describe("Build Variant chooser", () => {
       ":app": "paidRelease",
     });
     expect(useAndroidVariantMenu.getState().open).toBe(false);
+  });
+
+  it("drops a queued choice when another project opened before it was saved", async () => {
+    useAndroidModules.setState({ modules: [app, core] });
+    const first = selectAndroidVariant(":app", "paidRelease");
+    const second = selectAndroidVariant(":core", "debug");
+    useProject.setState({ project: { root: "/other" } as ProjectInfo });
+    await Promise.all([first, second]);
+    expect(commands.settingsSet).not.toHaveBeenCalled();
+  });
+
+  it("keeps both choices when the second is made before the first is saved", async () => {
+    useAndroidModules.setState({ modules: [app, core] });
+    const first = selectAndroidVariant(":app", "paidRelease");
+    const second = selectAndroidVariant(":core", "debug");
+    await Promise.all([first, second]);
+    expect(vi.mocked(commands.settingsSet).mock.calls.at(-1)?.[2]).toBe(
+      JSON.stringify({ ":core": "debug", ":app": "paidRelease" }),
+    );
+    expect(useProject.getState().settings?.languages?.android?.buildVariants).toEqual({
+      ":core": "debug",
+      ":app": "paidRelease",
+    });
   });
 
   it("never opens the menu in a project without build variants", () => {

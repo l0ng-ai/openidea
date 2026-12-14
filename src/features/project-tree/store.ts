@@ -79,7 +79,7 @@ import {
   type ProjectViewLead,
   type ProjectViewRootContribution,
 } from "@/workbench/contributions";
-import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, type PackageKind } from "./paths";
+import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, parentOf, type PackageKind } from "./paths";
 
 export interface ViewOptions extends TreeOptions {
   /** Select the active editor's file in the tree (IDEA: Always Select Opened File). */
@@ -177,6 +177,7 @@ interface ProjectTreeState {
   expanded: ReadonlySet<string>;
   individualFolders: ReadonlySet<string>;
   selected: ReadonlySet<string>;
+  selectedSegments: ReadonlyMap<string, string>;
   lead: string | null;
   options: ViewOptions;
   editing: Editing | null;
@@ -247,6 +248,7 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   expanded: new Set(),
   individualFolders: new Set(),
   selected: new Set(),
+  selectedSegments: new Map(),
   lead: null,
   options: storedOptions(),
   editing: null,
@@ -313,6 +315,15 @@ function treeOptions(s: ProjectTreeState): TreeOptions {
   return s.individualFolders.size ? { ...s.options, individualFolders: s.individualFolders } : s.options;
 }
 
+/** The contributed roots the current pane lists. Unity generates a C# project per assembly: its pane hides them. */
+function paneViewRoots(
+  s: ProjectTreeState,
+  extras: ReadonlyMap<string, ProjectViewRootContribution>,
+): ProjectViewRootContribution[] {
+  const roots = projectViewRoots(extras);
+  return s.mode === "unity" && s.unity && !s.options.showUnityGenerated ? roots.filter((r) => !r.generated) : roots;
+}
+
 function selectNativeModel(s: ProjectTreeState): TreeModel {
   const files = filesOf(s);
   const facets = useProject.getState().settings?.projectStructure?.facets;
@@ -348,7 +359,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     ...attached.flatMap((p) => webResourceRoots(p.root, p.structure.facets)),
   ];
   if (webRoots.length) options = { ...options, resourceRoots: new Set(webRoots) };
-  const contributed = projectViewRoots(extras);
+  const contributed = paneViewRoots(s, extras);
   const memberRoots = s.members
     ?.map((path) => ({ path, label: s.memberNames[path] ?? nameOf(path), icon: "" }))
     .sort((a, b) => {
@@ -591,6 +602,7 @@ export function initProjectTree(
     expanded: initialExpanded(root, mode, members),
     individualFolders: new Set(),
     selected: new Set(),
+    selectedSegments: new Map(),
     lead: null,
     editing: null,
     clipboard: null,
@@ -654,6 +666,7 @@ export function setViewMode(mode: ViewMode) {
     projectViewProjections: EMPTY_PROJECTIONS,
     expanded: modeExpanded.get(mode) ?? initialExpanded(s.root, mode),
     selected: new Set(),
+    selectedSegments: new Map(),
     lead: null,
     editing: null,
     dropTarget: null,
@@ -930,8 +943,23 @@ export function toggleExpanded(node: Pick<ProjectNode, "key" | "chain">) {
   setExpanded(next);
 }
 
-export function setSelection(selected: ReadonlySet<string>, lead: string | null) {
-  set({ selected, lead });
+export function setSelection(selected: ReadonlySet<string>, lead: string | null, segment?: string) {
+  const selectedSegments = new Map(get().selectedSegments);
+  for (const key of selectedSegments.keys()) {
+    if (!selected.has(key) || key === lead) selectedSegments.delete(key);
+  }
+  if (lead && selected.has(lead) && segment) selectedSegments.set(lead, segment);
+  set({ selected, lead, selectedSegments });
+}
+
+/** Resolve a compacted row to the directory picked within it, keeping its tree identity. */
+export function segmentTarget(node: ProjectNode, path = get().selectedSegments.get(node.key)): ProjectNode {
+  if (!path || path === node.path || !node.chain.includes(path)) return node;
+  const entry =
+    get()
+      .listings.get(parentOf(path))
+      ?.find((file) => file.path === path) ?? null;
+  return { ...node, path, label: nameOf(path), entry, symlink: entry?.kind === "symlink" };
 }
 
 /** The selection's lead node, in the shape the navigation bar shows (IDEA's bar follows the tree). */
@@ -939,7 +967,7 @@ export function leadSelection(): ProjectViewLead | null {
   const { lead, selected } = get();
   const node = currentModel().byKey.get(lead ?? [...selected][0] ?? "");
   if (!node || node.placeholder || node.group) return null;
-  return { path: node.path, dir: node.dir };
+  return { path: segmentTarget(node).path, dir: node.dir };
 }
 
 export function setViewOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]) {
@@ -960,6 +988,24 @@ export async function setPreviewTabEnabled(on: boolean): Promise<void> {
       level: "error",
       title: "Cannot change the setting",
       body: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
+/**
+ * Turns the sticky folders of the Project view on or off (Settings › Appearance).
+ *
+ * @param on - Whether trees pin the folders containing the top row.
+ */
+export async function setTreeStickyScrollEnabled(on: boolean): Promise<void> {
+  try {
+    const settings = await call(commands.settingsSet("global", "appearance.treeStickyScroll", JSON.stringify(on)));
+    useProject.setState({ settings });
+  } catch (error) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot change the setting",
+      body: error instanceof Error ? error.message : String(error),
     });
   }
 }
@@ -1527,7 +1573,7 @@ function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTa
   const state = get();
   const project = state.root;
   if (!project) return null;
-  const contributed = projectViewRoots(useProjectViewRoots.getState().roots);
+  const contributed = paneViewRoots(state, useProjectViewRoots.getState().roots);
   const folders = extraFolders(contributed);
   const usesBeforeProject = state.mode === "project" || state.mode === "unity" || state.mode === "unreal";
   const beforeFolders = usesBeforeProject ? folders.filter((r) => r.beforeProject && r.path !== undefined) : [];
@@ -1547,7 +1593,7 @@ function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTa
       if (isSameOrInside(p, r.path!) && !excludedInFolder(p, r) && (!best || r.path!.length > best.length))
         best = r.path!;
     if (best) return { root: best, beforeProject: true };
-    const fallback = memberRootOf(p) ?? (isSameOrInside(p, project) ? project : extraRootOf(p));
+    const fallback = memberRootOf(p) ?? (isSameOrInside(p, project) ? project : extraRootOf(p, folders));
     return fallback ? { root: fallback } : null;
   };
   // Library documents (`jdt://`, `jar:` URIs) are shown as entries of their archive under External Libraries.
@@ -1784,9 +1830,8 @@ function memberRootOf(path: string): string | null {
 }
 
 /** The contributed folder (scratches, a library root…) containing `path`, if any. */
-export function extraRootOf(path: string): string | null {
-  for (const r of extraFolders(projectViewRoots(useProjectViewRoots.getState().roots)))
-    if (r.path !== undefined && isSameOrInside(path, r.path)) return r.path;
+function extraRootOf(path: string, folders: readonly ExtraRoot[]): string | null {
+  for (const r of folders) if (r.path !== undefined && isSameOrInside(path, r.path)) return r.path;
   return null;
 }
 

@@ -7,6 +7,7 @@ import { withMavenRunnerToggles } from "@/platform/buildModel";
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { chosenDevice, onDevice } from "./devices";
+import { ANDROID_KIND, androidRecovery, offerLogcat } from "./androidType";
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import {
@@ -262,6 +263,9 @@ export function runtime(sessionId: string): SessionRuntime | undefined {
 
 const SELECTED_KEY = "openidea.run.selected:";
 
+/** The configuration the IDE selected because none was chosen; null once one is. */
+let autoSelected: string | null = null;
+
 function readSelected(root: string): string | null {
   try {
     return localStorage.getItem(SELECTED_KEY + root);
@@ -318,19 +322,28 @@ export async function loadConfigs(): Promise<void> {
     const cmake = configs.some(isCMakeProjectConfig);
     const available = cmake ? cmakeChooserConfigs(configs) : configs;
     const companions = cmakeCompanionBuilds(configs);
-    const savedSelection = useRun.getState().selectedId ?? readSelected(root);
+    // A selection the IDE made itself moves to an Android app the first Gradle sync found.
+    const { selectedId: current, configs: before } = useRun.getState();
+    const appAppeared =
+      current === autoSelected &&
+      configs.some((c) => c.kind === ANDROID_KIND) &&
+      !before.some((c) => c.kind === ANDROID_KIND);
+    const savedSelection = (appAppeared ? null : current) ?? readSelected(root);
     const stored = savedSelection === null ? null : (companions.get(savedSelection) ?? savedSelection);
     const history = (key: string) => {
       const ids = readIds(key, root);
       return companions.size ? [...new Set(ids.map((id) => companions.get(id) ?? id))] : ids;
     };
     const defaults = cmake ? cmakeChooserConfigs(saved) : saved;
-    const selectedId =
-      stored === CURRENT_FILE || available.some((c) => c.id === stored)
-        ? stored
-        : (configs.find((config) => config.kind === UNITY_CONFIG_KIND)?.id ??
-          defaultSelection(defaults)?.id ??
-          CURRENT_FILE);
+    const keep = stored === CURRENT_FILE || available.some((c) => c.id === stored);
+    const selectedId = keep
+      ? stored
+      : (configs.find((config) => config.kind === UNITY_CONFIG_KIND)?.id ??
+        defaultSelection(defaults)?.id ??
+        CURRENT_FILE);
+    // Still the IDE's pick while it stays selected.
+    if (!keep) autoSelected = selectedId;
+    else if (stored !== autoSelected) autoSelected = null;
     useRun.setState({
       configs,
       temporary: temps.map((t) => t.id),
@@ -412,7 +425,7 @@ export function defaultSelection(configs: readonly RunConfig[]): RunConfig | und
     if (isCMakeTargetBuild(c)) return 0;
     if (c.kind === "cmake-application" && isCMakeProjectConfig(c)) return 3;
     // A root Xcode scheme has no cwd; one in a subfolder runs there.
-    if (c.kind === "spring-boot" || (c.kind === "xcode" && !c.cwd)) return 4;
+    if (c.kind === "spring-boot" || c.kind === ANDROID_KIND || (c.kind === "xcode" && !c.cwd)) return 4;
     const s = `${c.id} ${c.name}`.toLowerCase();
     if (/bootrun|spring-boot:run|:run\b|run:|\bdev\b|\bstart\b|\bserve\b|runserver/.test(s)) return 3;
     if (/build|package|lint|check|format|clean/.test(s)) return 0;
@@ -588,15 +601,47 @@ function sameApplication(a: RunConfig, b: RunConfig): boolean {
   return main !== null && main === parseJavaArgs(b.args).mainClass && (a.module ?? a.cwd) === (b.module ?? b.cwd);
 }
 
+/** Split Maven's attached and separate profile options from the other arguments. */
+function splitMavenProfiles(args: readonly string[]): { other: string[]; profiles: string[] } {
+  const other: string[] = [];
+  const profiles: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--") {
+      other.push(...args.slice(i));
+      break;
+    }
+    if (arg === "-P" || arg === "--activate-profiles") {
+      profiles.push(arg);
+      if (i + 1 < args.length && args[i + 1] !== "--") profiles.push(args[++i]!);
+    } else if (arg.startsWith("-P") || arg.startsWith("--activate-profiles=")) {
+      profiles.push(arg);
+    } else {
+      other.push(arg);
+    }
+  }
+  return { other, profiles };
+}
+
+function withGoalProfiles(saved: RunConfig, goal: RunConfig): RunConfig {
+  const { other: args, profiles: previous } = splitMavenProfiles(saved.args);
+  const { profiles } = splitMavenProfiles(goal.args);
+  if (!previous.length && !profiles.length) return saved;
+  const end = args.indexOf("--");
+  args.splice(end < 0 ? args.length : end, 0, ...profiles);
+  return { ...saved, args };
+}
+
 /**
- * IDEA's `isConfigurationFromContext` for a Maven / Gradle goal: the same command line run by the
- * same build tool in the same build directory, whatever the configuration is named (#4436). The
- * existing configuration is run as is, so reuse must not drop option flags.
+ * IDEA's `isConfigurationFromContext` for a Maven / Gradle goal: same tool, directory and
+ * arguments. Maven tool-window goals supply their own profiles, so those don't affect reuse.
  */
-function sameBuildGoal(a: RunConfig, b: RunConfig): boolean {
+function sameBuildGoal(a: RunConfig, b: RunConfig, mavenGoal: boolean): boolean {
   if ((a.kind !== "maven" && a.kind !== "gradle") || a.kind !== b.kind) return false;
   if (a.command !== b.command || (a.cwd ?? "") !== (b.cwd ?? "")) return false;
-  return a.args.length > 0 && a.args.length === b.args.length && a.args.every((arg, i) => arg === b.args[i]);
+  const aArgs = mavenGoal ? splitMavenProfiles(a.args).other : a.args;
+  const bArgs = mavenGoal ? splitMavenProfiles(b.args).other : b.args;
+  return aArgs.length > 0 && aArgs.length === bArgs.length && aArgs.every((arg, i) => arg === bArgs[i]);
 }
 
 /**
@@ -606,17 +651,18 @@ function sameBuildGoal(a: RunConfig, b: RunConfig): boolean {
  * of false (a Maven / Gradle tool-window goal run, like IDEA) adopts the temporary
  * configuration without changing which configuration is selected.
  */
-export function adoptTemporary(config: RunConfig, select = true): RunConfig {
+export function adoptTemporary(config: RunConfig, select = true, mavenGoal = false): RunConfig {
+  mavenGoal = mavenGoal && config.kind === "maven";
   const state = useRun.getState();
   // IDEA's `findExistingConfiguration`: a configuration the user keeps for this context wins.
   const existing =
     state.configs.find((c) => c.id === config.id) ??
     state.configs.find(
-      (c) => !state.temporary.includes(c.id) && (sameApplication(c, config) || sameBuildGoal(c, config)),
+      (c) => !state.temporary.includes(c.id) && (sameApplication(c, config) || sameBuildGoal(c, config, mavenGoal)),
     );
   if (existing && !state.temporary.includes(config.id)) {
     if (select) selectConfig(existing.id);
-    return existing;
+    return mavenGoal && existing.kind === "maven" ? withGoalProfiles(existing, config) : existing;
   }
   // Two configurations with one name can't be saved (IDEA's `suggestUniqueName`): goals that differ
   // only in options (`clean install` / `clean install -U`) are named alike.
@@ -1303,8 +1349,20 @@ async function startRunIn(
     if (device) {
       enqueue(sessionId, { kind: "system", text: tx`Preparing ${device.device.name}…\n` });
       flush(sessionId);
-      launch = await onDevice(launch, "run");
-      if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
+      // Stop while an emulator boots gives up the wait (`stopSession` aborts a starting run's request).
+      const request = { id: nextRequestId(), controller: new AbortController() };
+      rt.resolveRequest = request;
+      const replaced = () => request.controller.signal.aborted || runtimes.get(sessionId)?.generation !== generation;
+      try {
+        launch = await onDevice(launch, "run", request.controller.signal);
+      } catch (e) {
+        // A stopped or rerun session's wait: its error belongs to no session that is still running.
+        if (replaced()) return getSession(sessionId) ?? null;
+        throw e;
+      } finally {
+        if (rt.resolveRequest === request) delete rt.resolveRequest;
+      }
+      if (replaced()) return getSession(sessionId) ?? null;
     }
     // Raw output, so the dashboard is found in terminal runs (dotnet watch) too.
     if (launch.params?.aspireHost) {
@@ -1368,6 +1426,7 @@ async function startRunIn(
     const exited = pendingExits.get(info.id);
     // "Redirect input from": stdin is the file, the console takes no input.
     patchSession(sessionId, { runId: info.id, status: "running", stdinClosed: !!launch.stdinFile });
+    offerLogcat(started);
     if (exited !== undefined) {
       pendingExits.delete(info.id);
       finishSession(sessionId, exited);
@@ -1387,7 +1446,7 @@ async function startRunIn(
         group: "run",
         level: "error",
         title: `Error running '${remoteLabel(config)}'`,
-        ...buildToolRecovery(message),
+        ...(config.kind === ANDROID_KIND ? androidRecovery(message, config) : buildToolRecovery(message)),
       });
   }
   return getSession(sessionId) ?? null;
@@ -1867,12 +1926,11 @@ export function waitForExit(sessionIds: readonly string[], timeoutMs: number | n
   });
 }
 
-/**
- * What rerunning a session launches: its configuration as saved now (edited since, as IDEA), or
- * the one it ran with when that was deleted or never saved. A derived run (Rerun Failed Tests) keeps its tests.
+/** Rerun a Maven goal with the arguments its session launched with. A derived test run keeps its
+ * tests. Other runs use the saved configuration, or their original launch if it has been deleted.
  */
 export function rerunConfig(session: Pick<RunSession, "config" | "baseConfig">): RunConfig {
-  if (session.baseConfig) return session.config;
+  if (session.baseConfig || session.config.kind === "maven") return session.config;
   return useRun.getState().configs.find((c) => c.id === session.config.id) ?? session.config;
 }
 

@@ -9,15 +9,24 @@ import { useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import type { AgentTask } from "@/bindings";
 import { Button, EmptyState, HighlightedText, Icon, IconButton, Menu, SearchField, Spinner, T } from "@/ui";
+import { PhoneStack } from "@/ui/PhoneStack";
 import { showContextMenu } from "@/ui";
 import { tx, useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { useOwnToolWindowHeader, useToolWindowPageNav } from "@/workbench/toolwindows/ToolWindows";
-import { SESSION_KIND, age, branchLabel, groupTasks, providerIcon, sessionKey, statusLabel } from "./model";
-import { groupMembers, pinnedMembers, ungroupedMembers } from "./organize";
+import {
+  SESSION_KIND,
+  age,
+  branchLabel,
+  isInterrupted,
+  providerIcon,
+  sessionKey,
+  taskStatusLabel,
+  type TaskListState,
+} from "./model";
+import { useTaskList } from "./useTaskList";
 import { closeInline, openHome, openTask, useAgents } from "./store";
 import { taskMenu } from "./taskActions";
-import { matchTask } from "./taskSearch";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
 import { TaskStatusMark } from "./TaskStatusMark";
@@ -45,16 +54,19 @@ export function AgentsPhone() {
     [homeOpen, docked, title, hasTask],
   );
   useToolWindowPageNav(nav);
-  if (homeOpen) return <HomeEditor docked />;
-  if (docked) {
-    return (
-      <SessionEditor
-        docked
-        input={{ kind: SESSION_KIND, key: sessionKey(docked), data: { task: docked, title: title ?? undefined } }}
-      />
-    );
-  }
-  return <TaskList />;
+  const detail = homeOpen ? (
+    <HomeEditor docked />
+  ) : docked ? (
+    <SessionEditor
+      docked
+      input={{ kind: SESSION_KIND, key: sessionKey(docked), data: { task: docked, title: title ?? undefined } }}
+    />
+  ) : null;
+  return (
+    <PhoneStack detail={detail}>
+      <TaskList />
+    </PhoneStack>
+  );
 }
 
 function TaskMenuButton({ id }: { id: string }) {
@@ -89,7 +101,7 @@ function TaskDetail({ id }: { id: string }) {
   return (
     <>
       <TaskStatusMark task={task.id} />
-      <T>{statusLabel(task.status)}</T>
+      <T>{taskStatusLabel(task)}</T>
       {task.isolation === "worktree" && <span>· {branchLabel(task.branch)}</span>}
     </>
   );
@@ -101,41 +113,28 @@ interface Section {
   tasks: AgentTask[];
 }
 
+function rowStatus(task: AgentTask & TaskListState): string | null {
+  if (task.swarmStatus === "stopped") return "Stopped";
+  if (task.swarmStatus) return taskStatusLabel({ ...task, status: task.swarmStatus });
+  if ((task.status === "ready" && !isInterrupted(task)) || task.status === "archived") return null;
+  return taskStatusLabel(task);
+}
+
 function TaskList() {
   const t = useTx();
   const loaded = useAgents((s) => s.loaded);
   const error = useAgents((s) => s.error);
-  const tasks = useAgents((s) => s.tasks);
-  const unread = useAgents((s) => s.unread);
-  const organize = useAgents((s) => s.organize);
   const providers = useAgents((s) => s.providers);
   const project = useProject((s) => s.project);
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<Set<string>>(() => new Set());
 
-  const matches = useMemo(() => {
-    if (!query.trim()) return null;
-    const found = new Map<string, number[]>();
-    for (const task of tasks.values()) {
-      const hit = matchTask(task, query);
-      if (hit) found.set(task.id, hit);
-    }
-    return found;
-  }, [tasks, query]);
-  const sections = useMemo<Section[]>(() => {
-    const all = [...tasks.values()].filter((task) => !matches || matches.has(task.id));
-    const pinned = pinnedMembers(all, organize);
-    return [
-      ...(pinned.length ? [{ key: "pinned", label: "Pinned", tasks: pinned }] : []),
-      ...organize.groups.map((g) => ({ key: `c:${g.id}`, label: g.name, tasks: groupMembers(all, organize, g.id) })),
-      ...groupTasks(ungroupedMembers(all, organize)).map((g) => ({
-        key: `g:${g.status}`,
-        label: g.label,
-        tasks: g.tasks,
-      })),
-    ].filter((s) => s.tasks.length > 0);
-  }, [tasks, organize, matches]);
-
+  const { tasks, unread, matches, pinned, custom, groups, swarmMembers } = useTaskList(query);
+  const sections: Section[] = [
+    ...(pinned.length ? [{ key: "pinned", label: "Pinned", tasks: pinned }] : []),
+    ...custom.map(({ group, tasks }) => ({ key: `c:${group.id}`, label: group.name, tasks })),
+    ...groups.map((g) => ({ key: `g:${g.status}`, label: g.label, tasks: g.tasks })),
+  ];
   if (!loaded)
     return (
       <div className={styles.center}>
@@ -184,9 +183,13 @@ function TaskList() {
           // Archived tasks stay folded until asked for (or found by a search).
           const collapsible = section.key === "g:archived" && !matches;
           const folded = collapsible && !open.has(section.key);
+          const rows =
+            matches || !swarmMembers.byCoordinator.size
+              ? section.tasks
+              : section.tasks.flatMap((task) => [task, ...(swarmMembers.byCoordinator.get(task.id) ?? [])]);
           const heading = (
             <>
-              {tx(section.label)}
+              {section.key.startsWith("c:") ? section.label : tx(section.label)}
               <span className={styles.count}>{section.tasks.length}</span>
             </>
           );
@@ -214,45 +217,46 @@ function TaskList() {
               )}
               {!folded && (
                 <ul className={styles.rows}>
-                  {section.tasks.map((task) => (
-                    <li key={task.id}>
-                      <button
-                        type="button"
-                        className={styles.row}
-                        onClick={() => openTask(task.id)}
-                        onContextMenu={(e) => showContextMenu(e, taskMenu([task]))}
-                      >
-                        <Icon name={providerIcon(task.provider)} size={16} label={providerName(task.provider)} />
-                        <span className={styles.rowText}>
-                          <span className={clsx(styles.rowTitle, unread.has(task.id) && styles.unread)}>
-                            {matches?.get(task.id)?.length ? (
-                              <HighlightedText text={task.title} indices={matches.get(task.id)!} />
-                            ) : (
-                              task.title
+                  {rows.map((task) => {
+                    const status = rowStatus(task);
+                    return (
+                      <li key={task.id}>
+                        <button
+                          type="button"
+                          className={clsx(styles.row, !matches && swarmMembers.nested.has(task.id) && styles.member)}
+                          onClick={() => openTask(task.id)}
+                          onContextMenu={(e) => showContextMenu(e, taskMenu([task]))}
+                        >
+                          <Icon name={providerIcon(task.provider)} size={16} label={providerName(task.provider)} />
+                          <span className={styles.rowText}>
+                            <span className={clsx(styles.rowTitle, unread.has(task.id) && styles.unread)}>
+                              {matches?.get(task.id)?.length ? (
+                                <HighlightedText text={task.title} indices={matches.get(task.id)!} />
+                              ) : (
+                                task.title
+                              )}
+                            </span>
+                            {(status || project?.workspace || task.isolation === "worktree") && (
+                              <span className={styles.rowDetail}>
+                                {status && (
+                                  <>
+                                    <TaskStatusMark task={task.id} />
+                                    <T>{status}</T>
+                                  </>
+                                )}
+                                {project?.workspace && <span>{basename(task.projectRoot ?? project.root)}</span>}
+                                {task.isolation === "worktree" && <span>{branchLabel(task.branch)}</span>}
+                              </span>
                             )}
                           </span>
-                          {((task.status !== "ready" && task.status !== "archived") ||
-                            project?.workspace ||
-                            task.isolation === "worktree") && (
-                            <span className={styles.rowDetail}>
-                              {task.status !== "ready" && task.status !== "archived" && (
-                                <>
-                                  <TaskStatusMark task={task.id} />
-                                  <T>{statusLabel(task.status)}</T>
-                                </>
-                              )}
-                              {project?.workspace && <span>{basename(task.projectRoot ?? project.root)}</span>}
-                              {task.isolation === "worktree" && <span>{branchLabel(task.branch)}</span>}
-                            </span>
+                          {unread.has(task.id) && (
+                            <span className={styles.unreadDot} role="img" aria-label={t("Unread")} />
                           )}
-                        </span>
-                        {unread.has(task.id) && (
-                          <span className={styles.unreadDot} role="img" aria-label={t("Unread")} />
-                        )}
-                        <span className={styles.age}>{age(task.updatedMs ?? 0)}</span>
-                      </button>
-                    </li>
-                  ))}
+                          <span className={styles.age}>{age(task.updatedMs ?? 0)}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>

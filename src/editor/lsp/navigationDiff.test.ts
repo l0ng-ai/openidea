@@ -15,7 +15,7 @@ const lspReferences = vi.hoisted(() => vi.fn<typeof commands.lspReferences>());
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
   const lspGotoImplementation: typeof commands.lspGotoImplementation = (_request, doc, pos) =>
-    lspGoto(doc, pos, "implementation");
+    lspGoto(doc, pos, "implementation", true);
   return {
     ...real,
     isTauri: () => true,
@@ -137,14 +137,14 @@ describe("navigation in a focused diff pane", () => {
     view.contentDOM.focus();
     await executeAction(id);
     await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
-    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(7, { line: 0, col: 9 }, kind);
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(7, { line: 0, col: 9 }, kind, true);
   });
 
   it("opens the implementation with the real Option+Command+B key", async () => {
     pane(true).contentDOM.focus();
     keyBinding();
     await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
-    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(7, { line: 0, col: 9 }, "implementation");
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(7, { line: 0, col: 9 }, "implementation", true);
   });
 
   it("asks for the structure of the pane's document for Super Method", async () => {
@@ -174,7 +174,7 @@ describe("navigation in a focused diff pane", () => {
       new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, metaKey: true, altKey: true }),
     );
     await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
-    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(7, { line: 0, col: 9 }, "implementation");
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(7, { line: 0, col: 9 }, "implementation", true);
     expect(view.state.selection.main.head).toBe(9);
     expect(view.hasFocus).toBe(true);
   });

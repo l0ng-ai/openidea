@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setContext } from "@/platform/context";
 import { installFocusScopeTracking } from "@/ui/focusScope";
-import { EDITOR_AREA_SELECTOR, focusEditor, installFocusTracking, notifyFocusElement } from "./focus";
+import { EDITOR_AREA_SELECTOR, focusEditor, installFocusTracking, notifyFocusElement, onFocusElement } from "./focus";
 
 describe("focus after popups", () => {
   afterEach(() => {
@@ -162,6 +162,36 @@ describe("focus tracking", () => {
     Reflect.deleteProperty(document, "activeElement");
     dispose();
     disposeScope();
+    vi.restoreAllMocks();
+  });
+
+  it("notifies onFocusElement subscribers on both explicit notifyFocusElement and iframe window blur", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    document.body.innerHTML = `
+      <div data-editor-area>
+        <section data-pane-id="p1"><iframe id="f1" tabindex="0"></iframe></section>
+        <section data-pane-id="p2"><iframe id="f2" tabindex="0"></iframe></section>
+      </div>`;
+    const f1 = document.getElementById("f1") as HTMLIFrameElement;
+    const f2 = document.getElementById("f2") as HTMLIFrameElement;
+    const seen: Array<string | null> = [];
+    const unsub = onFocusElement((el) => seen.push(el?.id ?? null));
+    const dispose = installFocusTracking(() => {});
+
+    let active: Element | null = f1;
+    Object.defineProperty(document, "activeElement", { configurable: true, get: () => active });
+
+    window.dispatchEvent(new Event("blur"));
+    expect(seen).toContain("f1");
+
+    seen.length = 0;
+    active = f2;
+    notifyFocusElement(f2);
+    expect(seen).toEqual(["f2"]);
+
+    Reflect.deleteProperty(document, "activeElement");
+    unsub();
+    dispose();
     vi.restoreAllMocks();
   });
 });

@@ -2026,6 +2026,11 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
+        if kind == EventKind::AgentLimitsChanged
+            && let Err(e) = self.host.require_api(kind.name(), 24)
+        {
+            return Ok(Err(to_wit(e)));
+        }
         if matches!(kind, EventKind::BuildSynced | EventKind::JavaClassesRedefined)
             && let Err(e) = self.host.require_api(kind.name(), 23)
         {
@@ -2142,6 +2147,8 @@ impl events::Host for StoreData {
         for path in &paths {
             let real = match self.granted_file(path) {
                 Ok(real) => real,
+                // A path that cannot be watched is `invalid`, as in the SDK's `MockHost`.
+                Err(wit::Error::NotFound(m)) => return Ok(Err(wit::Error::Invalid(m))),
                 Err(e) => return Ok(Err(e)),
             };
             if real.starts_with(&real_project) {
@@ -2307,6 +2314,10 @@ impl diagnostics::Host for StoreData {
     }
 }
 
+fn body_contains_secret_placeholder(body: Option<&[u8]>) -> bool {
+    body.and_then(|bytes| std::str::from_utf8(bytes).ok()).is_some_and(|text| text.contains("{{secret:"))
+}
+
 impl StoreData {
     /// The host request for `req` once its grants (asking under `net:ask`),
     /// secrets and body size are checked: shared by `fetch` and `fetch-stream`.
@@ -2329,11 +2340,14 @@ impl StoreData {
             }
             grants.push(capability.clone());
         }
-        if req.headers.iter().any(|h| h.value.contains("{{secret:")) {
-            self.require(Capability::Secrets)?;
-        }
         if req.body.as_ref().is_some_and(|b| b.len() > MAX_REQUEST_BODY) {
             return Err(wit::Error::Invalid("request body larger than 8 MiB".into()));
+        }
+        if req.headers.iter().any(|h| h.value.contains("{{secret:"))
+            || (self.host.require_api("net.request body secrets", 23).is_ok()
+                && body_contains_secret_placeholder(req.body.as_deref()))
+        {
+            self.require(Capability::Secrets)?;
         }
         let wanted = Duration::from_millis(u64::from(req.timeout_ms.unwrap_or(30_000)));
         Ok(HttpRequest {
@@ -2782,8 +2796,16 @@ pub fn normalize_view_badge(badge: Option<&str>) -> Result<Option<String>, Strin
 const MAX_WEB_TAB_KEY: usize = 128;
 const MAX_WEB_TAB_TITLE: usize = 256;
 const MAX_WEB_TAB_ICON: usize = 128;
+const MAX_WEB_TAB_ICON_PATH: usize = 256;
+const MAX_WEB_TAB_ICON_DATA_BYTES: usize = 32 << 10;
+const MAX_WEB_TAB_ICON_DIM: u32 = 256;
 const MAX_WEB_TAB_TOOLTIP: usize = 128;
 const MAX_WEB_TAB_PARAMS: usize = 256 << 10;
+
+/// Returns `true` when `icon` names a package `.svg` path rather than a built-in icon name.
+pub fn is_web_tab_svg_path(icon: &str) -> bool {
+    icon.ends_with(".svg")
+}
 
 /// Validates a plugin web tab key (API 1.23): 1–128 bytes with no control characters.
 pub fn validate_web_tab_key(key: &str) -> Result<(), String> {
@@ -2803,6 +2825,77 @@ fn validate_single_line(value: &str, name: &str, max: usize, allow_empty: bool) 
     Ok(())
 }
 
+fn validate_web_tab_icon(icon: &str, allow_empty: bool) -> Result<(), String> {
+    if allow_empty && icon.is_empty() {
+        return Ok(());
+    }
+    if icon.trim().is_empty() || icon.chars().any(char::is_control) {
+        return Err("web tab icon must be a non-empty built-in icon name or relative package .svg path".into());
+    }
+    if icon.contains('/') || icon.contains('\\') || icon.contains('.') || icon.contains(':') {
+        if icon.len() > MAX_WEB_TAB_ICON_PATH {
+            return Err(format!("web tab icon path is up to {MAX_WEB_TAB_ICON_PATH} bytes"));
+        }
+        if !icon.ends_with(".svg") || icon.contains('\\') || icon.contains(':') {
+            return Err("web tab icon must be a built-in icon name or a relative package .svg path".into());
+        }
+        ide_extension::check_relative(Path::new(icon), "web tab icon")?;
+        return Ok(());
+    }
+    if icon.len() > MAX_WEB_TAB_ICON {
+        return Err(format!("web tab icon is up to {MAX_WEB_TAB_ICON} bytes without control characters"));
+    }
+    Ok(())
+}
+
+/// Validates a `web-tab.icon-data` / `web-tab-patch.icon-data` raster data URI (API 1.23):
+/// `data:image/<png|jpeg|gif|webp>;base64,...`, decoded <= 32 KiB, that decodes as an image of
+/// its declared type, 1..=256 px on each side.
+pub fn validate_web_tab_icon_data(data_url: &str, allow_empty: bool) -> Result<(), String> {
+    use base64::Engine as _;
+    use image::{ImageFormat, ImageReader, Limits};
+    const SHAPE: &str = "web tab icon-data must be a data:image/<png|jpeg|gif|webp>;base64,... URI";
+
+    if allow_empty && data_url.is_empty() {
+        return Ok(());
+    }
+    let (format, payload) = [
+        ("png", ImageFormat::Png),
+        ("jpeg", ImageFormat::Jpeg),
+        ("gif", ImageFormat::Gif),
+        ("webp", ImageFormat::WebP),
+    ]
+    .into_iter()
+    .find_map(|(mime, format)| Some((format, data_url.strip_prefix(&format!("data:image/{mime};base64,"))?)))
+    .ok_or_else(|| SHAPE.to_owned())?;
+    // Checked before decoding so an oversized payload is never allocated.
+    if payload.len() > MAX_WEB_TAB_ICON_DATA_BYTES.div_ceil(3) * 4 {
+        return Err(format!("web tab icon-data decodes to at most {} KiB", MAX_WEB_TAB_ICON_DATA_BYTES >> 10));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload)
+        .map_err(|_| "web tab icon-data is not valid base64".to_owned())?;
+    if bytes.is_empty() || bytes.len() > MAX_WEB_TAB_ICON_DATA_BYTES {
+        return Err(format!("web tab icon-data decodes to 1 byte – {} KiB", MAX_WEB_TAB_ICON_DATA_BYTES >> 10));
+    }
+    let not_image = |_| "web tab icon-data does not decode as an image of its declared type".to_owned();
+    let reader = || ImageReader::with_format(std::io::Cursor::new(bytes.as_slice()), format);
+    let (w, h) = reader().into_dimensions().map_err(not_image)?;
+    if w == 0 || h == 0 || w > MAX_WEB_TAB_ICON_DIM || h > MAX_WEB_TAB_ICON_DIM {
+        return Err(format!(
+            "web tab icon-data dimensions must be 1×1 to {MAX_WEB_TAB_ICON_DIM}×{MAX_WEB_TAB_ICON_DIM} px (got {w}×{h})"
+        ));
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_WEB_TAB_ICON_DIM);
+    limits.max_image_height = Some(MAX_WEB_TAB_ICON_DIM);
+    limits.max_alloc = Some(4 << 20);
+    let mut decoder = reader();
+    decoder.limits(limits);
+    decoder.decode().map_err(not_image)?;
+    Ok(())
+}
+
 /// Validates a `views.open-web-tab` payload (API 1.23).
 pub fn validate_web_tab(tab: &crate::WebTab) -> Result<(), String> {
     if tab.tab_id.trim().is_empty() || tab.tab_id.len() > 64 || tab.tab_id.chars().any(char::is_control) {
@@ -2811,7 +2904,10 @@ pub fn validate_web_tab(tab: &crate::WebTab) -> Result<(), String> {
     validate_web_tab_key(&tab.key)?;
     validate_single_line(&tab.title, "title", MAX_WEB_TAB_TITLE, false)?;
     if let Some(icon) = &tab.icon {
-        validate_single_line(icon, "icon", MAX_WEB_TAB_ICON, false)?;
+        validate_web_tab_icon(icon, false)?;
+    }
+    if let Some(icon_data) = &tab.icon_data {
+        validate_web_tab_icon_data(icon_data, false)?;
     }
     if let Some(params) = &tab.params
         && params.len() > MAX_WEB_TAB_PARAMS
@@ -2830,12 +2926,20 @@ pub fn validate_web_tab_patch(patch: &crate::WebTabPatch) -> Result<(), String> 
         validate_single_line(title, "title", MAX_WEB_TAB_TITLE, false)?;
     }
     if let Some(icon) = &patch.icon {
-        validate_single_line(icon, "icon", MAX_WEB_TAB_ICON, true)?;
+        validate_web_tab_icon(icon, true)?;
+    }
+    if let Some(icon_data) = &patch.icon_data {
+        validate_web_tab_icon_data(icon_data, true)?;
     }
     if let Some(params) = &patch.params
         && params.len() > MAX_WEB_TAB_PARAMS
     {
         return Err(format!("web tab params are limited to {MAX_WEB_TAB_PARAMS} bytes"));
+    }
+    if let Some(text) = &patch.badge_text
+        && !text.is_empty()
+    {
+        normalize_view_badge(Some(text))?;
     }
     if let Some(tooltip) = &patch.badge_tooltip {
         validate_single_line(tooltip, "badge-tooltip", MAX_WEB_TAB_TOOLTIP, true)?;
@@ -2860,8 +2964,12 @@ impl From<views::TabPlacement> for crate::TabPlacement {
     fn from(placement: views::TabPlacement) -> Self {
         match placement {
             views::TabPlacement::Active => Self::Active,
+            views::TabPlacement::SplitLeft => Self::SplitLeft,
             views::TabPlacement::SplitRight => Self::SplitRight,
             views::TabPlacement::SplitBottom => Self::SplitBottom,
+            views::TabPlacement::BesideLeft => Self::BesideLeft,
+            views::TabPlacement::BesideRight => Self::BesideRight,
+            views::TabPlacement::BesideBottom => Self::BesideBottom,
         }
     }
 }
@@ -2873,6 +2981,7 @@ impl From<views::WebTab> for crate::WebTab {
             key: tab.key,
             title: tab.title,
             icon: tab.icon,
+            icon_data: tab.icon_data,
             params: tab.params,
             badge: tab.badge.map(Into::into),
             badge_tooltip: tab.badge_tooltip,
@@ -2887,8 +2996,10 @@ impl From<views::WebTabPatch> for crate::WebTabPatch {
         Self {
             title: patch.title,
             icon: patch.icon,
+            icon_data: patch.icon_data,
             params: patch.params,
             badge: patch.badge.map(Into::into),
+            badge_text: None,
             badge_tooltip: patch.badge_tooltip,
         }
     }
@@ -3110,6 +3221,67 @@ impl views::Host for StoreData {
         Ok(self.host.update_web_tab(client.as_deref(), &tab_id, &key, patch).map_err(to_wit))
     }
 
+    fn set_web_tab_badge(
+        &mut self,
+        tab_id: String,
+        key: String,
+        tone: views::TabBadge,
+        text: Option<String>,
+        tooltip: Option<String>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.set-web-tab-badge", 24) {
+            return Ok(Err(to_wit(e)));
+        }
+        if self.in_mcp_call && self.invocation.client.is_none() {
+            return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
+        }
+        if let Err(msg) = validate_single_line(&tab_id, "id", 64, false) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        if let Err(msg) = validate_web_tab_key(&key) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        if let Some(t) = tooltip.as_deref()
+            && let Err(msg) = validate_single_line(t, "badge-tooltip", MAX_WEB_TAB_TOOLTIP, true)
+        {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let mut badge_tone: crate::TabBadge = tone.into();
+        let badge_text = if badge_tone == crate::TabBadge::None {
+            String::new()
+        } else if let Some(raw) = text.as_deref() {
+            if raw.is_empty() {
+                String::new()
+            } else {
+                let normalized = match normalize_view_badge(Some(raw)) {
+                    Ok(v) => v,
+                    Err(msg) => return Ok(Err(wit::Error::Invalid(msg))),
+                };
+                match normalized {
+                    Some(label) => label,
+                    None => {
+                        if raw.trim().bytes().all(|b| b.is_ascii_digit()) && !raw.trim().is_empty() {
+                            badge_tone = crate::TabBadge::None;
+                        }
+                        String::new()
+                    }
+                }
+            }
+        } else {
+            String::new()
+        };
+        let badge_tooltip =
+            if badge_tone == crate::TabBadge::None { String::new() } else { tooltip.unwrap_or_default() };
+        let patch = crate::WebTabPatch {
+            badge: Some(badge_tone),
+            badge_text: Some(badge_text),
+            badge_tooltip: Some(badge_tooltip),
+            ..Default::default()
+        };
+        let client = self.invocation.client.clone();
+        Ok(self.host.update_web_tab(client.as_deref(), &tab_id, &key, patch).map_err(to_wit))
+    }
+
     fn close_web_tab(&mut self, tab_id: String, key: String) -> Fallible<()> {
         if let Err(e) = self.host.require_api("views.close-web-tab", 23) {
             return Ok(Err(to_wit(e)));
@@ -3204,6 +3376,7 @@ impl From<sandbox::Refusal> for wit::Error {
         match refusal {
             sandbox::Refusal::Denied(cap) => Self::Denied(cap),
             sandbox::Refusal::Invalid(message) => Self::Invalid(message),
+            sandbox::Refusal::NotFound(message) => Self::NotFound(message),
         }
     }
 }
@@ -3249,6 +3422,33 @@ impl fs::Host for StoreData {
 
     fn stat(&mut self, path: String) -> Fallible<workspace::FileStat> {
         Ok(self.granted_file(&path).and_then(|real| file_stat(&real, &path)))
+    }
+
+    fn read_range(&mut self, path: String, offset: u64, max: u32) -> Fallible<fs::ByteRange> {
+        use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
+
+        let real = match self.granted_file(&path) {
+            Ok(real) => real,
+            Err(e) => return Ok(Err(e)),
+        };
+        let read = std::fs::metadata(&real).and_then(|meta| {
+            if !meta.is_file() {
+                return Err(Error::new(ErrorKind::InvalidInput, "not a file"));
+            }
+            let mut file = std::fs::File::open(real)?;
+            let size = file.metadata()?.len();
+            let offset = offset.min(size);
+            let len = u64::from(max).min(sandbox::MAX_READ_BYTES).min(size - offset);
+            file.seek(SeekFrom::Start(offset))?;
+            let mut data = Vec::with_capacity(len as usize);
+            file.take(len).read_to_end(&mut data)?;
+            Ok(fs::ByteRange { offset, data, size })
+        });
+        Ok(read.map_err(|e| match e.kind() {
+            ErrorKind::InvalidInput => wit::Error::Invalid(format!("{path}: {e}")),
+            ErrorKind::NotFound => wit::Error::NotFound(format!("{path}: no such file")),
+            _ => wit::Error::Failed(format!("{path}: {e}")),
+        }))
     }
 
     fn read_dir(&mut self, path: String) -> Fallible<Vec<fs::DirEntry>> {
@@ -3732,7 +3932,7 @@ pub(crate) mod test_results_bindings {
 
 #[cfg(test)]
 mod project_ui_tests {
-    use super::validate_ui_path;
+    use super::{body_contains_secret_placeholder, validate_ui_path};
     #[test]
     fn validates_ui_paths_without_using_the_plugin_hosts_os() {
         for path in ["/work/repo", "C:/work/repo", r"C:\work\repo", r"\\server\share\repo"] {
@@ -3742,6 +3942,14 @@ mod project_ui_tests {
             assert!(validate_ui_path(path).is_err(), "{path:?}");
         }
         assert!(validate_ui_path(&format!("/{}", "x".repeat(8192))).is_err());
+    }
+
+    #[test]
+    fn detects_secret_placeholders_in_request_bodies() {
+        assert!(!body_contains_secret_placeholder(None));
+        assert!(!body_contains_secret_placeholder(Some(b"grant_type=client_credentials")));
+        assert!(body_contains_secret_placeholder(Some(b"refresh_token={{secret:slack_refresh_token}}")));
+        assert!(!body_contains_secret_placeholder(Some(b"\xFF{{secret:refresh_token}}")));
     }
 }
 
@@ -4690,6 +4898,31 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
         let client = self.invocation.client.clone().unwrap_or_default();
         let fork = task.fork.as_ref().map(|f| (f.session_id.as_str(), Path::new(&f.cwd)));
         Ok(self.host.start_agent_task(&client, &task.provider, &task.prompt, fork).map_err(to_wit))
+    }
+    fn usage_limits(&mut self, provider: String) -> Fallible<Vec<bindings::openidea::plugin::agents::UsageLimit>> {
+        if let Err(e) = self.host.require_api("agents.usage-limits", 24) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require(Capability::AgentsLimits) {
+            return Ok(Err(e));
+        }
+        if provider.trim().is_empty() {
+            return Ok(Err(wit::Error::Invalid("provider must not be empty".into())));
+        }
+        Ok(self
+            .host
+            .agent_usage_limits(self.invocation.client.as_deref(), provider.trim())
+            .map(|limits| {
+                limits
+                    .into_iter()
+                    .map(|limit| bindings::openidea::plugin::agents::UsageLimit {
+                        window: limit.window,
+                        used_percent: limit.used_percent,
+                        resets_ms: limit.resets_ms,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
     }
 }
 

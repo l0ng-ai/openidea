@@ -755,6 +755,13 @@ const GUTTER_OPTIONS: ReadonlyArray<{ id: string; label: string; icon?: IconName
     keywords: ["Implementing and overriding", "super method", "overrides", "implements"],
   },
   { id: "colors", label: "Color preview", keywords: ["color", "swatch", "colour"] },
+  {
+    id: "springRequests",
+    label: "Spring request mappings",
+    icon: "file-http",
+    keywords: ["Spring", "HTTP", "API"],
+  },
+  { id: "recursion", label: "Recursive call", icon: "gutter-recursive", keywords: ["recursion", "recursive"] },
 ];
 
 const GUTTER = editorPage({

@@ -3,13 +3,15 @@
  * active file — the file's tests for test files, the matching run target or a
  * direct interpreter invocation for main files. Best effort, IDEA-style.
  */
+import { useBuildModel } from "@/platform/buildModel";
 import type { RunConfig } from "@/platform/ipc";
 import { validateLanguages, type PythonTestRunner } from "@/platform/languageSettings";
 import { isAbsolutePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { jvmModuleDir } from "@/platform/javaLaunch";
 import { djangoLabel, djangoTestsOf, hasDjangoTests } from "./djangoTypes";
-import { inGradleModule } from "./gradleModuleTests";
+import { androidFileTest, inGradleModule } from "./gradleModuleTests";
+import { pythonTargets } from "./pythonTargets";
 import { systemPython } from "./pythonTypes";
 import { cypressSelection, isCypressComponentSpec } from "./testing/cypress";
 import { phpunitArgs } from "./testing/phpunit";
@@ -26,10 +28,19 @@ import { csharpTargets } from "./csharpTargets";
 export type FileRole = "test" | "main" | "script" | null;
 
 /** `django`: a Django project, whose default test module is `tests.py` (elsewhere a script). */
-export function fileRole(relPath: string, content?: string, windows = isWindows(), django = false): FileRole {
+export function fileRole(
+  relPath: string,
+  content?: string,
+  windows = isWindows(),
+  django = false,
+  cargoRoots: readonly string[] = [],
+): FileRole {
   if (/\.cs$/i.test(relPath) && content && csharpTargets(content).some((target) => target.kind === "test"))
     return "test";
   const name = relPath.split("/").pop() ?? relPath;
+  // Only fall back to Python naming conventions when the source is unavailable.
+  if (name.endsWith(".py") && content !== undefined)
+    return pythonTargets(content.split("\n")).some((t) => t.kind !== "main") ? "test" : "script";
   // A JVM class with a `main` is a runnable program even when its name looks like
   // a test's (`Test.java`): content decides before the test-name pattern does.
   if (/\.(kt|java)$/.test(name) && content !== undefined && /\bfun\s+main\s*\(|static\s+void\s+main\s*\(/.test(content))
@@ -50,7 +61,37 @@ export function fileRole(relPath: string, content?: string, windows = isWindows(
   if (/\.go$/.test(name) && content !== undefined && /^\s*package\s+main\b/m.test(content)) return "main";
   if (/\.(py|rb|sh|bash|zsh|[cm]?js|ts)$/.test(name)) return "script";
   if (windows && /\.(bat|cmd)$/i.test(name)) return "script";
-  return null;
+  const target = cargoDirTarget(relPath, cargoRoots);
+  return target?.kind === "test" ? "test" : target?.kind === "bin" ? "main" : null;
+}
+
+const SINGLE_FILE_TARGET = /(^|\/)(src\/main|src\/bin\/[^/]+|examples\/[^/]+|tests\/[^/]+)\.rs$/;
+
+/**
+ * Cargo's `src/bin/<name>/main.rs`, `examples/<name>/main.rs` or `tests/<name>/main.rs` target, at the root of
+ * the innermost package of `roots` holding the file; none where that package is unknown.
+ */
+export function cargoDirTarget(
+  relPath: string,
+  roots: readonly string[],
+): { kind: "bin" | "example" | "test"; name: string } | undefined {
+  const root = roots
+    .filter((r) => r === "" || relPath.startsWith(`${r}/`))
+    .reduce<string | undefined>((a, r) => (a === undefined || r.length > a.length ? r : a), undefined);
+  // Paths main's single-file forms already classify keep that.
+  if (root === undefined || SINGLE_FILE_TARGET.test(relPath)) return undefined;
+  const m = /^(src\/bin|examples|tests)\/([^/]+)\/main\.rs$/.exec(root ? relPath.slice(root.length + 1) : relPath);
+  if (!m) return undefined;
+  return { kind: m[1] === "src/bin" ? "bin" : m[1] === "examples" ? "example" : "test", name: m[2]! };
+}
+
+/**
+ * Directories of the detected Cargo packages, relative to the project root. A workspace root counts only when
+ * it is a package too (it has a `cargo test -p` configuration of its own).
+ */
+export function cargoRoots(configs: readonly RunConfig[]): string[] {
+  const cargo = configs.filter((c) => c.kind === "cargo" && c.detected && !c.args.includes("--workspace"));
+  return [...new Set(cargo.map(configScope))];
 }
 
 const dirOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
@@ -66,7 +107,9 @@ function testKinds(relPath: string): string[] {
   if (/(^|\/)test_[^/]*\.rb$|_test\.rb$/.test(relPath)) return ["rake", "rspec", "ruby"];
   if (/\.go$/.test(relPath)) return ["go"];
   if (/\.rs$/.test(relPath)) return ["cargo"];
-  if (/\.(kt|java|scala|groovy)$/.test(relPath)) return ["gradle", "maven"];
+  if (/\.(kt|java|groovy)$/.test(relPath)) return ["gradle", "maven"];
+  // sbt first: it is Scala's build tool, and its test configurations know the subproject.
+  if (/\.scala$/.test(relPath)) return ["sbt", "gradle", "maven"];
   return [];
 }
 
@@ -182,7 +225,7 @@ function implicitPythonRunner(content: string): "pytest" | "unittest" {
 }
 
 /**
- * PyCharm runs a `test_*.py` file even when the project declares no test setup: `python -m pytest`
+ * Run a Python test module even when the project declares no test setup: `python -m pytest`
  * (or `python -m unittest`, by `implicitPythonRunner`), with the project's interpreter when
  * detected. The "Edit configuration templates…" › pytest values win over both the interpreter and
  * the runner arguments, like a template a new config inherits.
@@ -368,22 +411,57 @@ export function testConfigFor(
     }
     case "gradle": {
       // Class and method runs narrow this file configuration, so they inherit its subproject task.
-      const module = inGradleModule(base, jvmModuleDir(relPath, configs), relPath);
+      const dir = jvmModuleDir(relPath, configs);
+      const android = androidFileTest(base, dir, relPath, content);
+      if (android !== undefined) return android && derived(android, relPath, {});
+      const module = inGradleModule(base, dir, relPath);
       return derived(module, relPath, { args: [...module.args, "--tests", `*${stem(relPath)}`] });
     }
     case "maven":
       return derived(base, relPath, { args: withMavenTests(base.args, stem(relPath)) });
+    case "sbt": {
+      // sbt takes one complete command per argument. A separate "testOnly" runs everything.
+      const task = /^(?:([\w.-]+)\/)?test$/.exec(base.args.at(-1) ?? "");
+      if (!task || !/^[\w$.-]+$/.test(stem(relPath))) return null;
+      const build = useBuildModel.getState().model?.sbt?.find((b) => b.dir === configScope(base));
+      const owner = build?.projects
+        .filter((p) => !p.root && p.dir && file.startsWith(p.dir + "/"))
+        .sort((a, b) => b.dir.length - a.dir.length)[0];
+      if (owner && task[1] && task[1] !== owner.id) return null;
+      const id = owner?.id ?? task[1];
+      if (id && !/^[\w.-]+$/.test(id)) return null;
+      const scope = id ? `${id}/` : "";
+      return derived(base, relPath, {
+        args: [...base.args.slice(0, -1), `${scope}testOnly *${stem(relPath)}`],
+        command: build?.command ?? base.command,
+      });
+    }
   }
   return base;
 }
 
-function mainConfigFor(relPath: string, configs: RunConfig[]): RunConfig | null {
+export function mainConfigFor(relPath: string, configs: RunConfig[]): RunConfig | null {
   if (relPath.endsWith(".rs")) {
     const bin = /src\/bin\/([^/]+)\.rs$/.exec(relPath)?.[1];
     const runs = allClosest(
       configs.filter((c) => c.kind === "cargo" && c.args[0] === "run"),
       relPath,
     );
+    const dir = cargoDirTarget(relPath, cargoRoots(configs));
+    if (dir?.kind === "bin") {
+      // Only the binary's own configuration in its own package: another one would run a different program.
+      const own = (c: RunConfig) => {
+        const cargoArgs = c.args.includes("--") ? c.args.slice(0, c.args.indexOf("--")) : c.args;
+        // The id counts only while the arguments name no target: an edited configuration keeps its id.
+        const targeted = cargoArgs.some((a) => /^--(?:bin|example)(?:=|$)/.test(a));
+        return (
+          cargoDirTarget(relPath, [configScope(c)])?.name === dir.name &&
+          ((!targeted && [`cargo:run:${dir.name}`, `cargo:run:${dir.name}:${configScope(c)}`].includes(c.id)) ||
+            cargoArgs.some((a, i) => a === `--bin=${dir.name}` || (a === dir.name && cargoArgs[i - 1] === "--bin")))
+        );
+      };
+      return runs.find(own) ?? null;
+    }
     const byBin = bin ? runs.find((c) => c.id === `cargo:run:${bin}` || c.args.includes(bin)) : undefined;
     return byBin ?? runs[0] ?? null;
   }
@@ -523,7 +601,7 @@ export function contextConfig(
   content?: string,
   windows = isWindows(),
 ): RunConfig | null {
-  const role = fileRole(relPath, content, windows, hasDjangoTests(configs));
+  const role = fileRole(relPath, content, windows, hasDjangoTests(configs), cargoRoots(configs));
   if (role === "test") return testConfigFor(relPath, configs, undefined, content);
   if (role === "main") return mainConfigFor(relPath, configs) ?? scriptConfigFor(relPath, configs, windows, content);
   if (role === "script") return scriptConfigFor(relPath, configs, windows, content);

@@ -197,7 +197,7 @@ describe("Python overridden methods (usages through a base)", () => {
 });
 
 describe("the project's subclass map", () => {
-  it("reads the deciding imports in one batch and looks up only modules that can name a class", async () => {
+  it("reads the deciding imports in one batch and checks for re-exported names", async () => {
     const graph = [
       cls("/p/a.py", 0, "Base"),
       cls("/p/b.py", 0, "Base"),
@@ -224,8 +224,8 @@ describe("the project's subclass map", () => {
     });
     const map = await subclassMap(index);
     expect(reads).toEqual([["/p/c.py", "/p/d.py", "/p/e.py"]]);
-    // pydantic's BaseModel is no class of the project: its module is never looked up.
-    expect(lookups.sort()).toEqual([".a", ".b"]);
+    // Even a name absent from the graph could be a re-export alias.
+    expect(lookups.sort()).toEqual([".a", ".b", "pydantic"]);
     expect(map.get("/p/a.py:0:6")?.map((c) => c.name)).toEqual(["Child"]);
     expect(map.get("/p/b.py:0:6")?.map((c) => c.name)).toEqual(["Other"]);
   });

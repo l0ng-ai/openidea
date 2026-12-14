@@ -11,11 +11,12 @@ afterEach(() => {
   usePlatform.setState(savedPlatform);
   useSettingsDialog.setState(savedDialog);
 });
-const option = BEHAVIOR_PAGES.find((p) => p.id === "appearance")!
-  .sections!.find((s) => s.title === "UI Options")!
-  .options.find((o) => o.kind === "custom" && o.label === "Main menu")!;
-if (option.kind !== "custom") throw new Error("UI Options missing");
-const MainMenuStyleRow = option.component;
+const uiOptions = BEHAVIOR_PAGES.find((p) => p.id === "appearance")!.sections!.find((s) => s.title === "UI Options")!;
+const styleOption = uiOptions.options.find((o) => o.kind === "custom" && o.label === "Main menu");
+const gridOption = uiOptions.options.find((o) => o.kind === "custom" && o.label === "Compact mode");
+if (styleOption?.kind !== "custom" || gridOption?.kind !== "custom") throw new Error("UI Options missing");
+const MainMenuStyleRow = styleOption.component;
+const UiOptionsGrid = gridOption.component;
 
 describe("Main menu appearance setting", () => {
   it.each(["windows", "linux"])("offers both styles on a frameless %s title bar", async (os) => {
@@ -43,5 +44,26 @@ describe("Main menu appearance setting", () => {
     expect(validateAppearanceExtras({ mainMenuStyle: "unknown" }).mainMenuStyle).toBe("hamburger");
     expect(validateAppearanceExtras({ mainMenuStyle: "merged" }).mainMenuStyle).toBe("merged");
     expect(validateAppearanceExtras({ mainMenuStyle: "toolbar" }).mainMenuStyle).toBe("toolbar");
+  });
+
+  it.each([
+    ["windows", true],
+    ["linux", true],
+    ["windows", false],
+    ["linux", false],
+  ] as const)("allows turning off the default-on mnemonics on %s (frameless %s)", (os, framelessTitleBar) => {
+    usePlatform.setState({ os, framelessTitleBar });
+    render(<UiOptionsGrid />);
+    const toggle = screen.getByRole("checkbox", { name: "Enable mnemonics in menu" });
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(toggle).not.toBeChecked();
+    expect(useSettingsDialog.getState().staged["global|appearance.menuMnemonics"]?.value).toBe(false);
+  });
+
+  it("hides the mnemonic toggle on macOS", () => {
+    usePlatform.setState({ os: "macos", framelessTitleBar: false });
+    render(<UiOptionsGrid />);
+    expect(screen.queryByRole("checkbox", { name: "Enable mnemonics in menu" })).toBeNull();
   });
 });

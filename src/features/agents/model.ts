@@ -1,4 +1,5 @@
 /** Pure helpers: task grouping, entry updates, labels. */
+import { firstTurn } from "./historyPage";
 import type {
   AgentEntry,
   AgentStatus,
@@ -393,8 +394,9 @@ export function recoveryDividerLabel(reason: InterruptionReason): string {
 /** Index of each turn-starting message in `entries`: its turn's number (messages steered into a running turn don't start one). */
 export function turnNumbers(entries: AgentEntry[]): Map<number, number> {
   const out = new Map<number, number>();
+  const offset = firstTurn(entries);
   entries.forEach((e, i) => {
-    if (e.type === "user" && !e.steered) out.set(i, out.size);
+    if (e.type === "user" && !e.steered) out.set(i, offset + out.size);
   });
   return out;
 }
@@ -430,7 +432,7 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   const out = new Map<number, ReplyTurn>();
   let current: ReplyTurn | null = null;
   let previous: number | null = null;
-  let turn = 0;
+  let turn = firstTurn(entries);
   entries.forEach((entry, i) => {
     if (entry.type === "user") {
       if (!entry.steered) {
@@ -446,7 +448,11 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   return out;
 }
 
-type ForkTask = Pick<AgentTask, "status" | "capabilities">;
+type ForkTask = Pick<AgentTask, "status" | "capabilities" | "expiredCheckpoints">;
+
+export function fileCheckpointExpired(task: Pick<AgentTask, "expiredCheckpoints">, turn: number): boolean {
+  return turn < (task.expiredCheckpoints?.turns ?? 0);
+}
 
 /** Whether the task can be copied now: while a turn runs, the copy drops it, which needs rollback. */
 export function canForkTask(task: ForkTask): boolean {
@@ -472,6 +478,7 @@ export function replyOperations(task: ForkTask, reply: ReplyTurn | undefined, tu
       idle &&
       latest &&
       rollback &&
+      !fileCheckpointExpired(task, reply.turn) &&
       !reply.steered &&
       !!reply.prompt.text.trim() &&
       reply.prompt.attachments.length === (reply.prompt.images?.length ?? 0),

@@ -131,3 +131,7 @@
     outline: 2px solid Highlight;
   }
 }
+
+:global(:root[data-form-factor="phone"]) .searchInput {
+  font-size: 16px;
+}

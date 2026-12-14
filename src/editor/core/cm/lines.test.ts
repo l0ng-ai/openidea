@@ -37,6 +37,19 @@ describe("Sort Lines / Reverse Lines", () => {
     expect(apply(doc, sel, sortLinesSpec)).toBe("z\na\nb\nc\ny");
   });
 
+  it.each([
+    ["Sort Lines", sortLinesSpec],
+    ["Reverse Lines", reverseLinesSpec],
+  ] as const)("%s keeps a backward selection across reordered lines", (_, reorder) => {
+    const doc = "top\nccc\naaa\nend";
+    const state = EditorState.create({ doc, selection: EditorSelection.single(9, 4) });
+    const next = state.update(reorder(state)!).state;
+    expect(next.doc.toString()).toBe("top\naaa\nccc\nend");
+    expect(next.selection.main.anchor).toBe(11);
+    expect(next.selection.main.head).toBe(4);
+    expect(next.update(reverseLinesSpec(next)!).state.doc.toString()).toBe(doc);
+  });
+
   it("handles several selections independently", () => {
     const doc = "b\na\n--\nd\nc";
     const sel = EditorSelection.create([EditorSelection.range(0, 3), EditorSelection.range(7, 10)]);

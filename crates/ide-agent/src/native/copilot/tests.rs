@@ -116,12 +116,12 @@ fn sample_price_units() -> Value {
 }
 
 #[test]
-fn a_turnless_event_is_autonomous() {
-    assert_eq!(super::autonomous_state("assistant.turn_start", false), Some("running"));
-    assert_eq!(super::autonomous_state("assistant.idle", false), Some("idle"));
-    assert_eq!(super::autonomous_state("session.idle", false), Some("idle"));
-    assert_eq!(super::autonomous_state("assistant.turn_start", true), None);
-    assert_eq!(super::autonomous_state("assistant.message_delta", false), None);
+fn main_loop_state_tracks_starts_and_terminal_events() {
+    assert_eq!(super::main_loop_state("assistant.turn_start"), Some("running"));
+    for event in ["assistant.idle", "session.idle", "session.error", "session.autopilot_stopped"] {
+        assert_eq!(super::main_loop_state(event), Some("idle"));
+    }
+    assert_eq!(super::main_loop_state("assistant.message_delta"), None);
 }
 
 #[test]
@@ -867,7 +867,7 @@ async fn shim_forwards_disabled_mcp_servers_on_create_and_resume() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_ends_a_turn_left_running_only_by_background_shells() {
+async fn stop_spares_background_shells_but_aborts_an_autonomous_turn() {
     let server =
         Arc::new(FakeCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()), background_shell: true });
     let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
@@ -928,6 +928,38 @@ async fn stop_ends_a_turn_left_running_only_by_background_shells() {
     let res = tokio::time::timeout(Duration::from_secs(5), turn).await.unwrap().unwrap().unwrap();
     assert_eq!(res["stopReason"], "cancelled");
     assert!(!server.calls.lock().iter().any(|(m, _)| m == "session.abort"));
+
+    // When the shell wakes the main loop, there is no prompt left to cancel.
+    let peer = server.peer.get().unwrap();
+    let event = |kind: &str| {
+        peer.notify("session.event", copilot_event("cop-sess-1", json!({"type": kind, "data": {}}))).unwrap();
+    };
+    let wait = async |state: &str| {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !updates
+                .0
+                .lock()
+                .iter()
+                .any(|u| u["sessionUpdate"] == crate::SESSION_STATE_UPDATE && u["state"] == state)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    event("assistant.turn_start");
+    wait("running").await;
+    client.notify("session/cancel", json!({ "sessionId": "cop-sess-1" })).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !server.calls.lock().iter().any(|(m, p)| m == "session.abort" && p["sessionId"] == "cop-sess-1") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Stop must abort the autonomous turn");
+    event("session.idle");
+    wait("idle").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1648,6 +1680,7 @@ async fn discover_timeout_and_transient_network_errors_never_request_sticky_acp_
             managed_cli: None,
             args: vec!["--headless".into(), "--no-auto-update".into(), "--stdio".into()],
             additional_args_len: 0,
+            service: None,
             env: Vec::new(),
             login_hint: String::new(),
             source: crate::AgentSource::Builtin,
@@ -1748,4 +1781,70 @@ while True:
         .err()
         .expect("expected transient network error");
     assert_eq!(err.acp_fallback, super::AcpFallback::None);
+}
+
+#[test]
+fn copilot_task_subagents_get_a_card_with_their_task_answer_and_outcome() {
+    use crate::conversation::Conversation;
+    use crate::model::{AgentEntry, AgentSubagentStatus};
+    let mut tr = EventTranslator::default();
+    let mut conversation = Conversation::default();
+    let mut apply = |tr: &mut EventTranslator, event: Value, now: f64| {
+        for (session, update) in tr.translate("s1", &event, None).updates {
+            conversation.apply(Some(session.as_str()), &update, now);
+        }
+    };
+    let start = |call: &str, name: &str| {
+        json!({ "type": "tool.execution_start", "data": { "toolName": "task", "toolCallId": call,
+            "arguments": { "name": name, "description": "Find the parser", "prompt": "Look for it" } } })
+    };
+    apply(&mut tr, start("c1", "explore"), 1.0);
+    apply(
+        &mut tr,
+        json!({ "type": "subagent.started", "data": { "toolCallId": "c1", "agentDisplayName": "Explore" } }),
+        2.0,
+    );
+    apply(&mut tr, start("c2", "build"), 3.0);
+    apply(
+        &mut tr,
+        json!({ "type": "tool.execution_complete", "data": { "toolCallId": "c1", "success": true,
+            "result": { "content": "In parser.rs" } } }),
+        4.0,
+    );
+    apply(
+        &mut tr,
+        json!({ "type": "subagent.failed", "data": { "toolCallId": "c2", "error": "model unavailable" } }),
+        5.0,
+    );
+
+    let cards: Vec<_> = conversation
+        .main
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            AgentEntry::Subagent { title, status, error, prompt, reply, .. } => {
+                Some((title.clone(), *status, error.clone(), prompt.clone(), reply.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cards,
+        vec![
+            (
+                Some("Explore".into()),
+                AgentSubagentStatus::Done,
+                None,
+                Some("Look for it".into()),
+                Some("In parser.rs".into())
+            ),
+            (
+                Some("build".into()),
+                AgentSubagentStatus::Failed,
+                Some("model unavailable".into()),
+                Some("Look for it".into()),
+                None
+            ),
+        ]
+    );
 }

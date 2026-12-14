@@ -503,6 +503,13 @@
 .quickToggleRow .quickLabel {
   padding: 0;
 }
+.quickDetail {
+  display: block;
+  margin-top: 2px;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  font-weight: 400;
+}
 .modelEffortPopup [role="option"] .modelRowConfigure {
   opacity: 0;
 }
@@ -756,8 +763,7 @@
   font-size: var(--fs-tiny, 11px);
 }
 
-.phoneModel,
-.phoneAccess {
+.phoneModel {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -767,22 +773,13 @@
   border-radius: var(--radius-control);
   font-size: var(--fs-ui);
 }
-.phoneModel > span,
-.phoneAccess > span {
+.phoneModel > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.phoneModel svg,
-.phoneAccess svg {
+.phoneModel svg {
   flex: none;
-}
-.toolbar > .phoneAccess {
-  margin-inline-start: auto;
-  color: var(--fg-secondary);
-  font-size: var(--fs-small);
-  flex-shrink: 0;
-  max-width: 45%;
 }
 .phoneSettings {
   padding: 0 var(--space-4) var(--space-2);
@@ -822,6 +819,9 @@
   width: 14px;
   height: 14px;
   color: var(--fg-muted);
+}
+:global(:root[data-form-factor="phone"]) .field :global(.cm-editor) {
+  font-size: max(var(--fs-input-large), var(--agent-fs-ui, var(--fs-ui)));
 }
 :global(:root[data-form-factor="phone"]) .bar {
   padding: 0 var(--space-1) var(--space-1);

@@ -16,6 +16,13 @@ import { tildify } from "../languages/components";
 import { validateSettings } from "../model/schema";
 
 describe("languages settings", () => {
+  it("refreshes Unity by default for existing settings and keeps an explicit opt-out", () => {
+    expect(validateSettings({ languages: { swift: { xcode: "" } } }).languages.unity.refreshOnSave).toBe(true);
+    expect(validateSettings({ languages: { unity: { refreshOnSave: false } } }).languages.unity.refreshOnSave).toBe(
+      false,
+    );
+  });
+
   it("defaults and normalises malformed values", () => {
     expect(validateLanguages(undefined)).toEqual(DEFAULT_LANGUAGES);
     expect(validateLanguages({ pluginFormatters: { sql: "example.formatter", text: 42 } }).pluginFormatters).toEqual({
@@ -57,6 +64,7 @@ describe("languages settings", () => {
       userSettings: "",
       toolchains: "",
       localRepository: "",
+      autoDiscover: true,
       unlinkedProjects: [],
       linkedProjects: [],
       daemon: false,
@@ -70,6 +78,7 @@ describe("languages settings", () => {
       runTestsUsing: "ide",
     });
     expect(validateSettings({}).languages).toEqual(DEFAULT_LANGUAGES);
+    expect(validateLanguages({ java: { maven: { autoDiscover: false } } }).java.maven.autoDiscover).toBe(false);
     expect(validateLanguages({ java: { maven: { threads: 4 } } }).java.maven.threads).toBe("");
   });
 
@@ -144,11 +153,21 @@ describe("languages settings", () => {
       includePaths: [],
       stubs: [],
       phpstanConfig: "",
+      pintConfig: "",
+      formatter: "auto",
     });
     expect(validateLanguages({ php: { phpstanConfig: " build/phpstan.neon " } }).php.phpstanConfig).toBe(
       "build/phpstan.neon",
     );
     expect(validateLanguages({ php: { phpstanConfig: 3 } }).php.phpstanConfig).toBe("");
+    expect(validateLanguages({ php: { pintConfig: " build/pint.json " } }).php.pintConfig).toBe("build/pint.json");
+    expect(validateLanguages({ php: { pintConfig: 3 } }).php.pintConfig).toBe("");
+    for (const formatter of ["auto", "phpCsFixer", "pint", "languageServer"]) {
+      expect(validateLanguages({ php: { formatter } }).php.formatter).toBe(formatter);
+    }
+    for (const formatter of ["tidy", "Pint", 1, null]) {
+      expect(validateLanguages({ php: { formatter } }).php.formatter).toBe("auto");
+    }
     const lists = validateLanguages({ php: { includePaths: [" ../platform ", "", 3, "../platform"], stubs: "redis" } });
     expect(lists.php.includePaths).toEqual(["../platform"]);
     expect(lists.php.stubs).toEqual([]);
@@ -430,6 +449,7 @@ describe("language pages", () => {
       "Rust",
       "Swift",
       "TypeScript",
+      "Unity",
       "Zig",
     ]);
   });

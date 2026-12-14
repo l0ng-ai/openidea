@@ -15,6 +15,8 @@ const files: Record<string, string> = {
     'describe("cart", () => {\n  it("adds", () => {});\n  context("totals", () => {\n    it("adds", () => {});\n  });\n});',
 };
 const symbols = vi.hoisted(() => ({ list: [] as unknown[] }));
+/** The files read to look for a package declaration. */
+const reads = vi.hoisted(() => [] as string[]);
 
 vi.mock("@/platform/ipc", () => ({
   isTauri: () => true,
@@ -28,7 +30,10 @@ vi.mock("@/platform/ipc", () => ({
         : Object.keys(files)
             .filter((path) => path.slice(0, path.lastIndexOf("/")) === dir)
             .map((path) => ({ name: path.split("/").pop(), kind: "file" })),
-    fsReadText: async (path: string) => files[path] ?? "",
+    fsReadText: async (path: string) => {
+      reads.push(path);
+      return files[path] ?? "";
+    },
     findFilesNamed: async (name: string) => Object.keys(files).filter((p) => p.endsWith(`/${name}`)),
     indexStatus: async () => ({ files: Object.keys(files).length }),
     findFiles: async (name: string, limit: number) =>
@@ -56,6 +61,10 @@ describe("JVM frame candidates", () => {
     const moved = "/p/app/src/main/kotlin/Config.kt";
     files[free] = files[paid] = "package com.acme.flavor\nobject Config";
     files[moved] = "package com.acme.moved\nobject Config";
+    const header = "/p/core/src/main/kotlin/Config.kt";
+    files[header] = "// Sources: src/main/*.kt\npackage com.acme.header\n/** Configuration. */\nobject Config";
+    const commented = "/p/lib/src/main/kotlin/Config.kt";
+    files[commented] = "/*\npackage com.acme.flavor\n*/\n// package com.acme.flavor\npackage org.other\nobject Config";
     try {
       expect((await nameCandidates(jvmFrameTarget("com.acme.flavor.Config", "Config.kt", 9))).sort()).toEqual([
         free,
@@ -63,12 +72,29 @@ describe("JVM frame candidates", () => {
       ]);
       // Not under its package directory: the declared package decides.
       expect(await nameCandidates(jvmFrameTarget("com.acme.moved.Config", "Config.kt", 9))).toEqual([moved]);
+      // Under its package directory in one source set, outside it in another: both, path first.
+      const paidFlat = "/p/app/src/paid/kotlin/Config.kt";
+      files[paidFlat] = "package com.acme.flavor\nobject Config";
+      delete files[paid];
+      try {
+        expect(await nameCandidates(jvmFrameTarget("com.acme.flavor.Config", "Config.kt", 9))).toEqual([
+          free,
+          paidFlat,
+        ]);
+      } finally {
+        delete files[paidFlat];
+        files[paid] = files[free];
+      }
+      // A `/*` inside a line comment does not hide the package line after it.
+      expect(await nameCandidates(jvmFrameTarget("com.acme.header.Config", "Config.kt", 9))).toEqual([header]);
       // A framework class the project does not have.
       expect(await nameCandidates(jvmFrameTarget("android.app.Activity", "Activity.java", 1))).toEqual([]);
     } finally {
       delete files[free];
       delete files[paid];
       delete files[moved];
+      delete files[commented];
+      delete files[header];
     }
   });
 });
@@ -93,7 +119,7 @@ describe("Django test modules without a reported file", () => {
     files["/p/other/shop/tests.py"] = files[source]!;
     try {
       expect(await resolveTarget(at("shop.tests"), "/p/website")).toBe(source);
-      expect(await declarationLine(source, at("shop.tests").test, true)).toBe(4);
+      expect(await declarationLine(source, at("shop.tests").test)).toBe(4);
       expect(await resolveTarget(at("shop.tests"), "/p")).toBeNull();
       expect(await resolveTarget(at("missing.tests"), "/p/website")).toBeNull();
     } finally {
@@ -108,7 +134,7 @@ describe("Django test modules without a reported file", () => {
     files[source] = "class ProductPagesTests(SimpleTestCase):\n    def test_detail(self):\n        pass";
     try {
       expect(await resolveTarget(at("shop.tests"), "/p")).toBe(source);
-      expect(await declarationLine(source, at("shop.tests").test, true)).toBe(2);
+      expect(await declarationLine(source, at("shop.tests").test)).toBe(2);
     } finally {
       delete files[source];
     }
@@ -170,7 +196,10 @@ describe("JVM stack frame resolution", () => {
       },
     ];
     try {
+      reads.length = 0;
       expect(await resolveTarget(jvmFrameTarget("com.example.AService", `AService.${ext}`, 52), "/p")).toBe(source);
+      // The file is in its package directory: the others aren't read.
+      expect(reads).toEqual([]);
     } finally {
       for (const path of [...otherPaths, source]) delete files[path];
     }

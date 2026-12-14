@@ -1,14 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { render } from "@testing-library/react";
 import { createElement } from "react";
 import { Dialog } from "@/ui/Dialog";
+import { createMemoryBackend } from "@/editor/core/backend";
+import { EditorController, useTabs } from "@/editor/core/controller";
+import { initialTabsState } from "@/editor/core/model/tabs";
 import * as ipc from "@/platform/ipc";
 import * as keymap from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { disableRemote, enableRemote } from "@/platform/remote";
 import * as services from "@/workbench/contributions";
 import type { MessageRequest as PromptRequest } from "@/workbench/messages";
-import { installCloseGuard, quitApp, type CloseDeps } from "../closeGuard";
+import { confirmLeave, installCloseGuard, quitApp, type CloseDeps } from "../closeGuard";
 
 const native = vi.hoisted(() => ({
   close: undefined as ((event: { preventDefault: () => void }) => Promise<void>) | undefined,
@@ -93,6 +96,115 @@ async function close(general: Record<string, unknown>, lightEdit = false, welcom
   await native.close!({ preventDefault });
   return preventDefault;
 }
+
+describe("Save All leaves a named document dirty", () => {
+  async function editReadOnlyFile() {
+    useProject.setState({ project: { root: "/project", name: "project" }, lightEdit: false } as never);
+    const path = "/project/note.txt";
+    const backend = createMemoryBackend({ [path]: "original\n" });
+    const ctrl = new EditorController(backend);
+    ctrl.start();
+    onTestFinished(() => {
+      ctrl.stop();
+      useTabs.setState(initialTabsState(), true);
+    });
+    await ctrl.openFile(path, { focus: false });
+    const tabs = useTabs.getState();
+    const slot = ctrl.slotFor(tabs.panes[tabs.activePane]!.active!)!;
+    slot.dispatchLocal({ changes: { from: 0, insert: "edited " }, userEvent: "input.type" });
+    await slot.model.sync.whenIdle();
+    slot.model.setReadOnly(true);
+    const saveAll = vi.fn((opts?: { skipUntitled?: boolean }) => ctrl.saveAll(opts));
+    vi.mocked(services.maybeEditorService).mockReturnValue({
+      saveAll,
+      dirtyDocumentIds: () => (slot.model.getMeta().dirty ? [slot.model.doc] : []),
+      forgetSavedTabs: forget,
+    } as never);
+    deps.saveAll = saveAll;
+    deps.prepareClose = () => ctrl.prepareClose();
+    vi.mocked(deps.ask).mockResolvedValue({ button: "save", checked: false });
+    return { backend, path, slot, saveAll };
+  }
+
+  it.each([false, true])("prevents the native close and keeps the edit (quitting=%s)", async (quitting) => {
+    const { backend, path, slot, saveAll } = await editReadOnlyFile();
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+      quitting,
+      windows: 1,
+      hasDocumentWindows: false,
+      batch: quitting,
+    });
+    const prevented = await close({ closeWithoutWelcome: true, closeTabsWithWindow: true });
+    expect(saveAll).toHaveBeenCalledOnce();
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(quitting ? ipc.commands.appCancelQuit : ipc.commands.windowGroupCancelClose).toHaveBeenCalledOnce();
+    expect(ipc.commands.windowReadyToClose).not.toHaveBeenCalled();
+    expect(forget).not.toHaveBeenCalled();
+    expect(slot.currentState().doc.toString()).toBe("edited original\n");
+    expect(backend.files.get(path)).toBe("original\n");
+    expect(deps.onSaveFailed).toHaveBeenCalledWith(expect.objectContaining({ kind: "cancelled" }));
+  });
+
+  it.each([false, true])(
+    "prevents leaving the project until a retry saves the edit (saveConfirmed=%s)",
+    async (confirmed) => {
+      const { slot, saveAll, backend, path } = await editReadOnlyFile();
+      await expect(confirmLeave(deps, "project", false, confirmed)).resolves.toBe(false);
+      expect(saveAll).toHaveBeenCalledOnce();
+      expect(deps.ask).toHaveBeenCalledTimes(confirmed ? 0 : 1);
+      slot.model.setReadOnly(false);
+      await expect(confirmLeave(deps, "project", false, confirmed)).resolves.toBe(true);
+      expect(backend.files.get(path)).toBe("edited original\n");
+    },
+  );
+
+  it("keeps a draft across a project switch but still checks the named file", async () => {
+    const { slot, saveAll } = await editReadOnlyFile();
+    vi.mocked(services.maybeEditorService).mockReturnValue({
+      saveAll,
+      dirtyDocumentIds: () => (slot.model.getMeta().dirty ? [slot.model.doc, 42] : [42]),
+      untitledDirtyDocumentIds: () => [42],
+    } as never);
+    await expect(confirmLeave(deps)).resolves.toBe(false);
+    expect(saveAll).toHaveBeenCalledWith({ skipUntitled: true });
+    slot.model.setReadOnly(false);
+    await expect(confirmLeave(deps)).resolves.toBe(true);
+  });
+
+  it("keeps a newly dirty remote document until an explicit Don't Save", async () => {
+    enableRemote({
+      target: { kind: "ssh", config: "devbox" },
+      root: "/project",
+      host: "devbox",
+      os: "linux",
+      commands: [],
+    });
+    vi.mocked(ipc.onIdeEvent).mockRestore();
+    const release = vi.spyOn(ipc.commands, "docClose").mockResolvedValue({ status: "ok", data: null });
+    let dirty = [7];
+    vi.mocked(services.maybeEditorService).mockReturnValue({ dirtyDocumentIds: () => dirty } as never);
+    deps.saveAll = async () => {
+      dirty = [];
+      ipc.emitLocalIdeEvent({ type: "docDirty", doc: 18, dirty: true, version: 1 });
+    };
+    vi.mocked(deps.ask)
+      .mockResolvedValueOnce({ button: "save", checked: false })
+      .mockResolvedValueOnce({ button: "discard", checked: false });
+    try {
+      const prevented = await close({ closeRemoteWindow: "keep", closeWithoutWelcome: true });
+      expect(prevented).toHaveBeenCalledOnce();
+      expect(release).not.toHaveBeenCalled();
+      expect(ipc.commands.windowReadyToClose).not.toHaveBeenCalled();
+      const retry = vi.fn();
+      await native.close!({ preventDefault: retry });
+      expect(retry).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledExactlyOnceWith(18);
+      expect(ipc.commands.remoteStopBackend).not.toHaveBeenCalled();
+    } finally {
+      ipc.emitLocalIdeEvent({ type: "docDirty", doc: 18, dirty: false, version: 1 });
+    }
+  });
+});
 
 describe("native window close", () => {
   it.each([false, true])("keeps old sessions with missing settings (LightEdit=%s)", async (lightEdit) => {
@@ -214,6 +326,43 @@ describe("native window close", () => {
     expect(prevented).toHaveBeenCalledOnce();
     expect(forget).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "honors Don't Save after a persistent draft edit rejection (close window=%s)",
+    async (closeWindow) => {
+      useProject.setState({ project: { root: "/project", name: "project" }, lightEdit: false } as never);
+      const backend = createMemoryBackend({});
+      const edit = vi.spyOn(backend, "edit").mockRejectedValue(new Error("edit failed"));
+      const ctrl = new EditorController(backend);
+      ctrl.start();
+      try {
+        await ctrl.openUntitled({ focus: false });
+        const tabs = useTabs.getState();
+        const slot = ctrl.slotFor(tabs.panes[tabs.activePane]!.active!)!;
+        slot.dispatchLocal({ changes: { from: 0, insert: "pending draft" } });
+        await slot.model.sync.whenIdle();
+        expect(edit).toHaveBeenCalled();
+        expect(slot.model.sync.idle).toBe(false);
+        vi.mocked(services.maybeEditorService).mockReturnValue({
+          dirtyDocumentIds: () => (slot.model.getMeta().dirty ? [slot.model.doc] : []),
+        } as never);
+        deps.prepareClose = () => ctrl.prepareClose();
+        vi.mocked(deps.ask).mockResolvedValue({ button: "discard", checked: false });
+
+        const prevented = await close({ closeWithoutWelcome: closeWindow });
+
+        expect(deps.ask).toHaveBeenCalledOnce();
+        expect(deps.saveAll).not.toHaveBeenCalled();
+        expect(deps.onSaveFailed).not.toHaveBeenCalled();
+        expect(prevented).toHaveBeenCalledTimes(closeWindow ? 0 : 1);
+        expect(ipc.commands.windowReadyToClose).toHaveBeenCalledTimes(closeWindow ? 1 : 0);
+        expect(ipc.commands.closeProject).toHaveBeenCalledTimes(closeWindow ? 0 : 1);
+      } finally {
+        ctrl.stop();
+        useTabs.setState(initialTabsState(), true);
+      }
+    },
+  );
 
   it("stays open when an untitled buffer's Save As is cancelled", async () => {
     vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({

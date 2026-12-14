@@ -6,6 +6,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentEvent, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { conversationRows } from "./session/conversationRows";
 import { SessionEditor } from "./SessionEditor";
 import { SESSION_KIND, sessionKey } from "./model";
 import { connect, disconnect, useAgents } from "./store";
@@ -60,6 +61,10 @@ vi.mock("@/workbench/contributions", async (original) => ({
   toolWindowService: () => ({ show: vi.fn() }),
 }));
 // Counts renders of what the rows paint. The factories run before the imports bind, hence the dynamic import.
+vi.mock("./session/conversationRows", async (original) => {
+  const actual = await original<typeof import("./session/conversationRows")>();
+  return { ...actual, conversationRows: vi.fn(actual.conversationRows) };
+});
 vi.mock("./AgentReply", async (original) => {
   const { createElement } = await import("react");
   const actual = await original<typeof import("./AgentReply")>();
@@ -229,6 +234,33 @@ describe("streaming into a long conversation", () => {
       expect(harness.replies.get(text)).toBeGreaterThan(0);
     },
   );
+
+  it("keeps the row grouping across streamed chunks after 240 turns", async () => {
+    const { stream } = await openStreaming(240);
+    stream(1);
+    // The latest rail window is mounted, plus at most one 40-entry preload batch.
+    expect(screen.getByText("Question 218")).toBeInTheDocument();
+    expect(screen.queryByText("Question 200")).toBeNull();
+    vi.mocked(conversationRows).mockClear();
+    const text = stream(5);
+    expect(screen.getByText(text.trim())).toBeInTheDocument();
+    expect(conversationRows).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("moves the final reply actions when an empty reply starts receiving text", async () => {
+    const { stream, at } = await openStreaming(1);
+    stream(1);
+    send({ type: "entry", task: task.id, subagent: null, index: at + 1, entry: { type: "agent", text: "" } });
+    send({ type: "entry", task: task.id, subagent: null, index: at + 2, entry: user("Next?") });
+    const hasActions = (text: string) =>
+      within(screen.getByText(text).closest<HTMLElement>("[data-message]")!).queryByRole("button", {
+        name: "Copy Markdown",
+      });
+    expect(hasActions("word0")).toBeInTheDocument();
+    send({ type: "append", task: task.id, subagent: null, index: at + 1, from: 0, text: "Final" });
+    expect(hasActions("word0")).toBeNull();
+    expect(hasActions("Final")).toBeInTheDocument();
+  });
 
   it("still shows what a new turn changes in the turns above it", async () => {
     useProject.setState({ settings: { agents: { smoothText: false } } as never });

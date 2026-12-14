@@ -527,6 +527,7 @@ export const intellijMacos: Record<string, string[]> = {
   "db.revertSelected": ["Meta+Alt+Z"],
   "db.copyAggregationResult": ["Meta+Shift+C"],
   "db.exportData": [],
+  "db.goToRelatedRows": [],
   "db.editCell": [],
   "db.showToolWindow": [],
   "agents.newTask": ["Meta+Shift+I"],

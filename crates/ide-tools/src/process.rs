@@ -3,7 +3,7 @@
 
 use crate::InstallEvent;
 use ide_core::error::ErrorKind;
-use ide_core::output_encoding::decode_tool_output;
+use ide_core::output_encoding::{decode_console_tool_output, decode_tool_output};
 use ide_core::process::{kill_tree, own_group};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -157,7 +157,11 @@ pub fn run_npm_with_public_fallback(
 /// Like [`run_streamed`] but returns `(success, output, status text)` instead of failing on a non-zero exit.
 pub fn run_collect(mut cmd: Command, cancel: &CancellationToken, emit: Emit) -> IdeResult<(bool, String, String)> {
     emit(InstallEvent::Line { text: format!("$ {}", describe(&cmd)) });
-    own_group(ide_core::process::prepare(&mut cmd)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    ide_core::process::prepare_tool(&mut cmd, Some(cancel));
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    own_group(&mut cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run {}: {e}", describe(&cmd))))?;
     let (tx, rx) = mpsc::channel::<String>();
     let pipes: [Option<Box<dyn Read + Send>>; 2] = [
@@ -204,7 +208,7 @@ pub fn run_collect(mut cmd: Command, cancel: &CancellationToken, emit: Emit) -> 
 
 /// Runs `cmd` to completion within `timeout`; returns (success, stdout + stderr).
 pub fn run_quiet(mut cmd: Command, timeout: Duration) -> Option<(bool, String)> {
-    ide_core::process::prepare(&mut cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    ide_core::process::prepare_tool(&mut cmd, None).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let mut stderr = child.stderr.take()?;
@@ -931,7 +935,37 @@ pub(crate) fn run_input(
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> IdeResult<String> {
+    let run = collect_input(cmd, input, timeout, cancel)?;
+    if !run.status.success() {
+        let diagnostics = decode_console_tool_output(&run.stderr);
+        return Err(IdeError::invalid(if diagnostics.trim().is_empty() {
+            format!("Formatter exited with {}", run.status)
+        } else {
+            diagnostics
+        }));
+    }
+    run.written?;
+    String::from_utf8(run.stdout).map_err(|e| IdeError::invalid(e.to_string()))
+}
+
+/// What a [`collect_input`] run left: its exit status, its output, and whether all the input
+/// reached it (a tool that fails may exit before reading it).
+pub(crate) struct InputRun {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub written: std::io::Result<()>,
+}
+
+/// Runs `cmd` with `input` on stdin to its end within `timeout`, whatever its exit status.
+pub(crate) fn collect_input(
+    cmd: &mut Command,
+    input: &str,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> IdeResult<InputRun> {
     use std::io::Write;
+    ide_core::process::prepare_tool(cmd, Some(cancel));
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
@@ -992,19 +1026,9 @@ pub(crate) fn run_input(
         kill_tree(&mut child);
     }
     result?;
-    let output = output.unwrap()?;
-    let errors = errors.unwrap()?;
-    let status = status.unwrap();
-    if !status.success() {
-        let diagnostics: String = String::from_utf8_lossy(&errors).into_owned();
-        return Err(IdeError::invalid(if diagnostics.trim().is_empty() {
-            format!("Formatter exited with {status}")
-        } else {
-            diagnostics
-        }));
-    }
-    written.unwrap()?;
-    String::from_utf8(output).map_err(|e| IdeError::invalid(e.to_string()))
+    let stdout = output.unwrap()?;
+    let stderr = errors.unwrap()?;
+    Ok(InputRun { status: status.unwrap(), stdout, stderr, written: written.unwrap() })
 }
 
 #[cfg(test)]

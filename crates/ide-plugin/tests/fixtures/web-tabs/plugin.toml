@@ -1,7 +1,7 @@
 id = "test.web-tabs"
 name = "Web Tabs Test"
 version = "0.1.0"
-engines.openidea = "^1.23"
+engines.openidea = "^1.24"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 
@@ -22,12 +22,36 @@ id = "open-split"
 title = "Open Split Conversation"
 
 [[contributes.commands]]
+id = "open-split-left"
+title = "Open Split Left Conversation"
+
+[[contributes.commands]]
+id = "open-beside-right"
+title = "Open Beside Right Conversation"
+
+[[contributes.commands]]
+id = "open-icon"
+title = "Open Conversation With Icon"
+
+[[contributes.commands]]
+id = "open-raster"
+title = "Open Conversation With Raster Icon"
+
+[[contributes.commands]]
 id = "open-undeclared"
 title = "Open Undeclared Tab"
 
 [[contributes.commands]]
 id = "update"
 title = "Update Conversation"
+
+[[contributes.commands]]
+id = "update-icon"
+title = "Update Conversation Icon"
+
+[[contributes.commands]]
+id = "set-badge"
+title = "Set Conversation Badge"
 
 [[contributes.commands]]
 id = "close"

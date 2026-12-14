@@ -187,16 +187,30 @@ describe("Stream TurnRail", () => {
         onOpenSubagent={() => {}}
       />,
     );
-    // All 200 turns are listed in TurnRail even though background preloading stops before Turn 0.
+    // TurnRail shows a window of 24 ticks ending at the active (latest) turn and counts the rest.
     const nav = screen.getByRole("navigation", { name: "Conversation turns" });
-    const ticks = within(nav).getAllByRole("button");
-    expect(ticks).toHaveLength(200);
+    const ticks = () => within(nav).getAllByRole("button", { name: /^#\d+ / });
+    expect(ticks()).toHaveLength(24);
+    expect(ticks()[23]).toHaveAttribute("aria-label", "#200 Turn 199");
+    expect(ticks()[23]).toHaveAttribute("aria-current", "location");
+    expect(within(nav).getByRole("button", { name: "176 more above" })).toHaveTextContent("+176");
+    expect(within(nav).queryByRole("button", { name: /more below/ })).toBeNull();
     expect(screen.getByText("Answer 199")).toBeInTheDocument();
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(screen.queryByText("Turn 0")).toBeNull();
 
+    // "+N" pages the window up; the wheel scrolls it one tick per step.
+    fireEvent.click(within(nav).getByRole("button", { name: "176 more above" }));
+    expect(ticks()[0]).toHaveAttribute("aria-label", "#155 Turn 154");
+    expect(within(nav).getByRole("button", { name: "22 more below" })).toBeInTheDocument();
+    fireEvent.wheel(nav, { deltaY: 48 });
+    expect(ticks()[0]).toHaveAttribute("aria-label", "#157 Turn 156");
+    fireEvent.wheel(nav, { deltaY: -100000 });
+    expect(ticks()[0]).toHaveAttribute("aria-label", "#1 Turn 0");
+    expect(within(nav).queryByRole("button", { name: /more above/ })).toBeNull();
+
     // Clicking Turn #1 in TurnRail loads earlier history on demand so Turn 0 mounts and becomes reachable.
-    fireEvent.click(ticks[0]!);
+    fireEvent.click(ticks()[0]!);
     expect(await screen.findByText("Turn 0")).toBeInTheDocument();
   });
 });

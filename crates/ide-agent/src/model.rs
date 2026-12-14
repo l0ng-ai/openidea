@@ -152,6 +152,15 @@ pub struct AgentTaskBatch {
     pub label: Option<String>,
 }
 
+/// File copies removed by checkpoint retention. Turn indices are zero-based.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpiredCheckpoints {
+    pub baseline: bool,
+    /// The number of expired turns at the start of the conversation.
+    pub turns: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTask {
@@ -182,6 +191,10 @@ pub struct AgentTask {
     pub error: Option<String>,
     pub created_ms: f64,
     pub updated_ms: f64,
+    /// Which file rollback points were removed by checkpoint retention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub expired_checkpoints: Option<Box<ExpiredCheckpoints>>,
     /// The session's settings (model, mode, thinking effort…) as last reported, with the
     /// user's choices applied.
     pub config: Vec<AgentConfigOption>,
@@ -870,6 +883,29 @@ pub struct AgentProvider {
     pub source: AgentSource,
 }
 
+/// The installs of a built-in agent's CLI that its Executable setting offers, and how to
+/// sign in to the one it launches from a terminal.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentExecutables {
+    /// The managed install first, then the ones on `PATH` in `PATH` order.
+    pub installs: Vec<AgentExecutable>,
+    /// The executable used for sign-in. Environment values stay with the backend launch.
+    pub login_program: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentExecutable {
+    pub path: String,
+    /// `x.y.z` from `--version`; `None` when it did not answer.
+    pub version: Option<String>,
+    /// The copy OpenIDEA installed and updates.
+    pub managed: bool,
+    /// The one an empty setting (auto-detection) launches.
+    pub auto: bool,
+}
+
 /// Why the executable cannot be changed in built-in agent settings.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -975,6 +1011,10 @@ pub struct NewAgentTask {
     /// restart, and the agent keeps no session history of its own for it.
     #[serde(default)]
     pub ephemeral: bool,
+    /// Restrict this ephemeral task to rewriting a draft with a verified model and read-only mode.
+    #[serde(default)]
+    #[specta(optional)]
+    pub prompt_optimization: bool,
     /// Starts a swarm: the task becomes its coordinator.
     #[serde(default)]
     #[specta(optional)]
@@ -1097,10 +1137,29 @@ pub struct AgentModelCatalog {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTaskOrganization {
+    pub groups: Vec<AgentTaskGroup>,
+    pub group_of: BTreeMap<String, String>,
+    pub pinned: Vec<String>,
+    pub order: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AgentTaskGroup {
+    pub id: String,
+    pub name: String,
+}
+
 /// Streamed to the window that subscribed (`AgentManager::subscribe_as`).
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AgentEvent {
+    TaskOrganization {
+        revision: u32,
+        organization: Box<AgentTaskOrganization>,
+    },
     /// A task was created or its metadata changed.
     Task {
         task: Box<AgentTask>,

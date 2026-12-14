@@ -15,6 +15,8 @@ import {
 } from "@/platform/fileManager";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { ask, confirm, confirmChecked } from "@/workbench/messages";
+import { deleteNotice, deleteToTrash, overwriteNotice } from "@/workbench/trashDelete";
+import { hostTrash, type TrashSupport } from "@/platform/trash";
 import { osClipboard } from "./clipboard";
 import { lastFileRefactoring, nextFileOperation, runFileRefactoring, undoFileRefactoring } from "./fileRefactor";
 import { openFileRefactorDialog, rememberedOptions } from "./FileRefactorDialogs";
@@ -24,7 +26,7 @@ import { javaPackageAt, pastedJavaClass, withJavaPackage } from "./javaPaste";
 import { currentRoots } from "@/platform/projectRoots";
 import { notifyFileOperation } from "@/platform/fileOps";
 import { ipcPath } from "@/platform/paths";
-import { IpcError, isCancelled, isTauri } from "@/platform/ipc";
+import { IpcError, isCancelled } from "@/platform/ipc";
 import { MEMBER_PREFIX, type ProjectNode } from "./model";
 import {
   isInside,
@@ -47,6 +49,7 @@ import {
   loadDir,
   reloadLoadedDirs,
   revealPath,
+  segmentTarget,
   setClipboard,
   setExpanded,
   setViewMode,
@@ -70,6 +73,11 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** `text`, and `line` under it when there is one. */
+function withLine(text: string, line: string | null) {
+  return line ? createElement(Fragment, null, text, createElement("br"), line) : text;
+}
+
 function fail(title: string, e: unknown) {
   notifications().notify({ level: "error", title, body: errorMessage(e) });
 }
@@ -84,7 +92,7 @@ export function selectedNodes(): ProjectNode[] {
   const out: ProjectNode[] = [];
   for (const key of selected) {
     const n = model.byKey.get(key);
-    if (n && !n.placeholder && !n.virtualFolder) out.push(n);
+    if (n && !n.placeholder && !n.virtualFolder) out.push(segmentTarget(n));
   }
   return out;
 }
@@ -93,7 +101,7 @@ export function leadNode(): ProjectNode | null {
   const { lead } = get();
   const model = currentModel();
   const n = lead ? model.byKey.get(lead) : undefined;
-  if (n && !n.placeholder) return n;
+  if (n && !n.placeholder) return segmentTarget(n);
   return selectedNodes()[0] ?? null;
 }
 
@@ -249,7 +257,7 @@ export function openCopyDialog(nodes: ProjectNode[] = selectedNodes(), options: 
   const paths = topLevelPaths(copyable);
   if (!paths.length) return;
   const single = paths.length === 1 && copyable.some((n) => n.path === paths[0] && n.dir);
-  openCopyDialogFor(paths, parentOf(paths[0]!), single, options.forceOpenInEditor);
+  openCopyDialogFor(paths, parentOf(paths[0]!), single, options);
 }
 
 function openMoveDialogFor(paths: string[], target?: string, dir?: boolean, done?: () => void) {
@@ -509,6 +517,8 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
   const files = nodes.filter((n) => !n.dir && top.has(n.path)).map((n) => n.path);
   // IDEA's Delete dialog: "Safe delete (with usage search)", remembered.
   const searchable = files.length > 0 && files.length <= SAFE_DELETE_MAX_FILES;
+  const trash = await hostTrash();
+  const permanently = trash === "none";
   const answer = await confirmChecked({
     title: "Delete",
     ok: "Delete",
@@ -519,8 +529,7 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
       Fragment,
       null,
       deleteQuestion(paths, folders > 0),
-      createElement("br"),
-      tx("Items are moved to the Trash."),
+      ...deleteNotice(trash).flatMap((line) => [createElement("br"), line]),
     ),
   });
   if (!answer) return;
@@ -532,25 +541,24 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
     }
   }
   if (searchable && answer.checked && !(await safeToDelete(files))) return;
-  const next = selectionAfterDelete(visibleNodes(), paths);
+  const rows = visibleNodes();
   const fs = projectFs(root);
-  const parents = new Set<string>();
-  const errors: string[] = [];
-  const deleted: NonNullable<typeof lastDelete>["items"] = [];
-  for (const p of paths) {
-    try {
-      // oxlint-disable-next-line no-await-in-loop -- deletes run in order; snapshots and errors keep path order for Undo
-      const restore = await fs.delete(p);
-      parents.add(parentOf(p));
-      deleted.push({ path: p, restore });
-    } catch (e) {
-      errors.push(`${nameOf(p)}: ${errorMessage(e)}`);
-    }
-  }
+  // Snapshots and errors keep path order for Undo.
+  const result = await deleteToTrash(paths, (p, permanent) => fs.delete(p, permanent), permanently);
+  const deleted = result.deleted.map(({ path, value }) => ({ path, restore: value }));
+  const parents = new Set(deleted.map(({ path }) => parentOf(path)));
+  const errors = result.failed.map(({ path, error }) => `${nameOf(path)}: ${errorMessage(error)}`);
   if (deleted.length && get().root === root) lastDelete = { root, items: deleted, seq: nextFileOperation() };
   if (errors.length)
     notifications().notify({ level: "error", title: "Some items could not be deleted", body: errors.join("\n") });
   await Promise.all([...parents].map((d) => loadDir(d, true)));
+  // Items kept (the permanent delete declined) keep the selection and focus where they were.
+  const next = deleted.length
+    ? selectionAfterDelete(
+        rows,
+        deleted.map(({ path }) => path),
+      )
+    : null;
   if (next) revealPath(next, refocus);
 }
 
@@ -622,11 +630,8 @@ export function copySelection(cut: boolean) {
   setClipboard({ paths, cut, remote, osWrite });
 }
 
-/** Files or an image on the OS clipboard, cached: `canPaste` runs while a menu renders. */
-let osHasFiles = false;
-let osHasImage = false;
-/** The clipboard holds Java code, which Paste turns into a file. */
-let osHasJava = false;
+/** Paste availability is cached while menus render. Only Paste parses text as Java. */
+let osCanPaste = false;
 
 let refreshing: Promise<void> | null = null;
 
@@ -635,7 +640,7 @@ let refreshing: Promise<void> | null = null;
  * while a refresh is still reading (restoring a window fires several) joins that refresh.
  */
 export function refreshOsClipboard(): Promise<void> {
-  refreshing ??= readOsClipboard()
+  refreshing ??= readOsClipboard("focus")
     .then(() => undefined)
     // A busy clipboard is not evidence that the user's copy has changed.
     .catch(() => undefined)
@@ -645,18 +650,22 @@ export function refreshOsClipboard(): Promise<void> {
   return refreshing;
 }
 
-async function readOsClipboard(): Promise<string[] | null> {
+async function readOsClipboard(reason: "focus" | "paste"): Promise<string[] | null> {
   const { clipboard } = get();
   const handedOff = await clipboard?.osWrite;
-  const [external, image] = await Promise.all([osClipboard().files(), osClipboard().hasImage()]);
+  // Requesting data can block on another app. Focus needs only the advertised
+  // types unless we must compare file URLs with a successful Copy/Cut.
+  const os = osClipboard();
+  const needPaths = reason === "paste" || handedOff;
+  const [external, files, image, text] = await Promise.all([
+    needPaths ? os.files() : [],
+    !needPaths && os.hasFiles(),
+    os.hasImage(),
+    os.hasText(),
+  ]);
   // A newer Copy/Cut owns the state if this read (or its hand-off) was delayed.
   if (get().clipboard !== clipboard) return null;
-  osHasFiles = external.length > 0;
-  osHasImage = image;
-  // Only the desktop app reads the text without asking; in a browser Paste still tries. Checked on
-  // every window focus, so a huge clipboard is not parsed for the menu item.
-  const text = !osHasFiles && !image && isTauri() ? await readClipboardPlainText().catch(() => "") : "";
-  osHasJava = text.length <= 1_000_000 && !!pastedJavaClass(text);
+  osCanPaste = external.length > 0 || files || image || text;
   // Our remote text write removes file URLs, so any files were copied later.
   // A failed write leaves ownership uncertain; retain the remote copy then.
   if (handedOff && (clipboard?.remote ? external.length > 0 : !sameFiles(external, clipboard?.paths)))
@@ -665,7 +674,7 @@ async function readOsClipboard(): Promise<string[] | null> {
 }
 
 export function canPaste(): boolean {
-  return !!get().clipboard?.paths.length || osHasFiles || osHasImage || osHasJava;
+  return !!get().clipboard?.paths.length || osCanPaste;
 }
 
 /**
@@ -677,7 +686,7 @@ export async function paste(target = targetFolder()) {
   if (!target || isReadOnlyPath(target)) return;
   let external: string[] = [];
   try {
-    const files = await readOsClipboard();
+    const files = await readOsClipboard("paste");
     if (files === null) return;
     external = files;
   } catch (e) {
@@ -714,7 +723,9 @@ export async function paste(target = targetFolder()) {
  * name. False when the clipboard holds no Java type.
  */
 async function pasteJavaCode(target: string): Promise<boolean> {
-  const text = (await readClipboardPlainText().catch(() => "")).replace(/\r\n?/g, "\n");
+  const raw = await readClipboardPlainText().catch(() => "");
+  if (raw.length > 1_000_000) return false;
+  const text = raw.replace(/\r\n?/g, "\n");
   const className = pastedJavaClass(text);
   if (!className) return false;
   const name = `${className}.java`;
@@ -723,11 +734,12 @@ async function pasteJavaCode(target: string): Promise<boolean> {
   const path = joinPath(target, name);
   await loadDir(target);
   const exists = (get().listings.get(target) ?? []).some((e) => e.name === name);
+  const trash = exists ? await hostTrash() : "trash";
   if (
     exists &&
     !(await confirm({
       title: tx("Paste"),
-      message: tx`File '${name}' already exists. Do you want to overwrite it?`,
+      message: withLine(tx`File '${name}' already exists. Do you want to overwrite it?`, overwriteNotice(trash)),
       ok: "Overwrite",
     }))
   )
@@ -738,7 +750,7 @@ async function pasteJavaCode(target: string): Promise<boolean> {
     return [];
   };
   try {
-    await (exists ? replaceFile(path, create) : create());
+    if ((await (exists ? replaceFile(path, create, trash) : create())) === null) return true;
   } catch (e) {
     fail(tx`Cannot paste ${name}`, e);
     return true;
@@ -786,8 +798,7 @@ async function pasteImage(target: string): Promise<boolean> {
 
 /** Pasting from Explorer copies, whatever the source: never a move or a refactoring. */
 async function pasteFromOsClipboard(paths: string[], target: string) {
-  osHasFiles = true;
-  await transfer(paths, target, "copy", undefined, "local");
+  await transfer(paths, target, "copy", undefined, "clipboard");
 }
 
 /** The same files, as the clipboard keeps them (`/`-separated, any order). */
@@ -802,7 +813,12 @@ function sameFiles(files: string[], paths: string[] | undefined): boolean {
   return key(files) === key(paths);
 }
 
-function openCopyDialogFor(paths: string[], target: string, dir?: boolean, forceOpenInEditor = false) {
+function openCopyDialogFor(
+  paths: string[],
+  target: string,
+  dir?: boolean,
+  options: { forceOpenInEditor?: boolean; localCopyName?: string } = {},
+) {
   if (!paths.length) return;
   void loadDir(target);
   openFileRefactorDialog({
@@ -810,9 +826,13 @@ function openCopyDialogFor(paths: string[], target: string, dir?: boolean, force
     paths,
     target,
     dir,
-    forceOpenInEditor,
+    forceOpenInEditor: options.forceOpenInEditor ?? false,
+    initialName: options.localCopyName,
     copy: async (to, name, openInEditor) => {
-      const first = await copyDialogPaths(paths, to, name, dir);
+      // A file pasted from the OS still comes from disk, even if an editor has unsaved changes.
+      const first = options.localCopyName
+        ? await transfer(paths, to, "copy", name ?? undefined, "local")
+        : await copyDialogPaths(paths, to, name, dir);
       if (typeof first === "string" && openInEditor) void openFile(first, { focus: true });
       return !!first;
     },
@@ -848,10 +868,24 @@ async function copyDialogPaths(
 
 /**
  * Replaces the file at `path` with what `write` puts there. The old file goes to the Trash and Local
- * History, like any delete, and comes back when `write` fails or reports what it skipped.
+ * History, like any delete, and comes back when `write` fails or reports what it skipped. A host
+ * without a Trash (the Overwrite question said so) deletes it permanently; when the Trash refuses it,
+ * the user decides, and `null` means the old file was kept.
  */
-async function replaceFile(path: string, write: () => Promise<string[]>): Promise<string[]> {
-  const restore = await projectFs(get().root ?? "/").delete(path);
+async function replaceFile(
+  path: string,
+  write: () => Promise<string[]>,
+  trash: TrashSupport,
+): Promise<string[] | null> {
+  const fs = projectFs(get().root ?? "/");
+  const { deleted, failed } = await deleteToTrash(
+    [path],
+    (p, permanently) => fs.delete(p, permanently),
+    trash === "none",
+  );
+  if (failed[0]) throw failed[0].error;
+  const restore = deleted[0]?.value;
+  if (!restore) return null;
   let written = false;
   try {
     const skipped = await write();
@@ -882,11 +916,12 @@ async function askNameConflict(
   target: string,
   dir: boolean,
   more: boolean,
+  trash: TrashSupport,
 ): Promise<{ choice: ConflictChoice; all: boolean } | null> {
   const folder = nameOf(target) || target;
   const r = await ask({
     title: dir ? "Folder Already Exists" : "File Already Exists",
-    body: tx`${name} already exists in ${folder}.`,
+    body: withLine(tx`${name} already exists in ${folder}.`, dir ? null : overwriteNotice(trash)),
     icon: "warning",
     buttons: [
       ...(dir ? [] : [{ id: "overwrite", label: "Overwrite" }]),
@@ -904,7 +939,7 @@ async function askNameConflict(
  * Moves or copies `paths` into `target`. Copies take `name` (a single item) or
  * get a non-conflicting name (`Foo copy.kt`); moves refuse to overwrite. Files
  * from outside the project (`local`) whose name is taken ask first: overwrite,
- * skip or keep both; one that is already in `target` just gets a copy there.
+ * skip or keep both. Pasting a single item back into its folder opens Copy.
  * Returns whether anything changed (for copies: the first copy's path).
  */
 export async function transfer(
@@ -912,7 +947,7 @@ export async function transfer(
   target: string,
   mode: "move" | "copy",
   name?: string,
-  source: "project" | "local" = "project",
+  source: "project" | "local" | "clipboard" = "project",
 ): Promise<string | boolean> {
   paths = assetPaths(paths);
   if (mode === "move") return moveInto(paths, target);
@@ -928,8 +963,9 @@ export async function transfer(
   const errors: string[] = [];
   let first: string | null = null;
   const newName = name;
-  const upload = source === "local" && isRemoteWindow() ? beginLocalImport() : undefined;
-  const ask = source === "local" && !(paths.length === 1 && newName);
+  const local = source !== "project";
+  const upload = local && isRemoteWindow() ? beginLocalImport() : undefined;
+  const ask = local && !(paths.length === 1 && newName);
   const conflicts = ask ? paths.filter((p) => isTaken(nameOf(p))) : [];
   const own = new Set<string>();
   // A client path that reads like a remote project's names another machine's file.
@@ -939,18 +975,25 @@ export async function transfer(
         if (await fs.sameFile(p, joinPath(target, nameOf(p))).catch(() => false)) own.add(p);
       }),
     );
+  // An OS path may be an alias or outside the tree. Use the entry in the destination.
+  const existing = (name: string) =>
+    get()
+      .listings.get(target)
+      ?.find((e) => (caseInsensitive ? e.name.toLowerCase() === name.toLowerCase() : e.name === name));
+  if (source === "clipboard" && paths.length === 1 && own.has(paths[0]!)) {
+    const name = nameOf(paths[0]!);
+    const dir = existing(name)?.kind === "dir";
+    openCopyDialogFor(paths, target, dir, { localCopyName: uniqueName(name, isTaken, dir) });
+    return false;
+  }
   let conflictsLeft = conflicts.length - own.size;
+  const trash: TrashSupport = conflictsLeft > 0 ? await hostTrash() : "trash";
   let forAll: ConflictChoice | null = null;
   try {
     for (const src of paths) {
       if (upload?.cancelled) break;
       const name = nameOf(src);
-      if (
-        !(source === "local" && isRemoteWindow()) &&
-        isSameOrInside(target, src) &&
-        target !== parentOf(src) &&
-        src !== target
-      ) {
+      if (!upload && isSameOrInside(target, src) && target !== parentOf(src) && src !== target) {
         errors.push(`${name}: cannot copy a folder into itself`);
         continue;
       }
@@ -960,15 +1003,11 @@ export async function transfer(
       let replace = false;
       if (ask && isTaken(name) && !own.has(src)) {
         conflictsLeft--;
-        // A dropped folder isn't in the listings: what decides is the entry already there.
-        const existing = (get().listings.get(target) ?? []).find((e) =>
-          caseInsensitive ? e.name.toLowerCase() === name.toLowerCase() : e.name === name,
-        );
-        const folder = existing?.kind !== "file";
+        const folder = existing(name)?.kind !== "file";
         let choice: ConflictChoice | null = forAll;
         if (!choice) {
           // oxlint-disable-next-line no-await-in-loop -- one question per conflicting file, in order
-          const answer = await askNameConflict(name, target, folder, conflictsLeft > 0);
+          const answer = await askNameConflict(name, target, folder, conflictsLeft > 0, trash);
           if (!answer) break;
           choice = answer.choice;
           if (answer.all) forAll = choice;
@@ -980,10 +1019,12 @@ export async function transfer(
       }
       const to = joinPath(target, finalName);
       try {
-        if (source === "local") {
+        if (local) {
           const write = () => fs.importLocal(src, to, upload);
           // oxlint-disable-next-line no-await-in-loop -- cancellation is checked per source; each import feeds the taken-name set
-          const skipped = await (replace ? replaceFile(to, write) : write());
+          const skipped = await (replace ? replaceFile(to, write, trash) : write());
+          // Kept when asked to delete it permanently.
+          if (skipped === null) continue;
           errors.push(...skipped);
           if (replace && skipped.length) continue;
         } else {

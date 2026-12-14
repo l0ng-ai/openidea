@@ -16,6 +16,48 @@ pub async fn run_configs(host: &Arc<Host>, window: &str) -> IdeResult<Vec<RunCon
     super::blocking(move || configs(&host, &window)).await
 }
 
+/// Cargo's runnable targets whose entry point is this source file.
+#[command(trust = trusted)]
+pub async fn run_cargo_targets(
+    host: &Host,
+    window: &str,
+    file: PathBuf,
+    request: ide_core::RequestId,
+) -> IdeResult<Option<ide_sdk::libraries::CargoTargetLookup>> {
+    let project = host.project(window)?;
+    let config_dir = host.config_dir.clone();
+    let cancel = host.begin_project_request(window, request);
+    let token = cancel.clone();
+    let result = super::blocking(move || {
+        if token.is_cancelled() || project.closed.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let file = ide_core::project_roots::resolve(&project.root, &file);
+        let mut roots = project.content_roots();
+        roots.retain(|root| root != &project.root);
+        roots.insert(0, project.root.clone());
+        if !roots.iter().any(|root| file.starts_with(root)) {
+            return Ok(None);
+        }
+        roots.sort_by_key(|root| std::cmp::Reverse(file.starts_with(root).then(|| root.components().count())));
+        let scopes = roots
+            .into_iter()
+            .map(|root| {
+                let settings = if root == project.root {
+                    project.settings.effective()
+                } else {
+                    ide_workspace::SettingsStore::load(&config_dir, Some(&root)).effective()
+                };
+                (root, settings)
+            })
+            .collect::<Vec<_>>();
+        Ok(ide_sdk::libraries::cargo_targets_for_file(&scopes, &file, &token))
+    })
+    .await;
+    host.end_request(request);
+    if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { result }
+}
+
 #[command(trust = trusted)]
 pub async fn run_save_configs(
     host: &Arc<Host>,
@@ -38,7 +80,9 @@ pub fn configs(host: &Host, window: &str) -> IdeResult<Vec<RunConfig>> {
             if let Some(plugins) = host.plugin_host() {
                 plugins.refresh_run_configurations(&project.root);
             }
-            project_configs(&project.root, &project.settings.effective(), &host.config_dir)
+            let mut all = project_configs(&project.root, &project.settings.effective(), &host.config_dir)?;
+            android::add_configs(&project, &mut all)?;
+            Ok(all)
         },
     )
 }
@@ -52,8 +96,9 @@ pub(super) fn project_configs(
     let root_suppressed = ide_run::load_suppressed_config_ids(root)?;
     let mut all = detected_and_saved(root, settings, &user, &root_suppressed);
     if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)? {
+        let mut reader = ide_workspace::ProjectSettingsReader::new(config_dir);
         for member in workspace.projects.into_iter().filter(|p| p != root && p.is_dir()) {
-            let settings = ide_workspace::SettingsStore::load(config_dir, Some(&member)).effective();
+            let settings = reader.effective(&member);
             let saved = ide_run::load_user_configs(&member)?;
             let suppressed = ide_run::load_suppressed_config_ids(&member)?;
             let configs = detected_and_saved(&member, &settings, &saved, &suppressed);
@@ -113,8 +158,9 @@ pub(super) fn cmake_configs(
     let root_suppressed = ide_run::load_suppressed_config_ids(root)?;
     let root_saved = ide_run::load_user_configs(root)?;
     if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)? {
+        let mut reader = ide_workspace::ProjectSettingsReader::new(config_dir);
         for member in workspace.projects.into_iter().filter(|p| p != root && p.is_dir()) {
-            let member_settings = ide_workspace::SettingsStore::load(config_dir, Some(&member)).effective();
+            let member_settings = reader.effective(&member);
             let configs = cmake_for(&member, &member_settings)?;
             let key = crate::project::project_key(&member);
             let name = member.file_name().unwrap_or_default().to_string_lossy();
@@ -163,10 +209,16 @@ fn detected_and_saved(
     let skip_dir = |dir: &Path| {
         dir.strip_prefix(root).ok().filter(|rel| !rel.as_os_str().is_empty()).is_some_and(|rel| excludes.is_match(rel))
     };
-    let mut detected =
-        ide_run::detect_with_cmake_skipping(root, &excluded_poms, &settings.cmake, &settings.toolchains, &skip_dir);
+    let mut detected = ide_run::detect_with_cmake_skipping(
+        root,
+        settings.languages.java.maven.auto_discover.then_some(excluded_poms.as_slice()),
+        &settings.cmake,
+        &settings.toolchains,
+        &skip_dir,
+    );
     ide_run::refresh_saved_cmake_profiles(&mut saved, &detected);
-    detected.extend(ide_run::detect_builds(root, &linked_build_dirs(root, settings, gradle.as_deref(), &detected)));
+    let (maven_dirs, gradle_dirs) = linked_build_dirs(root, settings, gradle.as_deref(), &detected);
+    detected.extend(ide_run::detect_builds(root, &maven_dirs, &gradle_dirs));
     let mut all: Vec<RunConfig> = detected
         .into_iter()
         .filter(|d| !suppressed.contains(&d.id) && !saved.iter().any(|u| u.id == d.id))
@@ -187,7 +239,7 @@ fn linked_build_dirs(
     settings: &ide_core::settings::Settings,
     gradle: Option<&[ide_build::GradleModel]>,
     detected: &[RunConfig],
-) -> Vec<std::path::PathBuf> {
+) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     let found = |kind: &str| -> Vec<std::path::PathBuf> {
         let mut dirs: Vec<_> = detected
             .iter()
@@ -229,9 +281,7 @@ fn linked_build_dirs(
                         }))
             })
         });
-    let mut dirs: Vec<_> = maven.chain(gradle).collect();
-    dirs.dedup();
-    dirs
+    (maven.collect(), gradle.collect())
 }
 
 fn linked_config(
@@ -497,6 +547,7 @@ async fn start_inner(
     if config.kind == "tomcat" && config.extras.target.as_deref().is_some_and(|t| !t.is_empty()) {
         return Err(IdeError::invalid("Tomcat Local requires the local machine"));
     }
+    android::require_local(&config)?;
     if let Some(id) = config.extras.target.as_deref().filter(|t| !t.is_empty()) {
         let settings = project.settings.effective();
         if id.starts_with("plugin-target:") {
@@ -528,7 +579,7 @@ async fn start_inner(
                     ruby_reporter: None,
                     plots: None,
                     junit_report_snapshot: None,
-                    conda_prefix: None,
+                    conda: None,
                     direct_stop: None,
                     plugin_authorized: true,
                 },
@@ -561,7 +612,7 @@ async fn start_inner(
                 ruby_reporter: None,
                 plots: None,
                 junit_report_snapshot: None,
-                conda_prefix: None,
+                conda: None,
                 direct_stop: None,
                 plugin_authorized,
             };
@@ -667,6 +718,9 @@ async fn start_inner(
     let xcode_container = matches!(config.kind.as_str(), "xcode" | "xcode-test")
         .then(|| xcode_container(&config).map(|c| run_dir.join(c)))
         .flatten();
+    if config.kind == ide_android::run::KIND {
+        direct_stop = android::prepare(host, &project, &mut config, on_output.clone(), cancel).await?;
+    }
     if config.kind == "xcode" {
         let dir = run_dir.clone();
         let say = on_output.clone();
@@ -709,7 +763,7 @@ async fn start_inner(
             .await?;
     }
     let mut python_paths = if *root != project.root { vec![root.clone()] } else { super::python::paths(&project) };
-    let mut conda_prefix = None;
+    let mut conda = None;
     if is_python {
         let near = ide_run::scope::owner(&project.root, &config);
         python_paths = super::python::with_user_paths(
@@ -719,7 +773,7 @@ async fn start_inner(
             Some(&config.command),
             Some(&near),
         );
-        conda_prefix = super::python::conda_prefix(&host.config_dir, &project, Some(&config.command), Some(&near));
+        conda = super::python::conda_environment(&host.config_dir, &project, Some(&config.command), Some(&near));
     }
     let junit_report_snapshot = if config.is_test && config.extras.test_runner.as_deref() == Some("jvm") {
         let tool = match config.kind.as_str() {
@@ -754,7 +808,7 @@ async fn start_inner(
         ruby_reporter: ruby_reporter_dir(host, &config),
         plots: if is_python { super::plots::prepare(host, &project).await } else { None },
         junit_report_snapshot,
-        conda_prefix,
+        conda,
         direct_stop,
         plugin_authorized,
     };
@@ -1058,6 +1112,7 @@ pub async fn run_attach(host: &Host, window: &str, id: RunId, on_output: Channel
     )
 }
 
+mod android;
 pub mod commands;
 pub(crate) mod container;
 mod java_file;
@@ -1219,6 +1274,29 @@ mod ownership_tests {
         assert_eq!(app.extras.before_launch, tasks);
         assert_eq!(find("cmake:profile:target:app:build").args[1], "second");
         assert_eq!(find("cmake:profile:configure").extras.params["buildDir"], "second");
+    }
+
+    #[test]
+    fn disabling_maven_discovery_keeps_saved_configs_and_explicit_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for name in ["example", "app"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("pom.xml"), "<project/>").unwrap();
+        }
+        let mut settings = ide_core::settings::Settings::default();
+        let saved =
+            detected_and_saved(root, &settings, &[], &[]).into_iter().find(|c| c.id == "maven:test:example").unwrap();
+        settings.languages.java.maven.auto_discover = false;
+        std::fs::write(root.join("example/build.gradle"), "").unwrap();
+        settings.languages.java.gradle.linked_projects = Some(vec!["example".into()]);
+        assert!(!detected_and_saved(root, &settings, &[], &[]).iter().any(|c| c.kind == "maven"));
+        settings.languages.java.maven.linked_projects.push("app/pom.xml".into());
+        let configs = detected_and_saved(root, &settings, &[saved], &[]);
+        assert!(configs.iter().any(|c| c.id == "maven:test:example"));
+        assert!(configs.iter().any(|c| c.id == "maven:package:app"));
+        assert!(!configs.iter().any(|c| c.id == "maven:package:example"));
+        assert!(configs.iter().any(|c| c.kind == "gradle"));
     }
 
     #[test]
@@ -1570,6 +1648,7 @@ ide_command::domain!(
     run:
     run_apply_settings,
     run_attach,
+    run_cargo_targets,
     run_close_stdin,
     run_configs,
     run_container_path,

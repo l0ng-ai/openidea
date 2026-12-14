@@ -70,7 +70,7 @@ function lastName(node: SyntaxNode, input: Input): string | null {
 }
 
 /** The literal's text between the backticks, without its `${…}` substitutions. */
-function contentRanges(template: SyntaxNode, input: Input): { from: number; to: number }[] {
+export function contentRanges(template: SyntaxNode, input: Input): { from: number; to: number }[] {
   const ranges: { from: number; to: number }[] = [];
   let from = template.from + 1;
   for (const sub of template.getChildren("Interpolation")) {
@@ -86,7 +86,12 @@ function contentRanges(template: SyntaxNode, input: Input): { from: number; to: 
 /** Styled-components and emotion bodies are declarations and nested rules, as in a `style` attribute. */
 const declarationParsers = new WeakMap<Parser, Parser>();
 
-function parserFor(name: string, resolve: TemplateLanguageResolver): Parser | null {
+/** The parser for mode `name`; CSS parses as declarations unless `css` asks for a whole stylesheet. */
+export function parserFor(
+  name: string,
+  resolve: TemplateLanguageResolver,
+  css: "declarations" | "stylesheet" = "declarations",
+): Parser | null {
   const mode = resolve(name);
   if (!mode) return null;
   let language: Language;
@@ -94,7 +99,7 @@ function parserFor(name: string, resolve: TemplateLanguageResolver): Parser | nu
     if (!mode.support) return ParseContext.getSkippingParser(mode.load());
     language = mode.support.language;
   } else language = mode;
-  if (name !== "CSS" || !(language instanceof LRLanguage)) return language.parser;
+  if (name !== "CSS" || css === "stylesheet" || !(language instanceof LRLanguage)) return language.parser;
   let parser = declarationParsers.get(language.parser);
   if (!parser)
     declarationParsers.set(language.parser, (parser = (language.parser as LRParser).configure({ top: "Styles" })));

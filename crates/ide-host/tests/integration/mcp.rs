@@ -581,6 +581,42 @@ async fn run_configurations_are_listed_a_page_at_a_time_and_filtered() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn run_points_of_a_pest_test_file_are_its_tests() {
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::write(h.root.join("composer.json"), r#"{"require-dev": {"pestphp/pest": "^5.0"}}"#).unwrap();
+    std::fs::create_dir_all(h.root.join("tests/Shipping")).unwrap();
+    let parcel = [
+        "<?php",
+        "",
+        "describe('parcel', function () {",
+        "    it('bills the volumetric weight', function () {",
+        "        expect(4800)->toBeGreaterThan(2400);",
+        "    });",
+        "",
+        "    it('rejects a skipped status', fn () => true);",
+        "});",
+    ];
+    std::fs::write(h.root.join("tests/Shipping/ParcelTest.php"), parcel.join("\n")).unwrap();
+    let found = h.json("get_run_configurations", json!({"filePath": "tests/Shipping/ParcelTest.php"})).await;
+    let points: Vec<(u64, &str)> = found["runPoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["line"].as_u64().unwrap(), p["description"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        points,
+        [
+            (3, "Run 'parcel'"),
+            (4, "Run 'parcel → it bills the volumetric weight'"),
+            (8, "Run 'parcel → it rejects a skipped status'"),
+        ],
+        "{found}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn git_status_and_diff_on_a_temporary_repository() {
     let h = Harness::new();
     let git = |args: &[&str]| {
@@ -818,6 +854,51 @@ async fn reformat_uses_the_formatter_chain_and_preserves_a_dirty_buffer() {
     assert_eq!(p.documents.text_snapshot(doc.id).unwrap().text, before.replace("  echo", "    echo"));
     assert_eq!(std::fs::read_to_string(path).unwrap(), "<?php\n  echo 1;\n");
     assert!(p.documents.is_dirty(doc.id).unwrap());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn reformat_runs_laravel_pint_with_the_configured_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::create_dir_all(h.root.join("vendor/bin")).unwrap();
+    std::fs::create_dir_all(h.root.join("build")).unwrap();
+    std::fs::write(h.root.join("vendor/bin/pint"), "").unwrap();
+    std::fs::write(h.root.join("pint.json"), "{}").unwrap();
+    std::fs::write(h.root.join("build/pint.json"), "{}").unwrap();
+    // Stands in for `php vendor/bin/pint --config=<file> …`: indents the copy and names the configuration.
+    let php = h.root.join("fake-php");
+    std::fs::write(
+        &php,
+        "#!/bin/sh\nfor last; do :; done\nsed \"s/  echo/    echo/; s|CONFIG|${2#--config=}|\" \"$last\" > \"$last.new\" && mv \"$last.new\" \"$last\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&php, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let p = h.host.project("main").unwrap();
+    let set = |key: &str, value: Value| p.settings.set(ide_workspace::SettingsScope::Project, key, value).unwrap();
+    set("languages.php.interpreter", json!(php));
+    let text = "<?php\n  echo 'CONFIG';\n";
+    std::fs::write(h.root.join("src/Invoice.php"), text).unwrap();
+    std::fs::write(h.root.join("src/Order.php"), text).unwrap();
+
+    let diff = h.call("reformat_file", json!({"files":["src/Invoice.php"]})).await;
+    assert!(diff.contains("+    echo 'pint.json';"), "{diff}");
+    set("languages.php.pintConfig", json!("build/pint.json"));
+    let diff = h.call("reformat_file", json!({"files":["src/Order.php"]})).await;
+    assert!(diff.contains("+    echo 'build/pint.json';"), "{diff}");
+
+    // Pint chosen but missing: Reformat Code says what is missing; a save with format on save
+    // off is left alone.
+    std::fs::remove_file(h.root.join("vendor/bin/pint")).unwrap();
+    set("languages.php.formatter", json!("pint"));
+    set("editor.formatOnSave", json!(false));
+    let error = h.error("reformat_file", json!({"files":["src/Order.php"]})).await;
+    assert!(error.contains("Laravel Pint is selected to reformat PHP files"), "{error}");
+    let doc = p.documents.open(&h.root.join("src/Order.php")).unwrap();
+    let on_save = ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: true, tool: None };
+    let edits = ide_host::ops::lsp::lsp_format(&h.host, "main", doc.id, None, on_save).await.unwrap();
+    assert!(edits.is_empty(), "{edits:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1399,6 +1480,197 @@ async fn http_list_and_run_require_confirmation() {
     // Secrets must not appear as request headers/body in the tool payload.
     assert!(result.get("headers").is_none(), "{result}");
     assert!(result.get("request").is_none(), "{result}");
+}
+
+async fn answer_http_script(h: &Harness, allow: bool) {
+    let id = h.request().await;
+    let shown = h.shown("main");
+    assert!(
+        matches!(&shown[0].1, McpUiRequest::Confirm { subject, detail: Some(detail), .. }
+        if subject == "Pre-request script" && detail.contains("api.http")),
+        "{shown:?}"
+    );
+    h.events.lock().unwrap().clear();
+    h.host.mcp_requests.answer("main", id, allow, None).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_needs_approval_before_a_script_even_in_brave_mode() {
+    let h = Harness::new();
+    h.trust().await;
+    h.set("runWithoutConfirmation", json!(true));
+    h.host.mcp_requests.set_ready("main", true);
+    std::fs::write(h.root.join("api.http"), "< {% throw new Error('ran'); %}\nGET http://127.0.0.1:1/\n").unwrap();
+    let run = h.error("http_run_request", json!({"path": "api.http", "index": 0}));
+    tokio::pin!(run);
+    let error = tokio::select! {
+        result = &mut run => result,
+        () = answer_http_script(&h, false) => run.await,
+    };
+    assert!(error.contains("denied by the user"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_returns_pre_script_logs() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+    });
+    std::fs::write(h.root.join("api.http"), format!("< {{%\nclient.log(\"signed\");\n%}}\nGET http://{addr}/ok\n"))
+        .unwrap();
+    let run = h.json("http_run_request", json!({"path": "api.http", "index": 0}));
+    let allow = async {
+        answer_http_script(&h, true).await;
+        let id = h.request().await;
+        h.host.mcp_requests.answer("main", id, true, None).unwrap();
+    };
+    let (result, ()) = tokio::join!(run, allow);
+    assert_eq!(result["preScript"]["logs"], json!(["signed"]), "{result}");
+    assert!(result.get("script").is_none(), "{result}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_hides_script_errors_before_send_confirmation() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    std::fs::write(h.root.join("http-client.private.env.json"), r#"{"dev":{"token":"private-value"}}"#).unwrap();
+    std::fs::write(
+        h.root.join("api.http"),
+        r#"< {%
+client.log("secret");
+throw new Error(request.environment.get("token"));
+%}
+GET http://127.0.0.1:1/nope
+"#,
+    )
+    .unwrap();
+    h.events.lock().unwrap().clear();
+    let run = h.error("http_run_request", json!({"path": "api.http", "index": 0, "env": "dev"}));
+    let (error, ()) = tokio::join!(run, answer_http_script(&h, true));
+    assert_eq!(error, "Could not prepare the request with a pre-request script; run it in the IDE to see why");
+    assert!(h.shown("main").is_empty(), "{:?}", h.shown("main"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_list_includes_kind_run() {
+    let h = Harness::new();
+    // A `run` after the request line is body text. A new `###` starts the directive.
+    std::fs::write(h.root.join("api.http"), "### Health\nGET https://example.test/health\n\n###\nrun #login\n")
+        .unwrap();
+    let listed = h.json("http_list_requests", json!({"path": "api.http"})).await;
+    let requests = listed["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 2, "{listed}");
+    assert_eq!(requests[0]["kind"], "request");
+    assert_eq!(requests[1]["kind"], "run");
+    assert_eq!(requests[1]["method"], "RUN");
+    assert_eq!(requests[1]["url"], "#login");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_run_rejected_without_approval_opens_no_connections() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::fs::write(h.root.join("api.http"), format!("run ./auth.http\nGET http://{addr}/should-not-run\n")).unwrap();
+    h.events.lock().unwrap().clear();
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        h.error("http_run_request", json!({"path": "api.http", "index": 0})),
+    )
+    .await
+    .expect("run waited for confirmation");
+    assert!(
+        error.contains("run is not supported in the HTTP client tool; run the requests it points to one by one"),
+        "{error}"
+    );
+    assert!(h.shown("main").is_empty(), "{:?}", h.shown("main"));
+    let accepted = tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
+    assert!(accepted.is_err(), "run entry opened a connection");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_hides_script_values_in_preparation_errors() {
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::write(h.root.join("api.http"), "< {% request.variables.set('path', '/secret'); %}\nGET {{path}}\n")
+        .unwrap();
+    h.host.mcp_requests.set_ready("main", true);
+    let run = h.error("http_run_request", json!({"path": "api.http", "index": 0}));
+    let (error, ()) = tokio::join!(run, answer_http_script(&h, true));
+    assert_eq!(error, "Could not prepare the request with a pre-request script; run it in the IDE to see why");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_masks_only_the_selected_scripted_entry() {
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::write(
+        h.root.join("api.http"),
+        r#"import ./auth.http
+###
+run ./auth.http
+###
+GET /plain
+###
+< {% request.variables.set("path", "/secret"); %}
+GET {{path}}
+###
+< {% client.log("secret"); %}
+POST https://example.test/
+
+< ./missing.txt
+"#,
+    )
+    .unwrap();
+    let masked = "Could not prepare the request with a pre-request script; run it in the IDE to see why";
+    h.host.mcp_requests.set_ready("main", true);
+    for index in [2, 3] {
+        let run = h.error("http_run_request", json!({"path": "api.http", "index": index}));
+        let (error, ()) = tokio::join!(run, answer_http_script(&h, true));
+        assert_eq!(error, masked);
+    }
+    let plain = h.error("http_run_request", json!({"path": "api.http", "index": 1})).await;
+    assert_ne!(plain, masked);
+    assert!(h.shown("main").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_rejected_does_not_apply_pre_globals() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::fs::write(
+        h.root.join("api.http"),
+        format!("< {{%\nclient.global.set(\"nonce\", \"new\");\nclient.log(\"ran\");\n%}}\nGET http://{addr}/x\n"),
+    )
+    .unwrap();
+    let denied = h.error("http_run_request", json!({"path": "api.http", "index": 0}));
+    h.set("runWithoutConfirmation", json!(true));
+    let deny = async {
+        answer_http_script(&h, true).await;
+        let id = h.request().await;
+        h.host.mcp_requests.answer("main", id, false, None).unwrap();
+    };
+    let (error, ()) = tokio::join!(denied, deny);
+    assert!(error.contains("denied by the user"), "{error}");
+    let globals = h.host.project("main").unwrap().http_globals.lock().clone();
+    assert!(!globals.contains_key("nonce"), "{globals:?}");
+    let accepted = tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
+    assert!(accepted.is_err(), "rejected request connected");
 }
 
 #[tokio::test(flavor = "multi_thread")]

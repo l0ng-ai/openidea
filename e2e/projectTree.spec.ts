@@ -18,7 +18,11 @@ test.describe("compacted folders", () => {
   });
 
   async function folderMenu(page: Page, name: string) {
-    await page.getByRole("treeitem", { name, exact: true }).click({ button: "right" });
+    const row = page.getByRole("treeitem", { name, exact: true });
+    await expect(row).toBeVisible();
+    const bounds = (await row.boundingBox())!;
+    // Hit the row beyond its label so no compacted segment is selected.
+    await row.click({ button: "right", position: { x: bounds.width - 12, y: bounds.height / 2 } });
   }
 
   async function revealFolders(page: Page) {
@@ -84,9 +88,54 @@ test.describe("compacted folders", () => {
     await expect.poll(() => namesIn(page, "/TEST")).toContain("README.md");
   });
 
+  test("pasting an OS file into its own folder lets the user name the copy", async ({ workbench: page }) => {
+    await page.evaluate(async () => {
+      const clipboard = "/src/features/project-tree/clipboard.ts";
+      const operations = "/src/features/project-tree/operations.ts";
+      const store = "/src/features/project-tree/store.ts";
+      const { setOsClipboardForTests } = await import(/* @vite-ignore */ clipboard);
+      const { refreshOsClipboard } = await import(/* @vite-ignore */ operations);
+      const { useProjectTree } = await import(/* @vite-ignore */ store);
+      const file = useProjectTree.getState().root + "/TEST/123/456/file.txt";
+      setOsClipboardForTests({ files: async () => [file], hasFiles: async () => true });
+      await refreshOsClipboard();
+    });
+    await folderMenu(page, "TEST/123/456");
+    await page.getByRole("menuitem", { name: /^Paste\b/ }).click();
+    const name = page.getByRole("textbox", { name: "New name", exact: true });
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue("file copy.txt");
+    expect(await namesIn(page, "/TEST/123/456")).toEqual(["file.txt"]);
+    await name.fill("second.txt");
+    await name.press("Enter");
+    await expect.poll(() => namesIn(page, "/TEST/123/456")).toContain("second.txt");
+  });
+
   test("creates a folder in the deepest folder of a compacted row", async ({ workbench: page }) => {
     await createItem(page, "TEST/123/456", "Directory", "new-dir");
     await expect.poll(() => namesIn(page, "/TEST/123/456")).toContain("new-dir");
+  });
+
+  test("creates a folder under the clicked segment of a compacted row", async ({ workbench: page }) => {
+    const label = page.getByText("TEST/123/456", { exact: true });
+    await label.click({ button: "right", position: { x: 8, y: 7 } });
+    await page.getByRole("menuitem", { name: "New", exact: true }).hover();
+    await page.getByRole("menuitem", { name: "Directory", exact: true }).click();
+    const input = page.getByRole("textbox", { name: "New folder name" });
+    await input.fill("new-dir");
+    await input.press("Enter");
+    await expect.poll(() => namesIn(page, "/TEST")).toContain("new-dir");
+  });
+
+  test("keyboard New uses the directory selected within a compacted row", async ({ workbench: page }) => {
+    await page.getByText("TEST/123/456", { exact: true }).click({ position: { x: 8, y: 7 } });
+    await page.keyboard.press("Meta+n");
+    const popup = page.getByRole("dialog", { name: "New", exact: true });
+    await popup.getByText("Directory", { exact: true }).click();
+    const input = page.getByRole("textbox", { name: "New folder name" });
+    await input.fill("keyboard-dir");
+    await input.press("Enter");
+    await expect.poll(() => namesIn(page, "/TEST")).toContain("keyboard-dir");
   });
 
   test("pastes a file into the deepest folder of a compacted row", async ({ workbench: page }) => {

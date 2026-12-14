@@ -6,6 +6,7 @@
 import { introspectSource } from "./introspection";
 import { writeClipboardText } from "@/platform/clipboard";
 import { call, commands, type DataSource, type DbDriver, type DbTableInfo } from "@/platform/ipc";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { readDesktopText } from "@/platform/desktopFiles";
 import { registerActions, type Action } from "@/platform/actions";
 import { editorService, notifications, showServiceView, toolWindowService } from "@/workbench/contributions";
@@ -49,6 +50,7 @@ import {
   targetLabel,
   toggleSeparateProceduresAndFunctions,
   toggleShowTableComments,
+  toggleShowTableSizes,
   useDatabase,
   withConnection,
   removeSources,
@@ -694,6 +696,7 @@ export function registerDatabaseTreeActions(): () => void {
     }),
     tree({
       id: "db.dumpWithPgDump",
+      enabled: () => !hasMachineRoute(),
       title: "Export with 'pg_dump'…",
       icon: "export",
       keywords: ["backup", "dump", "postgresql"],
@@ -706,6 +709,7 @@ export function registerDatabaseTreeActions(): () => void {
     }),
     tree({
       id: "db.restoreWithPgRestore",
+      enabled: () => !hasMachineRoute(),
       title: "Restore with 'pg_restore'/'psql'…",
       icon: "download",
       keywords: ["backup", "restore", "load dump", "postgresql"],
@@ -719,6 +723,7 @@ export function registerDatabaseTreeActions(): () => void {
     }),
     tree({
       id: "db.dumpWithMysqldump",
+      enabled: () => !hasMachineRoute(),
       title: "Export with 'mysqldump'…",
       icon: "export",
       keywords: ["backup", "dump", "mysql", "mariadb"],
@@ -730,6 +735,7 @@ export function registerDatabaseTreeActions(): () => void {
     }),
     tree({
       id: "db.restoreWithMysql",
+      enabled: () => !hasMachineRoute(),
       title: "Restore with 'mysql'…",
       icon: "download",
       keywords: ["backup", "restore", "load dump", "mysql", "mariadb"],
@@ -900,6 +906,11 @@ export function registerDatabaseTreeActions(): () => void {
       id: "db.showTableComments",
       title: "Show Table Comments",
       run: toggleShowTableComments,
+    }),
+    tree({
+      id: "db.showTableSizes",
+      title: "Show Table Sizes",
+      run: toggleShowTableSizes,
     }),
     tree({
       id: "db.selectOpened",

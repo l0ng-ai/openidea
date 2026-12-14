@@ -85,6 +85,9 @@ fn exact_file_names_keep_all_source_candidates() {
     assert!(candidates.iter().all(|path| path.file_name().unwrap() == "Orders.kt"));
     assert_eq!(candidates, idx.files_named("Orders.kt"));
     assert!(idx.files_named("Missing.kt").is_empty());
+    assert!(idx.source_candidates("Orders.kt", 65).is_none());
+    assert_eq!(idx.source_candidates("Orders.kt", 66).unwrap().len(), 66);
+    assert_eq!(idx.source_candidates("Missing.kt", 0), Some(Vec::new()));
 }
 
 fn symbols(idx: &ProjectIndex, q: &str, filter: SymbolFilter) -> Vec<String> {
@@ -104,6 +107,52 @@ fn sample() -> Fixture {
         ("target/debug/gen.rs", "fn generated() {}\n"),
         ("data.json", "{\"a\": 1}\n"),
     ])
+}
+
+#[test]
+fn paused_scan_resumes_or_closes_and_ignores_stale_requests() {
+    for close in [false, true] {
+        let fx = Fixture::new(&[("main.rs", "fn main() {}")]);
+        let (started, scan) = std::sync::mpsc::sync_channel(1);
+        let (release, gate) = std::sync::mpsc::sync_channel(1);
+        let gate = Mutex::new(Some(gate));
+        let sink: SharedSink = Arc::new(move |event| {
+            if let IdeEvent::IndexState { scan: Some(scan), .. } = event {
+                let first = gate.lock().take();
+                if let Some(gate) = first {
+                    started.send(scan.id).unwrap();
+                    gate.recv_timeout(WAIT).unwrap();
+                }
+            }
+        });
+        let index = ProjectIndex::open(
+            &fx.root,
+            &fx.cache,
+            Vec::new(),
+            Vec::new(),
+            Arc::new(LanguageRegistry::load(None).unwrap()),
+            Arc::new(Syntax::new()),
+            sink,
+        )
+        .unwrap();
+        let id = scan.recv_timeout(WAIT).unwrap();
+        index.set_scan_paused(id, true);
+        release.send(()).unwrap();
+        index.set_scan_paused(ide_core::TaskId::next(), false);
+        assert!(index.status().scan.unwrap().paused);
+        assert!(!index.wait_idle(Duration::from_millis(50)));
+        assert_eq!(index.status().files, 0);
+        if close {
+            drop(index);
+        } else {
+            let changed = fx.write("later.rs", "fn later() {}");
+            index.update(&[changed], &[]);
+            index.set_scan_paused(id, false);
+            assert!(index.wait_idle(WAIT));
+            assert_eq!(index.status().files, 2);
+            assert!(index.status().scan.is_none());
+        }
+    }
 }
 
 #[test]
@@ -186,7 +235,8 @@ fn file_ranking_is_idea_like() {
     let m = &idx.find_files("main", 1)[0];
     assert_eq!(m.indices, vec![4, 5, 6, 7]);
     let m = &idx.find_files("ui/btn", 1)[0];
-    let shown: String = m.indices.iter().map(|&i| m.rel_path.chars().nth(i as usize).unwrap()).collect();
+    let units: Vec<u16> = m.rel_path.encode_utf16().collect();
+    let shown = String::from_utf16_lossy(&m.indices.iter().map(|&i| units[i as usize]).collect::<Vec<_>>());
     assert_eq!(shown.to_lowercase(), "uibtn");
 }
 
@@ -269,6 +319,10 @@ fn symbol_ranking_is_idea_like() {
     // Indices into the name.
     let m = &idx.find_symbols("OCo", SymbolFilter::Types, 1)[0];
     assert_eq!(m.indices, vec![0, 5, 6]);
+    // UTF-16 units, as the UI slices the name: the astral char takes two.
+    let f = Fixture::new(&[("src/app.js", "function 𠮷Order() {}\n")]);
+    let m = &f.open().find_symbols("Order", SymbolFilter::All, 1)[0];
+    assert_eq!((m.name.as_str(), &m.indices[..]), ("𠮷Order", &[2, 3, 4, 5, 6][..]));
     assert!(idx.find_symbols("", SymbolFilter::All, 5).is_empty());
 }
 
@@ -755,6 +809,22 @@ fn symbols_named_any_answers_every_name_inside_the_root_in_one_walk() {
         .collect();
     let expected = [("Config", "app/a.rs"), ("load", "app/a.rs"), ("load", "app/b.rs")];
     assert_eq!(found, expected.map(|(name, path)| (name.to_string(), path.to_string())));
+}
+
+#[test]
+fn symbols_named_any_resolves_directory_case_aliases() {
+    let fixture = Fixture::new(&[("app/a.rs", "struct Config;\n")]);
+    let alias = fixture.root.join("APP");
+    let expected = if alias.is_dir() {
+        "app/a.rs"
+    } else {
+        std::fs::create_dir(&alias).unwrap();
+        std::fs::write(alias.join("b.rs"), "struct Config;\n").unwrap();
+        "APP/b.rs"
+    };
+    let idx = fixture.open();
+    let found = idx.symbols_named_any(&["Config".to_string()], &alias, 2);
+    assert_eq!(found.into_iter().map(|m| m.rel_path).collect::<Vec<_>>(), vec![expected]);
 }
 
 #[test]
@@ -1488,4 +1558,297 @@ fn narrowing_excludes_via_set_scope_prunes_without_full_rescan() {
     assert!(idx.wait_idle(WAIT));
     assert!(files(&idx, "gen.rs").contains(&"build/gen.rs".to_owned()));
     assert!(symbols(&idx, "generated_artifact", SymbolFilter::All).contains(&"generated_artifact".to_owned()));
+}
+
+fn named(idx: &ProjectIndex, root: &Path, name: &str) -> Vec<String> {
+    let mut found: Vec<String> = idx
+        .files_named(name)
+        .iter()
+        .map(|p| p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"))
+        .collect();
+    found.sort();
+    found
+}
+
+fn replaced_folder_fixture() -> Fixture {
+    Fixture::new(&[("a/b/x.txt", "x"), ("a/b/deep/w.txt", "w"), ("a/c/z.txt", "z"), ("keep/k.txt", "k")])
+}
+
+/// A folder renamed away and created again is reported as a change to that folder alone:
+/// the files the index had below it go, even where a subfolder of the same name came back.
+fn assert_replaced_folder_drops_old_files(fx: &Fixture, idx: &ProjectIndex) {
+    std::fs::rename(fx.root.join("a"), fx.root.join("a2")).unwrap();
+    std::fs::create_dir_all(fx.root.join("a/b")).unwrap();
+    idx.update(&[fx.root.join("a"), fx.root.join("a2")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(named(idx, &fx.root, "x.txt"), ["a2/b/x.txt"]);
+    assert_eq!(named(idx, &fx.root, "w.txt"), ["a2/b/deep/w.txt"]);
+    assert_eq!(named(idx, &fx.root, "z.txt"), ["a2/c/z.txt"]);
+    assert_eq!(idx.status().files, 4);
+}
+
+#[test]
+fn replaced_folder_drops_files_its_walk_no_longer_finds() {
+    let fx = replaced_folder_fixture();
+    let idx = fx.open();
+    assert_replaced_folder_drops_old_files(&fx, &idx);
+}
+
+#[test]
+fn replaced_folder_drops_old_files_after_a_warm_start() {
+    let fx = replaced_folder_fixture();
+    let idx = fx.open();
+    // Let the snapshot be written, then start again from it.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(idx.wait_idle(WAIT));
+    assert!(idx.shared.store.as_ref().unwrap().snapshot_exists());
+    drop(idx);
+    let idx = fx.open();
+    assert_replaced_folder_drops_old_files(&fx, &idx);
+}
+
+#[test]
+fn folder_moved_into_place_drops_files_only_the_old_one_had() {
+    let fx = replaced_folder_fixture();
+    fx.write("new/b/x.txt", "x2");
+    let idx = fx.open();
+    std::fs::rename(fx.root.join("a"), fx.root.join("old")).unwrap();
+    std::fs::rename(fx.root.join("new"), fx.root.join("a")).unwrap();
+    idx.update(&[fx.root.join("a"), fx.root.join("old")], &[fx.root.join("new")]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(named(&idx, &fx.root, "x.txt"), ["a/b/x.txt", "old/b/x.txt"]);
+    assert_eq!(named(&idx, &fx.root, "w.txt"), ["old/b/deep/w.txt"]);
+    assert_eq!(named(&idx, &fx.root, "z.txt"), ["old/c/z.txt"]);
+    assert_eq!(idx.status().files, 5);
+}
+
+#[test]
+fn reported_folder_keeps_files_of_a_content_root_its_walk_skips() {
+    // Windows reports a folder as modified whenever an entry in it comes or goes.
+    let fx = Fixture::new(&[("a/x.txt", "x"), ("a/.ignore", "gen/\n"), ("a/gen/G.java", "class G {}\n")]);
+    let idx = fx.open();
+    idx.set_scope(vec![fx.root.join("a/gen")], vec!["**/node_modules".into(), "**/target".into()]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(symbols(&idx, "G", SymbolFilter::Types), ["G"], "a/gen is a content root of its own");
+    fx.write("a/y.txt", "y");
+    let scans = idx.shared.data.read().key_scans;
+    idx.update(&[fx.root.join("a"), fx.root.join("a/y.txt")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(idx.shared.data.read().key_scans, scans, "nothing is stale: no pass over the index");
+    assert_eq!(named(&idx, &fx.root, "G.java"), ["a/gen/G.java"]);
+    assert_eq!(symbols(&idx, "G", SymbolFilter::Types), ["G"]);
+    assert_eq!(named(&idx, &fx.root, "x.txt"), ["a/x.txt"]);
+    assert_eq!(named(&idx, &fx.root, "y.txt"), ["a/y.txt"]);
+}
+
+#[test]
+fn folders_replaced_in_one_batch_cost_one_pass_over_the_index() {
+    let fx = Fixture::new(&[("a/b/x.txt", "x"), ("c/d/y.txt", "y"), ("keep/k.txt", "k")]);
+    let idx = fx.open();
+    for dir in ["a", "c"] {
+        std::fs::rename(fx.root.join(dir), fx.root.join(format!("{dir}2"))).unwrap();
+        std::fs::create_dir(fx.root.join(dir)).unwrap();
+    }
+    let scans = idx.shared.data.read().key_scans;
+    idx.update(&[fx.root.join("a"), fx.root.join("c"), fx.root.join("a2"), fx.root.join("c2")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(idx.shared.data.read().key_scans, scans + 1);
+    assert_eq!(named(&idx, &fx.root, "x.txt"), ["a2/b/x.txt"]);
+    assert_eq!(named(&idx, &fx.root, "y.txt"), ["c2/d/y.txt"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn reported_folder_keeps_files_below_a_subfolder_it_cannot_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new(&[("a/b/keep.txt", "k"), ("a/b/private/live.txt", "l")]);
+    let idx = fx.open();
+    let private = fx.root.join("a/b/private");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&private).is_ok() {
+        // Running as root: the folder stays readable.
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    idx.update(&[fx.root.join("a")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(named(&idx, &fx.root, "live.txt"), ["a/b/private/live.txt"]);
+}
+
+#[test]
+fn a_cancelled_walk_is_not_complete() {
+    let fx = Fixture::new(&[("a/x.txt", "x")]);
+    let filter = filter::PathFilter::new(&fx.root, &Vec::new().into(), &[]);
+    assert!(filter.walk_checked(&fx.root.join("a"), &std::sync::atomic::AtomicBool::new(false)).1);
+    assert!(!filter.walk_checked(&fx.root.join("a"), &std::sync::atomic::AtomicBool::new(true)).1);
+}
+
+#[test]
+fn same_named_roots_keep_their_counts_apart_without_passes_over_the_index() {
+    let fx = Fixture::new(&[("src/main.rs", "fn main() {}\n")]);
+    let base = fx._dir.path();
+    for (member, file) in [("one", "x"), ("two", "y")] {
+        std::fs::create_dir_all(base.join(member).join("lib/src/deep")).unwrap();
+        std::fs::write(base.join(member).join(format!("lib/src/deep/{file}.txt")), file).unwrap();
+    }
+    let one = dunce::canonicalize(base.join("one/lib")).unwrap();
+    let two = dunce::canonicalize(base.join("two/lib")).unwrap();
+    let idx = fx.open();
+    idx.set_scope(
+        IndexRoots { include_root: false, folders: vec![one.clone(), two.clone()], ..Default::default() },
+        Vec::new(),
+    );
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(idx.status().files, 2);
+    for member in [&one, &two] {
+        std::fs::write(member.join("src/new.txt"), "n").unwrap();
+        let scans = idx.shared.data.read().key_scans;
+        idx.update(&[member.join("src"), member.join("src/new.txt")], &[]);
+        assert!(idx.wait_idle(WAIT));
+        assert_eq!(idx.shared.data.read().key_scans, scans, "{}", member.display());
+    }
+    assert_eq!(idx.status().files, 4);
+}
+
+#[test]
+fn a_project_folder_named_like_an_outside_root_keeps_its_count_apart() {
+    let fx = Fixture::new(&[("lib/a.txt", "a"), ("lib/deep/b.txt", "b")]);
+    let outside = fx._dir.path().join("lib");
+    std::fs::create_dir_all(outside.join("deep")).unwrap();
+    std::fs::write(outside.join("deep/c.txt"), "c").unwrap();
+    let idx = fx.open();
+    idx.set_scope(vec![outside.clone()], vec!["**/node_modules".into(), "**/target".into()]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(idx.status().files, 3);
+    fx.write("lib/new.txt", "n");
+    let scans = idx.shared.data.read().key_scans;
+    idx.update(&[fx.root.join("lib"), fx.root.join("lib/new.txt")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(idx.shared.data.read().key_scans, scans);
+    assert_eq!(idx.status().files, 4);
+}
+
+#[test]
+fn replaced_subfolder_goes_while_a_content_root_nested_beside_it_stays() {
+    let fx = Fixture::new(&[
+        ("a/x.txt", "x"),
+        ("a/b/old.txt", "o"),
+        ("a/.ignore", "gen/\n"),
+        ("a/gen/G.java", "class G {}\n"),
+    ]);
+    let idx = fx.open();
+    idx.set_scope(vec![fx.root.join("a/gen")], vec!["**/node_modules".into(), "**/target".into()]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(symbols(&idx, "G", SymbolFilter::Types), ["G"], "a/gen is a content root of its own");
+    std::fs::rename(fx.root.join("a/b"), fx.root.join("a/b2")).unwrap();
+    std::fs::create_dir(fx.root.join("a/b")).unwrap();
+    // Windows reports the parent folder as modified.
+    idx.update(&[fx.root.join("a")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(named(&idx, &fx.root, "old.txt"), ["a/b2/old.txt"]);
+    assert_eq!(named(&idx, &fx.root, "G.java"), ["a/gen/G.java"]);
+    assert_eq!(symbols(&idx, "G", SymbolFilter::Types), ["G"]);
+}
+
+/// Files that keep their display path across a scope change keep their folder counts, so a
+/// count can stay above what is there; such a folder pays one pass over the index, not one per event.
+#[test]
+fn a_folder_with_a_wrong_count_costs_one_pass_only() {
+    let fx = Fixture::new(&[("src/main.rs", "fn main() {}\n")]);
+    let one = fx._dir.path().join("one");
+    std::fs::create_dir_all(one.join("lib/src/deep")).unwrap();
+    std::fs::write(one.join("lib/src/deep/x.txt"), "x").unwrap();
+    std::fs::write(one.join("lib/src/deep/k.txt"), "k").unwrap();
+    let one = dunce::canonicalize(one).unwrap();
+    let member = || IndexRoots { include_root: false, folders: vec![one.join("lib")], ..Default::default() };
+    let idx = fx.open();
+    idx.set_scope(member(), Vec::new());
+    assert!(idx.wait_idle(WAIT));
+    idx.set_scope(IndexRoots { include_root: false, folders: vec![one.clone()], ..Default::default() }, Vec::new());
+    assert!(idx.wait_idle(WAIT));
+    let x = one.join("lib/src/deep/x.txt");
+    std::fs::write(&x, "changed content").unwrap();
+    idx.update(std::slice::from_ref(&x), &[]);
+    assert!(idx.wait_idle(WAIT));
+    std::fs::remove_file(&x).unwrap();
+    idx.update(&[], &[x]);
+    assert!(idx.wait_idle(WAIT));
+    idx.set_scope(member(), Vec::new());
+    assert!(idx.wait_idle(WAIT));
+    let src = one.join("lib/src");
+    let mut passes = Vec::new();
+    for n in 0..2 {
+        let new = src.join(format!("new{n}.txt"));
+        std::fs::write(&new, "n").unwrap();
+        let scans = idx.shared.data.read().key_scans;
+        idx.update(&[src.clone(), new], &[]);
+        assert!(idx.wait_idle(WAIT));
+        passes.push(idx.shared.data.read().key_scans - scans);
+    }
+    assert_eq!(passes, [1, 0]);
+    assert_eq!(named(&idx, &one, "k.txt"), ["lib/src/deep/k.txt"]);
+    assert_eq!(named(&idx, &one, "new0.txt"), ["lib/src/new0.txt"]);
+    assert_eq!(named(&idx, &one, "new1.txt"), ["lib/src/new1.txt"]);
+
+    std::fs::remove_dir_all(&src).unwrap();
+    std::fs::create_dir_all(src.join("deep")).unwrap();
+    idx.update(&[src], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert!(named(&idx, &one, "k.txt").is_empty());
+}
+
+#[test]
+fn a_folder_replaced_twice_drops_its_old_files_both_times() {
+    let fx = replaced_folder_fixture();
+    let idx = fx.open();
+    assert_replaced_folder_drops_old_files(&fx, &idx);
+    fx.write("a/b/n.txt", "n");
+    idx.update(&[fx.root.join("a/b/n.txt")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    std::fs::rename(fx.root.join("a"), fx.root.join("a3")).unwrap();
+    std::fs::create_dir_all(fx.root.join("a/b")).unwrap();
+    idx.update(&[fx.root.join("a"), fx.root.join("a3")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(named(&idx, &fx.root, "n.txt"), ["a3/b/n.txt"]);
+}
+
+#[test]
+fn replaced_folder_now_a_file_drops_descendants() {
+    let fx = replaced_folder_fixture();
+    let idx = fx.open();
+    std::fs::remove_dir_all(fx.root.join("a")).unwrap();
+    idx.update(&[fx.write("a", "file")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(named(&idx, &fx.root, "x.txt"), Vec::<String>::new());
+    assert_eq!(named(&idx, &fx.root, "a"), ["a"]);
+    assert_eq!(idx.status().files, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn replaced_folder_now_a_symlink_drops_descendants() {
+    let fx = replaced_folder_fixture();
+    let idx = fx.open();
+    let dir = fx.root.join("a");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(fx.root.join("keep"), &dir).unwrap();
+    idx.update(&[dir], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(named(&idx, &fx.root, "x.txt"), Vec::<String>::new());
+    assert_eq!(named(&idx, &fx.root, "k.txt"), ["keep/k.txt"]);
+    assert_eq!(idx.status().files, 1);
+}
+
+#[test]
+fn replaced_file_now_a_folder_drops_the_file() {
+    let fx = Fixture::new(&[("a", "old")]);
+    let idx = fx.open();
+    std::fs::remove_file(fx.root.join("a")).unwrap();
+    fx.write("a/new.txt", "new");
+    idx.update(&[fx.root.join("a")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert!(named(&idx, &fx.root, "a").is_empty());
+    assert_eq!(named(&idx, &fx.root, "new.txt"), ["a/new.txt"]);
+    assert_eq!(idx.status().files, 1);
 }

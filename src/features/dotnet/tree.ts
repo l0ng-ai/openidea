@@ -63,6 +63,7 @@ const stateRoot = (detail: string): ProjectViewRootContribution => ({
   label: ".NET",
   icon: ICON,
   beforeProject: true,
+  generated: true,
   order: -200,
   detail,
 });
@@ -230,6 +231,7 @@ export function treeRoots(
       icon: ICON,
       menuPath: solution.path,
       beforeProject: true,
+      generated: true,
       children: solutionChildren(solution, projectEntry),
     });
   }
@@ -238,6 +240,7 @@ export function treeRoots(
       roots.push({
         id: projectId(project.path),
         beforeProject: true,
+        generated: true,
         ...projectEntry(project.path),
       });
   return roots.map((root, i) => ({ ...root, order: -200 + i }));

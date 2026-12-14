@@ -185,6 +185,7 @@ export class SeController {
       this.cancelSection(id);
       const prev = directoriesOnly || isCustomTab(id) ? undefined : this.sections.get(id);
       this.sections.set(id, {
+        stale: !!prev?.items.length,
         items: prev?.items ?? [],
         hasMore: prev?.hasMore ?? false,
         loading: true,

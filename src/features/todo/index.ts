@@ -3,7 +3,6 @@ import { registerActions } from "@/platform/actions";
 import { registerEditorContribution } from "@/editor/api";
 import { registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import { hasIcon } from "@/ui";
-import { activateSettingsPages } from "./settingsPages";
 import { installTodoReviews, TodoTabs, TodoView, useTodoBadge, useTodoHeaderMenu, useTodoView } from "./TodoView";
 import { todoEditorExtension } from "./highlight";
 import { syncTodoSettingsFromStorage } from "@/platform/todo";
@@ -27,7 +26,6 @@ export function activate(): () => void {
       headerMenu: useTodoHeaderMenu,
       useBadge: useTodoBadge,
     }),
-    activateSettingsPages(),
     registerActions([
       {
         id: "todo.refresh",

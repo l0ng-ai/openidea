@@ -258,6 +258,7 @@ fn init_tracing() {
         .with_writer(std::io::stderr)
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("OPENIDEA_LOG").unwrap_or_else(|_| "info".into()))
         .init();
+    ide_core::process::raise_open_file_limit();
 }
 
 fn init_process_env(base: &std::path::Path) {
@@ -311,7 +312,8 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                     project_environment: true,
                 })
                 // The client answers no svn prompts here: svn runs non-interactively.
-                .with_subversion(false),
+                .with_subversion(false)
+                .with_vcs_provider(ide_host::ops::vcs::p4::provider()),
             );
             start_mcp(&host, &base);
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
@@ -400,7 +402,8 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                     project_environment: true,
                 })
                 // The client answers no svn prompts here: svn runs non-interactively.
-                .with_subversion(false),
+                .with_subversion(false)
+                .with_vcs_provider(ide_host::ops::vcs::p4::provider()),
             );
             start_mcp(&host, &base);
             let plugins = start_plugins(&plugins_data, &host, clients.clone());

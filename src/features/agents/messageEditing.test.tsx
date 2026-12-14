@@ -6,6 +6,7 @@ import { useProject } from "@/platform/project";
 
 const ipc = vi.hoisted(() => ({
   rollback: vi.fn(),
+  image: vi.fn(),
   prompt: vi.fn(),
   cancel: vi.fn(),
   confirm: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock("@/platform/ipc", async (original) => ({
     }),
     vcsBranchInfo: async () => ({ status: "ok", data: { head: "main" } }),
     agentRollback: ipc.rollback,
+    agentEntryImage: ipc.image,
     agentPrompt: ipc.prompt,
     agentCancel: ipc.cancel,
   },
@@ -50,6 +52,7 @@ import styles from "./Session.module.css";
 import { textOf, typeIn } from "./composerTesting";
 import { registerActions } from "@/platform/actions";
 import { composerDraft, rollBackTo, rerunFrom, sendMessage, updateComposer, useAgents } from "./store";
+import { bindMobileImages, clearMobileImages } from "./mobileImages";
 import { replyActions } from "./replyActions";
 
 const task: AgentTask = {
@@ -124,6 +127,25 @@ it("confirms before rerunning a later turn when confirmRewind is requested", asy
 });
 
 describe("rolling back to a message", () => {
+  it("requires the original image before removing its source turn on a phone", async () => {
+    const image = { mimeType: "image/png", data: "", name: "shot.png" };
+    bindMobileImages(
+      task.id,
+      null,
+      [{ type: "user", text: "Original", images: [image], attachments: ["shot.png"] }],
+      [{ entry: 4, index: 0, hash: "shot", width: 10, height: 10 }],
+      4,
+    );
+    ipc.image.mockRejectedValueOnce(new Error("Disconnected"));
+    await expect(rollBackTo(task.id, 1, "Original", [image])).rejects.toThrow("Disconnected");
+    expect(ipc.rollback).not.toHaveBeenCalled();
+    ipc.image.mockResolvedValueOnce({ status: "ok", data: "AAA" });
+    await rollBackTo(task.id, 1, "Original", [image]);
+    expect(ipc.rollback).toHaveBeenCalledExactlyOnceWith(task.id, 1, true);
+    expect(composerDraft(task.id).images).toEqual([{ ...image, data: "AAA" }]);
+    clearMobileImages();
+  });
+
   it.each([0, 1])("stops before rollback and restores text/images without sending (turn %s)", async (turn) => {
     const image = { mimeType: "image/png", data: "AAA", name: "shot.png" };
     useAgents.setState({
@@ -195,6 +217,23 @@ describe("rolling back to a message", () => {
     await user.click(retract);
     await waitFor(() => expect(ipc.rollback).toHaveBeenCalledExactlyOnceWith(task.id, 0, true));
     expect(composerDraft(task.id).text).toBe("Original message");
+  });
+
+  it("labels an expired file checkpoint and keeps a later turn available", async () => {
+    const transcript = [...entries, { ...entries[0]!, text: "Follow up" } as AgentEntry, entries[1]!];
+    useAgents.setState({
+      tasks: new Map([[task.id, { ...task, expiredCheckpoints: { baseline: true, turns: 1 } }]]),
+      entries: new Map([[task.id, transcript]]),
+    });
+    render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+    const unavailable = await screen.findByRole("button", {
+      name: "File rollback is unavailable because this checkpoint expired.",
+    });
+    expect(unavailable).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Roll Back to Here" })).toBeEnabled();
+    await userEvent.click(unavailable);
+    expect(ipc.rollback).not.toHaveBeenCalled();
+    expect(useAgents.getState().entries.get(task.id)).toEqual(transcript);
   });
 });
 

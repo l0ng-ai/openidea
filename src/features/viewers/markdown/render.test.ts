@@ -363,6 +363,18 @@ describe("markdown preview rendering", () => {
     expect(slugify("Hello, World! v2")).toBe("hello-world-v2");
   });
 
+  it("reserves literal and generated heading anchors in document order", () => {
+    const titles = ["Setup", "Setup-1", "Setup", "Setup-2", "Setup"];
+    const text = titles.map((title) => "## " + title).join("\n\n");
+    const slugs = ["setup", "setup-1", "setup-2", "setup-2-1", "setup-3"];
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(text);
+    expect([...root.querySelectorAll("h2")].map((heading) => heading.id)).toEqual(
+      slugs.map((slug) => "user-content-" + slug),
+    );
+    expect(slugs.map((slug) => headingLine(text, slug))).toEqual([0, 2, 4, 6, 8]);
+  });
+
   it("finds the source line of a heading anchor, as a link from another file opens there", () => {
     const text = [
       "---",

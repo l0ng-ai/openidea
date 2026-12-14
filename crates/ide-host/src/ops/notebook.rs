@@ -14,7 +14,8 @@ pub async fn notebook_open(host: &Host, window: &str, path: String) -> IdeResult
     let path = PathBuf::from(path);
     let path = if path.is_absolute() { path } else { project.root.join(path) };
     let notebooks = project.notebooks.clone();
-    host.blocking(move || notebooks.open(&path)).await
+    let window = window.to_owned();
+    host.blocking(move || notebooks.open_for(&path, &window)).await
 }
 
 #[command(trust = always)]
@@ -89,7 +90,8 @@ pub async fn notebook_restart(host: &Host, window: &str, id: String) -> IdeResul
 #[command(trust = always)]
 pub async fn notebook_close(host: &Host, window: &str, id: String) -> IdeResult<()> {
     let notebooks = host.project(window)?.notebooks.clone();
-    tokio::spawn(async move { notebooks.close(&id).await })
+    let window = window.to_owned();
+    tokio::spawn(async move { notebooks.close_for(&id, &window).await })
         .await
         .map_err(|error| IdeError::internal(error.to_string()))?
 }

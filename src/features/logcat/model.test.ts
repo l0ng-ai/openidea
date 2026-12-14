@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LogcatLine } from "@/platform/ipc";
 import { LEVEL_CLASS, LEVELS, filterLines, shortTime } from "./model";
-import { compileQuery, usesMine } from "./query";
+import { compileQuery, mineUse, withMine } from "./query";
 
 const line = (level: LogcatLine["level"], tag: string, message: string, pid = 100): LogcatLine => ({
   time: "11-04 12:52:39.123",
@@ -158,13 +158,32 @@ describe("package filters", () => {
     expect(filterLines([line("info", "MyApp (com.example:net)", "x")], "verbose", "process:myapp")).toHaveLength(1);
   });
 
-  it("knows when a query uses package:mine", () => {
-    expect(usesMine("package:mine")).toBe(true);
-    expect(usesMine("tag:x -package:mine")).toBe(true);
-    expect(usesMine("(package:mine|tag:x)")).toBe(true);
-    expect(usesMine("package:'mine'")).toBe(true);
-    expect(usesMine("package:minecraft")).toBe(false);
-    expect(usesMine("message:package:mine2")).toBe(false);
+  it("knows how a query uses package:mine", () => {
+    expect(mineUse("package:mine")).toBe("filter");
+    expect(mineUse("package:'mine' level:error")).toBe("filter");
+    expect(mineUse("tag:x -package:mine")).toBe("other");
+    expect(mineUse("(package:mine|tag:x)")).toBe("other");
+    expect(mineUse("package:minecraft")).toBe("none");
+    expect(mineUse("package~:mine")).toBe("none");
+    expect(mineUse('message:"see package:mine"')).toBe("none");
+    expect(mineUse("tag:(")).toBe("none");
+    // Reached through ANDs only.
+    expect(mineUse("(package:mine tag:A) level:error")).toBe("filter");
+    expect(mineUse("(package:mine | tag:A) level:error")).toBe("other");
+  });
+
+  it("restricts a query to the project's app", () => {
+    expect(withMine("")).toBe("package:mine");
+    expect(withMine("tag:A | tag:B")).toBe("package:mine (tag:A | tag:B)");
+    expect(withMine("(package:mine tag:A) level:error")).toBe("(package:mine tag:A) level:error");
+    expect(withMine("-package:mine")).toBe("package:mine");
+    // An unfinished quote is closed before the parenthesis, so the query still parses.
+    expect(withMine('message:"boom')).toBe('package:mine (message:"boom")');
+    expect(compileQuery(withMine('message:"boom'), ["com.example.app"]).error).toBeNull();
+    // A query that does not compile passes every line: the app filter replaces it.
+    expect(mineUse("(package:mine tag:A) level:eror")).toBe("other");
+    expect(withMine("(package:mine tag:A) level:eror")).toBe("package:mine");
+    expect(withMine("tag:A level:eror")).toBe("package:mine");
   });
 });
 

@@ -14,6 +14,7 @@ import { useProject } from "@/platform/project";
 import { loadSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
 import { setDragRequiresAlt } from "@/ui";
 import { setCompactMode } from "@/ui/density";
+import { setTreeStickyScroll } from "@/ui/treeStickyScroll";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { DEFAULT_SETTINGS, validateSettings, type ValidSettings } from "./model/schema";
 import type { BackgroundImageValid } from "./model/behaviorSchema";
@@ -52,6 +53,7 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
 
   flag(root, "compact", a.compactMode);
   setCompactMode(a.compactMode);
+  setTreeStickyScroll({ enabled: a.treeStickyScroll, maxRows: a.treeStickyScrollMaxRows });
   flag(root, "contrastScrollbars", a.contrastScrollbars);
   flag(root, "redGreen", a.redGreenVision);
   flag(root, "reduceMotion", a.reduceMotion);
@@ -73,8 +75,8 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
 }
 
 // ---------------------------------------------------------------------------
-// Background image (IDEA: Appearance › Background Image): drawn over the workbench
-// by `Workbench.module.css` from these variables, under dialogs and popups.
+// Background image (IDEA: Appearance › Background Image): editor and tool window
+// surfaces use these variables to paint the image beneath their content.
 
 const FILLS = {
   scale: { size: "cover", repeat: "no-repeat" },

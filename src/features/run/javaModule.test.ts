@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IpcError, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { findJavaModule, prepareJavaLaunch, prepareJavaModule } from "@/platform/javaLaunch";
+import { findJavaModule, prepareJavaLaunch, prepareJavaModule, SERVER_LOG_VM_ARGS } from "@/platform/javaLaunch";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { provideNotificationService } from "@/workbench/contributions";
 import { applicationConfig } from "./application";
@@ -90,6 +90,7 @@ it.each(["sibling", "/outside/modules"])("runs from %s using the stored module's
     false,
     "automatic",
     expect.any(Number),
+    false,
     expect.anything(),
   );
   expect(ipc.runStart).toHaveBeenCalledWith(
@@ -121,6 +122,7 @@ it.each(["noBuild", "rebuild"] as const)("passes the %s build policy to the reso
     false,
     buildPolicy,
     expect.any(Number),
+    false,
     expect.anything(),
   );
 });
@@ -134,6 +136,7 @@ it("always applies the launch policy after a Before launch Build Project", async
     false,
     "automatic",
     expect.any(Number),
+    false,
     expect.anything(),
   );
   useProject.setState({ project: null });
@@ -172,6 +175,7 @@ it("finds the source module for an old saved configuration without a module", as
     false,
     "automatic",
     expect.any(Number),
+    false,
     expect.anything(),
   );
   expect(ipc.runStart).toHaveBeenCalledWith(
@@ -200,6 +204,7 @@ it.each([null, "/elsewhere"])("recovers an attached module from its indexed path
     false,
     "automatic",
     expect.any(Number),
+    false,
     expect.anything(),
   );
   expect(ipc.runStart).toHaveBeenCalledWith(
@@ -215,7 +220,7 @@ it.each([["-cp", "lib/*"], []])("colours Spring Boot runs without classpath reso
   const session = await startRun(boot);
   expect(session?.status).toBe("running");
   expect(ipc.runStart).toHaveBeenCalledWith(
-    expect.objectContaining({ args: ["-Dspring.output.ansi.enabled=always", ...args] }),
+    expect.objectContaining({ args: ["-Dspring.output.ansi.enabled=always", ...SERVER_LOG_VM_ARGS, ...args] }),
     expect.anything(),
     expect.any(Number),
   );
@@ -225,6 +230,7 @@ it.each([["-cp", "lib/*"], []])("colours Spring Boot runs without classpath reso
     false,
     "automatic",
     expect.any(Number),
+    false,
     expect.anything(),
   );
   expect(boot.args).toBe(args);
@@ -234,13 +240,18 @@ it.each([["-cp", "lib/*"], []])("colours Spring Boot runs without classpath reso
 it.each(["never", "detect", "always"])("preserves an explicit Spring Boot console setting (%s)", async (value) => {
   const args = [`-Dspring.output.ansi.enabled=${value}`, "-cp", "lib/*", "a.Main"];
   await startRun({ ...config, kind: "spring-boot", args });
-  expect(ipc.runStart).toHaveBeenCalledWith(expect.objectContaining({ args }), expect.anything(), expect.any(Number));
+  expect(ipc.runStart).toHaveBeenCalledWith(
+    expect.objectContaining({ args: [...SERVER_LOG_VM_ARGS, ...args] }),
+    expect.anything(),
+    expect.any(Number),
+  );
   expect(ipc.javaResolveLaunch).toHaveBeenCalledWith(
     "app",
     false,
     false,
     "automatic",
     expect.any(Number),
+    false,
     expect.anything(),
   );
 });
@@ -255,15 +266,39 @@ it("keeps plain Java runs with an explicit classpath free of Spring Boot options
     false,
     "automatic",
     expect.any(Number),
+    false,
     expect.anything(),
   );
 });
+
+it.each([
+  ["application", "${classpath}", false],
+  ["spring-boot", "${classpath}", true],
+  ["spring-boot", "${testClasspath}", false],
+] as const)(
+  "requests provided dependencies for %s with %s only when needed",
+  async (kind, classpath, includeProvided) => {
+    await prepareJavaLaunch(
+      { ...config, module: "app", kind, args: ["-cp", classpath, "a.Main"] },
+      { request: 1, signal: new AbortController().signal, debug: true },
+    );
+    expect(ipc.javaResolveLaunch).toHaveBeenCalledWith(
+      "app",
+      classpath === "${testClasspath}",
+      true,
+      "automatic",
+      1,
+      includeProvided,
+      expect.anything(),
+    );
+  },
+);
 
 it("adds the Spring Boot console option once when resolving the module classpath", async () => {
   await startRun({ ...config, kind: "spring-boot", module: "app" });
   expect(ipc.runStart).toHaveBeenCalledWith(
     expect.objectContaining({
-      args: ["-Dspring.output.ansi.enabled=always", "-cp", "/p/app/target/classes", "a.Main"],
+      args: ["-Dspring.output.ansi.enabled=always", ...SERVER_LOG_VM_ARGS, "-cp", "/p/app/target/classes", "a.Main"],
     }),
     expect.anything(),
     expect.any(Number),

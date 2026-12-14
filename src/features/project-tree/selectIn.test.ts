@@ -152,6 +152,31 @@ describe("Select In (⌥F1)", () => {
     expect(useContextMenuStore.getState().menu).toBeNull();
   });
 
+  it("Select In offers the active tab's own spelling of its file's path (a symlink)", async () => {
+    const paths: string[][] = [];
+    disposers.push(
+      registerProjectActions(),
+      () => setContext("projectOpen", false),
+      registerMenuGroup({
+        id: "test.selectIn",
+        menus: ["selectIn"],
+        items: (_menu, ctx) => {
+          paths.push([...(ctx.paths ?? [])]);
+          return [];
+        },
+      }),
+      registerActions([{ id: "navigate.navigationBar", title: "Navigation Bar", run: () => {} }]),
+    );
+    setContext("projectOpen", true);
+    provideEditorService({
+      activePath: () => "/p/lib/a.ts",
+      activeInput: () => ({ path: "/p/app/a.ts" }),
+    } as unknown as EditorService);
+    await executeAction("navigate.selectIn");
+    expect(paths.at(-1)).toEqual(["/p/app/a.ts"]);
+    expect(labels(useContextMenuStore.getState().menu!.items)).toContain("Navigation Bar");
+  });
+
   it("Select Opened File is a Project View action of its own, as in IDEA's keymap", async () => {
     const { IDEA_ACTIONS } = await import("@/platform/ideaActions");
     disposers.push(registerProjectActions(), () => setContext("projectOpen", false));

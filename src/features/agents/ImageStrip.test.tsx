@@ -1,6 +1,9 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { commands } from "@/platform/ipc";
+import { bindMobileImages, clearMobileImages, originalImages } from "./mobileImages";
 import { registerAction } from "@/platform/actions";
+import { composerImageFiles, withImageNumber } from "./composerImages";
 import { copyImageAction } from "./imageActions";
 import { ImageStrip } from "./ImageStrip";
 
@@ -17,6 +20,68 @@ beforeEach(() => {
 afterEach(() => {
   dispose();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+function trackObjectUrls() {
+  const blobs: Blob[] = [];
+  const revoke = vi.fn();
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static override createObjectURL(blob: Blob) {
+        return `blob:thumbnail-${blobs.push(blob)}`;
+      }
+      static override revokeObjectURL = revoke;
+    },
+  );
+  return { blobs, revoke };
+}
+
+it("uses one object URL per large thumbnail and releases it on replacement and unmount", async () => {
+  const { blobs, revoke } = trackObjectUrls();
+  const large = { ...image, data: "AQID".repeat(96 * 1024) };
+  const { rerender, unmount } = render(<ImageStrip images={[large]} />);
+  expect(blobs).toHaveLength(1);
+  expect(blobs[0]?.type).toBe("image/png");
+  expect(blobs[0]?.size).toBe(3 * 96 * 1024);
+  const bytes = await new Promise<ArrayBuffer>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.readAsArrayBuffer(blobs[0]!.slice(0, 3));
+  });
+  expect([...new Uint8Array(bytes)]).toEqual([1, 2, 3]);
+  expect(screen.getByRole("img")).toHaveAttribute("src", "blob:thumbnail-1");
+  rerender(<ImageStrip images={[{ ...large, name: "renamed.png" }]} />);
+  expect(blobs).toHaveLength(1);
+  expect(revoke).not.toHaveBeenCalled();
+  rerender(<ImageStrip images={[{ ...large, data: large.data + "BAUG" }]} />);
+  expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:thumbnail-1");
+  expect(screen.getByRole("img")).toHaveAttribute("src", "blob:thumbnail-2");
+  unmount();
+  expect(revoke.mock.calls).toEqual([["blob:thumbnail-1"], ["blob:thumbnail-2"]]);
+});
+
+it("uses the original pasted file after numbering without adding it to the prompt", () => {
+  const { blobs } = trackObjectUrls();
+  const file = new File([new Uint8Array(288 * 1024)], "preview.png", { type: "image/png" });
+  const large = { ...image, data: "A".repeat(384 * 1024) };
+  composerImageFiles.set(large, file);
+  const numbered = withImageNumber(large, 1);
+  const { unmount } = render(<ImageStrip images={[numbered]} />);
+  expect(blobs[0]).toBe(file);
+  expect(numbered).toEqual({ ...large, inlineNumber: 1 });
+  unmount();
+});
+
+it("keeps data URLs for small images and malformed base64", () => {
+  const { blobs } = trackObjectUrls();
+  const { rerender } = render(<ImageStrip images={[image]} />);
+  expect(screen.getByRole("img")).toHaveAttribute("src", "data:image/png;base64," + image.data);
+  const bad = { ...image, data: "!".repeat(384 * 1024) };
+  rerender(<ImageStrip images={[bad]} />);
+  expect(blobs).toHaveLength(0);
+  expect(screen.getByRole("img")).toHaveAttribute("src", "data:image/png;base64," + bad.data);
 });
 
 it("offers Copy Image on thumbnail right-click without opening the preview", () => {
@@ -176,5 +241,60 @@ it("places beside the thumbnail when neither above nor below fits but a side doe
     Object.defineProperty(window, "innerHeight", { configurable: true, value: origH });
     Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, value: origW });
     Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: origH });
+  }
+});
+
+it("fetches a nearby thumbnail once and resolves the original only on demand", async () => {
+  const attachment = { ...image, data: "" };
+  const ref = { entry: 53, index: 0, hash: "hash", width: 1024, height: 512 };
+  bindMobileImages(
+    "A",
+    "child",
+    [{ type: "user", text: "look", attachments: ["preview.png"], images: [attachment] }],
+    [ref],
+    53,
+  );
+  let intersect!: (near: boolean) => void;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: (records: { isIntersecting: boolean }[]) => void) {
+        intersect = (near) => callback([{ isIntersecting: near }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const read = vi.spyOn(commands, "agentEntryImage").mockImplementation(async (_task, _child, _ref, thumbnail) => ({
+    status: "ok" as const,
+    data: thumbnail ? "tiny" : image.data,
+  }));
+  try {
+    render(<ImageStrip images={[attachment]} />);
+    expect(read).not.toHaveBeenCalled();
+    act(() => intersect(true));
+    await waitFor(() => expect(screen.getByRole("img")).toHaveAttribute("src", "data:image/png;base64,tiny"));
+    expect(read).toHaveBeenCalledExactlyOnceWith("A", "child", expect.objectContaining(ref), true);
+    act(() => intersect(false));
+    act(() => intersect(true));
+    await waitFor(() => expect(screen.getByRole("img")).toHaveAttribute("src", "data:image/png;base64,tiny"));
+    expect(read).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("img"));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog").querySelector("img")).toHaveAttribute(
+        "src",
+        "data:image/png;base64," + image.data,
+      ),
+    );
+    expect(read).toHaveBeenLastCalledWith("A", "child", expect.objectContaining(ref), false);
+    expect(await originalImages([attachment])).toEqual([image]);
+    expect(read).toHaveBeenCalledTimes(2);
+    clearMobileImages();
+    await originalImages([attachment]);
+    expect(read).toHaveBeenCalledTimes(3);
+  } finally {
+    clearMobileImages();
+    read.mockRestore();
+    vi.unstubAllGlobals();
   }
 });
