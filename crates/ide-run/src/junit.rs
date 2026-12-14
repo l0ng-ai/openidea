@@ -1,5 +1,5 @@
 //! JUnit XML test reports (Maven Surefire / Failsafe `TEST-*.xml`, Gradle
-//! `build/test-results/**`): one result per test case, including the passed
+//! `build/test-results/**` and Android connected tests): one result per test case, including the passed
 //! ones that console output does not list.
 
 use serde::{Deserialize, Serialize};
@@ -228,7 +228,22 @@ pub fn report_dirs(module_dir: &Path) -> Vec<PathBuf> {
         tasks.sort();
         dirs.extend(tasks);
     }
+    // AGP writes device results under connected/<build type>[/flavors/<flavor>].
+    let connected = module_dir.join("build/outputs/androidTest-results/connected");
+    for build_type in child_dirs(&connected) {
+        dirs.extend(child_dirs(&build_type.join("flavors")));
+        dirs.push(build_type);
+    }
     dirs
+}
+
+fn child_dirs(parent: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_dir()))
+        .map(|entry| entry.path())
 }
 
 fn module_report_dirs(modules: &[PathBuf]) -> Vec<PathBuf> {
@@ -451,6 +466,30 @@ mod tests {
         write(selected, "new");
         write("build/test-results/test/TEST-added.xml", "added");
         assert_eq!(read(&rerun), ["added", "new"], "accept a new file and changed XML at the same mtime and size");
+    }
+
+    #[test]
+    fn reads_new_connected_android_reports_in_the_selected_module() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("app");
+        let connected = app.join("build/outputs/androidTest-results/connected");
+        let write = |folder: &str, name: &str| {
+            let dir = connected.join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("TEST-Pixel - 15-_app.xml"),
+                format!(
+                    r#"<testsuite><testcase classname="com.example.notes.MainActivityTest" name="{name}"/></testsuite>"#
+                ),
+            )
+            .unwrap();
+        };
+        write("debug/flavors/paid", "old");
+        let snapshot = ReportSnapshot::capture(tmp.path(), &[app]);
+        write("debug/flavors/free", "packageName");
+        write("debug", "unflavored");
+        let names = snapshot.read().into_iter().map(|r| r.name).collect::<Vec<_>>();
+        assert_eq!(names, ["unflavored", "packageName"]);
     }
 
     #[test]

@@ -469,7 +469,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
 
     dispatcher.add("http_requests", TrustClass::Trusted, |c| async move {
         let text: String = c.arg("text")?;
-        Ok(ide_http::parse::requests(&text))
+        ide_http::parse::requests(&text)
     });
 
     dispatcher.add("http_from_curl", TrustClass::Trusted, |c| async move {

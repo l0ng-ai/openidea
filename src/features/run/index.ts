@@ -387,7 +387,7 @@ async function runContext(debug: boolean, arg?: unknown) {
 
 /** "Current File" stays selected after running the file's context (which adopts a temporary configuration). */
 async function runCurrentFile(debug: boolean) {
-  await runContext(debug);
+  await runContext(debug, CURRENT_FILE);
   selectConfig(CURRENT_FILE);
 }
 
@@ -1382,7 +1382,7 @@ export function activate(): () => void {
           }
           await ensureConfigs();
           if (config === undefined && currentFileSelected()) {
-            if (!(await executeContext(executor, undefined))) nothingToRun();
+            if (!(await executeContext(executor, CURRENT_FILE))) nothingToRun();
             return;
           }
           const target = config !== undefined ? configFromArg(config) : selectedConfig();

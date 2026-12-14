@@ -252,11 +252,11 @@ async fn run_query(command: Command, cancel: &CancellationToken, timeout: Durati
     tokio::spawn(async move { supervise_query(command, &cancel, timeout).await }).await.ok().flatten()
 }
 
-async fn supervise_query(mut command: Command, cancel: &CancellationToken, timeout: Duration) -> Option<Vec<u8>> {
+async fn supervise_query(command: Command, cancel: &CancellationToken, timeout: Duration) -> Option<Vec<u8>> {
     if cancel.is_cancelled() {
         return None;
     }
-    ide_core::process::prepare(&mut command);
+    let mut command = ide_core::process::prepare_tool_async(command, Some(cancel)).await.ok()?;
     ide_core::process::own_group(&mut command);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut command = tokio::process::Command::from(command);

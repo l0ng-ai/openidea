@@ -315,13 +315,16 @@ pub async fn target_path(root: &Path, config: &RunConfig) -> IdeResult<String> {
     }
     let mut command = std::process::Command::new(&config.command);
     command.args(args).current_dir(root);
-    ide_core::process::prepare(&mut command);
     if !config.extras.include_system_env {
+        ide_core::process::prepare(&mut command);
         command.env_clear();
     } else {
         command.envs(ide_core::process::shell_env_in(root));
     }
     command.envs(crate::resolved_env(root, config)?);
+    if config.extras.include_system_env {
+        command = ide_core::process::prepare_tool_async(command, None).await?;
+    }
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
     let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())

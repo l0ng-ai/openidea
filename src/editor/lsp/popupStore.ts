@@ -128,6 +128,10 @@ export type LspPopup =
       pin?: { label: string; run: () => void };
       /** Side panel for the selected row, fetched lazily; `signal` aborts when the selection moves. */
       preview?: (item: ListPopupItem, signal: AbortSignal) => Promise<ListPreview | null>;
+      /** Whether `preview` has anything for the row (default: yes); other rows never open the side panel. */
+      hasPreview?: (item: ListPopupItem) => boolean;
+      /** What previews are computed from, e.g. the document: shown ones are reused until it changes. */
+      previewSource?: () => unknown;
       themeClasses?: string;
       /** Runs when the popup goes away (closed, replaced or a row ran). */
       onClose?: () => void;

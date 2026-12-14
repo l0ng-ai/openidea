@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 pub const MANIFEST: &str = "Packages/manifest.json";
 const NAME: &str = "com.openidea.ide";
 const REPOSITORY: &str = "l0ng-ai/openidea-unity";
-/// The version the IDE offers, and the oldest one it can control the Editor with.
-const VERSION: Version = Version::new(1, 1, 0);
+/// The version the IDE offers; an older tag of our repository is offered an update.
+const VERSION: Version = Version::new(1, 1, 2);
 const SIZE_LIMIT: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -23,7 +23,7 @@ pub enum UnityPackage {
     /// Also when the project takes it from a folder, a fork or an untagged revision.
     Installed,
     Missing,
-    /// Added from a tag older than the version the IDE needs.
+    /// Added from a tag older than the version the IDE offers.
     Outdated,
     /// The manifest is missing or invalid.
     Unreadable,

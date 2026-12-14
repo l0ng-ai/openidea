@@ -11,6 +11,7 @@ import { JUNIT_RUNNER_MAIN } from "@/platform/javaLaunch";
 import { appendScriptArgs } from "../scriptArgs";
 import { djangoTestsOf } from "../djangoTypes";
 import { goTestParts, withoutGoSelection } from "../goArguments";
+import { instrumentationClass } from "../gradleModuleTests";
 import { withMavenTests } from "../mavenTests";
 import { frameworkFor } from "./index";
 import { cargoRerunArgs, cargoRunOf, isCargoDoctest } from "./cargoRerun";
@@ -183,6 +184,13 @@ function jvmArgs(config: RunConfig, paths: string[][]): string[] | null {
       ...classes.filter((c) => !byClass.has(c)),
     ];
     return withMavenTests(config.args, specs.join(","));
+  }
+  if (config.kind === "gradle" && config.args.some((a) => a.startsWith(instrumentationClass))) {
+    const filters = unique([...tests.map((t) => `${t.cls}#${t.method}`), ...classes]);
+    return [
+      ...config.args.filter((a) => !a.startsWith(instrumentationClass)),
+      instrumentationClass + filters.join(","),
+    ];
   }
   const filters = [...unique(tests.map((t) => `${t.cls}.${t.method}`)), ...classes];
   return [...dropFlag(config.args, ["--tests"]), ...filters.flatMap((f) => ["--tests", f])];
