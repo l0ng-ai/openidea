@@ -628,6 +628,34 @@ async fn a_silent_discovery_resume_keeps_the_catalog_and_the_session_for_chat() 
 }
 
 #[tokio::test]
+async fn a_silent_discovery_resume_throttles_only_the_model_missing_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "resume": {} } },
+    }));
+    let manager = make_manager(tmp.path(), Arc::default(), &harness);
+    let mut updates = events(&manager);
+    manager.refresh_models(PROVIDER, true, None).unwrap();
+    harness.next().await.reply.send(Ok(response(&["a", "b", "c"], &["low"]))).unwrap();
+    let initial = completed(&mut updates).await;
+
+    assert!(manager.refresh_models(PROVIDER, false, Some("b")).unwrap().refreshing);
+    let resume = harness.next().await;
+    assert_eq!(resume.method, "session/resume");
+    resume.reply.send(Ok(json!({ "configOptions": [] }))).unwrap();
+    let kept = completed(&mut updates).await;
+    assert_eq!(kept.config, initial.config);
+    assert_eq!(kept.thought_levels, initial.thought_levels);
+    assert_eq!(kept.refreshed_at_ms, initial.refreshed_at_ms);
+    assert!(kept.retry_at_ms.is_some() && kept.error.is_some());
+    assert!(!manager.refresh_models(PROVIDER, true, Some("b")).unwrap().refreshing);
+    assert!(manager.refresh_models(PROVIDER, false, Some("c")).unwrap().refreshing);
+    manager.shutdown();
+}
+
+#[tokio::test]
 async fn a_task_replaces_a_discovery_session_reported_missing_in_error_details() {
     use crate::{AgentPrompt, AgentStatus, NewAgentTask};
 

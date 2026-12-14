@@ -16,6 +16,7 @@ use std::time::Duration;
 
 const CONFIG_UPDATE_TIMEOUT: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(5) };
 const DISCOVER_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(3) } else { Duration::from_secs(120) };
+const MISSING_MODEL_SETTINGS: &str = "The agent did not report settings for the selected model";
 
 /// Opens `session/new`, reads `configOptions`, and records the `thought_level` choices of the
 /// session's model: they describe that model only, and other models may offer different ones.
@@ -115,6 +116,11 @@ async fn run_once(
         let mut options = config::options_of(&new);
         config::add_client_options(spec, &mut options);
         let model_option = options.iter().find(|o| o.category.as_deref() == Some("model"));
+        let resumed_without_models = resumed_id.is_some() && model_option.is_none();
+        // A selected model with unknown settings needs its own retry cooldown.
+        if resumed_without_models && selected_model.is_some() {
+            return Err(MISSING_MODEL_SETTINGS.to_owned());
+        }
         let mut levels = BTreeMap::new();
         let has_config = new.get("configOptions").is_some_and(Value::is_array);
         if has_config && let Some(model) = model_option.and_then(|o| o.current.as_ref()) {
@@ -190,7 +196,7 @@ async fn run_once(
                 // An agent on the legacy `models` field that says nothing more: the model has
                 // no settings of its own, and switching to it must not fail.
                 None if !has_config => levels.insert(selected.to_owned(), Vec::new()),
-                None => return Err("The agent did not report settings for the selected model".to_owned()),
+                None => return Err(MISSING_MODEL_SETTINGS.to_owned()),
             };
         }
         let commands = updates
@@ -198,7 +204,6 @@ async fn run_once(
             .lock()
             .clone()
             .or_else(|| new.get("availableCommands").map(|_| config::commands_of(&new, launch.base_id())));
-        let resumed_without_models = resumed_id.is_some() && model_option.is_none();
         Ok::<_, String>(Discovered { resumed_without_models, config: options, commands, levels })
     };
     let result = tokio::time::timeout(DISCOVER_TIMEOUT, work).await;
