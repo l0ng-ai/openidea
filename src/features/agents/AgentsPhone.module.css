@@ -103,15 +103,13 @@ button.sectionHead {
   font: inherit;
   text-align: left;
 }
+.row.member {
+  padding-inline-start: calc(2 * var(--space-4));
+}
 .row:active {
   background: var(--bg-hover);
 }
 .rowTitle {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
   line-height: 1.4;
 }
 .rowText {
@@ -121,6 +119,7 @@ button.sectionHead {
   flex-direction: column;
   gap: var(--space-0-5);
 }
+.rowTitle,
 .rowDetail {
   overflow: hidden;
   text-overflow: ellipsis;

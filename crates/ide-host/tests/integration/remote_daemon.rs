@@ -107,7 +107,8 @@ async fn ssh_server(home: &Path, server_home: &Path, project: &Path) -> Arc<ide_
     use ide_core::remote_settings::{SshAuth, SshConfiguration};
     use ide_ssh::{SshFiles, SshManager};
     let project = project.to_owned();
-    let env = server_env(home, server_home, 10_800);
+    let mut env = server_env(home, server_home, 10_800).to_vec();
+    env.push(("OPENIDEA_PAIR_LOOPBACK".into(), "1".into()));
     let port = ide_ssh::testing::sshd_with_process(home.join("sftp"), move |command| {
         let path = if command == "openidea-test-attach" {
             project.to_str().unwrap()
@@ -1195,6 +1196,36 @@ async fn the_projects_of_a_host_and_their_windows_share_one_daemon() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     shutdown(&two).await;
     until("the daemon removed its socket", || !guard.0.exists()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_background_ssh_attach_can_allow_a_phone_without_opening_a_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let base = home.join("server");
+    let _guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
+    let ssh = ssh_server(&home, &base, &home).await;
+    let (desktop, _) = ssh_attach(&ssh, "openidea-test-attach").await;
+    initialize_as(&desktop, "laptop.phone-1").await;
+    let endpoint = ide_pair::bind_local(false).await;
+    let device = endpoint.id().to_string();
+    let allowed = invoke(&desktop, "phone_allow", json!({ "device": device, "name": "Pixel" })).await.unwrap();
+    desktop.kill();
+    desktop.closed().await;
+
+    let addr = serde_json::from_value(allowed["addr"].clone()).unwrap();
+    let (_link, _, send, recv) = ide_pair::connect(&endpoint, addr, "Pixel", None).await.unwrap();
+    let phone = Peer::connect(recv, send, Arc::new(Client::default()));
+    initialize(&phone).await;
+    let window = format!("{}main", ide_pair::scope_for(&device));
+    assert_eq!(invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap(), json!([]));
+    phone.kill();
+    endpoint.close().await;
+
+    // A host with a paired phone stays up even when the last client disconnects.
+    let (cleanup, _) = ssh_attach(&ssh, "openidea-test-attach").await;
+    initialize(&cleanup).await;
+    shutdown(&cleanup).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
+import type { CodeAction } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { _setFocusedCellEditor } from "@/editor/api";
@@ -8,9 +9,10 @@ import { registerInlineCompletionActions } from "./inlineCompletion";
 import { editorController, useEditorStatus, useTabs } from "@/editor/core/controller";
 import { initialTabsState } from "@/editor/core/model/tabs";
 
-const { formatDocument, showIntentions, refactorThis, requestInline, showHint } = vi.hoisted(() => ({
+const { formatDocument, showIntentions, runKindAction, refactorThis, requestInline, showHint } = vi.hoisted(() => ({
   formatDocument: vi.fn(),
   showIntentions: vi.fn(),
+  runKindAction: vi.fn<typeof import("./intentions").runKindAction>(),
   refactorThis: vi.fn(),
   requestInline: vi.fn(),
   showHint: vi.fn(),
@@ -22,6 +24,7 @@ vi.mock("./format", async (original) => ({
 vi.mock("./intentions", async (original) => ({
   ...(await original<typeof import("./intentions")>()),
   showIntentions,
+  runKindAction,
 }));
 vi.mock("@/editor/refactor", async (original) => ({
   ...(await original<typeof import("@/editor/refactor")>()),
@@ -143,3 +146,57 @@ function hostRemove(view: EditorView): void {
   view.destroy();
   host?.remove();
 }
+
+describe("Implement Methods and Override Methods", () => {
+  /** Titles of `actions` that the editor action `id` offers. */
+  async function offered(id: string, actions: CodeAction[]): Promise<string[]> {
+    const cell = focusedCell();
+    setContext("projectOpen", true);
+    try {
+      ctrl.publishContext();
+      await executeAction(id);
+      const { title, predicate } = runKindAction.mock.calls[0]![2];
+      return actions.filter((a) => (title?.test(a.title) ?? true) && (predicate?.(a) ?? true)).map((a) => a.title);
+    } finally {
+      cell.clear();
+    }
+  }
+  const action = (title: string, kind: string, data: unknown = null) => ({ title, kind, data }) as CodeAction;
+
+  // As answered by java-analyzer 0.3.25 with the `zh-CN` locale, then `en`.
+  it.each([
+    ["把类 `Circle` 改成 abstract", "实现 2 个抽象方法", "生成构造器"],
+    ["Make class `Circle` abstract", "Implement 2 abstract method(s)", "Generate constructor"],
+  ])("finds java-analyzer's action among %s, %s, %s", async (makeAbstract, implement, constructor) => {
+    const actions = [
+      action(makeAbstract, "quickfix", { id: "make_class_abstract" }),
+      action(implement, "quickfix", { id: "implement_methods" }),
+      action(constructor, "source.generate", { id: "generate_constructor" }),
+    ];
+    expect(await offered("code.implementMethods", actions)).toEqual([implement]);
+  });
+
+  it("finds it on an abstract class, where it is a source.generate action", async () => {
+    const actions = [action("实现 1 个抽象方法", "source.generate", { id: "implement_methods" })];
+    expect(await offered("code.implementMethods", actions)).toEqual(["实现 1 个抽象方法"]);
+  });
+
+  it("keeps matching other servers by title", async () => {
+    const actions = [
+      action("Add unimplemented methods", "quickfix", { pid: "0", rid: "0" }),
+      action("Implement missing members", "quickfix", { id: "add_impl_missing_members:QuickFix:0" }),
+      action("Implement interface 'Shape'", "quickfix"),
+      action("Organize imports", "source.organizeImports", "opaque"),
+    ];
+    expect(await offered("code.implementMethods", actions)).toEqual([
+      "Add unimplemented methods",
+      "Implement missing members",
+      "Implement interface 'Shape'",
+    ]);
+  });
+
+  it("does not offer implementing as overriding", async () => {
+    const actions = [action("实现 2 个抽象方法", "quickfix", { id: "implement_methods" })];
+    expect(await offered("code.overrideMethods", actions)).toEqual([]);
+  });
+});
