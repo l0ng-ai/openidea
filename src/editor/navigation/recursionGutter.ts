@@ -254,8 +254,7 @@ export function recursionGutter(ctx: EditorDocContext): Extension {
       // A tab switched away from while its edits synced asks once it is shown again.
       if (!wanted()) return { status: "ok", data: [] };
       for (const [k, { candidate }] of checked) if (!stillCandidate(state, candidate)) checked.delete(k);
-      const visible = visibleCandidates(view);
-      const fresh = visible.filter((c) => !checked.has(key(c.call)));
+      const fresh = visibleCandidates(view).filter((c) => !checked.has(key(c.call)));
       const outlines: Outlines = new Map();
       while (fresh.length) {
         const batch: RecursiveCallCandidate[] = [];
@@ -276,9 +275,14 @@ export function recursionGutter(ctx: EditorDocContext): Extension {
         // oxlint-disable-next-line no-await-in-loop -- see above
         const results = await Promise.all(
           batch.map(async (c, i) => {
-            if (!(answer.data[i] ?? []).some((t) => resolvesToMethod(state, ctx.path, c, t))) return false;
+            // The server answers no definition for a position whose request failed: unknown, asked again.
+            const call = answer.data[i] ?? [];
+            if (!call.length) return undefined;
+            if (!call.some((t) => resolvesToMethod(state, ctx.path, c, t))) return false;
             const q = qualifiers.get(c);
-            return q === undefined || namesType(state, ctx.path, answer.data[q] ?? [], outlines, wanted);
+            if (q === undefined) return true;
+            const targets = answer.data[q] ?? [];
+            return targets.length ? namesType(state, ctx.path, targets, outlines, wanted) : undefined;
           }),
         );
         if (!wanted()) return { status: "ok", data: [] };
@@ -289,12 +293,19 @@ export function recursionGutter(ctx: EditorDocContext): Extension {
       }
       const statements = new Set<number>();
       const calls: Pos[] = [];
-      // A statement's icon goes to its first call in view, then to one asked earlier (out of view or folded
-      // now), so what a view shows does not depend on what was seen before.
-      const shown = new Set(visible.map((c) => key(c.call)));
-      const inView = (c: RecursiveCallCandidate) => (shown.has(key(c.call)) ? 0 : 1);
+      // A statement's icon goes to its first call outside a fold, so what a view shows does not depend
+      // on whether the folded call was asked before.
+      const folds = foldedRanges(state);
+      const folded = (c: RecursiveCallCandidate) => {
+        const at = posToOffset(state.doc, c.call);
+        let inside = 0;
+        folds.between(at, at, (from, to) => {
+          if (from < at && at < to) inside = 1;
+        });
+        return inside;
+      };
       for (const { candidate, recursive } of [...checked.values()].sort(
-        (a, b) => inView(a.candidate) - inView(b.candidate) || comparePos(a.candidate.call, b.candidate.call),
+        (a, b) => folded(a.candidate) - folded(b.candidate) || comparePos(a.candidate.call, b.candidate.call),
       )) {
         if (!recursive || statements.has(candidate.statement)) continue;
         statements.add(candidate.statement);

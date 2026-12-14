@@ -433,6 +433,19 @@ describe("recursion gutter", () => {
     await vi.waitFor(() => expect(icons()).toHaveLength(6), { timeout: 2000 });
   });
 
+  it("asks again for calls the server answered no definition for", async () => {
+    ipc.lspGotos.mockImplementationOnce(async (_r, _d, _k, positions: Pos[]) => ({
+      status: "ok",
+      data: positions.map(() => []),
+    }));
+    ipc.lspGotos.mockImplementation(answerDefinitions);
+    ipc.docOutline.mockResolvedValue({ status: "ok", data: SUB_OUTLINE });
+    open();
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledOnce(), { timeout: 2000 });
+    setEditor({ tabSize: 7 });
+    await vi.waitFor(() => expect(icons()).toHaveLength(6), { timeout: 2000 });
+  });
+
   it("asks again when its tab is shown before a pass that stopped while hidden ends", async () => {
     const line = "  static int f() { B.f(); C.f(); return 0; }";
     const at = (s: string, shift = 0) => ({ line: 1, col: line.indexOf(s) + shift });
