@@ -6083,6 +6083,10 @@ export type AppearanceSettings_Deserialize = {
 	compactMode?: boolean,
 	/**  IDEA "Use smaller indents in trees": tool window trees indent less per level. */
 	smallTreeIndents?: boolean,
+	/**  Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling. */
+	treeStickyScroll?: boolean,
+	/**  Most folders the sticky stack holds (1-20). */
+	treeStickyScrollMaxRows?: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling?: boolean,
 	fullPathInTitle?: boolean,
@@ -6173,6 +6177,10 @@ export type AppearanceSettings_Serialize = {
 	compactMode: boolean,
 	/**  IDEA "Use smaller indents in trees": tool window trees indent less per level. */
 	smallTreeIndents: boolean,
+	/**  Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling. */
+	treeStickyScroll: boolean,
+	/**  Most folders the sticky stack holds (1-20). */
+	treeStickyScrollMaxRows: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling: boolean,
 	fullPathInTitle: boolean,
@@ -15526,8 +15534,8 @@ export type PatchSource =
 { from: "staging"; entries: StagingPatchEntry[]; reverse: boolean } | 
 /**  Changes made by these commits (oldest first). */
 { from: "commits"; commits: string[]; reverse: boolean } | 
-/**  Selected files between two revisions, including both paths of a rename. */
-{ from: "revisions"; before: string; after: string; paths: string[] };
+/**  Selected files between revisions. A null endpoint denotes the working tree. */
+{ from: "revisions"; before: string | null; after: string | null; paths: string[] };
 
 export type PatchTarget = "project" | "repository";
 
@@ -20086,7 +20094,7 @@ export type TextAttributesOverride_Deserialize = {
 	background?: string | null,
 	bold?: boolean | null,
 	italic?: boolean | null,
-	/**  `underline` | `wave` | `strikeout` | `none`. */
+	/**  `underline` | `boldUnderline` | `boldDotted` | `wave` | `strikeout` | `none`. */
 	effect?: string | null,
 	effectColor?: string | null,
 	/**  IDEA's `ERROR_STRIPE_COLOR`: the diff overview-lane marker of a change type. */
@@ -20099,7 +20107,7 @@ export type TextAttributesOverride_Serialize = {
 	background?: string | null,
 	bold?: boolean | null,
 	italic?: boolean | null,
-	/**  `underline` | `wave` | `strikeout` | `none`. */
+	/**  `underline` | `boldUnderline` | `boldDotted` | `wave` | `strikeout` | `none`. */
 	effect?: string | null,
 	effectColor?: string | null,
 	/**  IDEA's `ERROR_STRIPE_COLOR`: the diff overview-lane marker of a change type. */

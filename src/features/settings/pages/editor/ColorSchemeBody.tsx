@@ -178,7 +178,11 @@ function tokenStyle(attr: AttributeDef | undefined): CSSProperties {
       })` as CSSProperties["fontWeight"],
       fontStyle: `var(${base}-italic, ${attr.defaultItalic ? "italic" : "inherit"})`,
       ...(decoration
-        ? { textDecoration: decoration, ...({ WebkitTextDecoration: decoration } as CSSProperties) }
+        ? {
+            textDecoration: decoration,
+            ...({ WebkitTextDecoration: decoration } as CSSProperties),
+            textDecorationThickness: `var(${attr.effect ?? base}-effect-thickness, auto)`,
+          }
         : null),
     };
   }
@@ -202,6 +206,7 @@ function tokenStyle(attr: AttributeDef | undefined): CSSProperties {
     textDecoration: v("-effect", effect),
     // WebKit takes a decoration with a style or colour only through the prefixed property.
     ...({ WebkitTextDecoration: v("-effect", effect) } as CSSProperties),
+    textDecorationThickness: v("-effect-thickness", "auto"),
   };
 }
 
@@ -1433,8 +1438,10 @@ function AttributeEditor({
                 value={(v.effect ?? inherited.effect)!}
                 options={[
                   { value: "underline", label: "Underscored" },
+                  { value: "boldUnderline", label: "Bold underscored" },
                   { value: "wave", label: "Underwaved" },
                   { value: "strikeout", label: "Strikeout" },
+                  { value: "boldDotted", label: "Dotted line" },
                 ]}
                 onChange={(e) => set({ effect: e as TextAttributesOverride["effect"] })}
                 className={styles.effectSelect}

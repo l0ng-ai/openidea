@@ -85,7 +85,18 @@ for (const palette of palettes) {
         }),
       )
       .toBe(palette.id === "solarized-light" ? "#fdf6e3" : "#002b36");
-    await editor.locator(".cm-content").click();
+    await editor
+      .locator(".cm-line")
+      .first()
+      .dblclick({ position: { x: 32, y: 10 } });
+    await expect(editor.locator(".cm-activeLine .cm-openidea-selected")).toHaveText("package");
+    const line = await editor
+      .locator(".cm-activeLine")
+      .evaluate((el) => getComputedStyle(el, "::before").backgroundColor);
+    const selection = editor.locator(".cm-selectionBackground:visible").first();
+    await expect(selection).toBeVisible();
+    await page.screenshot({ path: info.outputPath(`${palette.id}-selection.png`), animations: "disabled" });
+    await expect(selection).not.toHaveCSS("background-color", line);
     await page.keyboard.press("Meta+a");
     await expect(editor.locator(".cm-selectionBackground:visible").first()).toBeVisible();
     await page.keyboard.press("ArrowRight");

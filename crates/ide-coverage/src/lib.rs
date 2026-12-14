@@ -239,9 +239,8 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
         CoverageReportSpec::Exported { runner, argv, cwd, env, lcov } => {
             let (program, args) =
                 argv.split_first().ok_or_else(|| IdeError::invalid("empty coverage export command"))?;
-            let out = ide_core::process::prepare(Command::new(program).current_dir(cwd))
+            let out = ide_core::process::prepare_tool(Command::new(program).current_dir(cwd).envs(env), None)
                 .args(args)
-                .envs(env)
                 .output()
                 .map_err(|e| IdeError::unavailable(format!("cannot run {program}: {e}")))?;
             if !out.status.success() {

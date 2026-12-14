@@ -157,6 +157,7 @@ async fn serve(app: AppHandle, session: Session) {
     dispatcher.add("languages", TrustClass::Always, |c| async move {
         Ok(c.host.languages.all().iter().map(LanguageInfo::from).collect::<Vec<_>>())
     });
+    add_font_commands(&mut dispatcher);
     let listing = app.clone();
     dispatcher.add(PROJECTS_COMMAND, TrustClass::Always, move |_| {
         let app = listing.clone();
@@ -235,6 +236,27 @@ async fn serve(app: AppHandle, session: Session) {
         }
     }
     state.mobile.projects_changed();
+}
+
+/// Exposes the desktop's installed font catalog and user font bytes to a paired phone.
+/// `user_font_data` returns the same binary bundle as the desktop IPC command, base64-encoded
+/// so it crosses JSON-RPC cleanly.
+fn add_font_commands(dispatcher: &mut Dispatcher) {
+    dispatcher.add("system_font_families", TrustClass::Always, |c| async move {
+        let refresh = c.arg::<Option<bool>>("refresh")?.unwrap_or(false);
+        tokio::task::spawn_blocking(move || ide_fonts::families(refresh).to_vec())
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))
+    });
+    dispatcher.add("user_font_data", TrustClass::Always, |c| async move {
+        let family = c.arg::<String>("family")?;
+        let bytes = tokio::task::spawn_blocking(move || ide_fonts::user_font_data(&family))
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?
+            .map_err(|e| IdeError::invalid(e.to_string()))?;
+        use base64::Engine as _;
+        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    });
 }
 
 /// The location of the project `window` shows: a local folder, or `ssh://…` / `wsl://…` through
