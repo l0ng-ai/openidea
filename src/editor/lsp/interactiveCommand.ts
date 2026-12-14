@@ -1,11 +1,11 @@
 import type { CodeAction, CommandForm, FormAnswer, FormField, FormFieldType, IdeError } from "@/bindings";
-import { commands, IpcError, nextRequestId } from "@/platform/ipc";
+import { call, commands, IpcError, isErrorKind, nextRequestId } from "@/platform/ipc";
 import { editorService } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { ask } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
-import { choosePath } from "@/platform/choosePath";
-
+import { choosePath, chooseSavePath } from "@/platform/choosePath";
+import { basename, dirname, useProject } from "@/platform/project";
 import { ipcPath, pathToFileUri } from "@/platform/paths";
 import { lspRequest } from "./lsp";
 
@@ -48,11 +48,6 @@ function initialOf(form: CommandForm, field: FormField): string | null {
   return form.formAnswers.find((a) => a.id === field.id)?.value ?? field.default ?? null;
 }
 
-/**
- * The entries of a lazyEnum field for `query` (`interactive/listEnum`), fetched through the
- * interactive server of the document. An unreachable server resolves empty rather than failing
- * the dialog; a cancelled one stops the fetch quietly.
- */
 async function fetchEnumEntries(
   title: string,
   doc: number,
@@ -61,35 +56,62 @@ async function fetchEnumEntries(
   query: string,
   signal: AbortSignal,
 ): Promise<{ key: string; label: string; description?: string | null }[]> {
-  try {
-    const entries = await request(
-      title,
-      (r) =>
-        commands.lspResolveEnum(r, doc, server, {
-          source: type.source,
-          config: type.config ?? null,
-          query,
-        }),
-      signal,
-    );
-    return entries.map((e) => ({ key: e.value, label: e.description || e.value }));
-  } catch (e) {
-    if (e instanceof IpcError && e.kind === "cancelled") throw e;
-    return [];
-  }
+  const entries = await request(
+    title,
+    (r) => commands.lspResolveEnum(r, doc, server, { source: type.source, config: type.config ?? null, query }),
+    signal,
+  );
+  return entries.map((e) => ({ key: e.value, label: e.description || e.value }));
 }
 
-/** A file or directory the field asks for, as the document URI the server expects. Null when cancelled. */
-async function pickFileUri(field: FormField, type: Extract<FormFieldType, { kind: "file" }>): Promise<string | null> {
-  const FILE = 1;
-  const DIRECTORY = 2;
+type FileInput = Extract<FormFieldType, { kind: "file" }>;
+const NEW = 1;
+const EXISTING = 2;
+const FILE = 1;
+const DIRECTORY = 2;
+
+async function pickFileUri(field: FormField, type: FileInput): Promise<string | null> {
   const directory = !(type.type & FILE) && !!(type.type & DIRECTORY);
-  const picked = await choosePath({
-    directory,
+  const options = {
     title: field.description,
+    defaultPath: useProject.getState().project?.root,
     filters: !directory && type.filters?.length ? [{ name: field.description, extensions: type.filters }] : undefined,
-  });
+  };
+  // gopls Move Declaration leaves existence at zero, allowing either an existing or a new file.
+  const picked =
+    directory || type.existence === EXISTING
+      ? await choosePath({ ...options, directory })
+      : await chooseSavePath(options);
   return picked ? pathToFileUri(ipcPath(picked)) : null;
+}
+
+/** Check the host's project roots for picker answers and for edited URIs after a rejection. */
+async function fileError(uri: string, type: FileInput): Promise<string | null> {
+  let path: string;
+  try {
+    const url = new URL(uri);
+    if (url.protocol !== "file:" || url.search || url.hash) return tx("Invalid file name");
+    path = decodeURIComponent(url.pathname);
+    if (url.host) path = "//" + url.host + path;
+    else if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
+  } catch {
+    return tx("Invalid file name");
+  }
+  if (type.filters?.length && !type.filters.some((ext) => path.endsWith("." + ext))) return tx("Invalid file name");
+  try {
+    const result = await commands.fsCanonicalize(path);
+    if (result.status === "error") {
+      if (type.existence === EXISTING || !isErrorKind(result.error, "notFound")) return result.error.message;
+      // The leaf does not exist yet. Its parent must resolve inside the project.
+      await call(commands.fsCanonicalize(dirname(path)));
+    } else if (type.existence === NEW) {
+      const effectiveName = basename(path);
+      return tx`${effectiveName} already exists.`;
+    }
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
 }
 
 /**
@@ -172,17 +194,25 @@ async function collectAnswer(
           await pickFileUri(field, type);
     }
     if (value === null) return null;
+    if (type.kind === "file") {
+      // oxlint-disable-next-line no-await-in-loop -- check every corrected URI before submitting it
+      error = await fileError(value, type);
+      if (error) {
+        correction = value;
+        continue;
+      }
+    }
     // oxlint-disable-next-line no-await-in-loop -- the validation answers the round's prompt; the loop only continues on a rejection
     const next = await submit(value);
     if (!next) return null;
     error = next.formFields.find((f) => f.id === field.id)?.error ?? null;
     if (!error) return { form: next, value };
-    // The server still asks this field (an invalid answer): the form holds the correction round.
-    if (!next.formFields.some((f) => f.id === field.id)) return { form: next, value };
     form = next;
     correction = value;
   }
 }
+
+const MAX_FORM_ROUNDS = 32;
 
 /** Interactive resolution starts on invocation only, never while rendering a preview. */
 export async function runInteractiveCodeAction(doc: number, selected: CodeAction): Promise<boolean> {
@@ -195,9 +225,15 @@ export async function runInteractiveCodeAction(doc: number, selected: CodeAction
     let form = await request(action.title, (r) =>
       commands.lspResolveCommand(r, doc, action.server, action.command!, answers),
     );
+    let previous: string | undefined;
+    let rounds = 0;
     while (form?.formFields.length) {
       const current: CommandForm = form;
-      const field = current.formFields[0]!;
+      // gopls returns the entire form until every answer is valid, including accepted fields.
+      const field = current.formFields.find((f) => f.error || !current.formAnswers.some((a) => a.id === f.id));
+      if (!field) break;
+      if ((field.id === previous && !field.error) || ++rounds > MAX_FORM_ROUNDS) throw new Error(tx("Command failed"));
+      previous = field.id;
       // oxlint-disable-next-line no-await-in-loop -- each prompt's answers feed the next form request; user prompts must be sequential
       const collected = await collectAnswer(action.title, doc, action.server, current, field);
       if (!collected) return false;
