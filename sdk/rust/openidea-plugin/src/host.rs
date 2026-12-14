@@ -1548,8 +1548,12 @@ mod imp {
     fn tab_placement_to(placement: crate::views::TabPlacement) -> wit::views::TabPlacement {
         match placement {
             crate::views::TabPlacement::Active => wit::views::TabPlacement::Active,
+            crate::views::TabPlacement::SplitLeft => wit::views::TabPlacement::SplitLeft,
             crate::views::TabPlacement::SplitRight => wit::views::TabPlacement::SplitRight,
             crate::views::TabPlacement::SplitBottom => wit::views::TabPlacement::SplitBottom,
+            crate::views::TabPlacement::BesideLeft => wit::views::TabPlacement::BesideLeft,
+            crate::views::TabPlacement::BesideRight => wit::views::TabPlacement::BesideRight,
+            crate::views::TabPlacement::BesideBottom => wit::views::TabPlacement::BesideBottom,
         }
     }
 
@@ -1559,6 +1563,7 @@ mod imp {
             key: tab.key.clone(),
             title: tab.title.clone(),
             icon: tab.icon.clone(),
+            icon_data: tab.icon_data.clone(),
             params: tab.params.clone(),
             badge: tab.badge.map(tab_badge_to),
             badge_tooltip: tab.badge_tooltip.clone(),
@@ -1572,6 +1577,7 @@ mod imp {
         let patch = wit::views::WebTabPatch {
             title: patch.title.clone(),
             icon: patch.icon.clone(),
+            icon_data: patch.icon_data.clone(),
             params: patch.params.clone(),
             badge: patch.badge.map(tab_badge_to),
             badge_tooltip: patch.badge_tooltip.clone(),

@@ -5,6 +5,7 @@
 //! and merges what the last sync ([`sync_maven`] / [`sync_gradle`], which run
 //! Maven / Gradle in the background) cached for the project.
 
+pub mod android;
 pub mod application_update;
 pub mod compile;
 pub mod gradle;
@@ -183,17 +184,68 @@ pub fn maven_external_roots(
 }
 
 /// Source, resource and build folders of the last Gradle sync, with the folder of the
-/// project reporting each; all absolute.
+/// project reporting each; all absolute. Android modules give the folders of the build variant
+/// `variants` maps their Gradle path to (else their first `debug` one).
 pub fn gradle_source_roots(
     root: &Path,
     cache_dir: &Path,
     settings: &ide_core::settings::GradleSettings,
+    variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    let reported = gradle::linked_dirs_cached(root, settings)
+    gradle::reported_source_roots(&reported_gradle_projects(root, cache_dir, settings), variants)
+}
+
+/// The projects every linked Gradle build reported at its last sync.
+pub fn reported_gradle_projects(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<gradle::ReportedProject> {
+    gradle::linked_dirs_cached(root, settings)
         .iter()
         .flat_map(|dir| sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, dir)).as_ref().clone())
-        .collect::<Vec<_>>();
-    gradle::reported_source_roots(&reported)
+        .collect()
+}
+
+/// Whether the linked Gradle build `dir` of `root` is an Android build: its last sync reported an
+/// Android module or, when that sync can't tell or `trust_sync` is off (a build script may have
+/// changed since: before a sync), one of its scripts names an Android plugin.
+pub fn gradle_build_is_android(root: &Path, cache_dir: &Path, dir: &str, trust_sync: bool) -> bool {
+    match sync::reported_android(&gradle::cache_dir(cache_dir, dir)) {
+        Some(true) => true,
+        Some(false) if trust_sync => false,
+        _ => android::build_names_android_plugin(&root.join(dir)),
+    }
+}
+
+/// The `android-<level>` platform folders the Android modules of the last Gradle sync compile
+/// against. Reads no manifest, unlike [`android_modules`].
+pub fn android_compile_platforms(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<String> {
+    let mut platforms: Vec<String> = Vec::new();
+    for p in reported_gradle_projects(root, cache_dir, settings) {
+        if let Some(platform) = p.android.as_ref().and_then(|a| a.compile_sdk.as_deref()).map(android::platform_dir)
+            && !platforms.contains(&platform)
+        {
+            platforms.push(platform);
+        }
+    }
+    platforms
+}
+
+/// The Android modules of the last Gradle sync, with their selected build variants.
+pub fn android_modules(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::Settings,
+) -> Vec<android::AndroidModule> {
+    android::modules(
+        &reported_gradle_projects(root, cache_dir, &settings.languages.java.gradle),
+        &settings.languages.android.build_variants,
+    )
 }
 
 /// Source, resource and build folders of the last sbt sync of every build under `root`,
