@@ -6,7 +6,7 @@
 import { Channel, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import { invokeRuntime, setInvokeRoute, setMachineRoute, type InvokeRoute } from "@/platform/tauriCore";
 import type { ChannelFrame, ProjectInfo } from "@/platform/ipc";
-import { usePairedHost } from "@/platform/hostCommands";
+import { resetPairedProject, usePairedHost } from "@/platform/hostCommands";
 import { encodeArgs } from "@/platform/remote";
 import { setRemoteUserFonts, uiIconFaces } from "@/platform/fonts";
 import { loadSystemFonts, resetSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
@@ -111,6 +111,7 @@ export function routeToDesktop(session: PhoneSession) {
     }
     if (cmd === "open_project" || cmd === "close_project") {
       projectVersion++;
+      resetPairedProject(session);
       subscription = undefined;
     }
     if (discoveryCommands.has(cmd)) {

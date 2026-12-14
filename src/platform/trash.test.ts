@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { usePairedHost } from "./hostCommands";
+import { resetPairedProject, usePairedHost } from "./hostCommands";
 import { useRemote } from "./remote";
 import { hostTrash } from "./trash";
 
@@ -46,4 +46,15 @@ it("checks Trash again when the phone switches from a direct host to a desktop",
   expect(await hostTrash()).toBe("none");
   usePairedHost.setState({ host: false, commands: ["fs_has_trash"] }, true);
   expect(await hostTrash()).toBe("trash");
+});
+
+it("rechecks Trash when the same desktop forwards files to another project host", async () => {
+  const desktop = { host: false, commands: ["fs_has_trash"] };
+  usePairedHost.setState(desktop, true);
+  fsHasTrash.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  expect(await hostTrash()).toBe("none");
+  resetPairedProject(desktop);
+  expect(await hostTrash()).toBe("trash");
+  expect(await hostTrash()).toBe("trash");
+  expect(fsHasTrash).toHaveBeenCalledTimes(2);
 });

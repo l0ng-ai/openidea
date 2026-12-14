@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { commandSession, hostSupports } from "@/platform/hostCommands";
 import type { InvokeRoute } from "@/platform/tauriCore";
 import * as systemFonts from "@/platform/systemFonts";
 import { bundledFonts, useSystemFontStore } from "@/platform/systemFonts";
@@ -64,6 +65,19 @@ it.each(["agent_subscribe", "agent_subscribe_mobile"])(
     expect(backend.invoke.mock.calls.map(([, args]) => args.cmd)).toEqual([subscribe, "find_files"]);
   },
 );
+
+it("invalidates file command state when one desktop routes the next project to another host", async () => {
+  const route = connect();
+  await route("open_project", { path: "/one" });
+  const first = commandSession();
+  const opening = route("open_project", { path: "/two" });
+  expect(commandSession()).not.toBe(first);
+  await opening;
+  expect(hostSupports("find_files")).toBe(true);
+  const second = commandSession();
+  await route("close_project");
+  expect(commandSession()).not.toBe(second);
+});
 
 it("continues discovery if subscribing fails", async () => {
   const route = connect();

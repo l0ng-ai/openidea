@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { usePairedHost } from "@/platform/hostCommands";
+import { resetPairedProject, usePairedHost } from "@/platform/hostCommands";
 import { setInvokeRoute, setMachineRoute } from "@/platform/tauriCore";
 import type { FileStatus, RemoteSession } from "@/bindings";
 import type { MenuItem } from "@/ui";
@@ -159,12 +159,13 @@ describe("Delete… in the Changes view", () => {
     expect(mocks.fsDelete).toHaveBeenCalledTimes(2);
   });
 
-  it("stops a single-file fallback when the phone reconnects", async () => {
+  it.each(["reconnect", "switch"])("stops a single-file fallback on phone %s", async (change) => {
     const session = { host: false, commands: ["fs_delete"] };
     usePairedHost.setState(session, true);
     mocks.confirm.mockResolvedValue(true);
     mocks.call.mockImplementationOnce(async () => {
-      usePairedHost.setState({ ...session }, true);
+      if (change === "switch") resetPairedProject(session);
+      else usePairedHost.setState({ ...session }, true);
       return null;
     });
     await deleteFiles(["/p/a.txt", "/p/b.txt"]);
