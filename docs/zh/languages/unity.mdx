@@ -166,13 +166,15 @@ Unity 项目的主工具栏会在运行组件旁显示这些控件：
 
 ## 调试
 
-OpenIDEA 通过 [Unity 调试器](https://github.com/Unity-Technologies/vscode-unity-debug)（`unity-debug`）附加到正在运行的 Unity 编辑器。
+OpenIDEA 会根据 `ProjectSettings/ProjectVersion.txt` 自动选择对应的调试器：
 
-1. 在 Unity 中启用 **Editor Attaching**（位于 **External Tools**），并把编辑器切换到 **Debug Mode**。
-2. 在 OpenIDEA 中选择 **Unity 编辑器** 运行配置（每个 Unity 项目都会有）并点击 **调试**；或在 **查找操作…** 中执行 **附加到 Unity 进程**。
-3. 在弹出的列表中选择编辑器进程（列表为空时点 **刷新**），点击 **附加**。
+- **Unity 7（CoreCLR，`7000+`）**：通过 `Library/EditorInstance.json` 读取编辑器进程 ID，并使用 `netcoredbg`（与 C# / .NET 项目共用的调试器）附加。需先将编辑器切换到 **Debug Mode**；无需安装 Mono。如果缺少 `netcoredbg`，OpenIDEA 会提示安装，也可以在 **设置 › 语言与框架 › 语言服务器** 中安装。
+- **Unity 6 及更早版本（Mono）**：通过 [Unity 调试器](https://github.com/Unity-Technologies/vscode-unity-debug)（`unity-debug`）附加。需在 Unity 中启用 **Editor Attaching**（位于 **External Tools**）并将编辑器切换到 **Debug Mode**；在 Windows 以外的系统上还需要 [Mono](https://www.mono-project.com) 并确保 `mono` 在 `PATH` 上。
 
-缺少 Unity 调试器时，弹窗会提供 **安装 Unity 调试器**，也可以在 **设置 › 语言与框架 › 语言服务器** 中安装。在 Windows 以外的系统上还需要 [Mono](https://www.mono-project.com)，并确保 `mono` 在 `PATH` 上。
+附加步骤：
+
+1. 在 OpenIDEA 的 Unity 工具栏菜单中选择 **附加调试器**，或选择 **Unity 编辑器** 运行配置点击 **调试**，或在 **查找操作…** 中执行 **附加到 Unity 进程**。
+2. 在弹出的列表中选择编辑器进程（列表为空时点 **刷新**），点击 **附加**。
 
 C# 脚本中的断点与其他调试会话一样工作。停止会话只会断开连接，不会关闭 Unity。列表只包含 Unity 编辑器进程，不包含 Unity Hub 和播放器构建。
 

@@ -166,13 +166,15 @@ The package listens on the loopback interface only, so other computers cannot co
 
 ## Debugging
 
-OpenIDEA attaches to a running Unity Editor with the [Unity debugger](https://github.com/Unity-Technologies/vscode-unity-debug) (`unity-debug`).
+OpenIDEA selects the debugger automatically from `ProjectSettings/ProjectVersion.txt`:
 
-1. In Unity, enable **Editor Attaching** (in **External Tools**) and switch the editor to **Debug Mode**.
-2. In OpenIDEA, choose the **Unity Editor** run configuration, which appears in every Unity project, and click **Debug**. Or run **Attach to Unity Process** from **Find Action…**.
-3. Pick the editor process in the list that opens (**Refresh** if it is empty) and click **Attach**.
+- **Unity 7 (CoreCLR, `7000+`)**: attaches with `netcoredbg` (the same .NET debugger used for C# projects) using the Editor process ID from `Library/EditorInstance.json`. Switch the editor to **Debug Mode** first. No Mono installation is required. If `netcoredbg` is missing, OpenIDEA prompts to install it (or install it in **Settings › Languages & Frameworks › Language Servers**).
+- **Unity 6 and earlier (Mono)**: attaches with the [Unity debugger](https://github.com/Unity-Technologies/vscode-unity-debug) (`unity-debug`). Enable **Editor Attaching** (in **External Tools**) and switch the editor to **Debug Mode**. Outside Windows it needs [Mono](https://www.mono-project.com) with `mono` on `PATH`.
 
-If the Unity debugger is missing, the popup offers **Install Unity Debugger**; you can also install it in **Settings › Languages & Frameworks › Language Servers**. Outside Windows it needs [Mono](https://www.mono-project.com) with `mono` on `PATH`.
+To attach:
+
+1. In OpenIDEA, choose **Attach Debugger** from the Unity toolbar menu, select the **Unity Editor** run configuration and click **Debug**, or run **Attach to Unity Process** from **Find Action…**.
+2. Pick the editor process in the list that opens (**Refresh** if it is empty) and click **Attach**.
 
 Breakpoints in your C# scripts work as in any other debug session. Stopping the session disconnects without closing Unity. Only Unity Editor processes are listed; Unity Hub and player builds are not.
 
