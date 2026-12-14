@@ -1176,7 +1176,7 @@ export const commands = {
 	 *  Sends request `index` of `text` (the editor buffer of `path`) and records
 	 *  the exchange in the response history. Cancel with `cancel_request(request)`.
 	 */
-	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env })),
+	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[]) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env, envPath, overrides })),
 	/**  A pasted `curl …` command as `.http` request text; `None` when it isn't one. */
 	httpFromCurl: (command: string) => __TAURI_INVOKE<string | null>("http_from_curl", { command }),
 	httpHistory: () => typedError<HttpHistoryEntry[], IdeError>(__TAURI_INVOKE("http_history")),
@@ -1184,6 +1184,11 @@ export const commands = {
 	httpHistoryGet: (id: string) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_history_get", { id })),
 	/**  The requests of an `.http` file (gutter run icons, Run All). */
 	httpRequests: (text: string) => typedError<HttpRequestBlock[], IdeError>(__TAURI_INVOKE("http_requests", { text })),
+	/**
+	 *  Expands the `run` directive at `index` into the requests it sends. Does not send them.
+	 *  File reads happen on the blocking pool.
+	 */
+	httpRunSteps: (request: RequestId, path: string | null, text: string, index: number) => typedError<RunStep[], IdeError>(__TAURI_INVOKE("http_run_steps", { request, path, text, index })),
 	/**
 	 *  Where `{{name}}` is defined in the environment files that apply to request file `path`
 	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
@@ -12122,6 +12127,8 @@ export type HttpRequestBlock = {
 	/**  First and last line (0-based, inclusive) of the block, separator excluded. */
 	startLine: number,
 	endLine: number,
+	/**  `"request"` or `"run"`. */
+	kind: string,
 };
 
 export type HttpResponse = {
@@ -17981,6 +17988,17 @@ export type RunStarted = {
 	id: string,
 	config: string,
 	debug: boolean,
+};
+
+/**
+ *  One request a `run` expands to. `file` is the file that contains the request.
+ *  `overrides` are closest-to-the-user first: an outer `(@…)` wins over an inner one.
+ */
+export type RunStep = {
+	file: IpcPath,
+	text: string,
+	index: number,
+	overrides: ([string, string])[],
 };
 
 /**

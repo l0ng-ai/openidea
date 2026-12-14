@@ -22,10 +22,15 @@ import {
 import { registerFileNavigation } from "./fileNavigation";
 import { registerUrlNavigation } from "./urlNavigation";
 import { registerVariableNavigation } from "./variableNavigation";
-import { HTTP_LANGUAGE, httpEditorExtension, refreshForAction, requestAtCaret } from "./editor";
+import {
+  HTTP_LANGUAGE,
+  copyAtCaret as copyHttpAtCaret,
+  httpEditorExtension,
+  runAtCaret as runHttpAtCaret,
+} from "./editor";
 import { HttpClientHeaderActions, HttpClientView } from "./HttpClientView";
 import { httpLanguageDescription } from "./language";
-import { SERVICE_VIEW, copyAsCurl, openEnvironmentFile, resetHttpClient, runAll, runRequest } from "./store";
+import { SERVICE_VIEW, openEnvironmentFile, resetHttpClient, runAll } from "./store";
 import {
   GENERATE_CONTROLLER_REQUESTS,
   GENERATE_REQUEST,
@@ -79,26 +84,14 @@ function filePath(path: string, virtual?: boolean): string | null {
 async function runAtCaret() {
   const e = activeHttpEditor();
   if (!e) return;
-  if (!(await refreshForAction(e.view))) return;
-  const r = requestAtCaret(e.view);
-  if (!r) {
-    notifications().notify({ level: "info", title: "No HTTP request at the caret", key: "http-run" });
-    return;
-  }
-  await runRequest(filePath(e.ctx.path, e.ctx.virtual), e.view.state.doc.toString(), r.index);
+  await runHttpAtCaret(e.view, filePath(e.ctx.path, e.ctx.virtual));
 }
 
 /** New › HTTP Request in `directory`: the name prompt of the file templates (features/templates), with the example body. */
 async function copyAtCaret() {
   const e = activeHttpEditor();
   if (!e) return;
-  if (!(await refreshForAction(e.view))) return;
-  const r = requestAtCaret(e.view);
-  if (!r) {
-    notifications().notify({ level: "info", title: "No HTTP request at the caret", key: "http-run" });
-    return;
-  }
-  await copyAsCurl(filePath(e.ctx.path, e.ctx.virtual), e.view.state.doc.toString(), r.index);
+  await copyHttpAtCaret(e.view, filePath(e.ctx.path, e.ctx.virtual));
 }
 
 function addEnvironment(isPrivate: boolean) {
