@@ -321,9 +321,9 @@ async function processNames(deps: CloseDeps): Promise<string[]> {
   return [...new Set(await deps.runningProcesses().catch(() => []))].filter(Boolean);
 }
 
-/** A failed check asks as if the project closes with this window. */
-async function isShared(deps: CloseDeps): Promise<boolean> {
-  return (await deps.projectShared?.().catch(() => false)) ?? false;
+/** On failure ask about both running processes and drafts that might stay behind. */
+async function isShared(deps: CloseDeps): Promise<boolean | null> {
+  return deps.projectShared ? deps.projectShared().catch(() => null) : false;
 }
 
 async function agentTasksForClose(deps: CloseDeps): Promise<readonly RunningAgentTask[]> {
@@ -538,9 +538,13 @@ export async function confirmLeave(
   saveConfirmed = false,
 ): Promise<boolean> {
   if (!(await closeDocumentWindows())) return false;
-  const stopsProject = !saveConfirmed && !isRemoteWindow() && !(await isShared(deps));
+  const local = !saveConfirmed && !isRemoteWindow();
+  const shared = local && (await isShared(deps));
+  const stopsProject = local && !shared;
   const confirmTerminate = stopsProject && workflowSettings().run.confirmTerminate;
   const confirmTerminateAgents = stopsProject && confirmTerminateAgentsEnabled(useProject.getState().settings);
+  // Only the last local viewer can transfer drafts into another desktop project.
+  const keep = keepUntitled && local && shared === false;
   return decideClose(
     {
       quitting: false,
@@ -551,8 +555,8 @@ export async function confirmLeave(
       confirmTerminateAgents,
       agentTasks: confirmTerminateAgents ? await agentTasksForClose(deps) : [],
       saveConfirmed,
-      keepUntitled,
-      dirty: dirtyDocumentIds(keepUntitled).size,
+      keepUntitled: keep,
+      dirty: dirtyDocumentIds(keep).size,
       project,
     },
     deps,
