@@ -257,7 +257,7 @@ export function openCopyDialog(nodes: ProjectNode[] = selectedNodes(), options: 
   const paths = topLevelPaths(copyable);
   if (!paths.length) return;
   const single = paths.length === 1 && copyable.some((n) => n.path === paths[0] && n.dir);
-  openCopyDialogFor(paths, parentOf(paths[0]!), single, options.forceOpenInEditor);
+  openCopyDialogFor(paths, parentOf(paths[0]!), single, options);
 }
 
 function openMoveDialogFor(paths: string[], target?: string, dir?: boolean, done?: () => void) {
@@ -798,7 +798,7 @@ async function pasteImage(target: string): Promise<boolean> {
 
 /** Pasting from Explorer copies, whatever the source: never a move or a refactoring. */
 async function pasteFromOsClipboard(paths: string[], target: string) {
-  await transfer(paths, target, "copy", undefined, "local");
+  await transfer(paths, target, "copy", undefined, "clipboard");
 }
 
 /** The same files, as the clipboard keeps them (`/`-separated, any order). */
@@ -813,7 +813,12 @@ function sameFiles(files: string[], paths: string[] | undefined): boolean {
   return key(files) === key(paths);
 }
 
-function openCopyDialogFor(paths: string[], target: string, dir?: boolean, forceOpenInEditor = false) {
+function openCopyDialogFor(
+  paths: string[],
+  target: string,
+  dir?: boolean,
+  options: { forceOpenInEditor?: boolean; localCopyName?: string } = {},
+) {
   if (!paths.length) return;
   void loadDir(target);
   openFileRefactorDialog({
@@ -821,9 +826,13 @@ function openCopyDialogFor(paths: string[], target: string, dir?: boolean, force
     paths,
     target,
     dir,
-    forceOpenInEditor,
+    forceOpenInEditor: options.forceOpenInEditor ?? false,
+    initialName: options.localCopyName,
     copy: async (to, name, openInEditor) => {
-      const first = await copyDialogPaths(paths, to, name, dir);
+      // A file pasted from the OS still comes from disk, even if an editor has unsaved changes.
+      const first = options.localCopyName
+        ? await transfer(paths, to, "copy", name ?? undefined, "local")
+        : await copyDialogPaths(paths, to, name, dir);
       if (typeof first === "string" && openInEditor) void openFile(first, { focus: true });
       return !!first;
     },
@@ -930,7 +939,7 @@ async function askNameConflict(
  * Moves or copies `paths` into `target`. Copies take `name` (a single item) or
  * get a non-conflicting name (`Foo copy.kt`); moves refuse to overwrite. Files
  * from outside the project (`local`) whose name is taken ask first: overwrite,
- * skip or keep both; one that is already in `target` just gets a copy there.
+ * skip or keep both. Pasting a single item back into its folder opens Copy.
  * Returns whether anything changed (for copies: the first copy's path).
  */
 export async function transfer(
@@ -938,7 +947,7 @@ export async function transfer(
   target: string,
   mode: "move" | "copy",
   name?: string,
-  source: "project" | "local" = "project",
+  source: "project" | "local" | "clipboard" = "project",
 ): Promise<string | boolean> {
   paths = assetPaths(paths);
   if (mode === "move") return moveInto(paths, target);
@@ -954,8 +963,9 @@ export async function transfer(
   const errors: string[] = [];
   let first: string | null = null;
   const newName = name;
-  const upload = source === "local" && isRemoteWindow() ? beginLocalImport() : undefined;
-  const ask = source === "local" && !(paths.length === 1 && newName);
+  const local = source !== "project";
+  const upload = local && isRemoteWindow() ? beginLocalImport() : undefined;
+  const ask = local && !(paths.length === 1 && newName);
   const conflicts = ask ? paths.filter((p) => isTaken(nameOf(p))) : [];
   const own = new Set<string>();
   // A client path that reads like a remote project's names another machine's file.
@@ -965,6 +975,17 @@ export async function transfer(
         if (await fs.sameFile(p, joinPath(target, nameOf(p))).catch(() => false)) own.add(p);
       }),
     );
+  // An OS path may be an alias or outside the tree. Use the entry in the destination.
+  const existing = (name: string) =>
+    get()
+      .listings.get(target)
+      ?.find((e) => (caseInsensitive ? e.name.toLowerCase() === name.toLowerCase() : e.name === name));
+  if (source === "clipboard" && paths.length === 1 && own.has(paths[0]!)) {
+    const name = nameOf(paths[0]!);
+    const dir = existing(name)?.kind === "dir";
+    openCopyDialogFor(paths, target, dir, { localCopyName: uniqueName(name, isTaken, dir) });
+    return false;
+  }
   let conflictsLeft = conflicts.length - own.size;
   const trash: TrashSupport = conflictsLeft > 0 ? await hostTrash() : "trash";
   let forAll: ConflictChoice | null = null;
@@ -972,12 +993,7 @@ export async function transfer(
     for (const src of paths) {
       if (upload?.cancelled) break;
       const name = nameOf(src);
-      if (
-        !(source === "local" && isRemoteWindow()) &&
-        isSameOrInside(target, src) &&
-        target !== parentOf(src) &&
-        src !== target
-      ) {
+      if (!upload && isSameOrInside(target, src) && target !== parentOf(src) && src !== target) {
         errors.push(`${name}: cannot copy a folder into itself`);
         continue;
       }
@@ -987,11 +1003,7 @@ export async function transfer(
       let replace = false;
       if (ask && isTaken(name) && !own.has(src)) {
         conflictsLeft--;
-        // A dropped folder isn't in the listings: what decides is the entry already there.
-        const existing = (get().listings.get(target) ?? []).find((e) =>
-          caseInsensitive ? e.name.toLowerCase() === name.toLowerCase() : e.name === name,
-        );
-        const folder = existing?.kind !== "file";
+        const folder = existing(name)?.kind !== "file";
         let choice: ConflictChoice | null = forAll;
         if (!choice) {
           // oxlint-disable-next-line no-await-in-loop -- one question per conflicting file, in order
@@ -1007,7 +1019,7 @@ export async function transfer(
       }
       const to = joinPath(target, finalName);
       try {
-        if (source === "local") {
+        if (local) {
           const write = () => fs.importLocal(src, to, upload);
           // oxlint-disable-next-line no-await-in-loop -- cancellation is checked per source; each import feeds the taken-name set
           const skipped = await (replace ? replaceFile(to, write, trash) : write());
