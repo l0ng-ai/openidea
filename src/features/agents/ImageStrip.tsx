@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AgentImage } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { isMacHost } from "@/platform/keymap";
-import { IconButton, showContextMenu } from "@/ui";
+import { Icon, IconButton, showContextMenu } from "@/ui";
+import { loadThumbnail, mobileImage } from "./mobileImages";
 import { ImagePreview } from "./ImagePreview";
 import { copyImageAction, imageSrc } from "./imageActions";
 import styles from "./Session.module.css";
@@ -36,7 +37,7 @@ export function ImageStrip({ images, onRemove }: { images: AgentImage[]; onRemov
               showContextMenu(event, [{ kind: "action", action: copyImageAction.id, arg: { image: img } }]);
             }}
           >
-            <img className={styles.image} src={imageSrc(img)} alt={img.name ?? tx("Image")} />
+            <Thumbnail image={img} alt={img.name ?? tx("Image")} />
           </button>
           {onRemove && (
             <IconButton
@@ -52,5 +53,56 @@ export function ImageStrip({ images, onRemove }: { images: AgentImage[]; onRemov
       ))}
       <ImagePreview image={open} anchor={anchor} onClose={() => setOpen(null)} />
     </div>
+  );
+}
+
+function Thumbnail({ image, alt }: { image: AgentImage; alt: string }) {
+  const ref = mobileImage(image);
+  if (!ref) return <img className={styles.image} src={imageSrc(image)} alt={alt} />;
+  return <MobileThumbnail key={ref.hash} attachment={ref} alt={alt} />;
+}
+
+function MobileThumbnail({
+  attachment,
+  alt,
+}: {
+  attachment: NonNullable<ReturnType<typeof mobileImage>>;
+  alt: string;
+}) {
+  const box = useRef<HTMLSpanElement>(null);
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    const el = box.current!;
+    if (typeof IntersectionObserver === "undefined") return loadThumbnail(attachment, setSrc);
+    let cancel: (() => void) | undefined;
+    const observer = new IntersectionObserver(
+      (records) => {
+        for (const record of records) {
+          if (record.isIntersecting) {
+            cancel ??= loadThumbnail(attachment, setSrc);
+          } else {
+            cancel?.();
+            cancel = undefined;
+            setSrc(null);
+          }
+        }
+      },
+      { root: el.closest(`.${styles.stream}`), rootMargin: "320px 0px" },
+    );
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      cancel?.();
+    };
+  }, [attachment]);
+  const ratio = attachment.width && attachment.height ? attachment.width / attachment.height : 1;
+  return (
+    <span
+      ref={box}
+      className={styles.mobileThumbnail}
+      style={{ aspectRatio: ratio, width: Math.min(240, 160 * ratio) }}
+    >
+      {src ? <img src={src} alt={alt} decoding="async" /> : <Icon name="image" label={alt} />}
+    </span>
   );
 }

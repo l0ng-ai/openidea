@@ -129,6 +129,7 @@ fn http_run_request() -> Tool {
         "Runs one request from a project `.http` or `.rest` file by 0-based `index`, using the IDE HTTP Client
 (same as Run Request in the editor). Variables resolve from `http-client.env.json` / `http-client.private.env.json`
 for the optional `env` name. Asks for confirmation with the resolved URL (and header names) first.
+Requests with pre-request scripts always ask twice: before running the scripts and before sending the request.
 Returns status, timing and a truncated response body — not request headers or body (those may hold secrets).
 The `url` field in the result is as written in the file (unsubstituted); transport errors redact URLs.",
         |call| async move {
@@ -155,8 +156,21 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
 
             // An include is read and sent as the request body: keep it inside the project.
             let includes = ide_http::body_files(&text, index);
-            // Prepare before confirm so the dialog shows the real destination (after env substitution).
-            // A script error returns here, before the confirmation dialog.
+            // The resolved destination is only known after running the scripts.
+            if has_pre_script {
+                let mut detail = format!("{} {}\nFile: {rel}\nIndex: {index}", block.method, block.url);
+                if let Some(env) = &env {
+                    detail.push_str(&format!("\nEnvironment: {env}"));
+                }
+                for script in &raw.pre_scripts {
+                    let source = match script {
+                        ide_http::parse::Script::Inline(_) => "{% … %}",
+                        ide_http::parse::Script::File(path) => path,
+                    };
+                    detail.push_str(&format!("\n< {source}"));
+                }
+                call.confirm_always("Pre-request script", Some(detail)).await?;
+            }
             let globals = call.project().http_globals.lock().clone();
             let root = call.root().to_path_buf();
             let path_prepare = path.clone();
@@ -212,7 +226,11 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             if !includes.is_empty() {
                 detail.push_str(&format!("\nBody files: {}", includes.join(", ")));
             }
-            call.confirm(&subject, Some(detail)).await?;
+            if has_pre_script {
+                call.confirm_always(&subject, Some(detail)).await?;
+            } else {
+                call.confirm(&subject, Some(detail)).await?;
+            }
             // A rejected request returns above and drops `pre_globals` without applying them.
 
             // Exactly the request the user approved: preparing it again would read the

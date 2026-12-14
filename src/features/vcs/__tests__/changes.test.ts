@@ -109,6 +109,23 @@ describe("buildChangeTree", () => {
     ]);
     expect(changes.children![0]!.files).toHaveLength(3);
   });
+
+  it("groups by directory a folder with more files below it than fit in call arguments", () => {
+    // 600k: above the ~494k arguments a vitest worker thread takes, so a spread fails here.
+    const many = Array.from({ length: 600_000 }, (_, i) => fs(`top/big/f${i}`, null, "untracked"));
+    const tree = buildChangeTree([...many, fs("top/x", null, "untracked")], "/r", true);
+    const top = tree.flatMap((group) => group.children ?? []).find((n) => n.label === "top");
+    expect(top?.files).toHaveLength(600_001);
+  });
+
+  it("groups by directory a folder with files nested deeper than the call stack", () => {
+    const deep = `top/z/${Array.from({ length: 100_000 }, (_, i) => `d${i % 10}`).join("/")}/leaf`;
+    const files = [fs(deep, null, "untracked"), fs("top/a/f", null, "untracked"), fs("top/x", null, "untracked")];
+    const top = buildChangeTree(files, "/r", true)
+      .flatMap((group) => group.children ?? [])
+      .find((n) => n.label === "top");
+    expect(top?.files?.map((f) => f.relPath)).toEqual(["top/x", deep, "top/a/f"]);
+  });
 });
 
 describe("unversioned file grouping", () => {

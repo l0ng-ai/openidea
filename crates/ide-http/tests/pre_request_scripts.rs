@@ -230,6 +230,17 @@ fn prepare_error(dir: &std::path::Path, text: &str) -> String {
 }
 
 #[test]
+fn only_scripted_requests_reuse_dynamic_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = "GET https://example.test/\nX-First: {{$uuid}}\nX-Second: {{$uuid}}\n";
+    let plain = prepare_in(dir.path(), request, 0).unwrap();
+    assert_ne!(plain.headers[0].1, plain.headers[1].1);
+    let scripted = format!("< {{% client.log('ready'); %}}\n{request}");
+    let signed = prepare_in(dir.path(), &scripted, 0).unwrap();
+    assert_eq!(signed.headers[0].1, signed.headers[1].1);
+}
+
+#[test]
 fn a_comment_or_regex_in_a_one_line_script_ends_at_its_closing_marker() {
     let dir = tempfile::tempdir().unwrap();
     let text = "< {%\n// don't stop here\nrequest.variables.set(\"b\", /'/.test(\"'\")); // done %}\nGET https://example.test/?b={{b}}\n\n###\nGET https://example.test/second\n";

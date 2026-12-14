@@ -14,7 +14,7 @@ struct Pending {
     launch: usize,
     method: String,
     params: Value,
-    reply: oneshot::Sender<Result<Value, String>>,
+    reply: oneshot::Sender<Result<Value, Value>>,
     notifications: mpsc::UnboundedSender<Value>,
 }
 
@@ -114,9 +114,10 @@ impl Harness {
                                 };
                                 match result {
                                     Ok(result) => json!({ "id": id, "jsonrpc": "2.0", "result": result }),
-                                    Err(error) => {
+                                    Err(Value::String(error)) => {
                                         json!({ "id": id, "jsonrpc": "2.0", "error": { "code": -32000, "message": error } })
                                     }
+                                    Err(error) => json!({ "id": id, "jsonrpc": "2.0", "error": error }),
                                 }
                             }
                             method => panic!("discovery must not call {method}"),
@@ -318,6 +319,36 @@ async fn discovery_skips_close_when_the_agent_does_not_advertise_it() {
 }
 
 #[tokio::test]
+async fn discovery_reads_models_an_agent_publishes_after_its_session_reply() {
+    for update_first in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        configure(tmp.path(), "one");
+        let mut harness = Harness::new();
+        let manager = make_manager(tmp.path(), Arc::default(), &harness);
+        let mut events = events(&manager);
+        assert!(manager.refresh_models(PROVIDER, false, None).unwrap().refreshing);
+        let pending = harness.next().await;
+        let update = json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "discovery-only",
+            "update": {"sessionUpdate": "config_option_update",
+                "configOptions": response(&["junie-lite"], &["high"])["configOptions"]}
+        }});
+        if update_first {
+            pending.notifications.send(update.clone()).unwrap();
+        }
+        // The reply carries no models: the agent's model provider is not ready yet.
+        pending.reply.send(Ok(json!({ "sessionId": "discovery-only" }))).unwrap();
+        if !update_first {
+            pending.notifications.send(update).unwrap();
+        }
+        let fresh = completed(&mut events).await;
+        assert!(fresh.error.is_none(), "{:?}", fresh.error);
+        assert_eq!(model_values(&fresh), ["junie-lite"], "update first: {update_first}");
+        assert_eq!(fresh.thought_levels["junie-lite"][0].values[0].value, "high");
+    }
+}
+
+#[tokio::test]
 async fn failed_session_creation_does_not_send_session_close() {
     let tmp = tempfile::tempdir().unwrap();
     configure(tmp.path(), "one");
@@ -331,7 +362,7 @@ async fn failed_session_creation_does_not_send_session_close() {
     let cached = manager.refresh_models(PROVIDER, false, None).unwrap();
     assert!(cached.refreshing);
     let pending = harness.next().await;
-    pending.reply.send(Err("boom".to_string())).unwrap();
+    pending.reply.send(Err("boom".into())).unwrap();
     let failed = completed(&mut events).await;
     assert!(failed.error.is_some());
     stopped(&harness).await;
@@ -531,6 +562,63 @@ async fn an_aged_catalog_reuses_its_discovery_session_for_refresh_and_one_new_ta
     assert_eq!(prompt.params["sessionId"], "second-task");
     prompt.reply.send(Ok(json!({ "stopReason": "end_turn" }))).unwrap();
     wait_for_chat(&manager, &second.id, AgentStatus::Ready).await;
+    manager.shutdown();
+}
+
+#[tokio::test]
+async fn a_task_replaces_a_discovery_session_reported_missing_in_error_details() {
+    use crate::{AgentPrompt, AgentStatus, NewAgentTask};
+
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "resume": {} } },
+    }));
+    let manager = make_manager(tmp.path(), Arc::default(), &harness);
+    let mut updates = events(&manager);
+    manager.refresh_models(PROVIDER, true, None).unwrap();
+    let discovery = harness.next().await;
+    assert_eq!(discovery.method, "session/new");
+    discovery.reply.send(Ok(response(&["a"], &["low"]))).unwrap();
+    completed(&mut updates).await;
+    stopped(&harness).await;
+
+    let task = manager
+        .create(NewAgentTask {
+            prompt: AgentPrompt { text: "Test".into(), ..Default::default() },
+            provider: PROVIDER.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let resume = harness.next().await;
+    assert_eq!(resume.method, "session/resume");
+    assert_eq!(resume.params["sessionId"], "discovery-only");
+    resume
+        .reply
+        .send(Err(json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": { "details": "ACP session not found: discovery-only" }
+        })))
+        .unwrap();
+    let new = tokio::select! {
+        request = harness.next() => request,
+        _ = wait_for_chat(&manager, &task.id, AgentStatus::Failed) => {
+            panic!("expected session/new, got {:?}", manager.task(&task.id).unwrap().state.lock().task.error)
+        }
+    };
+    assert_eq!(new.method, "session/new");
+    let mut fresh = response(&["a"], &["low"]);
+    fresh["sessionId"] = json!("fresh");
+    new.reply.send(Ok(fresh)).unwrap();
+    let prompt = harness.next().await;
+    assert_eq!(prompt.method, "session/prompt");
+    assert_eq!(prompt.params["sessionId"], "fresh");
+    prompt.reply.send(Ok(json!({ "stopReason": "end_turn" }))).unwrap();
+    wait_for_chat(&manager, &task.id, AgentStatus::Ready).await;
+    assert!(!AgentCatalogs::is_reserved_session(&manager.shared, PROVIDER, "discovery-only"));
     manager.shutdown();
 }
 

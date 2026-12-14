@@ -268,6 +268,37 @@ it("closes after saving a file open under two paths, though the other path's doc
   }
 });
 
+it("releases a pending alias that answers during comparison window disposal", async () => {
+  _resetLanguages();
+  const documents = activateEmbeddedDocuments();
+  const backend = ipcBackend as MemoryBackend;
+  const first = await attachDocument("/p/a.txt");
+  let resume!: () => void;
+  const closing = new Promise<void>((resolve) => (resume = resolve));
+  const open = backend.open.bind(backend);
+  const close = backend.close.bind(backend);
+  const request = vi.spyOn(backend, "open").mockImplementationOnce(async () => {
+    const info = await open("/p/a.txt");
+    await closing;
+    return info;
+  });
+  const release = vi.spyOn(backend, "close").mockImplementationOnce(async (id) => {
+    // The model is disposed but still in the registry until close answers.
+    resume();
+    await close(id);
+  });
+  try {
+    const pending = Promise.allSettled([attachDocument("/p/link.txt")]);
+    await documents.dispose();
+    expect((await pending)[0].status).toBe("rejected");
+    expect(backend.docs.has(first.doc)).toBe(false);
+  } finally {
+    first.release();
+    request.mockRestore();
+    release.mockRestore();
+  }
+});
+
 it("does not save another window's edits that arrive while the closing window saves", async () => {
   _resetLanguages();
   const documents = activateEmbeddedDocuments();

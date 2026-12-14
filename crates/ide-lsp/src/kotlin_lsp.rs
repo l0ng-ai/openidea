@@ -9,6 +9,28 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// fwcd uses one classpath per process. Keep each Android module's test
+/// dependencies out of its production files and out of sibling modules.
+pub const ANDROID_SOURCE_SET: &str = "OPENIDEA_ANDROID_SOURCE_SET";
+
+pub(crate) fn android_source_set(server: &str, project: &Path, file: &Path) -> Option<String> {
+    if !cfg!(unix) || server != "kotlin-language-server" {
+        return None;
+    }
+    let src = file
+        .ancestors()
+        .take_while(|p| p.starts_with(project))
+        .find(|p| p.ends_with("src") && p.join("main/AndroidManifest.xml").is_file())?;
+    let name = file.strip_prefix(src).ok()?.iter().next()?.to_str()?;
+    let scope = ["androidTest", "test"]
+        .into_iter()
+        .find(|prefix| {
+            name.strip_prefix(prefix).is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(char::is_uppercase))
+        })
+        .unwrap_or("main");
+    Some(src.join(scope).to_str()?.to_owned())
+}
+
 /// The server's name in `languages/kotlin.toml`.
 pub const KOTLIN_LSP: &str = "kotlin-lsp";
 /// A cold start imports the Gradle model before answering `initialize`.

@@ -307,7 +307,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   useEffect(() => {
     if (hasPage && ref.catalog === undefined) void loadCompletion(ref.id);
   }, [hasPage, ref.id, ref.catalog]);
-  const relatedMenu = (rows: number[]): MenuItem[] => {
+  const relatedEntries = (rows: number[]): MenuItem[] => {
     const row = rows.length === 1 ? rows[0]! : -1;
     if (!page || row < 0 || row >= loaded) return [];
     const model = ref.catalog === undefined ? useDatabase.getState().completion[ref.id] : undefined;
@@ -331,18 +331,30 @@ export function TableEditor({ input }: { input: EditorInput }) {
     const referenced = found.filter((r) => r.direction === "referenced");
     const referencing = found.filter((r) => r.direction === "referencing");
     return [
-      {
-        label: "Go to Related Rows",
-        submenu: [
-          ...(referenced.length
-            ? [{ kind: "header", label: "Referenced Rows" } as const, ...referenced.map(entry)]
-            : []),
-          ...(referencing.length
-            ? [{ kind: "header", label: "Referencing Rows" } as const, ...referencing.map(entry)]
-            : []),
-        ],
-      },
+      ...(referenced.length ? [{ kind: "header", label: "Referenced Rows" } as const, ...referenced.map(entry)] : []),
+      ...(referencing.length
+        ? [{ kind: "header", label: "Referencing Rows" } as const, ...referencing.map(entry)]
+        : []),
     ];
+  };
+  const relatedMenu = (rows: number[]): MenuItem[] => {
+    const submenu = relatedEntries(rows);
+    if (!submenu.length) return [];
+    return [{ label: "Go to Related Rows", shortcut: shortcutLabel("db.goToRelatedRows"), submenu }];
+  };
+  // A selected row can have scrolled out of the virtualized grid.
+  const relatedPopup = (rows: number[]) => {
+    if (rows.length !== 1) return null;
+    const cell = viewRef.current?.querySelector('[role="gridcell"][aria-selected="true"]');
+    if (!cell) return null;
+    const items = relatedEntries(rows);
+    return items.some((item) => "run" in item && !item.disabled) ? { cell, items } : null;
+  };
+  const showRelated = (rows: number[]) => {
+    const popup = relatedPopup(rows);
+    if (!popup) return;
+    const { left, bottom } = popup.cell.getBoundingClientRect();
+    showContextMenu({ x: left, y: bottom }, popup.items, { owner: popup.cell, title: "Go to Related Rows" });
   };
   const reloadPage = () => discardingEdits(edits, reload);
   const previousPage = () => showRows({ offset: Math.max(0, offset - limit) });
@@ -404,6 +416,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
     previousPage: { enabled: () => canPrevious, run: previousPage },
     nextPage: { enabled: () => canNext, run: nextPage },
     addRow: { enabled: () => rowsEditable, run: addRow },
+    relatedRows: { enabled: (rows) => !!relatedPopup(rows), run: showRelated },
     exportData: {
       enabled: () => !!page,
       run: () => {

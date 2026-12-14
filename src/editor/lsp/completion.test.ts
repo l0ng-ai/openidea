@@ -1110,6 +1110,7 @@ describe("insert parentheses", () => {
   const line = (text: string) => ({ from: 0, text });
   it("applies to plain callables only", () => {
     expect(callParens(item(), line("a.cr"), 2, 4)).toBe("inside");
+    expect(callParens(item(), line("a.cr𠮷"), 2, 4)).toBeNull();
     expect(callParens(item({ kind: "field" }), line("a.cr"), 2, 4)).toBeNull();
     expect(callParens(item({ isSnippet: true }), line("a.cr"), 2, 4)).toBeNull();
     expect(callParens(item({ insertText: "create()" }), line("a.cr"), 2, 4)).toBeNull();
@@ -1147,6 +1148,41 @@ describe("sort suggestions alphabetically", () => {
     expect(sorted.filter).toBe(false);
     expect(sorted.options.map((o) => o.label)).toEqual(["Alpha", "alphabet", "beta", "gamma", "zeta"]);
     expect(sortAlphabetically(result(["zeta", "Alpha", "beta"]), "al").options.map((o) => o.label)).toEqual(["Alpha"]);
+  });
+
+  it("lists names that start with what was typed before matches in their middle", () => {
+    const sorted = sortAlphabetically(
+      result(["audio", "bdi", "datalist", "details", "dialog", "div", "linearGradient"]),
+      "di",
+    );
+    expect(sorted.options.map((o) => o.label)).toEqual([
+      "dialog",
+      "div",
+      "audio",
+      "bdi",
+      "datalist",
+      "details",
+      "linearGradient",
+    ]);
+    expect(
+      sortAlphabetically(result(["blockquote", "button", "feGaussianBlur", "feTurbulence"]), "bu").options.map(
+        (o) => o.label,
+      ),
+    ).toEqual(["button", "blockquote", "feGaussianBlur", "feTurbulence"]);
+  });
+
+  it("sorts CamelHumps starts alongside literal prefixes, ignoring leading underscores", () => {
+    const sorted = sortAlphabetically(result(["aGv", "getValue", "gvList", "_gv"]), "gv");
+    const names = sorted.options.map((o) => o.label);
+    expect(names.at(-1)).toBe("aGv");
+    expect(names.indexOf("getValue")).toBeLessThan(names.indexOf("gvList"));
+  });
+
+  it("ranks by the lookup text without highlighting its offsets in a different display label", () => {
+    const alias = { label: "getValue", displayLabel: "@getValue" };
+    const sorted = sortAlphabetically({ from: 0, options: [{ label: "budget" }, alias] }, "get");
+    expect(sorted.options[0]).toBe(alias);
+    expect(sorted.getMatch?.(alias)).toEqual([]);
   });
 
   it("orders by the declaration's distance, nearest first", () => {

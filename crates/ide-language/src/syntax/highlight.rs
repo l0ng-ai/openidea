@@ -483,8 +483,51 @@ mod tests {
         assert_eq!(kind(":ok"), Some(K::Atom));
         assert_eq!(kind("end"), Some(K::Keyword));
         // Sorted and non-overlapping.
-        let h = crate::Syntax::new().highlights(&ide_core::LanguageId::new("elixir"), src).unwrap();
-        assert!(h.data.chunks(3).zip(h.data.chunks(3).skip(1)).all(|(a, b)| a[0] < a[1] && a[1] <= b[0]));
+        assert!(sorted_non_overlapping("elixir", src));
+    }
+
+    #[test]
+    fn highlights_scala() {
+        use SyntaxHighlightKind as K;
+        let src = "// hi\npackage demo\n\nclass Greeter(name: String) {\n  val greeting: String = \"hello\"\n  def greet(prefix: String): String = greeting + prefix\n}\nobject Main {\n  def main(args: Array[String]): Unit = println(s\"$greeting\", 42)\n}\n";
+        let got = spans("scala", src);
+        let kind = |t: &str| got.iter().find(|(s, _)| s == t).map(|(_, k)| *k);
+        assert_eq!(kind("// hi"), Some(K::Comment));
+        assert_eq!(kind("package"), Some(K::Keyword));
+        assert_eq!(kind("class"), Some(K::Keyword));
+        assert_eq!(kind("Greeter"), Some(K::Type));
+        assert_eq!(kind("String"), Some(K::Type));
+        assert_eq!(kind("name"), Some(K::Variable));
+        assert_eq!(kind("val"), Some(K::Keyword));
+        assert_eq!(kind("greeting"), Some(K::Variable));
+        assert_eq!(kind("\"hello\""), Some(K::String));
+        assert_eq!(kind("def"), Some(K::Keyword));
+        assert_eq!(kind("greet"), Some(K::FunctionCall));
+        assert_eq!(kind("prefix"), Some(K::Variable));
+        assert_eq!(kind("object"), Some(K::Keyword));
+        assert_eq!(kind("Main"), Some(K::Type));
+        assert_eq!(kind("main"), Some(K::FunctionCall));
+        assert_eq!(kind("args"), Some(K::Variable));
+        assert_eq!(kind("Array"), Some(K::Type));
+        assert_eq!(kind("Unit"), Some(K::Type));
+        assert_eq!(kind("println"), Some(K::FunctionCall));
+        // Interpolated string: the interpolator is a call, `$` punctuation; the inner
+        // identifier keeps the outer string colour (its `@none` capture paints nothing).
+        assert_eq!(kind("s"), Some(K::FunctionCall));
+        assert_eq!(kind("$"), Some(K::Punctuation));
+        // The interpolated identifier's span runs to the closing quote: `$greeting"` is one
+        // String-coloured range (the engine clears a capture only on `@embedded`).
+        let interpolated_tail: Option<K> = kind("greeting\"");
+        assert_eq!(interpolated_tail, Some(K::String));
+        assert_eq!(kind("42"), Some(K::Number));
+        // Sorted and non-overlapping.
+        assert!(sorted_non_overlapping("scala", src));
+    }
+
+    /// Highlights are sorted by start and never overlap.
+    fn sorted_non_overlapping(lang: &str, text: &str) -> bool {
+        let h = crate::Syntax::new().highlights(&ide_core::LanguageId::new(lang), text).unwrap();
+        h.data.chunks(3).zip(h.data.chunks(3).skip(1)).all(|(a, b)| a[0] < a[1] && a[1] <= b[0])
     }
 
     #[test]

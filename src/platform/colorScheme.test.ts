@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   ATTRIBUTES,
   CLEAR_COLOR,
+  customSchemes,
   SCHEMES,
   effectiveScheme,
   inheritChain,
@@ -717,6 +718,51 @@ describe("color schemes", () => {
     const none = new Map(overrideDeclarations({ warning: { effect: "none" }, deprecated: { effect: "underline" } }));
     expect(none.get("--editor-warning-decoration")).toBe("none");
     expect(none.get("--fg-deprecated-effect")).toBe("underline var(--fg-deprecated)");
+  });
+
+  it("gives bold effects their weight in a separate thickness variable", () => {
+    const map = new Map(
+      overrideDeclarations({
+        keyword: { effect: "boldUnderline", effectColor: "#aa1122" },
+        error: { effect: "boldDotted" },
+        deprecated: { effect: "boldUnderline" },
+        number: { effect: "underline" },
+      }),
+    );
+    expect(map.get("--syn-keyword-effect")).toBe("underline #aa1122");
+    expect(map.get("--syn-keyword-effect-thickness")).toBe("2px");
+    expect(map.get("--editor-error-decoration")).toBe("underline dotted var(--wave-error)");
+    expect(map.get("--editor-error-decoration-thickness")).toBe("2px");
+    expect(map.get("--fg-deprecated-effect")).toBe("underline var(--fg-deprecated)");
+    expect(map.get("--fg-deprecated-effect-thickness")).toBe("2px");
+    expect(map.get("--syn-number-effect-thickness")).toBe("auto");
+  });
+
+  it("reads a bold effect back from the attribute an inheriting token shows it from", () => {
+    for (const effect of ["boldUnderline", "boldDotted", "underline"] as const) {
+      const customs = {
+        "custom-bold": {
+          name: "Bold",
+          parent: "light" as const,
+          attributes: { functionCall: { effect, effectColor: "#aa1122" } },
+        },
+      };
+      expect(resolvedAttribute("custom-bold", "kotlin.extensionCall", customs).effect).toBe(effect);
+    }
+  });
+
+  it("resets a custom scheme's bold effect when an override picks a plain one", () => {
+    const customs = {
+      "custom-bold": {
+        name: "Bold",
+        parent: "light" as const,
+        attributes: { keyword: { effect: "boldUnderline" as const, effectColor: "#aa1122" } },
+      },
+    };
+    expect(customSchemes(customs)["custom-bold"]?.attributes.keyword?.effect).toBe("boldUnderline");
+    const css = schemeCss("custom-bold", { "custom-bold": { keyword: { effect: "underline" } } }, null, customs);
+    expect(css).toContain("--syn-keyword-effect-thickness: auto !important;");
+    expect(css).not.toContain("--syn-keyword-effect-thickness: 2px");
   });
 
   it("turns off or restyles Java's reassigned local / parameter underline in Java editors only", () => {

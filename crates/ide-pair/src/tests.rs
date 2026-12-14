@@ -1,6 +1,21 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[test]
+fn openidea_extends_only_the_production_relay_map() {
+    let default = RelayMode::Default.relay_map();
+    let map = pairing_relays(RelayMode::Default).relay_map();
+    assert_eq!(map.len(), default.len() + 1);
+    for url in default.urls::<Vec<_>>() {
+        assert_eq!(map.get(&url), default.get(&url));
+    }
+    let relay = map.get(&OPENIDEA_RELAY.parse().unwrap()).unwrap();
+    assert_eq!(relay.url.scheme(), "https");
+    assert_eq!(relay.quic.as_ref().unwrap().port, iroh::defaults::DEFAULT_RELAY_QUIC_PORT);
+    assert_eq!(pairing_relays(RelayMode::Staging), RelayMode::Staging);
+    assert_eq!(pairing_relays(RelayMode::Disabled), RelayMode::Disabled);
+}
+
 async fn endpoint(alpns: Vec<Vec<u8>>) -> Endpoint {
     bind_local(!alpns.is_empty()).await
 }
@@ -90,7 +105,20 @@ async fn a_direct_connection_survives_desktop_restart() {
     assert_eq!(echo(&mut send, &mut recv).await, b"ping");
     conn.close(0u32.into(), b"bye");
     first.endpoint.close().await;
+    let sockets = first.endpoint.bound_sockets();
     drop(first);
+
+    // In production the old process exits. Here the accept task still has to drop its endpoint.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for socket in sockets {
+            while let Err(e) = std::net::UdpSocket::bind(socket) {
+                assert_eq!(e.kind(), std::io::ErrorKind::AddrInUse);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    })
+    .await
+    .expect("old desktop released its ports");
 
     let second = start(bind_desktop(&key_file).await.unwrap());
     assert_eq!(second.endpoint.id(), addr.id);

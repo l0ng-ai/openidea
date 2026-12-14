@@ -382,6 +382,47 @@ fn java_analyzer_gets_the_project_jdk_and_maven_local_repository() {
 }
 
 #[test]
+fn java_analyzer_gets_a_project_encoding_other_than_utf8() {
+    let tmp = tempfile::tempdir().unwrap();
+    let configured = |s: &Settings| {
+        let mut cfg = server("java-analyzer");
+        configure_server(&mut cfg, tmp.path(), tmp.path(), s);
+        server_protocol_overrides(&mut cfg, s);
+        cfg
+    };
+    let mut s = Settings::default();
+    for utf8 in ["utf-8", "UTF-8", "utf8", ""] {
+        s.editor.encodings.project = utf8.into();
+        assert_eq!(configured(&s).initialization_options, None, "{utf8:?}");
+    }
+    // Only the project encoding counts: the other two are for files outside it and `.properties`.
+    s.editor.encodings.global = "gbk".into();
+    s.editor.encodings.properties = "gbk".into();
+    assert_eq!(configured(&s).initialization_options, None);
+    for (project, sent) in [
+        (" GBK ", "gbk"),
+        ("gb18030", "gb18030"),
+        ("shift_jis", "shift_jis"),
+        ("big5", "big5"),
+        ("windows-1252", "windows-1252"),
+    ] {
+        s.editor.encodings.project = project.into();
+        let options = serde_json::to_value(configured(&s).initialization_options).unwrap();
+        assert_eq!(options, serde_json::json!({ "encoding": sent }));
+    }
+    // An `encoding` in the server's own settings wins.
+    s.language_servers.insert(
+        "java-analyzer".into(),
+        ide_core::settings::LanguageServerSettings {
+            initialization_options: Some(serde_json::json!({ "encoding": "EUC-KR" })),
+            ..Default::default()
+        },
+    );
+    let options = serde_json::to_value(configured(&s).initialization_options).unwrap();
+    assert_eq!(options, serde_json::json!({ "encoding": "EUC-KR" }));
+}
+
+#[test]
 fn jdtls_m2e_gets_effective_settings_with_local_repository() {
     fn user_settings(cfg: &LanguageServerConfig) -> Option<std::path::PathBuf> {
         let opts = serde_json::to_value(cfg.initialization_options.clone()?).ok()?;
@@ -2568,6 +2609,49 @@ fn libraries_include_nested_packages_and_refresh_after_install() {
     let groups = crate::libraries::project_libraries(root, &settings, &[]);
     let node = groups.iter().find(|g| g.kind == "nodeModules").unwrap();
     assert_eq!(node.roots.len(), 2, "hoisted dependencies are shared across members");
+}
+
+#[test]
+fn libraries_skip_a_walk_that_starts_in_a_skipped_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("node_modules/dep")).unwrap();
+    std::fs::write(root.join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
+    let skip_dir = |dir: &Path| dir == root;
+    let groups = crate::libraries::project_libraries_stream(
+        root,
+        &Settings::default(),
+        &[],
+        &skip_dir,
+        &ide_core::CancellationToken::new(),
+        &|_| {},
+    );
+    assert!(!groups.iter().flat_map(|g| &g.roots).any(|r| r.path.0.starts_with(root)), "{groups:?}");
+}
+
+#[test]
+fn libraries_skip_workspace_members_in_skipped_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("package.json"), r#"{"workspaces":["packages/*","scratch/*"]}"#).unwrap();
+    for dir in ["packages/app", "scratch/clone"] {
+        let package = root.join(dir);
+        std::fs::create_dir_all(package.join("node_modules/dep")).unwrap();
+        std::fs::write(package.join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
+    }
+    let scratch = root.join("scratch");
+    let skip_dir = |dir: &Path| dir.starts_with(&scratch);
+    let groups = crate::libraries::project_libraries_stream(
+        root,
+        &Settings::default(),
+        &[],
+        &skip_dir,
+        &ide_core::CancellationToken::new(),
+        &|_| {},
+    );
+    let paths: Vec<_> = groups.iter().flat_map(|g| &g.roots).map(|r| r.path.0.clone()).collect();
+    assert!(paths.contains(&root.join("packages/app/node_modules/dep")), "{paths:?}");
+    assert!(!paths.iter().any(|p| p.starts_with(&scratch)), "{paths:?}");
 }
 
 #[test]
