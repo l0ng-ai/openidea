@@ -61,7 +61,7 @@ function includePrompt(range: Range) {
   return rows;
 }
 
-const EMPTY_LINE: ConsoleLine = { id: -1, category: "stdout", text: "", spans: [] };
+const EMPTY_LINE: ConsoleLine = { id: -1, category: "", text: "", spans: [] };
 const EMPTY_FIND: FindResult = { matches: [], overflow: false, invalid: false };
 /** A full row without a line break was cut at MAX_LINE_LENGTH: the next row continues its line. */
 const cut = (line: ConsoleLine) => line.text.length >= MAX_LINE_LENGTH && !line.text.endsWith("\n");
