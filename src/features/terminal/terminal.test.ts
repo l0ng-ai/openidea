@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SshConfigValid } from "@/platform/remoteSettings";
+import { sshItems } from "./TerminalView";
 import { FIT_SETTLE_MS, PROCESS_RESIZE_DELAY_MS, fitScheduler, settledResize } from "./fit";
 import { isAllowedIdeAction, isAllowedIdeShortcut, terminalKeyAction } from "./keys";
 import { matchCounter } from "./FindBar";
@@ -519,6 +521,19 @@ describe("terminalFont", () => {
       expect(at("Consolas")).toBeLessThan(at("Microsoft YaHei"));
       expect(at("DejaVu Sans Mono")).toBeLessThan(at("Noto Sans CJK SC"));
     }
+  });
+});
+
+describe("new session menu", () => {
+  it("lists each saved SSH connection that has a host, by name or user@host", () => {
+    const config = (id: string, name: string, host: string) =>
+      ({ id, name, host, user: "deploy", port: null }) as unknown as SshConfigValid;
+    const items = sshItems([config("a", "Build box", "b1"), config("b", "", "b2"), config("c", "Draft", "")]);
+    expect(items).toMatchObject([
+      { action: "ssh.startSession", arg: "a", label: "Build box" },
+      { action: "ssh.startSession", arg: "b", label: "deploy@b2" },
+    ]);
+    expect(items).toHaveLength(2);
   });
 });
 
