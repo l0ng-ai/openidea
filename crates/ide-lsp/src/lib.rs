@@ -54,6 +54,7 @@ mod tsserver_bridge;
 pub mod types;
 mod unity;
 mod unity_shaders;
+mod unity_ui;
 mod uri;
 mod virtual_doc;
 mod vue_navigation;
@@ -2519,11 +2520,14 @@ impl LspManager {
         cancel: CancellationToken,
     ) -> IdeResult<CompletionList> {
         let snap = self.snapshot(doc)?;
-        if snap.servers.is_empty()
-            && let Some(list) =
-                unity_shaders::completion(&snap.language, snap.text.as_str(), snap.text.byte_offset(pos), pos)
-        {
-            return Ok(list);
+        if snap.servers.is_empty() {
+            let text = snap.text.as_str();
+            let offset = snap.text.byte_offset(pos);
+            if let Some(list) = unity_shaders::completion(&snap.language, text, offset, pos)
+                .or_else(|| unity_ui::completion(&snap.language, text, offset))
+            {
+                return Ok(list);
+            }
         }
         let (snap, targets) = self.doc_targets(doc, "completion", |c| c.has("completionProvider")).await?;
         let requests = targets.iter().filter(|t| snap.asks(t, pos)).map(|t| {
@@ -2628,10 +2632,14 @@ impl LspManager {
 
     pub async fn hover(&self, doc: DocId, pos: Pos, cancel: CancellationToken) -> IdeResult<Option<Hover>> {
         let snap = self.snapshot(doc)?;
-        if snap.servers.is_empty()
-            && let Some(hover) = unity_shaders::hover(&snap.language, snap.text.as_str(), snap.text.byte_offset(pos))
-        {
-            return Ok(Some(hover));
+        if snap.servers.is_empty() {
+            let text = snap.text.as_str();
+            let offset = snap.text.byte_offset(pos);
+            if let Some(hover) = unity_shaders::hover(&snap.language, text, offset)
+                .or_else(|| unity_ui::hover(&snap.language, text, offset))
+            {
+                return Ok(Some(hover));
+            }
         }
         let (snap, targets) = self.doc_targets(doc, "hover", |c| c.has("hoverProvider")).await?;
         let mut out = Outcome::new();

@@ -114,6 +114,8 @@ const BUILTIN: &[(&str, &str)] = &[
     ("xcconfig", include_str!("../../../languages/xcconfig.toml")),
     ("xml", include_str!("../../../languages/xml.toml")),
     ("unity-yaml", include_str!("../../../languages/unity-yaml.toml")),
+    ("uss", include_str!("../../../languages/uss.toml")),
+    ("uxml", include_str!("../../../languages/uxml.toml")),
     ("yaml", include_str!("../../../languages/yaml.toml")),
     ("zig", include_str!("../../../languages/zig.toml")),
 ];
@@ -800,6 +802,24 @@ mod tests {
         assert!(language.language_servers.is_empty(), "Unity YAML must not start the generic YAML server");
         assert_eq!(detect(&reg, "Assets/Scenes/Main.unity"), "unity-yaml");
         assert_eq!(detect(&reg, "Assets/Data/Hero.asset"), "unity-yaml");
+    }
+
+    #[test]
+    fn ui_toolkit_languages_are_built_in() {
+        let reg = reg();
+        let uss = reg.get(&LanguageId::new("uss")).unwrap();
+        assert_eq!(uss.ui_mode.as_deref(), Some("CSS"));
+        assert_eq!(uss.line_comment.as_deref(), Some("//"));
+        assert!(uss.language_servers.is_empty(), "USS must not start a CSS server");
+        assert_eq!(uss.tree_sitter, None);
+
+        let uxml = reg.get(&LanguageId::new("uxml")).unwrap();
+        assert_eq!(uxml.ui_mode.as_deref(), Some("XML"));
+        assert_eq!(uxml.tree_sitter.as_deref(), Some("xml"));
+        assert!(uxml.language_servers.is_empty(), "UXML must not start the generic XML server");
+
+        assert_eq!(detect(&reg, "Assets/UI/Theme.uss"), "uss");
+        assert_eq!(detect(&reg, "Assets/UI/Window.uxml"), "uxml");
     }
 
     #[test]
