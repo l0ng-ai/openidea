@@ -115,6 +115,19 @@ fn the_sdk_mock_grants_every_capability_without_a_value() {
     }
 }
 
+#[path = "../../../sdk/rust/openidea-plugin/tests/common/ipc_grants.rs"]
+mod ipc_grants;
+
+#[test]
+fn ipc_grants_match_the_sdk_mock() {
+    use ide_extension::Capability;
+
+    for &(grant, name, expected) in ipc_grants::CASES {
+        let cap: Capability = grant.parse().unwrap();
+        assert_eq!(cap.covers(&Capability::Ipc(name.into())), expected, "{grant} against {name}");
+    }
+}
+
 #[test]
 fn the_version_check_runs_compatible_components_and_explains_the_rest() {
     let host = v("1.23.0");
