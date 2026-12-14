@@ -994,6 +994,8 @@ export class TerminalSession {
           title: attached.session.title || "Local",
           cwd: attached.session.cwd || this.snapshot.cwd,
           appTitle: attached.session.appTitle ?? this.snapshot.appTitle,
+          // SSH tabs are the desktop PTYs a remote project can reattach.
+          ssh: this.opts.attachDesktopPty,
           commandRunning: attached.session.commandRunning,
         });
         if (this.opened && (attachCols === 0 || this.term.cols !== attachCols || this.term.rows !== attachRows)) {

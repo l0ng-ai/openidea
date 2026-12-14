@@ -19982,6 +19982,7 @@ export type TerminalSettings = {
 	 *  `always`, or `off`.
 	 */
 	appTitleAsTabName?: string,
+	keepSshTabName?: boolean,
 	audibleBell?: boolean,
 	closeOnExit?: boolean,
 	mouseReporting?: boolean,
