@@ -90,3 +90,19 @@ it("ignores a failed attach while the previous session on the same process is st
   expect(notify).not.toHaveBeenCalled();
   expect(useDebug.getState().sessions[1]?.status).toBe("stopping");
 });
+
+it.each(["java-analyzer", "java-debug"])(
+  "discards a failed %s attach if Stop arrived during startup",
+  async (adapter) => {
+    adoptSession(1, { name: "8780", process: 7 });
+    const start = async () => {
+      useDebug.setState((s) => ({
+        sessions: { ...s.sessions, 1: { ...s.sessions[1]!, status: "stopping" } },
+      }));
+      throw new Error("Connection refused");
+    };
+    expect(await startSession({ ...attach, adapter }, { process: 7, start })).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+    expect(Object.keys(useDebug.getState().sessions)).toEqual(["1"]);
+  },
+);
