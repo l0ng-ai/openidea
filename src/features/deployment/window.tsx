@@ -14,7 +14,7 @@ import { isImeKey } from "@/platform/ime";
 import { useApplyTheme } from "@/workbench/theme";
 import { OverlayHost } from "@/workbench/OverlayHost";
 import { TitleBar } from "@/workbench/TitleBar";
-import { usePlatform } from "@/platform/platformInfo";
+import { drawsOwnTitleBar, usePlatform } from "@/platform/platformInfo";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
 import { provideEditorService } from "@/workbench/contributions";
 import { ask, showError } from "@/workbench/messages";
@@ -161,7 +161,7 @@ export function DeploymentWindow() {
   useApplyTheme();
   const sync = useDeployment((s) => s.sync);
   const error = useSyncExternalStore(subscribeStartup, () => startupError);
-  const ownTitleBar = usePlatform((s) => s.overlayTitleBar || s.framelessTitleBar);
+  const ownTitleBar = usePlatform(drawsOwnTitleBar);
   return (
     <>
       {sync ? (
