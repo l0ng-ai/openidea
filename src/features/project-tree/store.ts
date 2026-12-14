@@ -1593,7 +1593,7 @@ function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTa
       if (isSameOrInside(p, r.path!) && !excludedInFolder(p, r) && (!best || r.path!.length > best.length))
         best = r.path!;
     if (best) return { root: best, beforeProject: true };
-    const fallback = memberRootOf(p) ?? (isSameOrInside(p, project) ? project : extraRootOf(p));
+    const fallback = memberRootOf(p) ?? (isSameOrInside(p, project) ? project : extraRootOf(p, folders));
     return fallback ? { root: fallback } : null;
   };
   // Library documents (`jdt://`, `jar:` URIs) are shown as entries of their archive under External Libraries.
@@ -1830,9 +1830,8 @@ function memberRootOf(path: string): string | null {
 }
 
 /** The contributed folder (scratches, a library root…) containing `path`, if any. */
-export function extraRootOf(path: string): string | null {
-  for (const r of extraFolders(projectViewRoots(useProjectViewRoots.getState().roots)))
-    if (r.path !== undefined && isSameOrInside(path, r.path)) return r.path;
+function extraRootOf(path: string, folders: readonly ExtraRoot[]): string | null {
+  for (const r of folders) if (r.path !== undefined && isSameOrInside(path, r.path)) return r.path;
   return null;
 }
 
