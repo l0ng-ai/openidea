@@ -436,38 +436,48 @@ fn pest_targets(lines: &[&str]) -> Vec<Target> {
     out
 }
 
-re!(PHP_STRING, r#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'"#);
-re!(PHP_LINE_COMMENT, r"(?://|#[^\[]|#$).*$");
-
-/// Strips string literals, then line comments (`//`, `#` but not a `#[` attribute), so braces
-/// and `//` inside strings don't count.
-fn php_code_only(line: &str) -> String {
-    let line = PHP_STRING.replace_all(line, "''");
-    PHP_LINE_COMMENT.replace(&line, "").into_owned()
-}
-
-/// The line ending the PHP statement that goes on with `rest` on line `end`: its `;`, after the
-/// chained calls (`->with([…])`, `->skip()`) on the lines that follow.
-fn php_statement_end(lines: &[&str], mut end: usize, rest: &str) -> usize {
-    // Brackets opened after the block; the call's own `)` takes it below zero.
-    let mut depth: i64 = 0;
-    let mut line = rest.to_owned();
-    loop {
-        for ch in line.chars() {
+/// A Pest call includes its chained methods up to the terminating semicolon. A PHPUnit
+/// declaration ends at its outer closing brace, which can be on a later line (PSR-12).
+fn php_block_end(lines: &[&str], start: usize) -> usize {
+    let pest = PEST_CALL.is_match(lines[start]);
+    let mut depth = 0;
+    let mut quote = None;
+    let mut comment = false;
+    for (i, line) in lines.iter().enumerate().skip(start) {
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if comment {
+                if ch == '*' && chars.next_if_eq(&'/').is_some() {
+                    comment = false;
+                }
+                continue;
+            }
+            if let Some(delimiter) = quote {
+                if ch == '\\' {
+                    chars.next();
+                } else if ch == delimiter {
+                    quote = None;
+                }
+                continue;
+            }
             match ch {
+                '"' | '\'' | '`' => quote = Some(ch),
+                '/' if chars.peek() == Some(&'/') => break,
+                '#' if chars.peek() != Some(&'[') => break,
+                '/' if chars.next_if_eq(&'*').is_some() => comment = true,
                 '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' => depth -= 1,
-                ';' if depth <= 0 => return end,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if !pest && ch == '}' && depth <= 0 {
+                        return i;
+                    }
+                }
+                ';' if depth <= 0 => return i,
                 _ => {}
             }
         }
-        let Some(next) = lines.get(end + 1).map(|l| php_code_only(l)) else { return end };
-        if depth <= 0 && !next.trim_start().starts_with("->") {
-            return end;
-        }
-        end += 1;
-        line = next;
     }
+    lines.len().saturating_sub(1)
 }
 
 /// PHPUnit options that take their value in the next argument.
@@ -575,9 +585,11 @@ pub fn detect(text: &str, rel: &str) -> Vec<Target> {
     }
 }
 
-/// The last line (0-based) of the block declared at `start`: by indentation in Python, else
-/// where the braces opened on (or, for a Rust or PHP declaration, after) the declaration close again.
+/// The last line (0-based) of the declaration or call at `start`.
 fn block_end(lines: &[&str], start: usize, rel: &str) -> usize {
+    if rel.ends_with(".php") {
+        return php_block_end(lines, start);
+    }
     if rel.ends_with(".py") {
         let indent = indent_of(lines[start]);
         let mut end = start;
@@ -592,32 +604,28 @@ fn block_end(lines: &[&str], start: usize, rel: &str) -> usize {
         }
         return end;
     }
-    let php = rel.ends_with(".php");
-    let declaration = rel.ends_with(".rs") || php;
+    let rust = rel.ends_with(".rs");
     let mut depth: i64 = 0;
     let mut opened = false;
     for (i, raw) in lines.iter().enumerate().skip(start) {
-        let line = if php { php_code_only(raw) } else { code_only(raw) };
-        for (at, ch) in line.char_indices() {
+        let line = code_only(raw);
+        for ch in line.chars() {
             match ch {
                 '{' => {
                     depth += 1;
                     opened = true;
                 }
                 '}' => depth -= 1,
-                // A declaration without a body (`fn f();`, Pest's `it('…', fn () => …);`).
-                ';' if declaration && !opened => return i,
+                // A Rust declaration without a body (`fn f();`).
+                ';' if rust && !opened => return i,
                 _ => {}
             }
             if opened && depth <= 0 {
-                // A PHP call goes on after its closure's brace (`});`, `})->with(…)`); a method's ends there.
-                let rest = &line[at + ch.len_utf8()..];
-                return if php && !rest.trim().is_empty() { php_statement_end(lines, i, rest) } else { i };
+                return i;
             }
         }
-        // Only a Rust signature or a PHP declaration (PSR-12 puts a class's or method's brace on the
-        // next line) continues there; a call without a block ends here.
-        if !opened && !declaration {
+        // Only a Rust signature continues on the next lines; a call without a block ends here.
+        if !opened && !rust {
             return i;
         }
     }
@@ -1514,6 +1522,56 @@ mod tests {
         assert_eq!(names(13), ["customs"]);
         assert_eq!(names(16), ["it weighs a parcel"]);
         assert!(names(17).is_empty());
+    }
+
+    #[test]
+    fn a_pest_chain_with_multiline_arguments_stays_inside_the_test() {
+        let src = [
+            "<?php",
+            "it('bills each parcel', function (int $grams) {",
+            "    expect($grams)->toBeGreaterThan(0);",
+            "})->with(",
+            "    [200, 450]",
+            ");",
+            "",
+            "it('sorts parcels',",
+            "    function () {",
+            "        expect(1)->toBe(1);",
+            "    }",
+            ")->group('shipping');",
+            "",
+            "it('another test', fn () => expect(2)->toBe(2));",
+        ]
+        .join("\n");
+        let rel = "tests/Shipping/ChainTest.php";
+        for (line, name) in [(4, "it bills each parcel"), (5, "it bills each parcel"), (11, "it sorts parcels")] {
+            let targets = enclosing(&src, rel, line);
+            assert_eq!(targets.first().map(|t| t.name.as_str()), Some(name), "line {line}");
+        }
+        assert!(enclosing(&src, rel, 6).is_empty());
+        assert!(enclosing(&src, rel, 12).is_empty());
+    }
+
+    #[test]
+    fn pest_ignores_delimiters_in_strings_and_comments() {
+        let src = [
+            "<?php",
+            "test('quoted );', function () {",
+            "    /*",
+            "    });",
+            "    */",
+            r#"    echo "\"});"; // });"#,
+            "})->with(",
+            "    # );",
+            "    ['a', 'b']",
+            ");",
+            "$after = 1;",
+        ]
+        .join("\n");
+        let rel = "tests/QuotedTest.php";
+        let targets = enclosing(&src, rel, 8);
+        assert_eq!(targets.first().map(|t| t.name.as_str()), Some("quoted );"));
+        assert!(enclosing(&src, rel, 10).is_empty());
     }
 
     #[test]
