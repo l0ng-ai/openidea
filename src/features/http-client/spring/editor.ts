@@ -222,7 +222,7 @@ class SpringMarker extends GutterMarker {
     el.title = this.mark.title;
     el.setAttribute("role", "button");
     el.setAttribute("aria-label", this.mark.title);
-    el.innerHTML = gutterIconMarkup("file-http") ?? "";
+    el.innerHTML = gutterIconMarkup("gutter-spring-request") ?? "";
     return el;
   }
 }

@@ -547,7 +547,7 @@ pub fn menu_set_remote_recent(
     projects: Vec<menu::RemoteRecent>,
 ) {
     if menu::store_remote_recent(&menu_state, projects) {
-        state.mobile.recent_projects_changed();
+        state.mobile.projects_changed();
         menu::install(&app, &menu_state, &state.recent.list());
     }
 }

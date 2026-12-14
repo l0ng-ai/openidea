@@ -12834,6 +12834,27 @@ async fn a_late_caller_asks_again_only_within_its_own_timeout() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn jdk_source_reuses_module_instead_of_starting_a_whole_project_import() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    // Probing the Java configuration registers a route without starting it.
+    assert!(!h.mgr.java_served_by_jdtls(&h.root));
+    let module = h.root.join("app");
+    std::fs::create_dir(&module).unwrap();
+    std::fs::write(module.join("pom.xml"), "<project/>").unwrap();
+    let (main, _) = h.open("app/Main.java", "class Main {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+
+    let cache = tempfile::tempdir().unwrap();
+    let source = DocId::next();
+    h.mgr.did_open(source, &cache.path().join("ArrayList.java"), &h.lang, 1, "class ArrayList {}");
+    assert_eq!(h.mgr.document_servers(source), h.mgr.document_servers(main));
+    assert_eq!(h.launcher.state("java-analyzer").launches.load(Ordering::SeqCst), 1);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn linked_maven_projects_side_by_side_share_one_java_analyzer() {
     // #9493: three independent Maven projects (no aggregator POM above them) linked in the
     // opened folder. Each would otherwise get its own server, and the others' classes

@@ -13,6 +13,7 @@ serde.workspace = true
 specta.workspace = true
 redb.workspace = true
 nucleo-matcher.workspace = true
+unicode-segmentation.workspace = true
 rayon.workspace = true
 parking_lot.workspace = true
 blake3.workspace = true

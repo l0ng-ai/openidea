@@ -38,6 +38,19 @@ const base: CloseInput = {
 };
 
 describe("decideClose", () => {
+  it("pauses autosave without preparing documents when process confirmation is cancelled", async () => {
+    const { d } = deps([]);
+    const resume = vi.fn();
+    const suspend = vi.fn(() => resume);
+    d.suspendAutoSave = suspend;
+    d.prepareClose = vi.fn(async () => undefined);
+    const input = { ...base, confirmTerminate: true, processes: ["node"] };
+    await expect(decideClose(input, d)).resolves.toBe(false);
+    expect(suspend).toHaveBeenCalledBefore(vi.mocked(d.ask));
+    expect(resume).toHaveBeenCalledAfter(vi.mocked(d.ask));
+    expect(d.prepareClose).not.toHaveBeenCalled();
+  });
+
   it("closes silently when nothing needs asking", async () => {
     const { d, asked } = deps([]);
     await expect(decideClose(base, d)).resolves.toBe(true);
@@ -282,12 +295,22 @@ it("confirmLeave asks about running processes before closing", async () => {
   expect(asked[0]?.body).toContain("app");
 });
 
+it("confirmLeave does not ask about processes or agent tasks another window keeps running", async () => {
+  const { confirmLeave } = await import("../closeGuard");
+  const { d, asked } = deps([]);
+  d.runningProcesses = vi.fn(async () => ["app"]);
+  d.runningAgentTasks = vi.fn(async () => [{ id: "t1", title: "task" }]);
+  d.projectShared = vi.fn(async () => true);
+  await expect(confirmLeave(d, "openidea")).resolves.toBe(true);
+  expect(asked).toHaveLength(0);
+});
+
 it("counts untitled buffers only when leaving for Welcome, and stays when one isn't saved", async () => {
   const service = await import("@/workbench/contributions");
   const { confirmLeave } = await import("../closeGuard");
   let untitled = [7];
   const spy = vi.spyOn(service, "maybeEditorService").mockReturnValue({
-    dirtyDocumentIds: () => [7],
+    dirtyDocumentIds: () => untitled,
     untitledDirtyDocumentIds: () => untitled,
     saveAll: vi.fn(async () => {}),
   } as never);
@@ -302,9 +325,10 @@ it("counts untitled buffers only when leaving for Welcome, and stays when one is
     expect(left.asked[0]?.body).toContain("1");
     expect(left.d.saveAll).toHaveBeenCalled();
     // Saved: the project closes.
-    untitled = [];
     const saved = deps([{ button: "save", checked: false }]);
-    left.d.saveAll = vi.fn(async () => {});
+    saved.d.saveAll = async () => {
+      untitled = [];
+    };
     await expect(confirmLeave(saved.d, "openidea", false)).resolves.toBe(true);
   } finally {
     spy.mockRestore();

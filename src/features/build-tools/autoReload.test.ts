@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BuildModel, MavenModel, ProjectInfo } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { cancelTask } from "@/workbench/tasks";
 import {
   cancelSync,
   changedOutsideIde,
@@ -240,5 +241,127 @@ describe("a member changed outside the IDE during an automatic reload", () => {
     requestSync("maven", "/ws/c");
     finishA(stale(["/ws/b"]));
     await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/c", "/ws/b"]));
+  });
+
+  it("does not hand the follow-up to a member queued by hand when the reload fails", async () => {
+    requestSync("maven", "/ws/c");
+    failA(new Error("Maven failed"));
+    await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/c"]));
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    await loadModel();
+    expect(synced()).toEqual(["/ws/a", "/ws/c"]);
+  });
+
+  it("hands the follow-up to a reload started while its model load is out", async () => {
+    let release: (m: BuildModel) => void = () => {};
+    let finishC: (m: BuildModel) => void = () => {};
+    mocks.model.mockImplementationOnce(() => new Promise<BuildModel>((r) => (release = r)));
+    mocks.sync.mockImplementationOnce(() => new Promise<BuildModel>((r) => (finishC = r)));
+    finishA(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    requestSync("maven", "/ws/c");
+    await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/c"]));
+    release(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().loading).toBe(false));
+    finishC(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/c", "/ws/b"]));
+  });
+
+  it("drops the follow-up when the user stops a reload before the follow-up's load returns", async () => {
+    let release: (m: BuildModel) => void = () => {};
+    let finishC: (m: BuildModel) => void = () => {};
+    mocks.model.mockImplementationOnce(() => new Promise<BuildModel>((r) => (release = r)));
+    mocks.sync.mockImplementationOnce(() => new Promise<BuildModel>((r) => (finishC = r)));
+    finishA(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    requestSync("maven", "/ws/c");
+    await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/c"]));
+    // Stopped from the status bar after Maven already answered.
+    cancelTask("build-sync:maven");
+    release(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().loading).toBe(false));
+    finishC(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    await loadModel();
+    expect(synced()).toEqual(["/ws/a", "/ws/c"]);
+  });
+
+  it("drops the follow-up when the user stops a reload that ends before the follow-up's load", async () => {
+    let release: (m: BuildModel) => void = () => {};
+    let finishC: (m: BuildModel) => void = () => {};
+    mocks.model.mockImplementationOnce(() => new Promise<BuildModel>((r) => (release = r)));
+    mocks.sync.mockImplementationOnce(() => new Promise<BuildModel>((r) => (finishC = r)));
+    finishA(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    requestSync("maven", "/ws/c");
+    await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/c"]));
+    cancelTask("build-sync:maven");
+    finishC(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    release(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().loading).toBe(false));
+    expect(synced()).toEqual(["/ws/a", "/ws/c"]);
+  });
+
+  it("drops a follow-up handed to a reload the user then stopped", async () => {
+    let release: (m: BuildModel) => void = () => {};
+    let finishC: (m: BuildModel) => void = () => {};
+    mocks.model.mockImplementationOnce(() => new Promise<BuildModel>((r) => (release = r)));
+    mocks.sync.mockImplementationOnce(() => new Promise<BuildModel>((r) => (finishC = r)));
+    finishA(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    requestSync("maven", "/ws/c");
+    await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/c"]));
+    release(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().loading).toBe(false));
+    cancelTask("build-sync:maven");
+    finishC(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    await loadModel();
+    expect(synced()).toEqual(["/ws/a", "/ws/c"]);
+  });
+
+  it("leaves a pom saved in the IDE during the handed-over reload to the user", async () => {
+    let release: (m: BuildModel) => void = () => {};
+    let finishC: (m: BuildModel) => void = () => {};
+    mocks.model.mockImplementationOnce(() => new Promise<BuildModel>((r) => (release = r)));
+    mocks.sync.mockImplementationOnce(() => new Promise<BuildModel>((r) => (finishC = r)));
+    finishA(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    requestSync("maven", "/ws/c");
+    await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/c"]));
+    release(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().loading).toBe(false));
+    // a's pom is saved in the IDE: its model load is not an external change.
+    mocks.model.mockResolvedValue(stale(["/ws/a", "/ws/b"]));
+    await loadModel();
+    finishC(stale(["/ws/a", "/ws/b"]));
+    await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/c", "/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    expect(synced()).toEqual(["/ws/a", "/ws/c", "/ws/b"]);
+  });
+
+  it("reloads a member changed outside the IDE during the handed-over reload", async () => {
+    let release: (m: BuildModel) => void = () => {};
+    let finishC: (m: BuildModel) => void = () => {};
+    mocks.model.mockImplementationOnce(() => new Promise<BuildModel>((r) => (release = r)));
+    mocks.sync.mockImplementationOnce(() => new Promise<BuildModel>((r) => (finishC = r)));
+    finishA(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    requestSync("maven", "/ws/c");
+    await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/c"]));
+    release(stale(["/ws/b"]));
+    await vi.waitFor(() => expect(useBuild.getState().loading).toBe(false));
+    mocks.model.mockResolvedValue(stale(["/ws/a", "/ws/b"]));
+    noteExternalBuildChange();
+    await loadModel();
+    finishC(stale(["/ws/a", "/ws/b"]));
+    await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/c", "/ws/a", "/ws/b"]));
+  });
+
+  it("still reloads a pom saved in the IDE during the scoped reload itself", async () => {
+    mocks.model.mockResolvedValue(stale(["/ws/b", "/ws/c"]));
+    finishA(stale(["/ws/b", "/ws/c"]));
+    await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/b", "/ws/c"]));
   });
 });

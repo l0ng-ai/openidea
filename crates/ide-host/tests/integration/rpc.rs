@@ -408,6 +408,7 @@ async fn local_deployment_runs_on_the_project_host() {
         "deploy_test_connection",
         "remote_list",
         "remote_open",
+        "remote_read_bytes",
         "remote_of",
         "remote_delete",
         "remote_mkdir",

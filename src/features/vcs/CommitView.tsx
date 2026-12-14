@@ -1476,9 +1476,11 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                       selected.has(n.key) && selected.size > 1
                         ? filesOf(selectedNodes().filter((node) => node.group !== "ignored")).map((f) => f.path)
                         : n.files.map((f) => f.path);
+                    const dragPaths = paths.map(stripSlash);
                     startPointerDrag(e, e.currentTarget, {
                       type: CHANGES_DRAG,
-                      payload: paths.map(stripSlash).join("\n"),
+                      payload: dragPaths.join("\n"),
+                      paths: dragPaths,
                     });
                   },
                 }),
