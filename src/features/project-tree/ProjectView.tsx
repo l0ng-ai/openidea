@@ -576,7 +576,10 @@ function DecorationSuffix({ segments, color }: DecorationSuffixProps) {
                 ...(s.color ? { color: s.color } : null),
                 ...(s.fontWeight ? { fontWeight: s.fontWeight } : null),
                 ...(s.fontStyle ? { fontStyle: s.fontStyle } : null),
-                ...(s.textDecoration ? { textDecoration: s.textDecoration } : null),
+                // WebKit takes a decoration with a style or colour only through the prefixed property.
+                ...(s.textDecoration
+                  ? ({ textDecoration: s.textDecoration, WebkitTextDecoration: s.textDecoration } as CSSProperties)
+                  : null),
               }
             : undefined;
         return (
