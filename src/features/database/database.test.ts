@@ -11,6 +11,7 @@ import {
   hasEdits,
   idleTargets,
   matchesPattern,
+  parseGridPaste,
   parseSourceUrl,
   schemaSwitchable,
   shownNames,
@@ -36,6 +37,16 @@ describe("clipboard formats", () => {
       ),
     ).toBe("a\tb\n1\t\nx y\tline break");
     expect(toTsv(null, [["1"]])).toBe("1");
+  });
+
+  it("preserves literal leading quotes and cell boundaries when pasting copied TSV", () => {
+    const rows = [
+      ['"hello"', "4"],
+      ['"ABC', "1"],
+      ['AB"C', "2"],
+    ];
+    expect(parseGridPaste(toTsv(null, rows), 2)).toEqual(rows);
+    expect(parseGridPaste(toTsv(null, [['"hello"']]), 1)).toEqual([['"hello"']]);
   });
 
   it("copies RFC 4180 CSV", () => {
