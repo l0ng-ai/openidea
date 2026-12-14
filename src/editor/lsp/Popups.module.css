@@ -90,8 +90,19 @@
   border-left: 0;
   border-top: 1px solid var(--border-popup);
 }
-.previewBelow .previewPanel[aria-busy] {
+.previewBelow .previewBlank {
   height: 60px;
+}
+.previewLoading {
+  position: sticky;
+  top: 0;
+  height: 0;
+  display: flex;
+  justify-content: flex-end;
+}
+.previewLoading > svg {
+  flex: none;
+  margin: var(--space-2);
 }
 .previewText {
   padding: 8px 10px;

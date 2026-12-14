@@ -4573,6 +4573,8 @@
   "dprint formatting failed": "dprint formatting failed",
   "dprint formatting timed out": "dprint formatting timed out",
   "Loading preview…": "Loading preview…",
+  "Preview isn't available for this action": "Preview isn't available for this action",
+  "No changes in this file": "No changes in this file",
   "Left": "Left",
   "Result": "Result",
   "Function '{name}' is declared but never defined": "Function '{name}' is declared but never defined",

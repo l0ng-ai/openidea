@@ -879,6 +879,87 @@ test("intention previews fit narrow windows and wrap long code lines", async ({ 
   await expect.poll(() => ipcCalls(page, "lsp_execute_code_action")).toHaveLength(1);
 });
 
+test("moving the mouse over the intentions keeps the popup in place and the preview filled", async ({
+  workbench: page,
+}) => {
+  // Narrow enough for the preview to sit on the left of the list, where a resize also moves the popup.
+  await page.setViewportSize({ width: 1050, height: 900 });
+  const editor = await openSample(page);
+  await page.evaluate(
+    ({ file, edit }) => {
+      const action = (title: string, newText: string) => ({
+        title,
+        kind: "refactor",
+        isPreferred: false,
+        disabledReason: null,
+        edit: null,
+        command: null,
+        data: newText,
+        server: 1,
+      });
+      window.__ipc.handlers.lsp_code_actions = () => [
+        action("Use the fully qualified type of the order", "com.acme.orders.Order"),
+        action("Remove the explicit type of the order", "Any"),
+      ];
+      window.__ipc.handlers.lsp_resolve_code_action = async (args) => {
+        const { action } = args as { action: { data: string } };
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return {
+          ...action,
+          edit: { files: [{ kind: "edit", path: file, edits: [{ range: edit, new_text: action.data }] }] },
+        };
+      };
+      const diagnostic = (code: string) => ({
+        range: edit,
+        severity: "warning",
+        message: code,
+        source: "kotlin",
+        code,
+      });
+      window.__ipc.emit({
+        type: "diagnostics",
+        path: file,
+        source: "kotlin",
+        items: [diagnostic("REDUNDANT_TYPE"), diagnostic("UNUSED_VARIABLE")],
+      });
+    },
+    { file: FILE, edit: range(20, 19, 24) },
+  );
+  await caretAt(editor, page, "val order: Order", "Order ");
+  await page.keyboard.press("Alt+Enter");
+  const popup = page.getByRole("dialog", { name: "Intentions", exact: true });
+  const preview = popup.getByRole("region", { name: "Preview" });
+  const qualify = popup.getByRole("option", { name: "Use the fully qualified type" });
+  const remove = popup.getByRole("option", { name: "Remove the explicit type" });
+  const options = popup.getByRole("option", { name: /options/ }).first();
+  // Rows found without the server come first and have no preview: the panel isn't there yet.
+  await expect(qualify).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  await qualify.hover();
+  await expect(preview).toContainText("com.acme.orders.Order");
+
+  // Every frame from here on: the popup's horizontal box, and whether the preview has text.
+  const frames = await popup.evaluateHandle((element) => {
+    const seen = new Set<string>();
+    const sample = () => {
+      const { left, width } = element.getBoundingClientRect();
+      const filled = !!element.querySelector('[aria-label="Preview"]')?.textContent;
+      seen.add(`${Math.round(left)} ${Math.round(width)} ${filled ? "filled" : "empty"}`);
+      requestAnimationFrame(sample);
+    };
+    sample();
+    return seen;
+  });
+  await remove.hover();
+  await expect(preview).toContainText("Any");
+  await options.hover();
+  await expect(preview).toHaveText("Preview isn't available for this action");
+  await qualify.hover();
+  await expect(preview).toContainText("com.acme.orders.Order");
+  expect(await frames.evaluate((seen) => [...seen])).toEqual([expect.stringMatching(/filled$/)]);
+  expect(await ipcCalls(page, "lsp_resolve_code_action")).toHaveLength(2);
+});
+
 test("diagnostics underline the range and ⌥⏎ applies the preferred quick fix", async ({ workbench: page }) => {
   const editor = await openSample(page);
   await page.evaluate(

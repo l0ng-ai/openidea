@@ -608,6 +608,8 @@ export async function showIntentions(view: EditorView) {
       items,
       busy,
       preview,
+      hasPreview: (item) => previews.has(item.id),
+      previewSource: () => view.state.doc,
       themeClasses: view.themeClasses,
       onClose: () => {
         dismissed = true;

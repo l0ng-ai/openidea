@@ -1,6 +1,16 @@
 /** React popups for LSP editor features, rendered as a workbench overlay. */
 import { openCodeLocation } from "@/editor/api";
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
 import clsx from "clsx";
 import {
   Checkbox,
@@ -57,19 +67,53 @@ function ItemIcon({ item }: { item: ListPopupItem }) {
   return <span className={styles.iconSpacer} />;
 }
 
+const NO_PREVIEW: ListPreview = { kind: "text", text: "Preview isn't available for this action" };
+const SLOW_PREVIEW_MS = 400;
+
+// The preview source is read when the popup renders, e.g. as the selection moves; no need to follow it.
+const neverChanges = () => () => {};
+const noSource = () => undefined;
+
+function SlowPreviewHint() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), SLOW_PREVIEW_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    slow && (
+      <div className={styles.previewLoading}>
+        <Spinner size={12} label={tx("Loading preview…")} />
+      </div>
+    )
+  );
+}
+
+/** `busy`: `preview` is still the previous row's, until the selected row's is ready. */
 function ListPreviewPanel({
   preview,
+  busy,
   themeClasses,
 }: {
-  preview: ListPreview | null | "loading";
+  preview: ListPreview | null;
+  busy: boolean;
   themeClasses?: string;
 }) {
-  if (preview === "loading") return <div className={styles.previewPanel} aria-busy="true" />;
-  if (!preview) return null;
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (ref.current) ref.current.scrollTop = 0;
+  }, [preview]);
   return (
-    <div className={clsx(styles.previewPanel, themeClasses)} role="region" aria-label={tx("Preview")}>
-      {preview.kind === "text" ? (
-        <div className={styles.previewText}>{preview.text}</div>
+    <div
+      ref={ref}
+      className={clsx(styles.previewPanel, !preview && styles.previewBlank, themeClasses)}
+      role="region"
+      aria-label={tx("Preview")}
+      aria-busy={busy || undefined}
+    >
+      {busy && <SlowPreviewHint />}
+      {!preview ? null : preview.kind === "text" ? (
+        <div className={styles.previewText}>{tx(preview.text)}</div>
       ) : (
         <pre className={styles.diff}>
           {preview.lines.map((l, i) => (
@@ -132,8 +176,25 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
   // Choosers highlight what the selected row would act on.
   useEffect(() => activeItem?.onActive?.(), [activeItem]);
 
-  const [preview, setPreview] = useState<{ id: string; data: ListPreview | null } | null>(null);
-  const fetchPreview = popup.preview;
+  const { preview: fetchPreview, previewSource } = popup;
+  const previewable =
+    !!fetchPreview && !!activeItem && !activeItem.disabled && (popup.hasPreview?.(activeItem) ?? true);
+  const source = useSyncExternalStore(neverChanges, previewSource ?? noSource);
+  // Keyed by the item, not its id: replaced items may reuse an id for another action.
+  const [previews, setPreviews] = useState<ReadonlyMap<ListPopupItem, { data: ListPreview; source: unknown }>>(
+    new Map(),
+  );
+  const cached = activeItem && previews.get(activeItem);
+  const cachedPreview = cached && cached.source === source ? cached.data : undefined;
+  // The side panel and the row its content belongs to. Once open it stays, so the popup keeps its size.
+  const [panel, setPanel] = useState<{ item?: ListPopupItem; data: ListPreview | null } | null>(null);
+  if (!panel) {
+    if (previewable) setPanel({ item: undefined, data: null });
+  } else if (panel.item !== activeItem) {
+    if (!activeItem) setPanel({ item: undefined, data: null });
+    else if (!previewable) setPanel({ item: activeItem, data: NO_PREVIEW });
+    else if (cachedPreview) setPanel({ item: activeItem, data: cachedPreview });
+  }
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   useEffect(() => {
     if (!fetchPreview) return;
@@ -142,20 +203,22 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
     return () => window.removeEventListener("resize", resize);
   }, [fetchPreview]);
   useEffect(() => {
-    if (!fetchPreview || !activeItem || activeItem.disabled) return;
+    if (!fetchPreview || !activeItem || !previewable || cachedPreview) return;
     const ctrl = new AbortController();
     // Moving quickly through the list must not queue a resolve per row.
     const timer = setTimeout(() => {
-      fetchPreview(activeItem, ctrl.signal).then(
-        (data) => !ctrl.signal.aborted && setPreview({ id: activeItem.id, data }),
-        () => !ctrl.signal.aborted && setPreview({ id: activeItem.id, data: null }),
-      );
+      const show = (data: ListPreview | null) => {
+        if (ctrl.signal.aborted) return;
+        if (data) setPreviews((known) => new Map(known).set(activeItem, { data, source }));
+        setPanel({ item: activeItem, data: data ?? NO_PREVIEW });
+      };
+      fetchPreview(activeItem, ctrl.signal).then(show, () => show(null));
     }, 120);
     return () => {
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [activeItem, fetchPreview]);
+  }, [activeItem, previewable, cachedPreview, fetchPreview, source]);
 
   const activate = (item: ListPopupItem) => {
     if (item.disabled) return;
@@ -218,14 +281,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
     const padding = popup.compact ? 44 + (showIcons ? 20 : 0) : 90;
     return Math.min(720, Math.max(popup.compact ? 272 : 320, chars * 7 + padding + (popup.numbered ? 16 : 0)));
   }, [popup, showIcons]);
-  const shownPreview = popup.preview
-    ? preview && preview.id === activeItem?.id
-      ? preview.data
-      : activeItem && !activeItem.disabled
-        ? ("loading" as const)
-        : null
-    : null;
-  const hasPreview = shownPreview !== null;
+  const hasPreview = panel !== null;
   const point = popup.anchor === "center" ? null : popup.anchor;
   const previewBelow = hasPreview && viewportWidth <= MIN_SIDE_BY_SIDE_WIDTH;
   const previewLeft =
@@ -391,7 +447,9 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
           />
         </div>
       </div>
-      {popup.preview && <ListPreviewPanel preview={shownPreview} themeClasses={popup.themeClasses} />}
+      {panel && (
+        <ListPreviewPanel preview={panel.data} busy={panel.item !== activeItem} themeClasses={popup.themeClasses} />
+      )}
       {sub?.item.submenu && (
         <Popup
           open
