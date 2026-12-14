@@ -14,7 +14,7 @@ import { applicationConfig, junitRunnerConfig, jvmTestConfig, runsJunitInIde } f
 import { goTestParts, withoutGoSelection } from "./goArguments";
 import { cargoDirTarget, contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
 import { djangoLabel, djangoTestsOf } from "./djangoTypes";
-import { scanJvmTargets, simpleClassName } from "./jvmTargets";
+import { scanJvmTargets, simpleClassName, stripCommentsAndStrings } from "./jvmTargets";
 import { escapeRegExp } from "./testing/rerun";
 import { pestFilter, phpunitArgs, phpunitFilter } from "./testing/phpunit";
 import { frameworkFor } from "./testing";
@@ -46,6 +46,7 @@ export interface RunTarget {
   pest?: boolean;
   /** JVM: a JUnit `@Test` method (sbt's JUnit interfaces select one test by its name). */
   junit?: boolean;
+  scalaFramework?: "munit" | "scalatest";
 }
 
 /** Above this size we skip detection (generated / minified files). */
@@ -410,7 +411,7 @@ function javaKotlinTargets(text: string, relPath: string): RunTarget[] {
   });
 }
 
-/** Scala / Groovy: line-based (JUnit-style annotations only). */
+/** Groovy: line-based (JUnit-style annotations only). */
 function jvmTargets(lines: string[], relPath: string): RunTarget[] {
   const out: RunTarget[] = [];
   const stem = (relPath.split("/").pop() ?? relPath).replace(/\.[^.]+$/, "");
@@ -445,70 +446,72 @@ function jvmTargets(lines: string[], relPath: string): RunTarget[] {
 /**
  * Scala: line-based like Groovy's, plus the test styles sbt runs — JUnit `@Test def`s and
  * `test("name")` suites (ScalaTest's FunSuite and MUnit's FunSuite share that form).
- * The suite is the class or object named after the file, with its binary name for `testOnly`;
- * tests of another class cannot be attributed to a runnable one, so they are not targets.
- * Comments, strings and plain `def`s are not tests.
+ * Keep the owning class and framework on each target: a source file can contain several suites.
  */
-function scalaTargets(lines: string[], relPath: string): RunTarget[] {
+function scalaTargets(lines: string[]): RunTarget[] {
   const out: RunTarget[] = [];
-  const stem = (relPath.split("/").pop() ?? relPath).replace(/\.[^.]+$/, "");
-  const pkg = /^\s*package\s+(?:object\s+)?([\w.]+)/m.exec(lines.join("\n"))?.[1] ?? "";
-  const className = pkg ? `${pkg}.${stem}` : stem;
-  let classLine = -1;
+  const code = stripCommentsAndStrings(lines.join("\n")).split("\n");
+  let pkg = "";
+  let imports = "";
+  let suite: RunTarget | undefined;
   let pendingTest = false;
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i]!.trim();
-    if (!trimmed || trimmed.startsWith("//")) continue;
-    if (classLine < 0 && new RegExp(String.raw`\b(?:class|object)\s+${escapeRegExp(stem)}\b`).test(trimmed))
-      classLine = i;
+  let depth = 0;
+  let bodyDepth = 0;
+  for (let i = 0; i < code.length; i++) {
+    const line = code[i]!;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const before = depth;
+    for (const ch of trimmed) depth += ch === "{" ? 1 : ch === "}" ? -1 : 0;
+    if (before === 0) {
+      const part = /^package\s+(?:object\s+)?([\w.]+)/.exec(trimmed);
+      if (part) pkg += part[1] + ".";
+      if (trimmed.startsWith("import ")) imports += trimmed + "\n";
+    }
+    if (suite && (before < bodyDepth || (!bodyDepth && indentOf(line) <= indentOf(code[suite.line]!))))
+      suite = undefined;
+    const decl = /^(?:(?:final|sealed|private|open)\s+)*(?:class|object)\s+(\w+)\b/.exec(trimmed);
+    if (decl && before === 0) {
+      const name = decl[1]!;
+      bodyDepth = depth;
+      pendingTest = false;
+      const base = /\bextends\s+([\w.]+)/.exec(trimmed)?.[1] ?? "";
+      const scalaFramework =
+        base.startsWith("munit.") || (base === "FunSuite" && /^import munit\./m.test(imports))
+          ? "munit"
+          : base.startsWith("org.scalatest.") || /^import org\.scalatest\./m.test(imports)
+            ? "scalatest"
+            : undefined;
+      suite = { line: i, kind: "suite", name, path: [name], className: pkg + name, scalaFramework };
+      continue;
+    }
+    if (!suite || before !== bodyDepth) continue;
     if (/^@(?:org\.junit\.)?Test\b/.test(trimmed)) {
       pendingTest = true;
       if (!/\bdef\b/.test(trimmed)) continue;
     }
-    const code = codeOnly(trimmed);
-    const def = /\bdef\s+(?:`([^`]+)`|(\w+))\b/.exec(code);
-    if (def) {
-      if (classLine >= 0 && pendingTest) {
-        const name = def[1] ?? def[2]!;
-        out.push({ line: i, kind: "test", name: `${stem}.${name}`, path: [stem, name], className, junit: true });
-      }
-      pendingTest = false;
+    const def = pendingTest && /\bdef\s+(\w+)\b/.exec(trimmed);
+    if (!trimmed.startsWith("@") || def) pendingTest = false;
+    const call = /^test\s*\(/.test(trimmed) && /^test\s*\(\s*("(?:[^"\\]|\\.)*")\s*\)/.exec(lines[i]!.trim());
+    let name: string;
+    try {
+      if (def) name = def[1]!;
+      else if (call) name = JSON.parse(call[1]!);
+      else continue;
+    } catch {
       continue;
     }
-    // The raw line: `codeOnly` blanks the string the name lives in. Anchored at the line start,
-    // so a comment or a string elsewhere cannot match it.
-    const call = /^test\s*\(\s*"((?:[^"\\]|\\.)*)"/.exec(trimmed);
-    if (call && classLine >= 0) {
-      const name = call[1]!.replace(/\\(.)/g, "$1");
-      out.push({ line: i, kind: "test", name: `${stem}.${name}`, path: [stem, name], className });
-    }
-    if (!trimmed.startsWith("@")) pendingTest = false;
+    if (out.at(-1)?.className !== suite.className) out.push(suite);
+    out.push({
+      ...suite,
+      line: i,
+      kind: "test",
+      name: `${suite.name}.${name}`,
+      path: [suite.name, name],
+      junit: !!def,
+    });
   }
-  if (classLine >= 0 && out.some((t) => t.kind === "test"))
-    out.unshift({ line: classLine, kind: "suite", name: stem, path: [stem], className });
   return out;
-}
-
-/**
- * The test framework of a Scala file, for sbt's `testOnly -- <filter>` of one test: JUnit's
- * interfaces and MUnit select by name with `--tests=` (a regular expression — junit-interface
- * documents `--tests=<REGEXPS>`), ScalaTest with `-t` (an exact name). Null when the file says
- * nothing — then one test has no run of its own (the suite still does).
- */
-function scalaTestFramework(content: string | undefined): "junit" | "munit" | "scalatest" | null {
-  if (!content) return null;
-  // Imports and base classes, with comments removed: prose that merely names a framework
-  // (a comment about munit in a ScalaTest file) must not reclassify the file.
-  const code = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
-  if (/^\s*import\s+[^\n]*\bmunit\b/m.test(code) || /\b(?:extends|with)\s+[^\n{;]*\bmunit\.\w+/m.test(code))
-    return "munit";
-  if (
-    /^\s*import\s+[^\n]*\borg\.scalatest\b/m.test(code) ||
-    /\b(?:extends|with)\s+[^\n{;]*org\.scalatest\.\w+/m.test(code)
-  )
-    return "scalatest";
-  if (/@(?:org\.junit\.)?Test\b/.test(code)) return "junit";
-  return null;
 }
 
 /** Zig: a top-level `pub fn main` and `test "name" {` / `test name {` blocks, nested ones too. */
@@ -649,7 +652,7 @@ export function detectRunTargets(
       return goTargets(text).filter((t) => t.kind === "main" || t.kind === "generate" || /_test\.go$/.test(relPath));
     case "jvm":
       if (/\.(java|kts?)$/.test(relPath)) return javaKotlinTargets(text, relPath);
-      return /\.scala$/.test(relPath) ? scalaTargets(lines, relPath) : jvmTargets(lines, relPath);
+      return /\.scala$/.test(relPath) ? scalaTargets(lines) : jvmTargets(lines, relPath);
     case "ruby":
       // RSpec files (`spec/`) are not Minitest.
       return /(^|\/)test_[^/]*\.rb$|_test\.rb$|(^|\/)tests?\//.test(relPath) ? rubyTargets(lines) : [];
@@ -720,9 +723,15 @@ export function targetConfig(
       const name = target.path[target.path.length - 1]!;
       // `--tests=` takes a regular expression (junit-interface: `--tests=<REGEXPS>`), so the
       // name's metacharacters are escaped into a literal match.
-      const framework = target.junit ? "junit" : scalaTestFramework(content);
-      if (framework === "junit" || framework === "munit") extra.push("--", `--tests=${escapeRegExp(name)}`);
-      else if (framework === "scalatest") extra.push("--", "-t", name);
+      if (!name || /[\r\n;]/.test(name)) return null;
+      // MUnit 1.0 truncates --tests names at '('. Its full-name glob keeps
+      // punctuation literal except for '*', which needs the regex filter.
+      if (target.scalaFramework === "munit" && !target.junit && !name.includes("*")) {
+        extra.push("--", JSON.stringify(`${target.className}.${name}`));
+      } else if (target.junit || target.scalaFramework === "munit") {
+        if (/[,(]/.test(name)) return null;
+        extra.push("--", JSON.stringify(`--tests=^${escapeRegExp(name)}$`));
+      } else if (target.scalaFramework === "scalatest") extra.push("--", "-t", JSON.stringify(name));
       else return null;
     }
     const shortName = target.kind === "suite" ? target.path[target.path.length - 1]! : target.name;
@@ -730,7 +739,7 @@ export function targetConfig(
       ...file,
       id: `context:target:${file.id}:${target.path.join("/")}`,
       name: shortName,
-      args: [...file.args.slice(0, -1), target.className, ...extra],
+      args: withLast(file.args, (task) => [task.split(" ")[0], target.className, ...extra].join(" ")),
       env: { ...file.env },
     };
   }

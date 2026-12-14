@@ -3,6 +3,7 @@
  * active file — the file's tests for test files, the matching run target or a
  * direct interpreter invocation for main files. Best effort, IDEA-style.
  */
+import { useBuildModel } from "@/platform/buildModel";
 import type { RunConfig } from "@/platform/ipc";
 import { validateLanguages, type PythonTestRunner } from "@/platform/languageSettings";
 import { isAbsolutePath } from "@/platform/paths";
@@ -412,13 +413,20 @@ export function testConfigFor(
     case "maven":
       return derived(base, relPath, { args: withMavenTests(base.args, stem(relPath)) });
     case "sbt": {
-      // `sbt test` → `sbt testOnly *File`: a glob of the file's suites, in the owning project's
-      // task (`core/test` → `core/testOnly`). A configuration whose last argument is another
-      // task is not this file's test run: no narrowing.
-      const m = /^(.*\/)?test$/.exec(base.args.at(-1) ?? "");
-      if (!m) return null;
+      // sbt takes one complete command per argument. A separate "testOnly" runs everything.
+      const task = /^(?:([\w.-]+)\/)?test$/.exec(base.args.at(-1) ?? "");
+      if (!task || !/^[\w$.-]+$/.test(stem(relPath))) return null;
+      const build = useBuildModel.getState().model?.sbt?.find((b) => b.dir === configScope(base));
+      const owner = build?.projects
+        .filter((p) => !p.root && p.dir && file.startsWith(p.dir + "/"))
+        .sort((a, b) => b.dir.length - a.dir.length)[0];
+      if (owner && task[1] && task[1] !== owner.id) return null;
+      const id = owner?.id ?? task[1];
+      if (id && !/^[\w.-]+$/.test(id)) return null;
+      const scope = id ? `${id}/` : "";
       return derived(base, relPath, {
-        args: [...base.args.slice(0, -1), `${m[1] ?? ""}testOnly`, `*${stem(relPath)}`],
+        args: [...base.args.slice(0, -1), `${scope}testOnly *${stem(relPath)}`],
+        command: build?.command ?? base.command,
       });
     }
   }
