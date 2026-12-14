@@ -8,7 +8,7 @@ import { isWebMode } from "@/platform/webBridge";
 import type { LinePasteMode } from "@/platform/editorSettings";
 import { isRemoteWindow } from "@/platform/remote";
 import { isLinewiseClipboardText } from "../clipboardHistory";
-import { isMarkdown, pasteMarkdownImages, relativeImagePath } from "./markdownImages";
+import { IMAGE_FILE, isMarkdown, pasteMarkdownImages, relativeImagePath } from "./markdownImages";
 
 export const clipboardDocumentPath = Facet.define<string, string>({ combine: (paths) => paths[0] ?? "" });
 
@@ -149,6 +149,12 @@ export async function pasteEditorClipboard(view: EditorView) {
       const paths: string[] = await call(commands.clipboardFileList()).catch(() => []);
       const image = paths.length ? null : await call(commands.clipboardImage()).catch(() => null);
       if (pasteMarkdownImages(view, image ?? paths)) return;
+      // Other files take the paste event's form; the clipboard text beside them is only their names.
+      const format = clipboardFileFormatter(view);
+      if (paths.length && format && !paths.some((path) => IMAGE_FILE.test(path))) {
+        pasteEditorText(view, format(paths));
+        return;
+      }
     }
     // Successful native paste preserves image blobs and may complete after execCommand returns.
     if (markdown && !native && document.queryCommandSupported("paste")) {

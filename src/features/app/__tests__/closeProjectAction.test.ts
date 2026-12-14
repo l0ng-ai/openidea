@@ -126,6 +126,9 @@ it("saves on a confirmed phone close and keeps the project open if saving fails"
   await executeAction("file.closeProject", "/project");
   expect(deps.onSaveFailed).toHaveBeenCalledWith(error);
   expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+  vi.mocked(deps.saveAll).mockImplementationOnce(async () => {
+    dirty = [];
+  });
   await executeAction("file.closeProject", "/project");
   expect(deps.ask).not.toHaveBeenCalled();
   expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
