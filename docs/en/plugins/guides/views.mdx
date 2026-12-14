@@ -186,7 +186,7 @@ id = "table"
 title = "Table"
 patterns = ["*.csv", "*.tsv"]   # 1–16 file name globs, no directories
 priority = "default"            # or "option": only through Open With
-layout = "tab"                  # or "split" / "preview": beside the text editor
+layout = "tab"                  # "tab", "split", "preview", or "tabs" (API 1.24 bottom Text/view tabs)
 # web = "web/index.html"        # a web page instead of rendered content
 ```
 
@@ -198,7 +198,10 @@ layout = "tab"                  # or "split" / "preview": beside the text editor
 - `layout = "split"` or `"preview"` opens the file in the text editor with the plugin's
   editor beside it and the **Editor Only** / **Editor and Preview** / **Preview Only**
   switch in the tab strip, as for Markdown; the value is the layout files start in.
-  `"tab"` (default) is a tab of its own.
+  `"tabs"` (API 1.24) wraps the text editor with a bottom tab strip (`Text` | `<title>`)
+  that starts on **Text** and switches to the plugin view when clicked (or revealed with
+  `host::reveal_view`), keeping the text document open underneath; `openLocation` switches
+  the tab back to **Text**. `"tab"` (default) is a tab of its own.
 - In `render` and `handle`, `ctx.editor()` is the editor's document. Read it with
   `document()` and change it with `apply_edits(version, edits)`. The text editor of the
   same file follows, Undo/Redo is one history with it, and Save, the dirty mark and the
