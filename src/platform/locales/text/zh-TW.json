@@ -809,7 +809,7 @@
   "Import Module from Existing Sources": "匯入已有模組",
   "Choose a module directory. A pom.xml is linked as a Maven project and a Gradle settings or build script as a Gradle build; a folder with neither is attached as another root. In a window with several projects, the directory is attached as another project. The opened folder stays the project root, and no build file is edited.": "選擇模組目錄。有 pom.xml 時作為 Maven 專案連結，有 Gradle settings 或建置指令碼時作為 Gradle 建置連結；兩者都沒有的資料夾作為另一個根附加。在包含多個專案的視窗中，該目錄會作為另一個專案附加。開啟的資料夾仍是專案根目錄，不會修改任何建置檔案。",
   "Some Maven projects were not added": "部分 Maven 專案未能新增",
-  "These files are not named pom.xml, so they were not added: {join}{more}": "這些檔案不叫 pom.xml，因此未新增：{join}{more}",
+  "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}": "請選擇 pom.xml 或 pom-*.xml 檔案。以下檔案未新增：{join}{more}",
   "Unlink Maven Projects": "取消連結 Maven 專案",
   "Unlink Maven projects?": "取消連結 Maven 專案？",
   "Remove this project and its modules from Maven? Files will remain in the Project view.": "從 Maven 中移除此專案及其模組？檔案將保留在專案檢視中。",

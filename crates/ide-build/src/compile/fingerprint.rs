@@ -291,7 +291,7 @@ impl LaunchFingerprint {
     pub(super) fn project_dirs(&self) -> impl Iterator<Item = &Path> {
         self.files
             .keys()
-            .filter(|p| p.is_relative() && p.file_name().is_some_and(|n| n == "pom.xml"))
+            .filter(|p| p.is_relative() && p.file_name().and_then(|n| n.to_str()).is_some_and(maven::pom_name_ok))
             .map(|pom| pom.parent().unwrap_or(Path::new("")))
     }
 
