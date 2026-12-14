@@ -252,6 +252,115 @@ async fn maven_sync() {
     assert!(!junit.children.is_empty(), "{junit:?}");
 }
 
+/// What a comment-only POM edit leaves shown must be what a full sync resolves: the cached
+/// model when every input the sync read is verified, else a stale one the IDE reloads. Here a
+/// `settings.xml` profile turned on by a marker file overrides the version the POM selects.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "project smoke: needs Maven and a JDK"]
+async fn maven_comment_edit_matches_a_full_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let root = base.join("app");
+    std::fs::create_dir_all(&root).unwrap();
+    let pom = |comment: &str| {
+        let text = format!(
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>comment-edit</artifactId><version>1</version>
+  <!-- {comment} -->
+  <properties><commons-io.version>2.11.0</commons-io.version></properties>
+  <dependencies>
+    <dependency><groupId>commons-io</groupId><artifactId>commons-io</artifactId><version>${{commons-io.version}}</version></dependency>
+  </dependencies>
+</project>
+"#
+        );
+        std::fs::write(root.join("pom.xml"), text).unwrap();
+    };
+    let (settings, marker) = (base.join("settings.xml"), base.join("newer"));
+    std::fs::write(&settings, "<settings/>").unwrap();
+    pom("first");
+    let host = Arc::new(Host::new(common::host_config(&base.join("ide"))));
+    host.trust.decide(&root, true, false).unwrap();
+    ops::project::open(&host, WINDOW, &root).await.unwrap();
+    let user_settings = serde_json::to_string(&settings).unwrap();
+    ops::project::set_settings(
+        &host,
+        WINDOW,
+        ide_workspace::settings::SettingsScope::Project,
+        "languages.java.maven.userSettings",
+        &user_settings,
+    )
+    .unwrap();
+    let full = || async {
+        let progress = ops::Channel::new(|_: ide_build::SyncProgress| {});
+        let model = ops::build::build_sync(
+            &host,
+            WINDOW,
+            ide_build::BuildTool::Maven,
+            ide_core::RequestId(1),
+            false,
+            vec![],
+            None,
+            progress,
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .maven
+        .unwrap();
+        assert_eq!(model.sync_error, None);
+        model
+    };
+    let commons_io = |m: &ide_build::MavenModel| {
+        m.projects[0]
+            .dependencies
+            .iter()
+            .find(|d| d.artifact_id == "commons-io")
+            .unwrap()
+            .version
+            .clone()
+            .unwrap_or_default()
+    };
+    // Shown after the edit, then what a full sync of the same files resolves.
+    let edit = |comment: &'static str| {
+        let full = &full;
+        let host = &host;
+        let pom = &pom;
+        async move {
+            pom(comment);
+            let shown = ops::build::build_model(host, WINDOW).await.unwrap().maven.unwrap();
+            (shown, full().await)
+        }
+    };
+
+    assert_eq!(commons_io(&full().await), "2.11.0");
+    let (shown, synced) = edit("second").await;
+    assert!(!shown.stale, "verified inputs keep the synced model");
+    assert_eq!(shown.projects, synced.projects);
+
+    std::fs::write(
+        &settings,
+        format!(
+            "<settings><profiles><profile><id>newer</id><activation><file><exists>{}</exists></file></activation>\
+             <properties><commons-io.version>2.16.1</commons-io.version></properties></profile></profiles></settings>",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(commons_io(&full().await), "2.11.0");
+    std::fs::write(&marker, "").unwrap();
+    let (shown, synced) = edit("third").await;
+    assert_eq!(commons_io(&synced), "2.16.1");
+    assert!(
+        shown.stale || shown.projects == synced.projects,
+        "shown {:?}, full sync {:?}",
+        commons_io(&shown),
+        commons_io(&synced)
+    );
+}
+
 /// The launch classpath must come from the runner JDK, not the JDK that happened
 /// to load the language-server model: JDK-activated profiles can select a
 /// different dependency classifier. Use real Maven so this covers the scenario

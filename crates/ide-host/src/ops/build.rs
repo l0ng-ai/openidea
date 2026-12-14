@@ -99,6 +99,16 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
             p.options = options.clone();
         }
     }
+    // A POM edit that touched only comments or layout keeps the last sync when everything else
+    // that sync read is as it was.
+    if let Some(m) = model.maven.as_ref().filter(|m| m.layout_only_edit) {
+        let options =
+            sync_options(root, settings, &model, ide_build::maven_offline(cache), &ide_build::maven_profiles(cache));
+        let unchanged = ide_build::maven_sync_inputs_unchanged(root, m, &options, &CancellationToken::new());
+        if let Some(m) = &mut model.maven {
+            m.stale = !unchanged;
+        }
+    }
     for g in &mut model.gradle {
         g.command = ide_sdk::apply::gradle_command(root, &root.join(&g.dir), settings).to_string_lossy().into_owned();
         g.env = ide_sdk::apply::gradle_build_env(root, &root.join(&g.dir), &g.command, settings, g.java_version);

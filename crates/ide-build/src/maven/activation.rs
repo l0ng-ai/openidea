@@ -80,6 +80,16 @@ impl MavenConfig {
         base.unwrap_or(dir).join(".mvn").join("maven.config")
     }
 
+    /// The arguments in `file`, one per line; `None` when a lone CR, which ends a line for Maven
+    /// but not for [`str::lines`], could hide one in a comment.
+    pub(crate) fn args(file: &Path) -> Option<Vec<String>> {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        if text.replace("\r\n", "\n").contains('\r') {
+            return None;
+        }
+        Some(text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned).collect())
+    }
+
     pub(crate) fn read(file: &Path) -> Self {
         std::fs::read_to_string(file).map(|text| Self::parse(&text)).unwrap_or_default()
     }

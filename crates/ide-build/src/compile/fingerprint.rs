@@ -92,6 +92,38 @@ struct Collected {
     inherited_hash: u64,
 }
 
+/// What one Maven invocation reads besides the POMs: the wrapper, the launcher and its
+/// distribution's settings and toolchains, and the files `-s`, `-gs` and `-t` name.
+pub(crate) fn maven_config_files(root: &Path, program: &Path, args: &[String], cwd: &Path, inputs: &mut Vec<PathBuf>) {
+    for dir in cwd.ancestors() {
+        inputs.extend([dir.join(".mvn"), dir.join("mvnw"), dir.join("mvnw.cmd")]);
+        if dir == root {
+            break;
+        }
+    }
+    inputs.push(program.to_path_buf());
+    // Maven installed via a symlink still reads conf from its distribution.
+    if let Ok(program) = dunce::canonicalize(program)
+        && let Some(home) = program.parent().and_then(Path::parent)
+    {
+        for conf in ["conf", "libexec/conf"] {
+            inputs.extend([home.join(conf).join("settings.xml"), home.join(conf).join("toolchains.xml")]);
+        }
+    }
+    for (i, arg) in args.iter().enumerate() {
+        if matches!(arg.as_str(), "-s" | "--settings" | "-gs" | "--global-settings" | "-t" | "--toolchains")
+            && let Some(file) = args.get(i + 1)
+        {
+            inputs.push(cwd.join(file));
+        }
+        for prefix in ["--settings=", "--global-settings=", "--toolchains="] {
+            if let Some(file) = arg.strip_prefix(prefix) {
+                inputs.push(cwd.join(file));
+            }
+        }
+    }
+}
+
 fn collect(
     root: &Path,
     projects: &[&maven::MavenProject],
@@ -114,22 +146,8 @@ fn collect(
     // Explicit step values override the inherited environment just as they do in Command.
     for step in &plan.steps {
         environment.extend(step.env.iter().map(|(key, value)| (key.to_ascii_uppercase(), value.clone())));
-        for dir in step.cwd.ancestors() {
-            inputs.extend([dir.join(".mvn"), dir.join("mvnw"), dir.join("mvnw.cmd")]);
-            if dir == root {
-                break;
-            }
-        }
         let program = process::program_path(&step.program, &step.env, &step.cwd);
-        inputs.push(program.clone());
-        // Maven installed via a symlink still reads conf from its distribution.
-        if let Ok(program) = dunce::canonicalize(program)
-            && let Some(home) = program.parent().and_then(Path::parent)
-        {
-            for conf in ["conf", "libexec/conf"] {
-                inputs.extend([home.join(conf).join("settings.xml"), home.join(conf).join("toolchains.xml")]);
-            }
-        }
+        maven_config_files(root, &program, &step.args, &step.cwd, &mut inputs);
         if !environment.contains_key("JAVA_HOME") {
             let java = process::program_path(if cfg!(windows) { "java.exe" } else { "java" }, &step.env, &step.cwd);
             inputs.push(java.clone());
@@ -137,18 +155,6 @@ fn collect(
                 && let Some(home) = java.parent().and_then(Path::parent)
             {
                 inputs.push(home.join("release"));
-            }
-        }
-        for (i, arg) in step.args.iter().enumerate() {
-            if matches!(arg.as_str(), "-s" | "--settings" | "-gs" | "--global-settings" | "-t" | "--toolchains")
-                && let Some(file) = step.args.get(i + 1)
-            {
-                inputs.push(step.cwd.join(file));
-            }
-            for prefix in ["--settings=", "--global-settings=", "--toolchains="] {
-                if let Some(file) = arg.strip_prefix(prefix) {
-                    inputs.push(step.cwd.join(file));
-                }
             }
         }
     }

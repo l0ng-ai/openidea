@@ -338,7 +338,7 @@ jobs:
               ../../smoke-bin/language_smoke --ignored --exact typescript_project_errors typescript_import_style || status=1
             fi
             if [ "$lang" = java ]; then
-              ../../smoke-bin/project_smoke --ignored --exact maven_sync jdk maven_launch_classpath_uses_the_runner_jdk_classifier || status=1
+              ../../smoke-bin/project_smoke --ignored --exact maven_sync maven_comment_edit_matches_a_full_sync jdk maven_launch_classpath_uses_the_runner_jdk_classifier || status=1
             fi
             if [ "$lang" = kotlin ]; then
               ../../smoke-bin/project_smoke --ignored --exact gradle_sync android_gradle_sync || status=1

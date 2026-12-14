@@ -20,8 +20,9 @@ mod activation;
 pub mod completion;
 pub mod sources;
 
+pub(crate) use activation::MavenConfig;
 pub use activation::ProfileActivation;
-use activation::{Activation, Env, MavenConfig};
+use activation::{Activation, Env};
 
 /// Lets the IDE's own Maven runs (Reload, Build) use what the local repository already
 /// has. Maven 3.9 re-resolves an artifact whose recorded origin repository (`_remote.repositories`)
@@ -49,6 +50,16 @@ pub struct MavenModel {
     #[serde(skip)]
     #[specta(skip)]
     pub untracked_inputs: bool,
+    /// What the last sync read besides the build files, as its cache recorded it.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub sync_inputs: Option<String>,
+    /// The build files changed since the last sync only where Maven reads nothing
+    /// ([`pom_fingerprint`]): still `stale` until [`crate::maven_sync_inputs_unchanged`] confirms
+    /// every other input of that sync.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub layout_only_edit: bool,
     /// Pre-order: every aggregator comes before its modules.
     pub projects: Vec<MavenProject>,
     /// Profiles declared by any project, first declaration wins.
@@ -2364,10 +2375,14 @@ pub fn build_files(root: &Path, model: &MavenModel) -> Vec<PathBuf> {
 /// A POM without comments and whitespace where Maven reads neither, like
 /// [`crate::gradle::script_fingerprint`]: outside the root element and in elements that hold
 /// only elements. A comment inside text stays (removing it joins the text around it), and text
-/// keeps its spaces (a profile can match `Mac  OS X` exactly). `None` when it doesn't parse.
+/// keeps its spaces (a profile can match `Mac  OS X` exactly). `None` when it doesn't parse, or
+/// when an `xml:space` attribute could make whitespace between elements meaningful.
 pub(crate) fn pom_fingerprint(text: &str) -> Option<String> {
     const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
     let doc = roxmltree::Document::parse(text).ok()?;
+    if doc.descendants().any(|n| n.attribute((roxmltree::NS_XML_URI, "space")).is_some()) {
+        return None;
+    }
     let space = |n: roxmltree::Node| n.is_text() && n.text().is_some_and(|t| t.trim_matches(SPACE).is_empty());
     let elements_only = |p: roxmltree::Node| {
         p.is_root() || p.children().any(|c| c.is_element()) && p.children().all(|c| !c.is_text() || space(c))

@@ -10,7 +10,7 @@ use crate::process::{self, Output};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use specta::Type;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
@@ -74,6 +74,10 @@ struct MavenCache {
     /// caches from before comments were ignored, which compare `hash`.
     #[serde(default)]
     pom_hashes: Vec<(String, Option<String>)>,
+    /// [`inputs_hash`] of a sync that read every project completely; `None` after a failed or
+    /// partial sync, and in caches from before it was recorded.
+    #[serde(default)]
+    inputs: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -376,6 +380,145 @@ fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
 }
 
+/// What a Maven sync of `projects` reads besides the build files its cache hashes: its options,
+/// and the files of each launch as a launch build fingerprints them. `None` when a file cannot be read.
+fn inputs_hash(
+    root: &Path,
+    projects: &[maven::MavenProject],
+    options: &SyncOptions,
+    cancel: &CancellationToken,
+) -> Option<String> {
+    let SyncOptions { maven_settings, offline, profiles, env, jdk_version, maven_command, maven_options, .. } = options;
+    let mut files = Vec::new();
+    let mut configs = BTreeSet::new();
+    let args = sync_maven_options(maven_options);
+    for top in projects.iter().filter(|p| !p.aggregated) {
+        let cwd = root.join(&top.dir);
+        // `.mvn/maven.config` can name more files Maven reads: reuse only a sync whose
+        // config holds none.
+        let config = maven::MavenConfig::file(&cwd);
+        if configs.insert(config.clone())
+            && !maven::MavenConfig::args(&config).is_some_and(|args| args.iter().all(|arg| plain_config_arg(arg)))
+        {
+            return None;
+        }
+        let program = process::program_path(maven_command.as_deref().unwrap_or(&top.command), env, &cwd);
+        crate::compile::fingerprint::maven_config_files(root, &program, &args, &cwd, &mut files);
+    }
+    files.extend(maven::user_settings_file(root, maven_settings));
+    files.extend(dirs::home_dir().map(|home| home.join(".m2").join("toolchains.xml")));
+    for key in ["MAVEN_HOME", "M2_HOME"] {
+        if let Some(home) = env.get(key).cloned().or_else(|| std::env::var(key).ok()) {
+            files.extend(["settings.xml", "toolchains.xml"].map(|file| Path::new(&home).join("conf").join(file)));
+        }
+    }
+    // Of a `.mvn` folder only the wrapper's distribution: the option files there are hashed as
+    // the model's `option_files`, and the rest (a repository, downloaded jars) is not configuration.
+    let files: BTreeSet<PathBuf> = files
+        .into_iter()
+        .map(|file| match file.file_name() == Some(".mvn".as_ref()) {
+            true => file.join("wrapper").join("maven-wrapper.properties"),
+            false => file,
+        })
+        .collect();
+    // A folder named as a settings file would be scanned whole; Maven rejects it anyway. A
+    // settings profile turned on by a file, property, environment variable, OS or JDK reads
+    // inputs outside these files.
+    if files.iter().any(|file| file.is_dir() || activates_by_condition(file)) {
+        return None;
+    }
+    let files = crate::compile::fingerprint::scan_all(root, files.into_iter().collect(), cancel).ok()?;
+    // Outside the project a stamp is the length and mtime only, which an edit within the same
+    // second can keep: small files there are hashed whole (a native launcher is not). `scan_all`
+    // has rejected anything but files and folders.
+    let mut contents = Vec::new();
+    for file in files.keys().filter(|file| file.is_absolute()) {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        if std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() <= 1 << 20) {
+            contents.extend([file.to_string_lossy().as_bytes(), &[0]].concat());
+            contents.extend(std::fs::read(file).ok()?);
+            contents.push(0);
+        }
+    }
+    let contents = hash_contents(&[PathBuf::new()], |_| contents.clone());
+    // Profiles and plugins can read any environment variable: a signature of the inherited
+    // environment, as a launch build fingerprints it.
+    let inherited: BTreeMap<_, _> = std::env::vars_os().collect();
+    let mut environment = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&inherited, &mut environment);
+    let environment = std::hash::Hasher::finish(&environment);
+    let values = (
+        maven_settings,
+        offline,
+        profiles,
+        env,
+        jdk_version,
+        maven_command,
+        maven_options,
+        files,
+        contents,
+        environment,
+    );
+    let json = serde_json::to_vec(&values).ok()?;
+    Some(hash_contents(&[PathBuf::new()], |_| json.clone()))
+}
+
+/// A `maven.config` argument that names no file and asks for no repository update. Values of
+/// `-P`, `-D` and `-T` may follow on their own line. One with blanks (Maven before 3.9 splits
+/// lines at them, a lone CR ends a line) may hide another option.
+fn plain_config_arg(arg: &str) -> bool {
+    let flags = ["-B", "--batch-mode", "-ntp", "--no-transfer-progress", "-q", "--quiet", "-e", "--errors"];
+    let valued = ["-P", "--activate-profiles", "-D", "--define", "-T", "--threads"];
+    if arg.contains(char::is_whitespace) {
+        return false;
+    }
+    flags.contains(&arg)
+        || ["-X", "--debug", "-o", "--offline", "-V", "--show-version", "-fae", "--fail-at-end"].contains(&arg)
+        || valued.iter().any(|option| arg.starts_with(option))
+        || !arg.starts_with('-')
+}
+
+/// Whether a sync of `model` with `options` would read what its last sync read, by the inputs
+/// [`apply_maven_cache`] took from that sync's cache. Never when the sync must check remote
+/// snapshots for updates.
+pub fn maven_sync_inputs_unchanged(
+    root: &Path,
+    model: &MavenModel,
+    options: &SyncOptions,
+    cancel: &CancellationToken,
+) -> bool {
+    let update_snapshots = options.maven_options.iter().any(|arg| arg == "-U" || arg == "--update-snapshots");
+    !(update_snapshots && !options.offline)
+        && model.sync_inputs.is_some()
+        && model.sync_inputs == inputs_hash(root, &model.projects, options, cancel)
+}
+
+/// Whether a settings file declares a profile whose `<activation>` holds more than
+/// `activeByDefault`, or exists and isn't well-formed XML.
+fn activates_by_condition(file: &Path) -> bool {
+    if file.extension().is_none_or(|ext| ext != "xml") || !file.is_file() {
+        return false;
+    }
+    let Some(text) = crate::xml::read_text(file) else { return true };
+    let Ok(doc) = roxmltree::Document::parse(&text) else { return true };
+    doc.descendants().filter(|n| n.has_tag_name("activation")).any(|activation| {
+        activation.parent().is_some_and(|p| p.has_tag_name("profile"))
+            && activation.children().any(|c| c.is_element() && !c.has_tag_name("activeByDefault"))
+    })
+}
+
+/// Whether a dependency tree resolves a SNAPSHOT outside `reactor` (`group:artifact:version`):
+/// the local repository may hold a newer one than the sync read.
+fn resolves_snapshot(dependencies: &[MavenDependency], reactor: &HashSet<String>) -> bool {
+    dependencies.iter().any(|d| {
+        let version = d.version.as_deref().unwrap_or_default();
+        (version.ends_with("-SNAPSHOT") && !reactor.contains(&format!("{}:{}:{version}", d.group_id, d.artifact_id)))
+            || resolves_snapshot(&d.children, reactor)
+    })
+}
+
 /// Merges the cached effective build into `model`.
 pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) {
     let Some(cache) = read_cache::<MavenCache>(cache_dir, MAVEN_CACHE) else { return };
@@ -384,25 +527,28 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     }
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
+    model.sync_inputs = cache.inputs;
     // Keep an older cache usable, but include it in the next workspace reload until options are hashed.
     model.untracked_inputs |= cache.option_hash.is_none();
     let files = maven::build_files(root, model);
+    let poms_changed = cache.hash != hash_files(&files);
     // Another JDK can switch profiles of the same build files.
-    // Inputs outside the hashed files (a file-activated profile, a parent or BOM from the local
-    // repository) may have changed too: keep comparing bytes, as an edit then always resynced.
-    let poms_changed = if cache.pom_hashes.is_empty() || model.untracked_inputs {
-        cache.hash != hash_files(&files)
-    } else {
-        !poms_unchanged(&files, &cache.pom_hashes)
-    };
-    let changed = poms_changed
-        || cache.jdk_activations.is_some_and(|jdks| jdks != model.jdk_activations)
+    let others_changed = cache.jdk_activations.is_some_and(|jdks| jdks != model.jdk_activations)
         || cache.option_hash.is_some_and(|hash| hash != hash_files(&model.option_files));
+    let changed = poms_changed || others_changed;
     model.stale = !cache.verbose || changed;
+    // Only comments or layout changed: the POMs ask for what was synced, but the model stays
+    // stale until the other inputs of that sync are confirmed (`maven_sync_inputs_unchanged`).
+    model.layout_only_edit = poms_changed
+        && !others_changed
+        && cache.verbose
+        && model.sync_inputs.is_some()
+        && !model.untracked_inputs
+        && poms_unchanged(&files, &cache.pom_hashes);
     // A cache older than the current build files: its effective-POM plugins and
     // resolved dependencies would hide what the POMs declare now (a just added
     // dependency never appears). The static parse stays until Reload.
-    if changed {
+    if changed && !model.layout_only_edit {
         return;
     }
     for p in &mut model.projects {
@@ -611,6 +757,13 @@ pub fn sync_maven_skipping(
         option_hash: Some(hash_files(&model.option_files)),
         ..MavenCache::default()
     };
+    // Before Maven starts: a file changed while it runs then differs from what is recorded.
+    let inputs = inputs_hash(root, &model.projects, options, cancel);
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    // Every project gets its effective POM and its tree, or the result is incomplete.
+    let (mut effective_keys, mut tree_keys) = (HashSet::new(), HashSet::new());
     // Where the build resolves its jars, and therefore where the plugin goals are read from.
     let repo = maven::local_repository_for(&options.maven_options);
     let mut errors: Vec<String> = Vec::new();
@@ -654,6 +807,8 @@ pub fn sync_maven_skipping(
             .map(|t| maven::parse_effective_pom_in(&t, repo.as_deref()))
             .unwrap_or_default();
         let trees = maven::parse_dependency_tree(&out.text);
+        effective_keys.extend(effective_projects.iter().map(|(key, ..)| key.clone()));
+        tree_keys.extend(trees.iter().map(|(key, _)| key.clone()));
         for (key, plugins, deps) in effective_projects {
             let dependencies = trees.iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone()).unwrap_or(deps);
             cache.projects.push(CachedMavenProject { key, plugins, dependencies });
@@ -672,6 +827,12 @@ pub fn sync_maven_skipping(
     }
     cache.at_ms = now_ms();
     cache.error = (!errors.is_empty()).then(|| errors.join("\n"));
+    let reactor: HashSet<String> =
+        model.projects.iter().map(|p| format!("{}:{}:{}", p.group_id, p.artifact_id, p.version)).collect();
+    let complete = cache.error.is_none()
+        && model.projects.iter().all(|p| effective_keys.contains(&p.key()) && tree_keys.contains(&p.key()))
+        && !cache.projects.iter().any(|p| resolves_snapshot(&p.dependencies, &reactor));
+    cache.inputs = inputs.filter(|_| complete);
     write_cache(cache_dir, MAVEN_CACHE, &cache)
 }
 
@@ -1271,6 +1432,9 @@ printf '@openidea-model\t%s\n' '{app}'
         // Without the comment the text around it joins: Maven reads another value, or rejects it.
         assert_ne!(fp("<p><q>a\r<!--c-->\nb</q></p>"), fp("<p><q>a\r\nb</q></p>"));
         assert_ne!(fp("<p><q>]]<!--c-->></q></p>"), fp("<p><q>]]></q></p>"));
+        // `xml:space="preserve"` can make whitespace between elements content.
+        assert_eq!(fp("<p xml:space=\"preserve\"><a/> <b/></p>"), None);
+        assert_eq!(fp("<p><q xml:space=\"default\"><a/></q></p>"), None);
         for broken in [
             "<p><!-- unfinished</p>",
             "<!DOCTYPE p><p/>",
@@ -1279,6 +1443,39 @@ printf '@openidea-model\t%s\n' '{app}'
         ] {
             assert_eq!(fp(broken), None, "{broken}");
         }
+    }
+
+    #[test]
+    fn a_settings_profile_activated_by_a_condition_is_not_verified() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("pom.xml"), "<project><groupId>g</groupId><artifactId>a</artifactId></project>")
+            .unwrap();
+        let settings = tmp.path().join("settings.xml");
+        let model = maven::load_with_repo(&root, None);
+        let mut options = SyncOptions::default();
+        options.maven_settings.user_settings = settings.to_string_lossy().into_owned();
+        let inputs = |profile: &str| {
+            std::fs::write(
+                &settings,
+                format!("<settings><profiles><profile><id>x</id>{profile}</profile></profiles></settings>"),
+            )
+            .unwrap();
+            inputs_hash(&root, &model.projects, &options, &CancellationToken::new())
+        };
+        assert!(inputs("").is_some());
+        assert!(inputs("<activation><activeByDefault>true</activeByDefault></activation>").is_some());
+        for condition in [
+            "<file><exists>/marker</exists></file>",
+            "<property><name>x</name></property>",
+            "<os><family>unix</family></os>",
+            "<jdk>21</jdk>",
+        ] {
+            assert_eq!(inputs(&format!("<activation>{condition}</activation>")), None, "{condition}");
+        }
+        std::fs::write(&settings, "<settings><profiles>").unwrap();
+        assert_eq!(inputs_hash(&root, &model.projects, &options, &CancellationToken::new()), None);
     }
 
     #[test]
@@ -1304,10 +1501,20 @@ printf '@openidea-model\t%s\n' '{app}'
         let launcher = tmp.path().join("mvn");
         let tree = "[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---\\n[INFO] g:a:jar:1\\n\
                     [INFO] \\\\- g:lib:jar:1:compile\\n";
-        std::fs::write(&launcher, format!("#!/bin/sh\nprintf '{tree}'\n")).unwrap();
-        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Writes the effective POM `-Doutput` names and prints the tree, then exits with `$EXIT`.
+        let effective = "<project><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>";
+        let script = |tree: &str, exit: u8| {
+            let script = format!(
+                "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in -Doutput=*) printf '{effective}' > \"${{a#-Doutput=}}\";; esac; done\n\
+                 printf '{tree}'\nexit {exit}\n"
+            );
+            std::fs::write(&launcher, script).unwrap();
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script(tree, 0);
         let options =
             SyncOptions { maven_command: Some(launcher.to_string_lossy().into_owned()), ..Default::default() };
+        let cancel = CancellationToken::new();
         let pom = root.join("pom.xml");
         let decl = "<?xml version=\"1.0\"?>\n";
         let plain = format!(
@@ -1315,25 +1522,27 @@ printf '@openidea-model\t%s\n' '{app}'
         );
         let sync = |text: &str| {
             std::fs::write(&pom, text).unwrap();
-            sync_maven(&root, &cache_dir, &options, &CancellationToken::new(), &|_| {}).unwrap();
+            sync_maven(&root, &cache_dir, &options, &cancel, &|_| {}).unwrap();
         };
         let load = |text: &str| {
             std::fs::write(&pom, text).unwrap();
             let loaded = crate::load_linked(&root, &cache_dir, None, &Default::default(), &Default::default());
-            let maven = loaded.maven.unwrap();
-            assert!(maven.synced_at.is_some() && maven.sync_error.is_none(), "{:?}", maven.sync_error);
-            maven
+            loaded.maven.unwrap()
         };
+        // As the host loads it: a layout-only edit is current once the sync's other inputs hold.
         // A current model keeps the synced dependencies; a stale one shows only what the POM declares.
         let stale = |text: &str| {
             let maven = load(text);
+            assert!(maven.synced_at.is_some() && maven.sync_error.is_none(), "{:?}", maven.sync_error);
+            let stale = maven.stale
+                && !(maven.layout_only_edit && maven_sync_inputs_unchanged(&root, &maven, &options, &cancel));
             let dependencies = &maven.projects[0].dependencies;
-            if maven.stale {
+            if stale && !maven.layout_only_edit {
                 assert!(dependencies.is_empty(), "{dependencies:?}");
             } else {
                 assert_eq!(dependencies[0].artifact_id, "lib");
             }
-            maven.stale
+            stale
         };
         sync(&plain);
         let note = plain.replace("  <version>", "  <!-- pinned for the release -->\n  <version>");
@@ -1380,6 +1589,21 @@ printf '@openidea-model\t%s\n' '{app}'
         std::fs::write(&file, json.to_string()).unwrap();
         assert!(!stale(&note));
         assert!(stale(&plain));
+        // A sync that failed, read no project, or resolved a SNAPSHOT from the local repository
+        // can't vouch for what Maven would read now.
+        let unverified = |tree: &str, exit: u8| {
+            script(tree, exit);
+            sync(&plain);
+            let maven = load(&note);
+            let kept = maven.layout_only_edit && maven_sync_inputs_unchanged(&root, &maven, &options, &cancel);
+            assert!(maven.stale && !kept, "{tree:?} exit {exit}: stale {}, kept {kept}", maven.stale);
+        };
+        unverified(tree, 1);
+        unverified("", 0);
+        unverified(&tree.replace("g:lib:jar:1", "g:lib:jar:1-SNAPSHOT"), 0);
+        script(tree, 0);
+        sync(&plain);
+        assert!(!stale(&note));
     }
 
     #[test]
@@ -1443,6 +1667,7 @@ printf '@openidea-model\t%s\n' '{app}'
             jdk_activations: None,
             option_hash: None,
             pom_hashes: Vec::new(),
+            inputs: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
@@ -1496,6 +1721,7 @@ printf '@openidea-model\t%s\n' '{app}'
             jdk_activations: None,
             option_hash: None,
             pom_hashes: Vec::new(),
+            inputs: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
