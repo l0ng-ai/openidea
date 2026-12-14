@@ -510,9 +510,12 @@ async fn check_tool(path: Option<std::path::PathBuf>) -> ToolCheck {
     if !path.is_file() {
         return ToolCheck { path: shown, problem: Some("Not found".into()), ..Default::default() };
     }
-    let mut command = tokio::process::Command::new(&path);
+    let command = match ide_core::process::prepare_tool_async(std::process::Command::new(&path), None).await {
+        Ok(cmd) => cmd,
+        Err(e) => return ToolCheck { path: shown, problem: Some(e.to_string()), ..Default::default() },
+    };
+    let mut command = tokio::process::Command::from(command);
     command.arg("--version").stdin(std::process::Stdio::null()).kill_on_drop(true);
-    ide_core::process::prepare(command.as_std_mut());
     match tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await {
         Ok(Ok(output)) => {
             let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);

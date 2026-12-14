@@ -379,15 +379,16 @@ pub(crate) fn run_command(
         return Err("cancelled".into());
     }
     let program = command.get_program().to_string_lossy().into_owned();
-    command
-        .current_dir(root)
-        .envs(ide_core::process::shell_env())
+    command.current_dir(root).envs(ide_core::process::shell_env());
+    ide_core::process::prepare_tool(&mut command, Some(cancel))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = ide_core::process::prepare(ide_core::process::own_group(&mut command))
-        .spawn()
-        .map_err(|e| format!("cannot start {program}: {e}"))?;
+    if cancel.is_cancelled() {
+        return Err("cancelled".into());
+    }
+    let mut child =
+        ide_core::process::own_group(&mut command).spawn().map_err(|e| format!("cannot start {program}: {e}"))?;
     let started = Instant::now();
     let (tx, rx) = std::sync::mpsc::sync_channel::<String>(64);
     let pipes: [Option<Box<dyn Read + Send>>; 2] = [
