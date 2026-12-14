@@ -1,3 +1,10 @@
+/** A text field can own the on-screen keyboard from inside a shadow root. */
+export function hasFocusedTextField(doc: Document): boolean {
+  let active = doc.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return !!active?.matches("input, textarea, [contenteditable=true]");
+}
+
 /**
  * True while an input method is composing, including the key that ends it: WebKit sends the
  * Enter / Space that commits a candidate after `compositionend`, with `isComposing` already
