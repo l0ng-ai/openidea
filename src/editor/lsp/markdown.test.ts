@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ProjectInfo } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { sourceLink } from "./markdown";
+import { provideEditorService, type EditorService } from "@/workbench/contributions";
+import { loadMarkdown, renderMarkup, sourceLink } from "./markdown";
 
 // A fresh module per test: the parser is loaded lazily and cached module-wide.
 async function freshMarkdown() {
@@ -117,5 +118,28 @@ describe("sourceLink", () => {
     }
     project("//nas/work/app");
     expect(sourceLink("file:////NAS/work/lib/a.py#L3")).toEqual({ path: "//NAS/work/lib/a.py", line: 2, col: 0 });
+  });
+});
+
+describe("documentation link clicks", () => {
+  it("a clicked drive link opens the file at its line and column", async () => {
+    useProject.setState({ project: { root: "D:/repo" } as ProjectInfo });
+    const opened: { path: string; selection?: { line: number; col: number } }[] = [];
+    provideEditorService({
+      openFile: (path, o) => {
+        opened.push({ path, selection: o?.selection });
+        return Promise.resolve();
+      },
+      activePath: () => null,
+      closePath: () => {},
+      saveAll: async () => {},
+    } as Partial<EditorService> as EditorService);
+
+    await loadMarkdown();
+    const href = "file:///D:/repo/src/a.py#L12,5";
+    const dom = renderMarkup({ kind: "markdown", value: `[\`src/a.py\`](${href})` }, null);
+    dom.querySelector("a")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+    expect(opened).toEqual([{ path: "D:/repo/src/a.py", selection: { line: 11, col: 4 } }]);
   });
 });
