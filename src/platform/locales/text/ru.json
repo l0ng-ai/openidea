@@ -4375,7 +4375,6 @@
   "Import from .vscode/launch.json": "Импортировать из .vscode/launch.json",
   "Import Run Configurations from .vscode/launch.json": "Импорт конфигураций запуска из .vscode/launch.json",
   "Cannot import run configurations": "Не удалось импортировать конфигурации запуска",
-  "No run configurations imported from {file}": "Из {file} не импортировано ни одной конфигурации запуска",
   "Imported {n} run configuration from {file}": "Импортирована {n} конфигурация запуска из {file}",
   "Imported {n} run configurations from {file}": "Из {file} импортировано конфигураций запуска: {n}",
   "Skipped '{name}': {reason}": "Пропущено '{name}': {reason}",

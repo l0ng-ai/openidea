@@ -76,6 +76,22 @@
     "--diff-separator-wave": "var(--fg-subtle)",
     "--bg-log-current-branch": "color-mix(in srgb, var(--accent) 8%, var(--bg-app))",
 
+    // Repository colours
+    "--repo-color-1": "#865762",
+    "--repo-color-2": "#436946",
+    "--repo-color-3": "#5b53af",
+    "--repo-color-4": "#825845",
+    "--repo-color-5": "#389895",
+    "--repo-color-6": "#826a41",
+    "--repo-color-7": "#88458a",
+    "--repo-color-8": "#947259",
+    "--repo-color-9": "#178e63",
+    "--repo-color-10": "#583d7a",
+    "--repo-color-11": "#227985",
+    "--repo-color-12": "#875887",
+    "--repo-color-13": "#8c7b58",
+    "--repo-color-14": "#5a5d6b",
+
     // Shadows and window controls
     "--shadow-popup": "0 6px 20px rgba(0, 0, 0, 0.45)",
     "--shadow-dialog": "0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 10px 24px rgba(0, 0, 0, 0.35), 0 24px 72px rgba(0, 0, 0, 0.45)",

@@ -349,6 +349,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "project.cut": ["Meta+X"],
   "project.paste": ["Meta+V"],
   "project.copyAbsolutePath": ["Meta+Alt+C"],
+  "view.jumpToSource": [],
   "project.open": ["Meta+Down"],
   "project.quickPreview": ["Space"],
   // Explorer: Open to the Side.

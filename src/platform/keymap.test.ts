@@ -172,6 +172,110 @@ describe("keymap", () => {
     let uninstall = () => {};
     afterEach(() => uninstall());
 
+    it.each(Object.keys(PRESETS))("keeps the effective Jump to Source defaults in %s", (preset) => {
+      const initial = useKeymap.getState();
+      try {
+        useKeymap.setState({ preset, overrides: {} });
+        const keys = (id: string) =>
+          effectiveBindings()
+            .filter(([, action]) => action === id)
+            .map(([b]) => b);
+        const defaults: Record<string, string[]> = {
+          "eclipse-macos": ["F3"],
+          "eclipse-windows": ["F12", "Ctrl+Shift+E"],
+          "vscode-macos": [],
+          "vscode-windows": [],
+        };
+        const common = defaults[preset] ?? (preset.endsWith("macos") ? ["F4", "Meta+Down"] : ["F4"]);
+        expect(keys("view.jumpToSource")).toEqual([]);
+        expect(keys("debug.memory.jumpToSource")).toEqual([]);
+        expect(keys("project.open")).toEqual(preset === "vscode-macos" ? ["Meta+Down"] : common);
+        for (const id of ["debug.jumpToSource", "diff.jumpToSource", "find.popup.openResult"]) {
+          expect(keys(id), id).toEqual(common);
+        }
+        expect(keys("docker.jumpToSource")).toEqual([]);
+        expect(bindingsFor("docker.jumpToSource")).toEqual([]);
+      } finally {
+        useKeymap.setState(initial);
+      }
+    });
+
+    it("preserves project-wide custom shortcuts without letting a detached shared key steal focus", () => {
+      const initial = useKeymap.getState();
+      const id = "docker.jumpToSource";
+      const run = vi.fn();
+      const dispose = registerAction({
+        id,
+        title: "Docker",
+        when: "projectOpen",
+        sharedKeyWhen: "servicesViewFocus",
+        run,
+      });
+      const press = (key: string) => window.dispatchEvent(new KeyboardEvent("keydown", { code: key, key }));
+      try {
+        setContext("projectOpen", true);
+        useKeymap.setState({ preset: "intellij-windows", overrides: { [id]: ["F4", "F13"] } });
+        uninstall = installKeyboardDispatcher(window);
+        press("F4");
+        expect(run).not.toHaveBeenCalled();
+        press("F13");
+        expect(run).toHaveBeenCalledOnce();
+        useKeymap.setState({ overrides: { "view.jumpToSource": ["F13"] } });
+        press("F13");
+        expect(run).toHaveBeenCalledOnce();
+        setContext("servicesViewFocus", true);
+        press("F13");
+        expect(run).toHaveBeenCalledTimes(2);
+      } finally {
+        clearContext("servicesViewFocus");
+        clearContext("projectOpen");
+        dispose();
+        useKeymap.setState(initial);
+      }
+    });
+
+    it("dispatches inherited shortcuts to the focused child with override priority", () => {
+      const initial = useKeymap.getState();
+      const parent = vi.fn();
+      const project = vi.fn();
+      const diff = vi.fn();
+      const breakpoint = vi.fn();
+      const dispose = [
+        registerAction({ id: "view.jumpToSource", title: "Parent", run: parent }),
+        registerAction({ id: "project.open", title: "Project", when: "projectViewFocus", run: project }),
+        registerAction({ id: "diff.jumpToSource", title: "Diff", when: "diffEditorFocus", run: diff }),
+        registerAction({ id: "debug.toggleBreakpoint", title: "Breakpoint", keyWhen: "!popupOpen", run: breakpoint }),
+      ];
+      const overrides = { "view.jumpToSource": ["Ctrl+F8", "Ctrl+K Ctrl+I", "Alt+Button2"] };
+      const press = (code: string) =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { code, key: code, ctrlKey: true }));
+      try {
+        useKeymap.setState({ preset: "intellij-windows", overrides });
+        uninstall = installKeyboardDispatcher(window);
+        expect(effectiveBindings()).toContainEqual(["Alt+Button2", "project.open"]);
+        expect(effectiveBindings()).not.toContainEqual(["F4", "project.open"]);
+        setContext("projectViewFocus", true);
+        press("F8");
+        expect(project).toHaveBeenCalledOnce();
+        expect(breakpoint).not.toHaveBeenCalled();
+        clearContext("projectViewFocus");
+        setContext("diffEditorFocus", true);
+        press("KeyK");
+        press("KeyI");
+        expect(diff).toHaveBeenCalledOnce();
+        useKeymap.setState({ overrides: { ...overrides, "diff.jumpToSource": [] } });
+        press("F8");
+        expect(diff).toHaveBeenCalledOnce();
+        expect(breakpoint).toHaveBeenCalledOnce();
+        expect(parent).not.toHaveBeenCalled();
+      } finally {
+        clearContext("projectViewFocus");
+        clearContext("diffEditorFocus");
+        dispose.forEach((fn) => fn());
+        useKeymap.setState(initial);
+      }
+    });
+
     it("runs bound actions and chords", async () => {
       const single = vi.fn();
       const chord = vi.fn();

@@ -61,7 +61,6 @@ export const LOCAL_KEYS: Record<string, string> = {
   "project.cut": "Meta+X",
   "project.paste": "Meta+V",
   "project.copyAbsolutePath": "Meta+Shift+C",
-  "project.open": "F4",
 };
 
 export const keyLabel = (id: string) =>
@@ -302,7 +301,7 @@ export function contextMenuItems(
       id: "jumpToSource",
       label: "Jump to Source",
       icon: "edit",
-      shortcut: keyLabel("project.open"),
+      shortcut: shortcutLabel("project.open", "F4"),
       run: () => files.forEach((f) => void openFile(f.path)),
     },
     { kind: "separator" },
@@ -483,7 +482,7 @@ export function contextMenuItems(
     push(
       delegated("project.openModuleSettings", single.path, "Open Module Settings", {
         icon: "project-structure",
-        shortcut: isModuleNode(single) ? keyLabel("project.open") : undefined,
+        shortcut: isModuleNode(single) ? shortcutLabel("project.open", "F4") : undefined,
       }),
     );
   if (inProject && single && isLibraryNode(single))

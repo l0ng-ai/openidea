@@ -51,10 +51,15 @@ export function installImeKeyGuard(target: Window = window, { windowsEditorCommi
  * dropped only when no `'` key went down during the composition (`quoteTyped`). Candidate
  * commits are returned unchanged. Only separators between letters count: macOS Korean 2-Set
  * commits a Space typed after Hangul as a composition of its own (` `), and the user did type
- * that one.
+ * that one. A composition no key went down in (`keyTyped`) is kept whole: macOS Dictation
+ * composes each phrase it hears, and its spaces are words, not syllable separators.
  */
-export function typedImeCommit(commit: string, composition: string, quoteTyped: boolean): string {
-  if (commit !== composition || !/^[\x20-\x7e]+$/.test(commit)) return commit;
+export function typedImeCommit(
+  commit: string,
+  composition: string,
+  { keyTyped, quoteTyped }: { keyTyped: boolean; quoteTyped: boolean },
+): string {
+  if (!keyTyped || commit !== composition || !/^[\x20-\x7e]+$/.test(commit)) return commit;
   const typed = commit.replace(/(\S) +(?=\S)/g, "$1");
   return quoteTyped ? typed : typed.replace(/([A-Za-z])'+(?=[A-Za-z])/g, "$1");
 }

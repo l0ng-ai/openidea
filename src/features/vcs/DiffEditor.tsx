@@ -694,9 +694,9 @@ function TwoPaneDiff({
   }, [asked]);
   const setOpts = (patch: Partial<DiffViewOptions>) =>
     setOptsState((o) => {
-      const next = { ...o, ...patch };
-      saveDiffOptions(next);
-      return next;
+      // Merge into what is stored now: options another viewer saved since this one opened stay.
+      saveDiffOptions({ ...loadDiffOptions(), ...patch });
+      return { ...o, ...patch };
     });
 
   // Live documents for file-backed sides (edits sync with editors, undo, save).
@@ -1945,6 +1945,45 @@ function TwoPaneDiff({
     ];
   };
   /**
+   * Find Usages for the symbol at `pos` of a pane, in that pane's own attached document:
+   * the working copy's live document, or a revision's read-only `git-revision:` one (the
+   * host searches it in the revision's text).
+   */
+  const findUsagesItems = (pane: DiffViewerPane | undefined, pos: number | null): MenuItem[] => {
+    if (!pane || pos === null) return [];
+    const attachment =
+      viewMode === "split"
+        ? pane.side === "left"
+          ? attached?.a
+          : attached?.b
+        : unifiedOnLeft
+          ? attached?.a
+          : attached?.b;
+    if (!attachment) return [];
+    const line = pane.view.state.doc.lineAt(pos);
+    const word = pane.view.state.wordAt(pos);
+    return [
+      {
+        label: "Find Usages",
+        shortcut: shortcutLabel("find.usages"),
+        run: () => {
+          // Closing the menu moves focus off the pane; the action's `when`
+          // would then refuse to run. Focus first — the context keys follow
+          // the focusin synchronously.
+          pane.view.focus();
+          void executeAction("find.usages", {
+            doc: attachment.doc,
+            path: attachment.path,
+            line: line.number - 1,
+            col: pos - line.from,
+            word: word ? pane.view.state.sliceDoc(word.from, word.to) : null,
+            view: pane.view,
+          });
+        },
+      },
+    ];
+  };
+  /**
    * The panes' right-click menu: the contributions' items for the clicked line and Git annotations
    * (none: the default menu). The divider between the panes acts on the pane focused last.
    */
@@ -1953,9 +1992,8 @@ function TwoPaneDiff({
     if (!viewer || e.defaultPrevented) return;
     const hit = viewer.panes().find((p) => p.view.dom.contains(e.target as Node | null));
     const pane = hit ?? viewer.focusedPane();
-    const line = hit
-      ? hit.view.state.doc.lineAt(hit.view.posAtCoords({ x: e.clientX, y: e.clientY }, false)).number - 1
-      : -1;
+    const pos = hit ? hit.view.posAtCoords({ x: e.clientX, y: e.clientY }, false) : null;
+    const line = hit && pos !== null ? hit.view.state.doc.lineAt(pos).number - 1 : -1;
     const local = viewsRef.current?.b;
     const inclusion: MenuItem[] = [];
     if (includable && local && hit && line >= 0) {
@@ -1980,8 +2018,13 @@ function TwoPaneDiff({
         );
       }
     }
+    // A deleted row's original-text widget sits outside the main document: the
+    // position beside it is the replacement, not what was clicked. The same
+    // guard the commit-lines inclusion above uses.
+    const originalRow = e.target instanceof Element && !!e.target.closest(".cm-diffChunkRows-deleted");
     const groups = [
       ...(hit ? contribs.map((c) => c.contextMenuItems?.({ side: hit.side, line }) ?? []) : []),
+      originalRow ? [] : findUsagesItems(hit, pos),
       inclusion,
       blameItems(viewer, pane),
     ].filter((g) => g.length);

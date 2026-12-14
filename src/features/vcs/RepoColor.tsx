@@ -4,12 +4,12 @@ import { repoColorOf } from "./repoBranches";
 import { useVcs } from "./store";
 import styles from "./common.module.css";
 
-/** A repository's colour square (`--project-color-<slot>`), as the branches popup draws it. */
+/** A repository's colour square (`--repo-color-<slot>`), as the branches popup draws it. */
 export function RepoSwatch({ slot, className }: { slot: number; className?: string }) {
   return (
     <span
       className={clsx(styles.repoColor, className)}
-      style={{ background: `var(--project-color-${slot})` }}
+      style={{ background: `var(--repo-color-${slot})` }}
       data-repo-color={slot}
       aria-hidden="true"
     />

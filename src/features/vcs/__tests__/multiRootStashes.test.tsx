@@ -79,8 +79,8 @@ it("marks each repository's stashes with the repository's colour", async () => {
   const colours = [...container.querySelectorAll<HTMLElement>("[data-repo-color]")];
   // Roots in project order: front, then back.
   expect(colours.map((c) => [c.closest('[role="treeitem"]')?.textContent, c.style.background])).toEqual([
-    ["front1", "var(--project-color-1)"],
-    ["back1", "var(--project-color-2)"],
+    ["front1", "var(--repo-color-1)"],
+    ["back1", "var(--repo-color-2)"],
   ]);
 });
 

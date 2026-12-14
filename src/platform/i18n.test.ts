@@ -455,6 +455,8 @@ describe("catalogs", () => {
     "add",
     // Protocol acronym used as the Settings › Agents › MCP page title.
     "MCP",
+    // Example URL placeholder for Settings › Tools › Mobile Pairing › Relay URLs.
+    "https://relay.example:3340",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

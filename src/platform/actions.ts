@@ -54,6 +54,8 @@ export interface Action {
    * it), e.g. to yield a shared shortcut to an editor action while typing.
    */
   keyWhen?: string;
+  /** Focus condition for preset and inherited keys when independent shortcuts can run project-wide. */
+  sharedKeyWhen?: string;
   /** Extra search terms for the Actions tab. */
   keywords?: string[];
   /** The title comes from outside the IDE (a plugin) and is shown as written; the category still names an IDE group. */
