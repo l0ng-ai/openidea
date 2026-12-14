@@ -1000,3 +1000,18 @@
   border-bottom: 1px solid var(--border);
   color: var(--fg-muted);
 }
+
+:global(:root[data-form-factor="phone"]) .branchesBar {
+  height: var(--h-header);
+}
+:global(:root[data-form-factor="phone"]) :is(.branchesBar, .filters, .detailsBar) {
+  --size-icon-button-small: var(--h-list-row);
+}
+:global(:root[data-form-factor="phone"]) .filterButton {
+  height: var(--h-list-row);
+}
+:global(:root[data-form-factor="phone"]) .filterClear {
+  min-width: var(--h-list-row);
+  justify-content: center;
+  padding: 0;
+}

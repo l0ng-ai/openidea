@@ -75,3 +75,19 @@ test("in a short window only the list scrolls, leaving the search and shortcuts 
   await expect(search).toBeInViewport({ ratio: 1 });
   await expect(hint).toBeInViewport({ ratio: 1 });
 });
+
+test.describe("phone configuration actions", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 320, height: 568 } });
+
+  test("an unselected configuration exposes actions without hovering or running it", async ({ page }) => {
+    await page.goto("/");
+    await page.locator("[data-mobile-shell]").waitFor();
+    await seedConfigurations(page, "select");
+    const row = page.getByRole("option", { name: /Payments check 2\b/ });
+    await row.getByRole("button", { name: "More Actions" }).tap();
+    const sheet = page.getByRole("dialog", { name: "Actions for Payments check 2", exact: true });
+    await expect(sheet.getByRole("menuitem", { name: "Run", exact: true })).toBeInViewport({ ratio: 1 });
+    await sheet.getByRole("button", { name: "Back" }).tap();
+    await expect(row).toBeVisible();
+  });
+});
