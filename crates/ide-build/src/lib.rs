@@ -5,6 +5,7 @@
 //! and merges what the last sync ([`sync_maven`] / [`sync_gradle`], which run
 //! Maven / Gradle in the background) cached for the project.
 
+pub mod android;
 pub mod application_update;
 pub mod compile;
 pub mod gradle;
@@ -98,26 +99,21 @@ pub fn load_linked_with_jdk(
     maven_jdk_version: Option<u32>,
     skip_maven_dir: impl Fn(&Path) -> bool,
 ) -> BuildModel {
-    let poms = maven::project_poms(root, &settings.linked_projects, settings.auto_discover, skip_maven_dir);
-    let maven = (!poms.is_empty()).then(|| {
-        let activation =
-            maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
-        let repo = maven_repo.or_else(maven::default_local_repo);
-        let mut m = maven::load_from_poms(root, repo, &activation, &settings.linked_projects, poms);
-        maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
-        // The user settings' profiles can be chosen too (`-P` applies to them as well).
-        if let Some(settings_file) = maven::user_settings_file(root, settings) {
-            for p in maven::settings_profiles(&settings_file) {
-                if let Some(existing) = m.profiles.iter_mut().find(|x| x.id == p.id) {
-                    existing.active_by_default |= p.active_by_default;
-                } else {
-                    m.profiles.push(p);
+    let maven =
+        load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, skip_maven_dir).map(|mut m| {
+            // The user settings' profiles can be chosen too (`-P` applies to them as well).
+            if let Some(settings_file) = maven::user_settings_file(root, settings) {
+                for p in maven::settings_profiles(&settings_file) {
+                    if let Some(existing) = m.profiles.iter_mut().find(|x| x.id == p.id) {
+                        existing.active_by_default |= p.active_by_default;
+                    } else {
+                        m.profiles.push(p);
+                    }
                 }
             }
-        }
-        sync::apply_maven_cache(root, cache_dir, &mut m);
-        m
-    });
+            sync::apply_maven_cache(root, cache_dir, &mut m);
+            m
+        });
     let gradle = gradle::load_linked(root, gradle_settings)
         .into_iter()
         .map(|mut g| {
@@ -134,6 +130,27 @@ pub fn load_linked_with_jdk(
         .collect();
     sync::apply_sbt_dependencies(cache_dir, &mut sbt);
     BuildModel { maven, gradle, sbt }
+}
+
+/// The linked Maven projects of `root` as their POMs declare them under the profiles of the last
+/// sync: no user settings profiles and no cached sync results.
+pub fn load_declared_maven(
+    root: &Path,
+    cache_dir: &Path,
+    maven_repo: Option<PathBuf>,
+    settings: &ide_core::settings::MavenSettings,
+    maven_jdk_version: Option<u32>,
+    skip_maven_dir: impl Fn(&Path) -> bool,
+) -> Option<MavenModel> {
+    let poms = maven::project_poms(root, &settings.linked_projects, settings.auto_discover, skip_maven_dir);
+    (!poms.is_empty()).then(|| {
+        let activation =
+            maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
+        let repo = maven_repo.or_else(maven::default_local_repo);
+        let mut m = maven::load_from_poms(root, repo, &activation, &settings.linked_projects, poms);
+        maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
+        m
+    })
 }
 
 /// Gradle project folders outside `root` as of the last sync (`includeFlat` siblings):
@@ -183,17 +200,68 @@ pub fn maven_external_roots(
 }
 
 /// Source, resource and build folders of the last Gradle sync, with the folder of the
-/// project reporting each; all absolute.
+/// project reporting each; all absolute. Android modules give the folders of the build variant
+/// `variants` maps their Gradle path to (else their first `debug` one).
 pub fn gradle_source_roots(
     root: &Path,
     cache_dir: &Path,
     settings: &ide_core::settings::GradleSettings,
+    variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    let reported = gradle::linked_dirs_cached(root, settings)
+    gradle::reported_source_roots(&reported_gradle_projects(root, cache_dir, settings), variants)
+}
+
+/// The projects every linked Gradle build reported at its last sync.
+pub fn reported_gradle_projects(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<gradle::ReportedProject> {
+    gradle::linked_dirs_cached(root, settings)
         .iter()
         .flat_map(|dir| sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, dir)).as_ref().clone())
-        .collect::<Vec<_>>();
-    gradle::reported_source_roots(&reported)
+        .collect()
+}
+
+/// Whether the linked Gradle build `dir` of `root` is an Android build: its last sync reported an
+/// Android module or, when that sync can't tell or `trust_sync` is off (a build script may have
+/// changed since: before a sync), one of its scripts names an Android plugin.
+pub fn gradle_build_is_android(root: &Path, cache_dir: &Path, dir: &str, trust_sync: bool) -> bool {
+    match sync::reported_android(&gradle::cache_dir(cache_dir, dir)) {
+        Some(true) => true,
+        Some(false) if trust_sync => false,
+        _ => android::build_names_android_plugin(&root.join(dir)),
+    }
+}
+
+/// The `android-<level>` platform folders the Android modules of the last Gradle sync compile
+/// against. Reads no manifest, unlike [`android_modules`].
+pub fn android_compile_platforms(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<String> {
+    let mut platforms: Vec<String> = Vec::new();
+    for p in reported_gradle_projects(root, cache_dir, settings) {
+        if let Some(platform) = p.android.as_ref().and_then(|a| a.compile_sdk.as_deref()).map(android::platform_dir)
+            && !platforms.contains(&platform)
+        {
+            platforms.push(platform);
+        }
+    }
+    platforms
+}
+
+/// The Android modules of the last Gradle sync, with their selected build variants.
+pub fn android_modules(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::Settings,
+) -> Vec<android::AndroidModule> {
+    android::modules(
+        &reported_gradle_projects(root, cache_dir, &settings.languages.java.gradle),
+        &settings.languages.android.build_variants,
+    )
 }
 
 /// Source, resource and build folders of the last sbt sync of every build under `root`,

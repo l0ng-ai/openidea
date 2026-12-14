@@ -279,17 +279,19 @@ web = "web/index.html"   # the page; its directory is what it can load
 - The same `openidea` object as in HTML bodies is available before the page's scripts run,
   plus:
 
-| `window.openidea`                    | What it does                                                                                                         |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `document.get()`                     | `{ version, text, readOnly, name }` of the custom editor's document (none in a tool window)                          |
-| `document.size()`                    | Size in bytes of the file open in a binary custom editor                                                             |
-| `document.readRange(offset, length)` | Bytes from the open binary file as a `Uint8Array`. Each call reads at most 1 MiB and may return fewer bytes at EOF   |
-| `document.edit(version, edits)`      | Applies `[{ from, to, insert }]` (UTF-16 offsets) as one undoable change; rejects with `stale` when not at `version` |
-| `document.replace(version, text)`    | The same with the whole text                                                                                         |
-| `document.onChange(fn)`              | `{ version, text }` after changes made elsewhere (text editor, Undo, another window)                                 |
-| `saveFile({ name, data, filters? })` | The IDE's save dialog; returns the chosen path or `null`                                                             |
-| `openFile({ filters? })`             | The IDE's open dialog; `{ name, data }` or `null`                                                                    |
-| `postMessage` / `onMessage`          | To and from the plugin's code, when it has some                                                                      |
+| `window.openidea`                    | What it does                                                                                                                                                                                           |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `document.get()`                     | `{ version, text, readOnly, name }` of the custom editor's document (none in a tool window)                                                                                                            |
+| `document.size()`                    | Size in bytes of the file open in a binary custom editor                                                                                                                                               |
+| `document.readRange(offset, length)` | Bytes from the open binary file as a `Uint8Array`. Each call reads at most 1 MiB and may return fewer bytes at EOF                                                                                     |
+| `document.edit(version, edits)`      | Applies `[{ from, to, insert }]` (UTF-16 offsets) as one undoable change; rejects with `stale` when not at `version`                                                                                   |
+| `document.replace(version, text)`    | The same with the whole text                                                                                                                                                                           |
+| `document.onChange(fn)`              | `{ version, text }` after changes made elsewhere (text editor, Undo, another window)                                                                                                                   |
+| `saveFile({ name, data, filters? })` | The IDE's save dialog; returns the chosen path or `null`                                                                                                                                               |
+| `openFile({ filters? })`             | The IDE's open dialog; `{ name, data }` or `null`                                                                                                                                                      |
+| `onFileDrop(fn)`                     | Opts into receiving dropped files (`Array<{ name, data }>` bytes, up to 10 files and 16 MiB each, no host paths) from Project, Commit Changes, Remote Host, or the OS; returns an unsubscribe function |
+| `onFileDragState(fn)`                | Called with `{ active: boolean }` while files are dragged over an opted-in frame; returns an unsubscribe function                                                                                      |
+| `postMessage` / `onMessage`          | To and from the plugin's code, when it has some                                                                                                                                                        |
 
 IDE shortcuts the page doesn't handle (Save, Close, Find Action…) still work while it has
 focus; editing keys stay with the page. With the `clipboard` capability the page may use
