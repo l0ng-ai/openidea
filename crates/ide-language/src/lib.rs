@@ -17,6 +17,7 @@ pub const COMPOSE_SCHEMA_URL: &str =
 mod markers;
 pub mod plugin_point;
 mod registry;
+pub mod shader_languages;
 mod syntax;
 pub use markers::{arduino_sketch_root, is_arduino_sketch_dir, marked_root, project_spelling};
 pub use plugin_point::PluginLanguages;

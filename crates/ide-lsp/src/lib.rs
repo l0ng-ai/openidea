@@ -53,6 +53,7 @@ mod ts_parameter_hints;
 mod tsserver_bridge;
 pub mod types;
 mod unity;
+mod unity_shaders;
 mod uri;
 mod virtual_doc;
 mod vue_navigation;
@@ -2517,6 +2518,13 @@ impl LspManager {
         trigger: Option<String>,
         cancel: CancellationToken,
     ) -> IdeResult<CompletionList> {
+        let snap = self.snapshot(doc)?;
+        if snap.servers.is_empty()
+            && let Some(list) =
+                unity_shaders::completion(&snap.language, snap.text.as_str(), snap.text.byte_offset(pos))
+        {
+            return Ok(list);
+        }
         let (snap, targets) = self.doc_targets(doc, "completion", |c| c.has("completionProvider")).await?;
         let requests = targets.iter().filter(|t| snap.asks(t, pos)).map(|t| {
             let context = match &trigger {
@@ -2619,6 +2627,12 @@ impl LspManager {
     }
 
     pub async fn hover(&self, doc: DocId, pos: Pos, cancel: CancellationToken) -> IdeResult<Option<Hover>> {
+        let snap = self.snapshot(doc)?;
+        if snap.servers.is_empty()
+            && let Some(hover) = unity_shaders::hover(&snap.language, snap.text.as_str(), snap.text.byte_offset(pos))
+        {
+            return Ok(Some(hover));
+        }
         let (snap, targets) = self.doc_targets(doc, "hover", |c| c.has("hoverProvider")).await?;
         let mut out = Outcome::new();
         for t in targets.iter().filter(|t| snap.asks(t, pos)) {
@@ -2684,6 +2698,17 @@ impl LspManager {
             let snap = self.snapshot(doc)?;
             if let Some(found) = unity::guid_navigation(
                 self.project_root.clone(),
+                &snap.path,
+                snap.text.as_str(),
+                snap.text.byte_offset(pos),
+            )
+            .await
+            {
+                return Ok(vec![found]);
+            }
+            if let Some(found) = unity_shaders::include_navigation(
+                &snap.language,
+                &self.project_root,
                 &snap.path,
                 snap.text.as_str(),
                 snap.text.byte_offset(pos),
