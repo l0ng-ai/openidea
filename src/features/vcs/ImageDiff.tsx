@@ -156,7 +156,7 @@ export function ImageDiff({
   }, [request]);
   const frames = loaded?.request === request ? loaded.frames : undefined;
   const labels = sides.map((side) => tx(sideLabel(side)));
-  const [highlight, setHighlight] = useState(() => loadDiffOptions().imageHighlight);
+  const [highlight, setHighlight] = useState(() => loadDiffOptions().imageMode === "difference");
   const [fit, setFit] = useState(true);
   const [pair, setPair] = useState("0-1");
   const pairs: readonly (readonly [number, number])[] = middle
@@ -181,7 +181,7 @@ export function ImageDiff({
           disabled={!hasImage && !highlight}
           onClick={() => {
             setHighlight(!highlight);
-            saveDiffOptions({ ...loadDiffOptions(), imageHighlight: !highlight });
+            saveDiffOptions({ ...loadDiffOptions(), imageMode: highlight ? "sideBySide" : "difference" });
             if (!highlight) setFit(false);
           }}
         >

@@ -13,6 +13,11 @@ import { stripSpaces } from "./comparison/text";
 export type DiffMode = "split" | "unified";
 export type IgnorePolicy = "none" | "trim" | "whitespace" | "whitespaceAndLines";
 export type HighlightPolicy = "words" | "lines" | "none";
+/**
+ * How the image diff compares revisions: side by side, a swipe divider over both,
+ * the after revision faded over the before one, or the two plus a changed-pixels pane.
+ */
+export type ImageDiffMode = "sideBySide" | "swipe" | "onion" | "difference";
 
 export interface DiffViewOptions {
   mode: DiffMode;
@@ -29,9 +34,9 @@ export interface DiffViewOptions {
   /** Long lines wrap; null follows Settings › Editor › General › Soft-wrap files for the file. */
   softWrap: boolean | null;
   /**
-   * The image diff opens with "Highlight changed pixels" on: the last choice is remembered.
+   * The image diff's comparison mode: the last choice is remembered.
    */
-  imageHighlight: boolean;
+  imageMode: ImageDiffMode;
 }
 
 export const IGNORE_OPTIONS: ReadonlyArray<{ value: IgnorePolicy; label: string }> = [
@@ -47,6 +52,13 @@ export const HIGHLIGHT_OPTIONS: ReadonlyArray<{ value: HighlightPolicy; label: s
   { value: "none", label: "Do not highlight" },
 ];
 
+export const IMAGE_DIFF_MODES: ReadonlyArray<{ value: ImageDiffMode; label: string }> = [
+  { value: "sideBySide", label: "Side by side" },
+  { value: "swipe", label: "Swipe" },
+  { value: "onion", label: "Onion skin" },
+  { value: "difference", label: "Difference" },
+];
+
 export const DEFAULT_DIFF_OPTIONS: DiffViewOptions = {
   mode: "split",
   ignore: "none",
@@ -55,13 +67,27 @@ export const DEFAULT_DIFF_OPTIONS: DiffViewOptions = {
   syncScroll: true,
   alignChanges: false,
   softWrap: null,
-  imageHighlight: false,
+  imageMode: "sideBySide",
 };
 
 const KEY = "openidea.vcs.diffOptions";
 
 const oneOf = <T extends string>(v: unknown, values: readonly { value: T }[], fallback: T): T =>
   values.some((o) => o.value === v) ? (v as T) : fallback;
+
+/**
+ * The stored image diff mode. Options saved before modes existed kept a
+ * "Highlight changed pixels" flag: on opens in Difference.
+ */
+function parseImageMode(stored: Record<string, unknown>): ImageDiffMode {
+  if (IMAGE_DIFF_MODES.some((option) => option.value === stored.imageMode)) {
+    return stored.imageMode as ImageDiffMode;
+  }
+  if (stored.imageHighlight === true) {
+    return "difference";
+  }
+  return DEFAULT_DIFF_OPTIONS.imageMode;
+}
 
 /** Parses stored options, falling back to defaults per field. */
 export function parseDiffOptions(raw: unknown): DiffViewOptions {
@@ -75,7 +101,7 @@ export function parseDiffOptions(raw: unknown): DiffViewOptions {
     syncScroll: typeof o.syncScroll === "boolean" ? o.syncScroll : d.syncScroll,
     alignChanges: typeof o.alignChanges === "boolean" ? o.alignChanges : d.alignChanges,
     softWrap: typeof o.softWrap === "boolean" ? o.softWrap : d.softWrap,
-    imageHighlight: typeof o.imageHighlight === "boolean" ? o.imageHighlight : d.imageHighlight,
+    imageMode: parseImageMode(o),
   };
 }
 
