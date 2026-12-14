@@ -54,6 +54,10 @@ pub struct MavenModel {
     #[serde(skip)]
     #[specta(skip)]
     pub sync_inputs: Option<String>,
+    /// The repository files that sync's model came from, recorded with `sync_inputs`.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub sync_artifacts: Vec<PathBuf>,
     /// The build files changed since the last sync only where Maven reads nothing
     /// ([`pom_fingerprint`]): still `stale` until [`crate::confirm_layout_only_edit`] confirms
     /// every other input of that sync.
@@ -701,7 +705,7 @@ fn merge_plugins(base: &mut Vec<RawPlugin>, own: &[RawPlugin]) {
     }
 }
 
-const MAX_PARENT_DEPTH: usize = 10;
+pub(crate) const MAX_PARENT_DEPTH: usize = 10;
 
 struct Resolver {
     local_repo: Option<PathBuf>,
@@ -716,6 +720,8 @@ struct Resolver {
     maven_parents: HashMap<PathBuf, Option<PathBuf>>,
     /// Maven may import a BOM the resolver couldn't read or identify.
     untracked_import: bool,
+    /// A parent or BOM past the depth limit went unread.
+    truncated: bool,
 }
 
 /// `~/.m2/repository`, or `<localRepository>` from `~/.m2/settings.xml`.
@@ -951,6 +957,7 @@ impl Resolver {
             contexts: HashMap::new(),
             maven_parents: HashMap::new(),
             untracked_import: false,
+            truncated: false,
         }
     }
 
@@ -1096,7 +1103,11 @@ impl Resolver {
                 Some(pp) => self.context(&pp, project_dir, depth + 1),
                 None => Inherited { parent_missing: true, ..Inherited::default() },
             },
-            _ => Inherited::default(),
+            Some(_) => {
+                self.truncated = true;
+                Inherited::default()
+            }
+            None => Inherited::default(),
         };
         let parent_ref = pom.parent.clone().unwrap_or_default();
         ctx.group_id = pom.group_id.clone().or(ctx.group_id).or(Some(parent_ref.group_id.clone()));
@@ -1146,6 +1157,9 @@ impl Resolver {
                 } else {
                     self.untracked_import = true;
                 }
+            } else if m.scope.as_deref() == Some("import") {
+                // Past the depth limit: imported all the same.
+                self.truncated = true;
             } else if m.scope.as_deref().is_some_and(|scope| scope.contains("${")) {
                 // Maven can interpolate this to "import" using properties outside the hashed POMs.
                 self.untracked_import = true;
@@ -1218,6 +1232,36 @@ pub(crate) fn launch_inputs(
     local_repo: Option<PathBuf>,
 ) -> Option<Vec<PathBuf>> {
     project_inputs(root, projects, local_repo, true)
+}
+
+/// The POMs Maven reads from `repo` for the artifacts `coordinates` (`(group, artifact, version)`):
+/// each one's POM, its parent chain and the BOMs it imports. `None` when one of them isn't in
+/// `repo` or can't be identified.
+pub(crate) fn repository_poms<'a>(
+    repo: &Path,
+    coordinates: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+) -> Option<Vec<PathBuf>> {
+    let mut resolver = Resolver::new(Some(repo.to_path_buf()), ProfileActivation::default());
+    for (group, artifact, version) in coordinates {
+        let pom = resolver.repo_pom(group, artifact, version)?;
+        let dir = pom.parent()?.to_path_buf();
+        if resolver.context(&pom, &dir, 0).parent_missing {
+            return None;
+        }
+    }
+    // Past the depth limit (of a parent chain or a BOM's) the rest isn't read.
+    if resolver.untracked_import || resolver.truncated {
+        return None;
+    }
+    // A relative parent path looked up and not found leaves an entry too.
+    let mut poms: Vec<PathBuf> = resolver
+        .poms
+        .into_iter()
+        .filter(|(path, pom)| pom.is_some() || path.exists())
+        .map(|(path, pom)| pom.map(|_| path))
+        .collect::<Option<_>>()?;
+    poms.sort();
+    Some(poms)
 }
 
 /// The POM chains (with imported BOMs) of `projects` and the files their profiles activate

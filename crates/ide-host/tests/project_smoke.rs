@@ -336,6 +336,8 @@ async fn maven_comment_edit_matches_a_full_sync() {
     };
 
     assert_eq!(commons_io(&full().await), "2.11.0");
+    // A sync is verified when it reads the repository files the one before it read.
+    full().await;
     let (shown, synced) = edit("second").await;
     assert!(!shown.stale, "verified inputs keep the synced model");
     assert_eq!(shown.projects, synced.projects);
@@ -359,6 +361,117 @@ async fn maven_comment_edit_matches_a_full_sync() {
         commons_io(&shown),
         commons_io(&synced)
     );
+}
+
+/// A local repository of its own that reads everything else from `~/.m2/repository`, with a
+/// release `zztest:lib:1.0` whose POM [`install_lib`] rewrites as another install would.
+fn linked_repository(base: &Path) -> PathBuf {
+    let repo = base.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let home = PathBuf::from(std::env::var("HOME").unwrap()).join(".m2/repository");
+    for entry in std::fs::read_dir(&home).into_iter().flatten().flatten() {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(entry.path(), repo.join(entry.file_name())).unwrap();
+    }
+    install_lib(&repo, "");
+    repo
+}
+
+fn install_lib(repo: &Path, dependencies: &str) {
+    let dir = repo.join("zztest/lib/1.0");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("lib-1.0.pom"),
+        format!(
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>
+  <groupId>zztest</groupId><artifactId>lib</artifactId><version>1.0</version>
+  <dependencies>{dependencies}</dependencies>
+</project>
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib-1.0.jar"), "").unwrap();
+}
+
+const COMMONS_IO: &str = "<dependency><groupId>commons-io</groupId><artifactId>commons-io</artifactId><version>2.11.0</version></dependency>";
+
+/// A release artifact installed again with another POM changes what a full sync resolves, so a
+/// comment-only edit after it must not keep the earlier tree.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "project smoke: needs Maven and a JDK"]
+async fn maven_comment_edit_after_a_reinstall_matches_a_full_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let repo = linked_repository(&base);
+    let root = base.join("app");
+    std::fs::create_dir_all(&root).unwrap();
+    let pom = |comment: &str| {
+        std::fs::write(
+            root.join("pom.xml"),
+            format!(
+                r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>reinstall</artifactId><version>1</version>
+  <!-- {comment} -->
+  <dependencies><dependency><groupId>zztest</groupId><artifactId>lib</artifactId><version>1.0</version></dependency></dependencies>
+</project>
+"#
+            ),
+        )
+        .unwrap();
+    };
+    pom("first");
+    let host = Arc::new(Host::new(common::host_config(&base.join("ide"))));
+    host.trust.decide(&root, true, false).unwrap();
+    ops::project::open(&host, WINDOW, &root).await.unwrap();
+    ops::project::set_settings(
+        &host,
+        WINDOW,
+        ide_workspace::settings::SettingsScope::Project,
+        "languages.java.maven.localRepository",
+        &serde_json::to_string(&repo).unwrap(),
+    )
+    .unwrap();
+    let full = || async {
+        let progress = ops::Channel::new(|_: ide_build::SyncProgress| {});
+        let model = ops::build::build_sync(
+            &host,
+            WINDOW,
+            ide_build::BuildTool::Maven,
+            ide_core::RequestId(1),
+            false,
+            vec![],
+            None,
+            progress,
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .maven
+        .unwrap();
+        assert_eq!(model.sync_error, None);
+        model
+    };
+    let lib = |m: &ide_build::MavenModel| {
+        let lib = m.projects[0].dependencies.iter().find(|d| d.artifact_id == "lib").unwrap();
+        lib.children.iter().map(|c| c.artifact_id.clone()).collect::<Vec<_>>()
+    };
+
+    assert!(lib(&full().await).is_empty());
+    // A sync is verified when it reads the repository files the one before it read.
+    full().await;
+    pom("second");
+    let shown = ops::build::build_model(&host, WINDOW).await.unwrap().maven.unwrap();
+    assert!(!shown.stale, "verified repository files keep the synced model");
+    assert!(lib(&shown).is_empty());
+    install_lib(&repo, COMMONS_IO);
+    pom("third");
+    let shown = ops::build::build_model(&host, WINDOW).await.unwrap().maven.unwrap();
+    let synced = full().await;
+    assert_eq!(lib(&synced), ["commons-io"]);
+    assert!(shown.stale || shown.projects == synced.projects, "shown {:?}, full sync {:?}", lib(&shown), lib(&synced));
 }
 
 /// The launch classpath must come from the runner JDK, not the JDK that happened

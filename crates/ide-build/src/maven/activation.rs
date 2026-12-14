@@ -94,6 +94,11 @@ impl MavenConfig {
         std::fs::read_to_string(file).map(|text| Self::parse(&text)).unwrap_or_default()
     }
 
+    /// The names of the properties it sets.
+    pub(crate) fn property_names(&self) -> impl Iterator<Item = &str> {
+        self.properties.keys().map(String::as_str)
+    }
+
     /// Since Maven 3.9 each line is one argument (`-P a` and `-P` followed by `a` both work);
     /// lines starting with `#` are comments.
     fn parse(text: &str) -> Self {

@@ -78,6 +78,9 @@ struct MavenCache {
     /// partial sync, and in caches from before it was recorded.
     #[serde(default)]
     inputs: Option<String>,
+    /// The repository files the model came from; their digest is part of `inputs`.
+    #[serde(default)]
+    artifacts: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -392,18 +395,47 @@ fn inputs_hash(
     let mut files = Vec::new();
     let mut settings = Vec::new();
     let mut configs = BTreeSet::new();
+    let mut goals = Vec::new();
     let args = sync_maven_options(maven_options);
     let inherited = |key: &str| env.get(key).cloned().or_else(|| std::env::var(key).ok());
     // The `mvn` script reads more arguments, files among them, from `MAVEN_ARGS`.
     if inherited("MAVEN_ARGS").is_some_and(|args| !args.trim().is_empty()) {
         return None;
     }
-    // Another user home is another `~/.m2/settings.xml` than the one hashed here.
-    let user_home = |options: &str| options.contains("user.home");
+    // Another user home is another `~/.m2/settings.xml`, another repository another set of
+    // artifacts than the ones recorded, and an extension class path loads extensions.
+    let user_home = |options: &str| {
+        ["user.home", "maven.repo.local", "maven.ext.class.path", "aether."].iter().any(|key| options.contains(key))
+    };
+    if maven_options
+        .iter()
+        .any(|arg| ["maven.repo.local.", "maven.ext.class.path", "aether."].iter().any(|key| arg.contains(key)))
+    {
+        return None;
+    }
+    let repo = maven::local_repository_for(maven_options);
+    let repo_given = maven_options.iter().any(|arg| arg.starts_with("-Dmaven.repo.local="));
     if ["MAVEN_OPTS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS"]
         .iter()
         .any(|key| inherited(key).is_some_and(|o| user_home(&o)))
     {
+        return None;
+    }
+    // The launcher scripts source these before Maven starts.
+    let mavenrc = dirs::home_dir()
+        .into_iter()
+        .flat_map(|home| [".mavenrc", "mavenrc_pre.bat", "mavenrc_pre.cmd"].map(|name| home.join(name)))
+        .chain(
+            [
+                "/etc/mavenrc",
+                "/usr/local/etc/mavenrc",
+                "/opt/homebrew/etc/mavenrc",
+                "/home/linuxbrew/.linuxbrew/etc/mavenrc",
+            ]
+            .map(PathBuf::from),
+        )
+        .chain(std::env::var_os("PROGRAMDATA").map(|dir| Path::new(&dir).join("mavenrc.cmd")));
+    if mavenrc.into_iter().any(|file| file.exists()) {
         return None;
     }
     let java_home = inherited("JAVA_HOME");
@@ -414,14 +446,48 @@ fn inputs_hash(
         let config = maven::MavenConfig::file(&cwd);
         let jvm_config = config.with_file_name("jvm.config");
         if configs.insert(config.clone())
-            && (!maven::MavenConfig::args(&config).is_some_and(|args| args.iter().all(|arg| plain_config_arg(arg)))
+            && (!maven::MavenConfig::args(&config)
+                .is_some_and(|args| args.iter().all(|arg| plain_config_arg(arg) && !user_home(arg)))
                 || std::fs::read_to_string(&jvm_config).is_ok_and(|text| user_home(&text)))
         {
             return None;
         }
+        // Core extensions load before the build and can rewrite it.
+        if config.with_file_name("extensions.xml").exists() {
+            return None;
+        }
         // The option files themselves, so that one written or removed since the sync counts.
         files.extend(["maven.config", "jvm.config", "extensions.xml"].map(|name| config.with_file_name(name)));
-        let program = process::program_path(maven_command.as_deref().unwrap_or(&top.command), env, &cwd);
+        let command = maven_command.as_deref().unwrap_or(&top.command);
+        let program = process::program_path(command, env, &cwd);
+        // A launcher script of the project's can read anything; Maven's wrapper and a distribution
+        // read the files hashed here.
+        if dunce::canonicalize(&program)
+            .unwrap_or_else(|_| program.clone())
+            .starts_with(dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+            && !program.parent().and_then(Path::parent).is_some_and(|home| has_jar(&home.join("boot"), 1))
+            && !std::fs::read_to_string(&program).is_ok_and(|text| {
+                ["Apache Maven Wrapper startup", "Maven Start Up Batch script", "Maven2 Start Up Batch script"]
+                    .iter()
+                    .any(|marker| text.contains(marker))
+            })
+        {
+            return None;
+        }
+        // Jars in the distribution's `lib/ext` load as core extensions.
+        if let Ok(program) = dunce::canonicalize(&program)
+            && let Some(home) = program.parent().and_then(Path::parent)
+            && has_jar(&home.join("lib/ext"), 2)
+        {
+            return None;
+        }
+        // Offline, which plugin versions the sync runs depends on what the repository holds.
+        goals.push(maven_sync_goals(
+            Path::new("effective-pom.xml"),
+            *offline,
+            repo.as_deref(),
+            maven::maven_version(command),
+        ));
         crate::compile::fingerprint::maven_config_files(root, &program, &args, &cwd, &mut files);
         // An updated JDK in the same folder can switch `<jdk>` profiles of a minor version.
         crate::compile::fingerprint::java_files(java_home.as_deref(), env, &cwd, &mut files);
@@ -449,6 +515,18 @@ fn inputs_hash(
     // inputs outside these files.
     settings.extend(files.iter().filter(|file| file.file_name() == Some("settings.xml".as_ref())).cloned());
     if files.iter().any(|file| file.is_dir()) || settings.iter().any(|file| activates_by_condition(file)) {
+        return None;
+    }
+    // A repository the sync didn't take from its options is not the one its artifacts were recorded in.
+    let home = dirs::home_dir().unwrap_or_default();
+    let other_repository = |text: String| {
+        let Ok(doc) = roxmltree::Document::parse(&text) else { return true };
+        doc.descendants().filter(|n| n.has_tag_name("localRepository")).any(|n| {
+            let path = n.text().unwrap_or_default().trim().replace("${user.home}", &home.to_string_lossy());
+            path.contains("${") || Some(PathBuf::from(path)) != repo
+        })
+    };
+    if !repo_given && settings.iter().any(|file| std::fs::read_to_string(file).is_ok_and(other_repository)) {
         return None;
     }
     let files = crate::compile::fingerprint::scan_all(root, files.into_iter().collect(), cancel).ok()?;
@@ -484,6 +562,8 @@ fn inputs_hash(
         files,
         contents,
         environment,
+        repo,
+        goals,
     );
     let json = serde_json::to_vec(&values).ok()?;
     Some(hash_contents(&[PathBuf::new()], |_| json.clone()))
@@ -516,10 +596,353 @@ pub fn maven_sync_inputs_unchanged(
     let update_snapshots = options.maven_options.iter().any(|arg| arg == "-U" || arg == "--update-snapshots");
     !(update_snapshots && !options.offline)
         && model.sync_inputs.is_some()
-        && model.sync_inputs == inputs_hash(root, &model.projects, options, cancel)
+        && model.sync_inputs == verified_inputs(root, &model.projects, options, &model.sync_artifacts, cancel)
+}
+
+/// [`inputs_hash`] with the digest of the repository files a sync's model came from.
+fn verified_inputs(
+    root: &Path,
+    projects: &[maven::MavenProject],
+    options: &SyncOptions,
+    artifacts: &[PathBuf],
+    cancel: &CancellationToken,
+) -> Option<String> {
+    Some(format!("{}-{}", inputs_hash(root, projects, options, cancel)?, artifact_digest(artifacts)))
+}
+
+/// A POM by content, a plugin jar (whose descriptor gives the goals) by length and mtime, a
+/// missing file or a folder as such.
+fn artifact_digest(artifacts: &[PathBuf]) -> String {
+    hash_contents(artifacts, |file| match std::fs::metadata(file) {
+        Err(_) => b"missing".to_vec(),
+        Ok(m) if m.is_dir() => b"folder".to_vec(),
+        Ok(_) if file.extension() == Some("pom".as_ref()) => {
+            [b"pom ".as_slice(), &std::fs::read(file).unwrap_or_default()].concat()
+        }
+        Ok(m) => format!("file {} {:?}", m.len(), m.modified().ok()).into_bytes(),
+    })
+}
+
+/// Adds the artifacts a Maven run resolved from the repository to `out`: those of `deps` outside
+/// that run's `reactor` (`group:artifact:version`). `None` for a conflict or cycle, whose
+/// losing subtree the tree doesn't show.
+fn external_artifacts(
+    deps: &[MavenDependency],
+    reactor: &HashSet<String>,
+    out: &mut BTreeSet<(String, String, String)>,
+) -> Option<()> {
+    for d in deps {
+        match d.omitted {
+            Some(maven::Omission::Duplicate) => continue,
+            Some(_) => return None,
+            None => {}
+        }
+        let version = d.version.as_deref()?;
+        if !reactor.contains(&format!("{}:{}:{version}", d.group_id, d.artifact_id)) {
+            out.insert((d.group_id.clone(), d.artifact_id.clone(), version.to_owned()));
+        }
+        external_artifacts(&d.children, reactor, out)?;
+    }
+    Some(())
+}
+
+/// The repository files a complete sync's model came from: the POMs of the `external` artifacts
+/// with their parent chains and imported BOMs, the files their profiles check in the folders
+/// Maven ran in (`run_dirs`), and the jars of the `plugins`. `None` when they don't decide the
+/// model alone: a POM that is missing, unidentified or [`activation_files`] can't verify, or a
+/// plugin without a fixed release version (Maven fills one in, or picks the newest snapshot jar).
+fn repository_inputs<'a>(
+    repo: Option<&Path>,
+    external: &BTreeSet<(String, String, String)>,
+    plugins: impl IntoIterator<Item = &'a MavenPlugin>,
+    run_dirs: &[PathBuf],
+    effective: &[String],
+    user_properties: &HashSet<String>,
+) -> Option<Vec<PathBuf>> {
+    let repo = repo?;
+    let mut files = Vec::new();
+    for plugin in plugins {
+        let version = plugin.version.as_deref().filter(|v| !v.ends_with("-SNAPSHOT") && !dynamic_version(v))?;
+        let mut jar = repo.to_path_buf();
+        jar.extend(plugin.group_id.split('.'));
+        jar.extend([plugin.artifact_id.as_str(), version]);
+        jar.push(format!("{}-{version}.jar", plugin.artifact_id));
+        // Without it Maven's descriptor (and the model's goals) come from another jar there.
+        if !jar.is_file() {
+            return None;
+        }
+        files.push(jar);
+    }
+    let poms = maven::repository_poms(repo, external.iter().map(|(g, a, v)| (g.as_str(), a.as_str(), v.as_str())))?;
+    let texts: Vec<String> = poms.iter().map(std::fs::read_to_string).collect::<Result<_, _>>().ok()?;
+    let docs: Vec<roxmltree::Document> =
+        texts.iter().map(|t| roxmltree::Document::parse(t)).collect::<Result<_, _>>().ok()?;
+    let effective: Vec<roxmltree::Document> =
+        effective.iter().map(|t| roxmltree::Document::parse(t)).collect::<Result<_, _>>().ok()?;
+    if relocated(repo, docs.iter().chain(&effective), external) {
+        return None;
+    }
+    if !docs.iter().all(|doc| imports_fixed(doc, &docs, user_properties)) {
+        return None;
+    }
+    for doc in &docs {
+        for file in activation_files(doc)? {
+            match Path::new(&file).is_absolute() {
+                true => files.push(PathBuf::from(file)),
+                false => files.extend(run_dirs.iter().map(|dir| dir.join(&file))),
+            }
+        }
+    }
+    files.extend(poms);
+    files.sort();
+    files.dedup();
+    Some(files)
+}
+
+/// Whether the BOMs `pom` and its parents (among `poms`) import are named without a property
+/// that the profiles turned on or a child overriding it decide, which the resolver doesn't
+/// follow: each one is defined once in the chain, outside profiles, down to plain text.
+fn imports_fixed(pom: &roxmltree::Document, poms: &[roxmltree::Document], user_properties: &HashSet<String>) -> bool {
+    let child = |n: roxmltree::Node, name: &str| {
+        n.children().find(|c| c.has_tag_name(name)).and_then(|c| c.text()).map(str::trim).unwrap_or_default().to_owned()
+    };
+    let coordinates = |doc: &roxmltree::Document| {
+        let root = doc.root_element();
+        let parent = root.children().find(|c| c.has_tag_name("parent"));
+        let inherited =
+            |name: &str| Some(child(root, name)).filter(|v| !v.is_empty()).or_else(|| parent.map(|p| child(p, name)));
+        (inherited("groupId").unwrap_or_default(), child(root, "artifactId"), inherited("version").unwrap_or_default())
+    };
+    let mut chain = vec![pom];
+    while let Some(parent) = chain.last().unwrap().root_element().children().find(|c| c.has_tag_name("parent")) {
+        let wanted = (child(parent, "groupId"), child(parent, "artifactId"), child(parent, "version"));
+        match poms.iter().find(|doc| coordinates(doc) == wanted) {
+            Some(doc) if chain.len() <= maven::MAX_PARENT_DEPTH => chain.push(doc),
+            _ => return false,
+        }
+    }
+    // Maven interpolates a parent's import with the child's own coordinates.
+    let (group, _, version) = coordinates(pom);
+    let builtin_fixed = |doc: &roxmltree::Document, name: &str| {
+        let (g, a, v) = coordinates(doc);
+        match name.strip_prefix("project.").or_else(|| name.strip_prefix("pom.")).unwrap_or(name) {
+            "groupId" => g == group,
+            "version" => v == version,
+            "artifactId" => std::ptr::eq(doc, pom) || a.is_empty(),
+            _ => !name.starts_with("project.") && !name.starts_with("pom.") && !name.starts_with("parent."),
+        }
+    };
+    let mut definitions: HashMap<&str, Vec<(&str, bool)>> = HashMap::new();
+    for n in chain.iter().flat_map(|doc| doc.descendants()) {
+        if n.is_element() && n.parent_element().is_some_and(|p| p.has_tag_name("properties")) {
+            let in_profile = n.ancestors().any(|a| a.has_tag_name("profile"));
+            definitions.entry(n.tag_name().name()).or_default().push((n.text().unwrap_or_default(), in_profile));
+        }
+    }
+    fn names(text: &str) -> impl Iterator<Item = &str> {
+        text.split("${").skip(1).filter_map(|rest| rest.split_once('}').map(|(name, _)| name))
+    }
+    // Every name an import's coordinates reach, through the properties defining them.
+    for doc in &chain {
+        let imports = doc.descendants().filter(|n| {
+            n.has_tag_name("dependency")
+                && n.children().any(|c| c.has_tag_name("scope") && c.text().map(str::trim) == Some("import"))
+        });
+        let mut pending: Vec<&str> =
+            imports.flat_map(|i| i.children().filter_map(|c| c.text()).flat_map(names).collect::<Vec<_>>()).collect();
+        let mut seen = HashSet::new();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name) {
+                continue;
+            }
+            // A property set on the command line may override the POM's own.
+            if user_properties.contains(name) {
+                return false;
+            }
+            match definitions.get(name).map(Vec::as_slice) {
+                Some([(value, false)]) => pending.extend(names(value)),
+                Some(_) => return false,
+                None if !std::ptr::eq(*doc, pom) && !builtin_fixed(doc, name) => return false,
+                None => {}
+            }
+        }
+    }
+    true
+}
+
+/// The names of the user and system properties a sync sets (`-Dname=value`) in the IDE's Maven
+/// options, the JVM option variables, and `.mvn/maven.config` and `jvm.config` of the folders
+/// Maven runs in.
+fn user_properties(options: &SyncOptions, run_dirs: &[PathBuf]) -> HashSet<String> {
+    let mut args: Vec<String> = options.maven_options.clone();
+    for key in ["MAVEN_OPTS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"] {
+        let value = options.env.get(key).cloned().or_else(|| std::env::var(key).ok()).unwrap_or_default();
+        args.extend(value.split_whitespace().map(str::to_owned));
+    }
+    let mut names = HashSet::new();
+    for dir in run_dirs {
+        let config = maven::MavenConfig::file(dir);
+        names.extend(maven::MavenConfig::read(&config).property_names().map(str::to_owned));
+        let jvm = std::fs::read_to_string(config.with_file_name("jvm.config")).unwrap_or_default();
+        args.extend(jvm.split_whitespace().map(str::to_owned));
+    }
+    names.extend(
+        args.iter()
+            .filter_map(|arg| arg.strip_prefix("-D"))
+            .map(|p| p.split_once('=').map_or(p, |(name, _)| name).to_owned()),
+    );
+    names
+}
+
+/// Whether a dependency the `poms` declare may have resolved through a relocation: the tree shows
+/// the artifact it moved to, so the relocating POM isn't among the files recorded. Checks every
+/// version of the declared artifact in `repo` other than one `resolved` shows.
+fn relocated<'a, 'i: 'a>(
+    repo: &Path,
+    poms: impl IntoIterator<Item = &'a roxmltree::Document<'i>>,
+    resolved: &BTreeSet<(String, String, String)>,
+) -> bool {
+    let mut checked = HashSet::new();
+    for doc in poms {
+        let root = doc.root_element();
+        let group = root
+            .children()
+            .find(|c| c.has_tag_name("groupId"))
+            .or_else(|| {
+                root.children().find(|c| c.has_tag_name("parent"))?.children().find(|c| c.has_tag_name("groupId"))
+            })
+            .and_then(|n| n.text())
+            .unwrap_or_default()
+            .trim();
+        let declared = doc.descendants().filter(|n| {
+            n.has_tag_name("dependency")
+                && n.parent_element().is_some_and(|p| p.has_tag_name("dependencies"))
+                && !n.ancestors().any(|a| a.has_tag_name("dependencyManagement") || a.has_tag_name("build"))
+        });
+        for dep in declared {
+            let field = |name: &str| {
+                dep.children()
+                    .find(|c| c.has_tag_name(name))
+                    .and_then(|c| c.text())
+                    .map(|t| t.trim().replace("${project.groupId}", group).replace("${pom.groupId}", group))
+            };
+            let (Some(g), Some(a)) = (field("groupId"), field("artifactId")) else { continue };
+            // shortcut: other properties in a declared coordinate are not followed; a relocation
+            // behind one goes unseen.
+            if g.contains("${") || a.contains("${") || !checked.insert((g.clone(), a.clone())) {
+                continue;
+            }
+            let dir = g.split('.').fold(repo.to_path_buf(), |dir, part| dir.join(part)).join(&a);
+            let Ok(versions) = std::fs::read_dir(&dir) else { continue };
+            for version in versions.flatten() {
+                let v = version.file_name().to_string_lossy().into_owned();
+                if resolved.contains(&(g.clone(), a.clone(), v.clone())) {
+                    continue;
+                }
+                let moved = std::fs::read_to_string(version.path().join(format!("{a}-{v}.pom"))).is_ok_and(|text| {
+                    roxmltree::Document::parse(&text).is_ok_and(|pom| {
+                        pom.descendants().any(|n| {
+                            n.has_tag_name("relocation")
+                                && n.parent_element().is_some_and(|p| p.has_tag_name("distributionManagement"))
+                        })
+                    })
+                });
+                if moved {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// A version range (`[1.0,2.0)`, `[1.5]`), `LATEST` or `RELEASE`: resolved against what the
+/// repository holds.
+fn dynamic_version(value: &str) -> bool {
+    (value.starts_with(['[', '(']) && value.ends_with([']', ')']) && (value.contains(',') || value.starts_with('[')))
+        || value == "LATEST"
+        || value == "RELEASE"
+}
+
+/// Whether a POM declares a [`dynamic_version`] (or with `snapshots`, a SNAPSHOT) as a version or
+/// property outside its build, which takes no part in resolving it as a dependency.
+fn declares_dynamic_version(doc: &roxmltree::Document, snapshots: bool) -> bool {
+    doc.descendants().filter(|n| n.is_element()).any(|n| {
+        let value = n.text().map(str::trim).unwrap_or_default();
+        let versioned = n.has_tag_name("version") || n.parent_element().is_some_and(|p| p.has_tag_name("properties"));
+        // A property can hold part of a range another value puts together: `${lower}${upper}`.
+        let range_part = n.parent_element().is_some_and(|p| p.has_tag_name("properties"))
+            && ((value.starts_with(['[', '(']) && !value.contains(char::is_whitespace))
+                || ((value.starts_with(['[', '(']) || value.ends_with([']', ')'])) && value.contains(',')));
+        versioned
+            && !n.ancestors().any(|a| a.has_tag_name("build") || a.has_tag_name("reporting"))
+            && (dynamic_version(value) || range_part || (snapshots && value.ends_with("-SNAPSHOT")))
+    })
+}
+
+/// The files whose presence turns on profiles of a repository POM, when nothing else can make
+/// it resolve differently: no relocation, no [`declares_dynamic_version`], no profile activated by
+/// the OS version or by a file named with a property, and no BOM imported by a profile that
+/// depends on a condition. Profiles activated by the JDK, the OS or a property follow the JDK
+/// files and the environment the inputs hash. Maven checks a relative activation file of a
+/// repository POM against the folder it runs in; one under `${basedir}` never matches there.
+fn activation_files(doc: &roxmltree::Document) -> Option<Vec<String>> {
+    if declares_dynamic_version(doc, true) {
+        return None;
+    }
+    let mut files = Vec::new();
+    for n in doc.descendants().filter(|n| n.is_element()) {
+        let value = n.text().map(str::trim).unwrap_or_default();
+        let in_activation = n.ancestors().any(|a| a.has_tag_name("activation"));
+        let parent = n.parent_element();
+        if in_activation && parent.is_some_and(|p| p.has_tag_name("file")) {
+            if value.contains("${basedir}") || value.contains("${project.basedir}") {
+                continue;
+            }
+            if value.contains("${") {
+                return None;
+            }
+            files.push(value.to_owned());
+        }
+        // A moved artifact, not the shade plugin's `<relocations>`.
+        let conditional_import = n.has_tag_name("scope")
+            && value == "import"
+            && n.ancestors().filter(|a| a.has_tag_name("profile")).any(|profile| {
+                profile.children().filter(|c| c.has_tag_name("activation")).any(|activation| {
+                    activation.children().any(|c| c.is_element() && !c.has_tag_name("activeByDefault"))
+                })
+            });
+        if (n.has_tag_name("relocation") && parent.is_some_and(|p| p.has_tag_name("distributionManagement")))
+            || (in_activation && n.has_tag_name("version") && parent.is_some_and(|p| p.has_tag_name("os")))
+            || (in_activation && n.has_tag_name("name") && value == "os.version")
+            || conditional_import
+        {
+            return None;
+        }
+    }
+    Some(files)
 }
 
 /// The user and global settings files `-s` and `-gs` name, as given.
+/// Whether an (effective) POM declares a build extension: a plugin with `<extensions>` other
+/// than `false`, or `<build><extensions>`. True when it doesn't parse.
+fn declares_extension(text: &str) -> bool {
+    let Ok(doc) = roxmltree::Document::parse(text) else { return true };
+    doc.descendants().any(|n| match n.parent_element() {
+        Some(p) if n.has_tag_name("extensions") && p.has_tag_name("plugin") => n.text().map(str::trim) != Some("false"),
+        Some(p) if n.has_tag_name("extension") => p.has_tag_name("extensions"),
+        _ => false,
+    })
+}
+
+/// Whether `dir` holds a jar, looking `depth` folders deep.
+fn has_jar(dir: &Path, depth: usize) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| {
+        let path = entry.path();
+        path.extension() == Some("jar".as_ref()) || (depth > 1 && path.is_dir() && has_jar(&path, depth - 1))
+    })
+}
+
 fn settings_args(args: &[String]) -> impl Iterator<Item = &str> {
     args.iter().enumerate().filter_map(|(i, arg)| match arg.as_str() {
         "-s" | "--settings" | "-gs" | "--global-settings" => args.get(i + 1).map(String::as_str),
@@ -535,6 +958,10 @@ fn activates_by_condition(file: &Path) -> bool {
     }
     let Some(text) = crate::xml::read_text(file) else { return true };
     let Ok(doc) = roxmltree::Document::parse(&text) else { return true };
+    profile_activates_by_condition(&doc)
+}
+
+fn profile_activates_by_condition(doc: &roxmltree::Document) -> bool {
     doc.descendants().filter(|n| n.has_tag_name("activation")).any(|activation| {
         activation.parent().is_some_and(|p| p.has_tag_name("profile"))
             && activation.children().any(|c| c.is_element() && !c.has_tag_name("activeByDefault"))
@@ -562,6 +989,7 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error.clone();
     model.sync_inputs = cache.inputs.clone();
+    model.sync_artifacts = cache.artifacts.clone();
     // Keep an older cache usable, but include it in the next workspace reload until options are hashed.
     model.untracked_inputs |= cache.option_hash.is_none();
     let files = maven::build_files(root, model);
@@ -819,8 +1247,17 @@ pub fn sync_maven_skipping(
         option_hash: Some(hash_files(&model.option_files)),
         ..MavenCache::default()
     };
-    // Before Maven starts: a file changed while it runs then differs from what is recorded.
+    // Before Maven starts: a file changed while it runs then differs from what is recorded. The
+    // repository files are known only from a sync's result, so the last sync's are taken: the
+    // result is verified when this one reads the same files, unchanged meanwhile.
     let inputs = inputs_hash(root, &model.projects, options, cancel);
+    let previous = read_cache::<MavenCache>(cache_dir, MAVEN_CACHE)
+        .filter(|c| c.version == MAVEN_CACHE_VERSION)
+        .map(|c| c.artifacts)
+        .unwrap_or_default();
+    let before = artifact_digest(&previous);
+    let mut external = BTreeSet::new();
+    let mut effective_texts = Vec::new();
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
@@ -830,6 +1267,7 @@ pub fn sync_maven_skipping(
     // Where the build resolves its jars, and therefore where the plugin goals are read from.
     let repo = maven::local_repository_for(&options.maven_options);
     let mut errors: Vec<String> = Vec::new();
+    let run_dirs: Vec<PathBuf> = model.projects.iter().filter(|p| !p.aggregated).map(|p| root.join(&p.dir)).collect();
     for (n, top) in model.projects.iter().filter(|p| !p.aggregated).enumerate() {
         let effective = cache_dir.join(format!("effective-pom-{n}.xml"));
         let _ = std::fs::remove_file(&effective);
@@ -866,18 +1304,19 @@ pub fn sync_maven_skipping(
                 });
             }
         })?;
-        let effective_projects = std::fs::read_to_string(&effective)
-            .map(|t| maven::parse_effective_pom_in(&t, repo.as_deref()))
-            .unwrap_or_default();
+        let effective_text = std::fs::read_to_string(&effective).unwrap_or_default();
+        effective_texts.push(effective_text.clone());
+        let effective_projects = maven::parse_effective_pom_in(&effective_text, repo.as_deref());
+        // A build extension can change the model; Maven fills in a plugin version without one
+        // from the repository's metadata.
+        complete &= !declares_extension(&effective_text) && !out.text.contains("plugin.version' for");
         let trees = maven::parse_dependency_tree(&out.text);
         let reactor = maven::reactor_projects(&model, top);
         let coordinates: HashSet<String> =
             reactor.iter().map(|p| format!("{}:{}:{}", p.group_id, p.artifact_id, p.version)).collect();
         // A version range, `LATEST` or `RELEASE` resolves against what the repository holds now.
-        let dynamic = |v: &str| v.starts_with(['[', '(']) || v == "LATEST" || v == "RELEASE";
-        complete &= !effective_projects
-            .iter()
-            .any(|(_, _, deps)| deps.iter().any(|d| d.version.as_deref().is_some_and(dynamic)));
+        complete &= roxmltree::Document::parse(&effective_text).is_ok_and(|doc| !declares_dynamic_version(&doc, false));
+        complete &= trees.iter().all(|(_, tree)| external_artifacts(tree, &coordinates, &mut external).is_some());
         complete &= reactor.iter().all(|p| {
             effective_projects.iter().any(|(key, ..)| *key == p.key()) && trees.iter().any(|(key, _)| *key == p.key())
         }) && !trees.iter().any(|(_, tree)| resolves_snapshot(tree, &coordinates));
@@ -902,7 +1341,23 @@ pub fn sync_maven_skipping(
     // A build file edited while Maven ran: what it read is not what was hashed.
     let unchanged = cache.hash == hash_files(&build_files)
         && cache.option_hash.as_ref().is_some_and(|hash| *hash == hash_files(&model.option_files));
-    cache.inputs = inputs.filter(|_| complete && unchanged && cache.error.is_none());
+    if complete
+        && unchanged
+        && cache.error.is_none()
+        && let Some(artifacts) = repository_inputs(
+            repo.as_deref(),
+            &external,
+            cache.projects.iter().flat_map(|p| &p.plugins),
+            &run_dirs,
+            &effective_texts,
+            &user_properties(options, &run_dirs),
+        )
+    {
+        if artifacts == previous && artifact_digest(&artifacts) == before {
+            cache.inputs = inputs.map(|inputs| format!("{inputs}-{before}"));
+        }
+        cache.artifacts = artifacts;
+    }
     write_cache(cache_dir, MAVEN_CACHE, &cache)
 }
 
@@ -1624,8 +2079,302 @@ printf '@openidea-model\t%s\n' '{app}'
         options.env.insert("MAVEN_OPTS".into(), "-Duser.home=/work/home".into());
         assert_eq!(inputs(&options), None, "MAVEN_OPTS may move the user home");
         options.env.remove("MAVEN_OPTS");
+        std::fs::write(root.join(".mvn/extensions.xml"), "<extensions/>").unwrap();
+        assert_eq!(inputs(&options), None, "a core extension");
+        std::fs::remove_file(root.join(".mvn/extensions.xml")).unwrap();
+        assert!(inputs(&options).is_some());
+        // A project launcher script other than Maven's wrapper.
+        std::fs::write(root.join("mvnw"), "#!/bin/sh\nexec mvn \"-Dlib.version=$(cat .mvn/lib)\" \"$@\"\n").unwrap();
+        let wrapped = maven::load_with_repo(&root, None);
+        let wrapped_inputs = || inputs_hash(&root, &wrapped.projects, &options, &CancellationToken::new());
+        assert_eq!(wrapped_inputs(), None, "a script of the project's");
+        std::fs::write(root.join("mvnw"), "#!/bin/sh\n# Apache Maven Wrapper startup batch script, version 3.3.2\n")
+            .unwrap();
+        assert!(wrapped_inputs().is_some());
+        std::fs::remove_file(root.join("mvnw")).unwrap();
+        // Chosen as the Maven home: the same.
+        std::fs::create_dir_all(root.join("tools/bin")).unwrap();
+        std::fs::write(root.join("tools/bin/mvn"), "#!/bin/sh\nexec mvn \"$@\"\n").unwrap();
+        let home = SyncOptions {
+            maven_command: Some(root.join("tools/bin/mvn").to_string_lossy().into_owned()),
+            ..options.clone()
+        };
+        assert_eq!(inputs(&home), None, "a Maven home of the project's");
+        std::fs::create_dir_all(root.join("tools/boot")).unwrap();
+        assert_eq!(inputs(&home), None, "a folder named boot");
+        std::fs::write(root.join("tools/boot/plexus-classworlds-2.8.0.jar"), "").unwrap();
+        assert!(inputs(&home).is_some(), "a distribution");
         options.env.insert("MAVEN_ARGS".into(), "-s /work/custom.xml".into());
         assert_eq!(inputs(&options), None, "MAVEN_ARGS may name a settings file");
+    }
+
+    #[test]
+    fn user_properties_read_every_way_maven_config_sets_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".mvn")).unwrap();
+        std::fs::write(tmp.path().join(".mvn/maven.config"), "-Da=1\n--define=b=2\n-D\nc=3\n").unwrap();
+        std::fs::write(tmp.path().join(".mvn/jvm.config"), "-Dd=4\n").unwrap();
+        let options = SyncOptions { maven_options: vec!["-De=5".into()], ..Default::default() };
+        let names = user_properties(&options, &[tmp.path().to_path_buf()]);
+        for name in ["a", "b", "c", "d", "e"] {
+            assert!(names.contains(name), "{name} in {names:?}");
+        }
+    }
+
+    /// Installs `group:artifact:version` in `repo` with `body` in its POM, as an earlier install did.
+    fn released_pom(repo: &Path, group: &str, artifact: &str, version: &str, body: &str) -> PathBuf {
+        let dir = repo.join(group.replace('.', "/")).join(artifact).join(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pom = dir.join(format!("{artifact}-{version}.pom"));
+        std::fs::write(
+            &pom,
+            format!("<project><groupId>{group}</groupId><artifactId>{artifact}</artifactId><version>{version}</version>{body}</project>"),
+        )
+        .unwrap();
+        let earlier = SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&pom).unwrap().set_modified(earlier).unwrap();
+        pom
+    }
+
+    #[test]
+    fn repository_inputs_follow_the_poms_a_sync_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let app = tmp.path().join("app");
+        let dep = |artifact: &str, version: &str, omitted: Option<maven::Omission>| MavenDependency {
+            group_id: "g".into(),
+            artifact_id: artifact.into(),
+            version: Some(version.into()),
+            omitted,
+            ..Default::default()
+        };
+        let user = std::cell::RefCell::new(HashSet::new());
+        let inputs = |deps: Vec<MavenDependency>, plugins: Vec<MavenPlugin>| {
+            let mut external = BTreeSet::new();
+            external_artifacts(&deps, &HashSet::from(["g:app:1".to_owned()]), &mut external)?;
+            repository_inputs(Some(&repo), &external, &plugins, std::slice::from_ref(&app), &[], &user.borrow())
+        };
+        let parent = released_pom(&repo, "g", "parent", "1", "");
+        let bom = released_pom(&repo, "g", "bom", "1", "");
+        let lib = released_pom(
+            &repo,
+            "g",
+            "lib",
+            "1",
+            "<parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version></parent>\
+             <dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>bom</artifactId>\
+             <version>1</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>",
+        );
+        let files =
+            inputs(vec![dep("lib", "1", None), dep("lib", "1", Some(maven::Omission::Duplicate))], vec![]).unwrap();
+        assert_eq!(files, [bom, lib, parent], "the POM, its parent and its BOM");
+        assert!(inputs(vec![dep("app", "1", None)], vec![]).unwrap().is_empty(), "a reactor project");
+        assert_eq!(inputs(vec![dep("lib", "2", None)], vec![]), None, "not in the repository");
+        assert_eq!(inputs(vec![dep("lib", "1", Some(maven::Omission::Conflict))], vec![]), None, "a losing subtree");
+        let unfixed = |body: &str| {
+            released_pom(&repo, "g", "other", "1", body);
+            inputs(vec![dep("other", "1", None)], vec![])
+        };
+        assert!(unfixed("").is_some());
+        let declared = |version: &str| {
+            format!(
+                "<dependencies><dependency><groupId>g</groupId><artifactId>x</artifactId><version>{version}</version></dependency></dependencies>"
+            )
+        };
+        assert_eq!(unfixed(&declared("[1.0,2.0)")), None, "a version range");
+        assert_eq!(unfixed(&declared("[1.0, 2.0)")), None, "a range with a space");
+        assert_eq!(unfixed(&declared("[1.5]")), None, "a pinned range");
+        assert_eq!(unfixed(&declared("LATEST")), None);
+        assert_eq!(unfixed(&declared("1-SNAPSHOT")), None);
+        assert_eq!(unfixed("<properties><x.version>(,2]</x.version></properties>"), None, "a range in a property");
+        assert!(unfixed("<properties><x.desc>(requires Java 8)</x.desc></properties>").is_some(), "not a range");
+        assert_eq!(
+            unfixed("<distributionManagement><relocation><groupId>h</groupId></relocation></distributionManagement>"),
+            None
+        );
+        let build = |inner: &str| {
+            format!("<build><plugins><plugin><configuration>{inner}</configuration></plugin></plugins></build>")
+        };
+        assert!(unfixed(&build("<relocations><relocation/></relocations>")).is_some(), "shading");
+        assert!(unfixed(&build("<version>[3.6,)</version>")).is_some(), "a build rule");
+        let profile = |activation: &str, inner: &str| {
+            format!("<profiles><profile><activation>{activation}</activation>{inner}</profile></profiles>")
+        };
+        assert!(unfixed(&profile("<jdk>17</jdk>", "")).is_some());
+        let checked = unfixed(&profile("<file><exists>src/profile.x</exists></file>", "")).unwrap();
+        assert!(checked.contains(&app.join("src/profile.x")), "relative to the folder Maven runs in");
+        assert!(
+            unfixed(&profile("<file><exists>${basedir}/x</exists></file>", "")).is_some_and(|f| f.len() == 1),
+            "never there"
+        );
+        assert_eq!(unfixed(&profile("<file><exists>${env.HOME}/x</exists></file>", "")), None);
+        assert_eq!(unfixed(&profile("<os><version>14</version></os>", "")), None);
+        let import = "<dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>bom</artifactId>\
+                      <version>1</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>";
+        assert_eq!(unfixed(&profile("<jdk>17</jdk>", import)), None, "a BOM a condition imports");
+        let by_property = import.replace("<version>1</version>", "<version>${bom.version}</version>");
+        assert_eq!(
+            unfixed(&format!(
+                "<properties><bom.version>1</bom.version></properties>{}{by_property}",
+                profile("<jdk>17</jdk>", "<properties><bom.version>2</bom.version></properties>")
+            )),
+            None,
+            "a BOM a condition picks"
+        );
+        released_pom(
+            &repo,
+            "g",
+            "bomparent",
+            "1",
+            &format!("<properties><bom.version>1</bom.version></properties>{by_property}"),
+        );
+        let child = "<parent><groupId>g</groupId><artifactId>bomparent</artifactId><version>1</version></parent>";
+        assert_eq!(
+            unfixed(&format!("{child}<properties><bom.version>2</bom.version></properties>")),
+            None,
+            "a child overriding the BOM its parent imports"
+        );
+        assert!(unfixed(child).is_some());
+        let own_version = import.replace("<version>1</version>", "<version>${project.version}</version>");
+        released_pom(&repo, "g", "versionparent", "0", &own_version);
+        // The resolver reads bom:0 where Maven reads bom:1.
+        released_pom(&repo, "g", "bom", "0", "");
+        released_pom(&repo, "g", "versionparent", "1", &own_version);
+        assert_eq!(
+            unfixed("<parent><groupId>g</groupId><artifactId>versionparent</artifactId><version>0</version></parent>"),
+            None,
+            "a parent importing the BOM of its child's version"
+        );
+        assert!(
+            unfixed("<parent><groupId>g</groupId><artifactId>versionparent</artifactId><version>1</version></parent>")
+                .is_some()
+        );
+        let through = format!("<properties><bom.version>${{project.version}}</bom.version></properties>{by_property}");
+        released_pom(&repo, "g", "throughparent", "0", &through);
+        released_pom(&repo, "g", "throughparent", "1", &through);
+        let through_child = |v: &str| {
+            format!("<parent><groupId>g</groupId><artifactId>throughparent</artifactId><version>{v}</version></parent>")
+        };
+        assert_eq!(unfixed(&through_child("0")), None, "the child's version through a property");
+        assert!(unfixed(&through_child("1")).is_some());
+        user.borrow_mut().insert("bom.version".to_owned());
+        assert_eq!(unfixed(&through_child("1")), None, "a property the command line sets");
+        user.borrow_mut().clear();
+        // The tree shows where a relocation led; the declared artifact's POM moved it there.
+        released_pom(
+            &repo,
+            "old",
+            "lib",
+            "1",
+            "<distributionManagement><relocation><groupId>g</groupId><artifactId>lib</artifactId></relocation></distributionManagement>",
+        );
+        let declaring = |group: &str| {
+            format!(
+                "<dependencies><dependency><groupId>{group}</groupId><artifactId>lib</artifactId></dependency></dependencies>"
+            )
+        };
+        assert_eq!(unfixed(&declaring("old")), None, "a relocated dependency");
+        assert!(unfixed(&declaring("${project.groupId}")).is_some(), "the version it resolved to");
+        assert_eq!(
+            unfixed("<properties><lower>[1.0,</lower><upper>2.0)</upper></properties>"),
+            None,
+            "a range put together"
+        );
+        // A parent chain longer than the model follows.
+        for depth in 0..12 {
+            let parent = format!(
+                "<parent><groupId>g</groupId><artifactId>p{}</artifactId><version>1</version></parent>",
+                depth + 1
+            );
+            released_pom(&repo, "g", &format!("p{depth}"), "1", if depth < 11 { &parent } else { "" });
+        }
+        assert_eq!(inputs(vec![dep("p0", "1", None)], vec![]), None, "a deep parent chain");
+        let deep_bom = import.replace("<artifactId>bom</artifactId>", "<artifactId>p0</artifactId>");
+        assert_eq!(unfixed(&deep_bom), None, "a BOM's deep parent chain");
+        let plugin = |version: Option<&str>| MavenPlugin {
+            group_id: "org.example".into(),
+            artifact_id: "tool".into(),
+            version: version.map(Into::into),
+            prefix: "tool".into(),
+            goals: vec![],
+        };
+        let jar = repo.join("org/example/tool/1/tool-1.jar");
+        assert_eq!(inputs(vec![], vec![plugin(Some("1"))]), None, "Maven would read another jar there");
+        std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        std::fs::write(&jar, "").unwrap();
+        let files = inputs(vec![], vec![plugin(Some("1"))]).unwrap();
+        assert_eq!(files, std::slice::from_ref(&jar));
+        assert_eq!(inputs(vec![], vec![plugin(None)]), None, "a plugin version Maven fills in");
+        assert_eq!(inputs(vec![], vec![plugin(Some("1-SNAPSHOT"))]), None, "the newest snapshot jar");
+        // Removing it, or installing an empty file where one was missing, changes the digest.
+        let before = artifact_digest(&files);
+        std::fs::remove_file(&jar).unwrap();
+        let missing = artifact_digest(&files);
+        assert_ne!(missing, before);
+        std::fs::write(&jar, "x").unwrap();
+        assert_ne!(artifact_digest(&files), missing);
+    }
+
+    #[test]
+    fn a_sync_is_verified_when_it_reads_what_the_last_one_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        let cache_dir = tmp.path().join("cache");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>",
+        )
+        .unwrap();
+        let launcher = tmp.path().join("mvn");
+        std::fs::write(
+            &launcher,
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in -Doutput=*) printf '<project><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>' > \"${a#-Doutput=}\";; esac; done\n\
+             printf '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---\\n[INFO] g:a:jar:1\\n[INFO] \\\\- g:lib:jar:1:compile\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let repo = tmp.path().join("repo");
+        released_pom(&repo, "g", "lib", "1", "");
+        let options = SyncOptions {
+            maven_command: Some(launcher.to_string_lossy().into_owned()),
+            maven_options: vec![format!("-Dmaven.repo.local={}", repo.display())],
+            ..Default::default()
+        };
+        let verified = || {
+            sync_maven(&root, &cache_dir, &options, &CancellationToken::new(), &|_| {}).unwrap();
+            read_cache::<MavenCache>(&cache_dir, MAVEN_CACHE).unwrap().inputs.is_some()
+        };
+        assert!(!verified(), "the first sync has no earlier one to compare with");
+        assert!(verified());
+        assert!(verified());
+        // Installed again after that sync: what it recorded no longer holds.
+        let model = maven::load_with_repo(&root, None);
+        let holds = || {
+            let cache = read_cache::<MavenCache>(&cache_dir, MAVEN_CACHE).unwrap();
+            cache.inputs
+                == verified_inputs(&root, &model.projects, &options, &cache.artifacts, &CancellationToken::new())
+        };
+        assert!(holds());
+        released_pom(&repo, "g", "lib", "1", "<description>again</description>");
+        assert!(!holds());
+        assert!(verified(), "a sync of the new POM after a verified one");
+        assert!(holds());
+    }
+
+    #[test]
+    fn a_build_extension_is_not_verified() {
+        let pom = |ext: &str| {
+            format!(
+                "<project><build><plugins><plugin><artifactId>x</artifactId>{ext}</plugin></plugins></build></project>"
+            )
+        };
+        assert!(declares_extension(&pom("<extensions>true</extensions>")));
+        assert!(declares_extension(&pom("<extensions>${ext}</extensions>")));
+        assert!(!declares_extension(&pom("<extensions>false</extensions>")));
+        assert!(!declares_extension(&pom("")));
+        assert!(declares_extension("<project>"));
     }
 
     #[test]
@@ -1676,17 +2425,25 @@ printf '@openidea-model\t%s\n' '{app}'
             std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
         script(tree, 0);
-        let options =
-            SyncOptions { maven_command: Some(launcher.to_string_lossy().into_owned()), ..Default::default() };
+        let repo = tmp.path().join("repo");
+        released_pom(&repo, "g", "lib", "1", "");
+        let options = SyncOptions {
+            maven_command: Some(launcher.to_string_lossy().into_owned()),
+            maven_options: vec![format!("-Dmaven.repo.local={}", repo.display())],
+            ..Default::default()
+        };
         let cancel = CancellationToken::new();
         let pom = root.join("pom.xml");
         let decl = "<?xml version=\"1.0\"?>\n";
         let plain = format!(
             "{decl}<project>\n  <groupId>g</groupId>\n  <artifactId>a</artifactId>\n  <version>1</version>\n</project>\n"
         );
+        // Twice: a sync is verified when it reads the repository files the one before it read.
         let sync = |text: &str| {
             std::fs::write(&pom, text).unwrap();
-            sync_maven(&root, &cache_dir, &options, &cancel, &|_| {}).unwrap();
+            for _ in 0..2 {
+                sync_maven(&root, &cache_dir, &options, &cancel, &|_| {}).unwrap();
+            }
         };
         let load = |text: &str| {
             std::fs::write(&pom, text).unwrap();
@@ -1835,6 +2592,7 @@ printf '@openidea-model\t%s\n' '{app}'
             option_hash: None,
             pom_hashes: Vec::new(),
             inputs: None,
+            artifacts: Vec::new(),
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
@@ -1889,6 +2647,7 @@ printf '@openidea-model\t%s\n' '{app}'
             option_hash: None,
             pom_hashes: Vec::new(),
             inputs: None,
+            artifacts: Vec::new(),
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
