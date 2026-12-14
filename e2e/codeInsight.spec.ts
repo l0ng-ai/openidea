@@ -924,28 +924,24 @@ async function openPreviewedIntentions(page: Page, viewport: { width: number; he
   return { popup, preview, row, caretLine };
 }
 
-/** What each painted frame shows from here on: the popup's box, its first row's top and whether the preview has text. */
+/** The boxes every frame is painted with from here on: the list's, its first row's and the preview's. */
 function watchFrames(popup: Locator) {
   return popup.evaluateHandle((element) => {
-    const seen: { left: number; width: number; top: number; height: number; row: number; filled: boolean }[] = [];
+    const seen: { list: string; preview: DOMRectReadOnly | null; text: string }[] = [];
     const row = element.querySelector('[role="option"]')!;
-    // An intersection observer reports the boxes the frame is painted with, after the popup was repositioned.
+    // An intersection observer reports painted boxes, after the popup was positioned.
     const sample = () => {
-      const filled = !!element.querySelector('[aria-label="Preview"]')?.textContent;
+      const preview = element.querySelector('[aria-label="Preview"]');
+      const text = preview?.textContent ?? "";
       const observer = new IntersectionObserver((entries) => {
         observer.disconnect();
-        const box = entries.find((entry) => entry.target === element)!.boundingClientRect;
-        seen.push({
-          left: Math.round(box.left),
-          width: Math.round(box.width),
-          top: Math.round(box.top),
-          height: Math.round(box.height),
-          row: Math.round(entries.find((entry) => entry.target === row)!.boundingClientRect.top),
-          filled,
-        });
+        const box = (target: Element | null) =>
+          entries.find((entry) => entry.target === target)?.boundingClientRect ?? null;
+        const { left, top, width, height } = box(element)!;
+        const list = [left, top, width, height, box(row)!.left, box(row)!.top].map(Math.round).join(" ");
+        seen.push({ list, preview: box(preview), text });
       });
-      observer.observe(element);
-      observer.observe(row);
+      for (const target of [element, row, preview]) if (target) observer.observe(target);
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
@@ -953,32 +949,25 @@ function watchFrames(popup: Locator) {
   });
 }
 
-const distinct = <T>(values: T[]) => [...new Set(values)];
-
-// Narrow enough for the preview to sit on the left of the list, where a resize also moves the popup.
-for (const [side, viewport] of [
-  ["below", { width: 1050, height: 900 }],
-  ["above", { width: 1050, height: 480 }],
-  ["below, stacked", { width: 640, height: 1100 }],
-  ["above, stacked", { width: 640, height: 480 }],
+for (const [layout, viewport] of [
+  ["below the caret", { width: 1400, height: 900 }],
+  ["below the caret, preview on the left", { width: 1050, height: 900 }],
+  ["above the caret", { width: 1400, height: 480 }],
+  ["below the caret, stacked", { width: 640, height: 1100 }],
+  ["above the caret, stacked", { width: 640, height: 480 }],
 ] as const) {
-  test(`moving the mouse over the intentions ${side} the caret keeps the rows in place and the preview filled`, async ({
-    workbench: page,
-  }) => {
+  test(`moving the mouse over the intentions never moves the list (${layout})`, async ({ workbench: page }) => {
     const { popup, preview, row, caretLine } = await openPreviewedIntentions(page, viewport);
-    const start = await watchFrames(popup);
-    await row("Leave it").hover();
-    await expect(preview).toContainText("No changes in this file");
-    const box = (await popup.boundingBox())!;
-    if (side.startsWith("above")) expect(box.y + box.height).toBeLessThanOrEqual(caretLine.y + caretLine.height + 8);
-    else expect(box.y).toBeGreaterThanOrEqual(caretLine.y + caretLine.height - 8);
+    const list = (await popup.boundingBox())!;
+    const above = layout.startsWith("above");
+    if (above) expect(list.y + list.height).toBeLessThanOrEqual(caretLine.y + caretLine.height + 8);
+    else expect(list.y).toBeGreaterThanOrEqual(caretLine.y + caretLine.height - 8);
 
-    const growing = await watchFrames(popup);
+    const watched = await watchFrames(popup);
+    await row("Leave it").hover();
+    await expect(preview).toHaveText("No changes in this file");
     await row("Expand the type").hover();
     await expect(preview).toContainText("Any,");
-    const steady = await watchFrames(popup);
-    await row("Leave it").hover();
-    await expect(preview).toContainText("No changes in this file");
     await row("Generate Requests for Controller").hover();
     await expect(preview).toHaveText("Preview isn't available for this action");
     await row("Use the qualified type").hover();
@@ -986,17 +975,64 @@ for (const [side, viewport] of [
     await row("Expand the type").hover();
     await expect(preview).toContainText("Any,");
 
-    // Opening and growing the panel may enlarge the popup, but not move the rows.
-    const opening = await start.evaluate((frames) => frames);
-    expect(distinct(opening.map((frame) => frame.row))).toHaveLength(1);
-    const grown = await growing.evaluate((frames) => frames);
-    expect(distinct(grown.map(({ left, width, row, filled }) => `${left} ${width} ${row} ${filled}`))).toHaveLength(1);
-    // From the tallest preview on nothing changes at all.
-    expect(distinct((await steady.evaluate((frames) => frames)).map((frame) => JSON.stringify(frame)))).toHaveLength(1);
-    expect(grown.every((frame) => frame.filled)).toBe(true);
+    const frames = await watched.evaluate((seen) =>
+      seen.map(({ list, preview, text }) => ({ list, preview: preview?.toJSON() as DOMRect | undefined, text })),
+    );
+    expect([...new Set(frames.map((frame) => frame.list))]).toHaveLength(1);
+    const opened = frames.findIndex((frame) => frame.preview);
+    for (const { preview: box, text } of frames.slice(opened)) {
+      expect(text).not.toBe("");
+      expect(box!.width).toBeCloseTo(frames[opened]!.preview!.width, 0);
+      expect(box!.height).toBeLessThanOrEqual(300);
+      expect(box!.left).toBeGreaterThanOrEqual(6);
+      expect(box!.right).toBeLessThanOrEqual(viewport.width - 6);
+      expect(box!.top).toBeGreaterThanOrEqual(6);
+      expect(box!.bottom).toBeLessThanOrEqual(viewport.height - 6);
+      if (layout.endsWith("stacked")) {
+        expect(box!.left).toBeCloseTo(list.x, 0);
+        expect(above ? list.y - box!.bottom : box!.top - list.y - list.height).toBeCloseTo(4, 0);
+      } else {
+        expect(above ? box!.bottom - list.y - list.height : box!.top - list.y).toBeCloseTo(0, 0);
+        const left = layout.endsWith("left");
+        expect(left ? list.x - box!.right : box!.left - list.x - list.width).toBeCloseTo(4, 0);
+      }
+    }
     expect(await ipcCalls(page, "lsp_resolve_code_action")).toHaveLength(3);
   });
 }
+
+test("the intention preview scrolls, and the space beside it belongs to the editor", async ({ workbench: page }) => {
+  const { popup, preview, row } = await openPreviewedIntentions(page, { width: 1400, height: 900 });
+  const list = (await popup.boundingBox())!;
+  await row("Expand the type").hover();
+  await expect(preview).toContainText("Any,");
+  const tall = (await preview.boundingBox())!;
+
+  // Across the gap: the row stays selected.
+  const current = (await row("Expand the type").boundingBox())!;
+  await page.mouse.move(tall.x + 100, current.y + current.height / 2, { steps: 20 });
+  await page.mouse.wheel(0, 60);
+  await expect.poll(() => preview.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect(row("Expand the type")).toHaveAttribute("aria-selected", "true");
+  await page.mouse.click(tall.x + 100, tall.y + 100);
+  await expect(popup).toBeVisible();
+
+  await row("Leave it").hover();
+  await expect(preview).toHaveText("No changes in this file");
+  const short = (await preview.boundingBox())!;
+  expect(short.height).toBeLessThan(60);
+  // Under the short preview, beside the list.
+  await page.mouse.click(short.x + 100, list.y + list.height - 10);
+  await expect(popup).toBeHidden();
+  await expect(page.locator(".cm-content").first()).toBeFocused();
+
+  await page.keyboard.press("Alt+Enter");
+  await row("Use the qualified type").hover();
+  await expect(preview).toContainText("com.acme.orders.Order");
+  await page.keyboard.press("Escape");
+  await expect(popup).toBeHidden();
+  await expect(page.locator(".cm-content").first()).toBeFocused();
+});
 
 test("diagnostics underline the range and ⌥⏎ applies the preferred quick fix", async ({ workbench: page }) => {
   const editor = await openSample(page);

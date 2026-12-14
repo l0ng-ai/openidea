@@ -41,6 +41,7 @@ import {
   type ListPopupItem,
   type ListPreview,
   type LspPopup,
+  type PopupPoint,
 } from "./popupStore";
 import { DOC_MIN_HEIGHT, DOC_MIN_WIDTH, loadDocSize, saveDocSize, useDocWindow } from "./docs";
 import { DocView, DomContent } from "./DocView";
@@ -54,6 +55,7 @@ import fieldsetStyles from "@/ui/DialogFieldset.module.css";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { useRowHeight } from "@/ui/density";
+import { screenInsets } from "@/ui/screenInsets";
 import { FilePreviewPopup } from "./FilePreviewPopup";
 
 export function BulbIcon({ fix }: { fix?: boolean }) {
@@ -75,49 +77,54 @@ const SLOW_PREVIEW_MS = 400;
 const neverChanges = () => () => {};
 const noSource = () => undefined;
 
-function SlowPreviewHint() {
-  const [slow, setSlow] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setSlow(true), SLOW_PREVIEW_MS);
-    return () => clearTimeout(timer);
-  }, []);
-  return (
-    slow && (
-      <div className={styles.previewLoading}>
-        <Spinner size={12} label={tx("Loading preview…")} />
-      </div>
-    )
-  );
-}
-
-/** `busy`: `preview` is still the previous row's, until the selected row's is ready. */
+/**
+ * A box of its own beside the list, so the list's size and place don't depend on it.
+ * `busy`: `preview` is still the previous row's, until the selected row's is ready.
+ */
 function ListPreviewPanel({
   preview,
   busy,
+  className,
   themeClasses,
+  style,
 }: {
   preview: ListPreview | null;
   busy: boolean;
+  className?: string;
   themeClasses?: string;
+  style: CSSProperties;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (ref.current) ref.current.scrollTop = 0;
-    // Never shorter than the tallest preview so far: the popup doesn't shrink between rows.
-    const content = contentRef.current;
-    if (content) content.style.setProperty("--tallest-preview", `${content.offsetHeight}px`);
   }, [preview]);
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setTimeout(() => setSlow(true), SLOW_PREVIEW_MS);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [busy]);
+  // Nothing to show yet: no empty box.
+  if (!preview && !slow) return null;
   return (
     <div
       ref={ref}
-      className={clsx(styles.previewPanel, themeClasses)}
+      className={clsx(styles.previewPanel, className)}
+      style={style}
       role="region"
       aria-label={tx("Preview")}
       aria-busy={busy || undefined}
     >
-      {busy && <SlowPreviewHint />}
-      <div ref={contentRef} className={styles.previewContent}>
+      {slow && (
+        <div className={clsx(styles.previewLoading, preview && styles.overPreview)}>
+          <Spinner size={12} label={tx("Loading preview…")} />
+        </div>
+      )}
+      {/* The editor theme sets `position`: not on the box placed beside the list. */}
+      <div className={clsx(styles.previewContent, themeClasses)}>
         {!preview ? null : preview.kind === "text" ? (
           <div className={styles.previewText}>{tx(preview.text)}</div>
         ) : (
@@ -139,11 +146,64 @@ function ListPreviewPanel({
   );
 }
 
-const LIST_PREVIEW_WIDTH = 420;
-const LIST_PREVIEW_MAX_HEIGHT = 300;
-const LIST_HEADER_HEIGHT = 28;
-const MAX_LIST_ROWS = 12;
+const PREVIEW_WIDTH = 420;
+const PREVIEW_MIN_WIDTH = 300;
+const PREVIEW_MAX_HEIGHT = 300;
+/** `--space-1` */
+const PREVIEW_GAP = 4;
 const MIN_SIDE_BY_SIDE_WIDTH = 660;
+const MAX_LIST_ROWS = 12;
+/** The popup's header, the space under its rows and its border. */
+const LIST_CHROME_HEIGHT = 34;
+/** `Popup`'s distance from its anchor and from the window's edges. */
+const ANCHOR_OFFSET = 4;
+const WINDOW_EDGE = 6;
+
+function usableWindow() {
+  const insets = screenInsets();
+  return {
+    width: window.innerWidth,
+    height: window.innerHeight,
+    left: insets.left + WINDOW_EDGE,
+    top: insets.top + WINDOW_EDGE,
+    right: window.innerWidth - insets.right - WINDOW_EDGE,
+    bottom: window.innerHeight - insets.bottom - WINDOW_EDGE,
+  };
+}
+
+/**
+ * Where a list popup and its preview go. Independent of the preview shown, so the list never moves:
+ * the side of the caret is chosen by the largest sizes both can get.
+ */
+function previewLayout(
+  win: ReturnType<typeof usableWindow>,
+  point: PopupPoint,
+  list: { width: number; height: number; maxHeight: number },
+) {
+  const x = Math.max(win.left, Math.min(point.x, win.right - list.width));
+  const y = Math.max(win.top, Math.min(point.y, win.bottom));
+  const roomRight = win.right - x - list.width - PREVIEW_GAP;
+  const roomLeft = x - win.left - PREVIEW_GAP;
+  const stacked = win.width <= MIN_SIDE_BY_SIDE_WIDTH || Math.max(roomRight, roomLeft) < PREVIEW_MIN_WIDTH;
+  const right = roomRight >= PREVIEW_WIDTH || roomRight >= roomLeft;
+  const previewHeight = stacked ? Math.min(PREVIEW_MAX_HEIGHT, 0.4 * win.height) : PREVIEW_MAX_HEIGHT;
+  const needed = stacked ? list.maxHeight + PREVIEW_GAP + previewHeight : Math.max(list.maxHeight, previewHeight);
+  const roomBelow = win.bottom - y - ANCHOR_OFFSET;
+  const roomAbove = y - win.top - ANCHOR_OFFSET;
+  const above = roomBelow < needed && roomAbove > roomBelow;
+  const room = Math.max(120, above ? roomAbove : roomBelow);
+  const listMaxHeight = stacked ? Math.max(room / 2, room - PREVIEW_GAP - 120) : room;
+  return {
+    above,
+    side: stacked ? ("stacked" as const) : right ? ("right" as const) : ("left" as const),
+    listMaxHeight,
+    previewWidth: stacked ? list.width : Math.min(PREVIEW_WIDTH, right ? roomRight : roomLeft),
+    previewMaxHeight: Math.min(
+      previewHeight,
+      stacked ? room - PREVIEW_GAP - Math.min(list.height, listMaxHeight) : room,
+    ),
+  };
+}
 
 type ListPopupRow =
   | { kind: "action"; item: ListPopupItem; match: number[] | null }
@@ -196,7 +256,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
   );
   const cached = activeItem && previews.get(activeItem);
   const cachedPreview = cached && cached.source === source ? cached.data : undefined;
-  // The side panel and the row its content belongs to. Once open it stays, so the popup keeps its size.
+  // The preview panel and the row its content belongs to. Once open it stays until the popup closes.
   const [panel, setPanel] = useState<{ item?: ListPopupItem; data: ListPreview | null } | null>(null);
   if (!panel) {
     if (previewable) setPanel({ item: undefined, data: null });
@@ -205,10 +265,10 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
     else if (!previewable) setPanel({ item: activeItem, data: NO_PREVIEW });
     else if (cachedPreview) setPanel({ item: activeItem, data: cachedPreview });
   }
-  const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  const [viewport, setViewport] = useState(usableWindow);
   useEffect(() => {
     if (!fetchPreview) return;
-    const resize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
+    const resize = () => setViewport(usableWindow());
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, [fetchPreview]);
@@ -294,47 +354,27 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
     const padding = popup.compact ? 44 + (showIcons ? 20 : 0) : 90;
     return Math.min(720, Math.max(popup.compact ? 272 : 320, chars * 7 + padding + (popup.numbered ? 16 : 0)));
   }, [popup, showIcons]);
-  const hasPreview = panel !== null;
-  const point = popup.anchor === "center" ? null : popup.anchor;
-  const previewBelow = hasPreview && viewport.width <= MIN_SIDE_BY_SIDE_WIDTH;
-  const previewLeft =
-    point &&
-    hasPreview &&
-    !previewBelow &&
-    point.x + width + LIST_PREVIEW_WIDTH > viewport.width - 6 &&
-    point.x >= LIST_PREVIEW_WIDTH + 6;
-  // Choose the side by the largest size the popup can get: a preview must not flip it later on.
-  const tallest =
-    LIST_HEADER_HEIGHT +
-    MAX_LIST_ROWS * rowHeight +
-    (viewport.width <= MIN_SIDE_BY_SIDE_WIDTH ? Math.min(LIST_PREVIEW_MAX_HEIGHT, 0.4 * viewport.height) : 0);
-  const roomBelow = point ? viewport.height - point.y : Infinity;
-  const above = !!fetchPreview && !!point && roomBelow < tallest + 12 && point.y > roomBelow;
-  const anchor = useMemo(() => {
-    if (!point || !fetchPreview) return popup.anchor;
-    const x = point.x - (previewLeft ? LIST_PREVIEW_WIDTH : 0);
-    return {
-      getBoundingClientRect: () =>
-        new DOMRect(
-          Math.max(0, Math.min(x, window.innerWidth)),
-          Math.max(0, Math.min(point.y, window.innerHeight)),
-          0,
-          0,
-        ),
-    };
-  }, [fetchPreview, point, popup.anchor, previewLeft]);
+  // The stylesheet's minimum and maximum width of `.listPopup`.
+  const boxWidth = Math.min(Math.max(width, popup.compact ? 0 : 360), 720, 0.9 * viewport.width);
+  const layout =
+    fetchPreview &&
+    previewLayout(viewport, popup.anchor === "center" ? { x: (viewport.width - boxWidth) / 2, y: 0 } : popup.anchor, {
+      width: boxWidth,
+      height: height + LIST_CHROME_HEIGHT,
+      maxHeight: MAX_LIST_ROWS * rowHeight + LIST_CHROME_HEIGHT,
+    });
   const leadingDetailChars = Math.max(0, ...popup.items.map((item) => item.leadingDetail?.length ?? 0));
   const popupSize = {
-    ...(!copyPath && { width: hasPreview ? width + LIST_PREVIEW_WIDTH : width }),
-    "--list-preview-width": `${LIST_PREVIEW_WIDTH}px`,
+    ...(!copyPath && { width }),
+    ...(layout && { maxHeight: layout.listMaxHeight }),
     "--list-leading-detail-width": `${leadingDetailChars + 1}ch`,
   } as CSSProperties;
   const indexOf = (item: ListPopupItem) => popup.items.indexOf(item);
   return (
     <Popup
       open
-      anchor={anchor}
-      placement={above ? "top-start" : undefined}
+      anchor={popup.anchor}
+      placement={layout?.above ? "top-start" : undefined}
       onClose={closePopup}
       aria-label={popup.title}
       resizable={copyPath ? "both" : undefined}
@@ -343,10 +383,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
         hasTargets && styles.targetPopup,
         copyPath && styles.copyPathPopup,
         popup.compact && styles.compactListPopup,
-        hasPreview && styles.withPreview,
-        previewBelow && styles.previewBelow,
-        previewLeft && styles.previewLeft,
-        hasPreview && above && styles.previewAbove,
+        layout && styles.withPreview,
         popup.anchor === "center" && styles.centeredList,
       )}
       style={popupSize}
@@ -469,8 +506,14 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
           />
         </div>
       </div>
-      {panel && (
-        <ListPreviewPanel preview={panel.data} busy={panel.item !== activeItem} themeClasses={popup.themeClasses} />
+      {panel && layout && (
+        <ListPreviewPanel
+          preview={panel.data}
+          busy={panel.item !== activeItem}
+          className={clsx(styles[`preview-${layout.side}`], layout.above && styles.previewAbove)}
+          themeClasses={popup.themeClasses}
+          style={{ width: layout.previewWidth, maxHeight: layout.previewMaxHeight }}
+        />
       )}
       {sub?.item.submenu && (
         <Popup

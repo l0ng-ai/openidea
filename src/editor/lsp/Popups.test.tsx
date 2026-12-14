@@ -280,6 +280,14 @@ describe("list popup", () => {
       expect(panel()).toHaveTextContent("preview a");
     });
 
+    it("shows no empty panel while the first preview loads", async () => {
+      open({ preview: () => new Promise(() => {}) });
+      await tick(200);
+      expect(panel()).toBeNull();
+      await tick(500);
+      expect(panel()).toContainElement(screen.getByRole("status", { name: "Loading preview…" }));
+    });
+
     it("never opens the panel for rows without a preview", async () => {
       const preview = vi.fn(async () => text("preview"));
       open({ items: [row("local1"), row("local2")], preview });
@@ -302,7 +310,7 @@ describe("list popup", () => {
       expect(panel()).not.toHaveAttribute("aria-busy");
       expect(width()).toBe(opened);
       fireEvent.keyDown(screen.getByRole("listbox"), { key: "z" });
-      expect(panel()).toHaveTextContent("");
+      expect(panel()).toBeNull();
       expect(width()).toBe(opened);
     });
 
