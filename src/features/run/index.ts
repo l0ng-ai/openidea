@@ -63,6 +63,8 @@ import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { debugPluginJava, debugWithAgent, jdwpLaunch } from "./javaDebug";
 import { debugDotnetTest } from "./dotnetDebug";
 import { debugXcodeApp } from "./xcodeDebug";
+import { androidDebugRefused, debugAndroidRun } from "./androidDebug";
+import { ANDROID_KIND } from "./androidType";
 import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
@@ -167,6 +169,7 @@ import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
 import { selectedTarget } from "./sessionTargets";
+import { withChosenVariant } from "./androidVariantRun";
 import { loadDeviceProviders, onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, showUnityAttach } from "./unity";
@@ -252,6 +255,9 @@ async function debugConfig(config: RunConfig, chain: readonly string[] = [], sho
 }
 
 async function debugLaunch(config: RunConfig, chain: readonly string[], show?: boolean): Promise<void> {
+  // An Android App is refused in remote development before an emulator is started for it.
+  if (config.kind === ANDROID_KIND && (await androidDebugRefused(config))) return;
+  config = await withChosenVariant(config);
   try {
     config = await withExpandedCwd(config);
   } catch (e) {
@@ -305,6 +311,11 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   // A plugin configuration whose debugger attaches to a process the run starts.
   if (attachesToChild(config) && getAction("debug.attach")) {
     await debugAttachingToChild(config, { show, prepared: true, typePrepared });
+    return;
+  }
+  // An Android App: started with `am start -D` on the chosen device, the JDWP debugger attaches to it.
+  if (config.kind === ANDROID_KIND && getAction("debug.androidApp")) {
+    await debugAndroidRun(config, show);
     return;
   }
   // An Xcode scheme: the app is launched suspended on the simulator and lldb-dap attaches to it.

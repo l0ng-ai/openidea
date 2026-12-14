@@ -8,6 +8,7 @@
 //! Every function blocks; callers run them off the UI / command threads.
 
 mod avd;
+mod debug;
 mod ios;
 mod model;
 mod process;
@@ -15,6 +16,7 @@ mod processes;
 pub mod run;
 
 pub use avd::{Avd, avd_home, parse_avd_names, read_avd};
+pub use debug::AndroidDebugTarget;
 pub use ios::{BootedSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};
 pub use model::*;
 
@@ -380,6 +382,27 @@ pub fn pair_wifi(sdk: Option<&Path>, pairing_address: &str, code: &str, address:
         }
     }
     Ok(answers)
+}
+
+/// Gets app `app` on `serial` ready for a JDWP debugger: started waiting for one when `activity`
+/// is given, else the running process (`pid`, or the one named `app`); see [`debug`].
+pub fn debug_start(
+    sdk: Option<&Path>,
+    serial: &str,
+    app: &str,
+    activity: Option<&str>,
+    pid: Option<u32>,
+    stop_app: bool,
+    cancel: &CancellationToken,
+) -> IdeResult<AndroidDebugTarget> {
+    debug::start_with(&adb_in(sdk)?, serial, app, activity, pid, stop_app, debug::WAIT, cancel)
+}
+
+/// Ends what [`debug_start`] set up for `app` on `serial` at `port`: the port forward, and the app
+/// when it was started for the session. Does nothing for a session it didn't set up.
+pub fn debug_stop(sdk: Option<&Path>, serial: &str, app: &str, port: u16) -> IdeResult<()> {
+    debug::stop_with(&adb_in(sdk)?, serial, app, port);
+    Ok(())
 }
 
 fn start_emulator(emulator: &Path, avd: &str, cold_boot: bool) -> IdeResult<()> {

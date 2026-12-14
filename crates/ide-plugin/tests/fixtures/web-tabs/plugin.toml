@@ -1,7 +1,7 @@
 id = "test.web-tabs"
 name = "Web Tabs Test"
 version = "0.1.0"
-engines.openidea = "^1.23"
+engines.openidea = "^1.24"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 
@@ -48,6 +48,10 @@ title = "Update Conversation"
 [[contributes.commands]]
 id = "update-icon"
 title = "Update Conversation Icon"
+
+[[contributes.commands]]
+id = "set-badge"
+title = "Set Conversation Badge"
 
 [[contributes.commands]]
 id = "close"

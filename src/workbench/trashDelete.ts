@@ -1,3 +1,4 @@
+import { commandSession } from "@/platform/hostCommands";
 import { tx } from "@/platform/i18n";
 import { isTrashUnavailable, type TrashSupport } from "@/platform/trash";
 import { ask } from "@/workbench/messages";
@@ -44,10 +45,13 @@ export async function deleteToTrash<T>(
   // null means the host lacks batch support. A short reply means cancellation after the reported items.
   removeMany?: (paths: string[], permanently: boolean) => Promise<({ value: T } | { error: unknown })[] | null>,
 ): Promise<TrashDeleteResult<T>> {
+  // Never continue a confirmed deletion on a different connection.
+  const session = commandSession();
   const deleted: TrashDeleteResult<T>["deleted"] = [];
   const failed: TrashDeleteResult<T>["failed"] = [];
   const refused: Array<{ path: string; reason: string }> = [];
   const attempt = async (items: readonly string[], permanent: boolean) => {
+    if (session !== commandSession()) return false;
     const reject = (path: string, error: unknown) => {
       if (!permanent && isTrashUnavailable(error)) refused.push({ path, reason: error.message });
       else failed.push({ path, error });
@@ -61,6 +65,7 @@ export async function deleteToTrash<T>(
       return batch.length === items.length;
     }
     for (const path of items) {
+      if (session !== commandSession()) return false;
       try {
         // oxlint-disable-next-line no-await-in-loop -- deletes run in selection order
         deleted.push({ path, value: await remove(path, permanent) });
@@ -71,7 +76,7 @@ export async function deleteToTrash<T>(
     return true;
   };
   const completed = await attempt(paths, permanently);
-  if (completed && refused.length) {
+  if (completed && refused.length && session === commandSession()) {
     const reason = refused[0]!.reason.trim().replace(/\.+$/, "");
     const count = refused.length;
     const name = nameOf(refused[0]!.path);

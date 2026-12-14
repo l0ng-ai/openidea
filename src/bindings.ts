@@ -390,6 +390,20 @@ export const commands = {
 	agentUnsubscribe: (subscriber: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unsubscribe", { subscriber })),
 	/**  Locate Duplicates over the files of `scope`. */
 	analysisLocateDuplicates: (request: RequestId, scope: SearchScope, options: DuplicateOptions) => typedError<DuplicatesReport, IdeError>(__TAURI_INVOKE("analysis_locate_duplicates", { request, scope, options })),
+	/**
+	 *  Debug (E1): with `activity`, starts `application_id` on `serial` waiting for a debugger
+	 *  (`am start -D`); else attaches to its running process (`pid`, or the one named after it).
+	 *  Waits for the app's VM in `adb jdwp` and forwards a local port to it, which the JDWP debug
+	 *  adapter attaches to. Cancelling the request (Stop while waiting) stops an app it started.
+	 *  `stop_app`: the session's end force-stops the app though this didn't start it (a run did).
+	 */
+	androidDebugStart: (request: RequestId, serial: string, applicationId: string, activity: string | null, pid: number | null, stopApp: boolean) => typedError<AndroidDebugTarget, IdeError>(__TAURI_INVOKE("android_debug_start", { request, serial, applicationId, activity, pid, stopApp })),
+	/**
+	 *  Ends the debug session [`android_debug_start`] set up for `application_id` on `serial` at
+	 *  `port`: removes its forward and force-stops the app when it was started for the session. Only
+	 *  what the backend recorded is undone. Succeeds when the device is gone.
+	 */
+	androidDebugStop: (serial: string, applicationId: string, port: number) => typedError<null, IdeError>(__TAURI_INVOKE("android_debug_stop", { serial, applicationId, port })),
 	/**  Devices `adb` knows about, online ones first. */
 	androidDevices: () => typedError<AndroidDevice[], IdeError>(__TAURI_INVOKE("android_devices")),
 	/**  Why the emulator this IDE last started for `avd` has ended (its last output); `None` while it runs. */
@@ -6060,6 +6074,15 @@ export type AmendTarget = {
 	protectedBranches?: string[],
 };
 
+/**  What the debug session is attached to. */
+export type AndroidDebugTarget = {
+	pid: number,
+	/**  Local port forwarded to the app's JDWP (`127.0.0.1:<port>`). */
+	port: number,
+	/**  Whether the IDE started the app (Stop then force-stops it). */
+	launched: boolean,
+};
+
 /**  One entry of `adb devices -l`. */
 export type AndroidDevice = {
 	/**  `adb -s` value: a USB serial number, `emulator-5554`, or `host:port`. */
@@ -6091,12 +6114,14 @@ export type AndroidModule = {
 	applicationId: string | null,
 	/**  `:app:assembleFreeDebug`. */
 	assembleTask: string | null,
-	/**  `:app:testFreeDebugUnitTest`. */
+	/**  `:app:testFreeDebugUnitTest`; null when the variant has no unit tests. */
 	unitTestTask: string | null,
 	/**  `:app:connectedFreeDebugAndroidTest`, for the test build type only. */
 	androidTestTask: string | null,
 	/**  The activity with a `MAIN` / `LAUNCHER` intent filter, fully qualified. */
 	launcherActivity: string | null,
+	/**  Java and Kotlin folders of the selected variant's source sets (the debugger's sources). */
+	sourceRoots: string[],
 };
 
 /**
@@ -11890,6 +11915,8 @@ export type GradleProject = {
 	build?: string | null,
 	/**  The project's `Test` tasks, or null before Gradle reports the project. */
 	testTasks?: GradleTestTask[] | null,
+	/**  Whether the last sync reported an Android plugin in the project. */
+	android?: boolean,
 };
 
 /**  IDEA's "Build and run using" for Gradle builds; IDEA defaults to Gradle. */
@@ -14444,10 +14471,24 @@ export type MarkdownCommandDirectory =
 /**  The Markdown file's parent folder. */
 "file";
 
+export type MarkdownDefaultViewMode = 
+/**  Remember the last layout mode chosen in a Markdown tab. */
+"remember" | 
+/**  Always open Markdown tabs in Editor Only mode. */
+"editor" | 
+/**  Always open Markdown tabs in Live Preview mode (MDX falls back to Editor and Preview). */
+"live" | 
+/**  Always open Markdown tabs in Editor and Preview mode. */
+"split" | 
+/**  Always open Markdown tabs in Preview Only mode. */
+"preview";
+
 export type MarkdownPreviewLayout = "sideBySide" | "stacked";
 
 /**  Languages & Frameworks › Markdown. Like IDEA's, it is application-level only. */
 export type MarkdownSettings = {
+	/**  Initial layout mode when opening or restoring a Markdown tab (`remember` uses the last chosen mode). */
+	defaultViewMode?: MarkdownDefaultViewMode,
 	previewLayout?: MarkdownPreviewLayout,
 	/**  Preview (and notebook Markdown cell) font size in px; unset follows the editor font size. */
 	previewFontSize?: number | null,
@@ -21431,6 +21472,7 @@ export type WebTabPatch = {
 	iconData: string | null,
 	params: string | null,
 	badge: TabBadge | null,
+	badgeText?: string | null,
 	badgeTooltip: string | null,
 };
 
