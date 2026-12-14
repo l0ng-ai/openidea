@@ -305,13 +305,10 @@ pub(crate) fn session_gone(error: &ide_jsonrpc::RpcError) -> bool {
     if !matches!(*code, ide_jsonrpc::codes::INVALID_PARAMS | ide_jsonrpc::codes::INTERNAL_ERROR) {
         return false;
     }
-    let gone = |text: &str| {
-        let lower = text.to_ascii_lowercase();
-        lower.contains("unknown session")
-            || lower.contains("session not found")
-            || lower.contains("session is not resumable")
-    };
-    gone(message) || data.as_ref().and_then(|d| d.get("details")).and_then(Value::as_str).is_some_and(gone)
+    let lower = crate::with_details(message.clone(), data.as_ref()).to_ascii_lowercase();
+    lower.contains("unknown session")
+        || lower.contains("session not found")
+        || lower.contains("session is not resumable")
 }
 
 fn discovery_error(error: ide_jsonrpc::RpcError) -> String {

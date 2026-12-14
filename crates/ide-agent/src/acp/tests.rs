@@ -95,6 +95,7 @@ fn session_gone_matches_missing_session_ids_in_message_and_data_details() {
         // OMP reports a generic message and names the missing session in `data.details`.
         (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "details": "ACP session not found: s1" })), true),
         (codes::INVALID_PARAMS, "Invalid params", Some(json!({ "details": "Unknown session s1" })), true),
+        (codes::INTERNAL_ERROR, "Internal error", Some(json!("ACP session not found: s1")), true),
         (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "errorName": "SessionNotFoundError" })), false),
         (codes::INTERNAL_ERROR, "Internal error: handler panicked", None, false),
         (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "details": "Model catalog is empty" })), false),
