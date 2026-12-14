@@ -31,9 +31,22 @@ interface Sample {
   t: number;
 }
 
+/** Hand the push's current translation to the finger before the two motions can add up. */
+function takeOverPush(target: HTMLElement): number {
+  if (!target.matches("[data-phone-detail], [data-entering]")) return 0;
+  const push = target.getAnimations().find((a) => a instanceof CSSAnimation);
+  if (!push) return 0;
+  const transform = getComputedStyle(target).transform;
+  const offset = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m41;
+  push.finish();
+  return offset;
+}
+
 export function installSwipe(root: HTMLElement | Window, options: SwipeOptions): () => void {
   let start: Touch | null = null;
   let el: HTMLElement | null = null;
+  let offset = 0;
+  let position = 0;
   let samples: Sample[] = [];
   let cancelSlide: (() => void) | undefined;
   const horizontal = options.axis === "x";
@@ -52,10 +65,11 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
     root.removeEventListener("touchend", onEnd);
     root.removeEventListener("touchcancel", onCancel);
   };
-  const settle = (done: boolean, size: number, distance: number, velocity: number) => {
+  const settle = (done: boolean, size: number, velocity: number) => {
     const target = el!;
-    const remaining = done ? size - distance : distance;
-    const duration = Math.min(SLIDE_MS, Math.max(90, remaining / Math.max(1, done ? velocity : -velocity)));
+    const remaining = done ? size - position : position;
+    const speed = Math.max(0, done ? velocity : -velocity);
+    const duration = Math.min(SLIDE_MS, Math.max(90, remaining / Math.max(1, speed)));
     const cleanup = () => {
       clearTimeout(timer);
       target.removeEventListener("transitionend", onTransition);
@@ -74,13 +88,17 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
     const timer = setTimeout(finish, duration + 50);
     if (reducedMotion() || remaining <= 0) return finish();
     cancelSlide = cleanup;
-    target.style.transition = `translate ${duration}ms var(--ease)`;
+    // Match the finger's release speed at the start of the curve and stop without overshooting.
+    const ease = horizontal
+      ? `cubic-bezier(0.33, ${Math.min(1, (0.33 * speed * duration) / remaining)}, 0.67, 1)`
+      : "var(--ease)";
+    target.style.transition = `translate ${duration}ms ${ease}`;
     place(target, done ? size : 0);
     target.addEventListener("transitionend", onTransition);
   };
   const onCancel = () => {
     stopTracking();
-    if (el) settle(false, 0, Math.max(0, samples.at(-1)?.d ?? 0), 0);
+    if (el) settle(false, 0, 0);
   };
   const onStart = (event: Event) => {
     const e = event as TouchEvent;
@@ -112,6 +130,7 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
       if (d <= Math.abs(across(touch)) * 1.2) return stopTracking();
       el = options.target();
       if (!el) return stopTracking();
+      offset = horizontal ? takeOverPush(el) : 0;
       el.dataset.swiping = options.axis;
       el.style.transition = "none";
     }
@@ -119,19 +138,20 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
     const now = performance.now();
     samples.push({ d, t: now });
     samples = samples.filter((s) => now - s.t < 100);
-    place(el, Math.max(0, d));
+    position = Math.max(0, offset + d);
+    place(el, position);
   };
   const onEnd = (event: Event) => {
     const touch = (event as TouchEvent).changedTouches[0];
     if (!start || !touch || touch.identifier !== start.identifier) return onCancel();
-    const d = Math.max(0, along(touch));
+    const d = along(touch);
     stopTracking();
     if (!el) return;
     const now = performance.now();
     const first = samples.find((s) => now - s.t < 100);
     const velocity = first && now > first.t ? (d - first.d) / (now - first.t) : 0;
     const size = horizontal ? el.offsetWidth : el.offsetHeight;
-    settle(swipeCompletes(d, velocity, size), size, d, velocity);
+    settle(swipeCompletes(d, velocity, size), size, velocity);
   };
 
   root.addEventListener("touchstart", onStart, { passive: true });

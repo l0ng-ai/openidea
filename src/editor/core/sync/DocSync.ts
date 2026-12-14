@@ -103,6 +103,7 @@ export class DocSync {
   private resyncing = false;
   private generation = 0;
   private disposed = false;
+  private paused = false;
   private idleWaiters: Array<() => void> = [];
   private graceTimer: ReturnType<typeof setTimeout> | undefined;
   private draftRetry: { reason: unknown; resend: boolean } | null = null;
@@ -141,7 +142,7 @@ export class DocSync {
 
   /** Sends buffered changes now if nothing is in flight. */
   flush() {
-    if (this.disposed || this.resyncing) return;
+    if (this.disposed || this.resyncing || this.paused) return;
     if (this.draftRetry) {
       const retry = this.draftRetry;
       this.draftRetry = null;
@@ -159,7 +160,7 @@ export class DocSync {
   /** Resolves when the current sync attempt settles, including recoverable failures. */
   whenIdle(): Promise<void> {
     this.flush();
-    if (this.idle || this.disposed) return Promise.resolve();
+    if (this.idle || this.disposed || this.paused) return Promise.resolve();
     return new Promise((resolve) => this.idleWaiters.push(resolve));
   }
 
@@ -169,10 +170,53 @@ export class DocSync {
     return !this.disposed && this.idle && this.confirmed.eq(this.localText);
   }
 
+  /** Fence replies from the lost connection while the view keeps accepting edits. */
+  pause() {
+    this.paused = true;
+    this.generation++;
+    clearTimeout(this.graceTimer);
+    this.pendingRemote = [];
+    this.resyncing = false;
+    this.draftRetry = null;
+    this.resolveIdle(true);
+  }
+
+  /** A lost reply plus subsequent revisions can hide whether the edit was already applied. */
+  canResume(snap: { text: string; version: number }, dirty: boolean) {
+    if (snap.text === this.confirmed.toString() || snap.text === this.localText.toString()) return true;
+    if (dirty && snap.version < this.serverVersion) return false;
+    return (
+      !this.inflight ||
+      this.inflightStale ||
+      snap.version <= this.inflightBase + 1 ||
+      this.inflight.apply(this.confirmed).toString() === snap.text
+    );
+  }
+
+  resume(snap: { text: string; version: number }) {
+    if (this.disposed || !this.paused) return;
+    this.paused = false;
+    if (this.inflight && !this.inflightStale) {
+      if (this.inflight.apply(this.confirmed).toString() === snap.text) {
+        this.onAck(snap.version);
+        return;
+      }
+      if (snap.version === this.inflightBase && snap.text === this.confirmed.toString()) {
+        // Race the original request only with the identical batch, never with later typing.
+        this.draftEditUncertain = true;
+        this.send();
+        return;
+      }
+    }
+    this.rebaseLocal(snap);
+    this.flush();
+  }
+
   /** A `docPatched` event for this document. */
   remote(patch: RemotePatch) {
     if (this.disposed || patch.version <= this.serverVersion) return;
     this.pendingRemote.push(patch);
+    if (this.paused) return;
     this.drainRemote();
     this.resolveIdle();
   }
@@ -337,7 +381,7 @@ export class DocSync {
     const gen = ++this.generation;
     this.resyncing = true;
     clearTimeout(this.graceTimer);
-    const keepDraft = !!(this.inflight || this.buffer) && this.host.keepLocalOnResync?.();
+    const keepDraft = !!(this.inflight || this.buffer) && (this.draftEditUncertain || this.host.keepLocalOnResync?.());
     if (keepDraft && this.inflight && !isErrorKind(reason, "outOfSync")) this.draftEditUncertain = true;
     let snap: { text: string; version: number };
     try {
@@ -412,6 +456,10 @@ export class DocSync {
       }
     }
 
+    this.rebaseLocal(snap);
+  }
+
+  private rebaseLocal(snap: { text: string; version: number }) {
     const local = this.localText.toString();
     if (this.inflight) this.buffer = this.buffer ? this.inflight.compose(this.buffer) : this.inflight;
     this.inflight = null;
@@ -426,7 +474,7 @@ export class DocSync {
       this.applyRemoteNow({
         baseVersion: this.serverVersion,
         version: snap.version,
-        changes: minimalChanges(before, snap.text),
+        changes: minimalChanges(this.confirmed.toString(), snap.text),
       });
     }
     this.drainRemote();

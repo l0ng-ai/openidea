@@ -1064,3 +1064,37 @@ describe("Agents Automations group", () => {
     expect(detachedMenu).not.toContainEqual(expect.objectContaining({ id: "automation:open" }));
   });
 });
+
+it("uses the shared pinned, custom and status order on the phone, and finds filtered runs by search", async () => {
+  const { AgentsPhone } = await import("./AgentsPhone");
+  const run = (n: number): AgentTask => ({
+    ...task("auto-" + n),
+    automation: {
+      automationName: "Daily",
+      automationId: "daily",
+      runId: "run" + n,
+      runNumber: n,
+      triggerSummary: "Daily",
+    },
+  });
+  const records = [task("one"), task("two"), task("three"), task("four"), task("five"), run(1), run(2)];
+  useAgents.setState({
+    tasks: new Map(records.map((t) => [t.id, t])),
+    organize: {
+      pinned: ["one", "two"],
+      groups: [{ id: "g", name: "My group" }],
+      groupOf: { three: "g" },
+      order: { pinned: ["two", "one"], "g:ready": ["five", "four"] },
+    },
+    unread: new Set(),
+  });
+  useAutomations.setState({ automatedRunFilter: "attention" });
+  render(<AgentsPhone />);
+  expect(screen.getAllByRole("listitem").map((row) => row.textContent)).toEqual(
+    ["two", "one", "three", "five", "four", "auto-2"].map((title) => expect.stringContaining(title)),
+  );
+  expect(screen.getByText("My group")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "auto-1" } });
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  expect(screen.getByRole("listitem")).toHaveTextContent("auto-1");
+});
