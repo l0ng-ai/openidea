@@ -234,6 +234,11 @@ for (const [scenario, count] of [
       await expect(page.getByRole("img", { name: rev })).toBeVisible();
       const reads = await ipcCalls(page, "vcs_image_at");
       expect(new Set(reads.map((call) => call.rev))).toEqual(new Set([rev]));
+      for (const stacked of ["Swipe", "Onion skin"] as const) {
+        await modeButton(page, stacked).click();
+        await expect(page.getByText(missing + ": No image on this side", { exact: true })).toBeVisible();
+        await expect(page.getByRole("img", { name: rev })).toBeVisible();
+      }
     }
     await modeButton(page, "Difference").click();
     await expectCount(page, count);

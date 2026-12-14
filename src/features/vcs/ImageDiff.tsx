@@ -188,6 +188,19 @@ function stackState(before: ImageFrame | undefined, after: ImageFrame | undefine
 }
 
 /**
+ * Names the revision a stacked comparison has no image for (an added or deleted image),
+ * so its empty layer isn't mistaken for a rendering problem.
+ */
+function MissingRevisionNote({ before, after, beforeLabel, afterLabel }: Omit<StackedComparisonProps, "bounds">) {
+  const tx = useTx();
+  const missingLabel = before?.kind === "absent" ? beforeLabel : after?.kind === "absent" ? afterLabel : null;
+  if (missingLabel === null) {
+    return null;
+  }
+  return <span className={styles.missing}>{missingLabel + ": " + tx("No image on this side")}</span>;
+}
+
+/**
  * Both revisions stacked in one pane with a vertical divider: left of it shows the
  * before revision, right of it the after one. Drag the divider, or focus it and use the
  * arrow keys, Page Up/Down, Home and End.
@@ -225,7 +238,10 @@ function SwipeComparison({ before, after, beforeLabel, afterLabel, bounds }: Sta
   };
   const rounded = Math.round(position);
   return (
-    <Pane label={beforeLabel + " ↔ " + afterLabel}>
+    <Pane
+      label={beforeLabel + " ↔ " + afterLabel}
+      detail={<MissingRevisionNote before={before} after={after} beforeLabel={beforeLabel} afterLabel={afterLabel} />}
+    >
       {stack.ready && before && after ? (
         <div
           className={clsx(styles.plane, styles.swipe)}
@@ -269,16 +285,19 @@ function OnionComparison({ before, after, beforeLabel, afterLabel, bounds }: Sta
     <Pane
       label={beforeLabel + " ↔ " + afterLabel}
       detail={
-        <Slider
-          className={styles.opacity}
-          aria-label="After opacity"
-          value={opacity}
-          min={0}
-          max={100}
-          unit="%"
-          disabled={!stack.ready}
-          onChange={setOpacity}
-        />
+        <span className={styles.headingTools}>
+          <MissingRevisionNote before={before} after={after} beforeLabel={beforeLabel} afterLabel={afterLabel} />
+          <Slider
+            className={styles.opacity}
+            aria-label="After opacity"
+            value={opacity}
+            min={0}
+            max={100}
+            unit="%"
+            disabled={!stack.ready}
+            onChange={setOpacity}
+          />
+        </span>
       }
     >
       {stack.ready && before && after ? (

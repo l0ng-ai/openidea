@@ -133,6 +133,15 @@
   inset: 0;
   opacity: var(--onion);
 }
+.headingTools {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.missing {
+  color: var(--fg-muted);
+}
 .opacity input {
   width: 120px;
 }

@@ -200,3 +200,26 @@ it("fades the after revision over the before one in Onion skin", async () => {
   expect(layer.style.getPropertyValue("--onion")).toBe("0.8");
   expect(screen.queryByRole("slider", { name: "Swipe divider" })).toBeNull();
 });
+
+it.each(["Swipe", "Onion skin"])("names the revision without an image in %s", async (modeName) => {
+  const size = { width: 1, height: 1 };
+  const ready: ImageFrame = { kind: "ready", image: new Image(), intrinsic: size, size };
+  vi.mocked(loadImageFrames).mockResolvedValue([{ kind: "absent" }, ready]);
+  render(<ImageDiff data={data} />);
+  await waitFor(() => expect(screen.getByRole("radio", { name: modeName })).toBeEnabled());
+  fireEvent.click(screen.getByRole("radio", { name: modeName }));
+  const pane = screen.getByRole("region", { name: "HEAD ↔ Your version" });
+  expect(pane).toHaveTextContent("HEAD: No image on this side");
+  expect(pane).toContainElement(screen.getByRole("img", { name: "Your version" }));
+  expect(screen.queryByRole("img", { name: "HEAD" })).toBeNull();
+});
+
+it("adds no note when both revisions have an image", async () => {
+  const size = { width: 1, height: 1 };
+  const ready: ImageFrame = { kind: "ready", image: new Image(), intrinsic: size, size };
+  vi.mocked(loadImageFrames).mockResolvedValue([ready, ready]);
+  localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ imageMode: "swipe" }));
+  render(<ImageDiff data={data} />);
+  expect(await screen.findByRole("slider", { name: "Swipe divider" })).toBeInTheDocument();
+  expect(screen.queryByText(/No image on this side/)).toBeNull();
+});
