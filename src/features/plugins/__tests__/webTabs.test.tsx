@@ -1026,7 +1026,7 @@ describe("plugin webTabs (API 1.23)", () => {
     expect(screen.queryByText("99+")).not.toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Unread activity" })).toBeInTheDocument();
 
-    // Setting badge to "none" clears both badge and badgeText.
+    // Setting badge to "none" clears badgeText even if a non-empty badgeText arrives in the same patch.
     act(() => {
       handleRuntimeEvent({
         type: "updateWebTab",
@@ -1039,12 +1039,34 @@ describe("plugin webTabs (API 1.23)", () => {
           iconData: null,
           params: null,
           badge: "none",
-          badgeText: "",
+          badgeText: "3",
           badgeTooltip: "",
         },
         iconSvg: null,
       });
     });
     expect(container).toBeEmptyDOMElement();
+
+    // A later dot-only update must not resurrect the cleared badgeText.
+    act(() => {
+      handleRuntimeEvent({
+        type: "updateWebTab",
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:restored-bg",
+        patch: {
+          title: null,
+          icon: null,
+          iconData: null,
+          params: null,
+          badge: "accent",
+          badgeText: null,
+          badgeTooltip: "Unread activity",
+        },
+        iconSvg: null,
+      });
+    });
+    expect(screen.queryByText("3")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Unread activity" })).toBeInTheDocument();
   });
 });

@@ -269,14 +269,14 @@ export function patchWebTab(
     if (patch.params != null) {
       next.params = patch.params === "" ? null : patch.params;
     }
+    if (patch.badgeText != null) {
+      next.badgeText = patch.badgeText === "" ? null : normalizeViewBadge(patch.badgeText);
+    }
     if (patch.badge != null) {
       next.badge = patch.badge;
       if (patch.badge === "none") {
         next.badgeText = null;
       }
-    }
-    if (patch.badgeText != null) {
-      next.badgeText = patch.badgeText === "" ? null : normalizeViewBadge(patch.badgeText);
     }
     if (patch.badgeTooltip != null) {
       next.badgeTooltip = patch.badgeTooltip === "" ? null : patch.badgeTooltip;
