@@ -335,3 +335,54 @@ async fn a_project_open_failure_keeps_the_source_draft() {
     assert_eq!((draft.text.as_str(), draft.dirty), ("source draft", true));
     host.close_project(DESKTOP);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_and_phone_share_task_organization() {
+    use ide_agent::{AgentEvent, AgentTaskGroup, AgentTaskOrganization};
+    use ops::agent::agent_organize;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = project_root(&tmp);
+    let (host, _) = host(tmp.path());
+    host.open_project(PHONE, &root).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let subscribe = |window: &'static str| {
+        let seen = events.clone();
+        let channel = ops::Channel::new(move |event| {
+            if let AgentEvent::TaskOrganization { revision, organization } = event {
+                seen.lock().push((window, revision, organization.pinned));
+            }
+        });
+        ops::agent::agent_subscribe(&host, window, channel, "main".into()).unwrap();
+    };
+    subscribe(PHONE);
+    let (_, initial, _) = agent_organize(&host, PHONE, root.clone().into(), 0, None).await.unwrap();
+    assert_eq!(initial, 0);
+    host.open_project(DESKTOP, &root).unwrap();
+    subscribe(DESKTOP);
+    let desktop = AgentTaskOrganization {
+        pinned: vec!["a".into(), "b".into(), "c".into()],
+        groups: vec![AgentTaskGroup { id: "g".into(), name: "组".into() }],
+        group_of: [("old".into(), "g".into())].into(),
+        order: [("pinned".into(), vec!["b".into(), "a".into()])].into(),
+    };
+    let (accepted, revision, mut list) =
+        agent_organize(&host, DESKTOP, root.clone().into(), 0, Some(desktop.clone())).await.unwrap();
+    assert!(accepted);
+    assert!(events.lock().contains(&(PHONE, revision, desktop.pinned.clone())));
+    list.pinned.pop();
+    let (accepted, next, _) =
+        agent_organize(&host, PHONE, root.clone().into(), revision, Some(list.clone())).await.unwrap();
+    assert!(accepted);
+    assert!(events.lock().contains(&(DESKTOP, next, list.pinned.clone())));
+    let (accepted, _, _) =
+        agent_organize(&host, DESKTOP, root.clone().into(), revision, Some(desktop.clone())).await.unwrap();
+    assert!(!accepted, "a stale write cannot undo the phone edit");
+    host.close_project(PHONE);
+    host.close_project(DESKTOP);
+    host.open_project(DESKTOP, &root).unwrap();
+    let (accepted, _, saved) = agent_organize(&host, DESKTOP, root.into(), 0, Some(desktop)).await.unwrap();
+    assert!(!accepted, "reopening must keep the latest shared list");
+    assert_eq!(serde_json::to_value(saved).unwrap(), serde_json::to_value(list).unwrap());
+    host.close_project(DESKTOP);
+}

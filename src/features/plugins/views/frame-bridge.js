@@ -29,6 +29,8 @@
   const runConfigListeners = [];
   const tabListeners = [];
   const progressListeners = [];
+  const fileDropListeners = [];
+  const fileDragStateListeners = [];
   const editorListeners = {
     target: [],
     viewport: [],
@@ -87,6 +89,9 @@
   if (progressFrame) {
     window.addEventListener("pagehide", () => progressPort?.postMessage(null));
   }
+  window.addEventListener("pagehide", () => {
+    if (fileDropListeners.length > 0) window.parent.postMessage({ tag: TAG, fileDrop: false }, "*");
+  });
 
   const bytesOf = async (data) => {
     if (typeof data === "string") return new TextEncoder().encode(data);
@@ -168,6 +173,11 @@
       // Only those lists: not `constructor` and the like.
       const list = editorListeners[m.editor];
       if (Array.isArray(list)) for (const l of list) safely(l, m.value);
+    } else if (Array.isArray(m.fileDrop)) {
+      for (const l of [...fileDropListeners]) safely(l, m.fileDrop);
+    } else if (m.fileDragState && typeof m.fileDragState === "object" && typeof m.fileDragState.active === "boolean") {
+      const state = { active: m.fileDragState.active };
+      for (const l of [...fileDragStateListeners]) safely(l, state);
     } else if (typeof m.text === "string") {
       for (const l of listeners) safely(l, m.text);
     }
@@ -310,6 +320,34 @@
     },
     /** Asks the user for a file; resolves with `{ name, data }` (bytes), or null when cancelled. */
     openFile: ({ filters } = {}) => call("openFile", { filters }),
+    /**
+     * Opts this frame into receiving dropped files (`Array<{ name, data }>`).
+     * Returns an unsubscribe function; when all listeners unsubscribe, default
+     * IDE file-drop handling resumes.
+     */
+    onFileDrop: (fn) => {
+      if (typeof fn !== "function") return () => {};
+      const listener = (files) => fn(files);
+      const wasEmpty = fileDropListeners.length === 0;
+      fileDropListeners.push(listener);
+      if (wasEmpty) window.parent.postMessage({ tag: TAG, fileDrop: true }, "*");
+      return () => {
+        const i = fileDropListeners.indexOf(listener);
+        if (i === -1) return;
+        fileDropListeners.splice(i, 1);
+        if (fileDropListeners.length === 0) window.parent.postMessage({ tag: TAG, fileDrop: false }, "*");
+      };
+    },
+    /** Called with `{ active: boolean }` while files are dragged over this frame. Returns an unsubscribe function. */
+    onFileDragState: (fn) => {
+      if (typeof fn !== "function") return () => {};
+      const listener = (state) => fn(state);
+      fileDragStateListeners.push(listener);
+      return () => {
+        const i = fileDragStateListeners.indexOf(listener);
+        if (i !== -1) fileDragStateListeners.splice(i, 1);
+      };
+    },
     ...(editorPanel ? { editor: editorApi } : {}),
     ...(overlayFrame ? { overlay: overlayApi } : {}),
     ...(dialogFrame ? { dialog: Object.freeze({ close: () => call("dialog.close") }) } : {}),

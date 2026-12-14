@@ -11,6 +11,8 @@ mod ij_history;
 mod ij_merge;
 mod ij_rename_rollback;
 mod incoming_and_branches;
+#[cfg(unix)]
+mod linked_folders;
 mod matrix;
 mod merge_ui;
 mod remote_browser;

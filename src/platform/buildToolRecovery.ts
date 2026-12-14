@@ -11,6 +11,14 @@ export function buildToolRecovery(message: string) {
     };
     return { body: message, actions: [settings] };
   }
+  // After a Gradle sync (`ide-host` `android_env`): the SDK, its platform-tools or a compile platform is missing.
+  if (message.startsWith("The Android SDK")) {
+    const settings = {
+      label: tx("Android SDK Settings…"),
+      run: () => void executeAction("file.settings", "languages.android"),
+    };
+    return { body: message, actions: [settings] };
+  }
   // Debugging on an SSH run target whose interpreter has no debugpy: OpenIDEA's copy is uploaded there.
   if (message.startsWith("debugpy is not installed")) {
     const install = { label: tx("Install debugpy"), run: () => void executeAction("tools.install", "debugpy") };
