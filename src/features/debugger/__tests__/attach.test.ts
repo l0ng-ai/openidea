@@ -58,6 +58,15 @@ describe("Attach to Process popup model", () => {
       __exceptionOptions: [],
     });
   });
+
+  it("attaches a Unity 7 CoreCLR Editor through netcoredbg with its processId (#9814)", async () => {
+    const launch = await attachConfig(
+      proc({ pid: 5678, kind: "unity", adapter: "netcoredbg", name: "Unity Editor (Game)" }),
+      "/game",
+    );
+    expect(launch).toMatchObject({ adapter: "netcoredbg", request: "attach", program: null, cwd: "/game" });
+    expect(JSON.parse(launch.extraJson!)).toMatchObject({ processId: 5678 });
+  });
   it("groups processes by debugger in IDEA's order with counts", () => {
     const rows = attachRows(list, "");
     expect(rows.filter((r) => r.kind === "group").map((r) => r.kind === "group" && `${r.label}:${r.count}`)).toEqual([

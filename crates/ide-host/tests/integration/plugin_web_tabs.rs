@@ -199,6 +199,65 @@ fn web_tabs_open_update_message_events_close_and_serve_page() {
     assert_eq!(clear_patch.icon_data.as_deref(), Some(""));
     assert_eq!(clear_svg, None);
 
+    // 4c. API 1.24 `views.set-web-tab-badge` sets numeric pill counts (capped at 99+), dot fallback, and clears.
+    events.lock().unwrap().clear();
+    host.run_command(ID, "set-badge", Some("ch:C123|accent|4|4 unread messages"), Invocation::default()).unwrap();
+    let badge_patch = events
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|(w, e)| match e {
+            PluginEvent::UpdateWebTab { plugin_id, key, patch, .. }
+                if w.is_none() && plugin_id == ID && key == "ch:C123" =>
+            {
+                Some(patch.clone())
+            }
+            _ => None,
+        })
+        .expect("set-badge UpdateWebTab emitted");
+    assert_eq!(badge_patch.badge, Some(TabBadge::Accent));
+    assert_eq!(badge_patch.badge_text.as_deref(), Some("4"));
+    assert_eq!(badge_patch.badge_tooltip.as_deref(), Some("4 unread messages"));
+
+    events.lock().unwrap().clear();
+    host.run_command(ID, "set-badge", Some("ch:C123|accent|150|150 unread"), win("main")).unwrap();
+    let capped_patch = events
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|(w, e)| match e {
+            PluginEvent::UpdateWebTab { plugin_id, key, patch, .. }
+                if w.as_deref() == Some("main") && plugin_id == ID && key == "ch:C123" =>
+            {
+                Some(patch.clone())
+            }
+            _ => None,
+        })
+        .expect("capped set-badge UpdateWebTab emitted");
+    assert_eq!(capped_patch.badge, Some(TabBadge::Accent));
+    assert_eq!(capped_patch.badge_text.as_deref(), Some("99+"));
+
+    // "0" clears the badge entirely; >4 chars is rejected with InvalidInput.
+    events.lock().unwrap().clear();
+    host.run_command(ID, "set-badge", Some("ch:C123|accent|0|-"), win("main")).unwrap();
+    let zero_patch = events
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|(_, e)| match e {
+            PluginEvent::UpdateWebTab { plugin_id, key, patch, .. } if plugin_id == ID && key == "ch:C123" => {
+                Some(patch.clone())
+            }
+            _ => None,
+        })
+        .expect("zero clear UpdateWebTab emitted");
+    assert_eq!(zero_patch.badge, Some(TabBadge::None));
+    assert_eq!(zero_patch.badge_text.as_deref(), Some(""));
+    assert_eq!(zero_patch.badge_tooltip.as_deref(), Some(""));
+
+    let bad_badge = host.run_command(ID, "set-badge", Some("ch:C123|accent|12345|-"), win("main")).unwrap_err();
+    assert_eq!(bad_badge.kind, ErrorKind::InvalidInput);
+
     // 5. Per-tab messaging works in both directions (post_tab_message + TabMessage/TabVisibility/TabClosed).
     events.lock().unwrap().clear();
     host.run_command(ID, "post", Some("ch:C123=hello-tab"), win("main")).unwrap();
@@ -412,6 +471,24 @@ fn web_tab_events_are_forwarded_for_remote_projects() {
         patch: ide_plugin::WebTabPatch { icon: Some("web/icons/brand.svg".into()), ..Default::default() },
         icon_svg: Some("<svg><script>alert(1)</script></svg>".into()),
     }));
+    assert!(!remote_host::forwarded(&PluginEvent::UpdateWebTab {
+        plugin_id: ID.into(),
+        tab_id: "conversation".into(),
+        key: "ch:C1".into(),
+        patch: ide_plugin::WebTabPatch { badge_text: Some("12345".into()), ..Default::default() },
+        icon_svg: None,
+    }));
+    assert!(remote_host::forwarded(&PluginEvent::UpdateWebTab {
+        plugin_id: ID.into(),
+        tab_id: "conversation".into(),
+        key: "ch:C1".into(),
+        patch: ide_plugin::WebTabPatch {
+            badge: Some(TabBadge::Accent),
+            badge_text: Some("3".into()),
+            ..Default::default()
+        },
+        icon_svg: None,
+    }));
     assert!(remote_host::forwarded(&PluginEvent::CloseWebTab {
         plugin_id: ID.into(),
         tab_id: "conversation".into(),
@@ -458,4 +535,33 @@ title = "Open"
     let err = host.run_command("test.web-tabs-old", "open", Some("ch:1=#a"), win("main")).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);
     assert!(err.message.contains("1.23"), "{}", err.message);
+
+    // An API 1.23 manifest allows webTabs but rejects API 1.24 `views.set-web-tab-badge`.
+    let src23 = tmp.path().join("api23");
+    copy_dir(&fixture(), &src23);
+    std::fs::write(
+        src23.join("plugin.toml"),
+        r#"id = "test.web-tabs-23"
+name = "API 1.23"
+version = "0.1.0"
+engines.openidea = "^1.23"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[[contributes.webTabs]]
+id = "conversation"
+title = "Conversation"
+icon = "comment"
+web = "web/chat.html"
+
+[[contributes.commands]]
+id = "set-badge"
+title = "Set Badge"
+"#,
+    )
+    .unwrap();
+    host.install_from_dir(&src23, &Consent::default()).unwrap();
+    let err24 = host.run_command("test.web-tabs-23", "set-badge", Some("ch:1|accent|3|-"), win("main")).unwrap_err();
+    assert_eq!(err24.kind, ErrorKind::InvalidInput);
+    assert!(err24.message.contains("1.24"), "{}", err24.message);
 }

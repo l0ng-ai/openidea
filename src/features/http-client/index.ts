@@ -34,6 +34,12 @@ import { SERVICE_VIEW, openEnvironmentFile, resetHttpClient, runAll } from "./st
 import {
   GENERATE_CONTROLLER_REQUESTS,
   GENERATE_REQUEST,
+  COPY_URL,
+  copyUrlAtCaret,
+  MODULE_ENDPOINTS,
+  URL_ACTIONS,
+  urlActionsAtCaret,
+  springTarget,
   generateAtCaret,
   menuGroupItems,
   springEditorExtension,
@@ -44,8 +50,10 @@ import {
   EndpointsHeaderActions,
   EndpointsView,
   resetEndpointsView,
+  showModuleEndpoints,
   useEndpointsHeaderMenu,
 } from "./endpointsWindow/EndpointsView";
+import { moduleDir } from "./endpointsWindow/model";
 import { installEndpointsStore, refreshEndpoints } from "./endpointsWindow/store";
 import type { EndpointEntry } from "@/workbench/contributions";
 import { registerAspnetEndpointProvider } from "./aspnet/routeIndex";
@@ -313,7 +321,7 @@ export function activate(): () => void {
         icon: "file-http",
         keywords: ["spring", "request mapping", "rest", "endpoint", "http client"],
         when: SPRING_WHEN,
-        run: () => generateAtCaret("endpoint"),
+        run: ({ arg }) => generateAtCaret("endpoint", arg),
       },
       {
         id: GENERATE_CONTROLLER_REQUESTS,
@@ -322,7 +330,39 @@ export function activate(): () => void {
         icon: "file-http",
         keywords: ["spring", "request mapping", "rest", "endpoints", "http client"],
         when: SPRING_WHEN,
-        run: () => generateAtCaret("controller"),
+        run: ({ arg }) => generateAtCaret("controller", arg),
+      },
+      {
+        id: URL_ACTIONS,
+        title: "Actions for URL",
+        category: "Tools",
+        icon: "web",
+        keywords: ["spring", "request mapping", "url", "copy"],
+        when: SPRING_WHEN,
+        run: () => urlActionsAtCaret(),
+      },
+      {
+        id: COPY_URL,
+        title: "Copy Full URL",
+        category: "Tools",
+        icon: "copy",
+        keywords: ["spring", "request mapping", "url", "endpoint"],
+        when: SPRING_WHEN,
+        run: ({ arg }) => copyUrlAtCaret(arg),
+      },
+      {
+        id: MODULE_ENDPOINTS,
+        title: "Show All Endpoints of Module",
+        category: "Tools",
+        icon: "toolwindow-endpoints",
+        keywords: ["spring", "routes", "rest", "url"],
+        when: SPRING_WHEN,
+        run: ({ arg }) => {
+          const target = springTarget(arg);
+          if (!target) return;
+          showModuleEndpoints(moduleDir(target.sourcePath, useProject.getState().project));
+          toolWindowService().show(ENDPOINTS_WINDOW, true);
+        },
       },
       {
         id: "http.showToolWindow",

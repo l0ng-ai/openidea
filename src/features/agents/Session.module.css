@@ -7,12 +7,33 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
+  container-name: agent-session;
+  display: flex;
+  flex-direction: column;
   background: var(--bg-app);
   color: var(--fg);
   font-family: var(--agent-font-ui, var(--font-ui));
   font-size: var(--agent-fs-ui);
+}
+
+.sessionGrid {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.sessionGridWithInspector {
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 46%);
+}
+
+@container agent-session (max-width: 820px) {
+  .sessionGridWithInspector {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(260px, 48%);
+  }
 }
 
 .conversation {

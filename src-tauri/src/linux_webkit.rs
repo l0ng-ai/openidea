@@ -27,6 +27,19 @@ const DISABLE_DMABUF: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
 const DISABLE_EXPLICIT_SYNC: &str = "__NV_DISABLE_EXPLICIT_SYNC";
 const IM_MODULE: &str = "GTK_IM_MODULE";
 
+/// The WebKitGTK release the app runs against, as the linked library reports it.
+#[cfg(target_os = "linux")]
+pub fn version() -> (u32, u32, u32) {
+    // SAFETY: the version getters are pure functions compiled into the linked WebKitGTK.
+    unsafe {
+        (
+            webkit2gtk_sys::webkit_get_major_version(),
+            webkit2gtk_sys::webkit_get_minor_version(),
+            webkit2gtk_sys::webkit_get_micro_version(),
+        )
+    }
+}
+
 /// Run before other threads start (`set_var`).
 #[cfg(target_os = "linux")]
 pub fn configure() {

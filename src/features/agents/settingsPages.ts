@@ -8,6 +8,7 @@ import {
   MCP_GROUP_PAGE,
   MCP_PAGE,
   MEMORY_PAGE,
+  OBSERVABILITY_PAGE,
   POLICY_PAGE,
   REGISTRY_PAGE,
   SKILLS_PAGE,
@@ -17,13 +18,35 @@ import {
 export function activateSettingsPages(): () => void {
   return registerSettingsPages([
     {
+      id: "agents.modelServices",
+      title: "Providers",
+      group: AGENTS_GROUP,
+      order: 452,
+      bleed: true,
+      keywords: ["model", "provider", "api key", "base url", "new api", "openai", "anthropic", "gemini", "ollama"],
+      component: lazyComponent(() => import("./ModelServicesPage").then((m) => m.ModelServicesPage)),
+    },
+    {
       id: REGISTRY_PAGE,
       title: "Coding Agents",
       group: AGENTS_GROUP,
       // After General (450), before Permissions (460).
       order: 455,
       bleed: true,
-      keywords: ["agent", "agent setup", "acp", "registry", "install", "update", "Coding Agents", "cli", "model"],
+      keywords: [
+        "agent",
+        "agent setup",
+        "acp",
+        "registry",
+        "install",
+        "update",
+        "Coding Agents",
+        "cli",
+        "model",
+        "provider",
+        "base url",
+        "api key",
+      ],
       component: lazyComponent(() => import("./AgentRegistryPage").then((m) => m.AgentRegistryPage)),
     },
     {
@@ -160,6 +183,25 @@ export function activateSettingsPages(): () => void {
       order: 485,
       keywords: ["automations", "cron", "schedule", "loop", "send later", "daemon", "worktree", "reboot"],
       component: lazyComponent(() => import("./AutomationsSettingsPage").then((m) => m.AutomationsSettingsPage)),
+    },
+    {
+      id: OBSERVABILITY_PAGE,
+      title: "Observability",
+      group: AGENTS_GROUP,
+      order: 488,
+      keywords: [
+        "observability",
+        "usage",
+        "trace",
+        "waterfall",
+        "telemetry",
+        "otel",
+        "otlp",
+        "opentelemetry",
+        "dead weight",
+        "mcp usage",
+      ],
+      component: lazyComponent(() => import("./ObservabilitySettingsPage").then((m) => m.ObservabilitySettingsPage)),
     },
   ]);
 }

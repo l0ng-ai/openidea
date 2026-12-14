@@ -1,5 +1,5 @@
 use ide_core::{CancellationToken, workflow_settings::FetchTagsMode};
-use ide_vcs::{Repo, Repos, SubmoduleRollbackSource};
+use ide_vcs::{ChangeKind, Repo, Repos, SubmoduleRollbackSource};
 use std::{fs, path::Path, process::Command};
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -31,6 +31,62 @@ fn commit(root: &Path, subject: &str) -> String {
 fn follow(root: &Path, commit: &str) {
     git(root, &["fetch", "origin"]);
     git(root, &["checkout", "-q", "--detach", commit]);
+}
+
+#[test]
+fn submodule_status_in_process() {
+    check_submodule_status(false);
+}
+
+#[test]
+fn submodule_status_via_git() {
+    check_submodule_status(true);
+}
+
+fn check_submodule_status(cli: bool) {
+    use ChangeKind::{Modified, Untracked};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    let library = root.join("library");
+    let workspace = root.join("workspace");
+    init(&library, "library.txt");
+    commit(&library, "initial library");
+    init(&workspace, "root.txt");
+    git(&workspace, &["submodule", "add", "--", library.to_str().unwrap(), "modules/library"]);
+    commit(&workspace, "initial parent");
+    let module = workspace.join("modules/library");
+    let local = module.join("local.txt");
+    let repos = Repos::discover(&workspace, &|_| false).unwrap();
+    for repo in repos.all() {
+        repo.set_execution_allowed(true);
+        repo.set_cli_status(cli);
+    }
+    let check = |link, untracked| {
+        for rows in [repos.status().unwrap(), repos.status_paths(std::slice::from_ref(&module)).unwrap()] {
+            let parent = rows.iter().find(|f| f.path.0 == module);
+            assert_eq!(parent.map(|f| (f.staged, f.unstaged)), link, "{rows:?}");
+            let child = rows.iter().find(|f| f.path.0 == local);
+            assert_eq!(child.map(|f| (f.rel_path.as_str(), f.unstaged)), untracked, "{rows:?}");
+        }
+    };
+
+    // S..U belongs only to the submodule. S.M. and S.MU still change the parent's row.
+    fs::write(&local, "untracked\n").unwrap();
+    check(None, Some(("local.txt", Some(Untracked))));
+    fs::write(module.join("library.txt"), "tracked edit\n").unwrap();
+    check(Some((None, Some(Modified))), Some(("local.txt", Some(Untracked))));
+    fs::remove_file(&local).unwrap();
+    check(Some((None, Some(Modified))), None);
+
+    // SC.. is a moved checkout. Staging it leaves a real index change even with S..U.
+    git(&module, &["restore", "library.txt"]);
+    fs::write(library.join("library.txt"), "updated\n").unwrap();
+    follow(&module, &commit(&library, "updated library"));
+    check(Some((None, Some(Modified))), None);
+    git(&workspace, &["add", "--", "modules/library"]);
+    fs::write(&local, "untracked\n").unwrap();
+    check(Some((Some(Modified), None)), Some(("local.txt", Some(Untracked))));
 }
 
 #[test]

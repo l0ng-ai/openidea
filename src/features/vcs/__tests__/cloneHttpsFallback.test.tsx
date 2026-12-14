@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const desktop = vi.hoisted(() => vi.fn());
@@ -30,6 +31,43 @@ beforeEach(() => {
 afterEach(() => {
   localStorage.clear();
   desktop.mockReset();
+});
+
+describe("CloneDialog URL field", () => {
+  it.each([false, true])(
+    "Enter clones a valid URL once and opens its suggested directory (standalone=%s)",
+    async (standalone) => {
+      const user = userEvent.setup();
+      const onCloned = vi.fn(async () => {});
+      let finish!: () => void;
+      desktop.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      render(<CloneDialog onClose={() => {}} onCloned={onCloned} standalone={standalone} initialUrl="" />);
+
+      const input = screen.getByLabelText("URL:");
+      await user.click(input);
+      await user.keyboard("{Enter}");
+      await user.paste("not a url");
+      await user.keyboard("{Enter}");
+      expect(desktop).not.toHaveBeenCalled();
+
+      const url = "https://example.org/team/repo.git";
+      await user.clear(input);
+      await user.paste(url);
+      await user.keyboard("{Enter}{Enter}");
+      expect(desktop).toHaveBeenCalledExactlyOnceWith(
+        "vcs_clone",
+        expect.objectContaining({ url, dest: "/work/repo" }),
+      );
+      expect(input).toBeDisabled();
+      expect(onCloned).not.toHaveBeenCalled();
+      await act(async () => finish());
+      expect(onCloned).toHaveBeenCalledExactlyOnceWith("/work/repo");
+    },
+  );
 });
 
 describe("CloneDialog HTTPS fallback", () => {

@@ -97,15 +97,13 @@ describe("Mocha gutter targets", () => {
 
   it("are found in test/ whatever the file's name in Mocha projects, `specify` included", () => {
     expect(testsInTestDirectory([script])).toBe(true);
-    expect(
-      detectRunTargets(src, "test/pricing.js", false, true).map((t) => [t.line, t.kind, t.path.join("/")]),
-    ).toEqual([
+    expect(detectRunTargets(src, "test/pricing.js", true).map((t) => [t.line, t.kind, t.path.join("/")])).toEqual([
       [0, "suite", "pricing"],
       [1, "test", "pricing/adds tax"],
       [2, "suite", "pricing/bulk"],
       [3, "test", "pricing/bulk/discounts"],
     ]);
-    expect(detectRunTargets(src, "lib/pricing.js", false, true)).toEqual([]);
+    expect(detectRunTargets(src, "lib/pricing.js", true)).toEqual([]);
   });
 
   it("are not looked for in test/ of a Jest or Vitest project", () => {
@@ -116,7 +114,7 @@ describe("Mocha gutter targets", () => {
   });
 
   it("run by file and full title", () => {
-    const targets = detectRunTargets(src, "test/pricing.js", false, true);
+    const targets = detectRunTargets(src, "test/pricing.js", true);
     expect(targetConfig(targets[3]!, "test/pricing.js", [script], src)?.args).toEqual([
       "run",
       "test",

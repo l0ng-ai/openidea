@@ -4,7 +4,7 @@
 //! MySQL's text protocol), so every value arrives as text and is shown as is,
 //! whatever its type.
 
-use crate::source::{DataSource, DbDriver, DbSslMode};
+use crate::source::{DataSource, DbAuth, DbDriver, DbSslMode};
 use bb8::ManageConnection;
 use bb8::Pool as Bb8Pool;
 use futures::StreamExt;
@@ -1232,7 +1232,12 @@ impl Pool {
                 let mut config = Config::new();
                 config.host(&source.host);
                 config.port(source.port.unwrap_or(1433));
-                if !source.user.is_empty() {
+                if source.auth == DbAuth::Windows {
+                    #[cfg(windows)]
+                    config.authentication(tiberius::AuthMethod::Integrated);
+                    #[cfg(not(windows))]
+                    return Err(IdeError::invalid("Windows credentials can only be used on Windows"));
+                } else if !source.user.is_empty() {
                     config.authentication(tiberius::AuthMethod::sql_server(
                         source.user.clone(),
                         password.unwrap_or_default().to_owned(),

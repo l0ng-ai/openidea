@@ -51,6 +51,7 @@ import { Entry, UserMessage } from "./messages";
 import { ProcessRun } from "./ProcessRows";
 import { type QuestionAnswer } from "./QuestionForm";
 import { useRowTask } from "./shared";
+import { createStreamFollow } from "./streamFollow";
 import { WorkingRow } from "./WorkingRow";
 
 /**
@@ -307,6 +308,7 @@ interface StreamProps {
   subagent: SubagentEntry | null;
   rootCardIndex?: number;
   onOpenSubagent: (id: string) => void;
+  onInspectTurn?: (turn: number) => void;
   finding: boolean;
   /** Bumped by Find in Conversation: focus the find field again. */
   findFocus: number;
@@ -395,6 +397,7 @@ export function Stream({
   subagent,
   rootCardIndex,
   onOpenSubagent,
+  onInspectTurn,
   finding: findOpen,
   findFocus,
   fontZoom,
@@ -411,7 +414,7 @@ export function Stream({
   const offset = firstEntry(entries);
   const child = subagent?.id ?? null;
   const positions = useAgents.getState().scrollPositions;
-  const position = useRef(positions.get(key) ?? { top: 0, stick: true });
+  const [follow] = useState(() => createStreamFollow(key, positions, entries === null));
   const restored = useRef(false);
   const pending = useAgents((s) => (subagent ? undefined : s.pendingPrompts.get(task.id)));
   const previousPending = useRef(pending);
@@ -425,15 +428,12 @@ export function Stream({
   // reopening a long conversation paints at once. A kept offset needs them all.
   const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
   const start = finding || !entries ? 0 : historyStart(entries, shown);
-  // A cold open or send requests the latest reply until the reader navigates the conversation.
-  // WebKit can clamp the offset and restore the content height before delivering a scroll event.
-  const followRequest = useRef<"open" | "send" | null>(entries === null && position.current.stick ? "open" : null);
   const latest = useRef({ entries, start, visible, finding });
   const paintedRowCount = useRef(0);
   const preloadStart = useRef(0);
   useLayoutEffect(() => {
     latest.current = { entries, start, visible, finding };
-    if (finding || !visible) followRequest.current = null;
+    if (finding || !visible) follow.resetInput();
   });
   const canAutoLoadMore = useCallback(() => {
     const el = ref.current;
@@ -449,27 +449,21 @@ export function Stream({
   const dragging = useRef(false);
   /** True only when the pointer went down on the scroll container itself (e.g. its scrollbar), not message text. */
   const scrollbarDragging = useRef(false);
-  // Outside an explicit follow request, an offset change at the same height can come from
-  // the native scrollbar. Recent input also counts when the content is resizing.
-  const userScrolled = useRef(-Infinity);
-  const seenHeight = useRef({ content: 0, view: 0 });
-  const markUserScroll = useCallback(() => {
-    followRequest.current = null;
-    userScrolled.current = performance.now();
-  }, []);
   const touchY = useRef<number | null>(null);
-  const scrollingUp = useRef(false);
-  // Release before the browser scrolls: a streamed chunk can arrive before its scroll event.
   const stopFollowing = useCallback(
     (target: EventTarget | null) => {
       const el = ref.current;
       if (!el || el.scrollHeight <= el.clientHeight || scrollsUpInside(target, el)) return;
-      scrollingUp.current = true;
-      if (!position.current.stick) return;
-      position.current = { top: el.scrollTop, stick: false };
-      positions.set(key, position.current);
+      follow.release(el.scrollTop);
     },
-    [key, positions],
+    [follow],
+  );
+  const pinEnd = useCallback(
+    (el: HTMLElement) => {
+      scrollStreamTo(el, el.scrollHeight);
+      follow.save(el.scrollTop, true);
+    },
+    [follow],
   );
   /**
    * Blank space after the conversation that keeps the reader's place: the header of a section
@@ -478,15 +472,18 @@ export function Stream({
    * take it back without moving anything.
    */
   const slack = useRef(0);
-  const updateJumpVisibility = useCallback((el: HTMLElement) => {
-    // An upward gesture releases following before anything moves. Only offer a jump
-    // when there is actual content below the viewport, excluding the fold spacer.
-    setAway(
-      !position.current.stick &&
-        el.scrollHeight - el.clientHeight - el.scrollTop >
-          (parseFloat(getComputedStyle(el).paddingBottom) || 0) + slack.current + 1,
-    );
-  }, []);
+  const updateJumpVisibility = useCallback(
+    (el: HTMLElement) => {
+      // An upward gesture releases following before anything moves. Only offer a jump
+      // when there is actual content below the viewport, excluding the fold spacer.
+      setAway(
+        !follow.position.stick &&
+          el.scrollHeight - el.clientHeight - el.scrollTop >
+            (parseFloat(getComputedStyle(el).paddingBottom) || 0) + slack.current + 1,
+      );
+    },
+    [follow],
+  );
   // Earlier entries are prepended above the view: remember where the first painted row is
   // so the content stays put and the scrollbar doesn't jump under the pointer.
   const anchor = useRef<{ el: Element; top: number; start: number } | null>(null);
@@ -534,7 +531,7 @@ export function Stream({
       scrollbarDragging.current = false;
       if (
         ref.current &&
-        ((position.current.stick && canAutoLoadMore()) ||
+        ((follow.position.stick && canAutoLoadMore()) ||
           ref.current.scrollHeight <= ref.current.clientHeight ||
           ref.current.scrollTop < 120)
       )
@@ -554,7 +551,7 @@ export function Stream({
         loadTimer.current = null;
       }
     };
-  }, [canAutoLoadMore, loadWhenStill]);
+  }, [canAutoLoadMore, loadWhenStill, follow]);
   useEffect(() => {
     // Following the end, paint earlier batches in the background up to the tail budget (or
     // until folded rows fill the viewport). A user who scrolled away gets earlier entries only
@@ -567,17 +564,17 @@ export function Stream({
         offset &&
         el &&
         el.clientHeight > 0 &&
-        (el.scrollHeight <= el.clientHeight || (!position.current.stick && el.scrollTop < 120))
+        (el.scrollHeight <= el.clientHeight || (!follow.position.stick && el.scrollTop < 120))
       )
         loadWhenStill();
       return;
     }
-    if (position.current.stick) {
+    if (follow.position.stick) {
       if (canAutoLoadMore()) loadEarlier();
     } else if (ref.current && (ref.current.scrollHeight <= ref.current.clientHeight || ref.current.scrollTop < 120)) {
       loadWhenStill();
     }
-  }, [canAutoLoadMore, loadEarlier, loadWhenStill, start, visible, offset, finding]);
+  }, [canAutoLoadMore, loadEarlier, loadWhenStill, start, visible, offset, finding, follow]);
   useEffect(() => {
     // A conversation read to its end gives back the history painted above its recent entries
     // once it stays behind other tabs: a few kept-alive tabs would otherwise hold every turn
@@ -585,7 +582,7 @@ export function Stream({
     if (visible) return;
     const timer = window.setTimeout(() => {
       const stream = ref.current;
-      if (!stream || !position.current.stick) return;
+      if (!stream || !follow.position.stick) return;
       // A row can still hold an unsent edit or a selection after scrolling to the end.
       if (
         stream.querySelector(`.${styles.editCard}`) ||
@@ -596,7 +593,7 @@ export function Stream({
       setShown(ENTRY_BATCH);
     }, HIDDEN_TRIM_MS);
     return () => window.clearTimeout(timer);
-  }, [visible]);
+  }, [visible, follow]);
   const { toolCalls, fitWindowWidth } = useAgentSettings();
   const setSlack = useCallback((px: number) => {
     slack.current = px;
@@ -626,7 +623,7 @@ export function Stream({
     (force = false) => {
       const el = ref.current;
       if (!el) return;
-      if (position.current.stick) {
+      if (follow.position.stick) {
         shownRow.current = null;
         return;
       }
@@ -656,8 +653,7 @@ export function Stream({
             const short = Math.ceil(target + el.clientHeight - el.scrollHeight);
             if (short > 0) setSlack(slack.current + short);
             el.scrollTop = target;
-            position.current = { top: el.scrollTop, stick: false };
-            positions.set(key, position.current);
+            follow.save(el.scrollTop, false);
           }
         }
       }
@@ -667,29 +663,27 @@ export function Stream({
       const shown = firstShownRow(el);
       shownRow.current = shown && { ...shown, scrollTop: el.scrollTop };
     },
-    [key, positions, setSlack, trimSlack, updateJumpVisibility],
+    [follow, setSlack, trimSlack, updateJumpVisibility],
   );
   /** Re-anchor or follow the end after returning from a hidden tab, occluded window tab, or debounced remeasure. */
   const restoreOnReveal = useCallback(
     (resetSeenHeight = false) => {
       const el = ref.current;
       if (!el || !latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
-      if (resetSeenHeight) seenHeight.current = { content: 0, view: 0 };
-      if (position.current.stick) {
+      if (resetSeenHeight) follow.resetLayout();
+      if (follow.position.stick) {
         if (!dragging.current && slack.current === 0) {
-          scrollStreamTo(el, el.scrollHeight);
-          position.current = { top: el.scrollTop, stick: true };
-          positions.set(key, position.current);
+          pinEnd(el);
         }
         updateJumpVisibility(el);
       } else {
-        if (!shownRow.current?.row.isConnected && Math.abs(el.scrollTop - position.current.top) >= 1) {
-          scrollStreamTo(el, position.current.top);
+        if (!shownRow.current?.row.isConnected && Math.abs(el.scrollTop - follow.position.top) >= 1) {
+          scrollStreamTo(el, follow.position.top);
         }
         holdShownRow(true);
       }
     },
-    [holdShownRow, key, positions, updateJumpVisibility],
+    [follow, holdShownRow, pinEnd, updateJumpVisibility],
   );
   useOffscreenRows(ref, visible, !finding, fitWindowWidth, fontZoom, restoreOnReveal);
   /** Take the row at the top of the view again, after a scroll that is meant. */
@@ -698,32 +692,32 @@ export function Stream({
     holdShownRow();
   }, [holdShownRow]);
   const scrollTowardEnd = useCallback(
-    (target: EventTarget | null) => {
-      scrollingUp.current = false;
+    (target: EventTarget | null, pixels = 0) => {
       const el = ref.current;
-      if (!el || !slack.current || scrollOwner(target, el) !== el) return;
-      // The spacer holds the reader at the scroll limit after a fold or resize. A downward
-      // gesture there may never fire a scroll event, so release it on input.
-      shownRow.current = null;
-      setSlack(0);
-      if (el.scrollHeight - el.clientHeight - el.scrollTop < 1) {
-        position.current = { top: el.scrollTop, stick: true };
-        positions.set(key, position.current);
+      if (!el || scrollOwner(target, el) !== el) return;
+      // A spacer can hold the reader at the scroll limit without a native scroll event.
+      if (slack.current) {
+        shownRow.current = null;
+        setSlack(0);
+      }
+      follow.towardEnd(el, pixels);
+      if (follow.position.stick) {
+        shownRow.current = null;
+        if (!dragging.current && el.scrollHeight - el.clientHeight - el.scrollTop > 1) pinEnd(el);
       }
       updateJumpVisibility(el);
     },
-    [key, positions, setSlack, updateJumpVisibility],
+    [follow, pinEnd, setSlack, updateJumpVisibility],
   );
   /** A diagram that drew after the last streamed chunk grows the conversation: keep following. */
   const onDiagramDrawn = useCallback(() => {
     const el = ref.current;
     if (!el || !latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
-    if (position.current.stick && !dragging.current && slack.current === 0) {
-      scrollStreamTo(el, el.scrollHeight);
-      position.current = { top: el.scrollTop, stick: true };
+    if (follow.position.stick && !dragging.current && slack.current === 0) {
+      pinEnd(el);
     }
     updateJumpVisibility(el);
-  }, [updateJumpVisibility]);
+  }, [follow, pinEnd, updateJumpVisibility]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || entries === null || !visible) return;
@@ -741,45 +735,36 @@ export function Stream({
     previousPending.current = pending;
     previousLength.current = end;
     if (sent) {
-      followRequest.current = latest.current.finding ? null : "send";
-      scrollingUp.current = false;
       if (slack.current !== 0) setSlack(0);
-      if (!position.current.stick) {
-        position.current = { top: el.scrollTop, stick: true };
-        positions.set(key, position.current);
-        setAway(false);
-      }
+      follow.resume(el, latest.current.finding ? null : "send");
+      setAway(false);
       return;
     }
-    if (appended > 0 && !position.current.stick && latest.current.start > 0) {
+    if (appended > 0 && !follow.position.stick && latest.current.start > 0) {
       setShown((n) => (Number.isFinite(n) ? n + appended : n));
     }
     if ((truncated || entries.length === 0) && el.scrollHeight - el.scrollTop - el.clientHeight < 40) {
-      scrollingUp.current = false;
       if (slack.current !== 0) setSlack(0);
-      position.current = { top: el.scrollTop, stick: true };
-      positions.set(key, position.current);
+      follow.resume(el);
       setAway(false);
     }
-  }, [entries, revision, pending, visible, key, positions, setSlack, offset]);
+  }, [follow, entries, revision, pending, visible, setSlack, offset]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || entries === null || !visible) return;
-    if (position.current.stick) {
+    if (follow.position.stick) {
       if (!dragging.current) {
         const content = el.scrollHeight - slack.current;
         if (slack.current === 0 || content - el.clientHeight > el.scrollTop) {
           if (slack.current !== 0) setSlack(0);
-          scrollStreamTo(el, el.scrollHeight);
-          position.current = { top: el.scrollTop, stick: true };
-          positions.set(key, position.current);
+          pinEnd(el);
         } else {
           trimSlack();
         }
       }
     } else {
       trimSlack();
-      if (!restored.current) scrollStreamTo(el, position.current.top);
+      if (!restored.current) scrollStreamTo(el, follow.position.top);
     }
     restored.current = true;
     updateJumpVisibility(el);
@@ -800,12 +785,11 @@ export function Stream({
       return;
     }
     anchor.current = null;
-    if (position.current.stick && !dragging.current) return;
+    if (follow.position.stick && !dragging.current) return;
     const delta = from.el.getBoundingClientRect().top - from.top;
     if (Math.abs(delta) >= 0.5) {
       scroller.scrollTop += delta;
-      position.current = { ...position.current, top: scroller.scrollTop };
-      positions.set(key, position.current);
+      follow.save(scroller.scrollTop);
     }
     updateJumpVisibility(scroller);
   });
@@ -836,16 +820,13 @@ export function Stream({
   const followGrowth = useCallback(() => {
     const el = ref.current;
     const { visible: isVisible, finding: isFinding } = latest.current;
-    if (!el || !isVisible || el.ownerDocument.visibilityState === "hidden" || isFinding || !position.current.stick)
-      return;
-    if (dragging.current || scrollingUp.current || slack.current !== 0) return;
-    if (followRequest.current !== "send" && el.scrollTop !== position.current.top) return;
+    if (!el || !isVisible || el.ownerDocument.visibilityState === "hidden" || isFinding) return;
+    if (dragging.current || slack.current !== 0) return;
+    if (!follow.canFollowGrowth(el)) return;
     if (el.scrollHeight - el.clientHeight - el.scrollTop < 1) return;
-    scrollStreamTo(el, el.scrollHeight);
-    position.current = { top: el.scrollTop, stick: true };
-    positions.set(key, position.current);
+    pinEnd(el);
     updateJumpVisibility(el);
-  }, [key, positions, updateJumpVisibility]);
+  }, [follow, pinEnd, updateJumpVisibility]);
   useEffect(() => {
     // A row also changes height on its own (a reasoning folding when its turn moves on, text
     // revealed at a pace, an image loading): before it paints.
@@ -880,10 +861,9 @@ export function Stream({
     const observer = new ResizeObserver(() => {
       if (!latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
       trimSlack();
-      if (position.current.stick && !dragging.current && slack.current === 0) {
-        scrollStreamTo(el, el.scrollHeight);
-        position.current = { top: el.scrollTop, stick: true };
-      } else if (!position.current.stick && el.scrollHeight <= el.clientHeight && !dragging.current) loadWhenStill();
+      if (follow.position.stick && !dragging.current && slack.current === 0) {
+        pinEnd(el);
+      } else if (!follow.position.stick && el.scrollHeight <= el.clientHeight && !dragging.current) loadWhenStill();
       updateJumpVisibility(el);
     });
     observer.observe(el);
@@ -891,11 +871,11 @@ export function Stream({
       observer.disconnect();
       if (restored.current) {
         const top =
-          latest.current.visible && el.ownerDocument.visibilityState !== "hidden" ? el.scrollTop : position.current.top;
-        positions.set(key, { ...position.current, top });
+          latest.current.visible && el.ownerDocument.visibilityState !== "hidden" ? el.scrollTop : follow.position.top;
+        follow.save(top);
       }
     };
-  }, [key, loadWhenStill, positions, trimSlack, updateJumpVisibility]);
+  }, [follow, loadWhenStill, pinEnd, trimSlack, updateJumpVisibility]);
   /**
    * The wheel scrolls the innermost container under the pointer, and only that one: a run of
    * calls from its headers, a tool output from its text, the conversation elsewhere. A container
@@ -923,13 +903,13 @@ export function Stream({
         }
         return;
       }
-      markUserScroll();
-      if (e.deltaY < 0) stopFollowing(e.target);
-      else if (e.deltaY > 0) scrollTowardEnd(owner);
+      if (e.deltaY < 0) stopFollowing(owner);
+      else if (e.deltaY > 0) scrollTowardEnd(owner, e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : 0);
+      else follow.resetInput(true);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [markUserScroll, scrollTowardEnd, stopFollowing]);
+  }, [follow, scrollTowardEnd, stopFollowing]);
   /**
    * The reader opened or closed a section: put its header back where it was, in the run or
    * output that scrolls it and then in the conversation. Following stops when that leaves any
@@ -952,30 +932,28 @@ export function Stream({
         }
         if (scrollsY(s)) s.scrollTop += moved;
       }
-      if (position.current.stick && el.scrollHeight - el.scrollTop - el.clientHeight >= 1) {
-        position.current = { top: el.scrollTop, stick: false };
-        positions.set(key, position.current);
+      if (follow.position.stick && el.scrollHeight - el.scrollTop - el.clientHeight >= 1) {
+        follow.release(el.scrollTop);
       }
-      seenHeight.current = { content: el.scrollHeight - slack.current, view: el.clientHeight };
+      follow.measure(el, slack.current);
       updateJumpVisibility(el);
       takeShownRow();
     },
-    [key, positions, setSlack, takeShownRow, trimSlack, updateJumpVisibility],
+    [follow, setSlack, takeShownRow, trimSlack, updateJumpVisibility],
   );
   /** Back to the end of the stream; following resumes from there. */
   const jumpToLatest = useCallback(() => {
     const el = ref.current;
     if (!el) return;
-    scrollingUp.current = false;
     if (slack.current !== 0) setSlack(0);
     shownRow.current = null;
-    position.current = { top: el.scrollTop, stick: true };
+    follow.resume(el);
     revealRowsAt(el, el.scrollHeight);
     if (typeof el.scrollTo === "function") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     else el.scrollTop = el.scrollHeight;
     setAway(false);
     el.focus({ preventScroll: true });
-  }, [setSlack]);
+  }, [follow, setSlack]);
   // Forks and undo apply to the task's own turns, not a subagent's conversation.
   // Streaming appends only change agent text, thoughts and tool output.
   const turns = useMemo(() => (entries && !subagent ? turnNumbers(entries) : null), [entries, subagent]);
@@ -1052,15 +1030,28 @@ export function Stream({
       offset,
     ],
   );
-  // Latest plan progress for each process row's turn, shown as `done/total steps` on the fold summary.
-  const runPlans = useMemo(() => {
-    const map = new Map<number, { done: number; total: number }>();
-    if (!entries?.length) return map;
+  // Latest plan progress and 1-based turn index for each process row.
+  const { runPlans, runTurns } = useMemo(() => {
+    const plans = new Map<number, { done: number; total: number }>();
+    const turnMap = new Map<number, number>();
+    if (!entries?.length) return { runPlans: plans, runTurns: turnMap };
     let latestPlan: { done: number; total: number } | null = null;
     const pendingRuns: number[] = [];
+    // Seed currentTurn from the latest non-steered prompt before the rendered slice so a
+    // ProcessRun whose prompt is scrolled out of the initial window still maps to its real turn.
+    let currentTurn = 0;
+    const firstRowIndex = rows[0]?.index ?? 0;
+    for (let i = firstRowIndex - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (e?.type === "user" && !e.steered) {
+        const zeroBasedTurn = turns?.get(i);
+        currentTurn = zeroBasedTurn !== undefined ? zeroBasedTurn + 1 : 1;
+        break;
+      }
+    }
     const flushTurn = () => {
       if (latestPlan) {
-        for (const idx of pendingRuns) map.set(idx, latestPlan);
+        for (const idx of pendingRuns) plans.set(idx, latestPlan);
       }
       latestPlan = null;
       pendingRuns.length = 0;
@@ -1068,6 +1059,8 @@ export function Stream({
     for (const row of rows) {
       if (row.kind === "entry" && row.entry.type === "user" && !row.entry.steered) {
         flushTurn();
+        const zeroBasedTurn = turns?.get(row.index);
+        currentTurn = zeroBasedTurn !== undefined ? zeroBasedTurn + 1 : currentTurn + 1;
       } else if (row.kind === "entry" && row.entry.type === "plan" && row.entry.items.length > 0) {
         const done = row.entry.items.filter((i) => i.status === "completed").length;
         latestPlan = { done, total: row.entry.items.length };
@@ -1079,11 +1072,12 @@ export function Stream({
           }
         }
         pendingRuns.push(row.index);
+        turnMap.set(row.index, Math.max(1, currentTurn));
       }
     }
     flushTurn();
-    return map;
-  }, [entries, rows]);
+    return { runPlans: plans, runTurns: turnMap };
+  }, [entries, rows, turns]);
   const renderConversationRow = useCallback(
     (row: ConversationRow): ReactNode =>
       row.kind === "process" ? (
@@ -1095,12 +1089,14 @@ export function Stream({
           busy={busy}
           thinking={thinking}
           planSteps={runPlans.get(row.index) ?? null}
+          turnIndex={runTurns.get(row.index) ?? 1}
+          onInspectTurn={onInspectTurn}
           onDiagramDrawn={onDiagramDrawn}
         />
       ) : (
         renderRow(row)
       ),
-    [rowTask, key, lastIndex, busy, thinking, runPlans, onDiagramDrawn, renderRow],
+    [rowTask, key, lastIndex, busy, thinking, runPlans, runTurns, onInspectTurn, onDiagramDrawn, renderRow],
   );
   const providers = useAgents((s) => s.providers);
   // Build markers from all entries so the turn rail still represents the whole conversation
@@ -1170,29 +1166,23 @@ export function Stream({
       if (!node) {
         const total = offset + (latest.current.entries?.length ?? 0);
         if (rowIndex < 0 || rowIndex >= total) return;
-        markUserScroll();
-        scrollingUp.current = false;
         pendingTurnJump.current = rowIndex;
-        position.current = { top: el.scrollTop, stick: false };
-        positions.set(key, position.current);
+        follow.release(el.scrollTop);
         shownRow.current = null;
         if (rowIndex < offset) void loadEarlierEntries(task.id, child, rowIndex);
         setShown((n) => Math.max(n, total - rowIndex + ENTRY_BATCH));
         return;
       }
       pendingTurnJump.current = null;
-      markUserScroll();
-      scrollingUp.current = false;
       const top = node.offsetParent === el ? node.offsetTop : node.offsetTop - el.offsetTop;
       const targetTop = Math.max(0, top - 16);
-      position.current = { top: targetTop, stick: false };
-      positions.set(key, position.current);
+      follow.release(targetTop);
       shownRow.current = null;
       scrollStreamTo(el, targetTop);
       setActiveTurnRow(rowIndex);
       updateJumpVisibility(el);
     },
-    [key, markUserScroll, positions, updateJumpVisibility, offset, task.id, child],
+    [follow, updateJumpVisibility, offset, task.id, child],
   );
   useLayoutEffect(() => {
     const target = pendingTurnJump.current;
@@ -1208,10 +1198,14 @@ export function Stream({
         (index >= 0 && task.previousAgents?.find((segment) => index < segment.endEntry)?.provider) || task.provider;
       const images = toolImages(row);
       const isUserTurn = row.kind === "entry" && row.entry.type === "user" && !row.entry.steered;
+      const entryEnd =
+        row.kind === "process" ? offset + (row.entries[row.entries.length - 1]?.index ?? row.index) : undefined;
       return (
         <div
           key={offset + row.index}
           className={styles.conversationRow}
+          data-entry-index={offset + row.index}
+          data-entry-end={entryEnd}
           data-turn-row={isUserTurn ? offset + row.index : undefined}
           data-message={
             (row.kind === "entry" && (row.entry.type === "user" || row.entry.type === "agent")) || undefined
@@ -1273,13 +1267,12 @@ export function Stream({
             className={clsx(styles.stream, selectableText)}
             tabIndex={-1}
             onFocusCapture={() => {
-              followRequest.current = null;
+              follow.resetInput();
             }}
             onTouchStart={(e) => {
               touchY.current = e.touches.length === 1 ? e.touches[0]!.clientY : null;
             }}
             onTouchMove={(e) => {
-              markUserScroll();
               const y = e.touches.length === 1 ? e.touches[0]!.clientY : null;
               if (y !== null && touchY.current !== null && y > touchY.current) stopFollowing(e.target);
               else if (y !== null && touchY.current !== null && y < touchY.current) scrollTowardEnd(e.target);
@@ -1295,7 +1288,6 @@ export function Stream({
               )
                 return;
               if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home" || (e.key === " " && e.shiftKey)) {
-                markUserScroll();
                 stopFollowing(e.target);
               } else if (
                 e.key === "ArrowDown" ||
@@ -1303,14 +1295,12 @@ export function Stream({
                 e.key === "End" ||
                 (e.key === " " && !e.shiftKey && !isInteractiveTarget(e.target))
               ) {
-                markUserScroll();
                 scrollTowardEnd(e.target);
               }
             }}
             onPointerDown={(e) => {
               if (isInteractiveTarget(e.target)) return;
-              if (e.target === e.currentTarget) markUserScroll();
-              scrollingUp.current = false;
+              follow.resetInput(e.target === e.currentTarget);
             }}
             onMouseDown={(e) => {
               // WebKit makes a double- or triple-click selection after this handler.
@@ -1325,44 +1315,23 @@ export function Stream({
               if (anchor.current && anchor.current.el.isConnected) {
                 anchor.current.top = anchor.current.el.getBoundingClientRect().top;
               }
-              const contentHeight = el.scrollHeight - slack.current;
-              const laidOut =
-                contentHeight !== seenHeight.current.content || el.clientHeight !== seenHeight.current.view;
-              seenHeight.current = {
-                content: contentHeight,
-                view: el.clientHeight,
-              };
-              const byUser =
-                scrollbarDragging.current ||
-                (!followRequest.current && (performance.now() - userScrolled.current < 500 || !laidOut));
-              const wasStick = position.current.stick;
-              const movedDown = el.scrollTop > position.current.top;
-              const stayedAtEnd =
-                wasStick &&
-                (el.scrollTop === position.current.top ||
-                  (!scrollbarDragging.current &&
-                    performance.now() - userScrolled.current >= 500 &&
-                    Math.abs(el.scrollTop - position.current.top) <= 1));
-              if (!wasStick) holdShownRow();
+              const wasStick = follow.position.stick;
+              const stick = follow.onScroll(el, slack.current, scrollbarDragging.current);
+              if (!wasStick && !stick) holdShownRow();
               trimSlack();
-              // A small downward adjustment near the end still belongs to the reader.
-              // Allow for rounding only when deciding whether to resume following.
-              const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
-              const stick = (atEnd && !scrollingUp.current && (movedDown || stayedAtEnd)) || (wasStick && !byUser);
-              // Still following: back to the end the offset was moved away from.
-              if (stick && !atEnd && !dragging.current && slack.current === 0) scrollStreamTo(el, el.scrollHeight);
               if (stick) shownRow.current = null;
-              position.current = { top: el.scrollTop, stick };
-              positions.set(key, position.current);
+              if (stick && !dragging.current && !slack.current && el.scrollHeight - el.clientHeight - el.scrollTop > 1)
+                pinEnd(el);
+              else follow.save(el.scrollTop, stick);
               updateJumpVisibility(el);
               syncActiveTurn(el);
               // Reached the top of what is painted: fetch the earlier entries, but only
               // once the drag has settled.
               if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
-              if (!position.current.stick && el.scrollTop < 120 && !dragging.current) loadWhenStill();
-              else if (position.current.stick && !wasStick && start > 0 && !dragging.current && canAutoLoadMore())
+              if (!follow.position.stick && el.scrollTop < 120 && !dragging.current) loadWhenStill();
+              else if (follow.position.stick && !wasStick && start > 0 && !dragging.current && canAutoLoadMore())
                 loadWhenStill();
-              if (!position.current.stick && shownRow.current === null) takeShownRow();
+              if (!follow.position.stick && shownRow.current === null) takeShownRow();
             }}
             // Copy, plus Quote for a selection: replies to it in the composer.
             onContextMenu={(e) => {

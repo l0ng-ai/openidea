@@ -1,5 +1,5 @@
 import { isCancelled, isTauri } from "@/platform/ipc";
-import { useRemote } from "@/platform/remote";
+import { hostSupports } from "@/platform/hostCommands";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { cancelIncomingCheck, fetchIncomingRemotes, inspectIncomingRefs } from "./incomingRequest";
 import { errorMessage, logConsole } from "./ops";
@@ -57,8 +57,7 @@ export async function fetchIncoming(
 }
 
 async function checkIncoming(roots: readonly string[], stale: () => boolean) {
-  const remote = useRemote.getState().session;
-  if (remote && !remote.commands.includes("vcs_check_incoming")) return;
+  if (!hostSupports("vcs_check_incoming")) return;
   const interrupted = () => stale() || !!useVcs.getState().remoteBusy;
   for (const root of roots) {
     if (interrupted()) break;

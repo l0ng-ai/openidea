@@ -720,10 +720,23 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-builtin:where(:not(.cm-sem-function))": semanticStyle("builtin", "variable"),
   ".cm-sem-builtin:where(.cm-sem-type)": inheritedStyle("builtin-type", "builtin"),
   ".cm-sem-builtin.cm-sem-python-builtin": semanticStyle("python-builtin", "builtin"),
+  ".cm-sem-php-named-argument": inheritedStyle("php-named-argument", "param"),
+  ".cm-sem-php-this": inheritedStyle("php-this", "param"),
+  ".cm-sem-php-promoted-property": inheritedStyle("php-promoted-property", "param"),
+  ".cm-sem-php-attribute-bracket": inheritedStyle("php-attribute-bracket", "decorator"),
+  ".cm-sem-php-cast": fallbackStyle("php-cast", ["builtin-type", "builtin"]),
   ".cm-sem-go-package": semanticStyle("go-package", "namespace"),
   ".cm-sem-go-type": semanticStyle("go-type", "type"),
   ".cm-sem-go-call": semanticStyle("go-call", "function-call"),
   ".cm-sem-static": { fontStyle: "var(--syn-static-italic, italic)" },
+  ".cm-sem-php-class-constant": {
+    ...inheritedStyle("php-class-constant", "constant"),
+    fontStyle: "var(--syn-php-class-constant-italic, var(--syn-constant-italic, italic))",
+  },
+  ".cm-sem-php-enum-case": {
+    ...inheritedStyle("php-enum-case", "constant"),
+    fontStyle: "var(--syn-php-enum-case-italic, var(--syn-constant-italic, italic))",
+  },
   ".cm-sem-property.cm-sem-static, .cm-sem-property.cm-sem-static *": {
     color: "var(--syn-static-property, var(--syn-property))",
     fontStyle: "var(--syn-static-property-italic, var(--syn-static-italic, italic))",

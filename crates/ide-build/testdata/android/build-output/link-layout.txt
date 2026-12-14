@@ -1,0 +1,18 @@
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:processFreeDebugResources'.
+> A failure occurred while executing com.android.build.gradle.internal.res.LinkApplicationAndroidResourcesTask$TaskAction
+   > Android resource linking failed
+     com.example.notes.app-mergeFreeDebugResources-3:/layout/activity_main.xml:7: error: 'middle' is incompatible with attribute gravity (attr) flags [bottom=80, center=17, center_horizontal=1, center_vertical=16, clip_horizontal=8, clip_vertical=128, end=8388613, fill=119, fill_horizontal=7, fill_vertical=112, left=3, right=5, start=8388611, top=48].
+     com.example.notes.app-mergeFreeDebugResources-3:/layout/activity_main.xml:7: error: resource color/nope (aka com.example.notes.free.debug:color/nope) not found.
+     com.example.notes.app-mergeFreeDebugResources-3:/layout/activity_main.xml:7: error: resource string/missing (aka com.example.notes.free.debug:string/missing) not found.
+     error: failed linking file resources.
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 5s
