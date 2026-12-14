@@ -1,7 +1,7 @@
 //! Logcat tool window: Android devices, iOS Simulators and their logs (`ide-android`).
 
 use crate::state::AppState;
-use ide_android::{AndroidDevice, AndroidRunTargets, BootedSimulator, LogcatLine};
+use ide_android::{AndroidDebugTarget, AndroidDevice, AndroidRunTargets, BootedSimulator, LogcatLine};
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, RequestId};
 use std::path::Path;
@@ -116,6 +116,50 @@ pub async fn android_uninstall(serial: String, application_id: String) -> IdeRes
     blocking(move || ide_android::run::uninstall(&serial, &application_id)).await
 }
 
+/// Debug (E1): with `activity`, starts `application_id` on `serial` waiting for a debugger
+/// (`am start -D`); else attaches to its running process (`pid`, or the one named after it).
+/// Waits for the app's VM in `adb jdwp` and forwards a local port to it, which the JDWP debug
+/// adapter attaches to. Cancelling the request (Stop while waiting) stops an app it started.
+/// `stop_app`: the session's end force-stops the app though this didn't start it (a run did).
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::too_many_arguments)]
+pub async fn android_debug_start(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    request: RequestId,
+    serial: String,
+    application_id: String,
+    activity: Option<String>,
+    pid: Option<u32>,
+    stop_app: bool,
+) -> IdeResult<AndroidDebugTarget> {
+    let cancel = state.begin_request(request);
+    let result = with_sdk(&state, &window, move |sdk| {
+        ide_android::debug_start(sdk, &serial, &application_id, activity.as_deref(), pid, stop_app, &cancel)
+    })
+    .await;
+    state.end_request(request);
+    result
+}
+
+/// Ends the debug session [`android_debug_start`] set up for `application_id` on `serial` at
+/// `port`: removes its forward and force-stops the app when it was started for the session. Only
+/// what the backend recorded is undone. Succeeds when the device is gone.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_debug_stop(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    serial: String,
+    application_id: String,
+    port: u16,
+) -> IdeResult<()> {
+    with_sdk(&state, &window, move |sdk| ide_android::debug_stop(sdk, &serial, &application_id, port)).await
+}
+
 /// Booted iOS Simulators; always empty off macOS.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -154,6 +198,8 @@ ide_command::desktop_domain!(
     android_stop_emulator,
     android_pair_wifi,
     android_uninstall,
+    android_debug_start,
+    android_debug_stop,
     ios_booted_simulators,
     ios_simulator_log
 );

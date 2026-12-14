@@ -4,7 +4,7 @@ import type { CommitApplyKind, CommitSelection, FileStatus, Stash } from "@/bind
 import { attachDocument } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
 import { call, commands, IpcError, isTauri, nextRequestId } from "@/platform/ipc";
-import { useRemote } from "@/platform/remote";
+import { commandSession } from "@/platform/hostCommands";
 import { Button, Checkbox, Dialog, Input, Radio, T } from "@/ui";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { upsertTaskSoon } from "@/workbench/tasks";
@@ -522,7 +522,7 @@ function finishCommitDraft(
 }
 
 async function deleteMany(paths: string[], permanently: boolean) {
-  const { session } = useRemote.getState();
+  const session = commandSession();
   if (session && !session.commands.includes("fs_delete_many")) return null;
   const request = nextRequestId();
   let cancelled = false;
@@ -544,7 +544,7 @@ async function deleteMany(paths: string[], permanently: boolean) {
     // The desktop advertises its own command list. Only a missing method guarantees nothing ran.
     if (
       session &&
-      useRemote.getState().session === session &&
+      commandSession() === session &&
       error instanceof IpcError &&
       (error.kind === "protocol" || error.kind === "unavailable") &&
       error.message.includes("command fs_delete_many is not available remotely")
@@ -559,8 +559,10 @@ async function deleteMany(paths: string[], permanently: boolean) {
 /** Delete… in the Changes view: moves the files to the Trash (a tracked file then shows as deleted). */
 export async function deleteFiles(paths: readonly string[]) {
   if (!paths.length) return;
+  const session = commandSession();
   const question = paths.length === 1 ? tx`Delete '${baseName(paths[0]!)}'?` : tx`Delete ${paths.length} items?`;
   const trash = await hostTrash();
+  if (commandSession() !== session) return;
   const permanently = trash === "none";
   const ok = await confirmDialog({
     title: "Delete",
@@ -578,7 +580,7 @@ export async function deleteFiles(paths: readonly string[]) {
       </>
     ),
   });
-  if (!ok) return;
+  if (!ok || commandSession() !== session) return;
   await runOp(
     "Delete",
     async () => {

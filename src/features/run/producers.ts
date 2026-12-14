@@ -1288,7 +1288,6 @@ export function fileTargets(
   const targets = detectRunTargets(
     content,
     s.rel,
-    hasDjangoTests(input.configs),
     testsInTestDirectory(input.configs),
     specsInSpecDirectory(input.configs),
     cargoRoots(input.configs),

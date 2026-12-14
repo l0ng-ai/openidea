@@ -1277,6 +1277,8 @@ pub struct WebTabPatch {
     pub icon_data: Option<String>,
     pub params: Option<String>,
     pub badge: Option<TabBadge>,
+    #[serde(default)]
+    pub badge_text: Option<String>,
     pub badge_tooltip: Option<String>,
 }
 

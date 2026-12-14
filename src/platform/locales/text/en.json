@@ -6951,6 +6951,8 @@
   "Select an available model to optimize the prompt": "Select an available model to optimize the prompt",
   "The rewrite changed a reference, command or image placeholder.": "The rewrite changed a reference, command or image placeholder.",
   "Provider": "Provider",
+  "Update OpenIDEA on the paired computer to manage providers.": "Update OpenIDEA on the paired computer to manage providers.",
+  "Update the remote OpenIDEA server to manage providers.": "Update the remote OpenIDEA server to manage providers.",
   "Could not load providers.": "Could not load providers.",
   "Remove Provider": "Remove Provider",
   "Use agent settings": "Use agent settings",
@@ -7072,5 +7074,17 @@
   "Show Logcat for the App": "Show Logcat for the App",
   "e.g. .MainActivity": "e.g. .MainActivity",
   "e.g. --activity-clear-top": "e.g. --activity-clear-top",
-  "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host": "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host"
+  "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host": "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host",
+  "“{name}” can't be debugged": "“{name}” can't be debugged",
+  "Android debugging needs a local project: adb and the device are on this computer.": "Android debugging needs a local project: adb and the device are on this computer.",
+  "Starting {app} on {serial}, waiting for the debugger…": "Starting {app} on {serial}, waiting for the debugger…",
+  "Attaching to {app} on {serial}…": "Attaching to {app} on {serial}…",
+  "Connected to process {pid} through localhost:{port}": "Connected to process {pid} through localhost:{port}",
+  "Cannot debug {app}": "Cannot debug {app}",
+  "Choose an Android device and app module first": "Choose an Android device and app module first",
+  "Cannot debug '{name}'": "Cannot debug '{name}'",
+  "'{name}' started nothing to debug": "'{name}' started nothing to debug",
+  "Its Launch option is Nothing: attach the debugger once the app runs.": "Its Launch option is Nothing: attach the debugger once the app runs.",
+  "Debug Android App": "Debug Android App",
+  "The run didn't start the app: see its console.": "The run didn't start the app: see its console."
 }
