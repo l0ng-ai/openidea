@@ -3201,6 +3201,22 @@ pub async fn lsp_resolve_command(
 }
 
 #[command(trust = trusted)]
+pub async fn lsp_resolve_enum(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    server: ServerId,
+    query: EnumQuery,
+) -> IdeResult<Vec<FormEnumEntry>> {
+    // Lists a lazyEnum form field's entries for the user's query; never applies edits.
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = lsp.resolve_enum(doc, server, query, cancel).await;
+    host.end_request(request);
+    result
+}
+#[command(trust = trusted)]
 pub async fn lsp_execute_code_action(
     host: &Host,
     window: &str,
@@ -4384,6 +4400,7 @@ ide_command::domain!(
     lsp_resolve_class_file,
     lsp_resolve_code_action,
     lsp_resolve_command,
+    lsp_resolve_enum,
     lsp_resolve_completion,
     lsp_restart,
     lsp_restore_revision,

@@ -75,6 +75,14 @@ export interface PickItemsOptions {
    * set, since that asks for it outright.
    */
   filterFrom?: number;
+  /**
+   * Lists candidates for the typed query instead of a fixed list (a server's dynamic enum):
+   * the filter field always shows and `items` is ignored. May throw to show its message;
+   * an aborted fetch is retried with the next keystroke.
+   */
+  fetch?: (query: string, signal: AbortSignal) => Promise<PickItemsOptions["items"]>;
+  /** An error line above the list, e.g. the server's rejection of the answer being corrected. */
+  error?: string;
 }
 
 /**
@@ -83,6 +91,9 @@ export interface PickItemsOptions {
  * once the list is long enough to need it.
  */
 const FILTER_FROM = 15;
+
+/** How long a fetched pick waits after a keystroke before asking again; typing a word is one fetch. */
+const FILTER_DEBOUNCE_MS = 150;
 
 /**
  * How long a quick-pick waits after a keystroke before asking the plugin again. Short enough to
@@ -339,9 +350,35 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
   const [active, setActive] = useState(0);
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [query, setQuery] = useState("");
+  const [fetched, setFetched] = useState<PickItemsOptions["items"]>([]);
+  const [loading, setLoading] = useState(!!options.fetch);
+  const fetching = useRef<AbortController | null>(null);
+  useEffect(() => () => fetching.current?.abort(), []);
   // A long list gets the field without asking; a short one keeps the arrows-only behaviour every
-  // existing caller has, so nothing changes for a dialog with five choices.
-  const filtering = options.filter ?? options.items.length >= (options.filterFrom ?? FILTER_FROM);
+  // existing caller has, so nothing changes for a dialog with five choices. A fetched list always
+  // filters: its entries only exist in answer to the query.
+  const filtering = options.fetch
+    ? true
+    : (options.filter ?? options.items.length >= (options.filterFrom ?? FILTER_FROM));
+  useEffect(() => {
+    if (!options.fetch) return;
+    fetching.current?.abort();
+    const controller = new AbortController();
+    fetching.current = controller;
+    const debounce = setTimeout(() => {
+      setLoading(true);
+      void options.fetch!(query, controller.signal)
+        .then((items) => {
+          setFetched(items);
+          setActive(0);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        });
+    }, FILTER_DEBOUNCE_MS);
+    return () => clearTimeout(debounce);
+  }, [options, query]);
   const toggle = (key: string) =>
     setChecked((prev) => {
       const next = new Set(prev);
@@ -351,6 +388,7 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
   // A filtered pick keeps every item reachable by typing, so a checked item that the current
   // query hides is still returned; `picked` therefore reads `options.items`, not `items`.
   const items = useMemo(() => {
+    if (options.fetch) return fetched;
     if (!filtering || !query.trim()) return options.items;
     const q = query.trim();
     const needles = queryForms(q);
@@ -359,14 +397,15 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
       const description = i.description;
       return !!description && needles.some((n) => fuzzyMatch(description, n));
     });
-  }, [filtering, options.items, query]);
+  }, [filtering, options.fetch, options.items, fetched, query]);
   // The selection returns to the first match as the query narrows, so Enter acts on what is shown.
   // Reset from the change that causes it rather than from an effect, which would render twice.
   const narrow = (value: string) => {
     setQuery(value);
     setActive(0);
   };
-  const picked = options.multiple ? options.items.filter((i) => checked.has(i.key)).map((i) => i.key) : [];
+  const all = options.fetch ? fetched : options.items;
+  const picked = options.multiple ? all.filter((i) => checked.has(i.key)).map((i) => i.key) : [];
   const activeKey = items[active]?.key;
   const confirm = () => {
     if (options.multiple) return done(picked);
@@ -406,6 +445,11 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
       ]}
     >
       <div className={styles.form}>
+        {options.error && (
+          <div className={styles.error}>
+            {options.verbatim ? <Given>{options.error}</Given> : <T>{options.error}</T>}
+          </div>
+        )}
         {filtering && (
           <Input
             data-autofocus
@@ -433,7 +477,13 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
           aria-label={options.title}
           empty={
             <div className={styles.hint}>
-              {filtering && query.trim() ? <T>Nothing matches the filter</T> : <T>Nothing to choose from</T>}
+              {loading ? (
+                <T>Loading…</T>
+              ) : filtering && query.trim() && !options.fetch ? (
+                <T>Nothing matches the filter</T>
+              ) : (
+                <T>Nothing to choose from</T>
+              )}
             </div>
           }
           renderItem={(item, state) => (
