@@ -168,6 +168,8 @@ impl LaunchContext {
 }
 
 pub(crate) struct Discovered {
+    /// A resumed ACP session may omit the model list even after the update wait.
+    pub resumed_without_models: bool,
     pub config: Vec<AgentConfigOption>,
     pub commands: Option<Vec<AgentCommand>>,
     pub levels: BTreeMap<String, Vec<AgentConfigOption>>,
@@ -733,6 +735,13 @@ impl AgentCatalogs {
         entry.abort = None;
         entry.flight_model = None;
         let success = match result {
+            Ok(found)
+                if found.resumed_without_models
+                    && entry.catalog.as_ref().and_then(CatalogData::model_option).is_some() =>
+            {
+                tracing::info!(provider = %key.2, "keeping the previous catalog because discovery resumed without models");
+                false
+            }
             Ok(found) => {
                 let previous = entry.catalog.take().unwrap_or_default();
                 let mut cache = shared.known.lock();
@@ -950,6 +959,7 @@ async fn discover(
         provider::Driver::Claude => {
             let found = native::claude::discover(spec.clone(), shared.paths.project_root.clone()).await?;
             Ok(Discovered {
+                resumed_without_models: false,
                 commands: Some(config::commands_of(
                     &serde_json::json!({ "availableCommands": found.commands }),
                     spec.base_id(),
@@ -977,6 +987,7 @@ async fn discover(
             .await
             {
                 Ok(found) => Ok(Discovered {
+                    resumed_without_models: false,
                     commands: Some(config::commands_of(
                         &serde_json::json!({ "availableCommands": found.commands }),
                         spec.base_id(),
