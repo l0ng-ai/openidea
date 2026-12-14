@@ -113,7 +113,13 @@ import {
   setComposerImages,
   setReferences,
 } from "./composerEditor";
-import { highestImageNumber, imageLabel } from "./composerImages";
+import {
+  composerImageFiles,
+  highestImageNumber,
+  imageLabel,
+  LARGE_IMAGE_BASE64_LENGTH,
+  withImageNumber,
+} from "./composerImages";
 import { referenceHover } from "./ReferenceChip";
 import {
   composerDraft,
@@ -1094,7 +1100,7 @@ export function Composer(props: ComposerProps) {
         do {
           number++;
         } while (text.includes(imageLabel(number)));
-        return { ...image, inlineNumber: number };
+        return withImageNumber(image, number);
       });
       const insert = images.map((image) => imageLabel(image.inlineNumber)).join(" ");
       const { head, empty } = view.state.selection.main;
@@ -1156,8 +1162,12 @@ export function Composer(props: ComposerProps) {
         (file) =>
           new Promise<AgentImage | null>((resolve) => {
             const reader = new FileReader();
-            reader.onloadend = () =>
-              resolve(typeof reader.result === "string" ? imageFromDataUrl(reader.result, file.name || "image") : null);
+            reader.onloadend = () => {
+              const image =
+                typeof reader.result === "string" ? imageFromDataUrl(reader.result, file.name || "image") : null;
+              if (image && image.data.length >= LARGE_IMAGE_BASE64_LENGTH) composerImageFiles.set(image, file);
+              resolve(image);
+            };
             reader.readAsDataURL(file);
           }),
       ),
