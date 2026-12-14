@@ -20571,7 +20571,7 @@ compileErrors: boolean };
 export type UnityPackage = 
 /**  Also when the project takes it from a folder, a fork or an untagged revision. */
 "installed" | "missing" | 
-/**  Added from a tag older than the version the IDE needs. */
+/**  Added from a tag older than the version the IDE offers. */
 "outdated" | 
 /**  The manifest is missing or invalid. */
 "unreadable";
