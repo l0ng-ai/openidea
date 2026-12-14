@@ -719,7 +719,9 @@ function isPlainTextField(target: EventTarget | null): boolean {
 function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   const node = e.composedPath()[0] ?? e.target;
   const el = node instanceof Element ? node : null;
-  if (el?.closest(".cm-editor")) return ctx;
+  // In a popup, TextField is a control. Diff editors and code previews keep their shortcuts.
+  const editor = el?.closest(".cm-editor");
+  if (editor && !editor.hasAttribute("data-editor-text-field")) return ctx;
   if (!isPlainTextField(node) && !ctx.popupOpen) return ctx;
   return {
     ...ctx,
