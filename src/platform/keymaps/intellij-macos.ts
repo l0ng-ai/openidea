@@ -301,7 +301,6 @@ export const intellijMacos: Record<string, string[]> = {
   "project.paste": ["Meta+V"],
   "project.copyAbsolutePath": ["Meta+Shift+C"],
   "view.jumpToSource": jumpToSource,
-  "docker.jumpToSource": jumpToSource,
   "project.open": jumpToSource,
   "project.quickPreview": ["Space"],
   "project.openInRightSplit": ["Shift+Enter"],

@@ -172,16 +172,29 @@ describe("keymap", () => {
     let uninstall = () => {};
     afterEach(() => uninstall());
 
-    it("never dispatches the parent as a second action in any preset", () => {
+    it.each(Object.keys(PRESETS))("keeps the effective Jump to Source defaults in %s", (preset) => {
       const initial = useKeymap.getState();
       try {
-        for (const preset of Object.keys(PRESETS)) {
-          useKeymap.setState({ preset, overrides: {} });
-          expect(
-            effectiveBindings().some(([, id]) => id === "view.jumpToSource"),
-            preset,
-          ).toBe(false);
+        useKeymap.setState({ preset, overrides: {} });
+        const keys = (id: string) =>
+          effectiveBindings()
+            .filter(([, action]) => action === id)
+            .map(([b]) => b);
+        const defaults: Record<string, string[]> = {
+          "eclipse-macos": ["F3"],
+          "eclipse-windows": ["F12", "Ctrl+Shift+E"],
+          "vscode-macos": [],
+          "vscode-windows": [],
+        };
+        const common = defaults[preset] ?? (preset.endsWith("macos") ? ["F4", "Meta+Down"] : ["F4"]);
+        expect(keys("view.jumpToSource")).toEqual([]);
+        expect(keys("debug.memory.jumpToSource")).toEqual([]);
+        expect(keys("project.open")).toEqual(preset === "vscode-macos" ? ["Meta+Down"] : common);
+        for (const id of ["debug.jumpToSource", "diff.jumpToSource", "find.popup.openResult"]) {
+          expect(keys(id), id).toEqual(common);
         }
+        expect(keys("docker.jumpToSource")).toEqual([]);
+        expect(bindingsFor("docker.jumpToSource")).toEqual([]);
       } finally {
         useKeymap.setState(initial);
       }

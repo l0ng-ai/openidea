@@ -129,14 +129,22 @@ describe("action shortcut inheritance", () => {
   const child = "diff.jumpToSource";
   const draft = { preset: "intellij-windows", overrides: { [parent]: ["Ctrl+F8", "Alt+Button2"] } };
 
-  it("keeps each preset's existing keys until the parent changes", () => {
-    expect(resolveBindings({ preset: "vscode-macos", overrides: {} }, "project.open")).toEqual(["Meta+Down"]);
-    expect(resolveBindings({ preset: "vscode-macos", overrides: {} }, child)).toEqual([]);
-    const windows = { preset: "intellij-windows", overrides: {} };
+  it("keeps the Services tree fallback out of Keymap and Eclipse F4 conflicts", () => {
     const docker = "docker.jumpToSource";
-    const detached = withBindings(windows, docker, resolveBindings(windows, docker));
-    expect(detached).toEqual({ [docker]: ["F4"] });
-    expect(resolveBindings({ ...draft, overrides: { ...draft.overrides, ...detached } }, docker)).toEqual(["F4"]);
+    const actions = [
+      { id: docker, title: "Docker", when: "projectOpen", sharedKeyWhen: "servicesViewFocus" },
+      { id: "navigate.typeHierarchy", title: "Type Hierarchy" },
+      { id: "db.editData", title: "Edit Data" },
+    ];
+    for (const preset of ["eclipse-macos", "eclipse-windows"]) {
+      const defaults = { preset, overrides: {} };
+      expect(resolveBindings(defaults, docker)).toEqual([]);
+      expect(findConflicts(defaults, "F4", "navigate.typeHierarchy", actions).map((c) => c.actionId)).toEqual([
+        "db.editData",
+      ]);
+    }
+    const detached = withBindings(draft, docker, resolveBindings(draft, docker));
+    expect(detached[docker]).toEqual(draft.overrides[parent]);
   });
 
   it("follows edits in a draft and a saved custom keymap, keeping older child overrides", () => {

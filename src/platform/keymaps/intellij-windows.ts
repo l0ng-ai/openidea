@@ -302,7 +302,6 @@ export const intellijWindows: Record<string, string[]> = {
   "project.paste": ["Ctrl+V", "Shift+Insert"],
   "project.copyAbsolutePath": ["Ctrl+Shift+C"],
   "view.jumpToSource": jumpToSource,
-  "docker.jumpToSource": jumpToSource,
   "project.open": jumpToSource,
   "project.quickPreview": ["Space"],
   "project.openInRightSplit": ["Shift+Enter"],

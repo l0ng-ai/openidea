@@ -60,7 +60,6 @@ export const vscodeWindows: Record<string, string[]> = {
   "db.drop": ["Delete"],
   "agents.deleteTasks": ["Delete"],
   "project.copyAbsolutePath": ["Alt+Shift+C"],
-  "docker.jumpToSource": ["F4"],
   "project.open": [],
   "project.openInRightSplit": ["Ctrl+Enter"],
   "notebook.runCell": ["Ctrl+Enter"],

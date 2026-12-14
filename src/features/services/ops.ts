@@ -260,7 +260,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       {
         label: "Jump to Source",
         icon: "autoscroll-to-source",
-        shortcut: shortcutLabel("docker.jumpToSource"),
+        shortcut: shortcutLabel("docker.jumpToSource", "F4"),
         run: () => void jumpToComposeProjectSource(n.project, n.containers),
       },
     );
@@ -283,7 +283,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
             {
               label: "Jump to Source",
               icon: "autoscroll-to-source",
-              shortcut: shortcutLabel("docker.jumpToSource"),
+              shortcut: shortcutLabel("docker.jumpToSource", "F4"),
               run: () => void jumpToContainerComposeSource(n.container),
             },
           ]

@@ -50,7 +50,7 @@ const shared = [
     "diff.jumpToSource",
     "find.popup.openResult",
   ],
-  ["navigate.typeHierarchy", "db.editData", "docker.jumpToSource"],
+  ["navigate.typeHierarchy", "db.editData"],
   ["navigate.fileStructure", "db.goToColumn"],
   ["find.replaceInFile", "agents.findInConversation", "vcs.log.goToRef"],
   ["find.next", "find.popup.nextResult"],
