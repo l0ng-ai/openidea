@@ -398,17 +398,29 @@ fn inputs_hash(
     if inherited("MAVEN_ARGS").is_some_and(|args| !args.trim().is_empty()) {
         return None;
     }
+    // Another user home is another `~/.m2/settings.xml` than the one hashed here.
+    let user_home = |options: &str| options.contains("user.home");
+    if ["MAVEN_OPTS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS"]
+        .iter()
+        .any(|key| inherited(key).is_some_and(|o| user_home(&o)))
+    {
+        return None;
+    }
     let java_home = inherited("JAVA_HOME");
     for top in projects.iter().filter(|p| !p.aggregated) {
         let cwd = root.join(&top.dir);
         // `.mvn/maven.config` can name more files Maven reads: reuse only a sync whose
         // config holds none.
         let config = maven::MavenConfig::file(&cwd);
+        let jvm_config = config.with_file_name("jvm.config");
         if configs.insert(config.clone())
-            && !maven::MavenConfig::args(&config).is_some_and(|args| args.iter().all(|arg| plain_config_arg(arg)))
+            && (!maven::MavenConfig::args(&config).is_some_and(|args| args.iter().all(|arg| plain_config_arg(arg)))
+                || std::fs::read_to_string(&jvm_config).is_ok_and(|text| user_home(&text)))
         {
             return None;
         }
+        // The option files themselves, so that one written or removed since the sync counts.
+        files.extend(["maven.config", "jvm.config", "extensions.xml"].map(|name| config.with_file_name(name)));
         let program = process::program_path(maven_command.as_deref().unwrap_or(&top.command), env, &cwd);
         crate::compile::fingerprint::maven_config_files(root, &program, &args, &cwd, &mut files);
         // An updated JDK in the same folder can switch `<jdk>` profiles of a minor version.
@@ -861,6 +873,11 @@ pub fn sync_maven_skipping(
         let reactor = maven::reactor_projects(&model, top);
         let coordinates: HashSet<String> =
             reactor.iter().map(|p| format!("{}:{}:{}", p.group_id, p.artifact_id, p.version)).collect();
+        // A version range, `LATEST` or `RELEASE` resolves against what the repository holds now.
+        let dynamic = |v: &str| v.starts_with(['[', '(']) || v == "LATEST" || v == "RELEASE";
+        complete &= !effective_projects
+            .iter()
+            .any(|(_, _, deps)| deps.iter().any(|d| d.version.as_deref().is_some_and(dynamic)));
         complete &= reactor.iter().all(|p| {
             effective_projects.iter().any(|(key, ..)| *key == p.key()) && trees.iter().any(|(key, _)| *key == p.key())
         }) && !trees.iter().any(|(_, tree)| resolves_snapshot(tree, &coordinates));
@@ -1550,10 +1567,15 @@ printf '@openidea-model\t%s\n' '{app}'
         let options =
             SyncOptions { maven_command: Some(launcher.to_string_lossy().into_owned()), ..Default::default() };
         // Each build's effective POM and tree; `app` may take `lib`'s SNAPSHOT, and may edit its POM.
-        let verified = |snapshot: bool, edit: bool| {
+        let verified = |snapshot: bool, edit: bool, range: bool| {
+            let dependencies = if range {
+                "<dependencies><dependency><groupId>g</groupId><artifactId>x</artifactId><version>[1.0,2.0)</version></dependency></dependencies>"
+            } else {
+                ""
+            };
             let script = format!(
                 "#!/bin/sh\na=$(basename \"$PWD\")\nv=1; [ \"$a\" = lib ] && v=1-SNAPSHOT\n\
-                 for x in \"$@\"; do case \"$x\" in -Doutput=*) printf '<project><groupId>g</groupId><artifactId>%s</artifactId></project>' \"$a\" > \"${{x#-Doutput=}}\";; esac; done\n\
+                 for x in \"$@\"; do case \"$x\" in -Doutput=*) printf '<project><groupId>g</groupId><artifactId>%s</artifactId>{dependencies}</project>' \"$a\" > \"${{x#-Doutput=}}\";; esac; done\n\
                  printf '[INFO] --- dependency:3.8.1:tree (default-cli) @ %s ---\\n[INFO] g:%s:jar:%s\\n' \"$a\" \"$a\" \"$v\"\n\
                  [ \"$a\" = app ] && {snapshot} && printf '[INFO] \\\\- g:lib:jar:1-SNAPSHOT:compile\\n'\n\
                  [ \"$a\" = app ] && {edit} && printf '<!-- c -->' >> pom.xml\nexit 0\n"
@@ -1566,10 +1588,11 @@ printf '@openidea-model\t%s\n' '{app}'
             assert!(model.sync_error.is_none());
             model.sync_inputs.is_some()
         };
-        assert!(verified(false, false));
+        assert!(verified(false, false, false));
         // `lib` is another build: `app` resolves its SNAPSHOT from the local repository.
-        assert!(!verified(true, false), "a SNAPSHOT from outside the reactor");
-        assert!(!verified(false, true), "a POM edited while Maven runs");
+        assert!(!verified(true, false, false), "a SNAPSHOT from outside the reactor");
+        assert!(!verified(false, true, false), "a POM edited while Maven runs");
+        assert!(!verified(false, false, true), "a version range");
     }
 
     #[test]
@@ -1590,6 +1613,17 @@ printf '@openidea-model\t%s\n' '{app}'
         assert!(before.is_some());
         std::fs::write(jdk.join("release"), "JAVA_VERSION=\"21.0.2\"").unwrap();
         assert_ne!(inputs(&options), before, "a JDK updated in place");
+        // An option file written since the sync.
+        let before = inputs(&options);
+        std::fs::create_dir_all(root.join(".mvn")).unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "-Pnew\n").unwrap();
+        assert!(inputs(&options).is_some_and(|now| Some(now) != before), "a maven.config written since");
+        std::fs::write(root.join(".mvn/jvm.config"), "-Duser.home=/work/home\n").unwrap();
+        assert_eq!(inputs(&options), None, "jvm.config may move the user home");
+        std::fs::remove_file(root.join(".mvn/jvm.config")).unwrap();
+        options.env.insert("MAVEN_OPTS".into(), "-Duser.home=/work/home".into());
+        assert_eq!(inputs(&options), None, "MAVEN_OPTS may move the user home");
+        options.env.remove("MAVEN_OPTS");
         options.env.insert("MAVEN_ARGS".into(), "-s /work/custom.xml".into());
         assert_eq!(inputs(&options), None, "MAVEN_ARGS may name a settings file");
     }
