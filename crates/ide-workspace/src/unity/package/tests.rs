@@ -1,6 +1,6 @@
 use super::*;
 
-const URL: &str = "https://github.com/l0ng-ai/openidea-unity.git#v1.1.0";
+const URL: &str = "https://github.com/l0ng-ai/openidea-unity.git#stable";
 
 fn manifest(value: &str) -> String {
     format!(
@@ -40,6 +40,8 @@ fn finds_the_package_in_the_manifest() {
         ("https://github.com/l0ng-ai/openidea-unity.git#v1.10.0", Installed),
         ("https://github.com/l0ng-ai/openidea-unity.git#v2.0.0", Installed),
         ("https://github.com/l0ng-ai/openidea-unity.git#main", Installed),
+        ("https://github.com/l0ng-ai/openidea-unity.git#stable", Installed),
+        ("https://github.com/l0ng-ai/openidea-unity.git#v1.1.0", Installed),
         ("https://github.com/l0ng-ai/openidea-unity.git", Installed),
         ("https://github.com/someone/fork.git#v1.0.0", Installed),
         ("https://github.com/l0ng-ai/openidea-unity-fork.git#v1.0.0", Installed),
@@ -113,7 +115,7 @@ fn adds_only_its_entry_in_the_files_own_layout() {
 fn raises_only_the_version_of_an_older_one() {
     for url in ["https://github.com/l0ng-ai/openidea-unity.git", "git@github.com:l0ng-ai/openidea-unity.git"] {
         let before = manifest(&format!("{url}#v1.0.0"));
-        assert_eq!(applied(&before), manifest(&format!("{url}#v1.1.0")));
+        assert_eq!(applied(&before), manifest(&format!("{url}#stable")));
     }
 }
 

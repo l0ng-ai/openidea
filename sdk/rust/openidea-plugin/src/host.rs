@@ -1548,8 +1548,12 @@ mod imp {
     fn tab_placement_to(placement: crate::views::TabPlacement) -> wit::views::TabPlacement {
         match placement {
             crate::views::TabPlacement::Active => wit::views::TabPlacement::Active,
+            crate::views::TabPlacement::SplitLeft => wit::views::TabPlacement::SplitLeft,
             crate::views::TabPlacement::SplitRight => wit::views::TabPlacement::SplitRight,
             crate::views::TabPlacement::SplitBottom => wit::views::TabPlacement::SplitBottom,
+            crate::views::TabPlacement::BesideLeft => wit::views::TabPlacement::BesideLeft,
+            crate::views::TabPlacement::BesideRight => wit::views::TabPlacement::BesideRight,
+            crate::views::TabPlacement::BesideBottom => wit::views::TabPlacement::BesideBottom,
         }
     }
 
@@ -1559,6 +1563,7 @@ mod imp {
             key: tab.key.clone(),
             title: tab.title.clone(),
             icon: tab.icon.clone(),
+            icon_data: tab.icon_data.clone(),
             params: tab.params.clone(),
             badge: tab.badge.map(tab_badge_to),
             badge_tooltip: tab.badge_tooltip.clone(),
@@ -1572,11 +1577,22 @@ mod imp {
         let patch = wit::views::WebTabPatch {
             title: patch.title.clone(),
             icon: patch.icon.clone(),
+            icon_data: patch.icon_data.clone(),
             params: patch.params.clone(),
             badge: patch.badge.map(tab_badge_to),
             badge_tooltip: patch.badge_tooltip.clone(),
         };
         wit::views::update_web_tab(tab_id, key, &patch).map_err(error)
+    }
+
+    pub fn set_web_tab_badge(
+        tab_id: &str,
+        key: &str,
+        tone: crate::views::TabBadge,
+        text: Option<&str>,
+        tooltip: Option<&str>,
+    ) -> Result<(), Error> {
+        wit::views::set_web_tab_badge(tab_id, key, tab_badge_to(tone), text, tooltip).map_err(error)
     }
 
     pub fn close_web_tab(tab_id: &str, key: &str) -> Result<(), Error> {
@@ -1617,6 +1633,13 @@ mod imp {
                 .map(|f| wit::agents::RecordedSession { session_id: f.session_id.clone(), cwd: f.cwd.clone() }),
         })
         .map_err(error)
+    }
+    pub fn agent_usage_limits(provider: &str) -> Result<Vec<AgentUsageLimit>, Error> {
+        let list = wit::agents::usage_limits(provider).map_err(error)?;
+        Ok(list
+            .into_iter()
+            .map(|l| AgentUsageLimit { window: l.window, used_percent: l.used_percent, resets_ms: l.resets_ms })
+            .collect())
     }
 
     pub fn run_process(
@@ -3089,6 +3112,20 @@ pub fn open_web_tab(tab: &crate::views::WebTab) -> Result<(), Error> {
 pub fn update_web_tab(tab_id: &str, key: &str, patch: &crate::views::WebTabPatch) -> Result<(), Error> {
     imp::update_web_tab(tab_id, key, patch)
 }
+/// Sets or clears a web tab's trailing badge with optional short pill text/count (API 1.24).
+///
+/// Pass [`crate::views::TabBadge::None`] (or `text = Some("0")`) to clear; pass `text = None`
+/// or `Some("")` for a status dot in `tone`; pass up to 4 non-control characters (digits > 99
+/// display as `"99+"`) for a compact pill in `tone`.
+pub fn set_web_tab_badge(
+    tab_id: &str,
+    key: &str,
+    tone: crate::views::TabBadge,
+    text: Option<&str>,
+    tooltip: Option<&str>,
+) -> Result<(), Error> {
+    imp::set_web_tab_badge(tab_id, key, tone, text, tooltip)
+}
 /// Closes an open plugin web tab by key in the invoking window (API 1.23).
 pub fn close_web_tab(tab_id: &str, key: &str) -> Result<(), Error> {
     imp::close_web_tab(tab_id, key)
@@ -3171,4 +3208,12 @@ pub fn fork_agent_session(agent: &str, session_id: &str, cwd: &str) -> Result<St
 /// Needs `engines.openidea = "^1.21"`.
 pub fn start_agent_task(task: &NewTask) -> Result<String, Error> {
     imp::start_agent_task(task)
+}
+/// Returns the latest usage-limit windows reported by `provider` in a session for the
+/// configured account (API 1.24). Requires the `agents.limits` capability. The host does
+/// not poll upstream quota endpoints; an empty list is returned when the agent has not
+/// reported limits, is signed out, or has none.
+/// Needs `engines.openidea = "^1.24"`.
+pub fn agent_usage_limits(provider: &str) -> Result<Vec<AgentUsageLimit>, Error> {
+    imp::agent_usage_limits(provider)
 }

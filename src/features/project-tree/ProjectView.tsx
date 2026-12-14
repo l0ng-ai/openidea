@@ -576,7 +576,11 @@ function DecorationSuffix({ segments, color }: DecorationSuffixProps) {
                 ...(s.color ? { color: s.color } : null),
                 ...(s.fontWeight ? { fontWeight: s.fontWeight } : null),
                 ...(s.fontStyle ? { fontStyle: s.fontStyle } : null),
-                ...(s.textDecoration ? { textDecoration: s.textDecoration } : null),
+                // WebKit takes a decoration with a style or colour only through the prefixed property.
+                ...(s.textDecoration
+                  ? ({ textDecoration: s.textDecoration, WebkitTextDecoration: s.textDecoration } as CSSProperties)
+                  : null),
+                ...(s.textDecorationThickness ? { textDecorationThickness: s.textDecorationThickness } : null),
               }
             : undefined;
         return (
@@ -650,11 +654,32 @@ interface FolderDropTarget {
   hoverKey: string;
 }
 
+/**
+ * Drag auto-scroll step for a pointer near the top or bottom edge of the scroller.
+ * The top zone starts below the sticky folders, which cover the first rows.
+ *
+ * @param pointerY - Pointer position in viewport coordinates.
+ * @param rect - Vertical bounds of the scroller.
+ * @param stickyHeight - Height of the sticky folder stack, 0 when none.
+ * @returns -8 to scroll up, 8 to scroll down, 0 outside both zones.
+ */
+export function edgeScrollDelta(pointerY: number, rect: { top: number; bottom: number }, stickyHeight: number): number {
+  const topZoneStart = rect.top + stickyHeight;
+  if (pointerY >= topZoneStart && pointerY < topZoneStart + 24) {
+    return -8;
+  }
+  if (pointerY > rect.bottom - 24) {
+    return 8;
+  }
+  return 0;
+}
+
 /** The hovered row and the folder it drops into. */
 function folderAt(container: HTMLElement | null, x: number, y: number): FolderDropTarget | null {
   if (!container) return null;
   const el = document.elementFromPoint(x, y);
   if (!el || !container.contains(el)) return null;
+  // A pinned (sticky) row resolves to its folder: dropping into it is meaningful, unlike reordering onto its copy.
   const row = el.closest("[data-row]");
   const content =
     (row ?? el).querySelector<HTMLElement>("[data-project-path]") ?? el.closest<HTMLElement>("[data-project-path]");
@@ -904,10 +929,11 @@ export function ProjectView() {
     setExpanded(next);
   }, []);
 
-  const onSelectionChange = useCallback((next: Set<string>, lead: ProjectNode | null) => {
+  const onSelectionChange = useCallback((next: Set<string>, lead: ProjectNode | null, reason?: "contextMenu") => {
     setSelection(next, lead?.key ?? null);
     const { options: o } = useProjectTree.getState();
     if (
+      reason === "contextMenu" ||
       revealing.current ||
       !o.autoscrollToSource ||
       !lead ||
@@ -1065,7 +1091,9 @@ export function ProjectView() {
       frame = 0;
       if (!scroller || !pointer || !inside(pointer)) return;
       const r = scroller.getBoundingClientRect();
-      const delta = pointer.y < r.top + 24 ? -8 : pointer.y > r.bottom - 24 ? 8 : 0;
+      // The stack, not its zero-height host; hidden (0) while nothing is pinned.
+      const stickyHeight = scroller.querySelector<HTMLElement>("[data-tree-sticky-stack]")?.offsetHeight ?? 0;
+      const delta = edgeScrollDelta(pointer.y, r, stickyHeight);
       const before = scroller.scrollTop;
       scroller.scrollTop = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, before + delta));
       held = scroller.scrollTop;
@@ -1100,9 +1128,11 @@ export function ProjectView() {
         paths = nodes.filter((n) => !n.root).map((n) => n.path);
         outNodes = nodes.filter((n) => !n.group && !n.root);
         if (!nodes.length) return cleanup();
+        const dragPaths = nodes.map((n) => (n.dir ? `${n.path}/` : n.path));
         files = dragSession({
           type: FILES_DRAG,
-          payload: nodes.map((n) => (n.dir ? `${n.path}/` : n.path)).join("\n"),
+          payload: dragPaths.join("\n"),
+          paths: dragPaths,
         });
         // WebKit will not autoscroll a hidden axis, so the overlay thumb stays put
         // instead of tracking the autoscroll/keep() fight (#7155).
@@ -1316,7 +1346,7 @@ export function ProjectView() {
           webRoots={webRoots}
           label={fileLabel(node)}
           matches={state.matches}
-          editing={editing}
+          editing={state.sticky ? null : editing}
           cut={cutPaths.has(node.path)}
           dropTarget={dropTarget === node.key}
           note={node.note}
@@ -1380,6 +1410,7 @@ export function ProjectView() {
         </div>
       )}
       <Tree<ProjectNode>
+        stickyScroll
         horizontalScroll={options.horizontalScroll}
         // Windows and Linux keep the native horizontal scrollbar, visible while the tree overflows.
         overlayHorizontalScrollbar={isMacHost()}
@@ -1407,6 +1438,7 @@ export function ProjectView() {
         selected={selected}
         onSelectionChange={onSelectionChange}
         onActivate={onActivate}
+        showPhoneMenu={(n) => !n.placeholder && !n.member && (!n.group || !!n.virtualFolder)}
         onContextMenu={onContextMenu}
       />
       {drag &&

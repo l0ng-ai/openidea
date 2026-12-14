@@ -65,7 +65,7 @@ pub use java_build_coordinator::JavaBuildCoordinator;
 pub use jdtls::exception_breakpoints::JdtExceptionBreakpoints;
 pub use jdtls::jvm_inspect::JdtJvmInspector;
 pub use jdtls::stream_trace::JdtStreamTracer;
-pub use kotlin_lsp::{KotlinDebugServer, KotlinDebugUnavailable};
+pub use kotlin_lsp::{ANDROID_SOURCE_SET, KotlinDebugServer, KotlinDebugUnavailable};
 pub use launch::{LaunchError, Launcher, ProcessLauncher};
 pub use message_requests::answer as answer_message_request;
 pub use notebook::{NotebookCell, NotebookCellDoc, NotebookCellText, cell_uri};
@@ -498,6 +498,7 @@ pub struct LspManager {
     razor: razor::State,
     /// Source archives attached via `java-analyzer/attachSources`, replayed after a server restart.
     attached_java_sources: Mutex<HashMap<PathBuf, PathBuf>>,
+    java_classpath_revision: std::sync::atomic::AtomicU64,
     /// Called on a blocking worker when replayed Java source attachments rewrote stubs on disk.
     java_sources_replayed_hook: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -840,6 +841,7 @@ impl LspManager {
             notebooks: Mutex::new(HashMap::new()),
             razor: razor::State::default(),
             attached_java_sources: Mutex::new(HashMap::new()),
+            java_classpath_revision: Default::default(),
             java_sources_replayed_hook: RwLock::new(None),
         })
     }
@@ -1068,6 +1070,11 @@ impl LspManager {
     }
 
     fn server_workspace_roots(&self, server: &Server) -> Vec<PathBuf> {
+        if server.name == "kotlin-language-server"
+            && let Some(roots) = server.instance_config().env.get("OPENIDEA_ANDROID_ROOTS")
+        {
+            return std::env::split_paths(roots).collect();
+        }
         if is_local_jdtls(&server.config) {
             let state = self.jdtls_workspace_state();
             if state.shared {
@@ -1116,8 +1123,9 @@ impl LspManager {
 
     fn server_for(&self, cfg: &LanguageServerConfig, language: &LanguageId, path: &Path) -> Arc<Server> {
         let shared = is_local_jdtls(cfg).then(|| self.jdtls_workspace_state());
-        let mut servers = self.servers.lock();
         let project = self.project_root_for(path);
+        let android = kotlin_lsp::android_source_set(&cfg.name, &project, path);
+        let mut servers = self.servers.lock();
         let sketch = (cfg.name == arduino::SERVER).then(|| arduino::sketch_root(&project, path)).flatten();
         let (root, java_workspace_folders) =
             if shared.as_ref().is_some_and(|state| state.shared) || self.imports_external_java(cfg, path) {
@@ -1139,10 +1147,12 @@ impl LspManager {
                             .unwrap_or_else(|| (self.project_root.clone(), None))
                     })
             };
-        if let Some(s) = servers
-            .iter()
-            .find(|s| s.name == cfg.name && s.root == root && s.java_workspace_folders == java_workspace_folders)
-        {
+        if let Some(s) = servers.iter().find(|s| {
+            s.name == cfg.name
+                && s.root == root
+                && s.java_workspace_folders == java_workspace_folders
+                && (cfg.name != "kotlin-language-server" || s.config.env.get(ANDROID_SOURCE_SET) == android.as_ref())
+        }) {
             if !path.starts_with(&project) {
                 tracing::debug!(
                     server = ?s.id,
@@ -1158,7 +1168,11 @@ impl LspManager {
             }
             return s;
         }
-        let mut server = Server::new(cfg.clone(), root, language.clone());
+        let mut config = cfg.clone();
+        if let Some(src) = android {
+            config.env.insert(ANDROID_SOURCE_SET.into(), src);
+        }
+        let mut server = Server::new(config, root, language.clone());
         server.java_workspace_folders = java_workspace_folders;
         let server = Arc::new(server);
         tracing::debug!(
@@ -1652,6 +1666,7 @@ impl LspManager {
             caps: Arc::new(RwLock::new(caps)),
             watchers: Default::default(),
             documents: Default::default(),
+            opened_projects: Default::default(),
         };
         if !server.set_initializing(run.clone()) {
             Self::kill_peer(&server, &peer).await;
@@ -1672,9 +1687,9 @@ impl LspManager {
         }
         if server.name == roslyn::NAME {
             let root = server.root.clone();
-            let projects = tokio::task::spawn_blocking(move || roslyn::referenced_projects_outside(&root))
-                .await
-                .unwrap_or_default();
+            let (projects, unresolved) =
+                tokio::task::spawn_blocking(move || roslyn::startup_projects(&root)).await.unwrap_or_default();
+            run.opened_projects.lock().extend(unresolved);
             if !projects.is_empty() {
                 let projects: Vec<_> = projects.iter().map(|p| uri::path_to_uri_string(p)).collect();
                 if let Err(e) = peer.notify("project/open", json!({ "projects": projects })) {
@@ -1825,7 +1840,8 @@ impl LspManager {
             arduino::configure_client_capabilities(&mut params["capabilities"]);
         }
         if server.name == "gopls" {
-            params["capabilities"]["experimental"]["interactiveResolve"] = json!({ "inputTypes": ["string"] });
+            params["capabilities"]["experimental"]["interactiveResolve"] =
+                json!({ "inputTypes": ["string", "enum", "lazyEnum", "file"] });
         }
         if server.name == "csharp-ls" {
             params["capabilities"]["experimental"]["csharp"]["metadataUris"] = json!(true);
@@ -3997,6 +4013,43 @@ impl LspManager {
             .ok_or_else(|| IdeError::unavailable(format!("no language server provides command `{name}`")))
     }
 
+    /// The entries a lazyEnum form field offers for `query` (`interactive/listEnum`), on the
+    /// interactive server of `doc`. An empty list when the server does not do interactive resolution.
+    pub async fn resolve_enum(
+        &self,
+        doc: DocId,
+        server: ide_core::ServerId,
+        query: EnumQuery,
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<FormEnumEntry>> {
+        let interactive = {
+            let servers = match self.snapshot(doc) {
+                Ok(snap) => snap.servers,
+                Err(_) => self.servers.lock().clone(),
+            };
+            servers.iter().find(|s| s.id == server).and_then(|s| s.running()).is_some_and(|run| {
+                run.caps
+                    .read()
+                    .raw
+                    .pointer("/experimental/interactiveResolveProvider/kinds")
+                    .and_then(Value::as_array)
+                    .is_some_and(|k| k.iter().any(|v| v == "command"))
+            })
+        };
+        if !interactive {
+            return Ok(Vec::new());
+        }
+        let snap = self.snapshot(doc)?;
+        let t = self
+            .ready_targets(&snap.servers, |_| true)
+            .await
+            .into_iter()
+            .find(|t| t.server.id == server)
+            .ok_or_else(|| IdeError::unavailable("language server is not running"))?;
+        let params = json!({ "source": query.source, "config": query.config, "query": query.query });
+        self.call(&t, "interactive/listEnum", params, Some(&cancel), LONG_TIMEOUT).await
+    }
+
     /// Resolve only after explicit invocation; previews must never ask for input.
     pub async fn resolve_command(
         &self,
@@ -4029,7 +4082,10 @@ impl LspManager {
         let parse_error = |e: serde_json::Error| IdeError::internal(format!("invalid command form: {e}"));
         let fields = response.get("formFields").filter(|v| !v.is_null()).cloned().unwrap_or(json!([]));
         for field in fields.as_array().into_iter().flatten() {
-            if field.pointer("/type/kind").and_then(Value::as_str) != Some("string") {
+            if !matches!(
+                field.pointer("/type/kind").and_then(Value::as_str),
+                Some("string" | "enum" | "lazyEnum" | "file")
+            ) {
                 return Err(IdeError::unavailable("unsupported command input type"));
             }
         }
@@ -4545,7 +4601,27 @@ impl LspManager {
                     .collect()
             };
             drop(watchers);
+            let stale: Vec<PathBuf>;
             if s.name == roslyn::NAME {
+                // Once each: Roslyn watches the projects it has loaded. One opened before a project
+                // it references existed resolves the reference only when it reloads.
+                let mut opened = run.opened_projects.lock();
+                for path in removed.iter().chain(ignored_removed) {
+                    opened.remove(path);
+                }
+                let mut new = roslyn::new_projects(&roots, created, ignored_created);
+                new.retain(|p| !opened.contains(p));
+                if !new.is_empty() {
+                    stale = roslyn::projects_referencing(&opened, &new);
+                    let uris: Vec<_> = new.iter().map(|p| uri::path_to_uri_string(p)).collect();
+                    if let Err(e) = run.peer.notify("project/open", json!({ "projects": uris })) {
+                        tracing::debug!("{}: project/open: {e}", s.name);
+                    } else {
+                        opened.extend(new);
+                        changes.extend(stale.iter().map(|p| (p, Change::Changed)));
+                    }
+                }
+                drop(opened);
                 changes.extend(reload.iter().map(|p| (p, Change::Changed)));
                 // Roslyn built its project model when the server started, so a source file
                 // created outside the editor stays outside it (#9159): its declaration is
@@ -6406,6 +6482,7 @@ mod jdt_origin_tests {
             caps: Arc::new(RwLock::new(ServerCaps::parse(json!({})))),
             watchers: Default::default(),
             documents: Default::default(),
+            opened_projects: Default::default(),
         };
         assert!(server.mark_ready(generation, run.clone()));
         Target::new(server, run)
@@ -6523,5 +6600,42 @@ mod lsp_locale_tests {
         ] {
             assert_eq!(lsp_locale(setting), expected, "setting={setting:?}");
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod android_kotlin_routing_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn android_kotlin_routes_by_module_and_test_scope() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        std::fs::write(root.join("settings.gradle"), "").unwrap();
+        for module in ["app", "lib"] {
+            let main = root.join(module).join("src/main");
+            std::fs::create_dir_all(&main).unwrap();
+            std::fs::write(main.join("AndroidManifest.xml"), "").unwrap();
+        }
+        let languages = Arc::new(LanguageRegistry::load(None).unwrap());
+        let manager = LspManager::new(root.to_owned(), languages, Arc::new(|_: ide_core::IdeEvent| {}));
+        let language = LanguageId::new("kotlin");
+        let config = manager.languages.get(&language).unwrap();
+        let route = |server: &str, file: &str| {
+            let cfg = config.language_servers.iter().find(|s| s.name == server).unwrap();
+            manager.server_for(cfg, &language, &root.join(file)).id
+        };
+        let fallback = |file| route("kotlin-language-server", file);
+        let main = fallback("app/src/main/kotlin/A.kt");
+        let unit = fallback("app/src/test/kotlin/A.kt");
+        let device = fallback("app/src/androidTest/kotlin/A.kt");
+        assert_ne!(main, unit);
+        assert_ne!(main, device);
+        assert_ne!(unit, device);
+        assert_ne!(device, fallback("lib/src/androidTest/kotlin/A.kt"));
+        assert_eq!(main, fallback("app/src/debug/kotlin/A.kt"));
+        assert_eq!(unit, fallback("app/src/testDebug/kotlin/A.kt"));
+        assert_eq!(device, fallback("app/src/androidTestFreeDebug/kotlin/com/src/A.kt"));
+        assert_eq!(route("kotlin-lsp", "app/src/main/A.kt"), route("kotlin-lsp", "app/src/androidTest/A.kt"));
     }
 }

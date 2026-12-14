@@ -127,15 +127,54 @@ describe("a file pasted or dropped where it already is", () => {
     return paste("/p/src");
   };
 
-  it("becomes a copy without a question", async () => {
-    askMock.mockResolvedValue({ button: "overwrite", checked: false });
+  it("offers the next available name and waits for confirmation before copying", async () => {
+    await fs.createFile("/p/src/a copy.txt");
+    await loadDir("/p/src", true);
+    const imported = vi.spyOn(fs, "importLocal");
     const deleted = vi.spyOn(fs, "delete");
-    await pasteFiles("/p/src/a.txt");
+    render(<FileRefactorDialogHost />);
+    await act(() => pasteFiles("/p/src/a.txt"));
+    expect(imported).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("New name")).toHaveValue("a copy 2.txt");
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(size("/p/src/a copy 2.txt")).toBe(7));
     expect(size("/p/src/a.txt")).toBe(7);
-    expect(size("/p/src/a copy.txt")).toBe(7);
+    expect(size("/p/src/a copy.txt")).toBe(0);
     expect(askMock).not.toHaveBeenCalled();
     expect(deleted).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("allows cancelling or editing a self-paste through another path", async () => {
+    vi.spyOn(fs, "sameFile").mockResolvedValue(true);
+    const imported = vi.spyOn(fs, "importLocal").mockResolvedValue([]);
+    render(<FileRefactorDialogHost />);
+    await act(() => pasteFiles("/alias/a.txt"));
+    expect(screen.getByLabelText("New name")).toHaveValue("a copy.txt");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(imported).not.toHaveBeenCalled();
+    await act(() => pasteFiles("/alias/a.txt"));
+    fireEvent.change(screen.getByLabelText("New name"), { target: { value: "edited.txt" } });
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() =>
+      expect(imported).toHaveBeenCalledExactlyOnceWith("/alias/a.txt", "/p/src/edited.txt", undefined),
+    );
+    expect(askMock).not.toHaveBeenCalled();
+  });
+
+  it("still offers overwrite or skip for a different file with the same name", async () => {
+    askMock.mockResolvedValue({ button: "skip", checked: false });
+    await pasteFiles("/elsewhere/a.txt");
+    expect(askMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        buttons: expect.arrayContaining([
+          expect.objectContaining({ id: "overwrite" }),
+          expect.objectContaining({ id: "skip" }),
+        ]),
+      }),
+    );
+    expect(size("/p/src/a.txt")).toBe(7);
+    expect(size("/p/src/a copy.txt")).toBeNull();
   });
 
   it("is recognised under another path, for drops too", async () => {

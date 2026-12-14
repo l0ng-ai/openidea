@@ -1,7 +1,8 @@
 //! Roslyn applies a changed `.editorconfig` at once, but reads a new one (as a severity quick fix
 //! creates) only when a project reloads. With `--autoLoadProjects` it loads the solution or the
 //! projects below its root, not the projects they reference from elsewhere (a sibling folder
-//! without a solution file), which are opened for it with `project/open`. It also writes XML
+//! without a solution file), which are opened for it with `project/open`. So are the projects
+//! created after it started, which it neither looks for nor watches. It also writes XML
 //! documentation comment stubs, through the Visual Studio protocol extension
 //! `textDocument/_vs_onAutoInsert`.
 
@@ -108,8 +109,10 @@ const MAX_REFERENCE_DEPTH: usize = 16;
 const MAX_PROJECT_BYTES: u64 = 1024 * 1024;
 
 /// Discovers literal, unconditional references outside `root`, without evaluating MSBuild.
-pub(crate) fn referenced_projects_outside(root: &Path) -> Vec<PathBuf> {
-    let Ok(root) = dunce::canonicalize(root) else { return Vec::new() };
+pub(crate) fn startup_projects(root: &Path) -> (Vec<PathBuf>, BTreeSet<PathBuf>) {
+    let Ok(root) = dunce::canonicalize(root) else { return Default::default() };
+    // Only projects with unresolved references can need a reload when a new project appears.
+    let mut unresolved = BTreeSet::new();
     let mut seen = BTreeSet::new();
     let mut queue = VecDeque::new();
     for entry in ignore::WalkBuilder::new(&root).build().flatten() {
@@ -128,28 +131,74 @@ pub(crate) fn referenced_projects_outside(root: &Path) -> Vec<PathBuf> {
         if depth == MAX_REFERENCE_DEPTH {
             break;
         }
-        let Some(dir) = project.parent() else { continue };
-        let Ok(file) = std::fs::File::open(&project) else { continue };
-        let mut text = String::new();
-        if file.take(MAX_PROJECT_BYTES + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_PROJECT_BYTES
-        {
-            continue;
-        }
-        let Ok(doc) = roxmltree::Document::parse(&text) else { continue };
-        for include in project_references(&doc) {
-            let Some(path) = canonical_project(&dir.join(include.replace('\\', "/"))) else { continue };
+        for include in project_includes(&project).unwrap_or_default() {
+            let Some(path) = canonical_project(&include) else {
+                unresolved.insert(project.clone());
+                continue;
+            };
             if seen.insert(path.clone()) {
                 if !path.starts_with(&root) {
                     outside.push(path.clone());
                 }
                 if seen.len() == limit {
-                    return outside;
+                    return (outside, unresolved);
                 }
                 queue.push_back((path, depth + 1));
             }
         }
     }
-    outside
+    (outside, unresolved)
+}
+
+/// The projects below `roots` among the files just created. Git-ignored ones count only directly
+/// in a root, where Unity writes them: deeper ones are copies in caches and build output.
+pub(crate) fn new_projects(roots: &[PathBuf], created: &[PathBuf], ignored: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    let mut projects = Vec::new();
+    for (paths, root_only) in [(created, false), (ignored, true)] {
+        let allowed = |p: &Path| {
+            roots.iter().any(|root| {
+                if root_only {
+                    p.parent() == Some(root)
+                } else {
+                    p.strip_prefix(root).is_ok_and(|rel| !ide_vfs::is_generated_source(rel))
+                }
+            })
+        };
+        for path in paths {
+            if is_project(path)
+                && allowed(path)
+                && let Some(project) = canonical_project(path)
+                && allowed(&project)
+                && seen.insert(project.clone())
+            {
+                projects.push(project);
+            }
+        }
+    }
+    projects
+}
+
+/// The projects among `opened` that reference one of `new`.
+pub(crate) fn projects_referencing(opened: &BTreeSet<PathBuf>, new: &[PathBuf]) -> Vec<PathBuf> {
+    let references_new = |p: &&PathBuf| {
+        project_includes(p)
+            .is_some_and(|refs| refs.iter().filter_map(|r| canonical_project(r)).any(|r| new.contains(&r)))
+    };
+    opened.iter().filter(references_new).cloned().collect()
+}
+
+/// The project paths that `project` references literally and unconditionally.
+fn project_includes(project: &Path) -> Option<Vec<PathBuf>> {
+    let dir = project.parent()?;
+    let mut text = String::new();
+    std::fs::File::open(project).ok()?.take(MAX_PROJECT_BYTES + 1).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > MAX_PROJECT_BYTES {
+        return None;
+    }
+    let doc = roxmltree::Document::parse(&text).ok()?;
+    let includes = project_references(&doc).into_iter();
+    Some(includes.map(|include| dir.join(include.replace('\\', "/"))).filter(|p| is_project(p)).collect())
 }
 
 fn project_references<'doc>(doc: &'doc roxmltree::Document<'_>) -> Vec<&'doc str> {
@@ -219,7 +268,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(base.join("Surprise.csproj"), "<Project />").unwrap();
-        assert_eq!(referenced_projects_outside(&root), [base.join("Lib & Co.fsproj")]);
+        assert_eq!(startup_projects(&root).0, [base.join("Lib & Co.fsproj")]);
     }
 
     #[cfg(unix)]
@@ -237,7 +286,7 @@ mod tests {
         let real = base.join("Lib.csproj");
         std::fs::write(&real, "<Project />").unwrap();
         std::os::unix::fs::symlink(real, base.join("Alias.txt")).unwrap();
-        assert!(referenced_projects_outside(&root).is_empty());
+        assert!(startup_projects(&root).0.is_empty());
     }
 
     #[test]
@@ -261,7 +310,7 @@ mod tests {
             )
             .unwrap();
         }
-        let found = referenced_projects_outside(&root);
+        let found = startup_projects(&root).0;
         assert_eq!(found.len(), MAX_REFERENCE_DEPTH);
         assert_eq!(found.last(), Some(&base.join(format!("Level{MAX_REFERENCE_DEPTH}.csproj"))));
     }
@@ -291,10 +340,10 @@ mod tests {
             "<Project><ItemGroup><ProjectReference Include=\"../App/App.csproj\"/></ItemGroup></Project>",
         );
         write("Other/Other.csproj", "<Project />");
-        let mut found = referenced_projects_outside(&base.join("App"));
+        let mut found = startup_projects(&base.join("App")).0;
         found.sort();
         assert_eq!(found, [base.join("Core/Core.csproj"), base.join("Lib/Lib.csproj")]);
-        assert!(referenced_projects_outside(&base).is_empty());
+        assert!(startup_projects(&base).0.is_empty());
     }
 
     #[test]

@@ -454,6 +454,23 @@ export interface OpenOptions {
   side?: boolean;
   /** Split `pane` (or the active pane) at this edge and open in the new group. */
   edge?: EditorDropEdge;
+  /**
+   * Open in the tab group spatially adjacent in this direction (`"left"`, `"right"`, or
+   * `"bottom"`), reusing that existing group when present and splitting off a new group on that
+   * edge only when none exists.
+   */
+  beside?: "left" | "right" | "bottom";
+  /**
+   * Opt in to singleton lookup/relocation across all panes for this open call even when the
+   * editor kind does not set `singleton: true` globally (used by `beside-*` web-tab placements).
+   */
+  singleton?: boolean;
+  /**
+   * When reusing an already-open singleton tab, replace its stored `input.data`
+   * with the incoming `input.data` (including explicit `null` fields) while keeping
+   * the existing tab ID and pane. Omit for focus-only callers passing partial data.
+   */
+  refreshData?: boolean;
   /** Open in this editor pane, in a tab of its own even when another pane shows the file. */
   pane?: string;
   /** 0-based insertion index in the target pane's tab strip. */

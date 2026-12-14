@@ -140,7 +140,6 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
           FIELD_THEME,
           history(),
           imeSyllableSpaces,
-          keymap.of([...defaultKeymap, ...editorHistoryKeymap]),
           wrapCompartment.current.of(wrap ? EditorView.lineWrapping : []),
           readOnlyCompartment.current.of(readOnlyExtension(readOnly)),
           Prec.highest(
@@ -186,6 +185,9 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
               return false;
             },
           }),
+          // Field shortcuts such as Mod-Enter must run before CodeMirror's insertBlankLine.
+          keymap.of([...defaultKeymap, ...editorHistoryKeymap]),
+          EditorView.editorAttributes.of({ "data-editor-text-field": "" }),
           EditorView.contentAttributes.of({
             "aria-label": ariaLabel ?? "",
             "aria-multiline": "true",

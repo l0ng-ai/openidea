@@ -1349,6 +1349,10 @@ pub struct AppearanceSettings {
     pub compact_mode: bool,
     /// IDEA "Use smaller indents in trees": tool window trees indent less per level.
     pub small_tree_indents: bool,
+    /// Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling.
+    pub tree_sticky_scroll: bool,
+    /// Most folders the sticky stack holds (1-20).
+    pub tree_sticky_scroll_max_rows: u8,
     /// Linux: WebKit animates each mouse wheel step
     pub smooth_scrolling: bool,
     pub full_path_in_title: bool,
@@ -1508,6 +1512,8 @@ impl Default for AppearanceSettings {
             different_tool_window_background: false,
             compact_mode: false,
             small_tree_indents: false,
+            tree_sticky_scroll: false,
+            tree_sticky_scroll_max_rows: 5,
             smooth_scrolling: true,
             full_path_in_title: false,
             project_tabs_fit_names: false,
@@ -1788,6 +1794,7 @@ pub struct LanguagesSettings {
     pub zig: ZigSettings,
     pub flutter: FlutterSettings,
     pub swift: SwiftSettings,
+    pub android: AndroidSettings,
     pub unity: UnitySettings,
 }
 
@@ -1823,6 +1830,7 @@ impl Default for LanguagesSettings {
             zig: ZigSettings::default(),
             flutter: FlutterSettings::default(),
             swift: SwiftSettings::default(),
+            android: AndroidSettings::default(),
             unity: UnitySettings::default(),
         }
     }
@@ -1843,6 +1851,8 @@ pub struct ArduinoSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MarkdownSettings {
+    /// Initial layout mode when opening or restoring a Markdown tab (`remember` uses the last chosen mode).
+    pub default_view_mode: MarkdownDefaultViewMode,
     pub preview_layout: MarkdownPreviewLayout,
     /// Preview (and notebook Markdown cell) font size in px; unset follows the editor font size.
     pub preview_font_size: Option<u32>,
@@ -1861,6 +1871,7 @@ pub struct MarkdownSettings {
 impl Default for MarkdownSettings {
     fn default() -> Self {
         Self {
+            default_view_mode: MarkdownDefaultViewMode::default(),
             preview_layout: MarkdownPreviewLayout::default(),
             preview_font_size: None,
             soft_line_breaks: MarkdownSoftLineBreaks::default(),
@@ -1869,6 +1880,22 @@ impl Default for MarkdownSettings {
             command_directory: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkdownDefaultViewMode {
+    /// Remember the last layout mode chosen in a Markdown tab.
+    #[default]
+    Remember,
+    /// Always open Markdown tabs in Editor Only mode.
+    Editor,
+    /// Always open Markdown tabs in Live Preview mode (MDX falls back to Editor and Preview).
+    Live,
+    /// Always open Markdown tabs in Editor and Preview mode.
+    Split,
+    /// Always open Markdown tabs in Preview Only mode.
+    Preview,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -2078,6 +2105,25 @@ pub struct PhpSettings {
     /// `phpstan.neon.dist` or `phpstan.dist.neon` PHPStan finds in the project root. Absolute,
     /// `~/`, or relative to the project.
     pub phpstan_config: String,
+    /// Laravel Pint configuration file for Reformat Code; empty = the `pint.json` beside the
+    /// `vendor` folder of `vendor/bin/pint`. Absolute, `~/`, or relative to the project.
+    pub pint_config: String,
+    /// What Reformat Code formats PHP files with.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = PhpFormatterChoice)]
+    pub formatter: PhpFormatterChoice,
+}
+
+/// The formatter of PHP files. `Auto`: PHP-CS-Fixer when the project has its configuration, else
+/// Laravel Pint when it has `pint.json`, else the language server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PhpFormatterChoice {
+    #[default]
+    Auto,
+    PhpCsFixer,
+    Pint,
+    LanguageServer,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -2156,6 +2202,19 @@ impl SwiftSettings {
         let path = std::path::Path::new(xcode);
         Some(if path.extension().is_some_and(|e| e == "app") { path.join("Contents/Developer") } else { path.into() })
     }
+}
+
+/// Android Studio's "Android SDK Location" and build variants.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AndroidSettings {
+    /// Android SDK folder given to the project's children as `ANDROID_HOME`. Empty = `sdk.dir`
+    /// of the project's `local.properties`, then `ANDROID_HOME` / `ANDROID_SDK_ROOT`, then the
+    /// default folder.
+    pub sdk: String,
+    /// The build variant of each Android module, by Gradle path (`":app": "freeDebug"`); a
+    /// module missing here uses its first `debug` variant.
+    pub build_variants: BTreeMap<String, String>,
 }
 
 /// The Flutter plugin's "Flutter SDK path".
@@ -2688,6 +2747,36 @@ mod tests {
     }
 
     #[test]
+    fn php_formatter_choice_defaults_to_auto_and_an_unknown_one_keeps_the_other_php_settings() {
+        let old: Settings =
+            serde_json::from_str(r#"{"languages":{"php":{"phpstanConfig":"build/phpstan.neon"}}}"#).unwrap();
+        assert_eq!(old.languages.php.formatter, PhpFormatterChoice::Auto);
+        assert_eq!(old.languages.php.pint_config, "");
+        let pint: Settings =
+            serde_json::from_str(r#"{"languages":{"php":{"formatter":"pint","pintConfig":"build/pint.json"}}}"#)
+                .unwrap();
+        assert_eq!(pint.languages.php.formatter, PhpFormatterChoice::Pint);
+        assert_eq!(pint.languages.php.pint_config, "build/pint.json");
+        assert_eq!(serde_json::to_value(&pint).unwrap()["languages"]["php"]["pintConfig"], "build/pint.json");
+        let unknown: Settings = serde_json::from_str(
+            r#"{"languages":{"php":{"formatter":"tidy","pintConfig":"pint.json","phpstanConfig":"phpstan.neon"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(unknown.languages.php.formatter, PhpFormatterChoice::Auto);
+        assert_eq!(unknown.languages.php.pint_config, "pint.json");
+        assert_eq!(unknown.languages.php.phpstan_config, "phpstan.neon");
+        for (choice, name) in [
+            (PhpFormatterChoice::Auto, "auto"),
+            (PhpFormatterChoice::PhpCsFixer, "phpCsFixer"),
+            (PhpFormatterChoice::Pint, "pint"),
+            (PhpFormatterChoice::LanguageServer, "languageServer"),
+        ] {
+            assert_eq!(serde_json::to_value(choice).unwrap(), name);
+            assert_eq!(serde_json::from_value::<PhpFormatterChoice>(name.into()).unwrap(), choice);
+        }
+    }
+
+    #[test]
     fn ruff_safe_fixes_on_save_default_off_and_round_trip() {
         let old: Settings = serde_json::from_str(r#"{"languages":{"ruff":{"runOnSave":true}}}"#).unwrap();
         assert!(old.languages.ruff.run_on_save);
@@ -2780,16 +2869,20 @@ mod tests {
     #[test]
     fn markdown_preview_layout_defaults_and_round_trips() {
         let old: Settings = serde_json::from_str(r#"{"languages":{"markdown":{"previewFontSize":16}}}"#).unwrap();
+        assert_eq!(old.languages.markdown.default_view_mode, MarkdownDefaultViewMode::Remember);
         assert_eq!(old.languages.markdown.preview_layout, MarkdownPreviewLayout::SideBySide);
         assert_eq!(old.languages.markdown.preview_font_size, Some(16));
         assert_eq!(old.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Standard);
 
-        let stacked: Settings =
-            serde_json::from_str(r#"{"languages":{"markdown":{"previewLayout":"stacked","softLineBreaks":"break"}}}"#)
-                .unwrap();
+        let stacked: Settings = serde_json::from_str(
+            r#"{"languages":{"markdown":{"defaultViewMode":"preview","previewLayout":"stacked","softLineBreaks":"break"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(stacked.languages.markdown.default_view_mode, MarkdownDefaultViewMode::Preview);
         assert_eq!(stacked.languages.markdown.preview_layout, MarkdownPreviewLayout::Stacked);
         assert_eq!(stacked.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Break);
         let saved = serde_json::to_value(&stacked).unwrap();
+        assert_eq!(saved["languages"]["markdown"]["defaultViewMode"], "preview");
         assert_eq!(saved["languages"]["markdown"]["previewLayout"], "stacked");
         assert_eq!(saved["languages"]["markdown"]["softLineBreaks"], "break");
         assert_eq!(serde_json::from_value::<Settings>(saved).unwrap().languages.markdown, stacked.languages.markdown);
@@ -2997,6 +3090,19 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
         assert_eq!(old.appearance.ide_antialiasing, expected);
         assert_eq!(old.appearance.editor_antialiasing, expected);
+    }
+
+    #[test]
+    fn tree_sticky_scroll_defaults_off_and_loads_from_old_settings() {
+        let defaults = AppearanceSettings::default();
+        assert!(!defaults.tree_sticky_scroll);
+        assert_eq!(defaults.tree_sticky_scroll_max_rows, 5);
+        let old: Settings = serde_json::from_str(r#"{"appearance":{"smallTreeIndents":true}}"#).unwrap();
+        assert!(!old.appearance.tree_sticky_scroll);
+        assert_eq!(old.appearance.tree_sticky_scroll_max_rows, 5);
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["appearance"]["treeStickyScroll"], false);
+        assert_eq!(json["appearance"]["treeStickyScrollMaxRows"], 5);
     }
 
     #[test]

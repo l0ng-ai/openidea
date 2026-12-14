@@ -57,15 +57,10 @@ pub async fn editors(command: Option<String>, cwd: PathBuf) -> IdeResult<Vec<Att
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?
         .ok_or_else(|| IdeError::unavailable(NOT_INSTALLED))?;
-    let mut cmd = tokio::process::Command::new(binary);
-    ide_core::process::prepare(cmd.as_std_mut());
-    cmd.arg("list")
-        .current_dir(&cwd)
-        .env("PATH", ide_core::tool_path::search_path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    let mut cmd = std::process::Command::new(binary);
+    cmd.current_dir(&cwd).env("PATH", ide_core::tool_path::search_path());
+    let mut cmd = tokio::process::Command::from(ide_core::process::prepare_tool_async(cmd, None).await?);
+    cmd.arg("list").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(15), cmd.output())
         .await
         .map_err(|_| {

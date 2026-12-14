@@ -78,7 +78,25 @@ impl Drop for DaemonGuard {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut reply = [0];
             if stream.write_all(test_build()).and_then(|_| stream.read_exact(&mut reply)).is_ok() && reply == *b"A" {
-                let request = r#"{"jsonrpc":"2.0","id":1,"method":"shutdown"}"#;
+                // Without `initialize` the connection stays pending, where `shutdown` has no effect.
+                let request = json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": { "version": rpc::PROTOCOL_VERSION },
+                })
+                .to_string();
+                let _ = write!(stream, "Content-Length: {}\r\n\r\n{request}", request.len());
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") && stream.read_exact(&mut reply).is_ok() {
+                    header.push(reply[0]);
+                }
+                let length = String::from_utf8_lossy(&header)
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length:")?.trim().parse().ok())
+                    .unwrap_or(0);
+                let _ = std::io::copy(&mut (&mut stream).take(length), &mut std::io::sink());
+                let request = r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#;
                 let _ = write!(stream, "Content-Length: {}\r\n\r\n{request}", request.len());
                 let _ = std::io::copy(&mut stream, &mut std::io::sink());
             }
@@ -107,7 +125,8 @@ async fn ssh_server(home: &Path, server_home: &Path, project: &Path) -> Arc<ide_
     use ide_core::remote_settings::{SshAuth, SshConfiguration};
     use ide_ssh::{SshFiles, SshManager};
     let project = project.to_owned();
-    let env = server_env(home, server_home, 10_800);
+    let mut env = server_env(home, server_home, 10_800).to_vec();
+    env.push(("OPENIDEA_PAIR_LOOPBACK".into(), "1".into()));
     let port = ide_ssh::testing::sshd_with_process(home.join("sftp"), move |command| {
         let path = if command == "openidea-test-attach" {
             project.to_str().unwrap()
@@ -1195,6 +1214,36 @@ async fn the_projects_of_a_host_and_their_windows_share_one_daemon() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     shutdown(&two).await;
     until("the daemon removed its socket", || !guard.0.exists()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_background_ssh_attach_can_allow_a_phone_without_opening_a_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let base = home.join("server");
+    let _guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
+    let ssh = ssh_server(&home, &base, &home).await;
+    let (desktop, _) = ssh_attach(&ssh, "openidea-test-attach").await;
+    initialize_as(&desktop, "laptop.phone-1").await;
+    let endpoint = ide_pair::bind_local(false).await;
+    let device = endpoint.id().to_string();
+    let allowed = invoke(&desktop, "phone_allow", json!({ "device": device, "name": "Pixel" })).await.unwrap();
+    desktop.kill();
+    desktop.closed().await;
+
+    let addr = serde_json::from_value(allowed["addr"].clone()).unwrap();
+    let (_link, _, send, recv) = ide_pair::connect(&endpoint, addr, "Pixel", None).await.unwrap();
+    let phone = Peer::connect(recv, send, Arc::new(Client::default()));
+    initialize(&phone).await;
+    let window = format!("{}main", ide_pair::scope_for(&device));
+    assert_eq!(invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap(), json!([]));
+    phone.kill();
+    endpoint.close().await;
+
+    // A host with a paired phone stays up even when the last client disconnects.
+    let (cleanup, _) = ssh_attach(&ssh, "openidea-test-attach").await;
+    initialize(&cleanup).await;
+    shutdown(&cleanup).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -163,7 +163,9 @@ pub struct Command {
     pub arguments: Vec<serde_json::Value>,
 }
 
-/// The string form supported by gopls's experimental interactive command protocol.
+/// An answer of gopls's experimental interactive command protocol. Every input type the
+/// client supports (string, enum, lazyEnum, file) answers with a string: text as typed,
+/// an entry's `value` or a document URI.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FormAnswer {
@@ -171,16 +173,63 @@ pub struct FormAnswer {
     pub value: String,
 }
 
+/// One option of an `enum` form field, or of a `lazyEnum`'s `interactive/listEnum` response.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FormEnumEntry {
+    pub value: String,
+    pub description: String,
+}
+
+/// The input kind of an interactive form field (gopls's experimental protocol). Only the
+/// kinds the client renders are parsed; anything else stays unsupported.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FormFieldType {
+    String,
+    Enum {
+        entries: Vec<FormEnumEntry>,
+    },
+    #[serde(rename_all = "camelCase")]
+    LazyEnum {
+        source: String,
+        #[serde(default)]
+        #[specta(type = Option<String>)]
+        config: Option<serde_json::Value>,
+    },
+    #[serde(rename_all = "camelCase")]
+    File {
+        existence: u32,
+        #[serde(rename = "type")]
+        file_type: u32,
+        #[serde(default)]
+        filters: Vec<String>,
+    },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FormField {
     pub id: String,
     pub description: String,
+    #[serde(rename = "type")]
+    pub field_type: FormFieldType,
     pub required: bool,
     #[serde(default)]
     pub default: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+/// The entries a `lazyEnum` form field offers for `query` (`interactive/listEnum`).
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EnumQuery {
+    pub source: String,
+    #[serde(default)]
+    #[specta(type = Option<String>)]
+    pub config: Option<serde_json::Value>,
+    pub query: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]

@@ -179,3 +179,35 @@
     margin-inline-start: auto;
   }
 }
+
+:global(:root[data-form-factor="phone"]) :is(.tabActions, .find) {
+  --size-icon-button-small: var(--h-list-row);
+}
+:global(:root[data-form-factor="phone"]) .find {
+  flex-direction: column;
+  align-items: stretch;
+  padding: var(--space-1);
+}
+:global(:root[data-form-factor="phone"]) .findField {
+  width: 100%;
+}
+:global(:root[data-form-factor="phone"]) .findControls {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.keys {
+  --toolbar-icon-button-size: var(--h-list-row);
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-0-5);
+  padding: var(--space-1);
+  overflow-x: auto;
+  border-top: 1px solid var(--border);
+}
+.keys > button {
+  flex: 1 0 var(--h-list-row);
+  min-width: max-content;
+  height: var(--h-list-row);
+  padding-inline: var(--space-1);
+}

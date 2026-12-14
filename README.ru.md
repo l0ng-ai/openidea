@@ -16,7 +16,9 @@
 <p align="center">
   <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Скачать</b></a>
   &nbsp;·&nbsp;
-  <a href="https://openidea.sh">Документация</a>
+  <a href="https://openidea.sh">Сайт</a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh/en/introduction">Документация</a>
   &nbsp;·&nbsp;
   <a href="#сравнение-производительности">Производительность</a>
   &nbsp;·&nbsp;

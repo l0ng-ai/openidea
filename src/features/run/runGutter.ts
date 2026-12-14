@@ -8,6 +8,9 @@ import { RangeSet, StateEffect, StateField, type EditorState, type Extension } f
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart, type EditorDocContext } from "@/editor/api";
 import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
+import { useAndroidModules } from "@/platform/android";
+import { useBuildModel } from "@/platform/buildModel";
+import type { BuildModel } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { shortcutLabel } from "@/platform/keymap";
@@ -226,6 +229,8 @@ const testStatesChanged = StateEffect.define<null>();
 
 const DEBOUNCE = 350;
 
+const hasAndroidModule = (model: BuildModel | null) => !!model?.gradle?.some((g) => g.projects.some((p) => p.android));
+
 export function runGutter(ctx: EditorDocContext): Extension {
   const path = ctx.path;
   if (!useProject.getState().project?.root || isVirtualUri(path) || !hasGutterTargets(path)) return [];
@@ -239,6 +244,14 @@ export function runGutter(ctx: EditorDocContext): Extension {
   const detector = ViewPlugin.fromClass(
     class {
       timer: ReturnType<typeof setTimeout> | undefined;
+      // The build model tells which tests of an Android module have a task, and the chosen variant
+      // whether the device tests do: others have no Run icon.
+      readonly offModel = /\.(java|kt)$/.test(path)
+        ? useBuildModel.subscribe((s, prev) => {
+            if (s.model !== prev.model && (hasAndroidModule(s.model) || hasAndroidModule(prev.model))) this.schedule(0);
+          })
+        : () => {};
+      readonly offVariants = /\.(java|kt)$/.test(path) ? useAndroidModules.subscribe(() => this.schedule(0)) : () => {};
       readonly unsubscribe: () => void;
       readonly offServers: () => void;
       readonly offConfigs: () => void;
@@ -297,6 +310,8 @@ export function runGutter(ctx: EditorDocContext): Extension {
           .finally(() => (this.resolving = false));
       }
       destroy() {
+        this.offModel();
+        this.offVariants();
         clearTimeout(this.timer);
         this.destroyed = true;
         this.offServers();
