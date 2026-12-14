@@ -21,7 +21,7 @@ async fn main() {
             (serde_json::from_slice(&saved).unwrap(), None)
         }
     };
-    let endpoint = ide_pair::endpoint_builder(key).bind().await.expect("endpoint");
+    let endpoint = ide_pair::endpoint_builder(key, &[]).bind().await.expect("endpoint");
     println!("phone {}", endpoint.id());
     match ide_pair::connect(&endpoint, addr, "Example Phone", code.as_deref()).await {
         Ok((connection, welcome, _send, _recv)) => {

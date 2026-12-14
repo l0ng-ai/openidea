@@ -73,33 +73,71 @@ export function skipReasonText(reason: SkipReason): string {
   }
 }
 
-/** The notification telling what an import brought in and what it left out. */
-export function importSummary(result: RunImport): {
-  level: "info" | "warning";
+export interface ImportFeedback {
+  level: "info" | "warning" | "error";
+  toastLevel: "success" | "info" | "warning" | "error";
   title: string;
   body?: ReactNode;
   sticky: boolean;
-} {
+}
+
+/** The notification telling what an import brought in and what it left out. */
+export function importSummary(result: RunImport): ImportFeedback {
   const n = result.imported.length;
   const file = result.file;
-  const title =
-    n === 0
-      ? tx`No run configurations imported from ${file}`
-      : n === 1
-        ? tx`Imported ${n} run configuration from ${file}`
-        : tx`Imported ${n} run configurations from ${file}`;
-  const notes = [
-    ...result.skipped.map((s) => tx`Skipped '${s.name || txPart("Unnamed")}': ${skipReasonText(s.reason)}`),
-    ...result.imported
-      .filter((c) => c.ignored.length)
-      .map((c) => tx`Left out of '${c.config.name}': ${c.ignored.join(", ")}`),
-    ...result.imported
-      .filter((c) => c.config.local)
-      .map((c) => tx`'${c.config.name}' is saved in run.local.toml because it uses values from this machine`),
+  const alreadyExists = result.skipped.filter((s) => s.reason.kind === "nameTaken" || s.reason.kind === "sameAs");
+  const otherSkipped = result.skipped.filter((s) => s.reason.kind !== "nameTaken" && s.reason.kind !== "sameAs");
+  const existingCount = alreadyExists.length;
+  const existingLine =
+    existingCount === 0
+      ? null
+      : existingCount === 1
+        ? tx("1 configuration is already in this list.")
+        : tx`${existingCount} configurations are already in this list.`;
+
+  const skippedNotes = [
+    ...(existingLine ? [existingLine] : []),
+    ...otherSkipped.map((s) => tx`Skipped '${s.name || txPart("Unnamed")}': ${skipReasonText(s.reason)}`),
   ];
-  const lines = n ? [...notes, tx("Click OK or Apply to save them.")] : notes;
+  const ignoredNotes = result.imported
+    .filter((c) => c.ignored.length)
+    .map((c) => tx`Left out of '${c.config.name}': ${c.ignored.join(", ")}`);
+  const localNotes = result.imported
+    .filter((c) => c.config.local)
+    .map((c) => tx`'${c.config.name}' is saved in run.local.toml because it uses values from this machine`);
+
+  let title: string;
+  let toastLevel: ImportFeedback["toastLevel"];
+  let lines: string[];
+  let sticky: boolean;
+
+  if (n === 0 && existingCount > 0 && otherSkipped.length === 0) {
+    title = tx`All configurations from ${file} are already imported`;
+    toastLevel = "success";
+    lines = existingLine ? [existingLine] : [];
+    sticky = false;
+  } else if (n === 0 && result.skipped.length === 0) {
+    title = tx`No run configurations found in ${file}`;
+    toastLevel = "info";
+    lines = [];
+    sticky = false;
+  } else if (n === 0) {
+    title = tx`No new run configurations from ${file}`;
+    toastLevel = "info";
+    lines = skippedNotes;
+    sticky = otherSkipped.length > 0;
+  } else {
+    title =
+      n === 1 ? tx`Imported ${n} run configuration from ${file}` : tx`Imported ${n} run configurations from ${file}`;
+    toastLevel = otherSkipped.length === 0 && ignoredNotes.length === 0 ? "success" : "info";
+    const notes = [...skippedNotes, ...ignoredNotes, ...localNotes];
+    lines = [...notes, tx("Click OK or Apply to save them.")];
+    sticky = otherSkipped.length > 0 || ignoredNotes.length > 0 || localNotes.length > 0;
+  }
+
   return {
-    level: n ? "info" : "warning",
+    level: "info",
+    toastLevel,
     title,
     ...(lines.length
       ? {
@@ -109,8 +147,7 @@ export function importSummary(result: RunImport): {
           )),
         }
       : {}),
-    // The reasons stay readable until dismissed.
-    sticky: notes.length > 0,
+    sticky,
   };
 }
 
@@ -118,7 +155,11 @@ export function importSummary(result: RunImport): {
  * Configurations from `source` that `draft` (the dialog's configurations, detected ones
  * included) doesn't have by name; null when the file can't be read.
  */
-export async function importConfigs(source: RunImportSource, draft: readonly RunConfig[]): Promise<RunConfig[] | null> {
+export async function importConfigs(
+  source: RunImportSource,
+  draft: readonly RunConfig[],
+  onFeedback?: (feedback: ImportFeedback) => void,
+): Promise<RunConfig[] | null> {
   try {
     const result = await call(commands.runImportConfigs(source, [...draft]));
     const types = useRunConfigTypes.getState().types;
@@ -131,16 +172,35 @@ export async function importConfigs(source: RunImportSource, draft: readonly Run
         entry.ignored.push(...(unmapped ?? []));
       }),
     );
-    notifications().notify({ group: "run", key: "run-import", ...importSummary(result) });
+    const summary = importSummary(result);
+    onFeedback?.(summary);
+    notifications().notify({
+      group: "run",
+      key: "run-import",
+      level: summary.level,
+      title: summary.title,
+      body: summary.body,
+      sticky: summary.sticky,
+    });
+    if (onFeedback) notifications().expire?.("run-import");
     return result.imported.map((c) => c.config);
   } catch (e) {
+    const errFeedback: ImportFeedback = {
+      level: "error",
+      toastLevel: "error",
+      title: tx("Cannot import run configurations"),
+      body: e instanceof Error ? e.message : String(e),
+      sticky: true,
+    };
+    onFeedback?.(errFeedback);
     notifications().notify({
       group: "run",
       level: "error",
-      title: "Cannot import run configurations",
-      body: e instanceof Error ? e.message : String(e),
+      title: errFeedback.title,
+      body: errFeedback.body,
       key: "run-import",
     });
+    if (onFeedback) notifications().expire?.("run-import");
     return null;
   }
 }

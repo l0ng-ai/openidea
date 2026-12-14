@@ -33,6 +33,14 @@ beforeEach(() => {
     },
   );
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => available);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.className.includes("mainMenuSlot")) return new DOMRect(0, 0, available, 30);
+    if (this.parentElement?.className.includes("menuMeasure")) {
+      const index = Array.from(this.parentElement.children).indexOf(this);
+      return new DOMRect(index * 70, 0, this.textContent ? 68 : 28, 28);
+    }
+    return new DOMRect();
+  });
   vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(300);
   vi.spyOn(commands, "menuModel").mockResolvedValue([
     {
@@ -133,8 +141,8 @@ describe("main menu mnemonics", () => {
     fireEvent.keyUp(document.activeElement!, { key: "Alt" });
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
-    if (row || (style === "merged" && !narrow)) {
-      expect(titles().getByRole("menuitem", { name: "Edit" })).toHaveFocus();
+    if (row || style === "merged") {
+      expect(titles().getByRole("menuitem", { name: narrow ? "Main Menu" : "Edit" })).toHaveFocus();
       fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     }
     expect(editor).toHaveFocus();
@@ -315,8 +323,9 @@ describe("main menu action focus", () => {
       button.focus();
       fireEvent.click(button);
     };
-    if (style === "hamburger" || narrow) open(screen.getByRole("button", { name: "Main Menu" }));
+    if (style === "hamburger") open(screen.getByRole("button", { name: "Main Menu" }));
     if (narrow) {
+      open(within(await screen.findByRole("menubar")).getByRole("menuitem", { name: "Main Menu" }));
       const root = await screen.findByRole("menu", { name: "Main Menu" });
       fireEvent.click(within(root).getByRole("menuitem", { name: /Edit/ }));
     } else open(within(await screen.findByRole("menubar")).getByRole("menuitem", { name: "Edit" }));
@@ -493,32 +502,33 @@ describe("main menu presentation", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("falls back to a hamburger popup when narrow and restores titles when space returns", async () => {
+  it("keeps leading titles and puts only the remaining menus behind the chevron", async () => {
     available = 100;
     setStyle("merged");
-    const expanded = vi.fn();
-    render(<MainMenu onExpandedChange={expanded} />);
+    render(<MainMenu />);
     await act(async () => {});
-    expect(screen.queryByRole("menubar")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Main Menu" }));
+    const file = titles().getByRole("menuitem", { name: "File" });
+    const more = titles().getByRole("menuitem", { name: "Main Menu" });
+    expect(titles().queryByRole("menuitem", { name: "Edit" })).toBeNull();
+    alt();
+    expect(file).toHaveFocus();
+    fireEvent.keyDown(file, { key: "ArrowRight" });
+    expect(more).toHaveFocus();
+    fireEvent.keyDown(more, { key: "ArrowDown" });
     const root = await screen.findByRole("menu", { name: "Main Menu" });
-    fireEvent.click(within(root).getByRole("menuitem", { name: /File/ }));
-    expect(await screen.findByRole("menuitem", { name: "Open" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Open" }));
-    expect(screen.getByRole("button", { name: "Main Menu" })).toBeInTheDocument();
-    expect(expanded).not.toHaveBeenCalledWith(true);
+    expect(within(root).queryByRole("menuitem", { name: /File/ })).toBeNull();
+    expect(within(root).getByRole("menuitem", { name: /Edit/ })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+    expect(await screen.findByRole("menu", { name: "File" })).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(await screen.findByRole("menu", { name: "Main Menu" })).toBeInTheDocument();
     act(() => {
       available = 500;
       resize();
     });
-    expect(screen.getByRole("menubar")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Main Menu" })).toBeNull();
-    act(() => {
-      available = 100;
-      resize();
-    });
-    expect(screen.queryByRole("menubar")).toBeNull();
-    expect(screen.getByRole("button", { name: "Main Menu" })).toBeInTheDocument();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(titles().getByRole("menuitem", { name: "Edit" })).toHaveFocus();
+    expect(titles().queryByRole("menuitem", { name: "Main Menu" })).toBeNull();
   });
 
   it("shows the titles in the separate toolbar row, which never collapses to the button", async () => {

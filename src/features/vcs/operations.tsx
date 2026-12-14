@@ -4,7 +4,7 @@ import { commitKey, commitRepo, type RepoCommit } from "./multiRoot";
  * cherry-pick or revert, and the Git Log commit actions (Cherry-Pick, Revert
  * Commit, Reset Current Branch to Here, New Tag, Compare with Local).
  */
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState, type RefObject } from "react";
 import type {
   ApplyCommitOptions,
   ChangedFile,
@@ -18,7 +18,7 @@ import { executeAction } from "@/platform/actions";
 import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolbar } from "@/ui";
+import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolbar, type MenuItem } from "@/ui";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { notifications } from "@/workbench/contributions";
 import type { RevisionComparison } from "@/workbench/gitActions";
@@ -1181,7 +1181,9 @@ export function ChangesBetweenDialog({
   swapped = false,
   onSelect,
   onFiles,
+  diffRoot,
   listOnly = false,
+  fileMenu,
 }: {
   from: Revision;
   to: Revision | null;
@@ -1200,8 +1202,10 @@ export function ChangesBetweenDialog({
   onSelect?: (file: ComparisonFile | null) => void;
   /** Reports the comparison's files in tree order (the Compare tool window's Swap Sides). */
   onFiles?: (files: readonly ComparisonFile[]) => void;
+  diffRoot?: RefObject<Element | null>;
   /** Files only, each diff opening in the editor (the Compare tool window's narrow sidebar). */
   listOnly?: boolean;
+  fileMenu?: (file: ComparisonFile, diff: () => DiffData) => MenuItem[];
 }) {
   const [repo] = useState(() => repositories?.[0] ?? (givenRepo === undefined ? currentRepo() : givenRepo));
   const [root] = useState(() => repo ?? currentRepoRoot());
@@ -1360,6 +1364,7 @@ export function ChangesBetweenDialog({
       ) : null}
       {files && files.length > 0 ? (
         <ComparisonTree
+          diffRoot={diffRoot}
           tree={tree}
           current={current}
           onSelect={setCurrent}
@@ -1372,6 +1377,7 @@ export function ChangesBetweenDialog({
           inlineDiff={!listOnly}
           openOnActivate={listOnly}
           onShowDiff={showFileDiff}
+          fileMenu={fileMenu}
           renderDetails={(n) =>
             n.file ? (
               <>
@@ -1389,13 +1395,7 @@ export function ChangesBetweenDialog({
   );
   if (native) {
     const diffButton = (
-      <Button
-        variant={listOnly ? "primary" : "ghost"}
-        size={listOnly ? "normal" : "small"}
-        icon={listOnly ? undefined : "diff"}
-        disabled={!current}
-        onClick={showDiff}
-      >
+      <Button variant="ghost" size="small" icon="diff" disabled={!current} onClick={showDiff}>
         Show Diff
       </Button>
     );
@@ -1412,10 +1412,11 @@ export function ChangesBetweenDialog({
           </Toolbar>
         )}
         <div className={styles.comparisonWindowBody}>{contents}</div>
-        <div className={styles.comparisonWindowFooter}>
-          <Button onClick={onClose}>Close</Button>
-          {listOnly && diffButton}
-        </div>
+        {!listOnly && (
+          <div className={styles.comparisonWindowFooter}>
+            <Button onClick={onClose}>Close</Button>
+          </div>
+        )}
       </div>
     );
   }

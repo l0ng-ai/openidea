@@ -81,17 +81,19 @@ test("links independent Gradle roots, runs identical task paths in their own bui
     await executeAction("gradle.expandAll");
     await executeAction("gradle.toggleOffline");
   });
+  // Each build lists its tasks at the root once (IDEA semantics: plain names run in every
+  // project that has them), then again under :app itself.
   const tasks = tree.getByRole("treeitem", { name: /^assemble\b/ });
-  await expect(tasks).toHaveCount(2);
-  expect(await tasks.allTextContents()).toEqual(["assemble", "assemble"]);
+  await expect(tasks).toHaveCount(4);
+  expect(await tasks.allTextContents()).toEqual(["assemble", "assemble", "assemble", "assemble"]);
   for (const task of await tasks.all()) {
     await expect(task).toHaveAccessibleDescription("Assembles this project");
   }
   await page.screenshot({ path: info.outputPath("gradle-two-roots.png"), animations: "disabled" });
 
-  await tasks.nth(0).dblclick();
-  await expect.poll(async () => (await ipcCalls(page, "run_start")).length).toBe(1);
   await tasks.nth(1).dblclick();
+  await expect.poll(async () => (await ipcCalls(page, "run_start")).length).toBe(1);
+  await tasks.nth(3).dblclick();
   await expect.poll(async () => (await ipcCalls(page, "run_start")).length).toBe(2);
   const runs = (await ipcCalls(page, "run_start")).map((args) => args.config as RunConfig_Deserialize);
   expect(runs[0]!.id).not.toBe(runs[1]!.id);

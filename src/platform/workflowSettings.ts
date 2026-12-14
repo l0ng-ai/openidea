@@ -218,6 +218,7 @@ export interface TerminalSettingsValid {
   shellPath: string;
   tabName: string;
   appTitleAsTabName: TerminalAppTitle;
+  keepSshTabName: boolean;
   audibleBell: boolean;
   closeOnExit: boolean;
   mouseReporting: boolean;
@@ -403,7 +404,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     svn: { executable: "", interactive: true, useCustomConfigDir: false, configDir: "", branchConfigurations: {} },
   },
   build: {
-    openToolWindow: "always",
+    openToolWindow: "onError",
     focusToolWindow: "never",
     xcodeIndexBuild: true,
   },
@@ -463,6 +464,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     shellPath: "",
     tabName: "Local",
     appTitleAsTabName: "running",
+    keepSshTabName: false,
     audibleBell: true,
     closeOnExit: true,
     mouseReporting: true,
@@ -737,6 +739,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     shellPath: text(v.shellPath, d.shellPath).trim(),
     tabName: nonEmpty(v.tabName, d.tabName),
     appTitleAsTabName: oneOf(v.appTitleAsTabName, ["running", "always", "off"] as const, d.appTitleAsTabName),
+    keepSshTabName: bool(v.keepSshTabName, d.keepSshTabName),
     audibleBell: bool(v.audibleBell, d.audibleBell),
     closeOnExit: bool(v.closeOnExit, d.closeOnExit),
     mouseReporting: bool(v.mouseReporting, d.mouseReporting),

@@ -159,6 +159,17 @@ fn openidea_root(pid: u32, label: String, detail: Option<String>) -> MemoryRoot 
     MemoryRoot { pid, category: MemoryCategory::App, label, detail, with_children: false }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn webview_detail(label: &str, remote: Option<(&str, &str)>, local: Option<&std::path::Path>) -> String {
+    if label.starts_with("settings") {
+        "Settings".to_owned()
+    } else if let Some((name, host)) = remote {
+        format!("{name} [{host}]")
+    } else {
+        local.map(project_name).unwrap_or_else(|| "Welcome".to_owned())
+    }
+}
+
 /// WebKit WebContent processes per window, then the shared GPU and Networking
 /// processes, asked from each `WKWebView` on the main thread. A window that
 /// does not answer within the deadline is skipped for this sample.
@@ -182,12 +193,14 @@ async fn webview_processes(app: &AppHandle, state: &AppState) -> Vec<MemoryRoot>
     let mut shared: BTreeMap<u32, &'static str> = BTreeMap::new();
     for (label, rx) in pending {
         let Ok(Ok(pids)) = tokio::time::timeout(Duration::from_millis(500), rx).await else { continue };
-        let window = if label.starts_with("settings") {
-            "Settings".to_owned()
-        } else {
-            state.project(&label).map(|p| project_name(&p.root)).unwrap_or_else(|_| "Welcome".to_owned())
-        };
         if pids.web_content != 0 {
+            let remote = state.remote_dev.get(AppState::owner_window(&label));
+            let local = state.project(&label).ok();
+            let window = webview_detail(
+                &label,
+                remote.as_ref().map(|c| (c.display_name.as_str(), c.host.as_str())),
+                local.as_ref().map(|p| p.root.as_path()),
+            );
             content.entry(pids.web_content).or_default().push(window);
         }
         if pids.gpu != 0 {
@@ -258,6 +271,15 @@ pub async fn clear_caches(window: Window, state: State<'_, AppState>) -> IdeResu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_webview_uses_the_project_and_host_without_a_local_project() {
+        let remote = Some(("idea", "dev@box"));
+        assert_eq!(webview_detail("project-1", remote, None), "idea [dev@box]");
+        assert_eq!(webview_detail("settings-project-1", remote, None), "Settings");
+        assert_eq!(webview_detail("main", None, Some(std::path::Path::new("/repo/idea"))), "idea");
+        assert_eq!(webview_detail("main", None, None), "Welcome");
+    }
 
     /// Language server rows are named by the server's own workspace root, not
     /// the project folder: one project window can attach additional content

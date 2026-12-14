@@ -786,8 +786,8 @@ describe("Git Log branches pane with several repositories", () => {
         .getAllByRole("treeitem")
         .find((row) => row.textContent?.startsWith(name) && row.getAttribute("aria-level") === "2")
         ?.querySelector<HTMLElement>("[data-repo-color]")?.style.background;
-    expect(colour("a")).toBe("var(--project-color-1)");
-    expect(colour("b")).toBe("var(--project-color-2)");
+    expect(colour("a")).toBe("var(--repo-color-1)");
+    expect(colour("b")).toBe("var(--repo-color-2)");
   });
 
   it("sums merged branch counts and reveals exact counts in the tooltip and grouped rows", async () => {

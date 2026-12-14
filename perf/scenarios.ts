@@ -782,13 +782,13 @@ const tabs: Scenario = {
 };
 
 /**
- * Two agent tasks with long conversations (150 turns, 2,100 entries) in editor tabs:
+ * Two agent tasks with long conversations (240 turns, 3,120 entries) in editor tabs:
  * switching between them with the Switcher (Ctrl+Tab) shows a kept-alive conversation
  * again, which must not restyle its whole history; then scrolling up through one.
  * Chromium anchors scrolling on its own (WebKit doesn't), so anchoring is turned off
  * here: rows that take their real height only once scrolled into view would jump.
  */
-const AGENT_TURNS = 150;
+const AGENT_TURNS = 240;
 
 /** Waits until the shown conversation stops mounting rows (its background history loading is done). */
 async function waitForStableRows(h: Harness, selector: string) {
@@ -989,42 +989,69 @@ const toolWindows: Scenario = {
   },
 };
 
+/**
+ * Expands the 10 000-entry folder of the Project tree, walks into it with the keyboard and wheel-scrolls through it.
+ */
+async function expandAndScrollProjectTree(h: Harness) {
+  const generated = h.page.locator('[role="treeitem"][aria-level="2"]', { hasText: "generated" }).first();
+  await generated.click();
+  // Measure from a settled selection: a key pressed in the click's own frame also pays for that frame.
+  await generated.and(h.page.locator('[aria-selected="true"]')).waitFor();
+  await h.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const expandMs = await h.measure(
+    () => h.page.keyboard.press("ArrowRight"),
+    '[role="tree"][aria-label="Project"]',
+    "item1.json",
+  );
+  const refresh = await h.refreshMs();
+  // Selection walks into the expanded folder (rows stay rendered: no scroll yet).
+  const keyLat = await h.pressMeasured(Array(30).fill("ArrowDown"), 50);
+  const box = (await h.page.getByRole("tree", { name: "Project" }).boundingBox())!;
+  await h.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const t0 = await h.now();
+  await h.inPage((p) => p.startFrames());
+  for (let i = 0; i < 60; i++) {
+    // oxlint-disable-next-line no-await-in-loop -- wheel steps scroll the tree one at a time
+    await h.page.mouse.wheel(0, 500);
+    // oxlint-disable-next-line no-await-in-loop -- 16 ms between wheel steps is part of the measured frame pacing
+    await h.page.waitForTimeout(16);
+  }
+  await h.page.waitForTimeout(200);
+  const frames = await h.inPage((p) => p.stopFrames());
+  return {
+    expandMs,
+    ...frameSummary(frames, refresh),
+    tbtMs: totalBlockingTime(await h.longTasksSince(t0)),
+    ...keySummary(keyLat, refresh, "arrowKey"),
+  };
+}
+
 /** Project tree: expand a 10 000-entry folder and scroll through it. */
 const projectTree: Scenario = {
   id: "projectTree",
   title: "Expand and scroll a 10k-entry folder",
+  run: expandAndScrollProjectTree,
+};
+
+/**
+ * Project tree with sticky folders on: same interaction as `projectTree`, with the pinned stack rendering while scrolled.
+ */
+const projectTreeSticky: Scenario = {
+  id: "projectTreeSticky",
+  title: "Expand and scroll a 10k-entry folder with sticky folders",
   async run(h) {
-    const generated = h.page.locator('[role="treeitem"][aria-level="2"]', { hasText: "generated" }).first();
-    await generated.click();
-    // Measure from a settled selection: a key pressed in the click's own frame also pays for that frame.
-    await generated.and(h.page.locator('[aria-selected="true"]')).waitFor();
-    await h.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-    const expandMs = await h.measure(
-      () => h.page.keyboard.press("ArrowRight"),
-      '[role="tree"][aria-label="Project"]',
-      "item1.json",
-    );
-    const refresh = await h.refreshMs();
-    // Selection walks into the expanded folder (rows stay rendered: no scroll yet).
-    const keyLat = await h.pressMeasured(Array(30).fill("ArrowDown"), 50);
-    const box = (await h.page.getByRole("tree", { name: "Project" }).boundingBox())!;
-    await h.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    const t0 = await h.now();
-    await h.inPage((p) => p.startFrames());
-    for (let i = 0; i < 60; i++) {
-      // oxlint-disable-next-line no-await-in-loop -- wheel steps scroll the tree one at a time
-      await h.page.mouse.wheel(0, 500);
-      // oxlint-disable-next-line no-await-in-loop -- 16 ms between wheel steps is part of the measured frame pacing
-      await h.page.waitForTimeout(16);
-    }
-    await h.page.waitForTimeout(200);
-    const frames = await h.inPage((p) => p.stopFrames());
-    return {
-      expandMs,
-      ...frameSummary(frames, refresh),
-      tbtMs: totalBlockingTime(await h.longTasksSince(t0)),
-      ...keySummary(keyLat, refresh, "arrowKey"),
-    };
+    // The plain-browser perf build has no settings backend: answer `settings_set` in-process.
+    await h.page.evaluate(async () => {
+      const probe = (
+        window as never as { __openideaPerf: { fakeSettingsSet(): void; runAction(id: string): Promise<boolean> } }
+      ).__openideaPerf;
+      probe.fakeSettingsSet();
+      await probe.runAction("project.option.treeStickyScroll");
+    });
+    const metrics = await expandAndScrollProjectTree(h);
+    // The tree ends scrolled deep inside the expanded folder: a folder must be pinned, or the setting never took effect.
+    await h.page.locator('[role="tree"][aria-label="Project"] [data-sticky]').first().waitFor({ state: "attached" });
+    return metrics;
   },
 };
 
@@ -1262,6 +1289,7 @@ export const SCENARIOS: Scenario[] = [
   popups,
   toolWindows,
   projectTree,
+  projectTreeSticky,
   projectTreeSelection,
   combinedDiff,
   combinedDiffStress,

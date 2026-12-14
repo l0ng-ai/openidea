@@ -88,6 +88,29 @@ test.describe("compacted folders", () => {
     await expect.poll(() => namesIn(page, "/TEST")).toContain("README.md");
   });
 
+  test("pasting an OS file into its own folder lets the user name the copy", async ({ workbench: page }) => {
+    await page.evaluate(async () => {
+      const clipboard = "/src/features/project-tree/clipboard.ts";
+      const operations = "/src/features/project-tree/operations.ts";
+      const store = "/src/features/project-tree/store.ts";
+      const { setOsClipboardForTests } = await import(/* @vite-ignore */ clipboard);
+      const { refreshOsClipboard } = await import(/* @vite-ignore */ operations);
+      const { useProjectTree } = await import(/* @vite-ignore */ store);
+      const file = useProjectTree.getState().root + "/TEST/123/456/file.txt";
+      setOsClipboardForTests({ files: async () => [file], hasFiles: async () => true });
+      await refreshOsClipboard();
+    });
+    await folderMenu(page, "TEST/123/456");
+    await page.getByRole("menuitem", { name: /^Paste\b/ }).click();
+    const name = page.getByRole("textbox", { name: "New name", exact: true });
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue("file copy.txt");
+    expect(await namesIn(page, "/TEST/123/456")).toEqual(["file.txt"]);
+    await name.fill("second.txt");
+    await name.press("Enter");
+    await expect.poll(() => namesIn(page, "/TEST/123/456")).toContain("second.txt");
+  });
+
   test("creates a folder in the deepest folder of a compacted row", async ({ workbench: page }) => {
     await createItem(page, "TEST/123/456", "Directory", "new-dir");
     await expect.poll(() => namesIn(page, "/TEST/123/456")).toContain("new-dir");

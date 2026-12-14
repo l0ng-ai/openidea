@@ -35,6 +35,7 @@ import {
   setVariableValue,
   useDebug,
 } from "../state";
+import { shortcutLabel } from "@/platform/keymap";
 import { blurDebugView, focusDebugView } from "./focusedView";
 import { openTableView } from "./popoverStore";
 import { isTableType } from "../tableView";
@@ -473,7 +474,11 @@ export function VariablesView({
 
     items.push(
       { kind: "separator" },
-      { label: "Jump to Source", shortcut: "F4", run: () => void jumpToDeclaration(node) },
+      {
+        label: "Jump to Source",
+        shortcut: shortcutLabel("debug.jumpToSource", "F4"),
+        run: () => void jumpToDeclaration(node),
+      },
     );
     showContextMenu(e, items);
   };
@@ -499,6 +504,7 @@ export function VariablesView({
       }}
     >
       <Tree<VarNode>
+        jumpToSourceAction="debug.jumpToSource"
         roots={nodes}
         getKey={(n) => n.key}
         getLabel={(n) => n.name}

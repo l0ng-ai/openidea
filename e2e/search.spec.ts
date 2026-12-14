@@ -29,10 +29,13 @@ test("Search Everywhere finds and runs an action", async ({ workbench: page }) =
 const ROOT = "/dev/acme-api";
 const SERVICE = `${ROOT}/src/main/kotlin/com/acme/orders/service/OrderService.kt`;
 
-test("Search Everywhere finds a file and opens it", async ({ workbench: page }) => {
+test("Search Everywhere opens the first file on Enter while workspace symbols are pending", async ({
+  workbench: page,
+}) => {
   // The project's file index is stubbed at the IPC layer.
   await stubDesktop(page);
   await page.evaluate((path) => {
+    window.__ipc.handlers.lsp_workspace_symbols = () => new Promise(() => {});
     window.__ipc.handlers.find_files = (args) =>
       String(args.query).startsWith("OrderSer")
         ? [{ path, relPath: path.slice("/dev/acme-api/".length), score: 100, indices: [] }]

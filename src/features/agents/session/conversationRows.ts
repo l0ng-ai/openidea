@@ -53,10 +53,17 @@ export function rowEntries(row: ConversationRow): AgentEntry[] {
   return row.kind === "process" ? row.entries.map(({ entry }) => entry) : [row.entry];
 }
 
-/**
- * Whether two rows paint the same entries. Rows are rebuilt for every streamed chunk: a row's
- * identity says nothing, and only the one the chunk grew differs.
- */
+/** Streamed text replaces individual entries without changing the grouping or indices. */
+export function streamedRow(row: ConversationRow, entries: readonly AgentEntry[]): ConversationRow {
+  if (row.kind === "entry") {
+    const entry = entries[row.index]!;
+    return entry === row.entry ? row : { ...row, entry };
+  }
+  if (row.entries.every(({ index, entry }) => entries[index] === entry)) return row;
+  return { ...row, entries: row.entries.map(({ index }) => ({ index, entry: entries[index]! })) };
+}
+
+/** Whether two rows paint the same entries. */
 export function sameRow(a: ConversationRow, b: ConversationRow): boolean {
   if (a === b) return true;
   if (a.index !== b.index) return false;

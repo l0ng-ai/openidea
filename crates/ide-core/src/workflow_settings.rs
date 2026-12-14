@@ -534,8 +534,7 @@ pub struct BuildSettings {
 
 impl Default for BuildSettings {
     fn default() -> Self {
-        // Builds open the tool window without taking focus.
-        Self { open_tool_window: "always".into(), focus_tool_window: "never".into(), xcode_index_build: true }
+        Self { open_tool_window: "onError".into(), focus_tool_window: "never".into(), xcode_index_build: true }
     }
 }
 
@@ -708,6 +707,7 @@ pub struct TerminalSettings {
     /// Title a program sets (OSC 0/2) as the tab's name: `running` (while a command runs),
     /// `always`, or `off`.
     pub app_title_as_tab_name: String,
+    pub keep_ssh_tab_name: bool,
     pub audible_bell: bool,
     pub close_on_exit: bool,
     pub mouse_reporting: bool,
@@ -749,6 +749,7 @@ impl Default for TerminalSettings {
             shell_path: String::new(),
             tab_name: "Local".into(),
             app_title_as_tab_name: "running".into(),
+            keep_ssh_tab_name: false,
             audible_bell: true,
             close_on_exit: true,
             mouse_reporting: true,
@@ -850,6 +851,26 @@ impl Default for AgentSecuritySettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_window_defaults_to_errors_and_keeps_saved_preferences() {
+        let old: BuildSettings = serde_json::from_str(r#"{"xcodeIndexBuild":false}"#).unwrap();
+        assert_eq!(old.open_tool_window, "onError");
+        assert_eq!(old.focus_tool_window, "never");
+        assert!(!old.xcode_index_build);
+        for when in ["always", "never", "onError"] {
+            let saved: BuildSettings = serde_json::from_value(serde_json::json!({"openToolWindow": when})).unwrap();
+            assert_eq!(saved.open_tool_window, when);
+        }
+    }
+
+    #[test]
+    fn keep_ssh_tab_name_defaults_off_and_round_trips() {
+        let old: TerminalSettings = serde_json::from_str(r#"{"appTitleAsTabName":"always"}"#).unwrap();
+        let on: TerminalSettings = serde_json::from_str(r#"{"keepSshTabName":true}"#).unwrap();
+        assert_eq!(serde_json::to_value(&on).unwrap()["keepSshTabName"], true);
+        assert_eq!(serde_json::to_value(&old).unwrap()["keepSshTabName"], false);
+    }
 
     #[test]
     fn ruff_safe_fixes_on_commit_default_off_and_round_trip() {

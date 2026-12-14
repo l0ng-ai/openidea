@@ -7,7 +7,16 @@ import { useProject } from "@/platform/project";
 import { Button, EmptyState, Icon, IconButton, T } from "@/ui";
 import { usePaneShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import styles from "./Session.module.css";
 import autoStyles from "./Automations.module.css";
@@ -35,6 +44,8 @@ import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
 import { Stream } from "./session/Stream";
+import { SessionUsageInspector } from "./SessionUsageInspector";
+import { taskInspectorUi, useObservabilityUi } from "./observabilityModel";
 import {
   focusedSession,
   registerReachableSession,
@@ -64,13 +75,27 @@ function useAgentsWhileShown<T>(shown: boolean, select: (s: ReturnType<typeof us
   });
 }
 
+// Subscribe at the two consumers so streamed text doesn't render the composer or question forms.
+function SessionStream({ session, ...props }: Omit<ComponentProps<typeof Stream>, "revision"> & { session: string }) {
+  const revision = useAgentsWhileShown(usePaneShown(), (s) => s.entryRevisions.get(session) ?? 0);
+  return <Stream {...props} revision={revision} />;
+}
+
+function LiveHeader(props: Omit<ComponentProps<typeof SessionHeader>, "entriesRevision">) {
+  const revision = useAgentsWhileShown(usePaneShown(), (s) => s.entryRevisions.get(props.task.id) ?? 0);
+  return <SessionHeader {...props} entriesRevision={revision} />;
+}
+
+function LiveUsageInspector(props: Omit<ComponentProps<typeof SessionUsageInspector>, "entriesRevision">) {
+  const revision = useAgentsWhileShown(usePaneShown(), (s) => s.entryRevisions.get(props.task.id) ?? 0);
+  return <SessionUsageInspector {...props} entriesRevision={revision} />;
+}
+
 function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   // A kept-alive tab stays mounted behind the shown one: it isn't read there, nor searched.
   const shown = usePaneShown();
   const task = useAgents((s) => s.tasks.get(id));
   const entries = useAgentsWhileShown(shown, (s) => s.entries.get(id));
-  // Streamed text grows `entries` in place: the revision says to read it again.
-  const entriesRevision = useAgentsWhileShown(shown, (s) => s.entryRevisions.get(id) ?? 0);
   const { changes, commits } = useTaskChanges(id);
   useChangesRefresh(id);
   const project = useProject((s) => s.project);
@@ -82,7 +107,6 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const [path, setPath] = useState<string[]>([]);
   const view = path.at(-1) ?? null;
   const viewEntries = useAgentsWhileShown(shown, (s) => s.entries.get(entriesKey(id, view)));
-  const viewRevision = useAgentsWhileShown(shown, (s) => s.entryRevisions.get(entriesKey(id, view)) ?? 0);
   const loadError = useAgents((s) => s.entryLoads.get(entriesKey(id, view))?.error);
   // Each subagent's card, from its parent's conversation.
   const cards = useAgentsWhileShown(
@@ -139,6 +163,36 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   useForwardComposerFocus(sessionRoot, canFocusInput, requestComposerFocus);
   const seat = task?.swarm ?? null;
   const coordinating = seat?.member === "coordinator";
+  const usageOpen = useObservabilityUi((s) => taskInspectorUi(s, id).open);
+  const openUsage = useObservabilityUi((s) => s.openInspector);
+  const toggleUsage = useObservabilityUi((s) => s.toggleInspector);
+  const handleJumpToEntry = useCallback((entryIndex: number) => {
+    const root = sessionRoot.current;
+    if (!root) return;
+    // Direct match first (top-level entry or already-expanded grouped tool).
+    const direct = root.querySelectorAll<HTMLElement>(`[data-entry-index="${entryIndex}"]`);
+    const exactInner = [...direct].find((el) => !el.hasAttribute("data-entry-end"));
+    if (exactInner) {
+      exactInner.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    // Otherwise locate the containing grouped ProcessRun row, expand its <details> fold if closed,
+    // and scroll to the inner tool entry mounted synchronously by Fold.
+    const groupedRows = root.querySelectorAll<HTMLElement>("[data-entry-index][data-entry-end]");
+    for (const group of groupedRows) {
+      const start = Number(group.getAttribute("data-entry-index"));
+      const end = Number(group.getAttribute("data-entry-end"));
+      if (!Number.isFinite(start) || !Number.isFinite(end) || entryIndex < start || entryIndex > end) continue;
+      const details = group.querySelector<HTMLDetailsElement>("details");
+      if (details && !details.open) {
+        details.querySelector<HTMLElement>(":scope > summary")?.click();
+      }
+      const nested = group.querySelector<HTMLElement>(`details [data-entry-index="${entryIndex}"]`);
+      (nested ?? group).scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    direct[0]?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, []);
   if (!task) return <EmptyState title="This agent task no longer exists" />;
   return (
     <div
@@ -152,54 +206,67 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
         }
       }}
     >
-      <div className={styles.conversation}>
-        {!view && (
-          <SessionHeader
+      <div className={clsx(styles.sessionGrid, usageOpen && !view && styles.sessionGridWithInspector)}>
+        <div className={styles.conversation}>
+          {!view && (
+            <LiveHeader
+              task={task}
+              entries={entries ?? null}
+              head={head}
+              usageOpen={usageOpen}
+              onToggleUsage={() => toggleUsage(id)}
+              onFocusComposer={() => setInputFocus((n) => n + 1)}
+            />
+          )}
+          {seat && !coordinating && !view && <MemberBanner swarmId={seat.swarmId} member={seat.member} />}
+          {task.automation && <AutomationProvenanceBanner task={task} />}
+          {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
+          <FoldedContent.Provider value={finding && shown}>
+            <SessionStream
+              key={view ?? ""}
+              task={task}
+              entries={viewEntries ?? null}
+              session={entriesKey(id, view)}
+              loadError={loadError}
+              subagent={view ? (cards.at(-1) ?? null) : null}
+              rootCardIndex={cards[0] && entries && firstEntry(entries) + entries.indexOf(cards[0])}
+              onOpenSubagent={openSubagent}
+              onInspectTurn={!view ? (turn) => openUsage(id, { scope: { kind: "turn", turn } }) : undefined}
+              finding={finding}
+              findFocus={findFocus}
+              fontZoom={fontZoom}
+              onCloseFind={() => setFinding(false)}
+              drafts={drafts}
+            />
+          </FoldedContent.Provider>
+          {view ? (
+            <div className={styles.readOnly}>
+              <T>Subagents take their instructions from the agent that started them.</T>
+            </div>
+          ) : (
+            <>
+              <QuestionCard task={task} entries={entries ?? null} drafts={drafts} />
+              <SessionComposer
+                task={task}
+                focusRequest={inputFocus}
+                focusRoot={sessionRoot}
+                entries={entries ?? null}
+                changes={changes ?? null}
+                commits={commits}
+                onOpenChanges={() => openTaskChanges(id)}
+                onOpenSubagent={openSubagent}
+                onOpenUsageFacet={(facet) => openUsage(id, { facet })}
+              />
+            </>
+          )}
+        </div>
+        {usageOpen && !view && (
+          <LiveUsageInspector
             task={task}
             entries={entries ?? null}
-            entriesRevision={entriesRevision}
-            head={head}
-            onFocusComposer={() => setInputFocus((n) => n + 1)}
-          />
-        )}
-        {seat && !coordinating && !view && <MemberBanner swarmId={seat.swarmId} member={seat.member} />}
-        {task.automation && <AutomationProvenanceBanner task={task} />}
-        {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
-        <FoldedContent.Provider value={finding && shown}>
-          <Stream
-            key={view ?? ""}
-            task={task}
-            entries={viewEntries ?? null}
-            revision={viewRevision}
-            loadError={loadError}
-            subagent={view ? (cards.at(-1) ?? null) : null}
-            rootCardIndex={cards[0] && entries && firstEntry(entries) + entries.indexOf(cards[0])}
+            onJumpToEntry={handleJumpToEntry}
             onOpenSubagent={openSubagent}
-            finding={finding}
-            findFocus={findFocus}
-            fontZoom={fontZoom}
-            onCloseFind={() => setFinding(false)}
-            drafts={drafts}
           />
-        </FoldedContent.Provider>
-        {view ? (
-          <div className={styles.readOnly}>
-            <T>Subagents take their instructions from the agent that started them.</T>
-          </div>
-        ) : (
-          <>
-            <QuestionCard task={task} entries={entries ?? null} drafts={drafts} />
-            <SessionComposer
-              task={task}
-              focusRequest={inputFocus}
-              focusRoot={sessionRoot}
-              entries={entries ?? null}
-              changes={changes ?? null}
-              commits={commits}
-              onOpenChanges={() => openTaskChanges(id)}
-              onOpenSubagent={openSubagent}
-            />
-          </>
         )}
       </div>
     </div>
