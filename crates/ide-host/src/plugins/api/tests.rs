@@ -39,6 +39,7 @@ fn api_with_version(dir: &Path, pins: Arc<RwLock<HashMap<(String, String), Progr
         pins,
         ide_extension::UiStore::new(),
         Arc::default(),
+        Arc::default(),
         Arc::new(ide_extension::ExtensionRegistry::new()),
     );
     PluginApi { pkg: Package::new(manifest, dir.to_path_buf()), shared }
@@ -1281,6 +1282,7 @@ mod workbench_tests {
             root.join(".data"),
             Arc::default(),
             ide_extension::UiStore::new(),
+            Arc::default(),
             Arc::default(),
             Arc::new(ide_extension::ExtensionRegistry::new()),
         );

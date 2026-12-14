@@ -217,6 +217,7 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
             | PluginEvent::OpenSettings { .. }
             | PluginEvent::CommitRequested { .. }
             | PluginEvent::ClipboardRequested { .. }
+            | PluginEvent::LineMarkersChanged { .. }
             | PluginEvent::EndpointsChanged { .. }
     );
     ok.then_some(event)
