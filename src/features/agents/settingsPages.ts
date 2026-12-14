@@ -23,7 +23,20 @@ export function activateSettingsPages(): () => void {
       // After General (450), before Permissions (460).
       order: 455,
       bleed: true,
-      keywords: ["agent", "agent setup", "acp", "registry", "install", "update", "Coding Agents", "cli", "model"],
+      keywords: [
+        "agent",
+        "agent setup",
+        "acp",
+        "registry",
+        "install",
+        "update",
+        "Coding Agents",
+        "cli",
+        "model",
+        "model service",
+        "base url",
+        "api key",
+      ],
       component: lazyComponent(() => import("./AgentRegistryPage").then((m) => m.AgentRegistryPage)),
     },
     {

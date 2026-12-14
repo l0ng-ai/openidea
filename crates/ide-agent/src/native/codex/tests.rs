@@ -128,6 +128,7 @@ for line in sys.stdin:
         managed_cli: None,
         args: Vec::new(),
         additional_args_len: 0,
+        service: None,
         env: Vec::new(),
         login_hint: String::new(),
         source: crate::AgentSource::Builtin,

@@ -11,6 +11,8 @@ import type {
   AgentExecutables,
   AgentLoginEvent,
   AgentModelCatalog,
+  AgentModelService,
+  AgentModelServices,
   AgentProvider,
   AgentRegistry,
   CopilotAuthStatus,
@@ -46,6 +48,11 @@ export interface CommandsBackend {
   previewCopilotModels?(account: string, model: string | null): Promise<AgentModelCatalog>;
   set(id: string, command: string | null): Promise<void>;
   setAdditionalArgs(id: string, args: string[]): Promise<void>;
+  modelServices?: {
+    load(): Promise<AgentModelServices>;
+    save(services: AgentModelServices): Promise<AgentModelServices>;
+    test(service: AgentModelService): Promise<string[]>;
+  };
   setEnv(id: string, env: Record<string, string>): Promise<void>;
   chooseExecutable(title: string, current?: string, location?: "desktop"): Promise<string | null>;
   /** The installs agent `id`'s Executable can choose; probes each one's `--version`. */
@@ -104,6 +111,11 @@ export const tauriCommands: CommandsBackend = {
   },
   setAdditionalArgs: async (id, args) => {
     await call(commands.agentSetAdditionalArgs(id, args));
+  },
+  modelServices: {
+    load: () => call(commands.agentModelServices()),
+    save: (services) => call(commands.agentSetModelServices(services)),
+    test: (service) => call(commands.agentTestModelService(service)),
   },
   setEnv: async (id, env) => {
     await call(commands.agentSetEnv(id, env));

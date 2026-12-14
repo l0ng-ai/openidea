@@ -153,6 +153,38 @@ pub async fn agent_providers(host: &Host, window: &str) -> IdeResult<Vec<AgentPr
     .await
 }
 
+/// Shared model service profiles. Saved API keys never leave the project host.
+#[command(trust = trusted)]
+pub async fn agent_model_services(host: &Host, window: &str) -> IdeResult<ide_agent::AgentModelServices> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.model_services()).await
+}
+
+#[command(trust = trusted)]
+pub async fn agent_set_model_services(
+    host: &Host,
+    window: &str,
+    services: ide_agent::AgentModelServices,
+) -> IdeResult<ide_agent::AgentModelServices> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.set_model_services(services)).await
+}
+
+/// Lists models without sending a prompt or saving edits.
+#[command(trust = trusted)]
+pub async fn agent_test_model_service(
+    host: &Host,
+    window: &str,
+    service: ide_agent::AgentModelService,
+) -> IdeResult<Vec<String>> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    let resolved = host.blocking(move || agents.resolve_model_service(service)).await?;
+    resolved.list_models().await
+}
+
 /// Hermes Agent profiles on this machine (`default` first); empty without Hermes.
 #[command(trust = trusted)]
 pub async fn agent_hermes_profiles(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::hermes::HermesProfile>> {
@@ -3465,6 +3497,9 @@ ide_command::domain!(
     agent_probe,
     agent_prompt,
     agent_providers,
+    agent_model_services,
+    agent_set_model_services,
+    agent_test_model_service,
     agent_reconcile_interrupted,
     agent_refresh_models,
     agent_registry_install,
