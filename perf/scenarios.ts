@@ -782,13 +782,13 @@ const tabs: Scenario = {
 };
 
 /**
- * Two agent tasks with long conversations (150 turns, 2,100 entries) in editor tabs:
+ * Two agent tasks with long conversations (240 turns, 3,120 entries) in editor tabs:
  * switching between them with the Switcher (Ctrl+Tab) shows a kept-alive conversation
  * again, which must not restyle its whole history; then scrolling up through one.
  * Chromium anchors scrolling on its own (WebKit doesn't), so anchoring is turned off
  * here: rows that take their real height only once scrolled into view would jump.
  */
-const AGENT_TURNS = 150;
+const AGENT_TURNS = 240;
 
 /** Waits until the shown conversation stops mounting rows (its background history loading is done). */
 async function waitForStableRows(h: Harness, selector: string) {
