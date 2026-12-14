@@ -3930,6 +3930,91 @@ pub mod current {
         Ok(())
     }
 
+    fn validate_web_tab_icon(icon: &str, allow_empty: bool) -> Result<(), Error> {
+        if allow_empty && icon.is_empty() {
+            return Ok(());
+        }
+        if icon.trim().is_empty() || icon.chars().any(char::is_control) {
+            return Err(Error::Invalid(
+                "web tab icon must be a non-empty built-in icon name or relative package .svg path".into(),
+            ));
+        }
+        if icon.contains('/') || icon.contains('\\') || icon.contains('.') || icon.contains(':') {
+            if icon.len() > 256 || !icon.ends_with(".svg") || icon.contains('\\') || icon.contains(':') {
+                return Err(Error::Invalid(
+                    "web tab icon must be a built-in icon name or a relative package .svg path".into(),
+                ));
+            }
+            let path = std::path::Path::new(icon);
+            if path.as_os_str().is_empty() || !path.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+                return Err(Error::Invalid("web tab icon must be a relative path inside the plugin".into()));
+            }
+            return Ok(());
+        }
+        if icon.len() > 128 {
+            return Err(Error::Invalid("web tab icon is up to 128 bytes without control characters".into()));
+        }
+        Ok(())
+    }
+
+    /// Checks the shape of `icon-data`: a base64 `data:image/<png|jpeg|gif|webp>` URI of at most
+    /// 32 KiB whose bytes start with the declared format's signature. The host also decodes the
+    /// image and limits it to 256×256 px; the mock leaves that to the host.
+    fn validate_web_tab_icon_data(data_url: &str, allow_empty: bool) -> Result<(), Error> {
+        const MAX_DECODED_BYTES: usize = 32 << 10;
+        const SHAPE: &str = "web tab icon-data must be a data:image/<png|jpeg|gif|webp>;base64,... URI";
+        if allow_empty && data_url.is_empty() {
+            return Ok(());
+        }
+        let (signature, payload): (&[&[u8]], &str) = if let Some(p) = data_url.strip_prefix("data:image/png;base64,") {
+            (&[b"\x89PNG\r\n\x1a\n"], p)
+        } else if let Some(p) = data_url.strip_prefix("data:image/jpeg;base64,") {
+            (&[b"\xff\xd8\xff"], p)
+        } else if let Some(p) = data_url.strip_prefix("data:image/gif;base64,") {
+            (&[b"GIF87a", b"GIF89a"], p)
+        } else if let Some(p) = data_url.strip_prefix("data:image/webp;base64,") {
+            (&[b"RIFF"], p)
+        } else {
+            return Err(Error::Invalid(SHAPE.into()));
+        };
+        let bytes = payload.as_bytes();
+        let pad = bytes.iter().rev().take_while(|&&b| b == b'=').count();
+        let valid = !bytes.is_empty()
+            && bytes.len().is_multiple_of(4)
+            && pad <= 2
+            && bytes[..bytes.len() - pad].iter().all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/');
+        if !valid || bytes.len() / 4 * 3 - pad > MAX_DECODED_BYTES {
+            return Err(Error::Invalid(format!(
+                "web tab icon-data must be valid base64 decoding to at most {} KiB",
+                MAX_DECODED_BYTES >> 10
+            )));
+        }
+        // The first 16 base64 characters decode to the first 12 bytes, enough for every signature.
+        let head = decode_base64_prefix(&payload[..payload.len().min(16)]);
+        let webp = !data_url.starts_with("data:image/webp") || head.get(8..12) == Some(b"WEBP".as_slice());
+        if !webp || !signature.iter().any(|s| head.starts_with(s)) {
+            return Err(Error::Invalid("web tab icon-data does not match its declared image type".into()));
+        }
+        Ok(())
+    }
+
+    fn decode_base64_prefix(text: &str) -> Vec<u8> {
+        let val = |c: u8| match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            _ => 63,
+        };
+        let mut out = Vec::new();
+        for chunk in text.as_bytes().as_chunks::<4>().0 {
+            let n = chunk.iter().filter(|&&c| c != b'=').fold(0u32, |n, &c| (n << 6) | u32::from(val(c)));
+            let n = n << (6 * chunk.iter().filter(|&&c| c == b'=').count());
+            out.extend_from_slice(&n.to_be_bytes()[1..]);
+        }
+        out
+    }
+
     pub fn open_web_tab(tab: &crate::views::WebTab) -> Result<(), Error> {
         if tab.tab_id.trim().is_empty()
             || tab.tab_id.len() > 64
@@ -3940,10 +4025,6 @@ pub mod current {
             || tab.title.trim().is_empty()
             || tab.title.len() > 256
             || tab.title.chars().any(char::is_control)
-            || tab
-                .icon
-                .as_deref()
-                .is_some_and(|i| i.trim().is_empty() || i.len() > 128 || i.chars().any(char::is_control))
             || tab.params.as_deref().is_some_and(|p| p.len() > (256 << 10))
             || tab
                 .badge_tooltip
@@ -3951,6 +4032,12 @@ pub mod current {
                 .is_some_and(|t| t.trim().is_empty() || t.len() > 128 || t.chars().any(char::is_control))
         {
             return Err(Error::Invalid("invalid web tab".into()));
+        }
+        if let Some(icon) = tab.icon.as_deref() {
+            validate_web_tab_icon(icon, false)?;
+        }
+        if let Some(icon_data) = tab.icon_data.as_deref() {
+            validate_web_tab_icon_data(icon_data, false)?;
         }
         with(|s| {
             s.web_tabs.insert((tab.tab_id.clone(), tab.key.clone()), tab.clone());
@@ -3967,11 +4054,16 @@ pub mod current {
                 .title
                 .as_deref()
                 .is_some_and(|t| t.trim().is_empty() || t.len() > 256 || t.chars().any(char::is_control))
-            || patch.icon.as_deref().is_some_and(|i| i.len() > 128 || i.chars().any(char::is_control))
             || patch.params.as_deref().is_some_and(|p| p.len() > (256 << 10))
             || patch.badge_tooltip.as_deref().is_some_and(|t| t.len() > 128 || t.chars().any(char::is_control))
         {
             return Err(Error::Invalid("invalid web tab patch".into()));
+        }
+        if let Some(icon) = patch.icon.as_deref() {
+            validate_web_tab_icon(icon, true)?;
+        }
+        if let Some(icon_data) = patch.icon_data.as_deref() {
+            validate_web_tab_icon_data(icon_data, true)?;
         }
         with(|s| {
             s.web_tab_updates.push((tab_id.to_owned(), key.to_owned(), patch.clone()));
@@ -3981,6 +4073,9 @@ pub mod current {
                 }
                 if let Some(icon) = &patch.icon {
                     tab.icon = if icon.is_empty() { None } else { Some(icon.clone()) };
+                }
+                if let Some(icon_data) = &patch.icon_data {
+                    tab.icon_data = if icon_data.is_empty() { None } else { Some(icon_data.clone()) };
                 }
                 if let Some(params) = &patch.params {
                     tab.params = if params.is_empty() { None } else { Some(params.clone()) };

@@ -108,6 +108,7 @@ export interface CloseInput {
 }
 
 export interface CloseDeps {
+  suspendAutoSave?: () => (() => void) | undefined;
   ask: Ask;
   saveAll: () => Promise<void>;
   disableConfirmExit: () => Promise<void>;
@@ -136,6 +137,16 @@ export interface CloseDeps {
 
 /** Asks whatever must be asked; resolves true when the window may close. */
 export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<boolean> {
+  // Preparing custom documents can interrupt running notebook cells. Wait for confirmation.
+  const resume = deps.suspendAutoSave?.();
+  try {
+    return await confirmClose(input, deps);
+  } finally {
+    resume?.();
+  }
+}
+
+async function confirmClose(input: CloseInput, deps: CloseDeps): Promise<boolean> {
   if (!input.quitting && input.windows <= 1 && input.confirmExit) {
     const r = await deps.ask({
       title: t("app.exit.title"),
@@ -234,6 +245,7 @@ export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<b
 }
 
 const defaultDeps: CloseDeps = {
+  suspendAutoSave: () => maybeEditorService()?.suspendAutoSave?.(),
   ask,
   saveAll: async () => {
     await maybeEditorService()?.saveAll();

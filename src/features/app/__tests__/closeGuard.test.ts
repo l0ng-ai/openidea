@@ -38,6 +38,19 @@ const base: CloseInput = {
 };
 
 describe("decideClose", () => {
+  it("pauses autosave without preparing documents when process confirmation is cancelled", async () => {
+    const { d } = deps([]);
+    const resume = vi.fn();
+    const suspend = vi.fn(() => resume);
+    d.suspendAutoSave = suspend;
+    d.prepareClose = vi.fn(async () => undefined);
+    const input = { ...base, confirmTerminate: true, processes: ["node"] };
+    await expect(decideClose(input, d)).resolves.toBe(false);
+    expect(suspend).toHaveBeenCalledBefore(vi.mocked(d.ask));
+    expect(resume).toHaveBeenCalledAfter(vi.mocked(d.ask));
+    expect(d.prepareClose).not.toHaveBeenCalled();
+  });
+
   it("closes silently when nothing needs asking", async () => {
     const { d, asked } = deps([]);
     await expect(decideClose(base, d)).resolves.toBe(true);
