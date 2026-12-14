@@ -48,6 +48,7 @@ import { currentRepo, currentRepoRoot, useVcs } from "../store";
 import { ColumnHeaders } from "./ColumnHeaders";
 import { CommitSignature } from "./CommitMessage";
 import { CommitRow } from "./CommitRow";
+import { rootSegment } from "./RootCell";
 import { ROW, SUBJECT_COLUMN, type LogColumn, type RowEvents } from "./shared";
 
 const remoteNameSets = new WeakMap<readonly string[], ReadonlySet<string>>();
@@ -303,6 +304,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   });
   useEffect(() => virtualizer.measure(), [virtualizer, row]);
   const items = virtualizer.getVirtualItems();
+  // IDEA names a repository on the first row of its run and on the first visible row.
+  const firstVisible = virtualizer.range?.startIndex ?? 0;
   const last = items[items.length - 1];
 
   // The next page is requested while a page of rows is still ahead, so scrolling
@@ -677,6 +680,7 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
                 columns={columns}
                 bookmarked={!!bookmarks[commitKey(c)]}
                 interactive={!virtualizer.isScrolling}
+                {...rootRun(commits, v.index, firstVisible)}
               />
             );
           })}
@@ -684,4 +688,13 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
       </div>
     </div>
   );
+}
+
+/** The Repository column's stripe segment for row `index`, and whether that row names its repository. */
+function rootRun(commits: readonly Commit[], index: number, firstVisible: number) {
+  const repo = commitRepo(commits[index]!) ?? "";
+  const prev = index > 0 ? (commitRepo(commits[index - 1]!) ?? "") : null;
+  const next = index + 1 < commits.length ? (commitRepo(commits[index + 1]!) ?? "") : null;
+  const segment = rootSegment(prev, repo, next);
+  return { rootSegment: segment, rootName: index === firstVisible || segment === "start" || segment === "single" };
 }
