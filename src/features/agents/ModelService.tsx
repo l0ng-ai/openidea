@@ -8,7 +8,7 @@ import type { CommandsBackend } from "./registry";
 import { Row } from "./AgentSettingsRow";
 import styles from "./AgentList.module.css";
 
-const protocols: Record<string, AgentModelProtocol[]> = {
+const protocols: Record<string, [AgentModelProtocol, ...AgentModelProtocol[]]> = {
   claude: ["anthropic", "anthropicBearer"],
   codex: ["responses"],
   gemini: ["gemini"],
