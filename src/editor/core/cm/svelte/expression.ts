@@ -58,6 +58,9 @@ const VALUE: Context = ["(", "\n)"],
   SIGNATURE: Context = ["function ", "\n{}"],
   TYPE_PARAMETERS: Context = ["type T<", "\n> = 0"];
 
+/** Before a `(` in `{#each}`, makes it a part of the item's type (`as x: (A | B)[]`), not the key. */
+const TYPE_FOLLOWS = /(?:[:|&?]|=>|\bkeyof)\s*$/;
+
 function parseExpression(text: string): Tree {
   // Pieces without a brace: a comment between attributes, and a directive's `in:`.
   if (text[0] === "/") return parseWithin("", text, "\n");
@@ -94,12 +97,17 @@ function parseExpression(text: string): Tree {
     let start = item < 0 ? from : item,
       context = item < 0 ? VALUE : PATTERN;
     const parts: [Context, number, number][] = [];
+    let angles = 0;
     eachOuterChar(text, start, end, (i) => {
-      if (text[i] === ",") {
+      // After `as`, `<` is only in the item's type: `as x: Map<A, B>, i`.
+      if (item >= 0 && text[i] === "<") angles++;
+      else if (item >= 0 && text[i] === ">" && text[i - 1] !== "=") angles--;
+      else if (angles > 0) return;
+      else if (text[i] === ",") {
         parts.push([context, start, i]);
         start = i + 1;
         context = PATTERN;
-      } else if (text[i] === "(" && item >= 0) {
+      } else if (text[i] === "(" && item >= 0 && !TYPE_FOLLOWS.test(text.slice(start, i))) {
         parts.push([context, start, i]);
         start = i;
         context = VALUE;
