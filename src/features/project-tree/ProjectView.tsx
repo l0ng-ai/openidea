@@ -21,7 +21,7 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
-import { revealRange, useEditorRegistry } from "@/editor/api";
+import { isLibraryPath, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
 import { useDocMeta } from "@/editor/core/model/document";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
@@ -75,7 +75,18 @@ import { projectScopeForPath } from "@/ui/folderPresentation";
 import { isConfiguredLibraryDirectory, prepareLibraryTargets } from "./addLibrary";
 import { contextMenuItems, newMenuItems, projectViewMenuGroupContext } from "./contextMenu";
 import { openNewPopup } from "./newPopupModel";
-import { applyOutline, isNestedClassEntry, nestedClasses, nestedClassTree, type NestedClass } from "./classNesting";
+import {
+  applyOutline,
+  findNestedSymbol,
+  findOuterSymbol,
+  isNestedClassEntry,
+  nestedClasses,
+  nestedClassTree,
+  type NestedClass,
+} from "./classNesting";
+import { lspRequest, withDocument } from "@/features/code-insight/ipc";
+import { isVirtualUri } from "@/platform/virtualDocs";
+import { isClassFile } from "@/platform/classFiles";
 import { classKindIcon, presentationBadge, presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
 import { useClassKind } from "@/ui/classKinds";
 import {
@@ -155,6 +166,63 @@ function onClipboard(e: ReactClipboardEvent<HTMLDivElement>, action: string) {
   if ((e.target as HTMLElement).closest("input, textarea")) return;
   e.preventDefault();
   void executeAction(action);
+}
+
+/**
+ * Jumps a nested library class row to its declaration: resolve the outer class
+ * to the source the server actually holds (a real file or a `jdt://` document),
+ * find the nested type by name in that document's outline, and reveal it there.
+ * Falls back to opening the inner class file when either step is unavailable.
+ */
+export async function revealNestedClass(
+  node: ProjectNode,
+  options: { preview?: boolean; focus?: boolean } = {},
+): Promise<void> {
+  if (node.classChild && node.classOuterPath && node.member) {
+    try {
+      const target = await call(commands.lspResolveClassFile(node.classOuterPath));
+      const outline = await withDocument(target, (doc) => lspRequest(() => commands.docOutline(doc)));
+      const symbol = findNestedSymbol(outline, node.classChain ?? [node.member.name]);
+      if (symbol) {
+        // A resolved source can be a real file on disk; keep it read-only like its class.
+        if (isLibraryPath(node.classOuterPath) && !isVirtualUri(target)) markLibraryFile(target);
+        await revealRange(target, { start: symbol.selection_range.start }, options);
+        return;
+      }
+    } catch {
+      // No resolved source / outline: fall through to the class file below.
+    }
+  }
+  if (node.member) await revealRange(node.path, { start: node.member.selection_range.start }, options);
+  else await openFile(node.path, options);
+}
+
+/**
+ * Opens a project-tree row. A library class (including the outer file of a
+ * nested row) lands on its own declaration: without an explicit selection the
+ * editor keeps the caret from a previously opened nested row in the same tab.
+ */
+export async function openClassRow(
+  node: ProjectNode,
+  options: { preview?: boolean; focus?: boolean } = {},
+): Promise<void> {
+  if (node.classChild) return revealNestedClass(node, options);
+  if (!node.member && isClassFile(node.path) && (node.readOnly || isReadOnlyPath(node.key))) {
+    try {
+      const target = await call(commands.lspResolveClassFile(node.path));
+      const outline = await withDocument(target, (doc) => lspRequest(() => commands.docOutline(doc)));
+      const symbol = findOuterSymbol(outline, nameOf(node.path).replace(/\.class$/i, ""));
+      if (isLibraryPath(node.path) && !isVirtualUri(target)) markLibraryFile(target);
+      await revealRange(target, { start: symbol?.selection_range.start ?? { line: 0, col: 0 } }, options);
+      return;
+    } catch {
+      // Resolution may be unavailable; still reset the caret below.
+    }
+    await revealRange(node.path, { start: { line: 0, col: 0 } }, options);
+    return;
+  }
+  if (node.member) await revealRange(node.path, { start: node.member.selection_range.start }, options);
+  else await openFile(node.path, options);
 }
 
 /** The mounted tree, for actions that move focus into it. */
@@ -519,7 +587,9 @@ const Row = memo(function Row({
         {!!file?.runnable && icon !== "spring-boot" && icon !== "jvm-test" && (
           <Icon name="runnable-mark" size={16} className={styles.overlay} />
         )}
-        {node.readOnly && (
+        {/* Only a real readonly file carries the lock: groups, jar containers and package
+            directories inherit `readOnly` too, but IDEA never badges those. */}
+        {node.readOnly && !node.dir && !node.placeholder && !node.group && !node.virtualFolder && (
           <Icon
             name="lock"
             size={8}
@@ -1015,15 +1085,11 @@ export function ProjectView() {
     )
       return;
     const opts = { preview: previewTabEnabled(), focus: false, external: false };
-    if (lead.member) {
-      void revealRange(lead.path, { start: lead.member.selection_range.start }, opts);
-    } else void openFile(lead.path, opts);
+    void openClassRow(lead, opts);
   }, []);
 
   const onActivate = useCallback((node: ProjectNode) => {
-    if (node.member) {
-      void revealRange(node.path, { start: node.member.selection_range.start }, { focus: true });
-    } else if (!node.dir && !node.placeholder && !node.group) void openFile(node.path, { focus: true });
+    if (!node.dir && !node.placeholder && !node.group) void openClassRow(node, { focus: true });
   }, []);
 
   const onContextMenu = useCallback((node: ProjectNode | null, sel: Set<string>, e: ReactMouseEvent) => {
@@ -1087,8 +1153,7 @@ export function ProjectView() {
     if (opensExternally(node.path)) return;
     if (!o.singleClickOpen && !previewTabEnabled()) return;
     const opts = { preview: o.singleClickOpen ? undefined : true, focus: false };
-    if (node.member) void revealRange(node.path, { start: node.member.selection_range.start }, opts);
-    else void openFile(node.path, opts);
+    void openClassRow(node, opts);
   }, []);
 
   // Pointer-driven drag & drop (HTML5 DnD is unreliable inside the Tauri webview).
@@ -1496,7 +1561,8 @@ export function ProjectView() {
         }
         getChildren={getChildren}
         isExpandable={isExpandable}
-        activateExpandable={(node) => !node.dir && model.children.has(node.key)}
+        // A nested class row expands with its chevron; double-click opens its declaration.
+        activateExpandable={(node) => !!node.classChild || (!node.dir && model.children.has(node.key))}
         loadChildren={loadChildren}
         showLoadingRow={showLoadingRow}
         renderNode={renderNode}

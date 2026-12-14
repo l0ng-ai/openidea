@@ -17,6 +17,8 @@ const basename = (path: string) => path.slice(Math.max(path.lastIndexOf("/"), pa
 export interface NestedClass {
   /** Stable key, independent of the outline: `<outer>\0class:<A$B>`. */
   key: string;
+  /** Real outer `.class` file; resolved to its source when navigating. */
+  outerPath: string;
   /** Real class file of this nested class. */
   path: string;
   label: string;
@@ -57,6 +59,7 @@ export function nestedClasses(outerPath: string, entries: readonly FileEntry[]):
       const file = bySimple.get(key) ?? entry;
       node = {
         key: `${outerPath}\u0000class:${key}`,
+        outerPath,
         path: file.path,
         label: parts[i]!,
         segments: chain,
@@ -107,6 +110,43 @@ export function applyOutline(
   walk(roots, sole && TYPE_KINDS.has(sole.kind) && sole.name === outer ? sole.children : items);
 }
 
+const findType = (items: readonly OutlineItem[], name: string): OutlineItem | undefined =>
+  items.find((i) => i.name === name && TYPE_KINDS.has(i.kind)) ?? items.find((i) => i.name === name);
+
+/**
+ * Finds a nested type by its `$` chain in an outline of the *resolved source*
+ * document. Servers differ on whether the outer type is itself a top-level
+ * symbol with the nested types as children, so both shapes are accepted.
+ */
+export function findNestedSymbol(
+  outline: readonly OutlineItem[] | undefined,
+  chain: readonly string[],
+): OutlineItem | null {
+  if (!outline?.length || chain.length < 2) return null;
+  const wanted = chain.slice(1);
+  const descend = (items: readonly OutlineItem[]): OutlineItem | null => {
+    let found: OutlineItem | null = null;
+    let level = items;
+    for (const name of wanted) {
+      const item = findType(level, name);
+      if (!item) return null;
+      found = item;
+      level = item.children;
+    }
+    return found;
+  };
+  const outer = findType(outline, chain[0]!);
+  return (outer && descend(outer.children)) || descend(outline);
+}
+
+/** Declaration of the outer type itself, so opening a class resets the caret off nested rows. */
+export function findOuterSymbol(outline: readonly OutlineItem[] | undefined, name?: string): OutlineItem | null {
+  if (!outline?.length) return null;
+  const types = outline.filter((i) => TYPE_KINDS.has(i.kind));
+  const named = name ? types.find((i) => i.name === name) : undefined;
+  return named ?? types.find((i) => i.children.length) ?? types[0] ?? null;
+}
+
 /** LSP symbol kind → the declared class type shown as an icon. */
 function symbolClassKind(kind: OutlineItem["kind"]): ClassKind | null {
   switch (kind) {
@@ -141,6 +181,8 @@ export function nestedClassTree(roots: readonly NestedClass[], outerKey: string)
       classChild: true,
       classKind: nested.kind,
       classFilePath: nested.path,
+      classOuterPath: nested.outerPath,
+      classChain: nested.segments,
       member: {
         name: nested.label,
         detail: null,
