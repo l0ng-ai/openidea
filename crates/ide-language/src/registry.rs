@@ -779,6 +779,19 @@ mod tests {
     }
 
     #[test]
+    fn unity_assembly_definitions_get_schemas() {
+        let registry = LanguageRegistry::load(None).unwrap();
+        for (path, pattern) in [("Assets/Core/Game.asmdef", "*.asmdef"), ("Assets/Ref.asmref", "*.asmref")] {
+            let language = registry.detect(Path::new(path), None);
+            assert_eq!(language.as_str(), "jsonc", "{path}");
+            let config = registry.get(&language).unwrap();
+            let settings = config.language_servers[0].settings.as_ref().unwrap();
+            let schema = settings["json"]["schemas"].as_array().unwrap().iter().find(|s| s["fileMatch"][0] == pattern);
+            assert!(schema.unwrap()["schema"]["properties"].is_object(), "{path}");
+        }
+    }
+
+    #[test]
     fn builtins_parse_and_detect() {
         let reg = reg();
         assert_eq!(detect(&reg, "src/main.rs"), "rust");
@@ -1687,6 +1700,8 @@ mod tests {
             ("package.json", "json"),
             ("tsconfig.json", "jsonc"),
             ("tsconfig.app.json", "jsonc"),
+            ("Assets/Core/Game.asmdef", "jsonc"),
+            ("Assets/Ref.asmref", "jsonc"),
             ("ci.yml", "yaml"),
             ("Cargo.toml", "toml"),
             ("Cargo.lock", "toml"),
