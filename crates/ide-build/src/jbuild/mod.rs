@@ -842,9 +842,16 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
         if is_debug_option(&key) || is_launcher_option(&key) {
             continue;
         }
-        args.push(key);
         if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
-            args.push(value.clone());
+            if key.starts_with("-A") {
+                // javac requires annotation processor options and their values in one token.
+                args.push(format!("{key}={value}"));
+            } else {
+                args.push(key);
+                args.push(value.clone());
+            }
+        } else {
+            args.push(key);
         }
     }
     if let Some(argument) = &c.compiler_argument {

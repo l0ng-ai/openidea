@@ -858,7 +858,12 @@ fn javac_options_follow_the_compiler_configuration() {
             processor_path: Some(vec![PathBuf::from("/p.jar")]),
             annotation_processors: Some(vec!["a.P".into()]),
             compiler_args: vec!["-Xlint:unchecked".into()],
-            compiler_arguments: [("Akey=v".to_owned(), None)].into(),
+            compiler_arguments: [
+                ("Akey=v".to_owned(), None),
+                ("AmoduleName".to_owned(), Some("testcenter-framework".to_owned())),
+                ("verbose".to_owned(), Some("true".to_owned())),
+            ]
+            .into(),
             show_warnings: Some(false),
             ..Default::default()
         }),
@@ -878,9 +883,12 @@ fn javac_options_follow_the_compiler_configuration() {
         "-encoding UTF-8",
         "--release 17",
         "-Akey=v",
+        "-AmoduleName=testcenter-framework",
+        "-verbose true",
     ] {
         assert!(joined.contains(expected), "{expected} in {joined}");
     }
+    assert!(!args.iter().any(|arg| arg == "testcenter-framework"), "{args:?}");
     assert!(joined.ends_with("-Xlint:unchecked"), "{joined}");
     // JDK 8 has no --release: source and target instead.
     let old = javac_options(&set, &[], Path::new("/gen"), Some(8)).join(" ");
