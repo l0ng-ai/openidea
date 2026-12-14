@@ -354,7 +354,7 @@ impl Fixture {
 
     /// Builds the launch of `app` (its tests when `test`).
     fn launch(&self, test: bool) -> LaunchOutputs {
-        self.build(Target::Launch { module: &self.root.join("app"), test })
+        self.build(Target::Launch { module: &self.root.join("app"), test, include_provided: false })
     }
 
     fn build(&self, target: Target) -> LaunchOutputs {
@@ -433,7 +433,9 @@ fn a_real_maven_compile_goal_can_be_skipped_with_a_cached_reactor() {
         return;
     };
     let module = f.root.join("app");
-    let go = |ignored: &[String]| f.try_build(Target::Launch { module: &module, test: false }, ignored).unwrap();
+    let go = |ignored: &[String]| {
+        f.try_build(Target::Launch { module: &module, test: false, include_provided: false }, ignored).unwrap()
+    };
     let goal = "org.apache.maven.plugins:maven-jar-plugin:jar";
     assert!(matches!(go(&[]), Built::Unsupported(reason) if reason.contains(goal)));
     f.steps();
@@ -605,6 +607,54 @@ fn maven_classpath_lists_dependencies_in_maven_order() {
     assert_eq!(built.failure, None, "{:?}", built.messages);
     let position = |name: &str| built.class_paths.iter().position(|p| *p == f.out(&format!("t.{name}/classes")));
     assert!(position("newdom") < position("olddom"), "{:?}", built.class_paths);
+}
+
+#[test]
+fn spring_boot_includes_provided_dependencies_in_maven_order() {
+    let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let mut project = ProjectModel {
+        main: SourceSet {
+            output: "classes".into(),
+            classpath: paths(&["compile", "provided", "system"]),
+            runtime_classpath: paths(&["compile", "runtime", "system"]),
+            ..Default::default()
+        },
+        test: SourceSet {
+            output: "test-classes".into(),
+            runtime_classpath: paths(&["classes", "compile", "provided", "test", "runtime", "system"]),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let runtime = paths(&["classes", "compile", "runtime", "system"]);
+    assert_eq!(class_paths(&project, false, false), runtime);
+    assert_eq!(class_paths(&project, false, true), paths(&["classes", "compile", "provided", "runtime", "system"]));
+    assert_eq!(
+        class_paths(&project, true, true),
+        paths(&["test-classes", "classes", "compile", "provided", "test", "runtime", "system"])
+    );
+    project.gradle_path = Some(":app".into());
+    assert_eq!(class_paths(&project, false, true), runtime);
+}
+
+#[test]
+fn spring_boot_can_run_with_a_provided_reactor_module() {
+    let pom = APP_POM.replace("</dependency>", "<scope>provided</scope></dependency>");
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &pom),
+        ("lib/src/main/java/l/L.java", "package l; public class L {}"),
+        ("app/src/main/java/a/A.java", "package a; public class A { l.L provided; }"),
+    ]) else {
+        return;
+    };
+    let module = f.root.join("app");
+    let lib = f.out("t.lib/classes");
+    let boot = f.build(Target::Launch { module: &module, test: false, include_provided: true });
+    assert_eq!(boot.failure, None, "{:?}", boot.messages);
+    assert!(boot.class_paths.contains(&lib));
+    assert_eq!(f.java_build(&[]).recorded_launch(&module, false, true), Some(boot.class_paths));
+    assert!(!f.launch(false).class_paths.contains(&lib));
+    assert!(f.launch(true).class_paths.contains(&lib));
 }
 
 #[test]
@@ -1108,7 +1158,7 @@ fn leaves_gradle_projects_with_other_compilers_to_gradle() {
         service: &f.service,
         jdk: &jdk,
     };
-    let target = Target::Launch { module: &f.root.join("app"), test: false };
+    let target = Target::Launch { module: &f.root.join("app"), test: false, include_provided: false };
     match build.build(target, BuildKind::Build, &CancellationToken::new(), &|_| {}) {
         Ok(Built::Unsupported(reason)) => assert!(reason.contains("GroovyCompile"), "{reason}"),
         Ok(Built::Done(outputs)) => panic!("built: {outputs:?}"),
@@ -1795,7 +1845,7 @@ fn a_launch_runs_linked_workspace_projects_instead_of_their_installed_snapshots(
     assert!(built.class_paths.contains(&core_out), "{:?}", built.class_paths);
     assert!(!built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
     assert_eq!(run_app(&built.class_paths), "workspace");
-    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false), Some(built.class_paths));
+    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false, false), Some(built.class_paths));
 
     // Unchanged: nothing compiles. A body change compiles the workspace project alone.
     assert_eq!(f.steps_of_launch(), Vec::<String>::new());
@@ -1850,7 +1900,7 @@ fn a_launch_builds_a_chain_of_linked_projects_that_were_never_installed_once_eac
 
     // Building `core` alone prepares `app` again, which keeps the classpath it last built with.
     f.build(Target::Module(&f.root.join("core")));
-    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false), Some(built.class_paths));
+    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false, false), Some(built.class_paths));
 }
 
 #[test]
@@ -2131,7 +2181,7 @@ fn assert_runs_with_helper(f: &Fixture) {
     assert_eq!(run_app(&built.class_paths), "helper dependency", "{:?}", built.class_paths);
     assert!(built.class_paths.iter().any(|p| p.ends_with("t/helper/1/helper-1.jar")), "{:?}", built.class_paths);
     assert!(!built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
-    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false), Some(built.class_paths));
+    assert_eq!(f.java_build(&[]).recorded_launch(&f.root.join("app"), false, false), Some(built.class_paths));
 }
 
 #[test]
