@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InvokeRoute } from "@/platform/tauriCore";
+import * as systemFonts from "@/platform/systemFonts";
 import { bundledFonts, useSystemFontStore } from "@/platform/systemFonts";
 import { closeOnDesktop, phoneDisconnect, phoneServes, routeToDesktop } from "./route";
 
@@ -185,4 +186,23 @@ it("enables remote user fonts only when served and resets system fonts on deskto
   });
   expect(backend.setRemoteUserFonts).toHaveBeenLastCalledWith(false, "host-b");
   expect(useSystemFontStore.getState()).toMatchObject({ fonts: bundledFonts, status: "idle", source: "bundled" });
+});
+
+it("loads the next desktop's catalog without restarting the phone workbench", () => {
+  const session = {
+    id: "first",
+    desktop: "Mac",
+    host: false,
+    os: "macos",
+    home: "/",
+    commands: ["system_font_families", "user_font_data"],
+  };
+  routeToDesktop(session);
+  const load = vi.spyOn(systemFonts, "loadSystemFonts").mockResolvedValue();
+  try {
+    routeToDesktop({ ...session, id: "second" });
+    expect(load).toHaveBeenCalledOnce();
+  } finally {
+    load.mockRestore();
+  }
 });

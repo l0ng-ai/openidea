@@ -39,16 +39,17 @@ let nextUserFontId = 0;
  * local macOS-only WKWebView workaround; `true`/`false` on phone clients based on capability).
  */
 let remoteUserFonts: boolean | null = null;
-let remoteFontSource: string | null = null;
+let remoteFontSource: { id: string; enabled: boolean } | null = null;
 
 /**
  * Configures remote user-font loading for clients backed by a paired desktop (e.g. the phone
  * app). Switching `source` (desktop id) clears cached remote aliases and catalog state.
  */
 export function setRemoteUserFonts(enabled: boolean, source?: string): void {
-  const switched = source !== undefined && remoteFontSource !== null && source !== remoteFontSource;
   remoteUserFonts = enabled;
-  if (source !== undefined) remoteFontSource = source;
+  if (source === undefined) return;
+  const switched = remoteFontSource && (remoteFontSource.id !== source || remoteFontSource.enabled !== enabled);
+  remoteFontSource = { id: source, enabled };
   if (switched) {
     userFonts.clear();
     installedFamilies = null;
@@ -277,6 +278,7 @@ export function nerdFontFaces(): string[] {
  * A family outside the known list fills in from the same discovery, Propo first.
  */
 export function uiIconFaces(installed?: readonly string[]): string[] {
+  if (remoteUserFonts) return nerdFontFaces();
   if (!installed) return UI_NERD_FONTS.flatMap(familyFaces);
   const names = new Set(installed.map((name) => name.toLowerCase()));
   const family = UI_NERD_FONTS.find((name) => names.has(name.toLowerCase()));

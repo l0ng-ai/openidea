@@ -54,20 +54,24 @@ export function loadSystemFonts(refresh = false): Promise<void> {
     return Promise.resolve();
   }
   useSystemFontStore.setState({ status: "loading" });
-  pending = Promise.resolve()
+  const request: Promise<void> = Promise.resolve()
     .then(() => call(commands.systemFontFamilies(refresh)))
     .then((fonts) => {
+      if (pending !== request) return;
       const merged = mergeFontFamilies(fonts);
       // Before subscribers (open terminals) re-apply their font stacks with it.
       discoverNerdFonts(merged.map((font) => font.name));
       noteInstalledFonts(fonts.map((font) => font.name));
       useSystemFontStore.setState({ fonts: merged, status: fonts.length ? "ready" : "empty", source: "native" });
     })
-    .catch(() => fallback("error"))
+    .catch(() => {
+      if (pending === request) fallback("error");
+    })
     .finally(() => {
-      pending = null;
+      if (pending === request) pending = null;
     });
-  return pending;
+  pending = request;
+  return request;
 }
 export function useSystemFonts(enabled = true) {
   const state = useSystemFontStore();

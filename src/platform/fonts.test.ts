@@ -381,14 +381,14 @@ describe("macOS user font resolver", () => {
     const { fonts, invoke } = await resolver(false, "linux");
     fonts.setRemoteUserFonts(true, "desktop-a");
 
-    // Before the catalog arrives, nerdFontFaces does not fire speculative RPCs.
+    fonts.uiIconFaces();
     expect(fonts.nerdFontFaces().every((face) => !face.includes("OpenIDEA User Font"))).toBe(true);
     expect(invoke).not.toHaveBeenCalled();
 
     // Once the desktop catalog arrives, only the first installed Nerd Font is fetched.
     const installed = [
       "Inter",
-      "MesloLGM Nerd Font Mono",
+      "MesloLGS Nerd Font Propo",
       "MesloLGM Nerd Font",
       "MesloLGS Nerd Font",
       "FiraCode Nerd Font",
@@ -396,6 +396,7 @@ describe("macOS user font resolver", () => {
     fonts.discoverNerdFonts(installed);
     fonts.noteInstalledFonts(installed);
     const faces = fonts.nerdFontFaces();
+    expect(fonts.uiIconFaces(installed)).toEqual(faces);
     expect(faces).toEqual(['"OpenIDEA User Font 0"', '"MesloLGS Nerd Font"']);
     expect(invoke).toHaveBeenCalledExactlyOnceWith("user_font_data", { family: "MesloLGS Nerd Font" });
 
