@@ -714,14 +714,14 @@ async fn start_inner(
     }
     // An Android App configuration builds with Gradle before its process starts: this reads the
     // console from here on, so whatever runs Gradle below reports its errors.
-    let on_output = if matches!(config.kind.as_str(), "gradle" | "android") {
+    let (on_output, flush_android_problems) = if matches!(config.kind.as_str(), "gradle" | "android") {
         let (p, dir, problems) = (project.clone(), run_dir.clone(), sink.clone());
         // The configuration's module may be in any of the linked builds.
         let any = config.kind == "android";
         let android = host.blocking(move || Ok(android_build(&p, &dir, any, &problems))).await?;
         match android {
             Some((parser, build_file)) => {
-                let (output, problems) = build_problems(
+                let (output, problems, flush) = build_problems(
                     &project,
                     ide_build::compile::DIAGNOSTICS_SOURCE,
                     super::build::GRADLE_PROBLEMS,
@@ -731,12 +731,12 @@ async fn start_inner(
                     sink,
                 );
                 sink = problems;
-                output
+                (output, Some(flush))
             }
-            None => on_output,
+            None => (on_output, None),
         }
     } else {
-        on_output
+        (on_output, None)
     };
     if matches!(config.kind.as_str(), "xcode" | "xcode-test" | ide_run::xcode_clean::KIND) {
         super::xcode_bsp::stop_index_build(&project.root).await;
@@ -745,7 +745,16 @@ async fn start_inner(
         .then(|| xcode_container(&config).map(|c| run_dir.join(c)))
         .flatten();
     if config.kind == ide_android::run::KIND {
-        direct_stop = android::prepare(host, &project, &mut config, on_output.clone(), cancel).await?;
+        match android::prepare(host, &project, &mut config, on_output.clone(), cancel).await {
+            Ok(stop) => direct_stop = stop,
+            Err(e) => {
+                // `RunExited` won't fire when Gradle fails during prepare: flush buffered errors now.
+                if let Some(flush) = flush_android_problems {
+                    flush();
+                }
+                return Err(e);
+            }
+        }
     }
     if config.kind == "xcode" {
         let dir = run_dir.clone();
@@ -859,7 +868,7 @@ async fn start_inner(
                 "project.pbxproj"
             });
             let parser = ide_build::compile::OutputMessages::xcodebuild(&project.root, &run_dir);
-            let (output, problems) =
+            let (output, problems, _) =
                 build_problems(&project, XCODEBUILD_SOURCE, &config.id, parser, project_file, on_output, sink);
             sink = problems;
             output
@@ -954,7 +963,7 @@ fn build_problems(
     project_file: PathBuf,
     on_output: Emit<OutputChunk>,
     sink: ide_core::SharedSink,
-) -> (Emit<OutputChunk>, ide_core::SharedSink) {
+) -> (Emit<OutputChunk>, ide_core::SharedSink, Arc<dyn Fn() + Send + Sync>) {
     use ide_build::compile::{BuildMessage, OutputMessages, diagnostics_from};
     use ide_core::IdeEvent;
     use std::collections::BTreeMap;
@@ -1019,8 +1028,9 @@ fn build_problems(
             on_output(chunk);
         })
     };
-    let problems: ide_core::SharedSink = Arc::new(move |event: IdeEvent| {
-        if matches!(event, IdeEvent::RunExited { .. }) {
+    let flush: Arc<dyn Fn() + Send + Sync> = {
+        let (state, publish) = (state.clone(), publish.clone());
+        Arc::new(move || {
             let mut guard = state.lock();
             let s = &mut *guard;
             let mut messages = Vec::new();
@@ -1032,10 +1042,18 @@ fn build_problems(
             }
             messages.extend(s.parser.finish());
             publish(s, messages);
-        }
-        sink.emit(event);
-    });
-    (output, problems)
+        })
+    };
+    let problems: ide_core::SharedSink = {
+        let flush = flush.clone();
+        Arc::new(move |event: IdeEvent| {
+            if matches!(event, IdeEvent::RunExited { .. }) {
+                flush();
+            }
+            sink.emit(event);
+        })
+    };
+    (output, problems, flush)
 }
 
 /// Plugins' Java agents (`[[contributes.javaAgents]]`, granted `java.agent`) for the JVM of an
