@@ -207,6 +207,10 @@ impl Connection {
         serde_json::to_string(&self.target).unwrap_or_default()
     }
 
+    pub(crate) fn host_peer(&self) -> Option<Peer> {
+        (!self.stopping.load(Ordering::Relaxed) && !self.peer.is_closed()).then(|| self.peer.clone())
+    }
+
     /// A connection-wide id for a streaming argument whose values go to `target`.
     pub(crate) fn open_channel(&self, target: ChannelTarget) -> u64 {
         let id = self.next_channel.fetch_add(1, Ordering::Relaxed);
@@ -541,10 +545,11 @@ impl Handler for ClientHandler {
             // Plugin code of this window's project runs on the server.
             ide_host::plugins::remote_host::EVENT_NOTIFICATION if self.trusted() => {
                 match serde_json::from_value::<ide_host::plugins::remote_host::PluginEventMessage>(params) {
-                    Ok(m) if ide_host::plugins::remote_host::forwarded(&m.event) => {
-                        crate::commands::plugin::deliver_to(&self.window, m.event)
+                    Ok(m) => {
+                        if let Some(event) = ide_host::plugins::remote_host::sanitize_forwarded(m.event) {
+                            crate::commands::plugin::deliver_to(&self.window, event);
+                        }
                     }
-                    Ok(_) => {}
                     Err(e) => tracing::warn!("remote plugin event: {e}"),
                 }
             }
@@ -853,6 +858,83 @@ fn binary_hash(path: &std::path::Path) -> IdeResult<blake3::Hash> {
     Ok(hash)
 }
 
+async fn attach_ssh(
+    session: &ide_ssh::Session,
+    bin: &str,
+    path: &str,
+    replace: bool,
+    handler: Arc<dyn Handler>,
+    tail: crate::remote_wsl::Tail,
+) -> IdeResult<Peer> {
+    let attach_arg = if path.trim().is_empty() { "~" } else { path.trim() };
+    let stream = session
+        .exec_stream(&format!(
+            "{} --attach {}{} 2>&1",
+            ide_ssh::shell::tilde_quote(bin),
+            ide_ssh::shell::quote(attach_arg),
+            if replace { " --replace" } else { "" },
+        ))
+        .await
+        .map_err(|e| IdeError::unavailable(format!("cannot start openidea-server: {e}")))?;
+    let (reader, writer) = tokio::io::split(stream);
+    Ok(Peer::connect_with_output(reader, writer, handler, move |line| tail.push(line)))
+}
+
+async fn initialize_server(
+    peer: &Peer,
+    client: &str,
+    host: &str,
+    tail: &crate::remote_wsl::Tail,
+) -> IdeResult<ServerInfo> {
+    // A server that dies on start-up says why on stderr (`wsl.exe` prints its own errors too).
+    let with_output = |e: IdeError| match tail.text() {
+        t if t.is_empty() => e,
+        // Another build's backend holds the project: the window offers to stop it (#6119).
+        t if t.contains(ide_host::rpc::OTHER_BUILD_BUSY) => IdeError {
+            data: Some(ide_core::error::ErrorData::RemoteBackendBusy),
+            ..IdeError::unavailable(ide_host::rpc::OTHER_BUILD_BUSY)
+        },
+        t => IdeError::unavailable(format!("{}: {t}", e.message)),
+    };
+    let info: ServerInfo = peer
+        .request(
+            "initialize",
+            serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": client }),
+            None,
+        )
+        .await
+        .map_err(|e| with_output(ide_host::rpc::error_from_reply(e)))?;
+    if info.protocol != ide_host::rpc::PROTOCOL_VERSION {
+        return Err(IdeError::unavailable(format!(
+            "openidea-server {} speaks protocol {}, this app {}",
+            info.version,
+            info.protocol,
+            ide_host::rpc::PROTOCOL_VERSION
+        )));
+    }
+    if info.version != env!("CARGO_PKG_VERSION") {
+        tracing::warn!(
+            "{host}: openidea-server {} with OpenIDEA {}: commands added since are not available",
+            info.version,
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+    Ok(info)
+}
+
+/// A short-lived desktop client of the host daemon. Attaching doesn't open a project.
+/// A distinct client name keeps simultaneous grants from taking over each other's sessions.
+pub(crate) async fn attach_for_phone(state: &AppState, config: &str) -> IdeResult<Peer> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let session = state.ssh.session(config).await?;
+    let bin = ensure_server(state, &session, Arc::new(|_, _| {})).await?;
+    let tail = crate::remote_wsl::Tail::default();
+    let peer = attach_ssh(&session, &bin, "~", false, Arc::new(ide_jsonrpc::NoopHandler), tail.clone()).await?;
+    let client = format!("{}.phone-{}", desktop_id(state), NEXT.fetch_add(1, Ordering::Relaxed));
+    initialize_server(&peer, &client, session.label(), &tail).await?;
+    Ok(peer)
+}
+
 /// File › Remote Development: opens `path` on `target` (an SSH host, a WSL distribution, or a
 /// dev container, whose project folder is the container's own) in this window (installs /
 /// starts the server as needed).
@@ -894,24 +976,8 @@ pub async fn remote_connect(
             let session = state.ssh.session(id).await?;
             let bin = ensure_server(&state, &session, progress.clone()).await?;
             progress(RemoteStage::Starting, None);
-            let attach_arg = if path.trim().is_empty() { "~" } else { path.trim() };
-            let stream = session
-                .exec_stream(&format!(
-                    "{} --attach {}{} 2>&1",
-                    ide_ssh::shell::tilde_quote(&bin),
-                    ide_ssh::shell::quote(attach_arg),
-                    if replace { " --replace" } else { "" },
-                ))
-                .await
-                .map_err(|e| IdeError::unavailable(format!("cannot start openidea-server: {e}")))?;
-            let (reader, writer) = tokio::io::split(stream);
-            let output = tail.clone();
-            (
-                Peer::connect_with_output(reader, writer, handler, move |line| output.push(line)),
-                Some(session),
-                config.label(),
-                config.label(),
-            )
+            let peer = attach_ssh(&session, &bin, &path, replace, handler, tail.clone()).await?;
+            (peer, Some(session), config.label(), config.label())
         }
         RemoteTarget::Wsl { distro } => {
             let bin = crate::remote_wsl::ensure_server(&state, distro, progress.clone()).await?;
@@ -933,40 +999,8 @@ pub async fn remote_connect(
             (peer, None, name.clone(), format!("Dev Container: {name}"))
         }
     };
-    // A server that dies on start-up says why on stderr (`wsl.exe` prints its own errors too).
-    let with_output = |e: IdeError| match tail.text() {
-        t if t.is_empty() => e,
-        // Another build's backend holds the project: the window offers to stop it (#6119).
-        t if t.contains(ide_host::rpc::OTHER_BUILD_BUSY) => IdeError {
-            data: Some(ide_core::error::ErrorData::RemoteBackendBusy),
-            ..IdeError::unavailable(ide_host::rpc::OTHER_BUILD_BUSY)
-        },
-        t => IdeError::unavailable(format!("{}: {t}", e.message)),
-    };
     let client = format!("{}.{label}", desktop_id(&state));
-    let info: ServerInfo = peer
-        .request(
-            "initialize",
-            serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": client }),
-            None,
-        )
-        .await
-        .map_err(|e| with_output(ide_host::rpc::error_from_reply(e)))?;
-    if info.protocol != ide_host::rpc::PROTOCOL_VERSION {
-        return Err(IdeError::unavailable(format!(
-            "openidea-server {} speaks protocol {}, this app {}",
-            info.version,
-            info.protocol,
-            ide_host::rpc::PROTOCOL_VERSION
-        )));
-    }
-    if info.version != env!("CARGO_PKG_VERSION") {
-        tracing::warn!(
-            "{host}: openidea-server {} with OpenIDEA {}: commands added since are not available",
-            info.version,
-            env!("CARGO_PKG_VERSION")
-        );
-    }
+    let info = initialize_server(&peer, &client, &host, &tail).await?;
     let commands: Vec<String> = crate::commands::routed().into_iter().map(str::to_owned).collect();
     let root = if path.trim().is_empty() || path.trim() == "~" {
         info.home.clone()

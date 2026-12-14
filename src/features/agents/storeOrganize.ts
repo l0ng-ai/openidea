@@ -7,24 +7,15 @@ import {
   removeFromOrder,
   reorderGroupsInOrganize,
   reorderTaskInOrganize,
-  saveOrganize,
   type OrganizeGroup,
   type TaskOrganize,
 } from "./organize";
+import { changeOrganize } from "./organizationSync";
 import { useAgents } from "./storeState";
 import { swarmListTasks, useSwarms } from "./swarm";
 
 function withOrder(base: Omit<TaskOrganize, "order">, order: Record<string, string[]> | undefined): TaskOrganize {
   return order ? { ...base, order } : base;
-}
-
-/** Applies `change` to the saved arrange state of the project the tasks belong to. */
-function changeOrganize(change: (organize: TaskOrganize) => TaskOrganize) {
-  const s = useAgents.getState();
-  const organize = change(s.organize);
-  if (organize === s.organize) return;
-  useAgents.setState({ organize });
-  saveOrganize(s.organizeRoot, organize);
 }
 
 /** Pins or unpins the tasks: pinned ones sit above every group, and keep their group meanwhile. */
