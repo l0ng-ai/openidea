@@ -532,6 +532,7 @@ impl Host {
                         lang_level,
                     );
                     let generated_workspace = !cfg.args.iter().any(|arg| arg == "-data");
+                    ide_sdk::apply::configure_gradle_runtime(cfg, root, server_root, &effective);
                     ide_sdk::java::configure_jdtls(
                         cfg,
                         server_root,
@@ -549,7 +550,6 @@ impl Host {
                         // metadata directory while keeping independent editor buffers.
                         scope_java_workspace(cfg, window_root);
                     }
-                    ide_sdk::apply::configure_gradle_runtime(cfg, root, server_root, &effective);
                     let gradle_dirs: Vec<_> = std::iter::once(data_dir.join("gradle"))
                         .chain(dirs::cache_dir().map(|dir| dir.join("openidea").join("gradle")))
                         .collect();
