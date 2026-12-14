@@ -37,6 +37,22 @@ const addCaretStyle = EditorView.mouseSelectionStyle.of((view, event): MouseSele
   if (!isAddCaretGesture(event)) return null;
   let start = view.state.selection;
   const anchor = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+  // The second click of a double-click selects the word under the click with a new
+  // caret, the way a plain double-click selects the word for the single caret, and
+  // drops the empty caret the first click added at the same position.
+  if (event.detail === 2) {
+    const word = view.state.wordAt(anchor);
+    const range = word ? EditorSelection.range(word.from, word.to) : EditorSelection.cursor(anchor);
+    return {
+      get() {
+        const kept = start.ranges.filter((r) => !(r.empty && r.head === anchor));
+        return EditorSelection.create(kept.concat(range), Math.min(start.mainIndex, kept.length));
+      },
+      update(update) {
+        if (update.docChanged) start = start.map(update.changes);
+      },
+    };
+  }
   return {
     get(cur) {
       const head = view.posAtCoords({ x: cur.clientX, y: cur.clientY }, false);
