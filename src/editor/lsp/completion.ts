@@ -60,6 +60,7 @@ import { docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp"
 import { offsetToPos, posToOffset, textEditsToChanges } from "./positions";
 import { isEmptyMarkup, renderCode, renderMarkup } from "./markdown";
 import { selectableText } from "@/ui/selectableText";
+import { wordMatch } from "@/ui/match";
 import { iconNode } from "@/ui/iconNode";
 import { parameterInfoOrLeave, triggerSignatureHelp } from "./signature";
 import { featureBackoff } from "./availability";
@@ -1100,21 +1101,25 @@ export function sortByNearest(result: CompletionResult, typed: string): Completi
   };
 }
 
-/**
- * Code Completion › Sort suggestions alphabetically: the source's options are
- * filtered here (prefix, substring, then subsequence) and listed by name;
- * typing on re-filters the same options while the source's `validFor` holds.
- */
+/** IDEA sorts start matches and other matches separately by their displayed names. */
 export function sortAlphabetically(result: CompletionResult, typed: string): CompletionResult {
   if (result.filter === false) return result;
   const matched = new Map<Completion, readonly number[]>();
+  const starts = new Set<Completion>();
   for (const o of result.options) {
     const m = matchRanges(o.label, typed);
-    if (m) matched.set(o, o.displayLabel ? [] : m);
+    if (!m) continue;
+    matched.set(o, o.displayLabel ? [] : m);
+    // A CamelHumps start counts (gv → getValue), a loose subsequence doesn't (bu → blockquote).
+    const start = m.length > 2 ? wordMatch(o.label, typed)?.[0] : m[0];
+    if (start === 0 || (start !== undefined && /^_+$/.test(o.label.slice(0, start)))) starts.add(o);
   }
   const name = (c: Completion) => c.displayLabel ?? c.label;
   const options = [...matched.keys()].sort(
-    (a, b) => name(a).localeCompare(name(b), undefined, { sensitivity: "base" }) || name(a).localeCompare(name(b)),
+    (a, b) =>
+      Number(starts.has(b)) - Number(starts.has(a)) ||
+      name(a).localeCompare(name(b), undefined, { sensitivity: "base" }) ||
+      name(a).localeCompare(name(b)),
   );
   const { validFor } = result;
   return {
