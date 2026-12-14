@@ -200,11 +200,11 @@ async function searchRuby(pattern: string, files?: string[]) {
 }
 
 /** 1-based declaration line of a test (or suite) identified by its name chain. */
-export async function declarationLine(path: string, test: string[], django = false): Promise<number | undefined> {
+export async function declarationLine(path: string, test: string[]): Promise<number | undefined> {
   try {
     const { detectRunTargets } = await import("./targets");
     const text = await call(commands.fsReadText(path));
-    const found = detectRunTargets(text, path, django).find((t) => t.path.join("\u0000") === test.join("\u0000"));
+    const found = detectRunTargets(text, path).find((t) => t.path.join("\u0000") === test.join("\u0000"));
     return found ? found.line + 1 : undefined;
   } catch {
     return undefined;
@@ -259,9 +259,7 @@ export async function openTarget(
     });
     return;
   }
-  const line =
-    target.line ??
-    (target.test ? await declarationLine(path, target.test, target.resolve === "pythonModule") : undefined);
+  const line = target.line ?? (target.test ? await declarationLine(path, target.test) : undefined);
   const selection = line ? { line: line - 1, col: Math.max(0, (target.col ?? 1) - 1) } : undefined;
   // The copy of a container's library opens read-only, like External Libraries.
   if (container) await openCodeLocation(path, selection, { focus });
