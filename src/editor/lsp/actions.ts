@@ -1,6 +1,6 @@
 /** Actions of the LSP editor layer (ids from keymaps/intellij-macos.ts). */
 import { gotoSourceDefinition, openProjectConfig, openTsServerLog, TYPESCRIPT_WHEN } from "./typescriptCommands";
-import { generateActionIcon, isGenerateAction } from "./generate";
+import { generateActionIcon, hasImplementMethodsId, isGenerateAction } from "./generate";
 import type { EditorView } from "@codemirror/view";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
 import {
@@ -620,7 +620,7 @@ export function registerLspActions(): () => void {
     // Methods…", rust-analyzer "Implement missing members", TS "Implement interface"…).
     editorAction("code.implementMethods", "Implement Methods…", "Code", (v) =>
       runKindAction(v, "", {
-        title: IMPLEMENT_TITLE,
+        predicate: (action) => hasImplementMethodsId(action) || IMPLEMENT_TITLE.test(action.title),
         none: "Nothing to implement",
         label: "Implement Members",
         fallback: () => languageSemantics(docOf(v)?.language)?.implementMethods?.(v) ?? Promise.resolve(false),
