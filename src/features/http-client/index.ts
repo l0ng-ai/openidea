@@ -22,13 +22,24 @@ import {
 import { registerFileNavigation } from "./fileNavigation";
 import { registerUrlNavigation } from "./urlNavigation";
 import { registerVariableNavigation } from "./variableNavigation";
-import { HTTP_LANGUAGE, httpEditorExtension, refreshForAction, requestAtCaret } from "./editor";
+import {
+  HTTP_LANGUAGE,
+  copyAtCaret as copyHttpAtCaret,
+  httpEditorExtension,
+  runAtCaret as runHttpAtCaret,
+} from "./editor";
 import { HttpClientHeaderActions, HttpClientView } from "./HttpClientView";
 import { httpLanguageDescription } from "./language";
-import { SERVICE_VIEW, copyAsCurl, openEnvironmentFile, resetHttpClient, runAll, runRequest } from "./store";
+import { SERVICE_VIEW, openEnvironmentFile, resetHttpClient, runAll } from "./store";
 import {
   GENERATE_CONTROLLER_REQUESTS,
   GENERATE_REQUEST,
+  COPY_URL,
+  copyUrlAtCaret,
+  MODULE_ENDPOINTS,
+  URL_ACTIONS,
+  urlActionsAtCaret,
+  springTarget,
   generateAtCaret,
   menuGroupItems,
   springEditorExtension,
@@ -39,8 +50,10 @@ import {
   EndpointsHeaderActions,
   EndpointsView,
   resetEndpointsView,
+  showModuleEndpoints,
   useEndpointsHeaderMenu,
 } from "./endpointsWindow/EndpointsView";
+import { moduleDir } from "./endpointsWindow/model";
 import { installEndpointsStore, refreshEndpoints } from "./endpointsWindow/store";
 import type { EndpointEntry } from "@/workbench/contributions";
 import { registerAspnetEndpointProvider } from "./aspnet/routeIndex";
@@ -79,26 +92,14 @@ function filePath(path: string, virtual?: boolean): string | null {
 async function runAtCaret() {
   const e = activeHttpEditor();
   if (!e) return;
-  if (!(await refreshForAction(e.view))) return;
-  const r = requestAtCaret(e.view);
-  if (!r) {
-    notifications().notify({ level: "info", title: "No HTTP request at the caret", key: "http-run" });
-    return;
-  }
-  await runRequest(filePath(e.ctx.path, e.ctx.virtual), e.view.state.doc.toString(), r.index);
+  await runHttpAtCaret(e.view, filePath(e.ctx.path, e.ctx.virtual));
 }
 
 /** New › HTTP Request in `directory`: the name prompt of the file templates (features/templates), with the example body. */
 async function copyAtCaret() {
   const e = activeHttpEditor();
   if (!e) return;
-  if (!(await refreshForAction(e.view))) return;
-  const r = requestAtCaret(e.view);
-  if (!r) {
-    notifications().notify({ level: "info", title: "No HTTP request at the caret", key: "http-run" });
-    return;
-  }
-  await copyAsCurl(filePath(e.ctx.path, e.ctx.virtual), e.view.state.doc.toString(), r.index);
+  await copyHttpAtCaret(e.view, filePath(e.ctx.path, e.ctx.virtual));
 }
 
 function addEnvironment(isPrivate: boolean) {
@@ -320,7 +321,7 @@ export function activate(): () => void {
         icon: "file-http",
         keywords: ["spring", "request mapping", "rest", "endpoint", "http client"],
         when: SPRING_WHEN,
-        run: () => generateAtCaret("endpoint"),
+        run: ({ arg }) => generateAtCaret("endpoint", arg),
       },
       {
         id: GENERATE_CONTROLLER_REQUESTS,
@@ -329,7 +330,39 @@ export function activate(): () => void {
         icon: "file-http",
         keywords: ["spring", "request mapping", "rest", "endpoints", "http client"],
         when: SPRING_WHEN,
-        run: () => generateAtCaret("controller"),
+        run: ({ arg }) => generateAtCaret("controller", arg),
+      },
+      {
+        id: URL_ACTIONS,
+        title: "Actions for URL",
+        category: "Tools",
+        icon: "web",
+        keywords: ["spring", "request mapping", "url", "copy"],
+        when: SPRING_WHEN,
+        run: () => urlActionsAtCaret(),
+      },
+      {
+        id: COPY_URL,
+        title: "Copy Full URL",
+        category: "Tools",
+        icon: "copy",
+        keywords: ["spring", "request mapping", "url", "endpoint"],
+        when: SPRING_WHEN,
+        run: ({ arg }) => copyUrlAtCaret(arg),
+      },
+      {
+        id: MODULE_ENDPOINTS,
+        title: "Show All Endpoints of Module",
+        category: "Tools",
+        icon: "toolwindow-endpoints",
+        keywords: ["spring", "routes", "rest", "url"],
+        when: SPRING_WHEN,
+        run: ({ arg }) => {
+          const target = springTarget(arg);
+          if (!target) return;
+          showModuleEndpoints(moduleDir(target.sourcePath, useProject.getState().project));
+          toolWindowService().show(ENDPOINTS_WINDOW, true);
+        },
       },
       {
         id: "http.showToolWindow",

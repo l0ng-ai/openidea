@@ -48,7 +48,7 @@ import { isMacHost, registerKeyClaim } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { copySourceOf } from "@/platform/clipboardSource";
 import { isWebMode } from "@/platform/webBridge";
-import { readClipboardPlainText, readClipboardText } from "@/platform/clipboard";
+import { hasDesktopClipboard, readClipboardPlainText, readClipboardText } from "@/platform/clipboard";
 import { blobLink, blobPathCandidates, isRemoteOf, markdownLink, pastedUrl } from "./composerLinks";
 import {
   EDITOR_TAB_MIME,
@@ -113,7 +113,13 @@ import {
   setComposerImages,
   setReferences,
 } from "./composerEditor";
-import { highestImageNumber, imageLabel } from "./composerImages";
+import {
+  composerImageFiles,
+  highestImageNumber,
+  imageLabel,
+  LARGE_IMAGE_BASE64_LENGTH,
+  withImageNumber,
+} from "./composerImages";
 import { referenceHover } from "./ReferenceChip";
 import {
   composerDraft,
@@ -128,6 +134,14 @@ import { age, branchLabel } from "./model";
 import { ImagePreview } from "./ImagePreview";
 import { imageSrc } from "./imageActions";
 import { useAgentSettings } from "@/platform/agentSettings";
+import {
+  optimizerAgent,
+  readOnlyChoice,
+  registerOptimizer,
+  useLastOptimization,
+  useOptimizing,
+  type OptimizationTarget,
+} from "./optimizePrompt";
 import styles from "./Composer.module.css";
 import { isImeKey } from "@/platform/ime";
 import { ipcPath } from "@/platform/paths";
@@ -246,6 +260,8 @@ export interface ComposerProps {
   history: readonly string[];
   /** Settings; Shift+Tab cycles the mode one. */
   config: readonly AgentConfigOption[];
+  /** The exact agent and picker settings shown in a single-recipient composer. */
+  optimization?: OptimizationTarget;
   onConfig?: (option: string, value: string) => void;
   /** `now`: send even while the agent works, into its turn (by default ⌘↵). */
   onSubmit: (now: boolean) => void;
@@ -1084,7 +1100,7 @@ export function Composer(props: ComposerProps) {
         do {
           number++;
         } while (text.includes(imageLabel(number)));
-        return { ...image, inlineNumber: number };
+        return withImageNumber(image, number);
       });
       const insert = images.map((image) => imageLabel(image.inlineNumber)).join(" ");
       const { head, empty } = view.state.selection.main;
@@ -1146,8 +1162,12 @@ export function Composer(props: ComposerProps) {
         (file) =>
           new Promise<AgentImage | null>((resolve) => {
             const reader = new FileReader();
-            reader.onloadend = () =>
-              resolve(typeof reader.result === "string" ? imageFromDataUrl(reader.result, file.name || "image") : null);
+            reader.onloadend = () => {
+              const image =
+                typeof reader.result === "string" ? imageFromDataUrl(reader.result, file.name || "image") : null;
+              if (image && image.data.length >= LARGE_IMAGE_BASE64_LENGTH) composerImageFiles.set(image, file);
+              resolve(image);
+            };
             reader.readAsDataURL(file);
           }),
       ),
@@ -1361,7 +1381,7 @@ export function Composer(props: ComposerProps) {
     if (rawPaste && plain) return false;
     const files = Array.from(data.files);
     const images = files.filter((f) => f.type.startsWith("image/"));
-    const desktop = isTauri() && !isWebMode();
+    const desktop = hasDesktopClipboard();
     if (images.length && (!desktop || images.length === files.length)) {
       e.preventDefault();
       void readImageFiles(images);
@@ -1420,7 +1440,7 @@ export function Composer(props: ComposerProps) {
               run: () =>
                 void (async () => {
                   try {
-                    if (isTauri() && !isWebMode()) {
+                    if (hasDesktopClipboard()) {
                       await pasteNative(view);
                       return;
                     }
@@ -1723,6 +1743,21 @@ export function Composer(props: ComposerProps) {
   // Edit › Start Dictation, when this system has one (macOS Dictation, Windows voice typing).
   const dictation = getAction(DICTATION);
   const canDictate = settings.dictationButton && !!dictation && isActionEnabled(dictation);
+  const target = !isRemoteWindow() && !isWebMode() && props.optimization;
+  const optimizer = target ? optimizerAgent(target, projectRoot) : null;
+  const optimizing = useOptimizing(id);
+  const optimization = useLastOptimization(id);
+  const canUndoOptimize = !!optimization && draft === optimization.after;
+  useLayoutEffect(() => {
+    if (!optimizer || props.readOnly || props.disabled) return;
+    return registerOptimizer(id, optimizer, () => !!hostRef.current?.getClientRects().length);
+  }, [id, optimizer, props.readOnly, props.disabled]);
+  const optimizationUnavailable =
+    target && !optimizer
+      ? readOnlyChoice(target.config)
+        ? "Select an available model to optimize the prompt"
+        : "Optimize Prompt requires an agent with a read-only mode"
+      : null;
   const ownAddAnchor = useRef<HTMLButtonElement>(null);
   const addAnchor = props.addContextRef ?? ownAddAnchor;
   const insertMention = () => {
@@ -2137,6 +2172,32 @@ export function Composer(props: ComposerProps) {
         </div>
         <div className={styles.actions}>
           <span className={styles.spacer} />
+          {(target || optimizing) && (
+            <IconButton
+              icon={optimizing ? "stop" : canUndoOptimize ? "undo" : "optimize-prompt"}
+              title={
+                optimizing
+                  ? "Cancel Prompt Optimization"
+                  : canUndoOptimize
+                    ? "Undo Prompt Optimization"
+                    : (optimizationUnavailable ?? "Optimize Prompt")
+              }
+              className={styles.composerButton}
+              aria-busy={optimizing || undefined}
+              disabled={
+                !optimizing && (props.readOnly || props.disabled || !text.trim() || text.startsWith("!") || !optimizer)
+              }
+              action={
+                optimizing
+                  ? "agents.cancelOptimizePrompt"
+                  : canUndoOptimize
+                    ? "agents.undoOptimizePrompt"
+                    : "agents.optimizePrompt"
+              }
+              actionArg={id}
+              onMouseDown={(e) => e.preventDefault()}
+            />
+          )}
           {props.actions}
         </div>
       </div>

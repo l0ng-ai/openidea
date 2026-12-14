@@ -10,7 +10,8 @@ import { isAbsolutePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { jvmModuleDir } from "@/platform/javaLaunch";
 import { djangoLabel, djangoTestsOf, hasDjangoTests } from "./djangoTypes";
-import { androidFileTest, inGradleModule } from "./gradleModuleTests";
+import { androidFileTest, androidTestUnavailable, inGradleModule } from "./gradleModuleTests";
+import { pythonTargets } from "./pythonTargets";
 import { systemPython } from "./pythonTypes";
 import { cypressSelection, isCypressComponentSpec } from "./testing/cypress";
 import { phpunitArgs } from "./testing/phpunit";
@@ -37,6 +38,9 @@ export function fileRole(
   if (/\.cs$/i.test(relPath) && content && csharpTargets(content).some((target) => target.kind === "test"))
     return "test";
   const name = relPath.split("/").pop() ?? relPath;
+  // Only fall back to Python naming conventions when the source is unavailable.
+  if (name.endsWith(".py") && content !== undefined)
+    return pythonTargets(content.split("\n")).some((t) => t.kind !== "main") ? "test" : "script";
   // A JVM class with a `main` is a runnable program even when its name looks like
   // a test's (`Test.java`): content decides before the test-name pattern does.
   if (/\.(kt|java)$/.test(name) && content !== undefined && /\bfun\s+main\s*\(|static\s+void\s+main\s*\(/.test(content))
@@ -221,7 +225,7 @@ function implicitPythonRunner(content: string): "pytest" | "unittest" {
 }
 
 /**
- * PyCharm runs a `test_*.py` file even when the project declares no test setup: `python -m pytest`
+ * Run a Python test module even when the project declares no test setup: `python -m pytest`
  * (or `python -m unittest`, by `implicitPythonRunner`), with the project's interpreter when
  * detected. The "Edit configuration templates…" › pytest values win over both the interpreter and
  * the runner arguments, like a template a new config inherits.
@@ -410,6 +414,7 @@ export function testConfigFor(
       const dir = jvmModuleDir(relPath, configs);
       const android = androidFileTest(base, dir, relPath, content);
       if (android !== undefined) return android && derived(android, relPath, {});
+      if (androidTestUnavailable(dir, relPath)) return null;
       const module = inGradleModule(base, dir, relPath);
       return derived(module, relPath, { args: [...module.args, "--tests", `*${stem(relPath)}`] });
     }

@@ -2,17 +2,16 @@ import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
-import { phpLocalRanges } from "./locals";
+import { semanticRanges } from "../index";
 
 const php = await languages.find((l) => l.name === "PHP")!.load();
 
-const coloured = (code: string) => {
+const coloured = (code: string, rainbow = true) => {
   const state = EditorState.create({ doc: code, extensions: [php] });
   const tree = ensureSyntaxTree(state, state.doc.length, 5000)!;
-  return phpLocalRanges(tree, state.doc, (name) => `rb-${name}`).map((r) => ({
-    text: state.doc.sliceString(r.from, r.to),
-    className: r.className,
-  }));
+  return semanticRanges(state.doc, { data: [], tokenTypes: [], tokenModifiers: [] }, rainbow, "php", tree)
+    .filter((r) => r.className.includes("cm-sem-rainbow-"))
+    .map((r) => ({ text: state.doc.sliceString(r.from, r.to), className: r.className }));
 };
 
 describe("PHP variables coloured from the parse tree", () => {
@@ -29,11 +28,10 @@ class A {
 }
 `);
     expect(ranges.map((r) => r.text)).toEqual(["$a", "$b", "$c", "$a", "$fn", "$x", "$x", "$c", "$c"]);
-    expect(ranges.every((r) => r.className === `rb-${r.text}`)).toBe(true);
+    expect(ranges[0]!.className.split(" ").at(-1)).toBe(ranges[3]!.className);
   });
 
   it("colours nothing while Semantic highlighting is off", () => {
-    const state = EditorState.create({ doc: "<?php $a = 1;", extensions: [php] });
-    expect(phpLocalRanges(ensureSyntaxTree(state, state.doc.length, 5000)!, state.doc, undefined)).toEqual([]);
+    expect(coloured("<?php $a = 1;", false)).toEqual([]);
   });
 });

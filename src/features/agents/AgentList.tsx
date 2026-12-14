@@ -60,6 +60,8 @@ import {
   type CommandsBackend,
   type RegistryBackend,
 } from "./registry";
+import { Row } from "./AgentSettingsRow";
+import { ModelServiceRow } from "./ModelService";
 import styles from "./AgentList.module.css";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -103,8 +105,8 @@ interface Agent {
   registry: RegistryAgent | null;
 }
 
-type Row = { section: string } | Agent;
-const isSection = (r: Row): r is { section: string } => "section" in r;
+type AgentRow = { section: string } | Agent;
+const isSection = (r: AgentRow): r is { section: string } => "section" in r;
 
 interface Job {
   id: string;
@@ -130,7 +132,7 @@ function matches(a: Agent, query: string): boolean {
  * The list's rows: runnable agents in the order the backend gives them, then the ones that
  * can be installed (built-ins not found first, then the registry's), each under a header.
  */
-export function agentRows(providers: AgentProvider[], registry: RegistryAgent[], query: string): Row[] {
+export function agentRows(providers: AgentProvider[], registry: RegistryAgent[], query: string): AgentRow[] {
   const byId = new Map(registry.map((r) => [r.id, r]));
   const known = new Set(providers.map((p) => p.id));
   const all: Agent[] = [
@@ -611,33 +613,6 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       </div>
       <div className={styles.sectionBody}>{children}</div>
     </section>
-  );
-}
-
-/** "Label: control", with an optional hint under the control. */
-function Row({
-  label,
-  htmlFor,
-  hint,
-  children,
-}: {
-  label: ReactNode;
-  htmlFor?: string;
-  hint?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <>
-      {htmlFor ? (
-        <label className={styles.label} htmlFor={htmlFor}>
-          {label}
-        </label>
-      ) : (
-        <span className={styles.label}>{label}</span>
-      )}
-      <div className={styles.control}>{children}</div>
-      {hint && <p className={styles.rowHint}>{hint}</p>}
-    </>
   );
 }
 
@@ -1538,6 +1513,17 @@ function ProviderSettings({
                 )}
               </div>
             </Row>
+          )}
+          {envEditable && (
+            <ModelServiceRow
+              key={agent.id}
+              agent={agent}
+              backend={backend}
+              refresh={async () => {
+                await refresh();
+                onChanged?.();
+              }}
+            />
           )}
           {envEditable && (
             <Row

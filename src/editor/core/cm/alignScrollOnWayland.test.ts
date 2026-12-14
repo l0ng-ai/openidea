@@ -13,8 +13,8 @@ afterEach(() => {
   usePlatform.setState(initialPlatform);
 });
 
-function scroller(wayland: boolean) {
-  usePlatform.setState({ os: "linux", wayland });
+function scroller(wayland: boolean, webkitVersion: string | null = "2.52.6") {
+  usePlatform.setState({ os: "linux", wayland, webkitVersion });
   view = new EditorView({ parent: document.body, doc: "a\n".repeat(200) });
   const element = view.scrollDOM;
   let top = 0;
@@ -52,6 +52,13 @@ it("realigns once at the end of a vertical scroll and preserves its offset", () 
   scroll(0);
   end();
   expect(write.mock.calls).toEqual([[59], [60], [1], [0]]);
+});
+
+it("leaves WebKitGTK 2.54 and newer alone, whose compositor no longer needs the realign", () => {
+  const latest = scroller(true, "2.54.4");
+  latest.scroll(60);
+  latest.end();
+  expect(latest.write).not.toHaveBeenCalled();
 });
 
 it("leaves horizontal scrolls and non-Wayland views alone", () => {

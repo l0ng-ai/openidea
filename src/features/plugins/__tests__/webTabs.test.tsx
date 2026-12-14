@@ -313,6 +313,7 @@ describe("plugin webTabs (API 1.23)", () => {
           iconData: null,
           params: null,
           badge: "none",
+          badgeText: null,
           badgeTooltip: "",
         },
         iconSvg: null,
@@ -647,7 +648,15 @@ describe("plugin webTabs (API 1.23)", () => {
         pluginId: plugin.id,
         tabId: "conversation",
         key: "ch:brand",
-        patch: { title: null, icon: null, iconData: "", params: null, badge: null, badgeTooltip: null },
+        patch: {
+          title: null,
+          icon: null,
+          iconData: "",
+          params: null,
+          badge: null,
+          badgeText: null,
+          badgeTooltip: null,
+        },
         iconSvg: null,
       });
     });
@@ -666,6 +675,7 @@ describe("plugin webTabs (API 1.23)", () => {
           iconData: null,
           params: null,
           badge: null,
+          badgeText: null,
           badgeTooltip: null,
         },
         iconSvg: ALT_BRAND_SVG,
@@ -680,7 +690,15 @@ describe("plugin webTabs (API 1.23)", () => {
         pluginId: plugin.id,
         tabId: "conversation",
         key: "ch:brand",
-        patch: { title: null, icon: "bell", iconData: null, params: null, badge: null, badgeTooltip: null },
+        patch: {
+          title: null,
+          icon: "bell",
+          iconData: null,
+          params: null,
+          badge: null,
+          badgeText: null,
+          badgeTooltip: null,
+        },
         iconSvg: null,
       });
     });
@@ -693,7 +711,15 @@ describe("plugin webTabs (API 1.23)", () => {
         pluginId: plugin.id,
         tabId: "conversation",
         key: "ch:brand",
-        patch: { title: null, icon: "", iconData: null, params: null, badge: null, badgeTooltip: null },
+        patch: {
+          title: null,
+          icon: "",
+          iconData: null,
+          params: null,
+          badge: null,
+          badgeText: null,
+          badgeTooltip: null,
+        },
         iconSvg: null,
       });
     });
@@ -915,5 +941,132 @@ describe("plugin webTabs (API 1.23)", () => {
       if (clientWidthDesc) Object.defineProperty(HTMLElement.prototype, "clientWidth", clientWidthDesc);
       else delete (HTMLElement.prototype as { clientWidth?: unknown }).clientWidth;
     }
+  });
+
+  it("renders numbered pill badges, normalizes >99 to 99+, falls back to dot, and updates restored inactive tabs", () => {
+    const { plugin } = setupWebTabPlugin();
+    const restoredKey = webTabInputKey(plugin.id, "conversation", "ch:restored-bg");
+    const restoredInput: EditorInput = {
+      kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+      key: restoredKey,
+      data: {
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:restored-bg",
+        title: "#support-storage",
+      },
+    };
+
+    // Restored background tab has ONLY PluginWebTabTrailing mounted (never opened/focused yet).
+    const { container } = render(<PluginWebTabTrailing input={restoredInput} />);
+    expect(container).toBeEmptyDOMElement();
+
+    // Live unread count pill update arrives from background sync/WebSocket -> renders blue pill "1"!
+    act(() => {
+      handleRuntimeEvent({
+        type: "updateWebTab",
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:restored-bg",
+        patch: {
+          title: null,
+          icon: null,
+          iconData: null,
+          params: null,
+          badge: "accent",
+          badgeText: "1",
+          badgeTooltip: "1 unread message",
+        },
+        iconSvg: null,
+      });
+    });
+    expect(screen.getByText("1")).toBeInTheDocument();
+    expect(container.querySelector("[data-tooltip='1 unread message']")).not.toBeNull();
+
+    // Large counts normalize to "99+".
+    act(() => {
+      handleRuntimeEvent({
+        type: "updateWebTab",
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:restored-bg",
+        patch: {
+          title: null,
+          icon: null,
+          iconData: null,
+          params: null,
+          badge: "accent",
+          badgeText: "142",
+          badgeTooltip: "142 unread messages",
+        },
+        iconSvg: null,
+      });
+    });
+    expect(screen.getByText("99+")).toBeInTheDocument();
+
+    // Empty badgeText switches cleanly back to a status dot.
+    act(() => {
+      handleRuntimeEvent({
+        type: "updateWebTab",
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:restored-bg",
+        patch: {
+          title: null,
+          icon: null,
+          iconData: null,
+          params: null,
+          badge: "accent",
+          badgeText: "",
+          badgeTooltip: "Unread activity",
+        },
+        iconSvg: null,
+      });
+    });
+    expect(screen.queryByText("99+")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Unread activity" })).toBeInTheDocument();
+
+    // Setting badge to "none" clears badgeText even if a non-empty badgeText arrives in the same patch.
+    act(() => {
+      handleRuntimeEvent({
+        type: "updateWebTab",
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:restored-bg",
+        patch: {
+          title: null,
+          icon: null,
+          iconData: null,
+          params: null,
+          badge: "none",
+          badgeText: "3",
+          badgeTooltip: "",
+        },
+        iconSvg: null,
+      });
+    });
+    expect(container).toBeEmptyDOMElement();
+
+    // A later dot-only update must not resurrect the cleared badgeText.
+    act(() => {
+      handleRuntimeEvent({
+        type: "updateWebTab",
+        pluginId: plugin.id,
+        tabId: "conversation",
+        key: "ch:restored-bg",
+        patch: {
+          title: null,
+          icon: null,
+          iconData: null,
+          params: null,
+          badge: "accent",
+          badgeText: null,
+          badgeTooltip: "Unread activity",
+        },
+        iconSvg: null,
+      });
+    });
+    expect(screen.queryByText("3")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Unread activity" })).toBeInTheDocument();
   });
 });

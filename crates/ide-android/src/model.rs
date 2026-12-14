@@ -82,6 +82,10 @@ pub struct LogcatLine {
     pub level: LogcatLevel,
     pub tag: String,
     pub message: String,
+    /// The writing process's name (`com.example.app:remote`, `/system/bin/surfaceflinger`),
+    /// when the device's process list or ActivityManager named its PID.
+    #[serde(default)]
+    pub process_name: Option<String>,
 }
 
 impl LogcatLine {
@@ -94,6 +98,7 @@ impl LogcatLine {
             level: LogcatLevel::Unknown,
             tag: String::new(),
             message: text.to_owned(),
+            process_name: None,
         }
     }
 }
@@ -176,7 +181,15 @@ fn parse_formatted(text: &str) -> Option<LogcatLine> {
         Some((tag, message)) => (tag.trim_end(), message),
         None => (tail.trim_end(), ""),
     };
-    Some(LogcatLine { time: stamp.to_owned(), pid, tid, level, tag: tag.to_owned(), message: message.to_owned() })
+    Some(LogcatLine {
+        time: stamp.to_owned(),
+        pid,
+        tid,
+        level,
+        tag: tag.to_owned(),
+        message: message.to_owned(),
+        process_name: None,
+    })
 }
 
 /// Consumes the next space-separated field of `rest`, leaving the remainder.

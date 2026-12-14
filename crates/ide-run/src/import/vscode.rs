@@ -387,8 +387,9 @@ impl Cx<'_> {
         Ok(c)
     }
 
-    /// Dart Code's launch: `flutter run` in a Flutter app's package, as the Flutter debug adapter
-    /// starts it (`args` go to the app), else `dart run`.
+    /// Dart Code's launch: `flutter run` in a Flutter app's package, else `dart run`.
+    /// In Dart Code, Flutter `toolArgs` and `args` both pass flags to `flutter run`; normalize
+    /// them into the canonical order expected by `flutterType.ts` (`-t`, `-d`, mode, `--flavor=`).
     fn dart_launch(&self, name: &str, obj: &Map<String, Value>) -> Res<RunConfig> {
         let (dir, _) = self.cwd(obj)?;
         let program = self.string(obj, "program")?;
@@ -397,20 +398,76 @@ impl Cx<'_> {
             let base = [&dir, self.root].into_iter().find(|b| b.join(p).is_file()).unwrap_or(&dir);
             normalize(&base.join(p))
         };
-        let entry = file(program.as_deref().unwrap_or("lib/main.dart"));
+        let mut entry = file(program.as_deref().unwrap_or("lib/main.dart"));
         let tool_args = self.words(obj, "toolArgs")?;
         let args = self.words(obj, "args")?;
         match dart_package(self.root, &entry) {
             Some((package, true)) => {
+                let mut device = self.string(obj, "deviceId")?.filter(|d| !d.trim().is_empty());
+                let mut mode = self.string(obj, "flutterMode")?.filter(|m| matches!(m.as_str(), "profile" | "release"));
+                let mut flavor: Option<String> = None;
+                let mut other = Vec::new();
+                let mut iter = tool_args.into_iter().chain(args);
+                while let Some(arg) = iter.next() {
+                    match arg.as_str() {
+                        "-t" | "--target" => {
+                            if let Some(val) = iter.next() {
+                                entry = file(&val);
+                            }
+                        }
+                        _ if arg.starts_with("--target=") => {
+                            entry = file(&arg["--target=".len()..]);
+                        }
+                        "-d" | "--device-id" => {
+                            if let Some(val) = iter.next()
+                                && !val.trim().is_empty()
+                            {
+                                device = Some(val);
+                            }
+                        }
+                        _ if arg.starts_with("--device-id=") => {
+                            let val = &arg["--device-id=".len()..];
+                            if !val.trim().is_empty() {
+                                device = Some(val.to_owned());
+                            }
+                        }
+                        "--debug" => mode = None,
+                        "--profile" => mode = Some("profile".to_owned()),
+                        "--release" => mode = Some("release".to_owned()),
+                        "--flavor" => {
+                            if let Some(val) = iter.next()
+                                && !val.trim().is_empty()
+                            {
+                                flavor = Some(val);
+                            }
+                        }
+                        _ if arg.starts_with("--flavor=") => {
+                            let val = &arg["--flavor=".len()..];
+                            if !val.trim().is_empty() {
+                                flavor = Some(val.to_owned());
+                            }
+                        }
+                        "--dart-entrypoint-args" => {
+                            other.push(arg);
+                            if let Some(val) = iter.next() {
+                                other.push(val);
+                            }
+                        }
+                        _ => other.push(arg),
+                    }
+                }
                 let mut extra = Vec::new();
-                if let Some(device) = self.string(obj, "deviceId")? {
-                    extra.extend(["-d".to_owned(), device]);
+                if let Some(d) = device {
+                    extra.extend(["-d".to_owned(), d]);
                 }
-                if let Some(mode @ ("profile" | "release")) = self.string(obj, "flutterMode")?.as_deref() {
-                    extra.push(format!("--{mode}"));
+                if let Some(m) = mode {
+                    extra.push(format!("--{m}"));
                 }
-                extra.extend(tool_args);
-                extra.extend(args.into_iter().flat_map(|a| ["--dart-entrypoint-args".to_owned(), a]));
+                if let Some(f) = flavor {
+                    extra.push(format!("--flavor={f}"));
+                }
+                extra.extend(other);
+                let (package, _) = dart_package(self.root, &entry).unwrap_or((package, true));
                 Ok(flutter_run(name, self.root, &package, &entry, extra))
             }
             _ if program.is_none() => Err(SkipReason::NothingToRun),

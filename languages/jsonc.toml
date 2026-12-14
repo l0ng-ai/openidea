@@ -1,7 +1,7 @@
 id = "jsonc"
 name = "JSON with Comments"
 formatter = { tool = "prettier", parser = "jsonc", range = true }
-extensions = ["jsonc", "code-workspace", "code-snippets"]
+extensions = ["jsonc", "code-workspace", "code-snippets", "asmdef", "asmref"]
 filenames = ["tsconfig.json", "jsconfig.json", "tsconfig.*.json", "jsconfig.*.json", ".eslintrc", ".eslintrc.json", ".jshintrc", ".babelrc", ".swcrc", "devcontainer.json", ".devcontainer.json", "launch.json", "tasks.json", "settings.json", "extensions.json", "keybindings.json", "tslint.json", "api-extractor.json", "typedoc.json", "deno.json", "biome.json", "turbo.json", "language-configuration.json"]
 line-comment = "//"
 block-comment = ["/*", "*/"]
@@ -60,6 +60,14 @@ url = "https://swc.rs/schema.json"
 [[language-servers.settings.json.schemas]]
 fileMatch = ["composer.json"]
 url = "https://getcomposer.org/schema.json"
+
+[[language-servers.settings.json.schemas]]
+fileMatch = ["*.asmdef"]
+schema = { type = "object", description = "Unity assembly definition", properties = { name = { type = "string", description = "Assembly name" }, rootNamespace = { type = "string" }, references = { type = "array", items = { type = "string", description = "GUID:<guid> or an assembly name" } }, includePlatforms = { type = "array", items = { type = "string" } }, excludePlatforms = { type = "array", items = { type = "string" } }, allowUnsafeCode = { type = "boolean" }, overrideReferences = { type = "boolean" }, precompiledReferences = { type = "array", items = { type = "string" } }, autoReferenced = { type = "boolean" }, defineConstraints = { type = "array", items = { type = "string" } }, versionDefines = { type = "array", items = { type = "object", properties = { name = { type = "string" }, expression = { type = "string" }, define = { type = "string" } }, required = ["name", "expression", "define"] } }, noEngineReferences = { type = "boolean" } }, additionalProperties = true }
+
+[[language-servers.settings.json.schemas]]
+fileMatch = ["*.asmref"]
+schema = { type = "object", description = "Unity assembly reference", properties = { reference = { type = "string", description = "GUID:<guid> or an assembly name" } }, required = ["reference"], additionalProperties = true }
 
 # Biome: lint diagnostics, quick fixes and fix-all below a Biome configuration or installation,
 # from the project's own biome. Formatting is Reformat Code's (Settings › Biome).

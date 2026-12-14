@@ -70,7 +70,7 @@ export function ThoughtEntry({
     if (working && open) onDiagramDrawn();
   }, [shown, working, open, onDiagramDrawn]);
   return (
-    <div className={clsx(styles.process, styles.thoughtEntry)}>
+    <div className={clsx(styles.process, styles.thoughtEntry)} data-entry-index={entryIndex}>
       <Fold
         className={clsx(styles.thought, thinking === "auto" && working && styles.thoughtLive)}
         open={open}
@@ -243,9 +243,11 @@ function SearchOutput({ text, cwd }: { text: string; cwd: string }) {
 export const ToolEntry = memo(function ToolEntry({
   task,
   entry,
+  entryIndex,
 }: {
   task: RowTask;
   entry: Extract<AgentEntry, { type: "tool" }>;
+  entryIndex?: number;
 }) {
   const { expandToolOutput } = useAgentSettings();
   const tx = useTx();
@@ -369,13 +371,13 @@ export const ToolEntry = memo(function ToolEntry({
     const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
     if (!entry.output) {
       return (
-        <div className={cardClass}>
+        <div className={cardClass} data-entry-index={entryIndex}>
           <div className={styles.toolCardHeader}>{cardHead}</div>
         </div>
       );
     }
     return (
-      <div className={cardClass}>
+      <div className={cardClass} data-entry-index={entryIndex}>
         <Fold
           className={styles.toolDetails}
           open={live || expandToolOutput}
@@ -447,13 +449,13 @@ export const ToolEntry = memo(function ToolEntry({
     );
     if (!commandText && !entry.output) {
       return (
-        <div className={cardClass}>
+        <div className={cardClass} data-entry-index={entryIndex}>
           <div className={styles.toolCardHeader}>{termHead}</div>
         </div>
       );
     }
     return (
-      <div className={cardClass}>
+      <div className={cardClass} data-entry-index={entryIndex}>
         <Fold
           className={styles.toolDetails}
           id={`command:${entry.id}`}
@@ -563,7 +565,7 @@ export const ToolEntry = memo(function ToolEntry({
   const className = clsx(styles.process, styles.toolEntry, !isCard && styles.toolQuiet);
   if (!entry.output)
     return (
-      <div ref={quietRef} className={className}>
+      <div ref={quietRef} className={className} data-entry-index={entryIndex}>
         <div className={styles.tool}>
           <span className={styles.toolChevronSpacer} aria-hidden="true" />
           {head}
@@ -571,7 +573,7 @@ export const ToolEntry = memo(function ToolEntry({
       </div>
     );
   return (
-    <div ref={quietRef} className={className}>
+    <div ref={quietRef} className={className} data-entry-index={entryIndex}>
       <Fold
         className={styles.toolDetails}
         open={live || expandToolOutput}

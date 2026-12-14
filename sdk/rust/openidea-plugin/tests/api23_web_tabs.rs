@@ -65,6 +65,33 @@ fn mock_host_records_web_tab_lifecycle_and_patches() {
     host::post_tab_message("conversation", "ch:C123", r#"{"type":"messages"}"#).unwrap();
     assert_eq!(host.tab_messages(), vec![("conversation".into(), "ch:C123".into(), r#"{"type":"messages"}"#.into())]);
 
+    // API 1.24 `set_web_tab_badge`: pill count, 99+ cap, dot fallback, "0" / None clear.
+    host::set_web_tab_badge("conversation", "ch:C123", TabBadge::Accent, Some("3"), Some("3 unread")).unwrap();
+    assert_eq!(
+        host.web_tab_badge_texts().get(&("conversation".into(), "ch:C123".into())).map(String::as_str),
+        Some("3")
+    );
+    assert_eq!(
+        host.web_tabs().get(&("conversation".into(), "ch:C123".into())).and_then(|t| t.badge),
+        Some(TabBadge::Accent)
+    );
+    host::set_web_tab_badge("conversation", "ch:C123", TabBadge::Danger, Some("150"), Some("150 mentions")).unwrap();
+    assert_eq!(
+        host.web_tab_badge_texts().get(&("conversation".into(), "ch:C123".into())).map(String::as_str),
+        Some("99+")
+    );
+    host::set_web_tab_badge("conversation", "ch:C123", TabBadge::Accent, None, Some("Unread")).unwrap();
+    assert!(!host.web_tab_badge_texts().contains_key(&("conversation".into(), "ch:C123".into())));
+    assert_eq!(
+        host.web_tabs().get(&("conversation".into(), "ch:C123".into())).and_then(|t| t.badge),
+        Some(TabBadge::Accent)
+    );
+    host::set_web_tab_badge("conversation", "ch:C123", TabBadge::Accent, Some("0"), None).unwrap();
+    assert_eq!(
+        host.web_tabs().get(&("conversation".into(), "ch:C123".into())).and_then(|t| t.badge),
+        Some(TabBadge::None)
+    );
+
     host::close_web_tab("conversation", "ch:C123").unwrap();
     assert!(host.web_tabs().is_empty());
     assert_eq!(host.closed_web_tabs(), vec![("conversation".into(), "ch:C123".into())]);
@@ -82,6 +109,14 @@ fn mock_host_rejects_invalid_web_tab_arguments() {
     assert!(matches!(host::post_tab_message("conv", "", "hi"), Err(Error::Invalid(_))));
     assert!(matches!(
         host::update_web_tab("conv", "k", &WebTabPatch { title: Some("bad\ntitle".into()), ..Default::default() }),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        host::set_web_tab_badge("conv", "k", TabBadge::Accent, Some("12345"), None),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        host::set_web_tab_badge("conv", "k", TabBadge::Accent, Some("a\nb"), None),
         Err(Error::Invalid(_))
     ));
 

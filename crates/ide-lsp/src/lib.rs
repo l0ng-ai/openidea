@@ -52,6 +52,7 @@ mod ts_file_moves;
 mod ts_parameter_hints;
 mod tsserver_bridge;
 pub mod types;
+mod unity;
 mod uri;
 mod virtual_doc;
 mod vue_navigation;
@@ -498,6 +499,7 @@ pub struct LspManager {
     razor: razor::State,
     /// Source archives attached via `java-analyzer/attachSources`, replayed after a server restart.
     attached_java_sources: Mutex<HashMap<PathBuf, PathBuf>>,
+    java_classpath_revision: std::sync::atomic::AtomicU64,
     /// Called on a blocking worker when replayed Java source attachments rewrote stubs on disk.
     java_sources_replayed_hook: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -840,6 +842,7 @@ impl LspManager {
             notebooks: Mutex::new(HashMap::new()),
             razor: razor::State::default(),
             attached_java_sources: Mutex::new(HashMap::new()),
+            java_classpath_revision: Default::default(),
             java_sources_replayed_hook: RwLock::new(None),
         })
     }
@@ -1838,7 +1841,8 @@ impl LspManager {
             arduino::configure_client_capabilities(&mut params["capabilities"]);
         }
         if server.name == "gopls" {
-            params["capabilities"]["experimental"]["interactiveResolve"] = json!({ "inputTypes": ["string"] });
+            params["capabilities"]["experimental"]["interactiveResolve"] =
+                json!({ "inputTypes": ["string", "enum", "lazyEnum", "file"] });
         }
         if server.name == "csharp-ls" {
             params["capabilities"]["experimental"]["csharp"]["metadataUris"] = json!(true);
@@ -2071,7 +2075,7 @@ impl LspManager {
     ) {
         // The servers may be holding a revision's text while a jump is being
         // answered. That text is stale the moment the user edits; drop it so
-        // the 30 s restore cannot put the pre-edit copy back. This edit is sent
+        // no later restore can put the pre-edit copy back. This edit is sent
         // in full below, since the servers cannot apply incremental changes
         // computed against the working copy to a revision.
         let had_swap = self.cancel_revision_swap(doc);
@@ -2667,6 +2671,16 @@ impl LspManager {
     pub async fn goto_with(&self, doc: DocId, pos: Pos, kind: GotoKind, restore: bool) -> IdeResult<Vec<Location>> {
         if matches!(kind, GotoKind::Definition) {
             let snap = self.snapshot(doc)?;
+            if let Some(found) = unity::guid_navigation(
+                self.project_root.clone(),
+                &snap.path,
+                snap.text.as_str(),
+                snap.text.byte_offset(pos),
+            )
+            .await
+            {
+                return Ok(vec![found]);
+            }
             if let Some(result) =
                 self.configuration_navigation(&snap, pos, false, false, &CancellationToken::new()).await?
                 && !result.locations.is_empty()
@@ -2723,6 +2737,34 @@ impl LspManager {
         let _busy = RevisionBusy { lsp: self, path: path.clone() };
         self.swap_revision_text(doc, text);
         self.goto(doc, pos, GotoKind::Definition).await
+    }
+
+    /// Answers Find Usages inside a Git revision's text the way
+    /// [`Self::revision_definition`] answers a jump: the revision's content is
+    /// swapped onto the working document for the search. Hits in the file
+    /// itself come back in the revision's coordinates; the caller maps them for
+    /// display.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn revision_references(
+        &self,
+        doc: DocId,
+        text: &str,
+        pos: Pos,
+        include_declaration: bool,
+        project_wide: bool,
+        libraries: bool,
+        cancel: CancellationToken,
+        partial: PartialReferences<'_>,
+    ) -> IdeResult<References> {
+        let path = {
+            let docs = self.docs.lock();
+            let Some(d) = docs.get(&doc) else { return Err(IdeError::not_found(format!("{doc} is not open"))) };
+            d.path.clone()
+        };
+        *self.revision_busy.lock().entry(path.clone()).or_insert(0) += 1;
+        let _busy = RevisionBusy { lsp: self, path };
+        self.swap_revision_text(doc, text);
+        self.references_streaming(doc, pos, include_declaration, project_wide, libraries, cancel, partial).await
     }
 
     /// The version to send for a change the editor makes at `client`: the
@@ -4010,6 +4052,43 @@ impl LspManager {
             .ok_or_else(|| IdeError::unavailable(format!("no language server provides command `{name}`")))
     }
 
+    /// The entries a lazyEnum form field offers for `query` (`interactive/listEnum`), on the
+    /// interactive server of `doc`. An empty list when the server does not do interactive resolution.
+    pub async fn resolve_enum(
+        &self,
+        doc: DocId,
+        server: ide_core::ServerId,
+        query: EnumQuery,
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<FormEnumEntry>> {
+        let interactive = {
+            let servers = match self.snapshot(doc) {
+                Ok(snap) => snap.servers,
+                Err(_) => self.servers.lock().clone(),
+            };
+            servers.iter().find(|s| s.id == server).and_then(|s| s.running()).is_some_and(|run| {
+                run.caps
+                    .read()
+                    .raw
+                    .pointer("/experimental/interactiveResolveProvider/kinds")
+                    .and_then(Value::as_array)
+                    .is_some_and(|k| k.iter().any(|v| v == "command"))
+            })
+        };
+        if !interactive {
+            return Ok(Vec::new());
+        }
+        let snap = self.snapshot(doc)?;
+        let t = self
+            .ready_targets(&snap.servers, |_| true)
+            .await
+            .into_iter()
+            .find(|t| t.server.id == server)
+            .ok_or_else(|| IdeError::unavailable("language server is not running"))?;
+        let params = json!({ "source": query.source, "config": query.config, "query": query.query });
+        self.call(&t, "interactive/listEnum", params, Some(&cancel), LONG_TIMEOUT).await
+    }
+
     /// Resolve only after explicit invocation; previews must never ask for input.
     pub async fn resolve_command(
         &self,
@@ -4042,7 +4121,10 @@ impl LspManager {
         let parse_error = |e: serde_json::Error| IdeError::internal(format!("invalid command form: {e}"));
         let fields = response.get("formFields").filter(|v| !v.is_null()).cloned().unwrap_or(json!([]));
         for field in fields.as_array().into_iter().flatten() {
-            if field.pointer("/type/kind").and_then(Value::as_str) != Some("string") {
+            if !matches!(
+                field.pointer("/type/kind").and_then(Value::as_str),
+                Some("string" | "enum" | "lazyEnum" | "file")
+            ) {
                 return Err(IdeError::unavailable("unsupported command input type"));
             }
         }

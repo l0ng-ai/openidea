@@ -75,7 +75,7 @@ import {
   matchesPattern,
   type CustomEditorDecl,
 } from "./views/customEditor";
-import { customEditorToolbarSlot, layoutActions, layoutWrapper } from "./views/editorLayout";
+import { customEditorToolbarSlot, layoutActions, layoutWrapper, registerTabsCustomEditor } from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
 import { defineProgressBarUiPoint } from "./views/progressBar";
@@ -839,27 +839,30 @@ export function defineViewUiPoints(): () => void {
       project: ({ pluginId, decl }) => {
         const matches = (path: string) => decl.patterns.some((p) => matchesPattern(p, basename(path)));
         const beside = decl.layout === "split" || decl.layout === "preview";
+        const tabs = decl.layout === "tabs";
         const editorId = `plugin.${pluginId}.${decl.id}`;
-        // A side-by-side editor wraps the text editor the file opens in; the others open their own tab.
+        // `split`/`preview`/`tabs` wrap the text editor the file opens in; `tab` opens its own tab.
         // Default-priority editors beat Settings › Files opened in associated applications.
         const suppressExternal =
           decl.priority === "default" ? registerExternalOpenSuppression(editorId, matches) : () => {};
         const provider =
           decl.priority !== "default"
             ? () => {}
-            : beside
-              ? registerTextEditorWrapper({
-                  id: editorId,
-                  matches,
-                  component: layoutWrapper(pluginId, decl),
-                  tabActions: layoutActions(pluginId, decl),
-                })
-              : registerFileEditorProvider({
-                  id: editorId,
-                  order: 40,
-                  matches,
-                  resolve: (path) => customEditorInput(pluginId, decl, path),
-                });
+            : tabs
+              ? registerTabsCustomEditor(pluginId, decl, matches)
+              : beside
+                ? registerTextEditorWrapper({
+                    id: editorId,
+                    matches,
+                    component: layoutWrapper(pluginId, decl),
+                    tabActions: layoutActions(pluginId, decl),
+                  })
+                : registerFileEditorProvider({
+                    id: editorId,
+                    order: 40,
+                    matches,
+                    resolve: (path) => customEditorInput(pluginId, decl, path),
+                  });
         openWith.set(`${pluginId}/${decl.id}`, { pluginId, decl, matches });
         return () => {
           suppressExternal();

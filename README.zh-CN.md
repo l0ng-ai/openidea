@@ -16,7 +16,9 @@
 <p align="center">
   <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>下载</b></a>
   &nbsp;·&nbsp;
-  <a href="https://openidea.sh/zh">文档</a>
+  <a href="https://openidea.sh/zh">官网</a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh/zh/introduction">文档</a>
   &nbsp;·&nbsp;
   <a href="#性能对比">性能对比</a>
   &nbsp;·&nbsp;

@@ -1589,6 +1589,16 @@ mod imp {
         wit::views::update_web_tab(tab_id, key, &patch).map_err(error)
     }
 
+    pub fn set_web_tab_badge(
+        tab_id: &str,
+        key: &str,
+        tone: crate::views::TabBadge,
+        text: Option<&str>,
+        tooltip: Option<&str>,
+    ) -> Result<(), Error> {
+        wit::views::set_web_tab_badge(tab_id, key, tab_badge_to(tone), text, tooltip).map_err(error)
+    }
+
     pub fn close_web_tab(tab_id: &str, key: &str) -> Result<(), Error> {
         wit::views::close_web_tab(tab_id, key).map_err(error)
     }
@@ -3111,6 +3121,20 @@ pub fn open_web_tab(tab: &crate::views::WebTab) -> Result<(), Error> {
 /// Updates an open plugin web tab's title, icon, params, or trailing badge (API 1.23).
 pub fn update_web_tab(tab_id: &str, key: &str, patch: &crate::views::WebTabPatch) -> Result<(), Error> {
     imp::update_web_tab(tab_id, key, patch)
+}
+/// Sets or clears a web tab's trailing badge with optional short pill text/count (API 1.24).
+///
+/// Pass [`crate::views::TabBadge::None`] (or `text = Some("0")`) to clear; pass `text = None`
+/// or `Some("")` for a status dot in `tone`; pass up to 4 non-control characters (digits > 99
+/// display as `"99+"`) for a compact pill in `tone`.
+pub fn set_web_tab_badge(
+    tab_id: &str,
+    key: &str,
+    tone: crate::views::TabBadge,
+    text: Option<&str>,
+    tooltip: Option<&str>,
+) -> Result<(), Error> {
+    imp::set_web_tab_badge(tab_id, key, tone, text, tooltip)
 }
 /// Closes an open plugin web tab by key in the invoking window (API 1.23).
 pub fn close_web_tab(tab_id: &str, key: &str) -> Result<(), Error> {

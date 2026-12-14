@@ -18,6 +18,18 @@ it.each([
   expect(usePlatform.getState()).toMatchObject({ os: platform, windowsBuildNumber, version: "0.1.39" });
 });
 
+it("loads the WebKitGTK release on Linux", async () => {
+  appInfo.mockResolvedValue({
+    platform: "linux",
+    windowsBuildNumber: null,
+    version: "0.1.60",
+    wayland: true,
+    webkitVersion: "2.54.4",
+  });
+  await loadPlatformInfo();
+  expect(usePlatform.getState().webkitVersion).toBe("2.54.4");
+});
+
 it("keeps platform defaults when the query fails", async () => {
   appInfo.mockRejectedValue(new Error("unavailable"));
   await loadPlatformInfo();

@@ -65,6 +65,7 @@ export interface LanguageSemantics {
     tree: Tree,
     doc: Text,
     windows: ReadonlyArray<{ from: number; to: number }>,
+    rainbow?: (name: string) => string,
   ): { syntax: SemanticRange[]; fallback: SemanticRange[] };
   /** With `rangesIn`: how far past an edit (in UTF-16 units) the edited text can change a range. */
   rangesReach?: number;

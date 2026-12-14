@@ -238,6 +238,7 @@ struct State {
     content_replies: Vec<(String, crate::ContentTabReply)>,
     web_tabs: BTreeMap<(String, String), crate::views::WebTab>,
     web_tab_updates: Vec<(String, String, crate::views::WebTabPatch)>,
+    web_tab_badge_texts: BTreeMap<(String, String), String>,
     closed_web_tabs: Vec<(String, String)>,
     tab_messages: Vec<(String, String, String)>,
     diffs: Vec<(crate::FileDiff, Option<String>)>,
@@ -976,6 +977,11 @@ impl MockHost {
     /// `(tab_id, key, patch)` calls recorded by `host::update_web_tab` (API 1.23).
     pub fn web_tab_updates(&self) -> Vec<(String, String, crate::views::WebTabPatch)> {
         self.state.borrow().web_tab_updates.clone()
+    }
+
+    /// Active pill badge text per `(tab_id, key)` set by `host::set_web_tab_badge` (API 1.24).
+    pub fn web_tab_badge_texts(&self) -> BTreeMap<(String, String), String> {
+        self.state.borrow().web_tab_badge_texts.clone()
     }
 
     /// `(tab_id, key)` calls recorded by `host::close_web_tab` (API 1.23).
@@ -4073,10 +4079,75 @@ pub mod current {
                 }
                 if let Some(badge) = patch.badge {
                     tab.badge = Some(badge);
+                    if badge == crate::views::TabBadge::None {
+                        s.web_tab_badge_texts.remove(&(tab_id.to_owned(), key.to_owned()));
+                    }
                 }
                 if let Some(tooltip) = &patch.badge_tooltip {
                     tab.badge_tooltip = if tooltip.is_empty() { None } else { Some(tooltip.clone()) };
                 }
+            }
+        });
+        Ok(())
+    }
+
+    pub fn set_web_tab_badge(
+        tab_id: &str,
+        key: &str,
+        mut tone: crate::views::TabBadge,
+        text: Option<&str>,
+        tooltip: Option<&str>,
+    ) -> Result<(), Error> {
+        if tab_id.trim().is_empty()
+            || tab_id.len() > 64
+            || tab_id.chars().any(char::is_control)
+            || key.trim().is_empty()
+            || key.len() > 128
+            || key.chars().any(char::is_control)
+            || tooltip.is_some_and(|t| t.len() > 128 || t.chars().any(char::is_control))
+        {
+            return Err(Error::Invalid("invalid web tab badge".into()));
+        }
+        let mut normalized_text: Option<String> = None;
+        if tone != crate::views::TabBadge::None
+            && let Some(raw) = text
+            && !raw.is_empty()
+        {
+            if raw.chars().count() > 4 || raw.chars().any(char::is_control) {
+                return Err(Error::Invalid("view badge is limited to 4 non-control characters".into()));
+            }
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                    let count: u32 = trimmed.parse().unwrap_or(u32::MAX);
+                    if count == 0 {
+                        tone = crate::views::TabBadge::None;
+                    } else {
+                        normalized_text = Some(if count > 99 { "99+".into() } else { count.to_string() });
+                    }
+                } else {
+                    normalized_text = Some(trimmed.to_owned());
+                }
+            }
+        }
+        let eff_tooltip =
+            if tone == crate::views::TabBadge::None { String::new() } else { tooltip.unwrap_or_default().to_owned() };
+        with(|s| {
+            let k = (tab_id.to_owned(), key.to_owned());
+            if let Some(label) = normalized_text {
+                s.web_tab_badge_texts.insert(k.clone(), label);
+            } else {
+                s.web_tab_badge_texts.remove(&k);
+            }
+            let patch = crate::views::WebTabPatch {
+                badge: Some(tone),
+                badge_tooltip: Some(eff_tooltip.clone()),
+                ..Default::default()
+            };
+            s.web_tab_updates.push((tab_id.to_owned(), key.to_owned(), patch));
+            if let Some(tab) = s.web_tabs.get_mut(&k) {
+                tab.badge = Some(tone);
+                tab.badge_tooltip = if eff_tooltip.is_empty() { None } else { Some(eff_tooltip) };
             }
         });
         Ok(())
@@ -4087,8 +4158,10 @@ pub mod current {
             return Err(Error::Invalid("invalid web tab key".into()));
         }
         with(|s| {
-            s.web_tabs.remove(&(tab_id.to_owned(), key.to_owned()));
-            s.closed_web_tabs.push((tab_id.to_owned(), key.to_owned()));
+            let k = (tab_id.to_owned(), key.to_owned());
+            s.web_tabs.remove(&k);
+            s.web_tab_badge_texts.remove(&k);
+            s.closed_web_tabs.push(k);
         });
         Ok(())
     }

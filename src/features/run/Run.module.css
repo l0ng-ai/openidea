@@ -468,6 +468,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The chosen run device is no longer connected. */
+.widgetName[data-disconnected] {
+  color: var(--fg-muted);
+}
 .widgetIcon {
   color: var(--fg-subtle);
   flex: none;
@@ -658,10 +662,18 @@
   flex-direction: column;
 }
 .editBody {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   height: min(520px, calc(100vh - 200px));
   min-height: 0;
+}
+.editFloatingToast {
+  position: absolute;
+  right: var(--space-3);
+  bottom: var(--space-3);
+  z-index: 3;
+  max-width: min(360px, calc(100% - var(--space-6)));
 }
 .editSplit {
   flex: 1;
@@ -705,6 +717,22 @@
 }
 .editItem:hover {
   background: var(--bg-hover);
+}
+.editItemDragging {
+  opacity: 0.55;
+}
+.editItemDropTarget,
+.editItemDropTarget:hover {
+  background: var(--bg-tree-selected);
+  color: var(--fg-strong);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.editDisclosure {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  align-items: center;
+  justify-content: center;
 }
 .editItemSelected,
 .editItemSelected:hover {
@@ -1888,11 +1916,25 @@ html[data-os="linux"] .formSettings {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
 :global(:root[data-form-factor="phone"]) .chooserViewport {
   flex: 1;
 }
 :global(:root[data-form-factor="phone"]) .chooserShortcut,
 :global(:root[data-form-factor="phone"]) .chooserMnemonic {
   display: none;
+}
+
+/* Pair Devices Using Wi-Fi: a label above each field. */
+.pairField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.pairHint {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.pairError {
+  color: var(--danger);
+  white-space: pre-wrap;
 }

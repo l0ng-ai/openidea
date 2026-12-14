@@ -211,7 +211,8 @@ pub(crate) fn php_target(settings: &ide_core::settings::Settings) -> Option<RunT
     settings.run_targets.iter().find(container).cloned()
 }
 
-/// A run target's containers for the tools of the project that PHP runs (PHPStan, PHP-CS-Fixer).
+/// A run target's containers for the tools of the project that PHP runs (PHPStan, PHP-CS-Fixer,
+/// Laravel Pint).
 pub(crate) struct PhpContainer {
     target: RunTarget,
     root: PathBuf,

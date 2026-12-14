@@ -31,7 +31,7 @@ import {
   showUsageResults,
   showUsagesPopup,
 } from "./usages";
-import { viewContext } from "./ipc";
+import { viewContext, type CaretContext } from "./ipc";
 import { HierarchyTabs, HierarchyView } from "./HierarchyView";
 import { resetHierarchy, showHierarchy } from "./hierarchy";
 import { installServerEvents, linterCovers } from "./servers";
@@ -145,7 +145,13 @@ export function activate(): () => void {
     registerOverlay({ id: "code-insight.usagesPopup", component: UsagesPopup }),
     registerActions([
       alsoInDiff(
-        { id: "find.usages", title: "Find Usages", category: "Find", when: EDITOR_WHEN, run: () => findUsages() },
+        {
+          id: "find.usages",
+          title: "Find Usages",
+          category: "Find",
+          when: EDITOR_WHEN,
+          run: ({ arg }: { arg?: unknown }) => findUsages(arg as CaretContext | undefined),
+        },
         (view) => findUsages(viewContext(view)),
       ),
       alsoInDiff(

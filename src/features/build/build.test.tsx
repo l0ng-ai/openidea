@@ -174,6 +174,14 @@ class FakeBackend implements BuildBackend {
       this.fail = reject;
     });
   }
+  dotnetT4(file: string, _request: number, clear: string[], onEvent: (e: BuildEvent) => void) {
+    this.calls.push({ kind: "t4", file, clear });
+    this.emit = onEvent;
+    return new Promise<BuildResult>((resolve, reject) => {
+      this.finish = resolve;
+      this.fail = reject;
+    });
+  }
   cancel(request: number) {
     this.cancelled.push(request);
   }
@@ -365,6 +373,22 @@ describe("build feature", () => {
     expect(asked).toEqual(["/p/Data/Data.csproj"]);
     expect(fake.calls).toHaveLength(calls);
     dispose();
+  });
+
+  it("runs a T4 template in the Build window and tells onDone how it ended", async () => {
+    const done: boolean[] = [];
+    void executeAction("build.dotnetT4", {
+      file: "/p/Model.tt",
+      rerun: "dotnet.t4.run",
+      onDone: (success: boolean) => done.push(success),
+    });
+    await act(async () => {});
+    expect(fake.calls.at(-1)).toMatchObject({ kind: "t4", file: "/p/Model.tt" });
+    await act(async () => {
+      fake.resolve(result([], true));
+    });
+    expect(done).toEqual([true]);
+    expect(notes.at(-1)).toMatchObject({ title: "t4 completed" });
   });
 
   it("titles dotnet clean and restore after the command", async () => {
@@ -633,6 +657,35 @@ describe("build feature", () => {
       await run;
     });
     expect(show).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the default build in the background and offers its output on demand", async () => {
+    useProject.setState({ settings: null });
+    const run = executeAction("build.buildProject");
+    await act(async () => {});
+    expect(show).not.toHaveBeenCalled();
+    expect(useTasks.getState().tasks.some((t) => t.id === BUILD_TASK_ID && !t.done)).toBe(true);
+    await act(async () => {
+      fake.resolve(result([], true));
+      await run;
+    });
+    expect(show).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+    notes
+      .at(-1)
+      ?.actions?.find((a) => a.label === "Show Build")
+      ?.run();
+    expect(show).toHaveBeenCalledExactlyOnceWith("build", true);
+
+    show.mockClear();
+    const failed = executeAction("build.buildProject");
+    await act(async () => {});
+    expect(show).not.toHaveBeenCalled();
+    await act(async () => {
+      fake.resolve(result([err("/p/src/A.java", 3)], false));
+      await failed;
+    });
+    expect(show).toHaveBeenCalledExactlyOnceWith("build", false);
   });
 
   it("keeps before-launch builds hidden until a failure", async () => {

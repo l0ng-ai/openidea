@@ -28,6 +28,10 @@ export interface DiffViewOptions {
   alignChanges: boolean;
   /** Long lines wrap; null follows Settings › Editor › General › Soft-wrap files for the file. */
   softWrap: boolean | null;
+  /**
+   * The image diff opens with "Highlight changed pixels" on: the last choice is remembered.
+   */
+  imageHighlight: boolean;
 }
 
 export const IGNORE_OPTIONS: ReadonlyArray<{ value: IgnorePolicy; label: string }> = [
@@ -51,6 +55,7 @@ export const DEFAULT_DIFF_OPTIONS: DiffViewOptions = {
   syncScroll: true,
   alignChanges: false,
   softWrap: null,
+  imageHighlight: false,
 };
 
 const KEY = "openidea.vcs.diffOptions";
@@ -70,6 +75,7 @@ export function parseDiffOptions(raw: unknown): DiffViewOptions {
     syncScroll: typeof o.syncScroll === "boolean" ? o.syncScroll : d.syncScroll,
     alignChanges: typeof o.alignChanges === "boolean" ? o.alignChanges : d.alignChanges,
     softWrap: typeof o.softWrap === "boolean" ? o.softWrap : d.softWrap,
+    imageHighlight: typeof o.imageHighlight === "boolean" ? o.imageHighlight : d.imageHighlight,
   };
 }
 
