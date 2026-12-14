@@ -426,6 +426,17 @@ describe("transpose", () => {
     expect(v.state.selection.ranges.map((r) => r.head)).toEqual([3, 5]);
   });
 
+  it.each([
+    ["😀|a|b", "ab|😀|", "abx😀x"],
+    ["a|b|𠮷", "b𠮷|a|", "b𠮷xax"],
+  ])("keeps carets on code point boundaries after overlapping swaps in %s", (before, after, typed) => {
+    const v = make(before);
+    expect(transpose(v)).toBe(true);
+    expect(show(v)).toBe(after);
+    v.dispatch(v.state.replaceSelection("x"));
+    expect(v.state.doc.toString()).toBe(typed);
+  });
+
   it("rotates selected texts from descending selection end and selects each replacement", () => {
     const v = make("[a] [😀] [bc]");
     v.dispatch({ selection: EditorSelection.create(v.state.selection.ranges, 2) });
