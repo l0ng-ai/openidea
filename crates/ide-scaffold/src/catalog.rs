@@ -296,6 +296,14 @@ pub fn parse_plugin_generator(source: &str) -> Result<ParsedGenerator, String> {
 pub fn register_plugin_generator(plugin_id: &str, generator: ParsedGenerator) -> u64 {
     let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut guard) = plugin_entries().write() {
+        if let Some(existing) = guard.iter().find(|e| e.def.id == generator.def.id) {
+            tracing::warn!(
+                generator_id = %generator.def.id,
+                plugin = %plugin_id,
+                existing_plugin = %existing.plugin_id,
+                "duplicate plugin project generator id; first registration takes precedence"
+            );
+        }
         guard.push(PluginEntry { seq, plugin_id: plugin_id.to_owned(), def: Arc::new(generator.def) });
     }
     seq
