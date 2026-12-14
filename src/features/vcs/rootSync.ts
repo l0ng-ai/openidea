@@ -16,6 +16,7 @@ const styled = (attr: string, extra: Pick<DecorationSegment, "text"> & Decoratio
   fontWeight: `var(--git-${attr}-bold, inherit)`,
   fontStyle: `var(--git-${attr}-italic, inherit)`,
   textDecoration: `var(--git-${attr}-effect, none)`,
+  textDecorationThickness: `var(--git-${attr}-effect-thickness, auto)`,
   ...extra,
 });
 

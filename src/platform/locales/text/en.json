@@ -6798,5 +6798,7 @@
   "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json is not a valid package manifest",
   "This is not a Unity project": "This is not a Unity project",
   "Save Packages/manifest.json first, then try again.": "Save Packages/manifest.json first, then try again.",
-  "Refresh Comparison": "Refresh Comparison"
+  "Refresh Comparison": "Refresh Comparison",
+  "Bold underscored": "Bold underscored",
+  "Dotted line": "Dotted line"
 }

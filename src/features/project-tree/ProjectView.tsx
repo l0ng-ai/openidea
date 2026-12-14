@@ -580,6 +580,7 @@ function DecorationSuffix({ segments, color }: DecorationSuffixProps) {
                 ...(s.textDecoration
                   ? ({ textDecoration: s.textDecoration, WebkitTextDecoration: s.textDecoration } as CSSProperties)
                   : null),
+                ...(s.textDecorationThickness ? { textDecorationThickness: s.textDecorationThickness } : null),
               }
             : undefined;
         return (
