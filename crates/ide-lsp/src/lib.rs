@@ -1673,9 +1673,9 @@ impl LspManager {
         }
         if server.name == roslyn::NAME {
             let root = server.root.clone();
-            let projects = tokio::task::spawn_blocking(move || roslyn::referenced_projects_outside(&root))
-                .await
-                .unwrap_or_default();
+            let (projects, unresolved) =
+                tokio::task::spawn_blocking(move || roslyn::startup_projects(&root)).await.unwrap_or_default();
+            run.opened_projects.lock().extend(unresolved);
             if !projects.is_empty() {
                 let projects: Vec<_> = projects.iter().map(|p| uri::path_to_uri_string(p)).collect();
                 if let Err(e) = peer.notify("project/open", json!({ "projects": projects })) {
@@ -4551,6 +4551,9 @@ impl LspManager {
                 // Once each: Roslyn watches the projects it has loaded. One opened before a project
                 // it references existed resolves the reference only when it reloads.
                 let mut opened = run.opened_projects.lock();
+                for path in removed.iter().chain(ignored_removed) {
+                    opened.remove(path);
+                }
                 let mut new = roslyn::new_projects(&roots, created, ignored_created);
                 new.retain(|p| !opened.contains(p));
                 if !new.is_empty() {
@@ -4558,9 +4561,10 @@ impl LspManager {
                     let uris: Vec<_> = new.iter().map(|p| uri::path_to_uri_string(p)).collect();
                     if let Err(e) = run.peer.notify("project/open", json!({ "projects": uris })) {
                         tracing::debug!("{}: project/open: {e}", s.name);
+                    } else {
+                        opened.extend(new);
+                        changes.extend(stale.iter().map(|p| (p, Change::Changed)));
                     }
-                    opened.extend(new);
-                    changes.extend(stale.iter().map(|p| (p, Change::Changed)));
                 }
                 drop(opened);
                 changes.extend(reload.iter().map(|p| (p, Change::Changed)));

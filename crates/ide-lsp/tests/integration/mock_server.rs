@@ -1409,7 +1409,7 @@ async fn roslyn_is_sent_the_projects_created_while_it_runs() {
         let solution = write("Game.slnx", "<Solution />");
         let cached = write("Library/PackageCache/Sample.csproj", "<Project />");
         let gone = h.root.join("Gone.csproj");
-        let batch = [game.clone(), editor.clone(), solution, gone];
+        let batch = [game.clone(), editor.clone(), game.clone(), solution, gone];
         if ignored {
             notify(&[], &[&batch[..], &[cached]].concat());
         } else {
@@ -13173,5 +13173,27 @@ async fn removing_a_member_folder_stops_sharing_its_java_analyzer() {
     eventually(|| state.requested("initialize").iter().any(|init| init["rootUri"] == uri_of(&members[0]))).await;
     let init = state.requested("initialize").pop().unwrap();
     assert_eq!(folder_uris(&init), [json!(uri_of(&members[0]))]);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_reloads_a_startup_project_when_its_reference_appears() {
+    let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+    let game = h.root.join("Game.csproj");
+    std::fs::write(&game, r#"<Project><ItemGroup><ProjectReference Include="Core.csproj"/></ItemGroup></Project>"#)
+        .unwrap();
+    h.open("Player.cs", "class Player {}");
+    h.wait_status(ROSLYN, ServerStatus::Ready).await;
+    let s = h.launcher.state(ROSLYN);
+    let core = h.root.join("Core.csproj");
+    std::fs::write(&core, "<Project />").unwrap();
+    h.mgr.watched_files_changed(std::slice::from_ref(&core), &[], &[], &[]);
+    eventually(|| !s.notified("project/open").is_empty()).await;
+    assert_eq!(s.notified("project/open"), [json!({ "projects": [uri_of(&core)] })]);
+    eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+    assert_eq!(
+        s.notified("workspace/didChangeWatchedFiles"),
+        [json!({ "changes": [{ "uri": uri_of(&game), "type": 2 }] })]
+    );
     h.mgr.shutdown_all().await;
 }
