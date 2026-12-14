@@ -312,6 +312,36 @@ describe("recursion gutter", () => {
     expect(ipc.lspGotos).toHaveBeenCalledOnce();
   });
 
+  it("clears its icons on an edit while the server is left alone for another view of the document", async () => {
+    await showAll();
+    const ctx = { doc: 1, path: PATH, language: "java", virtual: false } as Parameters<typeof recursionGutter>[0];
+    const other = new EditorView({
+      state: completedSyntaxState(
+        EditorState.create({
+          doc: SOURCE,
+          extensions: [java(), codeFolding(), recursionGutter(ctx), iconAreaExtension],
+        }),
+      ),
+      parent: document.body,
+    });
+    const otherIcons = () => other.dom.querySelectorAll("[data-recursive-call]");
+    try {
+      await vi.waitFor(() => expect(otherIcons()).toHaveLength(6), { timeout: 2000 });
+      ipc.lspGotos.mockResolvedValue({
+        status: "error",
+        error: { kind: "unavailable", message: "No language server" },
+      });
+      view!.dispatch({ changes: { from: 0, insert: "// edited\n" } });
+      await vi.waitFor(() => expect(icons()).toHaveLength(0), { timeout: 2000 });
+      const asked = ipc.lspGotos.mock.calls.length;
+      other.dispatch({ changes: { from: 0, insert: "// edited\n" } });
+      await vi.waitFor(() => expect(otherIcons()).toHaveLength(0), { timeout: 2000 });
+      expect(ipc.lspGotos).toHaveBeenCalledTimes(asked);
+    } finally {
+      other.destroy();
+    }
+  });
+
   it("reads the outline for a class the parser has not reached", async () => {
     const filler = Array.from({ length: 6000 }, (_, i) => `  void m${i}() { int x = ${i}; }`);
     const source = ["class A {", "  static void f() { Sub.f(); }", ...filler, "}", "class Sub extends A {}"].join("\n");

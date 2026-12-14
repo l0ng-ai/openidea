@@ -68,20 +68,20 @@ export function placeByName<M extends { range: Range; targets: readonly unknown[
 }
 
 /** What one pass may read besides the document id. */
-export interface MarkerPass {
+export interface MarkerPass<C> {
   view: EditorView;
   /** Answers kept for this text and server state: a new map after an edit or when the markers may be stale. */
-  memo: Map<string, unknown>;
+  memo: Map<string, C>;
   /** False once the pass is outdated or cancelled: check it after each await, before keeping an answer. */
   wanted: () => boolean;
 }
 
-export interface MarkerGutterOptions<M> {
+export interface MarkerGutterOptions<M, C = unknown> {
   /** Ask the server for this document's markers; `null` when no attached server provides them. */
   request: (
     request: RequestId,
     doc: number,
-    pass: MarkerPass,
+    pass: MarkerPass<C>,
   ) => Promise<{ status: "ok"; data: M[] | null } | { status: "error"; error: IdeError }>;
   /** The refresh kind the server sends when these markers may have changed. */
   refreshKind: LspRefreshKind;
@@ -146,7 +146,7 @@ function watchChanges(kind: LspRefreshKind) {
 }
 
 /** Gutter markers of `ctx`'s document, placed as `options` says and drawn by its `marker` factory. */
-export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterOptions<M>): Extension {
+export function lspMarkerGutter<M, C = unknown>(ctx: EditorDocContext, options: MarkerGutterOptions<M, C>): Extension {
   const setPlaced = StateEffect.define<PlacedMarker<M>[]>();
 
   const field = StateField.define<PlacedMarker<M>[]>({
@@ -185,7 +185,7 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
     private request: RequestId | null = null;
     /** A pass was cancelled or held back by a navigation: run again once it is done. */
     private yielded = false;
-    private memo = new Map<string, unknown>();
+    private memo = new Map<string, C>();
     private offSettings: () => void;
     private offWatch: () => void;
 
@@ -260,10 +260,16 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
         this.show([]);
         return;
       }
-      if (options.backoff?.active(ctx.doc)) return;
+      if (options.backoff?.active(ctx.doc)) {
+        // As after the unavailable answer: no icons kept for text the server was not asked about.
+        this.show([]);
+        return;
+      }
       const text = view.state.doc;
       const stale = () => gen !== this.generation || view.state.doc !== text;
       const request = (this.request = nextRequestId());
+      // Set once the pass stopped asking in a tab switched away from: its answer is partial.
+      let hidden = false;
       try {
         const markers = await lspRequest(
           () =>
@@ -271,11 +277,15 @@ export function lspMarkerGutter<M>(ctx: EditorDocContext, options: MarkerGutterO
               view,
               memo: this.memo,
               // A tab switched away from stops asking; it resumes once shown again.
-              wanted: () => !stale() && view.dom.isConnected,
+              wanted: () => !stale() && !(hidden ||= !view.dom.isConnected),
             }),
           () => !stale(),
         );
-        if (stale() || (this.skipped = !view.dom.isConnected)) return;
+        if (stale()) return;
+        if (hidden) {
+          this.skipped = true;
+          return;
+        }
         this.show(options.place(text, markers ?? []));
       } catch (e) {
         if (stale()) return;

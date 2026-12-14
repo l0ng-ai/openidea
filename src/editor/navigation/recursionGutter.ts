@@ -230,11 +230,11 @@ const backoff = featureBackoff();
 /** Java source documents of the project, as the other language-server gutter icons. */
 export function recursionGutter(ctx: EditorDocContext): Extension {
   if (ctx.doc < 0 || ctx.language !== "java") return [];
-  return lspMarkerGutter<Pos>(ctx, {
+  return lspMarkerGutter<Pos, Checked>(ctx, {
     request: async (request, doc, { view, memo, wanted }) => {
       const state = view.state;
       // Calls on the lines shown are asked once per text, server state and other files' state.
-      const checked = memo as Map<string, Checked>;
+      const checked = memo;
       const fresh = visibleCandidates(view).filter((c) => !checked.has(key(c.call)));
       const outlines: Outlines = new Map();
       while (fresh.length) {
