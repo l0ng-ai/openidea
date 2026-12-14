@@ -90,7 +90,7 @@ import { useExpressionCompletion } from "./ExpressionCompletion";
 import { pushHistory, readHistory } from "./expressionHistory";
 import styles from "./Overlays.module.css";
 import { isImeKey } from "@/platform/ime";
-import { tx, txPart, txTemplate } from "@/platform/i18n";
+import { tx, txPart, txTemplate, useT } from "@/platform/i18n";
 
 export function DebuggerOverlays() {
   return (
@@ -756,6 +756,7 @@ function BreakpointsDialog() {
 
 /** Exception breakpoint filters offered by the debug adapters (checkbox per filter). */
 function ExceptionBreakpoints({ open }: { open: boolean }) {
+  const t = useT();
   const known = useExceptionBreakpoints((s) => s.known);
   const choices = useExceptionBreakpoints((s) => s.choices);
   // java-debug's filters are "Any exception" in the list above.
@@ -790,7 +791,11 @@ function ExceptionBreakpoints({ open }: { open: boolean }) {
                   <Checkbox
                     checked={f.enabled}
                     onChange={(on) => setExceptionFilter(g.adapter, f.filter, on)}
-                    label={f.label}
+                    label={
+                      g.adapter === "php-debug" && f.filter === "Error" && f.label === "Errors"
+                        ? t("debugger.php.errors")
+                        : f.label
+                    }
                   />
                 </span>
                 {filterHint(g.adapter, f.filter) && (
