@@ -109,8 +109,8 @@ pub struct Project {
     pub(crate) java_launches: crate::ops::java::cache::Sessions,
     /// Reasons this window was already told why Kotlin is debugged with kotlin-debug-adapter.
     pub(crate) kotlin_debug_notices: Mutex<HashSet<&'static str>>,
-    /// Files each Xcode configuration's last `xcodebuild` reported problems in, by configuration id.
-    pub(crate) xcodebuild_problems: Arc<Mutex<HashMap<String, Vec<PathBuf>>>>,
+    /// What the last builds reported, for the next ones to replace.
+    pub(crate) build_problems: Arc<crate::build_problems::BuildProblems>,
     /// The completion only some plugins asked to complete again ([`crate::ops::lsp::lsp_completion`]).
     pub(crate) completion_session: Mutex<Option<crate::ops::lsp::CompletionSession>>,
     pub(crate) starter_session: Mutex<Option<crate::ops::build::StarterSession>>,
@@ -1223,7 +1223,7 @@ impl Host {
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
             kotlin_debug_notices: Mutex::default(),
-            xcodebuild_problems: Arc::default(),
+            build_problems: Arc::default(),
             completion_session: Mutex::default(),
             starter_session: Mutex::default(),
             db,
@@ -1686,7 +1686,7 @@ impl Host {
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
             kotlin_debug_notices: Mutex::default(),
-            xcodebuild_problems: Arc::default(),
+            build_problems: Arc::default(),
             completion_session: Mutex::default(),
             starter_session: Mutex::default(),
             db,

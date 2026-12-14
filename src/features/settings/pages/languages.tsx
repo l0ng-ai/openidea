@@ -211,6 +211,9 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     order: 400,
     keywords: [
       "markdown",
+      "default view mode",
+      "live preview",
+      "preview only",
       "preview layout",
       "stacked",
       "soft line breaks",

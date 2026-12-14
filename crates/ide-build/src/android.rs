@@ -123,7 +123,7 @@ pub struct AndroidModule {
     pub source_roots: Vec<String>,
 }
 
-fn cap(s: &str) -> String {
+pub(crate) fn cap(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
