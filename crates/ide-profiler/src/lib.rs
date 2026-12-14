@@ -316,7 +316,7 @@ pub fn collect(spec: &ProfileSpec) -> IdeResult<Profile> {
             let (program, interpreter_args) =
                 python.split_first().ok_or_else(|| IdeError::invalid("No Python interpreter."))?;
             let csv = dir.join("memray.csv");
-            let out = ide_core::process::prepare(&mut Command::new(program))
+            let out = ide_core::process::prepare_tool(Command::new(program).current_dir(root).envs(env), None)
                 .args(interpreter_args)
                 // `-m memray` would put the project folder first on `sys.path`.
                 .args(["-E", "-c"])
@@ -326,8 +326,6 @@ pub fn collect(spec: &ProfileSpec) -> IdeResult<Profile> {
                 ))
                 .args(["transform", "csv", "-f", "-o"])
                 .args([&csv, &data])
-                .current_dir(root)
-                .envs(env)
                 .output()
                 .map_err(|e| IdeError::unavailable(format!("cannot run {program}: {e}")))?;
             if !out.status.success() {

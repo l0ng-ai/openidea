@@ -1050,6 +1050,11 @@ export const commands = {
 	 */
 	fsDelete: (path: string, permanently: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("fs_delete", { path, permanently })),
 	/**
+	 *  Deletes in selection order. Each attempted path returns null on success or its own error.
+	 *  Cancellation leaves the unattempted suffix out of the reply.
+	 */
+	fsDeleteMany: (paths: string[], permanently: boolean, request: RequestId) => typedError<(IdeError | null)[], IdeError>(__TAURI_INVOKE("fs_delete_many", { paths, permanently, request })),
+	/**
 	 *  Moves an item to the Trash (`permanently`: deletes it) and returns the snapshot for Project
 	 *  View Undo.
 	 */
@@ -1176,14 +1181,19 @@ export const commands = {
 	 *  Sends request `index` of `text` (the editor buffer of `path`) and records
 	 *  the exchange in the response history. Cancel with `cancel_request(request)`.
 	 */
-	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env })),
+	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[]) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env, envPath, overrides })),
 	/**  A pasted `curl …` command as `.http` request text; `None` when it isn't one. */
 	httpFromCurl: (command: string) => __TAURI_INVOKE<string | null>("http_from_curl", { command }),
 	httpHistory: () => typedError<HttpHistoryEntry[], IdeError>(__TAURI_INVOKE("http_history")),
 	httpHistoryClear: () => typedError<null, IdeError>(__TAURI_INVOKE("http_history_clear")),
 	httpHistoryGet: (id: string) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_history_get", { id })),
 	/**  The requests of an `.http` file (gutter run icons, Run All). */
-	httpRequests: (text: string) => __TAURI_INVOKE<HttpRequestBlock[]>("http_requests", { text }),
+	httpRequests: (text: string) => typedError<HttpRequestBlock[], IdeError>(__TAURI_INVOKE("http_requests", { text })),
+	/**
+	 *  Expands the `run` directive at `index` into the requests it sends. Does not send them.
+	 *  File reads happen on the blocking pool.
+	 */
+	httpRunSteps: (request: RequestId, path: string | null, text: string, index: number) => typedError<RunStep[], IdeError>(__TAURI_INVOKE("http_run_steps", { request, path, text, index })),
 	/**
 	 *  Where `{{name}}` is defined in the environment files that apply to request file `path`
 	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
@@ -1247,7 +1257,7 @@ export const commands = {
 	 *  A Maven module is built by the IDE's Java build, except for a `debug` launch the language
 	 *  server serves: java-debug's HotSwap reloads the classes the language server compiles.
 	 */
-	javaResolveLaunch: (module: string, test: boolean, debug: boolean, policy: BuildPolicy, request: RequestId, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, debug, policy, request, onEvent })),
+	javaResolveLaunch: (module: string, test: boolean, debug: boolean, policy: BuildPolicy, request: RequestId, includeProvided: boolean, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, debug, policy, request, includeProvided, onEvent })),
 	/**
 	 *  Downloads the latest `vendor` JDK of Java `version` into `location` (default:
 	 *  [`jdk_download_location`]), streaming progress through `on_event`; cancellable
@@ -1468,6 +1478,7 @@ export const commands = {
 	formAnswers: FormAnswer[],
 } | null, IdeError>(__TAURI_INVOKE("lsp_resolve_command", { request, doc, server, command, answers })),
 	lspResolveCompletion: (doc: DocId, item: CompletionItem_Deserialize) => typedError<CompletionItem_Serialize, IdeError>(__TAURI_INVOKE("lsp_resolve_completion", { doc, item })),
+	lspResolveEnum: (request: RequestId, doc: DocId, server: ServerId, query: EnumQuery) => typedError<FormEnumEntry[], IdeError>(__TAURI_INVOKE("lsp_resolve_enum", { request, doc, server, query })),
 	lspRestart: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart", { server })),
 	/**  Restarts the language servers named `name` in every open project (after a tool update). */
 	lspRestartNamed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart_named", { name })),
@@ -4278,6 +4289,11 @@ export type AgentLimit = {
 	resetsMs: number | null,
 };
 
+/**  Payload delivered to `agent-limits-changed` event subscribers (API 1.24). */
+export type AgentLimitsChangedEvent = {
+	provider: string,
+};
+
 /**  Output and completion of an interactive sign-in PTY started by the IDE. */
 export type AgentLoginEvent = { type: "output"; data: string } | { type: "exited"; code: number | null };
 
@@ -6083,6 +6099,10 @@ export type AppearanceSettings_Deserialize = {
 	compactMode?: boolean,
 	/**  IDEA "Use smaller indents in trees": tool window trees indent less per level. */
 	smallTreeIndents?: boolean,
+	/**  Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling. */
+	treeStickyScroll?: boolean,
+	/**  Most folders the sticky stack holds (1-20). */
+	treeStickyScrollMaxRows?: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling?: boolean,
 	fullPathInTitle?: boolean,
@@ -6173,6 +6193,10 @@ export type AppearanceSettings_Serialize = {
 	compactMode: boolean,
 	/**  IDEA "Use smaller indents in trees": tool window trees indent less per level. */
 	smallTreeIndents: boolean,
+	/**  Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling. */
+	treeStickyScroll: boolean,
+	/**  Most folders the sticky stack holds (1-20). */
+	treeStickyScrollMaxRows: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling: boolean,
 	fullPathInTitle: boolean,
@@ -8950,7 +8974,8 @@ export type DbTablePage = {
 export type DbTableSize = {
 	name: string,
 	dataBytes: number,
-	indexBytes: number,
+	/**  Some MySQL-compatible engines report NULL for INDEX_LENGTH. */
+	indexBytes: number | null,
 	totalBytes: number,
 };
 
@@ -10472,6 +10497,13 @@ export type EncodingSettings_Serialize = {
 
 export type EntryKind = "file" | "dir" | "symlink";
 
+/**  The entries a `lazyEnum` form field offers for `query` (`interactive/listEnum`). */
+export type EnumQuery = {
+	source: string,
+	config?: string | null,
+	query: string,
+};
+
 /**  What Reload Environment changed. */
 export type EnvReloaded = {
 	/**  Names of the variables new child processes now get differently (added, changed or removed). */
@@ -10529,7 +10561,12 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
  *  A Java debug session redefined classes through HotSwap (API 1.23):
  *  JSON `{session, config, classes, error}` (`Event::Other`).
  */
-"java-classes-redefined" | "scheduled" | 
+"java-classes-redefined" | 
+/**
+ *  An agent provider's cached usage limits changed or were cleared (API 1.24):
+ *  JSON `{provider}` (`Event::Other`, requires `agents.limits`).
+ */
+"agent-limits-changed" | "scheduled" | 
 /**  A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing. */
 "timer";
 
@@ -11150,19 +11187,36 @@ export type FontFamily = {
 	monospaced: boolean,
 };
 
-/**  The string form supported by gopls's experimental interactive command protocol. */
+/**
+ *  An answer of gopls's experimental interactive command protocol. Every input type the
+ *  client supports (string, enum, lazyEnum, file) answers with a string: text as typed,
+ *  an entry's `value` or a document URI.
+ */
 export type FormAnswer = {
 	id: string,
 	value: string,
 };
 
+/**  One option of an `enum` form field, or of a `lazyEnum`'s `interactive/listEnum` response. */
+export type FormEnumEntry = {
+	value: string,
+	description: string,
+};
+
 export type FormField = {
 	id: string,
 	description: string,
+	type: FormFieldType,
 	required: boolean,
 	default?: string | null,
 	error?: string | null,
 };
+
+/**
+ *  The input kind of an interactive form field (gopls's experimental protocol). Only the
+ *  kinds the client renders are parsed; anything else stays unsupported.
+ */
+export type FormFieldType = { kind: "string" } | { kind: "enum"; entries: FormEnumEntry[] } | { kind: "lazyEnum"; source: string; config?: string | null } | { kind: "file"; existence: number; type: number; filters?: string[] };
 
 export type FormatOptions = {
 	tabSize: number,
@@ -12043,6 +12097,11 @@ export type HttpExchange_Deserialize = {
 	 *  or when reading history written before scripts existed.
 	 */
 	script?: HttpScriptResult | null,
+	/**
+	 *  Pre-request script logs. Absent when the request had no pre-request script,
+	 *  or when reading history written before the field existed.
+	 */
+	preScript?: HttpPreScriptResult | null,
 };
 
 /**  One request with its outcome. */
@@ -12055,6 +12114,11 @@ export type HttpExchange_Serialize = {
 	 *  or when reading history written before scripts existed.
 	 */
 	script?: HttpScriptResult | null,
+	/**
+	 *  Pre-request script logs. Absent when the request had no pre-request script,
+	 *  or when reading history written before the field existed.
+	 */
+	preScript?: HttpPreScriptResult | null,
 };
 
 export type HttpHistoryEntry = {
@@ -12072,6 +12136,14 @@ export type HttpHistoryEntry = {
 	error: string | null,
 };
 
+/**
+ *  Logs from the pre-request scripts of one request. No tests and no error:
+ *  a script error prevents the request from being sent.
+ */
+export type HttpPreScriptResult = {
+	logs: string[],
+};
+
 /**  One request of a file, as shown by the gutter and the Run All list. */
 export type HttpRequestBlock = {
 	/**  0-based index among the file's requests. */
@@ -12085,6 +12157,8 @@ export type HttpRequestBlock = {
 	/**  First and last line (0-based, inclusive) of the block, separator excluded. */
 	startLine: number,
 	endLine: number,
+	/**  `"request"` or `"run"`. */
+	kind: string,
 };
 
 export type HttpResponse = {
@@ -13643,7 +13717,7 @@ export type LanguagesSettings_Deserialize = {
 	pluginFormatters?: { [key in string]: string },
 	python?: PythonSettings,
 	node?: NodeSettings,
-	php?: PhpSettings,
+	php?: PhpSettings_Deserialize,
 	rust?: RustSettings,
 	go?: GoSettings,
 	typescript?: TypeScriptSettings_Deserialize,
@@ -13670,7 +13744,7 @@ export type LanguagesSettings_Serialize = {
 	pluginFormatters: { [key in string]: string },
 	python: PythonSettings,
 	node: NodeSettings,
-	php: PhpSettings,
+	php: PhpSettings_Serialize,
 	rust: RustSettings,
 	go: GoSettings,
 	typescript: TypeScriptSettings_Serialize,
@@ -14102,6 +14176,8 @@ export type LogcatLine = {
 export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" | 
 /**  An import or classpath update may have changed inheritance search results. */
 "inheritance" | 
+/**  A Java import completed. The resolved libraries may have changed. */
+"javaClasspath" | 
 /**  The Dart server published a document's Flutter outline. */
 "flutterOutline" | 
 /**  Spring bean markers of open documents may have changed. */
@@ -15201,6 +15277,8 @@ export type NewAgentTask_Deserialize = {
 	 *  restart, and the agent keeps no session history of its own for it.
 	 */
 	ephemeral?: boolean,
+	/**  Restrict this ephemeral task to rewriting a draft with a verified model and read-only mode. */
+	promptOptimization?: boolean,
 	/**  Starts a swarm: the task becomes its coordinator. */
 	swarm?: boolean,
 };
@@ -15233,6 +15311,8 @@ export type NewAgentTask_Serialize = {
 	 *  restart, and the agent keeps no session history of its own for it.
 	 */
 	ephemeral: boolean,
+	/**  Restrict this ephemeral task to rewriting a draft with a verified model and read-only mode. */
+	promptOptimization?: boolean,
 	/**  Starts a swarm: the task becomes its coordinator. */
 	swarm?: boolean,
 };
@@ -15526,8 +15606,8 @@ export type PatchSource =
 { from: "staging"; entries: StagingPatchEntry[]; reverse: boolean } | 
 /**  Changes made by these commits (oldest first). */
 { from: "commits"; commits: string[]; reverse: boolean } | 
-/**  Selected files between two revisions, including both paths of a rename. */
-{ from: "revisions"; before: string; after: string; paths: string[] };
+/**  Selected files between revisions. A null endpoint denotes the working tree. */
+{ from: "revisions"; before: string | null; after: string | null; paths: string[] };
 
 export type PatchTarget = "project" | "repository";
 
@@ -15551,6 +15631,12 @@ export type PendingLimitRemoval = {
 	cpus: boolean,
 	memory: boolean,
 };
+
+/**
+ *  The formatter of PHP files. `Auto`: PHP-CS-Fixer when the project has its configuration, else
+ *  Laravel Pint when it has `pint.json`, else the language server.
+ */
+export type PhpFormatterChoice = "auto" | "phpCsFixer" | "pint" | "languageServer";
 
 /**  A PHP version and where it comes from. */
 export type PhpLanguageLevel = {
@@ -15583,7 +15669,9 @@ export type PhpLevelSource =
 /**  The lowest version `require.php` of `composer.json` allows. */
 "require";
 
-export type PhpSettings = {
+export type PhpSettings = PhpSettings_Serialize | PhpSettings_Deserialize;
+
+export type PhpSettings_Deserialize = {
 	/**  `php` CLI executable; empty = the one on `PATH`. */
 	interpreter?: string,
 	/**  Run PHP/Composer or Node/package-manager commands in this target; empty = project default, `local` = local. */
@@ -15609,6 +15697,48 @@ export type PhpSettings = {
 	 *  `~/`, or relative to the project.
 	 */
 	phpstanConfig?: string,
+	/**
+	 *  Laravel Pint configuration file for Reformat Code; empty = the `pint.json` beside the
+	 *  `vendor` folder of `vendor/bin/pint`. Absolute, `~/`, or relative to the project.
+	 */
+	pintConfig?: string,
+	/**  What Reformat Code formats PHP files with. */
+	formatter?: PhpFormatterChoice,
+};
+
+export type PhpSettings_Serialize = {
+	/**  `php` CLI executable; empty = the one on `PATH`. */
+	interpreter: string,
+	/**  Run PHP/Composer or Node/package-manager commands in this target; empty = project default, `local` = local. */
+	runTarget: string,
+	/**
+	 *  PHP version the language server checks the code against (`7.4`); empty = from
+	 *  `composer.json` (`config.platform.php`, else the lowest version `require.php` allows).
+	 */
+	languageLevel: string,
+	/**
+	 *  Folders outside the project whose code the language server indexes too (a platform a
+	 *  module extends); absolute, `~/`, or relative to the project.
+	 */
+	includePaths: string[],
+	/**
+	 *  Intelephense stub sets loaded on top of its defaults and the `ext-*` entries of
+	 *  `composer.json` (`wordpress`).
+	 */
+	stubs: string[],
+	/**
+	 *  PHPStan configuration file for checking saved files; empty = the `phpstan.neon`,
+	 *  `phpstan.neon.dist` or `phpstan.dist.neon` PHPStan finds in the project root. Absolute,
+	 *  `~/`, or relative to the project.
+	 */
+	phpstanConfig: string,
+	/**
+	 *  Laravel Pint configuration file for Reformat Code; empty = the `pint.json` beside the
+	 *  `vendor` folder of `vendor/bin/pint`. Absolute, `~/`, or relative to the project.
+	 */
+	pintConfig: string,
+	/**  What Reformat Code formats PHP files with. */
+	formatter: PhpFormatterChoice,
 };
 
 /**  A PHP interpreter's version and the Xdebug it loads. */
@@ -17947,6 +18077,17 @@ export type RunStarted = {
 };
 
 /**
+ *  One request a `run` expands to. `file` is the file that contains the request.
+ *  `overrides` are closest-to-the-user first: an outer `(@…)` wins over an inner one.
+ */
+export type RunStep = {
+	file: IpcPath,
+	text: string,
+	index: number,
+	overrides: ([string, string])[],
+};
+
+/**
  *  Build, Execution, Deployment › Run Targets: run configurations on another machine
  *  or in a container.
  */
@@ -19031,6 +19172,8 @@ export type StackFrame_Deserialize = {
 	missingSource?: string | null,
 	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */
 	module?: string | null,
+	/**  The adapter supplied this file through DAP `source`. Open it read-only. */
+	adapterSource?: boolean,
 	/**  `path` is C# ILSpy decompiled from `module` (a read-only cache file). */
 	decompiled?: boolean,
 };
@@ -19054,6 +19197,8 @@ export type StackFrame_Serialize = {
 	missingSource?: string | null,
 	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */
 	module?: string | null,
+	/**  The adapter supplied this file through DAP `source`. Open it read-only. */
+	adapterSource?: boolean,
 	/**  `path` is C# ILSpy decompiled from `module` (a read-only cache file). */
 	decompiled?: boolean,
 };
@@ -20092,7 +20237,7 @@ export type TextAttributesOverride_Deserialize = {
 	background?: string | null,
 	bold?: boolean | null,
 	italic?: boolean | null,
-	/**  `underline` | `wave` | `strikeout` | `none`. */
+	/**  `underline` | `boldUnderline` | `boldDotted` | `wave` | `strikeout` | `none`. */
 	effect?: string | null,
 	effectColor?: string | null,
 	/**  IDEA's `ERROR_STRIPE_COLOR`: the diff overview-lane marker of a change type. */
@@ -20105,7 +20250,7 @@ export type TextAttributesOverride_Serialize = {
 	background?: string | null,
 	bold?: boolean | null,
 	italic?: boolean | null,
-	/**  `underline` | `wave` | `strikeout` | `none`. */
+	/**  `underline` | `boldUnderline` | `boldDotted` | `wave` | `strikeout` | `none`. */
 	effect?: string | null,
 	effectColor?: string | null,
 	/**  IDEA's `ERROR_STRIPE_COLOR`: the diff overview-lane marker of a change type. */
@@ -20537,7 +20682,7 @@ compileErrors: boolean };
 export type UnityPackage = 
 /**  Also when the project takes it from a folder, a fork or an untagged revision. */
 "installed" | "missing" | 
-/**  Added from a tag older than the version the IDE needs. */
+/**  Added from a tag older than the version the IDE offers. */
 "outdated" | 
 /**  The manifest is missing or invalid. */
 "unreadable";
@@ -21053,7 +21198,9 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
 	ok: boolean,
 } } | 
 /**  A Java debug session redefined classes through HotSwap (API 1.23). */
-{ kind: "javaClassesRedefined"; value: JavaClassesRedefined } | { kind: "scheduled" } | 
+{ kind: "javaClassesRedefined"; value: JavaClassesRedefined } | 
+/**  An agent provider's cached usage limits changed or were cleared (API 1.24). */
+{ kind: "agentLimitsChanged"; value: AgentLimitsChangedEvent } | { kind: "scheduled" } | 
 /**  A timer this plugin set with `events.schedule` fired (API 1.21): its id. */
 { kind: "timer"; value: string };
 

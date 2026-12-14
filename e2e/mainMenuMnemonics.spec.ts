@@ -76,15 +76,24 @@ for (const theme of ["light", "dark"]) {
       }));
     });
     await page.setViewportSize({ width: 650, height: 600 });
-    await expect(page.getByRole("button", { name: "Main Menu", exact: true })).toBeVisible();
-    await editor.locator(".cm-content").click();
-    await page.keyboard.press("Alt+e");
-    await expect(page.getByRole("menu", { name: "Edit", exact: true })).toBeVisible();
-    await testInfo.attach("03-collapsed-edit-open", { body: await page.screenshot(), contentType: "image/png" });
-    await page.keyboard.press("ArrowRight");
-    await expect(page.getByRole("menu", { name: "View", exact: true })).toBeVisible();
+    const overflow = titles.getByRole("menuitem", { name: "Main Menu", exact: true });
+    await expect(overflow).toBeVisible();
+    await expect(titles.getByRole("menuitem", { name: "File", exact: true })).toBeVisible();
+    await expect(titles.getByRole("menuitem", { name: "Help", exact: true })).toHaveCount(0);
+    await overflow.click();
+    const hidden = page.getByRole("menu", { name: "Main Menu", exact: true });
+    await expect(hidden.getByRole("menuitem", { name: "Help" })).toBeVisible();
+    await expect(hidden.getByRole("menuitem", { name: "File" })).toHaveCount(0);
+    await testInfo.attach("03-overflow", { body: await page.screenshot(), contentType: "image/png" });
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
+    await editor.locator(".cm-content").click();
+    await page.keyboard.press("Alt+h");
+    await expect(page.getByRole("menu", { name: "Help", exact: true })).toBeVisible();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByRole("menu", { name: "File", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(titles.getByRole("menuitem", { name: "File", exact: true })).toBeFocused();
+    await page.keyboard.press("Escape");
     await expect(editor.locator(".cm-content")).toBeFocused();
 
     await page.evaluate(async () => {

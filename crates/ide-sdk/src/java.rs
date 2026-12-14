@@ -553,6 +553,16 @@ pub fn configure_jdtls(
         if let Some(libs) = cfg.settings.as_ref().and_then(|s| s.pointer("/java/project/referencedLibraries")) {
             key.push_str(&format!("-libs-{}", text_key(&libs.to_string())));
         }
+        // Buildship can read the persisted Java home before applying new Gradle preferences.
+        if let Some(home) = cfg
+            .settings
+            .as_ref()
+            .and_then(|s| s.pointer("/java/import/gradle/java/home"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            key.push_str(&format!("-gradle-jvm-{}", text_key(home)));
+        }
         let dir = data_dir.join("lsp").join("jdtls").join(key);
         cfg.args.extend(["-data".to_owned(), dir.to_string_lossy().into_owned()]);
     }
@@ -883,6 +893,60 @@ mod tests {
         // /var→/private/var, Windows 8.3 short names).
         let home = dunce::canonicalize(home).unwrap();
         Jdk { major, home }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gradle_import_workspace_follows_the_effective_jvm() {
+        use ide_core::settings::{GradleDistribution, Settings};
+
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path();
+        std::fs::write(root.join("build.gradle"), "plugins { id 'java' }").unwrap();
+        let eight = test_jdk(root, 8, "jdk8");
+        let latest = test_jdk(root, 25, "jdk25");
+        let link = root.join("gradle");
+        let switch = |version: &str| {
+            let home = root.join(format!("gradle-{version}"));
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            std::fs::create_dir_all(home.join("lib")).unwrap();
+            std::fs::write(home.join("bin/gradle"), "").unwrap();
+            std::fs::write(home.join(format!("lib/gradle-launcher-{version}.jar")), "").unwrap();
+            if link.exists() {
+                std::fs::remove_file(&link).unwrap();
+            }
+            std::os::unix::fs::symlink(home, &link).unwrap();
+        };
+        let workspace = |jdk: &Jdk, override_jvm: Option<&Jdk>, custom: bool| {
+            let mut cfg: LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+            if custom {
+                cfg.args = vec!["-data".into(), "/custom".into()];
+            }
+            let mut settings = Settings::default();
+            settings.languages.java.jdk = jdk.home.display().to_string();
+            let gradle = &mut settings.languages.java.gradle;
+            gradle.distribution = GradleDistribution::Local;
+            gradle.home = link.display().to_string();
+            if let Some(jvm) = override_jvm {
+                gradle.jvm = jvm.home.display().to_string();
+            }
+            crate::apply::configure_gradle_runtime(&mut cfg, root, root, &settings);
+            assert_eq!(
+                cfg.settings.as_ref().unwrap()["java"]["import"]["gradle"]["java"]["home"],
+                json!(override_jvm.unwrap_or(jdk).home)
+            );
+            configure_jdtls(&mut cfg, root, root, &[], Some(jdk), None, 25, &[], None);
+            cfg.args.windows(2).find(|a| a[0] == "-data").unwrap()[1].clone()
+        };
+
+        switch("8.14.7");
+        let old = workspace(&eight, None, false);
+        switch("9.9.4");
+        let new = workspace(&latest, None, false);
+        assert_ne!(old, new, "Buildship retains the previous Java home in the workspace");
+        assert_eq!(new, workspace(&latest, None, false));
+        assert_eq!(new, workspace(&eight, Some(&latest), false));
+        assert_eq!(workspace(&latest, None, true), "/custom");
     }
 
     #[test]

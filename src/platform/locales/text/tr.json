@@ -2528,7 +2528,7 @@
   "Alignment": "Hizalama",
   "Align key-value pairs": "Anahtar-değer çiftlerini hizala",
   "Align consecutive assignments": "Ardışık atamaları hizala",
-  "Lines up => in multi-line arrays and = in consecutive assignments after the language server or PHP-CS-Fixer formats the file; for a selection, only its lines.": "Dil sunucusu veya PHP-CS-Fixer dosyayı biçimlendirdikten sonra çok satırlı dizilerde =>, ardışık atamalarda ise = işaretlerini hizalar. Bir seçim yapıldığında yalnızca seçili satırları etkiler.",
+  "Lines up => in multi-line arrays and = in consecutive assignments after the language server, PHP-CS-Fixer or Laravel Pint formats the file; for a selection, only its lines.": "Dil sunucusu, PHP-CS-Fixer veya Laravel Pint dosyayı biçimlendirdikten sonra çok satırlı dizilerde =>, ardışık atamalarda ise = işaretlerini hizalar. Bir seçim yapıldığında yalnızca seçili satırları etkiler.",
   "Are you sure you want to delete {name}?": "{name} öğesini silmek istediğinizden emin misiniz?",
   "Every project inside a trusted location is trusted without asking, unless it is a restricted project.": "Güvenilir bir konumdaki tüm projelere, kısıtlı proje olmadıkları sürece onay istenmeden güvenilir.",
   "Restricted projects": "Kısıtlı projeler",

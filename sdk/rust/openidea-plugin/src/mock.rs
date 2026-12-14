@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+mod ipc;
+pub use ipc::MockIpcConnection;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
     pub level: NotificationLevel,
@@ -147,8 +150,7 @@ struct State {
     status_menus: BTreeMap<String, Vec<StatusMenuEntry>>,
     console_rules: Vec<ConsoleRule>,
     console_links: Vec<ConsoleLinkRule>,
-    ipc: BTreeMap<u64, VecDeque<u8>>,
-    next_ipc: u64,
+    ipc: ipc::Ipc,
     /// Open `fetch_stream` bodies, read in pieces of at most the asked size.
     streams: BTreeMap<u64, VecDeque<u8>>,
     next_stream: u64,
@@ -275,6 +277,8 @@ struct State {
     agent_forks: Vec<(String, String, String)>,
     /// Each `start_agent_task` call's task (API 1.21).
     agent_tasks: Vec<NewTask>,
+    /// Cached usage limits by provider id (API 1.24).
+    agent_limits: BTreeMap<String, Vec<AgentUsageLimit>>,
     log_tabs: Vec<MockLogTab>,
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
@@ -342,6 +346,7 @@ const ALL: &[&str] = &[
     "clipboard.read",
     "java.agent",
     "agents",
+    "agents.limits",
     "run.output",
     "code.semantics",
 ];
@@ -1036,6 +1041,20 @@ impl MockHost {
     pub fn agent_tasks(&self) -> Vec<NewTask> {
         self.state.borrow().agent_tasks.clone()
     }
+    /// Sets the cached usage-limit windows returned by `agent_usage_limits(provider)` (API 1.24).
+    /// Passing an empty list clears the provider's cached limits.
+    pub fn set_agent_usage_limits(&self, provider: &str, limits: Vec<AgentUsageLimit>) {
+        let mut s = self.state.borrow_mut();
+        if limits.is_empty() {
+            s.agent_limits.remove(provider);
+        } else {
+            s.agent_limits.insert(provider.into(), limits);
+        }
+    }
+    /// Clears cached usage-limit windows for `provider` (API 1.24).
+    pub fn clear_agent_usage_limits(&self, provider: &str) {
+        self.state.borrow_mut().agent_limits.remove(provider);
+    }
     /// Makes the language server `server` run and answer `method` with `result` (JSON).
     /// A server with no answer set is not running: requests to it are not-found.
     pub fn set_language_server_response(&self, server: &str, method: &str, result: &str) {
@@ -1253,6 +1272,7 @@ impl Drop for MockTaskRes {
 #[doc(hidden)]
 pub mod current {
     //! The host functions, backed by the installed mock.
+    pub use super::ipc::{ConnectionRes, ipc_close, ipc_connect, ipc_read, ipc_write};
     use super::*;
     use crate::host::{WebSocketBatch, WebSocketRequest};
 
@@ -1548,57 +1568,6 @@ pub mod current {
         let result = handler(arg);
         with(|s| s.command_depth -= 1);
         result
-    }
-    pub struct ConnectionRes {
-        id: u64,
-        owner: Rc<RefCell<State>>,
-    }
-    impl Drop for ConnectionRes {
-        fn drop(&mut self) {
-            self.owner.borrow_mut().ipc.remove(&self.id);
-        }
-    }
-    pub fn ipc_connect(name: &str) -> Result<ConnectionRes, Error> {
-        with(|s| {
-            let cap = format!("ipc:{name}");
-            let granted = s.capabilities.iter().any(|g| {
-                g == &cap
-                    || g.strip_prefix("ipc:").is_some_and(|pattern| {
-                        let Some((base, tail)) = pattern.rsplit_once('/') else { return false };
-                        let Some((parent, file)) = name.rsplit_once('/') else { return false };
-                        base == parent && tail.strip_suffix('*').is_some_and(|prefix| file.starts_with(prefix))
-                    })
-            });
-            if !granted {
-                return Err(Error::Denied(cap));
-            }
-            if s.ipc.len() >= 8 {
-                return Err(Error::Invalid("at most eight IPC connections".into()));
-            }
-            s.next_ipc += 1;
-            s.ipc.insert(s.next_ipc, VecDeque::new());
-            let owner = CURRENT.with(|c| c.borrow().as_ref().unwrap().clone());
-            Ok(ConnectionRes { id: s.next_ipc, owner })
-        })
-    }
-    pub fn ipc_write(c: &ConnectionRes, bytes: &[u8]) -> Result<(), Error> {
-        if bytes.len() > 1 << 20 {
-            return Err(Error::Invalid("at most 1 MiB".into()));
-        }
-        let mut s = c.owner.borrow_mut();
-        let data = s.ipc.get_mut(&c.id).ok_or_else(|| Error::NotFound("connection".into()))?;
-        data.extend(bytes);
-        Ok(())
-    }
-    pub fn ipc_read(c: &ConnectionRes, max: u32, _timeout: u32) -> Result<Vec<u8>, Error> {
-        let mut s = c.owner.borrow_mut();
-        let data = s.ipc.get_mut(&c.id).ok_or_else(|| Error::NotFound("connection".into()))?;
-        let count = data.len().min(max as usize).min(1 << 20);
-        Ok(data.drain(..count).collect())
-    }
-    pub fn ipc_close(c: &ConnectionRes) -> Result<(), Error> {
-        c.owner.borrow_mut().ipc.remove(&c.id);
-        Ok(())
     }
     pub fn remove_status_item(id: &str) {
         with(|s| s.status.remove(id));
@@ -2804,6 +2773,7 @@ pub mod current {
             let cap = match kind {
                 EventKind::ActionPerformed | EventKind::InputModeChanged => Some("events.input"),
                 EventKind::RunOutput => Some("run.output"),
+                EventKind::AgentLimitsChanged => Some("agents.limits"),
                 EventKind::Scheduled
                 | EventKind::RunStarted
                 | EventKind::RunExited
@@ -3757,6 +3727,16 @@ pub mod current {
             let id = format!("mock-agent-task-{}", s.agent_tasks.len());
             s.agent_tasks.push(task.clone());
             Ok(id)
+        })
+    }
+    pub fn agent_usage_limits(provider: &str) -> Result<Vec<AgentUsageLimit>, Error> {
+        with(|s| {
+            require(s, "agents.limits")?;
+            let provider = provider.trim();
+            if provider.is_empty() {
+                return Err(Error::Invalid("provider must not be empty".into()));
+            }
+            Ok(s.agent_limits.get(provider).cloned().unwrap_or_default())
         })
     }
 

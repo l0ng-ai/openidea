@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => ({
   revisions: vi.fn(),
   presentations: vi.fn(),
   openDiff: vi.fn(),
+  openTab: vi.fn(),
+  copy: vi.fn(),
+  createPatch: vi.fn(),
   openFile: vi.fn(),
   openTabs: vi.fn(),
   closeInput: vi.fn(),
@@ -18,6 +21,11 @@ vi.mock("../logChanges", async (original) => ({
   ...(await original<typeof import("../logChanges")>()),
   getFilesFromRevision: mocks.getFiles,
 }));
+vi.mock("@/platform/clipboard", async (original) => ({
+  ...(await original<typeof import("@/platform/clipboard")>()),
+  writeClipboardText: mocks.copy,
+}));
+vi.mock("../diffWindowSave", () => ({ saveDiffWindows: async () => {} }));
 vi.mock("../DiffWindow", () => ({ showDiffWindow: mocks.diffWindow }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
@@ -26,6 +34,7 @@ vi.mock("@/platform/ipc", async (original) => {
     isTauri: () => true,
     commands: {
       ...real.commands,
+      vcsCreatePatch: mocks.createPatch,
       vcsDiffWithWorktree: mocks.worktree,
       vcsDiffRevisions: mocks.revisions,
       vcsComparePaths: mocks.comparePaths,
@@ -40,7 +49,7 @@ vi.mock("@/ui", async (original) => ({
 }));
 vi.mock("../diffInput", async (original) => {
   const real = await original<typeof import("../diffInput")>();
-  return { ...real, openVcsDiff: mocks.openDiff };
+  return { ...real, openVcsDiff: mocks.openDiff, openDiff: mocks.openTab };
 });
 vi.mock("../DiffEditor", () => ({
   DiffEditor: ({ input }: { input: unknown }) => <div data-testid="diff">{JSON.stringify(input)}</div>,
@@ -52,6 +61,8 @@ vi.mock("@/workbench/contributions", async (original) => {
     maybeEditorService: () => ({ openFile: mocks.openFile, openTabs: mocks.openTabs, closeInput: mocks.closeInput }),
   };
 });
+import { ContextMenuHost } from "@/ui";
+import { VcsDialogHost } from "../dialogs";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
@@ -291,6 +302,104 @@ describe("CompareToolWindow", () => {
     expect(screen.queryByTestId("diff")).toBeNull();
     fireEvent.doubleClick(file);
     expect(mocks.openDiff).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/workspace/client/src/app.ts" }));
+  });
+
+  it("opens the right-clicked file with the comparison chain in the default viewer or an editor tab", async () => {
+    mocks.openTab.mockResolvedValue(undefined);
+    mocks.openDiff.mockResolvedValue(undefined);
+    render(
+      <>
+        <CompareToolWindow />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.mouseDown(await screen.findByText("app.ts"), { button: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "Swap Sides" }));
+    fireEvent.contextMenu(screen.getByText("new.ts"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Show Diff(?! in)/ }));
+    const data = mocks.openDiff.mock.calls[0]![0] as DiffData;
+    expect(data.path).toBe("/workspace/client/src/new.ts");
+    expect(data.left.type).toBe("worktree");
+    expect(data.chain).toHaveLength(3);
+    fireEvent.contextMenu(screen.getByText("new.ts"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Show Diff in a New Tab" }));
+    expect(mocks.openTab.mock.calls[0]![0]).toEqual(data);
+  });
+
+  it("opens and copies the clicked file using its own repository", async () => {
+    render(
+      <>
+        <CompareToolWindow />
+        <ContextMenuHost />
+      </>,
+    );
+    const file = await screen.findByText("app.ts");
+    fireEvent.contextMenu(file);
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Jump to Source/ }));
+    expect(mocks.openFile).toHaveBeenCalledWith("/workspace/client/src/app.ts", { focus: true });
+    fireEvent.contextMenu(file);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Path" }));
+    expect(mocks.copy).toHaveBeenLastCalledWith("/workspace/client/src/app.ts");
+    fireEvent.contextMenu(file);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy File Name" }));
+    expect(mocks.copy).toHaveBeenLastCalledWith("app.ts");
+  });
+
+  it("offers Get but disables Jump to Source for a deleted file", async () => {
+    mocks.getFiles.mockResolvedValue(true);
+    render(
+      <>
+        <CompareToolWindow />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.contextMenu(await screen.findByText("old.ts"));
+    expect(screen.getByRole("menuitem", { name: /^Jump to Source/ })).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Get" }));
+    const path = "/workspace/client/src/old.ts";
+    expect(mocks.getFiles).toHaveBeenCalledWith([{ path, from: { path, rev: "main" } }]);
+    await waitFor(() => expect(mocks.worktree).toHaveBeenCalledTimes(2));
+  });
+
+  it.each([
+    { two: false, swap: false, before: "main", after: null },
+    { two: false, swap: true, before: null, after: "main" },
+    { two: true, swap: false, before: "next", after: "main" },
+  ])("exports a rename between $before and $after with both paths", async ({ two, swap, before, after }) => {
+    const result = { status: "ok", data: [{ ...modified, kind: "renamed", oldPath: "src/prev.ts" }] };
+    mocks.revisions.mockResolvedValue(result);
+    mocks.worktree.mockResolvedValue(result);
+    mocks.createPatch.mockResolvedValue({ status: "ok", data: "" });
+    useCompareTool
+      .getState()
+      .show(from, two ? { rev: "next", label: "next" } : null, undefined, undefined, "/workspace/client");
+    render(
+      <>
+        <CompareToolWindow />
+        <ContextMenuHost />
+        <VcsDialogHost />
+      </>,
+    );
+    const file = await screen.findByText("app.ts");
+    if (swap) fireEvent.click(screen.getByRole("button", { name: "Swap Sides" }));
+    fireEvent.contextMenu(file);
+    if (two) expect(screen.queryByRole("menuitem", { name: "Get" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Create Patch…" }));
+    if (two) fireEvent.click(screen.getByRole("checkbox", { name: "Reverse patch" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() =>
+      expect(mocks.createPatch).toHaveBeenCalledWith(
+        "/workspace/client",
+        {
+          from: "revisions",
+          before,
+          after,
+          paths: ["src/app.ts", "src/prev.ts"],
+        },
+        "/workspace/client",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });
 
   it("gets the selected file from the compared revision and reloads the list", async () => {

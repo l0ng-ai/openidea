@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import type { AgentTask } from "@/bindings";
 import { automatedTaskVisible, latestAutomatedTaskIds, useAutomations } from "./automationsModel";
 import { groupMembers, pinnedMembers, statusGroups } from "./organize";
-import { useAgents } from "./storeState";
+import { useAgents, useListedTasks } from "./storeState";
 import { swarmListTasks, useSwarms } from "./swarm";
 import { matchTask } from "./taskSearch";
 
@@ -25,7 +25,7 @@ function membersByCoordinator(tasks: Iterable<AgentTask>) {
 
 /** Common task sections for the desktop tree and the phone list. */
 export function useTaskList(query: string) {
-  const taskRecords = useAgents((s) => s.tasks);
+  const taskRecords = useListedTasks();
   const swarms = useSwarms((s) => s.swarms);
   const tasks = useMemo(() => swarmListTasks(taskRecords, swarms), [taskRecords, swarms]);
   const unread = useAgents((s) => s.unread);

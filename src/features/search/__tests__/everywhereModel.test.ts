@@ -441,7 +441,7 @@ describe("topResultSettled", () => {
   });
 
   it("with mixing waits for every source but a text search the top row already beats", () => {
-    const strong = {
+    const strong: SectionState = {
       items: [fileItem({ path: "/p/upgrade.py", relPath: "upgrade.py", indices: [] })],
       hasMore: false,
       loading: false,

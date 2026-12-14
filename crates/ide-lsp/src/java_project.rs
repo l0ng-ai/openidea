@@ -32,6 +32,82 @@ pub struct ServerClasspath {
 }
 
 impl LspManager {
+    pub fn java_classpath_revision(&self) -> u64 {
+        self.java_classpath_revision.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn refresh_java_libraries(&self, server: &Server) {
+        self.java_classpath_revision.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.sink().emit(ide_core::IdeEvent::LspRefresh {
+            server: server.id,
+            kind: ide_core::event::LspRefreshKind::JavaClasspath,
+        });
+    }
+
+    /// Takes the test classpaths (including main) of modules already imported by a running
+    /// Java server. External Libraries must never start a server or wait for an import.
+    pub async fn imported_java_libraries(
+        &self,
+        modules: Vec<PathBuf>,
+        cancel: &CancellationToken,
+    ) -> HashMap<PathBuf, Vec<PathBuf>> {
+        use futures::StreamExt;
+        if modules.is_empty() || cancel.is_cancelled() {
+            return HashMap::new();
+        }
+        let servers = self.servers.lock().clone();
+        let ready: Vec<_> = servers
+            .into_iter()
+            .filter_map(|server| {
+                let run = server.running()?;
+                if !server.java_ready(run.generation) {
+                    return None;
+                }
+                let jdt = reports_import(&server);
+                if !(jdt || server.name == "java-analyzer" || is_java_analyzer(&binary(&server))) {
+                    return None;
+                }
+                Some((self.server_workspace_roots(&server), run, jdt))
+            })
+            .collect();
+        let mut result = HashMap::new();
+        let requests = modules.into_iter().filter_map(|module| {
+            let (_, run, jdt) = ready
+                .iter()
+                .filter_map(|(roots, run, jdt)| {
+                    let depth =
+                        roots.iter().filter(|root| module.starts_with(root)).map(|p| p.components().count()).max()?;
+                    Some((depth, run, *jdt))
+                })
+                .max_by_key(|(depth, _, _)| *depth)?;
+            let run = run.clone();
+            let cancel = cancel.clone();
+            Some(async move {
+                let (method, args) = if jdt {
+                    (
+                        "workspace/executeCommand",
+                        json!({"command": "java.project.getClasspaths", "arguments": crate::jdtls::classpath_arguments(&module, true)}),
+                    )
+                } else {
+                    (CLASSPATH, classpath_params(&module, true))
+                };
+                let reply = run.peer.request::<_, Value>(method, args, Some(cancel)).await.ok()?;
+                let cp = if jdt { crate::jdtls::parse_classpaths(&reply) } else { parse(&reply)?.classpath };
+                let jars = cp.class_paths.into_iter().chain(cp.module_paths).map(PathBuf::from).collect();
+                Some((module, jars))
+            })
+        });
+        let mut pending = futures::stream::iter(requests).buffer_unordered(4);
+        // The first JDT LS classpath can wait on build jobs even after ServiceReady.
+        // Share the regular classpath timeout across all modules.
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        while !cancel.is_cancelled() {
+            let Ok(Some(answer)) = tokio::time::timeout_at(deadline, pending.next()).await else { break };
+            result.extend(answer);
+        }
+        result
+    }
+
     /// Whether jdtls serves the Java files of `path`. Without it, launches build with the
     /// build tool and take the classpath from [`Self::java_server_classpath`] or the build model.
     pub fn java_served_by_jdtls(&self, path: &Path) -> bool {
@@ -332,10 +408,7 @@ impl LspManager {
             tracing::debug!(server = server.name, "Java server not ready; no classpath from it");
             return Ok(None);
         };
-        let params = json!({
-            "uri": crate::uri::path_to_uri_string(path),
-            "scope": if test { "test" } else { "runtime" },
-        });
+        let params = classpath_params(path, test);
         let request = run.peer.request::<Value, Value>(CLASSPATH, params, Some(cancel.clone()));
         match tokio::time::timeout(REQUEST_TIMEOUT, request).await {
             Ok(Ok(v)) => Ok(parse(&v)),
@@ -407,6 +480,10 @@ fn disk_class_params(path: &Path, name: &str) -> Value {
     }
 }
 
+fn classpath_params(path: &Path, test: bool) -> Value {
+    json!({"uri": uri::path_to_uri_string(path), "scope": if test { "test" } else { "runtime" }})
+}
+
 /// `None` for a `null` answer (the server has no module for the path).
 fn parse(v: &Value) -> Option<ServerClasspath> {
     if v.is_null() {
@@ -433,8 +510,8 @@ fn binary(server: &Server) -> PathBuf {
     server.resolved_binary.read().clone().unwrap_or_else(|| server.effective_config().command.into())
 }
 
-/// Whether the server tells when it imported the project. java-analyzer, which a user may
-/// configure under jdtls' name, does not.
+/// Whether the server reports import via JDT LS status events. java-analyzer, which a
+/// user may configure under jdtls' name, uses a progress token instead.
 pub(crate) fn reports_import(server: &Server) -> bool {
     server.name == JDTLS && !is_java_analyzer(&binary(server))
 }
