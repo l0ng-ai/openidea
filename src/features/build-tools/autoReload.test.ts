@@ -231,16 +231,13 @@ describe("a member changed outside the IDE during an automatic reload", () => {
   });
 
   it("does not start sbt from the follow-up", async () => {
-    const sbt = vi.fn(() => new Promise(() => {}));
-    const ipc = await import("@/platform/ipc");
-    (ipc.commands as unknown as { sbtSync: unknown }).sbtSync = sbt;
     mocks.model.mockResolvedValue({
       ...stale(["/ws/b"]),
       sbt: [{ stale: true, syncedAt: 1, dir: "/ws/s" }],
     } as unknown as BuildModel);
     finishA(stale(["/ws/b"]));
     await vi.waitFor(() => expect(synced()).toEqual(["/ws/a", "/ws/b"]));
-    expect(sbt).not.toHaveBeenCalled();
+    expect(mocks.sbt).not.toHaveBeenCalled();
   });
 
   it("runs a member queued by hand first", async () => {
@@ -529,6 +526,20 @@ describe("a member changed outside the IDE during another Maven reload", () => {
     expect(synced()).toEqual([A]);
   });
 
+  it("does not restart Maven if Stop completed before the external model read", async () => {
+    const a = await reloadA("by hand");
+    const load = deferred<BuildModel>();
+    mocks.model.mockReturnValueOnce(load.promise);
+    noteExternalBuildChange();
+    const reading = loadModel();
+    cancelSync("maven");
+    a.reject(cancelled());
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    load.resolve(stale([B]));
+    await reading;
+    expect(synced()).toEqual([A]);
+  });
+
   it("does not hand a change seen by a stopped reload to the next one", async () => {
     const a = await reloadA("by hand");
     const load = deferred<BuildModel>();
@@ -570,7 +581,7 @@ describe("a member changed outside the IDE during another Maven reload", () => {
       expect(synced()).toEqual([A, B, C]);
     });
 
-    it("reloads a member again when the follow-up's model load returns after its own reload", async () => {
+    it("does not repeat a member reloaded while the follow-up was reading the model", async () => {
       const a = await reloadA(how);
       await external(stale([B]));
       const load = deferred<BuildModel>();
@@ -581,16 +592,17 @@ describe("a member changed outside the IDE during another Maven reload", () => {
       await settle();
       load.resolve(stale([B]));
       await settle();
-      expect(synced()).toEqual([A, B, B]);
+      expect(synced()).toEqual([A, B]);
     });
 
-    it("lets the follow-up's model load take a change noted while it is out", async () => {
+    it("keeps changes made after the follow-up started reading the model", async () => {
       const a = await reloadA(how);
       await external(stale([B]));
       const load = deferred<BuildModel>();
       // c's pom and a build.sbt change after the follow-up's load read the hashes.
       const sbtStale = { sbt: [{ stale: true, syncedAt: 1 }] } as unknown as BuildModel;
-      mocks.model.mockReturnValueOnce(load.promise).mockResolvedValue({ ...stale([B, C]), ...sbtStale });
+      mocks.model.mockReturnValueOnce(load.promise).mockResolvedValue({ ...stale([C]), ...sbtStale });
+      mocks.sbt.mockResolvedValue(stale([]));
       a.resolve(stale([B]));
       await settle();
       noteExternalBuildChange();
@@ -599,11 +611,11 @@ describe("a member changed outside the IDE during another Maven reload", () => {
       // The change's own load, after the debounce.
       await loadModel();
       await settle();
-      expect(synced()).toEqual([A, B]);
-      expect(mocks.sbt).not.toHaveBeenCalled();
+      expect(synced()).toEqual([A, B, C]);
+      expect(mocks.sbt).toHaveBeenCalledTimes(1);
     });
 
-    it("supersedes a Gradle sync ending after it, as the load after every sync does", async () => {
+    it("keeps the result of a concurrent Gradle sync", async () => {
       const a = await reloadA(how);
       await external(stale([B]));
       const gradle = deferred<BuildModel>();
@@ -615,10 +627,10 @@ describe("a member changed outside the IDE during another Maven reload", () => {
       gradle.resolve({ ...stale([]), gradle: [{ syncedAt: 2, syncError: null }] } as unknown as BuildModel);
       await gradleSync;
       await settle();
-      expect(useBuild.getState().model?.gradle?.[0]?.syncedAt).toBeUndefined();
+      expect(useBuild.getState().model?.gradle?.[0]?.syncedAt).toBe(2);
     });
 
-    it("drops the result of a failed Gradle sync ending after it, as the load after every sync does", async () => {
+    it("reports a concurrent Gradle sync failure", async () => {
       const a = await reloadA(how);
       await external(stale([B]));
       const gradle = deferred<BuildModel>();
@@ -632,8 +644,8 @@ describe("a member changed outside the IDE during another Maven reload", () => {
       gradle.resolve({ ...stale([]), gradle: [{ syncedAt: 2, syncError: "boom" }] } as unknown as BuildModel);
       await gradleSync;
       await settle();
-      expect(mocks.synced).not.toHaveBeenCalledWith("gradle", expect.anything());
-      expect(mocks.notify).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Gradle sync failed" }));
+      expect(mocks.synced).toHaveBeenCalledWith("gradle", false);
+      expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Gradle sync failed" }));
     });
   });
 });

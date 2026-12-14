@@ -752,7 +752,7 @@ it("keeps a Gradle link picked right after a Maven reload that saw an outside ch
 
 // With attached projects the model lists staleRoots, so the follow-up runs as after an automatic reload.
 it.each(["by hand", "automatically"] as const)(
-  "drops a Gradle link picked right after a Maven reload started %s with attached projects",
+  "keeps a Gradle link picked right after a Maven reload started %s with attached projects",
   async (how) => {
     const attached = (stale: boolean): BuildModel => ({
       ...model,
@@ -779,7 +779,7 @@ it.each(["by hand", "automatically"] as const)(
     });
     // The reload and its follow-up.
     expect(mocks.sync).toHaveBeenCalledTimes(2);
-    expect(mocks.link).not.toHaveBeenCalled();
+    expect(mocks.link).toHaveBeenCalledWith(["/p/first/settings.gradle"]);
   },
 );
 
