@@ -1125,6 +1125,13 @@ export function resolvedAttribute(
       : undefined;
   const vars = resolvedSchemeTokens(id, customs, redGreen, inherited, themeTokens);
   if (attr.language) {
+    // Match the PHP editor's language-scoped aliases before applying its own overrides.
+    if (attr.language === "PHP") {
+      for (const role of ["variable", "function-call"]) {
+        const color = vars.get(`--syn-php-${role}`);
+        if (color) vars.set(`--syn-${role}`, color);
+      }
+    }
     const scoped = overrideDeclarations(custom?.attributes, attr.language);
     for (const [key, value] of scoped) vars.set(key, value);
     if (attr.language === "Python")

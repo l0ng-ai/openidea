@@ -148,6 +148,10 @@ function previewVars(
   vars["--bg-editor"] = tokens.get("--bg-editor") ?? tokens.get("--bg-island") ?? "";
   for (const [key, value] of overrideDeclarations(o)) vars[key] = value;
   if (language) {
+    if (language === "PHP") {
+      vars["--syn-variable"] = "var(--syn-php-variable)";
+      vars["--syn-function-call"] = "var(--syn-php-function-call)";
+    }
     for (const [key, value] of overrideDeclarations(customs[id]?.attributes, language)) vars[key] = value;
     for (const [key, value] of overrideDeclarations(o, language)) vars[key] = value;
   }
