@@ -568,15 +568,10 @@ async fn fetch_user_defaults(peer: &Peer, args: &[String]) -> UserDefaults {
     UserDefaults::from_rpc_and_args(res.as_ref(), args)
 }
 
-/// The state a turn event reports when no client prompt owns it: an autonomous turn the
-/// agent started itself (a background task woke it), or its end.
-fn autonomous_state(event_type: &str, prompt_active: bool) -> Option<&'static str> {
-    if prompt_active {
-        return None;
-    }
+fn main_loop_state(event_type: &str) -> Option<&'static str> {
     match event_type {
         "assistant.turn_start" => Some("running"),
-        "assistant.idle" | "session.idle" => Some("idle"),
+        "assistant.idle" | "session.idle" | "session.error" | "session.autopilot_stopped" => Some("idle"),
         _ => None,
     }
 }
@@ -1497,7 +1492,10 @@ impl CopilotShim {
 
         if let Err(e) = self.call("session.send", send_req).await {
             self.finish_turn_files(&session_id);
-            self.state.lock().sessions.get_mut(&session_id).map(|s| s.prompt.take());
+            if let Some(entry) = self.state.lock().sessions.get_mut(&session_id) {
+                entry.prompt = None;
+                entry.main_busy = false;
+            }
             return Err(e);
         }
 
@@ -1532,6 +1530,8 @@ impl CopilotShim {
         let (has_turn, ended) = {
             let mut st = self.state.lock();
             match st.sessions.get_mut(session_id) {
+                // A background task can wake the main loop without a client prompt.
+                Some(entry) if entry.main_busy => (true, None),
                 Some(entry) if entry.prompt.is_none() => {
                     entry.early_cancel = Some(Instant::now());
                     (false, None)
@@ -1539,8 +1539,7 @@ impl CopilotShim {
                 // The agent is done with the turn and only its background work runs, which
                 // `session.idle` waits for: the turn ends now and that work keeps running
                 // (it shows as background tasks, stoppable one by one).
-                Some(entry) if !entry.main_busy => (false, entry.prompt.take()),
-                Some(_) => (true, None),
+                Some(entry) => (false, entry.prompt.take()),
                 None => (false, None),
             }
         };
@@ -1600,16 +1599,11 @@ impl CopilotShim {
         let (updates, done) = {
             let mut st = self.state.lock();
             let Some(entry) = st.sessions.get_mut(session_id) else { return };
-            if main_agent {
-                match event_type {
-                    "assistant.turn_start" => entry.main_busy = true,
-                    "assistant.idle" | "session.idle" | "session.error" => entry.main_busy = false,
-                    _ => {}
-                }
+            let state = main_agent.then(|| main_loop_state(event_type)).flatten();
+            if let Some(state) = state {
+                entry.main_busy = state == "running";
             }
-            // The agent started or ended a turn on its own after ours: the client has no
-            // prompt to answer for it, so this is what keeps the session shown as running.
-            let autonomous = main_agent.then(|| autonomous_state(event_type, entry.prompt.is_some())).flatten();
+            let autonomous = state.filter(|_| entry.prompt.is_none());
             let fallback_limit =
                 catalog_snapshot.as_deref().and_then(|models| entry.settings.active_context_tokens(models));
             let translated = entry.translator.translate(session_id, event, fallback_limit);

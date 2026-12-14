@@ -1437,6 +1437,197 @@ async fn http_list_and_run_require_confirmation() {
     assert!(result.get("request").is_none(), "{result}");
 }
 
+async fn answer_http_script(h: &Harness, allow: bool) {
+    let id = h.request().await;
+    let shown = h.shown("main");
+    assert!(
+        matches!(&shown[0].1, McpUiRequest::Confirm { subject, detail: Some(detail), .. }
+        if subject == "Pre-request script" && detail.contains("api.http")),
+        "{shown:?}"
+    );
+    h.events.lock().unwrap().clear();
+    h.host.mcp_requests.answer("main", id, allow, None).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_needs_approval_before_a_script_even_in_brave_mode() {
+    let h = Harness::new();
+    h.trust().await;
+    h.set("runWithoutConfirmation", json!(true));
+    h.host.mcp_requests.set_ready("main", true);
+    std::fs::write(h.root.join("api.http"), "< {% throw new Error('ran'); %}\nGET http://127.0.0.1:1/\n").unwrap();
+    let run = h.error("http_run_request", json!({"path": "api.http", "index": 0}));
+    tokio::pin!(run);
+    let error = tokio::select! {
+        result = &mut run => result,
+        () = answer_http_script(&h, false) => run.await,
+    };
+    assert!(error.contains("denied by the user"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_returns_pre_script_logs() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+    });
+    std::fs::write(h.root.join("api.http"), format!("< {{%\nclient.log(\"signed\");\n%}}\nGET http://{addr}/ok\n"))
+        .unwrap();
+    let run = h.json("http_run_request", json!({"path": "api.http", "index": 0}));
+    let allow = async {
+        answer_http_script(&h, true).await;
+        let id = h.request().await;
+        h.host.mcp_requests.answer("main", id, true, None).unwrap();
+    };
+    let (result, ()) = tokio::join!(run, allow);
+    assert_eq!(result["preScript"]["logs"], json!(["signed"]), "{result}");
+    assert!(result.get("script").is_none(), "{result}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_hides_script_errors_before_send_confirmation() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    std::fs::write(h.root.join("http-client.private.env.json"), r#"{"dev":{"token":"private-value"}}"#).unwrap();
+    std::fs::write(
+        h.root.join("api.http"),
+        r#"< {%
+client.log("secret");
+throw new Error(request.environment.get("token"));
+%}
+GET http://127.0.0.1:1/nope
+"#,
+    )
+    .unwrap();
+    h.events.lock().unwrap().clear();
+    let run = h.error("http_run_request", json!({"path": "api.http", "index": 0, "env": "dev"}));
+    let (error, ()) = tokio::join!(run, answer_http_script(&h, true));
+    assert_eq!(error, "Could not prepare the request with a pre-request script; run it in the IDE to see why");
+    assert!(h.shown("main").is_empty(), "{:?}", h.shown("main"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_list_includes_kind_run() {
+    let h = Harness::new();
+    // A `run` after the request line is body text. A new `###` starts the directive.
+    std::fs::write(h.root.join("api.http"), "### Health\nGET https://example.test/health\n\n###\nrun #login\n")
+        .unwrap();
+    let listed = h.json("http_list_requests", json!({"path": "api.http"})).await;
+    let requests = listed["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 2, "{listed}");
+    assert_eq!(requests[0]["kind"], "request");
+    assert_eq!(requests[1]["kind"], "run");
+    assert_eq!(requests[1]["method"], "RUN");
+    assert_eq!(requests[1]["url"], "#login");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_run_rejected_without_approval_opens_no_connections() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::fs::write(h.root.join("api.http"), format!("run ./auth.http\nGET http://{addr}/should-not-run\n")).unwrap();
+    h.events.lock().unwrap().clear();
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        h.error("http_run_request", json!({"path": "api.http", "index": 0})),
+    )
+    .await
+    .expect("run waited for confirmation");
+    assert!(
+        error.contains("run is not supported in the HTTP client tool; run the requests it points to one by one"),
+        "{error}"
+    );
+    assert!(h.shown("main").is_empty(), "{:?}", h.shown("main"));
+    let accepted = tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
+    assert!(accepted.is_err(), "run entry opened a connection");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_hides_script_values_in_preparation_errors() {
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::write(h.root.join("api.http"), "< {% request.variables.set('path', '/secret'); %}\nGET {{path}}\n")
+        .unwrap();
+    h.host.mcp_requests.set_ready("main", true);
+    let run = h.error("http_run_request", json!({"path": "api.http", "index": 0}));
+    let (error, ()) = tokio::join!(run, answer_http_script(&h, true));
+    assert_eq!(error, "Could not prepare the request with a pre-request script; run it in the IDE to see why");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_masks_only_the_selected_scripted_entry() {
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::write(
+        h.root.join("api.http"),
+        r#"import ./auth.http
+###
+run ./auth.http
+###
+GET /plain
+###
+< {% request.variables.set("path", "/secret"); %}
+GET {{path}}
+###
+< {% client.log("secret"); %}
+POST https://example.test/
+
+< ./missing.txt
+"#,
+    )
+    .unwrap();
+    let masked = "Could not prepare the request with a pre-request script; run it in the IDE to see why";
+    h.host.mcp_requests.set_ready("main", true);
+    for index in [2, 3] {
+        let run = h.error("http_run_request", json!({"path": "api.http", "index": index}));
+        let (error, ()) = tokio::join!(run, answer_http_script(&h, true));
+        assert_eq!(error, masked);
+    }
+    let plain = h.error("http_run_request", json!({"path": "api.http", "index": 1})).await;
+    assert_ne!(plain, masked);
+    assert!(h.shown("main").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_rejected_does_not_apply_pre_globals() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::fs::write(
+        h.root.join("api.http"),
+        format!("< {{%\nclient.global.set(\"nonce\", \"new\");\nclient.log(\"ran\");\n%}}\nGET http://{addr}/x\n"),
+    )
+    .unwrap();
+    let denied = h.error("http_run_request", json!({"path": "api.http", "index": 0}));
+    h.set("runWithoutConfirmation", json!(true));
+    let deny = async {
+        answer_http_script(&h, true).await;
+        let id = h.request().await;
+        h.host.mcp_requests.answer("main", id, false, None).unwrap();
+    };
+    let (error, ()) = tokio::join!(denied, deny);
+    assert!(error.contains("denied by the user"), "{error}");
+    let globals = h.host.project("main").unwrap().http_globals.lock().clone();
+    assert!(!globals.contains_key("nonce"), "{globals:?}");
+    let accepted = tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
+    assert!(accepted.is_err(), "rejected request connected");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn call_hierarchy_is_listed_for_untrusted_projects() {
     let h = Harness::new();

@@ -498,6 +498,7 @@ pub struct LspManager {
     razor: razor::State,
     /// Source archives attached via `java-analyzer/attachSources`, replayed after a server restart.
     attached_java_sources: Mutex<HashMap<PathBuf, PathBuf>>,
+    java_classpath_revision: std::sync::atomic::AtomicU64,
     /// Called on a blocking worker when replayed Java source attachments rewrote stubs on disk.
     java_sources_replayed_hook: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -840,6 +841,7 @@ impl LspManager {
             notebooks: Mutex::new(HashMap::new()),
             razor: razor::State::default(),
             attached_java_sources: Mutex::new(HashMap::new()),
+            java_classpath_revision: Default::default(),
             java_sources_replayed_hook: RwLock::new(None),
         })
     }
@@ -1838,7 +1840,8 @@ impl LspManager {
             arduino::configure_client_capabilities(&mut params["capabilities"]);
         }
         if server.name == "gopls" {
-            params["capabilities"]["experimental"]["interactiveResolve"] = json!({ "inputTypes": ["string"] });
+            params["capabilities"]["experimental"]["interactiveResolve"] =
+                json!({ "inputTypes": ["string", "enum", "lazyEnum", "file"] });
         }
         if server.name == "csharp-ls" {
             params["capabilities"]["experimental"]["csharp"]["metadataUris"] = json!(true);
@@ -4010,6 +4013,43 @@ impl LspManager {
             .ok_or_else(|| IdeError::unavailable(format!("no language server provides command `{name}`")))
     }
 
+    /// The entries a lazyEnum form field offers for `query` (`interactive/listEnum`), on the
+    /// interactive server of `doc`. An empty list when the server does not do interactive resolution.
+    pub async fn resolve_enum(
+        &self,
+        doc: DocId,
+        server: ide_core::ServerId,
+        query: EnumQuery,
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<FormEnumEntry>> {
+        let interactive = {
+            let servers = match self.snapshot(doc) {
+                Ok(snap) => snap.servers,
+                Err(_) => self.servers.lock().clone(),
+            };
+            servers.iter().find(|s| s.id == server).and_then(|s| s.running()).is_some_and(|run| {
+                run.caps
+                    .read()
+                    .raw
+                    .pointer("/experimental/interactiveResolveProvider/kinds")
+                    .and_then(Value::as_array)
+                    .is_some_and(|k| k.iter().any(|v| v == "command"))
+            })
+        };
+        if !interactive {
+            return Ok(Vec::new());
+        }
+        let snap = self.snapshot(doc)?;
+        let t = self
+            .ready_targets(&snap.servers, |_| true)
+            .await
+            .into_iter()
+            .find(|t| t.server.id == server)
+            .ok_or_else(|| IdeError::unavailable("language server is not running"))?;
+        let params = json!({ "source": query.source, "config": query.config, "query": query.query });
+        self.call(&t, "interactive/listEnum", params, Some(&cancel), LONG_TIMEOUT).await
+    }
+
     /// Resolve only after explicit invocation; previews must never ask for input.
     pub async fn resolve_command(
         &self,
@@ -4042,7 +4082,10 @@ impl LspManager {
         let parse_error = |e: serde_json::Error| IdeError::internal(format!("invalid command form: {e}"));
         let fields = response.get("formFields").filter(|v| !v.is_null()).cloned().unwrap_or(json!([]));
         for field in fields.as_array().into_iter().flatten() {
-            if field.pointer("/type/kind").and_then(Value::as_str) != Some("string") {
+            if !matches!(
+                field.pointer("/type/kind").and_then(Value::as_str),
+                Some("string" | "enum" | "lazyEnum" | "file")
+            ) {
                 return Err(IdeError::unavailable("unsupported command input type"));
             }
         }

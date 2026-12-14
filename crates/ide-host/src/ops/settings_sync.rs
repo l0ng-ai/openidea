@@ -109,6 +109,15 @@ impl Backend {
             _ => Err(IdeError::internal("settings sync backend mismatch")),
         }
     }
+
+    /// Settings › Settings Sync › Test Connection. Git reads the repository; WebDAV creates
+    /// its `openidea/` folder, so a server that refuses the write is reported here too.
+    fn test_connection(&self, names: &[String]) -> IdeResult<()> {
+        match self {
+            Self::Git(_) => self.fetch(names).map(drop),
+            Self::Webdav(store) => store.test_connection(),
+        }
+    }
 }
 
 /// The repository of the settings, and the categories that sync.
@@ -168,14 +177,15 @@ pub fn has_local_changes(host: &Host, storage: &Storage) -> IdeResult<bool> {
     Ok(enabled.iter().any(|c| local_value(c, &layer, storage) != sync::from_files(&files, c).unwrap_or(empty.clone())))
 }
 
-/// Settings › Settings Sync › Test Connection: reads the configured repository with the
-/// credentials this machine has, without writing anything.
+/// Settings › Settings Sync › Test Connection: checks the configured repository with the
+/// credentials this machine has. Git reads it; WebDAV also creates its sync folder, so a
+/// read-only path is reported here rather than only on Sync Now.
 pub fn test_connection(host: &Host) -> IdeResult<()> {
     let Some((backend, _)) = repository(host, false)? else {
         return Err(IdeError::invalid("choose a settings repository first"));
     };
     let names: Vec<String> = CATEGORIES.iter().map(|c| sync::file_name(c)).collect();
-    backend.fetch(&names).map(drop)
+    backend.test_connection(&names)
 }
 
 /// `storage`: the frontend's syncable entries by category (`templates`, `macros`, `ui`), and

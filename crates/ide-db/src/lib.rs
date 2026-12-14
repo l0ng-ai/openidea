@@ -163,8 +163,27 @@ pub struct TableInfo {
 pub struct TableSize {
     pub name: String,
     pub data_bytes: u64,
-    pub index_bytes: u64,
+    /// Some MySQL-compatible engines report NULL for INDEX_LENGTH.
+    pub index_bytes: Option<u64>,
     pub total_bytes: u64,
+}
+
+impl TableSize {
+    fn from_row(driver: DbDriver, row: Vec<Option<String>>) -> Option<Self> {
+        let mut items = row.into_iter();
+        let name = items.next().flatten()?;
+        let bytes: u64 = items.next().flatten()?.parse().ok()?;
+        let index_bytes = items.next()?.map(|value| value.parse::<u64>()).transpose().ok()?;
+        let (data_bytes, index_bytes, total_bytes) = match driver {
+            DbDriver::Postgres => {
+                // The server computes the figures separately while the relation may be changing.
+                let indexes = index_bytes?.min(bytes);
+                (bytes - indexes, Some(indexes), bytes)
+            }
+            _ => (bytes, index_bytes, bytes.checked_add(index_bytes.unwrap_or_default())?),
+        };
+        Some(Self { name, data_bytes, index_bytes, total_bytes })
+    }
 }
 
 /// Non-secret identity of an already-connected data source target.
@@ -1397,21 +1416,7 @@ impl DbManager {
             .rows(&query, MAX_META_ROWS)
             .await?
             .into_iter()
-            .filter_map(|row| {
-                let mut items = row.into_iter();
-                let name = items.next().flatten()?;
-                let bytes: u64 = items.next().flatten()?.parse().ok()?;
-                let index_bytes: u64 = items.next().flatten()?.parse().ok()?;
-                let (data_bytes, index_bytes, total_bytes) = match driver {
-                    DbDriver::Postgres => {
-                        // The server computes the figures separately while the relation may be changing.
-                        let index_bytes = index_bytes.min(bytes);
-                        (bytes - index_bytes, index_bytes, bytes)
-                    }
-                    _ => (bytes, index_bytes, bytes.checked_add(index_bytes)?),
-                };
-                Some(TableSize { name, data_bytes, index_bytes, total_bytes })
-            })
+            .filter_map(|row| TableSize::from_row(driver, row))
             .collect())
     }
 
@@ -2566,6 +2571,32 @@ mod tests {
     use super::*;
     use ide_ssh::secrets::testing::files_containing;
     use std::path::Path;
+
+    fn size_row(index: Option<&str>) -> Vec<Option<String>> {
+        vec![Some("orders".into()), Some("4096".into()), index.map(str::to_owned)]
+    }
+
+    #[test]
+    fn mysql_table_size_keeps_unknown_indexes_distinct_from_zero() {
+        let parse = |index| TableSize::from_row(DbDriver::Mysql, size_row(index));
+        let size = parse(None).unwrap();
+        assert_eq!(size.data_bytes, 4096);
+        assert_eq!(size.index_bytes, None);
+        assert_eq!(size.total_bytes, 4096);
+        assert_eq!(parse(Some("0")).unwrap().index_bytes, Some(0));
+        assert_eq!(parse(Some("1024")).unwrap().total_bytes, 5120);
+        assert!(parse(Some("invalid")).is_none());
+    }
+
+    #[test]
+    fn postgres_table_size_requires_indexes_to_derive_data_bytes() {
+        let parse = |index| TableSize::from_row(DbDriver::Postgres, size_row(index));
+        assert!(parse(None).is_none());
+        let size = parse(Some("1024")).unwrap();
+        assert_eq!(size.data_bytes, 3072);
+        assert_eq!(size.index_bytes, Some(1024));
+        assert_eq!(size.total_bytes, 4096);
+    }
 
     fn manager(dir: &Path) -> DbManager {
         ide_ssh::secrets::testing::use_memory_store();

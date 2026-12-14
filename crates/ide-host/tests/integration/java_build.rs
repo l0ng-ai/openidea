@@ -94,6 +94,7 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
                 debug,
                 policy,
                 RequestId::next(),
+                false,
                 ops::Channel::new(move |event: BuildEvent| sink.lock().unwrap().push(event)),
             )
             .await
@@ -165,6 +166,7 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
         false,
         BuildPolicy::Make,
         RequestId::next(),
+        false,
         channel,
     )
     .await
@@ -261,6 +263,7 @@ async fn gradle_launch_compiles_with_the_ides_java_build() {
         false,
         BuildPolicy::Make,
         RequestId::next(),
+        false,
         channel,
     )
     .await

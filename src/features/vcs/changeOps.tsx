@@ -48,7 +48,7 @@ import unstashStyles from "./UnstashDialog.module.css";
 import { tx, txTemplate } from "@/platform/i18n";
 import type { EarlierAmend } from "./amendTargets";
 import { inspectSubmoduleRollback } from "./submoduleRollback";
-import { bulkStagePaths, stashableRoots, stagingAreaOn } from "./staging";
+import { bulkStagePaths, hasIndex, isIntentToAdd, stashableRoots, stagingAreaOn } from "./staging";
 
 export function firstLine(message: string): string {
   return (
@@ -566,6 +566,11 @@ export function rollbackCandidates(
   });
 }
 
+// Git stores an empty placeholder for intent-to-add. Restoring it would overwrite the working file.
+function rollbackKind(file: FileStatus) {
+  return isIntentToAdd(file) && hasIndex(file.path) ? "added" : effectiveKind(file);
+}
+
 /**
  * Paths to unstage and to discard for Rollback. A staged rename rolls back both
  * sides (the old file is restored); added files become unversioned after
@@ -580,11 +585,11 @@ export function rollbackPlan(
   for (const f of files) {
     const path = stripSlash(f.path);
     const from = f.staged === "renamed" ? renamedFromPath(f) : null;
-    if (f.staged) unstage.push(path, ...(from ? [from] : []));
+    const added = rollbackKind(f) === "added";
+    // Git removes the index entry first. An indexless working copy only needs unstage to keep the file.
+    if (f.staged || (added && (hasIndex(path) || !deleteAdded))) unstage.push(path, ...(from ? [from] : []));
     if (from) discard.push(path, from);
-    else if (effectiveKind(f) !== "added" || deleteAdded) discard.push(path);
-    // Added with no index to take it out of (a Subversion working copy's file): unscheduled, kept.
-    else if (!f.staged) unstage.push(path);
+    else if (!added || deleteAdded) discard.push(path);
   }
   return { unstage, discard };
 }
@@ -635,10 +640,10 @@ function RollbackDialog({
     return !plan || plan.indexPaths.length || (checkout && plan.worktree.length);
   });
   const normal = chosen.filter((file) => !submodules?.has(file.path));
-  const addedFiles = normal.some((file) => effectiveKind(file) === "added");
+  const addedFiles = normal.some((file) => rollbackKind(file) === "added");
   const counts = { added: 0, modified: 0, deleted: 0 };
   for (const file of chosen) {
-    const kind = scope === "unstaged" ? file.unstaged : effectiveKind(file);
+    const kind = scope === "unstaged" ? file.unstaged : rollbackKind(file);
     counts[kind === "added" || kind === "deleted" ? kind : "modified"]++;
   }
   const { added, modified, deleted } = counts;
