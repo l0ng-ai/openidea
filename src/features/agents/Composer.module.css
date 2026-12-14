@@ -763,8 +763,7 @@
   font-size: var(--fs-tiny, 11px);
 }
 
-.phoneModel,
-.phoneAccess {
+.phoneModel {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -774,29 +773,13 @@
   border-radius: var(--radius-control);
   font-size: var(--fs-ui);
 }
-.phoneModel > span,
-.phoneAccess > span {
+.phoneModel > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.phoneModel svg,
-.phoneAccess svg {
+.phoneModel svg {
   flex: none;
-}
-.toolbar > .phoneAccess {
-  margin-inline-start: auto;
-  color: var(--fg-secondary);
-  font-size: var(--fs-small);
-  flex-shrink: 0;
-  max-width: 55%;
-}
-.phoneAccess > span {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 .phoneSettings {
   padding: 0 var(--space-4) var(--space-2);

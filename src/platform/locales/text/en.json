@@ -6949,6 +6949,8 @@
   "Select an available model to optimize the prompt": "Select an available model to optimize the prompt",
   "The rewrite changed a reference, command or image placeholder.": "The rewrite changed a reference, command or image placeholder.",
   "Provider": "Provider",
+  "Update OpenIDEA on the paired computer to manage providers.": "Update OpenIDEA on the paired computer to manage providers.",
+  "Update the remote OpenIDEA server to manage providers.": "Update the remote OpenIDEA server to manage providers.",
   "Could not load providers.": "Could not load providers.",
   "Remove Provider": "Remove Provider",
   "Use agent settings": "Use agent settings",
