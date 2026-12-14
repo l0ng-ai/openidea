@@ -298,10 +298,10 @@ impl ide_jsonrpc::Handler for DiscoveryUpdates {
 
 /// ACP v1 does not give expired session ids their own error code.
 pub(crate) fn session_gone(error: &ide_jsonrpc::RpcError) -> bool {
-    matches!(error, ide_jsonrpc::RpcError::Server { code, message, .. }
+    matches!(error, ide_jsonrpc::RpcError::Server { code, message, data }
     if matches!(*code, ide_jsonrpc::codes::INVALID_PARAMS | ide_jsonrpc::codes::INTERNAL_ERROR)
         && {
-            let lower = message.to_ascii_lowercase();
+            let lower = crate::with_details(message.clone(), data.as_ref()).to_ascii_lowercase();
             lower.contains("unknown session")
                 || lower.contains("session not found")
                 || lower.contains("session is not resumable")
