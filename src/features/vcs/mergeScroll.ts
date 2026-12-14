@@ -38,20 +38,28 @@ export class ScrollEchoes<K> {
 // character diff, which takes minutes on a long file such as a lockfile.
 const LINES = ideaDiffConfig("none", "lines");
 
-/** Keep Result in charge until scroll events from a change jump have gone quiet. */
+/** Keep the source of a programmatic jump in charge until scroll events have gone quiet. */
 export class MergeNavigation {
+  private source?: MergePane;
   private until = 0;
 
-  get active() {
-    return performance.now() < this.until;
+  get leader() {
+    return performance.now() < this.until ? this.source : undefined;
   }
 
-  lead() {
+  lead(source: MergePane) {
+    this.source = source;
     this.until = performance.now() + 150;
   }
 
+  jumpToEnd(source: MergePane) {
+    // A wheel, drag or key can also reach the bottom. Never take over that gesture.
+    if (performance.now() >= this.until) this.lead(source);
+  }
+
   interrupt = () => {
-    this.until = 0;
+    this.source = undefined;
+    this.until = performance.now() + 150;
   };
 }
 
@@ -135,15 +143,19 @@ export function syncMergeScroll(views: Record<MergePane, EditorView>, navigation
     let last = { top: el.scrollTop, left: el.scrollLeft };
     const onScroll = () => {
       const { scrollTop: top, scrollLeft: left } = el;
-      const moved = { top: top !== last.top, left: left !== last.left };
+      const moved = { top: top - last.top, left: left !== last.left };
       last = { top, left };
       if (moved.left && !lefts.take(pane, left)) followLeft(pane);
       if (!moved.top) return;
       const echo = echoes.take(pane, top);
-      if (navigation?.active) {
-        navigation.lead();
-        if (pane === "result") follow(pane);
-        else if (!echo) follow("result", pane);
+      if (!echo && navigation && moved.top > el.clientHeight && top >= el.scrollHeight - el.clientHeight - 1) {
+        navigation.jumpToEnd(pane);
+      }
+      const leader = navigation?.leader;
+      if (navigation && leader) {
+        navigation.lead(leader);
+        if (pane === leader) follow(pane);
+        else if (!echo) follow(leader, pane);
       } else if (!echo) follow(pane);
     };
     el.addEventListener("scroll", onScroll, { passive: true });

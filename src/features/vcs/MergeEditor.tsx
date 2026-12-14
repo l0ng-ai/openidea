@@ -433,7 +433,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       dir === 1
         ? (open.find((c) => c.from > head) ?? open[0]!)
         : ([...open].reverse().find((c) => c.from < head) ?? open[open.length - 1]!);
-    navigation.lead();
+    navigation.lead("result");
     moveTo(v, target.from);
   };
 

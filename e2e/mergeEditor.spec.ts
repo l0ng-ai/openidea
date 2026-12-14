@@ -645,33 +645,43 @@ test("difference navigation focuses and centres the merge result caret with sync
   await check(101);
 });
 
-test("a delayed follower clamp after F7 does not pull Result away from the conflict", async ({ page }) => {
-  await page.setViewportSize({ width: 980, height: 660 });
-  const base = lines(...Array.from({ length: 120 }, (_, i) => `line ${i}`));
-  await mountMerge(page, [base, base.replace("line 108\n", "ours\n"), base.replace("line 108\n", "theirs\n")]);
-  await result(page)
-    .locator(".cm-content")
-    .click({ position: { x: 10, y: 10 } });
-  const follower = page.getByRole("region", { name: "Your version" }).locator(".cm-scroller");
-  // Simulate WebKit clamping a side pane as CodeMirror replaces its viewport gaps.
-  await follower.evaluate((el) => {
-    el.addEventListener("scroll", function clamp() {
-      if (el.scrollTop < 1000) return;
-      el.removeEventListener("scroll", clamp);
-      requestAnimationFrame(() => {
-        el.addEventListener("scroll", () => el.setAttribute("data-clamped", "true"), { once: true });
-        el.scrollTop = 200;
+for (const jump of ["F7", "scrollHeight"]) {
+  test(`a delayed follower clamp after ${jump} does not pull Result away from the conflict`, async ({ page }) => {
+    await page.setViewportSize({ width: 980, height: 660 });
+    const base = lines(...Array.from({ length: 120 }, (_, i) => `line ${i}`));
+    await mountMerge(page, [base, base.replace("line 108\n", "ours\n"), base.replace("line 108\n", "theirs\n")]);
+    const follower = page.getByRole("region", { name: "Your version" }).locator(".cm-scroller");
+    // Simulate WebKit clamping a side pane as CodeMirror replaces its viewport gaps.
+    await follower.evaluate((el) => {
+      el.addEventListener("scroll", function clamp() {
+        if (el.scrollTop < 1000) return;
+        el.removeEventListener("scroll", clamp);
+        requestAnimationFrame(() => {
+          el.addEventListener("scroll", () => el.setAttribute("data-clamped", "true"), { once: true });
+          el.scrollTop = 200;
+        });
       });
     });
+    if (jump === "F7") {
+      await result(page)
+        .locator(".cm-content")
+        .click({ position: { x: 10, y: 10 } });
+      await page.keyboard.press("F7");
+    } else {
+      await result(page)
+        .locator(".cm-scroller")
+        .evaluate((el) => (el.scrollTop = el.scrollHeight));
+    }
+    await expect(follower).toHaveAttribute("data-clamped", "true");
+    await expect(result(page).getByText("line 108", { exact: true })).toBeInViewport();
+    await expect(
+      page.getByRole("region", { name: "Your version" }).getByText("ours", { exact: true }),
+    ).toBeInViewport();
+    await expect(
+      page.getByRole("region", { name: "Their version" }).getByText("theirs", { exact: true }),
+    ).toBeInViewport();
   });
-  await page.keyboard.press("F7");
-  await expect(follower).toHaveAttribute("data-clamped", "true");
-  await expect(result(page).getByText("line 108", { exact: true })).toBeInViewport();
-  await expect(page.getByRole("region", { name: "Your version" }).getByText("ours", { exact: true })).toBeInViewport();
-  await expect(
-    page.getByRole("region", { name: "Their version" }).getByText("theirs", { exact: true }),
-  ).toBeInViewport();
-});
+}
 
 test("scrolling one pane sideways scrolls the other two to the same offset", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 600 });
