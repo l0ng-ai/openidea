@@ -274,9 +274,22 @@ function dependencyNodes(parent: string, deps: readonly MavenDependency[]): Buil
 // ---------------------------------------------------------------------------
 // Gradle tree
 
-export function gradleTaskGroups(project: GradleProject): Array<{ group: string; tasks: GradleTask[] }> {
+export function gradleTaskGroups(
+  project: GradleProject,
+  build?: GradleModel,
+): Array<{ group: string; tasks: GradleTask[] }> {
+  // IDEA: the root project lists each task of the whole build once — a plain task name
+  // runs in every project that has it, so the root shows `clean` for deleting all
+  // subprojects' build directories even when the root itself owns no build tasks.
+  const all =
+    build && project.path === ":"
+      ? [project, ...build.projects.filter((p) => p.path !== ":")].flatMap((p) => p.tasks)
+      : project.tasks;
+  const seen = new Set<string>();
   const groups = new Map<string, GradleTask[]>();
-  for (const t of project.tasks) {
+  for (const t of all) {
+    if (seen.has(t.name)) continue;
+    seen.add(t.name);
     const g = t.group || "other";
     groups.set(g, [...(groups.get(g) ?? []), t]);
   }
@@ -338,7 +351,7 @@ export function gradleChildren(
       return out;
     }
     case "tasks":
-      return gradleTaskGroups(node.project).map(({ group, tasks }) => ({
+      return gradleTaskGroups(node.project, node.build).map(({ group, tasks }) => ({
         kind: "taskGroup",
         key: `${node.key}:${group}`,
         build: node.build,

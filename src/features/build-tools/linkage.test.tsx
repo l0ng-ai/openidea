@@ -684,9 +684,11 @@ it("runs duplicate task paths with the selected build's wrapper, cwd and offline
     },
   });
   render(<GradleView />);
+  // The root of each build also lists the aggregated tasks of the whole build (IDEA semantics),
+  // so `test` appears twice per build: once at the root, once under :app.
   const tasks = screen.getAllByText("test");
-  expect(tasks).toHaveLength(2);
-  await act(async () => fireEvent.doubleClick(tasks[1]!));
+  expect(tasks).toHaveLength(4);
+  await act(async () => fireEvent.doubleClick(tasks[3]!));
   expect(executeBuildLine("gradle", "test")).toBe(true);
   off();
   expect(started).toHaveLength(2);

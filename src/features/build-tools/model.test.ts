@@ -465,8 +465,43 @@ describe("Gradle tree and runs", () => {
     const app = kids(roots[0]!)[2]!;
     const groups = kids(kids(app)[0]!);
     expect(labels(groups)).toEqual(["application", "build", "verification", "other"]);
-    expect(labels(kids(kids(kids(roots[0]!)[0]!)[0]!))).toEqual(["init", "wrapper"]);
+    const rootTasks = kids(kids(roots[0]!)[0]!);
+    expect(labels(rootTasks)).toEqual(["application", "build", "build setup", "verification", "other"]);
+    expect(labels(kids(rootTasks[2]!))).toEqual(["init", "wrapper"]);
     expect(nodeIcon(groups[0]!)).toBe("build-task-group");
+  });
+
+  it("lists each task of the whole build once at the root and runs it by plain name", () => {
+    const dupes: GradleModel = {
+      ...gradle,
+      projects: [
+        ...gradle.projects,
+        {
+          path: ":libs:dup",
+          name: "dup",
+          dir: "libs/dup",
+          buildFile: null,
+          tasks: [
+            { name: "build", group: "build", description: "Assembles and tests this project again." },
+            { name: "clean", group: "build", description: "Deletes the build directory." },
+          ],
+        },
+      ],
+    };
+    const root = gradleRoots([dupes])[0]!;
+    const tasksNode = gradleChildren(root, [dupes], [])![0]!;
+    const build = gradleChildren(tasksNode, [dupes], [])!.find(
+      (n) => n.kind === "taskGroup" && n.group === "build",
+    ) as Extract<BuildNode, { kind: "taskGroup" }>;
+    const tasks = gradleChildren(build, [dupes], []) as Extract<BuildNode, { kind: "task" }>[];
+    // `build` exists in :app and :libs:dup; the root shows it once (IDEA semantics) and every
+    // aggregated task belongs to the root, whose plain names run in every project that has it.
+    expect(tasks.map((n) => n.task.name)).toEqual(["build", "clean"]);
+    expect(tasks.every((n) => n.project.path === ":")).toBe(true);
+    expect(tasks[0]!.task.description).toBeNull();
+    const config = gradleTaskConfig(dupes, dupes.projects[0]!, ["clean"], { offline: false, skipTests: false });
+    expect(config.args).toEqual(["clean"]);
+    expect(config.cwd).toBeNull();
   });
 
   it("runs tasks by path from the build directory", () => {
