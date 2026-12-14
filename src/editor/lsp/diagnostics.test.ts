@@ -220,12 +220,21 @@ describe("editor diagnostics in a view", () => {
 
 describe("java unresolved type references", () => {
   const unresolved = (over: Partial<Diagnostic> = {}): Diagnostic => ({
-    ...d(1, 4, 8, "error", over),
+    ...d(1, 4, 8, "error"),
     message: "List cannot be resolved to a type",
     source: "jdtls",
+    ...over,
   });
 
-  it("greys an unresolved type reference and gives the colour back once the import resolves", async () => {
+  it.each([
+    { server: "jdtls", source: "Java", code: "16777218", message: "List cannot be resolved to a type" },
+    {
+      server: "java-analyzer",
+      source: "java-analyzer",
+      code: "unresolved-type",
+      message: "Cannot resolve type `List`",
+    },
+  ])("greys only the unresolved type until $server clears the diagnostic", async (problem) => {
     const path = "/p/Example.java";
     const view = new EditorView({
       state: EditorState.create({
@@ -235,14 +244,14 @@ describe("java unresolved type references", () => {
       parent: document.body,
     });
     // Only `List` misses an import; `Map` resolves from the same package.
-    setFileDiagnostics(path, "jdtls", [unresolved()]);
+    setFileDiagnostics(path, problem.server, [unresolved(problem)]);
     await Promise.resolve();
     const marks = view.contentDOM.querySelectorAll(".cm-lintRange");
     expect(marks).toHaveLength(1);
     expect(marks[0]!.className).toContain("cm-lsp-unresolved-type");
     expect(marks[0]!.className).toContain("cm-lintRange-error");
     // Adding the import resolves the type: a new list without the error restores the colour.
-    setFileDiagnostics(path, "jdtls", []);
+    setFileDiagnostics(path, problem.server, []);
     await Promise.resolve();
     expect(view.contentDOM.querySelector(".cm-lsp-unresolved-type")).toBeNull();
     view.destroy();

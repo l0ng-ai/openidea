@@ -27,7 +27,15 @@ describe("java unresolved type references", () => {
     );
   });
 
-  it("classes the known problem id whatever the wording or source is", () => {
+  it("uses java-analyzer's type code independently of its wording", () => {
+    const diagnostic = d("无法解析类型 List", { source: "java-analyzer", code: "unresolved-type" });
+    expect(javaUnresolvedTypeClass(diagnostic)).toBe("cm-lsp-unresolved-type");
+    expect(javaUnresolvedTypeClass({ ...diagnostic, code: "unresolved-name" })).toBeNull();
+    expect(javaUnresolvedTypeClass({ ...diagnostic, server: "other" })).toBeNull();
+    expect(javaUnresolvedTypeClass({ ...diagnostic, server: "other", code: "16777218" })).toBeNull();
+  });
+
+  it("recognizes a translated JDT problem by id even without a source", () => {
     // IProblem.UnresolvedType: a JDT LS with a non-English user.language still carries the id.
     expect(
       javaUnresolvedTypeClass(d("List kann nicht zu einem Typ aufgelöst werden", { code: "16777218", source: "Java" })),
@@ -37,7 +45,8 @@ describe("java unresolved type references", () => {
     );
   });
 
-  it("classes nothing for another server's same wording, and a translated problem without its id", () => {
+  it("only uses the message fallback for codeless JDT diagnostics", () => {
+    expect(javaUnresolvedTypeClass(d("List cannot be resolved to a type", { code: "16777219" }))).toBeNull();
     // Another producer of Java diagnostics with the same English wording greys nothing.
     expect(javaUnresolvedTypeClass(d("List cannot be resolved to a type", { source: "java-analyzer" }))).toBeNull();
     // A reworded or translated problem without the id fails safe: no wording match, no grey.
