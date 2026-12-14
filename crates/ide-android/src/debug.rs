@@ -70,8 +70,20 @@ fn shell_arg(arg: &str) -> String {
     crate::run::shell_line(&[arg.to_owned()])
 }
 
-/// Fails unless `app` is installed on the device and debuggable (a release build isn't).
-fn check_debuggable(exe: &Path, serial: &str, app: &str, cancel: &CancellationToken) -> IdeResult<()> {
+/// The app id (the uid without its user) `dumpsys package <app>` prints; `None` when other packages
+/// share it (`sharedUser`), whose processes are not the app's.
+fn package_uid(dumpsys: &str, app: &str) -> Option<u32> {
+    let (_, dumpsys) = dumpsys.split_once(&format!("Package [{app}]"))?;
+    if dumpsys.contains("sharedUser=") {
+        return None;
+    }
+    let id = |w: &str| w.strip_prefix("userId=").or_else(|| w.strip_prefix("appId="))?.parse().ok();
+    dumpsys.split_whitespace().find_map(id).filter(|uid| *uid >= FIRST_APP_UID)
+}
+
+/// Fails unless `app` is installed on the device and debuggable (a release build isn't); returns
+/// its [`package_uid`].
+fn check_debuggable(exe: &Path, serial: &str, app: &str, cancel: &CancellationToken) -> IdeResult<Option<u32>> {
     if app.is_empty() || app.starts_with('-') {
         return Err(IdeError::invalid(format!("'{app}' is not an Android application id")));
     }
@@ -85,19 +97,50 @@ fn check_debuggable(exe: &Path, serial: &str, app: &str, cancel: &CancellationTo
             "{app} is not debuggable: debug a variant whose build type is debuggable (debug), \
              or set isDebuggable = true in its build type"
         ))),
-        (true, true) => Ok(()),
+        (true, true) => Ok(package_uid(&dumpsys, app)),
     }
 }
 
-/// The pid of the process named `app` in `ps` output: the header names the PID column,
-/// the process name is the last one (`ps -A -o PID,NAME`, and the older `ps` of Android 7 and before).
-fn pid_of(ps: &str, app: &str) -> Option<u32> {
+/// Android's `FIRST_APPLICATION_UID`.
+const FIRST_APP_UID: u32 = 10_000;
+/// Android's `PER_USER_RANGE`: user 10's app 10321 runs as 1010321.
+const UIDS_PER_USER: u32 = 100_000;
+
+/// The app id in the UID (`10321`, `1010321`) or USER (`u0_a321`) column of `ps`.
+fn app_id(user: &str) -> Option<u32> {
+    match user.split_once("_a") {
+        Some((_, n)) => n.parse::<u32>().ok().map(|n| FIRST_APP_UID + n),
+        None => user.parse::<u32>().ok().map(|uid| uid % UIDS_PER_USER),
+    }
+}
+
+/// `app`'s processes in `ps` output, the one named `app` first: those named after it
+/// (`android:process=":remote"`), and those running as `uid`, whatever their name
+/// (`android:process="com.other"`). The header names the columns, the name is the last one
+/// (`ps -A -o UID,PID,NAME`, and the older `ps` of Android 7 and before).
+fn app_processes(ps: &str, app: &str, uid: Option<u32>) -> Vec<(u32, String)> {
     let mut lines = ps.lines();
-    let pid_column = lines.next()?.split_whitespace().position(|c| c == "PID")?;
-    lines.find_map(|l| {
-        let cols: Vec<&str> = l.split_whitespace().collect();
-        (cols.last() == Some(&app)).then(|| cols.get(pid_column)?.parse().ok()).flatten()
-    })
+    let header: Vec<&str> = lines.next().unwrap_or_default().split_whitespace().collect();
+    let Some(pid_column) = header.iter().position(|c| *c == "PID") else { return Vec::new() };
+    let user_column = header.iter().position(|c| matches!(*c, "UID" | "USER"));
+    let named = |name: &str| name.strip_prefix(app).is_some_and(|rest| rest.is_empty() || rest.starts_with(':'));
+    let mut found: Vec<(u32, String)> = lines
+        .filter_map(|l| {
+            let cols: Vec<&str> = l.split_whitespace().collect();
+            let name = *cols.last()?;
+            let owned = || uid.is_some() && user_column.and_then(|c| app_id(cols.get(c)?)) == uid;
+            (named(name) || owned()).then_some(())?;
+            Some((cols.get(pid_column)?.parse().ok()?, name.to_owned()))
+        })
+        .collect();
+    found.sort_by_key(|(_, name)| name != app);
+    found
+}
+
+/// The process name in `mDebugApp=<name>/orig=…` of `dumpsys activity processes`: the one
+/// `am start -D` made wait for a debugger.
+fn debug_app(dumpsys: &str) -> Option<&str> {
+    dumpsys.split_once("mDebugApp=")?.1.split(['/', ' ', '\n']).next()
 }
 
 /// `am start` reports most failures on stdout with exit status 0.
@@ -156,26 +199,42 @@ fn jdwp_snapshot(exe: &Path, serial: &str, cancel: &CancellationToken) -> IdeRes
     }))
 }
 
-/// Waits until `app`'s process (or process `pid`, when given) is in `adb jdwp`: its VM accepts a debugger.
+/// Waits until a process of `app` (or process `pid`, when given) is in `adb jdwp`: its VM accepts a
+/// debugger. Of several, takes the one `am start -D` made wait when the app was started so
+/// (`waiting`), else the one named after the app.
+#[allow(clippy::too_many_arguments)]
 fn wait_for_jdwp(
     exe: &Path,
     serial: &str,
     app: &str,
+    uid: Option<u32>,
     pid: Option<u32>,
+    waiting: bool,
     wait: Duration,
     cancel: &CancellationToken,
 ) -> IdeResult<u32> {
     let deadline = Instant::now() + wait;
-    let mut found = pid;
+    let mut found: Vec<(u32, String)> = pid.map(|p| (p, app.to_owned())).into_iter().collect();
     loop {
         if pid.is_none() {
-            let ps = call(exe, serial, &["shell", "ps -A -o PID,NAME 2>/dev/null || ps"], cancel)?;
-            found = pid_of(&ps, app);
+            let ps = call(exe, serial, &["shell", "ps -A -o UID,PID,NAME 2>/dev/null || ps"], cancel)?;
+            found = app_processes(&ps, app, uid);
         }
-        if let Some(p) = found
-            && jdwp_snapshot(exe, serial, cancel)?.contains(&p)
-        {
-            return Ok(p);
+        if !found.is_empty() {
+            let vms = jdwp_snapshot(exe, serial, cancel)?;
+            let ready: Vec<&(u32, String)> = found.iter().filter(|(p, _)| vms.contains(p)).collect();
+            if ready.len() > 1 && waiting {
+                // No match (grep fails) leaves the process named after the app.
+                let script = "dumpsys activity processes | grep mDebugApp=";
+                let dump = call(exe, serial, &["shell", script], cancel).unwrap_or_default();
+                let name = debug_app(&dump);
+                if let Some((p, _)) = ready.iter().find(|(_, n)| Some(n.as_str()) == name) {
+                    return Ok(*p);
+                }
+            }
+            if let Some((p, _)) = ready.first() {
+                return Ok(*p);
+            }
         }
         // Stop during the last list is a cancel, not a timeout.
         if cancel.is_cancelled() {
@@ -184,14 +243,14 @@ fn wait_for_jdwp(
         if Instant::now() >= deadline {
             return Err(IdeError::new(
                 ide_core::error::ErrorKind::TimedOut,
-                match (pid, found) {
+                match (pid, found.first()) {
                     (Some(p), _) => {
                         format!("process {p} of {app} is not in adb jdwp: is the app debuggable and still running?")
                     }
                     (None, None) => {
                         format!("{app} did not start on {serial} within {} s: check Logcat for a crash", wait.as_secs())
                     }
-                    (None, Some(p)) => format!(
+                    (None, Some((p, _))) => format!(
                         "{app} (process {p}) did not show up in adb jdwp within {} s: is it debuggable?",
                         wait.as_secs()
                     ),
@@ -230,7 +289,7 @@ fn started() -> std::sync::MutexGuard<'static, Vec<(String, String, AndroidDebug
     STARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// With `activity`, starts `app` waiting for a debugger; else (`pid`, or the running process of
+/// With `activity`, starts `app` waiting for a debugger; else (`pid`, or a running process of
 /// `app`) the app already runs. Then waits for its VM in `adb jdwp` and forwards a local port to it.
 /// `stop_app`: the app was started for this session by someone else (a run). An app started for the
 /// session is force-stopped when it ends, and when this fails or is cancelled.
@@ -276,8 +335,7 @@ fn attach(
     cancel: &CancellationToken,
     launched: &mut bool,
 ) -> IdeResult<(u32, u16)> {
-    check_debuggable(exe, serial, app, cancel)?;
-    let quoted_app = shell_arg(app);
+    let uid = check_debuggable(exe, serial, app, cancel)?;
     if let Some(activity) = activity {
         if activity.is_empty() || activity.starts_with('-') {
             return Err(IdeError::invalid(format!("'{activity}' is not an Android activity name")));
@@ -293,7 +351,7 @@ fn attach(
     }
     // A started app is a new process: a pid from before names the one -S stopped.
     let pid = if activity.is_some() { None } else { pid };
-    let pid = wait_for_jdwp(exe, serial, app, pid, wait, cancel)?;
+    let pid = wait_for_jdwp(exe, serial, app, uid, pid, *launched, wait, cancel)?;
     Ok((pid, forward(exe, serial, pid, cancel)?))
 }
 
@@ -337,14 +395,39 @@ mod tests {
     }
 
     #[test]
-    fn pid_of_matches_the_whole_process_name() {
-        let modern = "  PID NAME\n 4711 com.example.notes.free.debug:remote\n 4712 com.example.notes.free.debug\n";
-        assert_eq!(pid_of(modern, "com.example.notes.free.debug"), Some(4712));
-        assert_eq!(pid_of(modern, "com.example.notes"), None);
+    fn package_uid_is_the_apps_own() {
+        assert_eq!(package_uid("  Package [x] (1):\n    userId=10321\n", "x"), Some(10321));
+        assert_eq!(package_uid("  Package [x] (1):\n    appId=10321\n", "x"), Some(10321));
+        assert_eq!(
+            package_uid("Package [x] (1):\n    userId=10321\n    sharedUser=SharedUserSetting{1 x/10321}\n", "x"),
+            None
+        );
+        assert_eq!(package_uid("Package [x] (1):\n    userId=1000\n", "x"), None, "the system's");
+        let permission = "  Permission [p]:\n    userId=10001\n  Package [x] (1):\n    userId=10321\n";
+        assert_eq!(package_uid(permission, "x"), Some(10321));
+        assert_eq!(package_uid("  Package [x] (1):\n", "x"), None);
+    }
+
+    #[test]
+    fn app_processes_are_found_by_name_and_uid() {
+        let pids = |ps, app, uid| app_processes(ps, app, uid).into_iter().map(|(p, _)| p).collect::<Vec<_>>();
+        let modern = "  UID   PID NAME\n10321  4711 com.x:remote\n10321  4712 com.x\n10322  4713 com.x.other\n\
+                      1010321  4714 com.custom\n 1000  4715 system_server\n";
+        assert_eq!(pids(modern, "com.x", Some(10321)), [4712, 4711, 4714], "the one named after the app first");
+        assert_eq!(pids(modern, "com.x", None), [4712, 4711]);
+        assert_eq!(pids(modern, "com", None), [0; 0], "whole names only");
         let old = "USER     PID   PPID  VSIZE  RSS     WCHAN    PC         NAME\n\
-                   u0_a71    2389  190   1234   5678  ffffffff 00000000 S com.example.notes\n";
-        assert_eq!(pid_of(old, "com.example.notes"), Some(2389));
-        assert_eq!(pid_of("", "x"), None);
+                   u0_a321   2389  190   1234   5678  ffffffff 00000000 S com.custom\n\
+                   u0_a71    2390  190   1234   5678  ffffffff 00000000 S com.other\n";
+        assert_eq!(pids(old, "com.x", Some(10321)), [2389]);
+        assert_eq!(pids("", "x", None), [0; 0]);
+    }
+
+    #[test]
+    fn debug_app_names_the_waiting_process() {
+        let dump = "  mDebugApp=com.x:remote/orig=null mDebugTransient=true mOrigWaitForDebugger=false\n";
+        assert_eq!(debug_app(dump), Some("com.x:remote"));
+        assert_eq!(debug_app(""), None);
     }
 
     #[test]
@@ -636,6 +719,45 @@ esac"#;
                 let stopped = f.calls().contains(&format!("-s {SERIAL} shell am force-stop {APP}"));
                 assert_eq!(stopped, stop_app, "{:?}", f.calls());
             }
+        }
+
+        /// `HAPPY` whose app runs as uid 10321 in the processes of `ps`, all in `adb jdwp`.
+        fn with_processes(ps: &str) -> String {
+            HAPPY
+                .replace("    flags=[", "    userId=10321\\n    flags=[")
+                .replace(
+                    "echo \"  PID NAME\"; [ -f \"$STATE.started\" ] && echo \" 4242 com.example.notes.free.debug\"",
+                    &format!("echo 'UID PID NAME'; [ -f \"$STATE.started\" ] && printf '{ps}'"),
+                )
+                .replace("&& echo 4242; sleep 30", "&& printf '4241\\n4242\\n'; sleep 30")
+        }
+
+        #[test]
+        fn an_app_in_a_process_of_another_name_is_found() {
+            for name in [format!("{APP}:remote"), "com.custom.process".to_owned()] {
+                let f = fake(&with_processes(&format!("10999 4241 com.other\\n10321 4242 {name}\\n")));
+                let t = f.start(Some(".MainActivity"), None, &CancellationToken::new()).unwrap();
+                assert_eq!(t.pid, 4242, "{name}");
+                assert!(!f.calls().iter().any(|c| c.contains("mDebugApp")), "only one to choose: {:?}", f.calls());
+            }
+        }
+
+        #[test]
+        fn of_several_processes_the_waiting_one_is_taken() {
+            let two = with_processes(&format!("10321 4241 {APP}\\n10321 4242 {APP}:remote\\n"))
+                .replace("\"forward tcp:0 jdwp:4242\"", "\"forward tcp:0 jdwp:\"*");
+            let dump = format!("\"shell dumpsys activity\"*) echo '  mDebugApp={APP}:remote/orig=null';;\n  jdwp)");
+            let f = fake(&two.replace("jdwp) echo", &format!("{dump} echo")));
+            assert_eq!(f.start(Some(".MainActivity"), None, &CancellationToken::new()).unwrap().pid, 4242);
+            drop(f);
+            // The device doesn't tell: the process named after the app.
+            let f = fake(&two);
+            assert_eq!(f.start(Some(".MainActivity"), None, &CancellationToken::new()).unwrap().pid, 4241);
+            drop(f);
+            // Attaching to a running app, where none waits.
+            let f = fake(&two.replace("[ -f \"$STATE.started\" ] && ", ""));
+            assert_eq!(f.start(None, None, &CancellationToken::new()).unwrap().pid, 4241);
+            assert!(!f.calls().iter().any(|c| c.contains("mDebugApp")), "{:?}", f.calls());
         }
 
         #[test]
