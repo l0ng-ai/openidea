@@ -268,8 +268,6 @@ export function lspMarkerGutter<M, C = unknown>(ctx: EditorDocContext, options: 
       const text = view.state.doc;
       const stale = () => gen !== this.generation || view.state.doc !== text;
       const request = (this.request = nextRequestId());
-      // Set once the pass stopped asking in a tab switched away from: its answer is partial.
-      let hidden = false;
       try {
         const markers = await lspRequest(
           () =>
@@ -277,17 +275,11 @@ export function lspMarkerGutter<M, C = unknown>(ctx: EditorDocContext, options: 
               view,
               memo: this.memo,
               // A tab switched away from stops asking; it resumes once shown again.
-              wanted: () => !stale() && !(hidden ||= !view.dom.isConnected),
+              wanted: () => !stale() && !(this.skipped ||= !view.dom.isConnected),
             }),
           () => !stale(),
         );
-        if (stale()) return;
-        if (hidden) {
-          // Shown again before the pass ended: the view's shownAgain came first, so ask now.
-          if (view.dom.isConnected) this.refresh();
-          else this.skipped = true;
-          return;
-        }
+        if (stale() || this.skipped) return;
         this.show(options.place(text, markers ?? []));
       } catch (e) {
         if (stale()) return;
