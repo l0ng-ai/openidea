@@ -120,7 +120,7 @@ describe("Stream TurnRail", () => {
     expect(screen.queryByRole("navigation", { name: "Conversation turns" })).not.toBeInTheDocument();
   });
 
-  it("renders the turn rail for 3+ turns with numbered turn ticks", () => {
+  it("renders the turn rail for 3+ turns and opens the scrollable outline popover on hover", async () => {
     const task = makeTask();
     render(
       <Stream
@@ -149,15 +149,21 @@ describe("Stream TurnRail", () => {
     expect(ticks).toHaveLength(3);
     expect(ticks[0]).toHaveAttribute("aria-label", "#1 First question");
     expect(ticks[2]).toHaveAttribute("aria-current", "location");
-    // Preview tooltip mounts only on hover/focus so turn text is not duplicated in the DOM.
-    expect(within(nav).queryByText("First question")).not.toBeInTheDocument();
-    fireEvent.mouseEnter(ticks[0]!);
-    expect(within(nav).getByText("First question")).toBeVisible();
-    fireEvent.mouseLeave(ticks[0]!);
-    expect(within(nav).queryByText("First question")).not.toBeInTheDocument();
+    // Outline popover mounts only after hover intent so turn text is not duplicated in the DOM at rest.
+    expect(screen.queryByRole("dialog", { name: "Conversation turns" })).not.toBeInTheDocument();
+    fireEvent.mouseEnter(nav);
+    const dialog = await screen.findByRole("dialog", { name: "Conversation turns" });
+    expect(within(dialog).getByRole("option", { name: "#1 First question" })).toBeVisible();
+    expect(within(dialog).getByRole("option", { name: "#3 Third question" })).toHaveAttribute(
+      "aria-current",
+      "location",
+    );
+    fireEvent.mouseLeave(nav);
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    expect(screen.queryByRole("dialog", { name: "Conversation turns" })).not.toBeInTheDocument();
   });
 
-  it("caps background history preloading on huge sessions while keeping all turns reachable from TurnRail", async () => {
+  it("caps background history preloading on huge sessions while sampling ticks proportionally and exposing all 200 turns in the scrollable filterable outline", async () => {
     const hugeEntries: AgentEntry[] = Array.from({ length: 200 }, (_, turn): AgentEntry[] => [
       userEntry(`Turn ${turn}`),
       ...Array.from({ length: 4 }, (_, k): AgentEntry => ({
@@ -188,31 +194,116 @@ describe("Stream TurnRail", () => {
         onOpenSubagent={() => {}}
       />,
     );
-    // TurnRail shows a window of 24 ticks ending at the active (latest) turn and counts the rest.
+    // Resting rail samples 28 proportional ticks from #1 to #200 without "+N" paging buttons.
     const nav = screen.getByRole("navigation", { name: "Conversation turns" });
     const ticks = () => within(nav).getAllByRole("button", { name: /^#\d+ / });
-    expect(ticks()).toHaveLength(24);
-    expect(ticks()[23]).toHaveAttribute("aria-label", "#200 Turn 199");
-    expect(ticks()[23]).toHaveAttribute("aria-current", "location");
-    expect(within(nav).getByRole("button", { name: "176 more above" })).toHaveTextContent("+176");
-    expect(within(nav).queryByRole("button", { name: /more below/ })).toBeNull();
+    expect(ticks()).toHaveLength(28);
+    expect(ticks()[0]).toHaveAttribute("aria-label", "#1 Turn 0");
+    expect(ticks()[27]).toHaveAttribute("aria-label", "#200 Turn 199");
+    expect(ticks()[27]).toHaveAttribute("aria-current", "location");
     expect(screen.getByText("Answer 199")).toBeInTheDocument();
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(screen.queryByText("Turn 0")).toBeNull();
 
-    // "+N" pages the window up; the wheel scrolls it one tick per step.
-    fireEvent.click(within(nav).getByRole("button", { name: "176 more above" }));
-    expect(ticks()[0]).toHaveAttribute("aria-label", "#155 Turn 154");
-    expect(within(nav).getByRole("button", { name: "22 more below" })).toBeInTheDocument();
-    fireEvent.wheel(nav, { deltaY: 48 });
-    expect(ticks()[0]).toHaveAttribute("aria-label", "#157 Turn 156");
-    fireEvent.wheel(nav, { deltaY: -100000 });
-    expect(ticks()[0]).toHaveAttribute("aria-label", "#1 Turn 0");
-    expect(within(nav).queryByRole("button", { name: /more above/ })).toBeNull();
+    // Hovering opens the scrollable outline auto-centered at the active turn (#200).
+    fireEvent.mouseEnter(nav);
+    const dialog = await screen.findByRole("dialog", { name: "Conversation turns" });
+    expect(within(dialog).getByRole("option", { name: "#200 Turn 199" })).toHaveAttribute("aria-current", "location");
 
-    // Clicking Turn #1 in TurnRail loads earlier history on demand so Turn 0 mounts and becomes reachable.
-    fireEvent.click(ticks()[0]!);
+    // Scrolling to the top of the virtualized outline reveals Turn #1 without closing the popover.
+    const list = within(dialog).getByRole("listbox", { name: "Turns" });
+    list.scrollTop = 0;
+    fireEvent.scroll(list);
+    expect(within(dialog).getByRole("option", { name: "#1 Turn 0" })).toBeInTheDocument();
+
+    // Typing in the filter pins the outline (mouse leave won't dismiss it) and narrows to matching turns.
+    const filter = within(dialog).getByRole("textbox", { name: "Filter turns" });
+    fireEvent.change(filter, { target: { value: "Turn 0" } });
+    fireEvent.mouseLeave(nav);
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    expect(screen.getByRole("dialog", { name: "Conversation turns" })).toBeInTheDocument();
+
+    // Clicking Turn #1 in the outline loads earlier history on demand and closes the popover.
+    fireEvent.click(within(dialog).getByRole("option", { name: "#1 Turn 0" }));
+    expect(screen.queryByRole("dialog", { name: "Conversation turns" })).not.toBeInTheDocument();
     expect(await screen.findByText("Turn 0")).toBeInTheDocument();
+  });
+
+  it("opens the outline via turnsRequest and supports keyboard Arrow/Enter/Escape navigation even for fewer than 3 turns", async () => {
+    const task = makeTask({ id: "keyboard-outline-test" });
+    const entries: AgentEntry[] = [
+      userEntry("Initial request"),
+      agentEntry("One"),
+      userEntry("Steered adjustment", { steered: true }),
+      agentEntry("Two"),
+    ];
+    const { rerender } = render(
+      <Stream
+        task={task}
+        revision={0}
+        entries={entries}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        turnsRequest={0}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("navigation", { name: "Conversation turns" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Conversation turns" })).not.toBeInTheDocument();
+
+    // Invoking Go to Turn… bumps turnsRequest and opens a pinned outline focused on the filter.
+    rerender(
+      <Stream
+        task={task}
+        revision={0}
+        entries={entries}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        turnsRequest={1}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Conversation turns" });
+    const filter = within(dialog).getByRole("textbox", { name: "Filter turns" });
+    expect(filter).toHaveFocus();
+    expect(within(dialog).getByRole("option", { name: "#1.1 Steered adjustment" })).toHaveAttribute("data-steered", "");
+
+    // ArrowUp moves highlight from #1.1 to #1 and Enter jumps and closes.
+    fireEvent.keyDown(filter, { key: "ArrowUp" });
+    expect(within(dialog).getByRole("option", { name: "#1 Initial request" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(filter, { key: "Enter" });
+    expect(screen.queryByRole("dialog", { name: "Conversation turns" })).not.toBeInTheDocument();
+
+    // Opening again and pressing Escape dismisses the outline.
+    rerender(
+      <Stream
+        task={task}
+        revision={0}
+        entries={entries}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        turnsRequest={2}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+    await screen.findByRole("dialog", { name: "Conversation turns" });
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Conversation turns" })).not.toBeInTheDocument();
   });
 
   it("includes steered user messages as sub-turns without shifting subsequent turn numbers", () => {

@@ -5,6 +5,7 @@ import { setContext } from "@/platform/context";
 export interface FocusedSession {
   taskId?: string;
   openFind(): void;
+  openTurns?: () => void;
   focusInput?: () => void;
 }
 

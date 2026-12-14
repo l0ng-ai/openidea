@@ -453,6 +453,16 @@ export function activate(): () => void {
         run: () => focusedSession()?.openFind(),
       },
       {
+        id: "agents.jumpToTurn",
+        title: "Go to Turn…",
+        description: "Opens the conversation turn outline to filter and jump to any user message.",
+        category: "Agents",
+        icon: "list",
+        when: "agentSessionFocus",
+        keywords: ["turn", "outline", "jump", "navigate", "history", "conversation"],
+        run: () => focusedSession()?.openTurns?.(),
+      },
+      {
         id: "agents.focusInput",
         title: "Focus Agent Input",
         description:
