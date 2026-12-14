@@ -138,4 +138,13 @@ async fn agent_usage_limits_enforces_grants_and_delivers_change_events() {
             .unwrap();
     let main_parsed: Vec<AgentUsageLimit> = serde_json::from_str(&main_after_other).unwrap();
     assert!(main_parsed.is_empty(), "empty project cache must not fall through to another project: {main_parsed:?}");
+
+    let (p, mut closed) = (granted.clone(), inv());
+    closed.client = Some("closed".into());
+    let result = tokio::task::spawn_blocking(move || p.run_command(ID, "limits", Some("codex"), closed))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(serde_json::from_str::<Vec<AgentUsageLimit>>(&result).unwrap().is_empty());
 }

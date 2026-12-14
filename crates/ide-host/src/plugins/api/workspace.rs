@@ -149,9 +149,10 @@ impl PluginWorkspace for HostWorkspace {
                 })
                 .collect()
         };
-        if let Some(client) = client
-            && let Ok(project) = host.project(client)
-        {
+        if let Some(client) = client {
+            let Ok(project) = host.project(client) else {
+                return Ok(Vec::new());
+            };
             return Ok(convert(project.agents.usage_limits(provider)));
         }
         for project in host.projects() {
