@@ -9626,7 +9626,7 @@
   "Alignment": "Выравнивание",
   "Align key-value pairs": "Выравнивать пары «ключ — значение»",
   "Align consecutive assignments": "Выравнивать последовательные присваивания",
-  "Lines up => in multi-line arrays and = in consecutive assignments after the language server or PHP-CS-Fixer formats the file; for a selection, only its lines.": "Выравнивает => в многострочных массивах и = в последовательных присваиваниях после форматирования файла языковым сервером или PHP-CS-Fixer; для выделения — только его строки.",
+  "Lines up => in multi-line arrays and = in consecutive assignments after the language server, PHP-CS-Fixer or Laravel Pint formats the file; for a selection, only its lines.": "Выравнивает => в многострочных массивах и = в последовательных присваиваниях после форматирования файла языковым сервером, PHP-CS-Fixer или Laravel Pint; для выделения — только его строки.",
   "Are you sure you want to delete {name}?": "Вы уверены, что хотите удалить {name}?",
   "Every project inside a trusted location is trusted without asking, unless it is a restricted project.": "Все проекты в доверенном расположении считаются доверенными без запроса, если только проект не является ограниченным.",
   "Restricted projects": "Ограниченные проекты",
