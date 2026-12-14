@@ -761,6 +761,7 @@ const GUTTER_OPTIONS: ReadonlyArray<{ id: string; label: string; icon?: IconName
     icon: "file-http",
     keywords: ["Spring", "HTTP", "API"],
   },
+  { id: "recursion", label: "Recursive call", icon: "gutter-recursive", keywords: ["recursion", "recursive"] },
 ];
 
 const GUTTER = editorPage({

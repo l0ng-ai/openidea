@@ -1469,6 +1469,22 @@ impl PluginApi {
         Err(HostError::NotFound(format!("the plugin declares no project view pane {view:?}")))
     }
 
+    /// Reads and sanitizes a package `.svg` path supplied in `web-tab.icon` or `web-tab-patch.icon`.
+    fn resolve_web_tab_icon_svg(&self, icon: Option<&str>) -> Result<Option<String>, HostError> {
+        let Some(icon) = icon.filter(|s| ide_plugin::is_web_tab_svg_path(s)) else {
+            return Ok(None);
+        };
+        let svg =
+            super::icons::read_icon(&self.pkg, Path::new(icon), super::icons::MAX_SVG).map_err(HostError::Invalid)?;
+        if svg.len() > super::icons::MAX_SVG {
+            return Err(HostError::Invalid(format!(
+                "{icon}: sanitized icon larger than {} KiB",
+                super::icons::MAX_SVG >> 10
+            )));
+        }
+        Ok(Some(svg))
+    }
+
     /// The storage directory, after moving a `storage.json` written by an
     /// older version into it.
     fn storage(&self) -> Result<PathBuf, HostError> {
@@ -3265,10 +3281,7 @@ impl HostApi for PluginApi {
     }
 
     fn vcs_remotes(&self, root: &Path) -> Result<Vec<(String, String)>, HostError> {
-        if self.shared.workspace().is_some_and(|w| !w.git_enabled(root)) {
-            return Ok(Vec::new());
-        }
-        let Some(repo) = ide_vcs::Repo::discover(root).map_err(failed)? else { return Ok(Vec::new()) };
+        let Some(repo) = self.repo(root)? else { return Ok(Vec::new()) };
         plugin_remotes(&repo)
     }
 
@@ -4490,7 +4503,8 @@ impl HostApi for PluginApi {
         if !declared {
             return Err(HostError::NotFound(format!("the plugin declares no web tab {:?}", tab.tab_id)));
         }
-        self.shared.sink.emit(Some(client), PluginEvent::OpenWebTab { plugin_id: self.id().to_owned(), tab });
+        let icon_svg = self.resolve_web_tab_icon_svg(tab.icon.as_deref())?;
+        self.shared.sink.emit(Some(client), PluginEvent::OpenWebTab { plugin_id: self.id().to_owned(), tab, icon_svg });
         Ok(())
     }
 
@@ -4508,6 +4522,7 @@ impl HostApi for PluginApi {
         if !declared {
             return Err(HostError::NotFound(format!("the plugin declares no web tab {tab_id:?}")));
         }
+        let icon_svg = self.resolve_web_tab_icon_svg(patch.icon.as_deref())?;
         self.shared.sink.emit(
             client,
             PluginEvent::UpdateWebTab {
@@ -4515,6 +4530,7 @@ impl HostApi for PluginApi {
                 tab_id: tab_id.to_owned(),
                 key: key.to_owned(),
                 patch,
+                icon_svg,
             },
         );
         Ok(())
@@ -4729,7 +4745,8 @@ fn valid_range(document: &ide_text::Document, range: ide_core::Range) -> bool {
 impl PluginApi {
     /// The repository of `root`, which may execute only when `root` is a trusted project.
     /// Status needs it there: a restricted repository is read without its config, so it knows
-    /// no upstream. The other reads use [`Self::read_repo`] and never execute.
+    /// no upstream. Remotes run `git remote -v`, so they use the project's git too. The other
+    /// reads use [`Self::read_repo`] and never execute.
     fn repo(&self, root: &Path) -> Result<Option<ide_vcs::Repo>, HostError> {
         if self.shared.workspace().is_some_and(|w| !w.git_enabled(root)) {
             return Ok(None);

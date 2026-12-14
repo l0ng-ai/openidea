@@ -483,7 +483,9 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
         all.request = None;
         all.stop_at = None;
         let repo = r.gix()?;
-        let (decorations, generation) = r.ref_decorations(&repo)?;
+        // The view is cached under these decorations: mark it for their HEAD, not the one
+        // checked out when the walk ends.
+        let (decorations, head, generation) = r.ref_decorations(&repo)?;
         let shallow_vec =
             repo.shallow_commits().map_err(gx)?.map(|ids| ids.iter().copied().collect::<Vec<_>>()).unwrap_or_default();
         let shallow: HashSet<ObjectId> = shallow_vec.iter().copied().collect();
@@ -503,6 +505,7 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
             let rows = std::sync::Arc::new(crate::log_index::IndexedView::new(log_indexed_rows(
                 r,
                 &all,
+                head,
                 cancel,
                 &r.log_index,
             )?));
@@ -601,9 +604,9 @@ fn materialize_row(
 fn update_head_reachable(
     repo: &gix::Repository,
     index: &mut crate::log_index::LogIndex,
+    head: Option<ObjectId>,
     cancel: &CancellationToken,
 ) -> IdeResult<()> {
-    let head = repo.head_id().ok().map(|id| id.detach());
     let shallow_stamp =
         repo.shallow_file().ok().and_then(|path| std::fs::metadata(path).ok()).and_then(|m| m.modified().ok());
     let stamp = head.map(|id| (id, shallow_stamp));
@@ -663,12 +666,12 @@ fn log_indexed(
     lock(shared).mailmap(&repo, r);
     let shallow: HashSet<ObjectId> =
         repo.shallow_commits().map_err(gx)?.map(|ids| ids.iter().copied().collect()).unwrap_or_default();
-    let (decorations, _) = r.ref_decorations(&repo)?;
+    let (decorations, head, _) = r.ref_decorations(&repo)?;
     let range = q.range.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let revs: Vec<&str> = q.branch.iter().chain(&q.branches).map(|b| b.trim()).filter(|b| !b.is_empty()).collect();
     let ranges: Vec<_> = q.ranges.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
     let tips =
-        if range.is_some() || (!ranges.is_empty() && revs.is_empty()) { Vec::new() } else { tips(&repo, &revs)? };
+        if range.is_some() || (!ranges.is_empty() && revs.is_empty()) { Vec::new() } else { tips(&repo, &revs, head)? };
     let paths: Vec<String> = q
         .path
         .iter()
@@ -696,7 +699,7 @@ fn log_indexed(
     {
         let mut guard = lock(shared);
         let index = &mut *guard;
-        update_head_reachable(&repo, index, cancel)?;
+        update_head_reachable(&repo, index, head, cancel)?;
         let id = tips[0];
         let record = index.get(&repo, id)?;
         let mut commit = (*record).clone();
@@ -726,7 +729,7 @@ fn log_indexed(
         commit.message_truncated = false;
         return Ok(vec![commit]);
     }
-    let rows = log_indexed_rows(r, q, cancel, shared)?;
+    let rows = log_indexed_rows(r, q, head, cancel, shared)?;
     let mut guard = lock(shared);
     let index = &mut *guard;
     let db = index.db().cloned();
@@ -745,6 +748,7 @@ fn log_indexed(
 fn log_indexed_rows(
     r: &Repo,
     q: &LogQuery,
+    head: Option<ObjectId>,
     cancel: &CancellationToken,
     shared: &std::sync::Mutex<crate::log_index::LogIndex>,
 ) -> IdeResult<Vec<crate::log_index::IndexedRow>> {
@@ -758,11 +762,11 @@ fn log_indexed_rows(
     let revs: Vec<&str> = q.branch.iter().chain(&q.branches).map(|b| b.trim()).filter(|b| !b.is_empty()).collect();
     let ranges: Vec<_> = q.ranges.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
     let tips =
-        if range.is_some() || (!ranges.is_empty() && revs.is_empty()) { Vec::new() } else { tips(&repo, &revs)? };
+        if range.is_some() || (!ranges.is_empty() && revs.is_empty()) { Vec::new() } else { tips(&repo, &revs, head)? };
     if tips.is_empty() && range.is_none() && ranges.is_empty() {
         return Ok(Vec::new());
     }
-    let (decorations, _) = r.ref_decorations(&repo)?;
+    let (decorations, _, _) = r.ref_decorations(&repo)?;
     let mut paths: Vec<String> = q
         .path
         .iter()
@@ -916,7 +920,7 @@ fn log_indexed_rows(
     let index = &mut *guard;
     // Under the guard that builds the rows: a query run meanwhile (after a branch switch)
     // may have moved the shared set to another HEAD.
-    update_head_reachable(&repo, index, cancel)?;
+    update_head_reachable(&repo, index, head, cancel)?;
     // A query started before a shallow change may have reset `nodes` to its older set.
     if index.shallow != shallow {
         index.ensure_nodes(&repo, &tips, &shallow, cancel)?;
@@ -1134,7 +1138,7 @@ fn sort_subset(
         parents.push(ordered);
     }
     if order == LogOrder::Standard {
-        let refs = decorations(repo)?;
+        let (refs, _) = decorations(repo)?;
         let mut remote_names = HashSet::new();
         for reference in repo.references().map_err(gx)?.remote_branches().map_err(gx)?.flatten() {
             if let Some(name) = reference.name().as_bstr().strip_prefix(b"refs/remotes/") {
@@ -1484,11 +1488,12 @@ fn range_ids(
         .collect()
 }
 
-/// Starting points of the walk: the given revisions, or HEAD + all branches.
-fn tips(repo: &gix::Repository, revs: &[&str]) -> IdeResult<Vec<ObjectId>> {
+/// Starting points of the walk: the given revisions, or HEAD + all branches. `HEAD` is `head`,
+/// the one the query's decorations label.
+fn tips(repo: &gix::Repository, revs: &[&str], head: Option<ObjectId>) -> IdeResult<Vec<ObjectId>> {
     let mut tips = Vec::new();
     if !revs.is_empty() {
-        let refs = decorations(repo)?;
+        let (refs, _) = decorations(repo)?;
         let branches: Vec<_> = refs
             .iter()
             .flat_map(|(id, names)| {
@@ -1524,6 +1529,13 @@ fn tips(repo: &gix::Repository, revs: &[&str]) -> IdeResult<Vec<ObjectId>> {
             if excludes.iter().any(|(exact, re)| *rev == *exact || re.as_ref().is_some_and(|re| re.is_match(rev))) {
                 continue;
             }
+            if *rev == "HEAD" {
+                let id = head.ok_or_else(|| IdeError::not_found("unknown revision HEAD: no commit is checked out"))?;
+                if !tips.contains(&id) {
+                    tips.push(id);
+                }
+                continue;
+            }
             match resolve(repo, rev) {
                 Ok(id) => {
                     let commit = repo.find_object(id).map_err(gx)?.peel_to_commit().map_err(gx)?;
@@ -1555,9 +1567,7 @@ fn tips(repo: &gix::Repository, revs: &[&str]) -> IdeResult<Vec<ObjectId>> {
         }
         return Ok(tips);
     }
-    if let Ok(id) = repo.head_id() {
-        tips.push(id.detach());
-    }
+    tips.extend(head);
     let platform = repo.references().map_err(gx)?;
     for iter in
         [platform.local_branches().map_err(gx)?, platform.remote_branches().map_err(gx)?, platform.tags().map_err(gx)?]
@@ -1584,13 +1594,16 @@ pub(crate) fn decorations_scans() -> usize {
     DECORATION_SCANS.get()
 }
 
-/// Commit id → decoration labels.
-pub(crate) fn decorations(repo: &gix::Repository) -> IdeResult<HashMap<ObjectId, Vec<String>>> {
+type RefLabels = HashMap<ObjectId, Vec<String>>;
+
+/// Commit id → decoration labels, and the HEAD they label.
+pub(crate) fn decorations(repo: &gix::Repository) -> IdeResult<(RefLabels, Option<ObjectId>)> {
     #[cfg(test)]
     DECORATION_SCANS.set(DECORATION_SCANS.get() + 1);
     let mut map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-    if let Ok(id) = repo.head_id() {
-        map.entry(id.detach()).or_default().push("HEAD".to_string());
+    let head = repo.head_id().ok().map(|id| id.detach());
+    if let Some(id) = head {
+        map.entry(id).or_default().push("HEAD".to_string());
     }
     let platform = repo.references().map_err(gx)?;
     for reference in platform.all().map_err(gx)? {
@@ -1609,7 +1622,7 @@ pub(crate) fn decorations(repo: &gix::Repository) -> IdeResult<HashMap<ObjectId,
         let Ok(id) = reference.peel_to_id() else { continue };
         map.entry(id.detach()).or_default().push(label);
     }
-    Ok(map)
+    Ok((map, head))
 }
 
 pub(crate) fn commit_files(r: &Repo, rev: &str) -> IdeResult<Vec<ChangedFile>> {

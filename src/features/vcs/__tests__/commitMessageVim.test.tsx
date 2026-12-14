@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { activate as activateVim } from "@/features/vim";
 import { useVimSettings } from "@/features/vim/settings";
+import { registerAction } from "@/platform/actions";
+import { clearContext, setContext } from "@/platform/context";
+import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { Dialog } from "@/ui/Dialog";
 import { CommitMessageField, type CommitRunner } from "../CommitView";
 import { useCommit } from "../commitStore";
 import { useVcs } from "../store";
@@ -60,6 +64,48 @@ describe("Commit message field on an editor (#7024)", () => {
     fireEvent.keyDown(view.contentDOM, { key: "Escape" });
     expect(document.activeElement).not.toBe(view.contentDOM);
   });
+
+  it.each(["Ctrl", "Meta"])(
+    "%s+Enter commits once from a modal message without splitting either editor",
+    async (mod) => {
+      const runner = runnerOf();
+      const split = vi.fn();
+      const before = useKeymap.getState().overrides;
+      const dispose = registerAction({
+        id: "test.splitLine",
+        title: "Split Line",
+        when: "textEditorActive && popupOpen && !suspendEditorKeys",
+        run: split,
+      });
+      useKeymap.setState({ overrides: { "test.splitLine": [mod + "+Enter"] } });
+      setContext("textEditorActive", true);
+      const stop = installKeyboardDispatcher(window);
+      try {
+        render(
+          <Dialog open title="Commit" onClose={() => {}}>
+            <CommitMessageField runner={runner} />
+          </Dialog>,
+        );
+        const view = viewOf();
+        expect(document.activeElement).toBe(view.contentDOM);
+        fireEvent.keyDown(view.contentDOM, {
+          key: "Enter",
+          code: "Enter",
+          ctrlKey: mod === "Ctrl",
+          metaKey: mod === "Meta",
+        });
+        await Promise.resolve();
+        expect(split).not.toHaveBeenCalled();
+        expect(runner.run).toHaveBeenCalledExactlyOnceWith(false);
+        expect(view.state.doc.toString()).toBe("");
+      } finally {
+        stop();
+        clearContext("textEditorActive");
+        useKeymap.setState({ overrides: before });
+        dispose();
+      }
+    },
+  );
 
   it("Meta+Enter commits from the field", () => {
     const runner = runnerOf();

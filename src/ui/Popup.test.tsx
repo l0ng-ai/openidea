@@ -33,6 +33,25 @@ function Harness({ onClose }: { onClose?: (r: string) => void }) {
 }
 
 describe("Popup", () => {
+  it("skips a disabled autofocus control", () => {
+    render(
+      <Popup open anchor={{ x: 0, y: 0 }} onClose={() => {}}>
+        <input disabled data-autofocus />
+        <button data-autofocus>Choose</button>
+      </Popup>,
+    );
+    expect(document.activeElement).toBe(screen.getByText("Choose"));
+  });
+
+  it("keeps focus inside when the requested target cannot take focus", () => {
+    render(
+      <Popup open anchor={{ x: 0, y: 0 }} onClose={() => {}}>
+        <div data-autofocus />
+      </Popup>,
+    );
+    expect(document.activeElement).toBe(screen.getByRole("dialog"));
+  });
+
   it("closes on Escape, publishes popupOpen and restores focus", () => {
     const onClose = vi.fn();
     const anchorFocus = document.createElement("button");
@@ -380,6 +399,30 @@ describe("Menu action enablement", () => {
     } finally {
       document.removeEventListener("focusin", drop);
       document.getSelection()!.removeAllRanges();
+    }
+  });
+
+  it("keeps the text selection a context menu was opened on in a detached window's document", async () => {
+    render(<ContextMenuHost />);
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const doc = frame.contentDocument!;
+    // WebKit drops the page's selection whenever focus moves.
+    const drop = () => doc.getSelection()!.removeAllRanges();
+    doc.addEventListener("focusin", drop);
+    try {
+      const p = doc.body.appendChild(doc.createElement("p"));
+      p.textContent = "Selected text";
+      doc.getSelection()!.setBaseAndExtent(p.firstChild!, 0, p.firstChild!, 8);
+      const press = new MouseEvent("contextmenu", { bubbles: true });
+      p.dispatchEvent(press);
+      act(() => showContextMenu(press, [{ label: "Copy", run: () => undefined }]));
+      expect(doc.getSelection()!.toString()).toBe("Selected");
+      act(() => hideContextMenu());
+      await act(async () => {});
+      expect(doc.getSelection()!.toString()).toBe("Selected");
+    } finally {
+      act(() => hideContextMenu());
+      frame.remove();
     }
   });
 

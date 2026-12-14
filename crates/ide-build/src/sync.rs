@@ -67,6 +67,9 @@ struct MavenCache {
     /// [`MavenModel::jdk_activations`] of the sync; `None` in caches from before they were recorded.
     #[serde(default)]
     jdk_activations: Option<BTreeSet<String>>,
+    /// Hash of the `.mvn` option files of the sync; `None` in caches from before they were hashed.
+    #[serde(default)]
+    option_hash: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -84,6 +87,12 @@ struct GradleCache {
     /// The source sets report the `Test` tasks running them; older caches are stale.
     #[serde(default)]
     test_tasks: bool,
+    /// The projects report their Android model (an ordinary project has none); older caches are stale.
+    #[serde(default)]
+    android: bool,
+    /// After a failed sync, the Android modules of the last successful one.
+    #[serde(default)]
+    last_android: Vec<ReportedProject>,
 }
 
 /// What the sbt report plugin printed for the last sync of one build.
@@ -99,6 +108,9 @@ struct SbtCache {
     /// The resolved dependencies of the projects; empty in caches from before they were read.
     #[serde(default)]
     deps: Vec<crate::sbt::ReportedSbtDependencies>,
+    /// The projects report their test tasks; older caches are stale.
+    #[serde(default)]
+    test_tasks: bool,
 }
 
 /// Like [`hash_gradle_files`]: a comment or whitespace edit does not make the sync stale.
@@ -116,7 +128,10 @@ pub fn apply_sbt_cache(root: &Path, cache_dir: &Path, build: &mut crate::sbt::Sb
         return;
     };
     build.synced_at = Some(cache.at_ms);
-    build.stale = cache.hash != hash_sbt_files(&crate::sbt::build_files(&root.join(&build.dir)));
+    // A successful sync from before the projects reported their test tasks has not seen which
+    // task runs a custom configuration's tests, so it offers a reload.
+    build.stale = cache.hash != hash_sbt_files(&crate::sbt::build_files(&root.join(&build.dir)))
+        || (cache.error.is_none() && !cache.test_tasks);
 }
 
 /// The projects of the last sbt sync of `cache_dir`, memoised on the cache file's mtime and
@@ -343,9 +358,12 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     }
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
+    // Keep an older cache usable, but include it in the next workspace reload until options are hashed.
+    model.untracked_inputs |= cache.option_hash.is_none();
     // Another JDK can switch profiles of the same build files.
     let changed = cache.hash != hash_files(&maven::build_files(root, model))
-        || cache.jdk_activations.is_some_and(|jdks| jdks != model.jdk_activations);
+        || cache.jdk_activations.is_some_and(|jdks| jdks != model.jdk_activations)
+        || cache.option_hash.is_some_and(|hash| hash != hash_files(&model.option_files));
     model.stale = !cache.verbose || changed;
     // A cache older than the current build files: its effective-POM plugins and
     // resolved dependencies would hide what the POMs declare now (a just added
@@ -363,27 +381,47 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     }
 }
 
-/// The projects of the last successful Gradle sync.
+/// The projects of the last Gradle sync; after a failed one, the Android modules of the last
+/// successful sync, so their variants, devices and source roots stay available.
 /// Parsed once per change of the cache file (modification time and size): content and source
 /// roots are read on hot paths (every references search, Find in Files, repository scans).
 pub fn reported_gradle_projects(cache_dir: &Path) -> Arc<Vec<ReportedProject>> {
-    type Memo = HashMap<PathBuf, (Option<SystemTime>, u64, Arc<Vec<ReportedProject>>)>;
+    reported_gradle_cache(cache_dir).0
+}
+
+/// What the last Gradle sync of a build says of its Android modules: `Some(true)` when it reported
+/// one (or a failed sync kept one), `Some(false)` when a successful sync that read the Android
+/// model reported none, `None` when it can't tell (no sync, a failed first one, an older cache).
+pub fn reported_android(cache_dir: &Path) -> Option<bool> {
+    let (projects, model_read) = reported_gradle_cache(cache_dir);
+    if projects.iter().any(|p| p.android.is_some()) { Some(true) } else { model_read.then_some(false) }
+}
+
+/// The reported projects, and whether a successful sync that read the Android model reported them.
+fn reported_gradle_cache(cache_dir: &Path) -> (Arc<Vec<ReportedProject>>, bool) {
+    type Memo = HashMap<PathBuf, (Option<SystemTime>, u64, Arc<Vec<ReportedProject>>, bool)>;
     static MEMO: LazyLock<Mutex<Memo>> = LazyLock::new(Default::default);
     let path = cache_dir.join(GRADLE_CACHE);
     let Ok(meta) = std::fs::metadata(&path) else {
         MEMO.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
-        return Arc::default();
+        return (Arc::default(), false);
     };
     let stamp = (meta.modified().ok(), meta.len());
     let mut memo = MEMO.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((modified, len, projects)) = memo.get(&path)
+    if let Some((modified, len, projects, model_read)) = memo.get(&path)
         && (*modified, *len) == stamp
     {
-        return projects.clone();
+        return (projects.clone(), *model_read);
     }
-    let projects = Arc::new(read_cache::<GradleCache>(cache_dir, GRADLE_CACHE).map(|c| c.projects).unwrap_or_default());
-    memo.insert(path, (stamp.0, stamp.1, projects.clone()));
-    projects
+    let (projects, model_read) = read_cache::<GradleCache>(cache_dir, GRADLE_CACHE).map_or_else(
+        || (Vec::new(), false),
+        |c| {
+            if c.projects.is_empty() { (c.last_android, false) } else { (c.projects, c.android && c.error.is_none()) }
+        },
+    );
+    let projects = Arc::new(projects);
+    memo.insert(path, (stamp.0, stamp.1, projects.clone(), model_read));
+    (projects, model_read)
 }
 
 /// Merges the cached task list into `model`.
@@ -401,8 +439,14 @@ pub fn apply_gradle_cache(root: &Path, cache_dir: &Path, model: &mut GradleModel
     }
     // A successful sync from before projects were cached has not seen computed includes,
     // nor, before resources were read, which launches need Gradle to process them, nor, before
-    // test tasks were read, which task runs the tests of a test suite.
-    let outdated = cache.error.is_none() && (cache.projects.is_empty() || !cache.resources || !cache.test_tasks);
+    // test tasks were read, which task runs the tests of a test suite, nor, before the Android
+    // model was read, the Android modules and their build variants (asked of Android builds only:
+    // every other one would offer a reload it doesn't need).
+    let outdated = cache.error.is_none()
+        && (cache.projects.is_empty()
+            || !cache.resources
+            || !cache.test_tasks
+            || (!cache.android && crate::android::build_names_android_plugin(&root.join(&model.dir))));
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
     model.stale = outdated || cache.hash != hash_gradle_files(&gradle::build_files(root, model));
@@ -528,6 +572,7 @@ pub fn sync_maven_skipping(
         hash: hash_files(&maven::build_files(root, &model)),
         verbose: true,
         jdk_activations: Some(model.jdk_activations.clone()),
+        option_hash: Some(hash_files(&model.option_files)),
         ..MavenCache::default()
     };
     // Where the build resolves its jars, and therefore where the plugin goals are read from.
@@ -679,6 +724,16 @@ pub fn sync_gradle_model(
     let projects = if out.success { parse_reported_projects(&out.text) } else { Vec::new() };
     // Hash the build files of the reported projects, or the model is stale right after the sync.
     gradle::merge_reported_projects(root, &mut model, &projects);
+    // Read and replaced in one go: a sync of another window that succeeded meanwhile is the last one.
+    static COMMIT: Mutex<()> = Mutex::new(());
+    let _commit = COMMIT.lock().unwrap_or_else(|e| e.into_inner());
+    let last_android = if out.success {
+        Vec::new()
+    } else {
+        // A module whose folder is gone (moved, deleted) is not one to keep.
+        let kept = |p: &&ReportedProject| p.android.is_some() && Path::new(&p.dir).is_dir();
+        reported_gradle_projects(&cache_dir).iter().filter(kept).cloned().collect()
+    };
     let cache = GradleCache {
         hash: hash_gradle_files(&gradle::build_files(root, &model)),
         at_ms: now_ms(),
@@ -687,6 +742,8 @@ pub fn sync_gradle_model(
         projects,
         resources: true,
         test_tasks: true,
+        android: true,
+        last_android,
     };
     write_cache(&cache_dir, GRADLE_CACHE, &cache)?;
     // A fallback alone tells us nothing about isolated mode. Keep the original stamp so a
@@ -695,7 +752,9 @@ pub fn sync_gradle_model(
         return Ok(());
     }
     let stamp = cache_dir.join(ISOLATED_FAILED);
-    match isolated_failed.then(|| isolated_failed_stamp(root, &model.dir, &cache.projects)).flatten() {
+    // The projects as `isolated_projects_failed` reads them: a failed sync keeps the last Android modules.
+    let reported = if cache.projects.is_empty() { &cache.last_android } else { &cache.projects };
+    match isolated_failed.then(|| isolated_failed_stamp(root, &model.dir, reported)).flatten() {
         Some(text) => std::fs::write(&stamp, text)?,
         None => {
             let _ = std::fs::remove_file(&stamp);
@@ -758,7 +817,7 @@ pub fn sync_sbt(
         Vec::new()
     };
     let error = if !out.success { Some(error_summary(&out)) } else { truncation_note(&out) };
-    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects, hash: input_hash, deps };
+    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects, hash: input_hash, deps, test_tasks: true };
     write_cache(&cache_dir, SBT_CACHE, &cache)?;
     Ok(error)
 }
@@ -915,7 +974,86 @@ mod tests {
         assert_eq!(std::fs::read(gradle::cache_dir(&cache, "a").join(GRADLE_CACHE)).unwrap(), before);
         let unlinked = ide_core::settings::GradleSettings { linked_projects: Some(vec![]), ..Default::default() };
         assert!(crate::load_linked(root, &cache, None, &Default::default(), &unlinked).gradle.is_empty());
-        assert!(crate::gradle_source_roots(root, &cache, &unlinked).is_empty());
+        assert!(crate::gradle_source_roots(root, &cache, &unlinked, &Default::default()).is_empty());
+    }
+
+    /// The last Android modules a failed sync keeps count the same when it records that Isolated
+    /// Projects failed and when the next one reads it: that one goes straight to the fallback.
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_isolated_android_build_is_tried_isolated_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        // Included by a computed name: only the report lists `:app`, whose script is hashed too.
+        std::fs::write(root.join("settings.gradle"), "include(*names)").unwrap();
+        std::fs::write(root.join("gradle.properties"), "org.gradle.isolated-projects=true\n").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle"), "plugins { id 'com.android.application' }").unwrap();
+        let cache = root.join("cache");
+        let launcher = root.join("gradlew");
+        let runs = root.join("runs");
+        let options = SyncOptions {
+            env: BTreeMap::from([("GRADLE_USER_HOME".into(), root.join("gradle-home").to_string_lossy().into_owned())]),
+            ..Default::default()
+        };
+        // One character per Gradle run: `i` with Isolated Projects kept, `f` the fallback.
+        let sync = |script: &str| {
+            let _ = std::fs::remove_file(&runs);
+            let log = "case \"$*\" in *-Popenidea.isolated=true*) printf i >> runs;; *) printf f >> runs;; esac";
+            std::fs::write(&launcher, format!("#!/bin/sh\n{log}\n{script}\n")).unwrap();
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+            sync_gradle(root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+            std::fs::read_to_string(&runs).unwrap()
+        };
+        let app = serde_json::json!({
+            "path": ":app", "dir": root.join("app"),
+            "android": {"type": "application", "buildTypes": [{"name": "debug"}]},
+        });
+        assert_eq!(sync(&format!("printf '%s\\n' '@openidea-model\t{app}'")), "i");
+        assert_eq!(sync("exit 1"), "if");
+        assert_eq!(sync("exit 1"), "f");
+        std::fs::write(root.join("app/build.gradle"), "plugins { id 'com.android.library' }").unwrap();
+        assert_eq!(sync("exit 1"), "if", "tried again once a build file changed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_sync_keeps_the_last_android_modules() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join("settings.gradle"), "include 'app', 'lib'").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let cache = root.join("cache");
+        let launcher = root.join("gradlew");
+        let sync = |script: String| {
+            std::fs::write(&launcher, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+            sync_gradle(root, &cache, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+            let paths: Vec<_> =
+                crate::android_modules(root, &cache, &Default::default()).into_iter().map(|m| m.path).collect();
+            paths
+        };
+        let report = |v: serde_json::Value| format!("printf '%s\\n' '@openidea-model\t{v}'");
+        let lib = report(serde_json::json!({"path": ":lib", "dir": root.join("lib")}));
+        let app = report(serde_json::json!({
+            "path": ":app", "dir": root.join("app"),
+            "android": {"type": "application", "buildTypes": [{"name": "debug"}]},
+        }));
+        let fail = "echo FAILURE; exit 1".to_owned();
+        assert_eq!(sync(format!("{lib}\n{app}")), [":app"]);
+        assert_eq!(sync(fail.clone()), [":app"]);
+        assert_eq!(sync(fail.clone()), [":app"], "kept through repeated failures");
+        let mut model = gradle::load(root).unwrap();
+        apply_gradle_cache(root, &cache, &mut model);
+        assert!(model.sync_error.is_some());
+        assert!(model.projects.iter().any(|p| p.path == ":lib"), "the scripts still list the other modules");
+        assert!(sync(lib.clone()).is_empty(), "a successful sync confirms the removal");
+        assert!(sync(fail.clone()).is_empty());
+        assert_eq!(sync(format!("{lib}\n{app}")), [":app"]);
+        std::fs::rename(root.join("app"), root.join("moved")).unwrap();
+        assert!(sync(fail).is_empty(), "its folder is gone");
     }
 
     #[cfg(unix)]
@@ -939,6 +1077,47 @@ mod tests {
         };
         sync_gradle(root, &root.join("cache"), &options, &CancellationToken::new(), &|_| {}).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("actual-env")).unwrap(), "/jdk21\n/gradle-cache\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gradle_task_listing_keeps_the_configuration_cache_for_isolated_projects() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle"), "include 'app'").unwrap();
+        std::fs::write(
+            root.join("gradle.properties"),
+            "org.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\n",
+        )
+        .unwrap();
+        let launcher = root.join("gradlew");
+        let app = serde_json::json!({"path": ":app", "dir": root.join("app")});
+        std::fs::write(
+            &launcher,
+            format!(
+                r#"#!/bin/sh
+printf '%s\n' "$@" >> actual-args
+printf '%s\n' 'Build tasks' '-----------' 'app:assembleDemo - Assembles the demo.'
+printf '@openidea-model\t%s\n' '{app}'
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = SyncOptions {
+            env: BTreeMap::from([("GRADLE_USER_HOME".into(), root.join("gradle-home").to_string_lossy().into_owned())]),
+            ..Default::default()
+        };
+        let cache = root.join("cache");
+        sync_gradle(root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        let args = std::fs::read_to_string(root.join("actual-args")).unwrap();
+        assert!(!args.contains("configuration-cache=false"), "{args}");
+        assert!(!args.contains("isolated-projects=false"), "{args}");
+        assert!(args.lines().any(|arg| arg == gradle::ISOLATED_PROJECTS_ARG), "{args}");
+        assert!(args.ends_with("tasks\n--all\n"), "{args}");
+        let cached: GradleCache = read_cache(&cache, GRADLE_CACHE).unwrap();
+        assert!(cached.tasks.iter().any(|(project, task)| project == ":app" && task.name == "assembleDemo"));
     }
 
     /// A build without Isolated Projects is synced with the command line and script it had before #8261.
@@ -1031,6 +1210,48 @@ mod tests {
     }
 
     #[test]
+    fn maven_option_files_make_the_cache_stale_once_recorded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        let cache_dir = tmp.path().join("cache");
+        std::fs::create_dir_all(root.join(".mvn")).unwrap();
+        std::fs::write(root.join("pom.xml"), "<project><groupId>g</groupId><artifactId>a</artifactId></project>")
+            .unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "-Pextra\n").unwrap();
+        let load = || maven::load_with_repo(&root, None);
+        let write = |option_hash: Option<String>| {
+            let model = load();
+            let cache = MavenCache {
+                version: MAVEN_CACHE_VERSION,
+                hash: hash_files(&maven::build_files(&root, &model)),
+                verbose: true,
+                option_hash,
+                ..MavenCache::default()
+            };
+            write_cache(&cache_dir, MAVEN_CACHE, &cache).unwrap();
+            model
+        };
+        let read = || {
+            let mut model = load();
+            apply_maven_cache(&root, &cache_dir, &mut model);
+            model
+        };
+        // The upgrade alone doesn't trigger a reload, but the next workspace reload must include it.
+        let model = write(None);
+        let legacy = read();
+        assert!(!legacy.stale);
+        assert!(legacy.untracked_inputs);
+        write(Some(hash_files(&model.option_files)));
+        let current = read();
+        assert!(!current.stale);
+        assert!(!current.untracked_inputs);
+        std::fs::write(root.join(".mvn/maven.config"), "-Pother\n").unwrap();
+        assert!(read().stale);
+        std::fs::remove_file(root.join(".mvn/maven.config")).unwrap();
+        assert!(read().stale);
+    }
+
+    #[test]
     fn caches_merge_and_go_stale() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("p");
@@ -1047,6 +1268,7 @@ mod tests {
             error: None,
             verbose: true,
             jdk_activations: None,
+            option_hash: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
@@ -1098,6 +1320,7 @@ mod tests {
             error: None,
             verbose: true,
             jdk_activations: None,
+            option_hash: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
@@ -1174,7 +1397,7 @@ mod tests {
         let src = |p: &str| PathBuf::from(core_src(p));
         let core = PathBuf::from(format!("{b}/modules/core"));
         assert_eq!(
-            gradle::reported_source_roots(&projects),
+            gradle::reported_source_roots(&projects, &Default::default()),
             [
                 (src("main/java"), gradle::ReportedRoot::Source, core.clone()),
                 (src("main/resources"), gradle::ReportedRoot::Resources, core.clone()),
@@ -1239,6 +1462,8 @@ mod tests {
                 .collect(),
             resources: true,
             test_tasks: true,
+            android: true,
+            last_android: Vec::new(),
         };
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
         apply_gradle_cache(&root, &cache_dir, &mut model);
@@ -1249,6 +1474,21 @@ mod tests {
         let mut m = gradle::load(&root).unwrap();
         apply_gradle_cache(&root, &cache_dir, &mut m);
         assert!(m.stale, "synced before resource processing was read");
+        write_cache(&cache_dir, GRADLE_CACHE, &GradleCache { android: false, ..cache.clone() }).unwrap();
+        let mut m = gradle::load(&root).unwrap();
+        apply_gradle_cache(&root, &cache_dir, &mut m);
+        assert!(!m.stale, "a build without Android needs no new sync for the Android model");
+        std::fs::write(root.join("app/build.gradle"), "plugins { id 'com.android.application' }").unwrap();
+        let mut m = gradle::load(&root).unwrap();
+        let hash = hash_gradle_files(&gradle::build_files(&root, &m));
+        write_cache(&cache_dir, GRADLE_CACHE, &GradleCache { hash: hash.clone(), ..cache.clone() }).unwrap();
+        apply_gradle_cache(&root, &cache_dir, &mut m);
+        assert!(!m.stale, "the same scripts, synced with the Android model");
+        write_cache(&cache_dir, GRADLE_CACHE, &GradleCache { hash, android: false, ..cache.clone() }).unwrap();
+        let mut m = gradle::load(&root).unwrap();
+        apply_gradle_cache(&root, &cache_dir, &mut m);
+        assert!(m.stale, "an Android build synced before the Android model was read");
+        std::fs::write(root.join("app/build.gradle"), "apply plugin: 'java'").unwrap();
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
 
         let stale_after = |script: &str| {
@@ -1285,6 +1525,7 @@ mod tests {
             }],
             resources: true,
             test_tasks: true,
+            android: true,
             ..Default::default()
         };
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
@@ -1684,6 +1925,122 @@ mod tests {
         );
     }
 
+    /// A custom test configuration is reported with its own folders and test flag instead of
+    /// disappearing (#9887). The name avoids sbt's built-in `it` (IntegrationTest), which
+    /// extends `runtime`, not `test`.
+    /// Needs sbt (`OPENIDEA_TEST_SBT`, else `sbt` on the search path) and a JDK.
+    #[test]
+    fn sbt_sync_reports_custom_test_configurations() {
+        let sbt = std::env::var_os("OPENIDEA_TEST_SBT")
+            .map(PathBuf::from)
+            .or_else(|| ide_core::process::find_executable("sbt", &ide_core::tool_path::search_path()));
+        let Some(sbt) = sbt else {
+            eprintln!("skipped: needs sbt (OPENIDEA_TEST_SBT)");
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let files = [
+            ("project/build.properties", "sbt.version=1.10.7\n"),
+            (
+                "build.sbt",
+                "lazy val MyIT = config(\"myit\").extend(Test)\n\
+                 lazy val core = project.configs(MyIT)\n\
+                 .settings(\n\
+                 MyIT / unmanagedSourceDirectories += baseDirectory.value / \"src\" / \"myit\" / \"scala\",\n\
+                 MyIT / unmanagedResourceDirectories += baseDirectory.value / \"src\" / \"myit\" / \"resources\",\n\
+                 )\n",
+            ),
+        ];
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut build = crate::sbt::load(&root).remove(0);
+        build.command = sbt.to_string_lossy().into_owned();
+        let cache = root.join(".cache");
+        let error =
+            sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        assert_eq!(error, None);
+        let projects = reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""));
+        let core = projects.iter().find(|p| p.id == "core").expect("core reported");
+        let names: Vec<&str> = core.configs.iter().map(|c| c.name.as_str()).collect();
+        let it = core
+            .configs
+            .iter()
+            .find(|c| c.name == "myit")
+            .unwrap_or_else(|| panic!("the custom configuration is reported, got {names:?}"));
+        assert!(it.test, "a configuration extending test is a test configuration");
+        assert!(
+            it.src.iter().any(|dir| dir.ends_with("/src/myit/scala") || dir.contains("src\\myit\\scala")),
+            "its source folders are reported: {:?}",
+            it.src
+        );
+        assert!(
+            it.res.iter().any(|dir| dir.ends_with("/src/myit/resources") || dir.contains("src\\myit\\resources")),
+            "its resource folders are reported: {:?}",
+            it.res
+        );
+        // The standard configurations keep their roles: `test` is a test one, `compile` is not.
+        let test = core.configs.iter().find(|c| c.name == "test").expect("test reported");
+        assert!(test.test);
+        let compile = core.configs.iter().find(|c| c.name == "compile").expect("compile reported");
+        assert!(!compile.test);
+    }
+
+    /// A custom test configuration gets its own test task path next to the standard one, and a
+    /// project without one has only the standard task (#9887). The custom configuration's name
+    /// avoids sbt's built-in `it` (IntegrationTest), which extends `runtime`, not `test`.
+    /// Needs sbt (`OPENIDEA_TEST_SBT`, else `sbt` on the search path) and a JDK.
+    #[test]
+    fn sbt_sync_reports_test_tasks_for_custom_test_configurations() {
+        let sbt = std::env::var_os("OPENIDEA_TEST_SBT")
+            .map(PathBuf::from)
+            .or_else(|| ide_core::process::find_executable("sbt", &ide_core::tool_path::search_path()));
+        let Some(sbt) = sbt else {
+            eprintln!("skipped: needs sbt (OPENIDEA_TEST_SBT)");
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let files = [
+            ("project/build.properties", "sbt.version=1.10.7\n"),
+            (
+                "build.sbt",
+                "lazy val MyIT = config(\"myit\").extend(Test)\n\
+                 lazy val Alias = config(\"alias\").extend(Test)\n\
+                 lazy val Checks = config(\"checks\").extend(Runtime)\n\
+                 lazy val core = project.configs(MyIT, Alias, Checks)\n\
+                 .settings(inConfig(MyIT)(Defaults.testSettings), inConfig(Checks)(Defaults.testSettings))\n",
+            ),
+        ];
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut build = crate::sbt::load(&root).remove(0);
+        build.command = sbt.to_string_lossy().into_owned();
+        let cache = root.join(".cache");
+        let error =
+            sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        assert_eq!(error, None);
+        let projects = reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""));
+        let core = projects.iter().find(|p| p.id == "core").expect("core reported");
+        // The configuration's identifier scopes the task path, as sbt's shell resolves it.
+        // Alias delegates to Test. Checks defines its own task despite extending Runtime.
+        assert_eq!(
+            core.test_tasks,
+            ["Checks/testOnly", "MyIT/testOnly", "Test/testOnly"],
+            "core reported {:?}",
+            core.test_tasks
+        );
+        for p in projects.iter().filter(|p| p.id != "core") {
+            assert_eq!(p.test_tasks, ["Test/testOnly"], "{} reported {:?}", p.id, p.test_tasks);
+        }
+    }
+
     /// The sync leaves Isolated Projects and the configuration cache on (#8261): the second sync
     /// reuses the cache, and both cache what the same build reports without Isolated Projects.
     /// Needs `JAVA_HOME` and Gradle (`OPENIDEA_TEST_GRADLE`, else `gradle` on the search path).
@@ -1841,6 +2198,39 @@ mod tests {
                 ("core/target".to_string(), crate::gradle::ReportedRoot::Excluded),
             ]
         );
+    }
+
+    /// A cache from before the projects reported their test tasks is stale, so the next reload
+    /// reads them again (#9887).
+    #[cfg(unix)]
+    #[test]
+    fn sbt_sync_marks_a_cache_without_test_tasks_stale() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("build.sbt"), "lazy val core = project\n").unwrap();
+        let report = serde_json::json!({"id": "core", "base": root.join("core"), "testTasks": ["Test/testOnly"]});
+        let launcher = root.join("sbt");
+        std::fs::write(&launcher, format!("#!/bin/sh\nprintf '@openidea-model\\t{report}\\n'\n")).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let build = crate::sbt::load(root).remove(0);
+        let cache = root.join("cache");
+        sync_sbt(root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        let state = || {
+            let mut b = crate::sbt::load(root).remove(0);
+            apply_sbt_cache(root, &cache, &mut b);
+            (reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""))[0].test_tasks.clone(), b.stale)
+        };
+        assert_eq!(state(), (vec!["Test/testOnly".to_string()], false), "a fresh sync reads the test tasks");
+        // Rewrite the cache as one from before the test tasks were read: same content, no flag.
+        let dir = crate::sbt::cache_dir(&cache, "");
+        let mut old: SbtCache = read_cache(&dir, SBT_CACHE).unwrap();
+        old.test_tasks = false;
+        write_cache(&dir, SBT_CACHE, &old).unwrap();
+        assert!(state().1, "a cache from before the test tasks were read is stale");
+        old.error = Some("build failed".into());
+        write_cache(&dir, SBT_CACHE, &old).unwrap();
+        assert!(!state().1, "a failed sync waits for a build edit before offering another reload");
     }
 
     #[cfg(unix)]

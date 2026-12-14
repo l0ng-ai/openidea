@@ -340,7 +340,7 @@ interface IndexMatch {
   path: string;
   relPath: string;
   score: number;
-  /** Matched characters of `relPath`. */
+  /** Matched UTF-16 indices of `relPath`. */
   indices?: number[];
 }
 

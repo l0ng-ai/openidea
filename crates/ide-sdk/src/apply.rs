@@ -1477,6 +1477,12 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
         if let Some(repo) = maven_local_repository(root, s) {
             layer.insert("maven".into(), json!({ "localRepository": repo.to_string_lossy() }));
         }
+        // Read for the closed sources of modules whose build declares no encoding; UTF-8 is
+        // the server's own default.
+        let encoding = s.editor.encodings.project.trim().to_ascii_lowercase();
+        if !matches!(encoding.as_str(), "" | "utf-8" | "utf8") {
+            layer.insert("encoding".into(), json!(encoding));
+        }
         if !layer.is_empty() {
             merge_init_options(cfg, Value::Object(layer));
         }

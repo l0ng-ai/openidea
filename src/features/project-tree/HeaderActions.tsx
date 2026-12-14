@@ -3,6 +3,7 @@ import { IconButton, type MenuItem } from "@/ui";
 import { useProject } from "@/platform/project";
 import { userScopes } from "@/platform/scopes";
 import { useEditorPrefs } from "@/platform/editorSettings";
+import { useTreeStickyScroll } from "@/ui/treeStickyScroll";
 import { isPluginProjectViewPane, projectViewPanes, useProjectViewPanes } from "@/workbench/projectViewPanes";
 import { openFileNestingDialog } from "./FileNestingDialog";
 import {
@@ -11,6 +12,7 @@ import {
   previewTabEnabled,
   setPreviewTabEnabled,
   setScopeView,
+  setTreeStickyScrollEnabled,
   setViewMode,
   setViewOption,
   useProjectTree,
@@ -69,18 +71,32 @@ export function useProjectTitleMenu(): { label: string; items: MenuItem[]; verba
 type ViewToggle = {
   [K in keyof ViewOptions]-?: ViewOptions[K] extends boolean ? K : never;
 }[keyof ViewOptions];
-/** The view's switches, plus the editor's preview tab setting it shares (as in IDEA). */
-export type ToggleOption = ViewToggle | "previewTab";
+/**
+ * The view's switches, plus the global settings it shares: the editor's preview tab (as in IDEA) and sticky folders.
+ */
+export type ToggleOption = ViewToggle | "previewTab" | "treeStickyScroll";
 
-const toggleState = (key: ToggleOption, options: ViewOptions, preview: boolean) =>
-  key === "previewTab" ? preview : options[key];
+const toggleState = (key: ToggleOption, options: ViewOptions, preview: boolean, sticky: boolean) => {
+  if (key === "previewTab") {
+    return preview;
+  }
+  if (key === "treeStickyScroll") {
+    return sticky;
+  }
+  return options[key];
+};
 
 export const isToggled = (key: ToggleOption) =>
-  toggleState(key, useProjectTree.getState().options, previewTabEnabled());
+  toggleState(key, useProjectTree.getState().options, previewTabEnabled(), useTreeStickyScroll.getState().enabled);
 
 export function flipToggle(key: ToggleOption) {
-  if (key === "previewTab") void setPreviewTabEnabled(!previewTabEnabled());
-  else setViewOption(key, !useProjectTree.getState().options[key]);
+  if (key === "previewTab") {
+    void setPreviewTabEnabled(!previewTabEnabled());
+  } else if (key === "treeStickyScroll") {
+    void setTreeStickyScrollEnabled(!useTreeStickyScroll.getState().enabled);
+  } else {
+    setViewOption(key, !useProjectTree.getState().options[key]);
+  }
 }
 
 const APPEARANCE_OPTIONS: Array<[ToggleOption, string]> = [
@@ -91,6 +107,7 @@ const APPEARANCE_OPTIONS: Array<[ToggleOption, string]> = [
   ["showRootPaths", "Show Root Paths"],
   ["showFileDetails", "File Details"],
   ["horizontalScroll", "Horizontal Scrolling"],
+  ["treeStickyScroll", "Sticky Folders"],
   ["compact", "Compact Middle Packages"],
 ];
 
@@ -144,10 +161,11 @@ export const SORT_LABELS: Array<[key: SortKey, actionLabel: string, menuLabel: s
 export function useProjectHeaderMenu(): MenuItem[] {
   const options = useProjectTree((s) => s.options);
   const preview = useEditorPrefs().tabs.previewTab;
+  const sticky = useTreeStickyScroll((state) => state.enabled);
   const option = (key: ToggleOption, label: string): MenuItem => ({
     id: key,
     label,
-    checked: toggleState(key, options, preview),
+    checked: toggleState(key, options, preview, sticky),
     run: () => flipToggle(key),
   });
   const unity = useProjectTree((s) => s.mode === "unity");

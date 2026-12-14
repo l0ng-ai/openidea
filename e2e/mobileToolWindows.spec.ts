@@ -6,7 +6,7 @@ test("phone tool window actions have room for a fingertip", async ({ page }) => 
   await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const checkAction = async (name: string) => {
-    const action = button(name);
+    const action = page.getByRole("main").getByRole("button", { name, exact: true });
     await expect(action).toBeInViewport({ ratio: 1 });
     // A translated edge can round inward by a fraction of a pixel during the page slide.
     await expect(page.locator("main > [data-entering]")).toHaveCount(0);
@@ -19,8 +19,7 @@ test("phone tool window actions have room for a fingertip", async ({ page }) => 
   await checkAction("Collapse All");
   await checkAction("Commit Message History");
   await checkAction("Commit Options");
-  await button("More").tap();
-  await button("Project").tap();
+  await page.getByRole("navigation", { name: "Tool Windows" }).getByRole("button", { name: "Project" }).tap();
   await checkAction("Project");
   await checkAction("Options");
   await button("More").tap();

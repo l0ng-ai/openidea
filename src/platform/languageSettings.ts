@@ -201,6 +201,8 @@ export interface LanguagesValid {
   flutter: { sdk: string };
   /** `Xcode.app` (or its `Contents/Developer`) the project's Apple tools use; empty = `xcode-select`'s. */
   swift: { xcode: string };
+  /** Android SDK folder (empty = `local.properties` / `ANDROID_HOME` / default) and build variants by Gradle path. */
+  android: { sdk: string; buildVariants: Record<string, string> };
   /** The running Unity Editor imports saved files. */
   unity: { refreshOnSave: boolean };
   node: {
@@ -357,6 +359,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   zig: { zig: "" },
   flutter: { sdk: "" },
   swift: { xcode: "" },
+  android: { sdk: "", buildVariants: {} },
   unity: { refreshOnSave: true },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
   php: { runTarget: "", interpreter: "", languageLevel: "", includePaths: [], stubs: [], phpstanConfig: "" },
@@ -526,6 +529,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
   const zig = obj(l.zig);
   const flutter = obj(l.flutter);
   const swift = obj(l.swift);
+  const android = obj(l.android);
   const unity = obj(l.unity);
   const node = obj(l.node);
   const php = obj(l.php);
@@ -562,6 +566,14 @@ export function validateLanguages(raw: unknown): LanguagesValid {
     zig: { zig: text(zig.zig, d.zig.zig) },
     flutter: { sdk: text(flutter.sdk, d.flutter.sdk) },
     swift: { xcode: text(swift.xcode, d.swift.xcode) },
+    android: {
+      sdk: text(android.sdk, d.android.sdk),
+      buildVariants: Object.fromEntries(
+        Object.entries(obj(android.buildVariants)).filter(
+          (entry): entry is [string, string] => typeof entry[1] === "string",
+        ),
+      ),
+    },
     unity: { refreshOnSave: bool(unity.refreshOnSave, d.unity.refreshOnSave) },
     node: {
       runTarget: text(node.runTarget, ""),
