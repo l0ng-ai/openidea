@@ -1,4 +1,7 @@
 import type { GradleProject, RunConfig } from "@/platform/ipc";
+import { useAndroidModules } from "@/platform/android";
+import { relativePath, useProject } from "@/platform/project";
+import { scanJvmTargets } from "./jvmTargets";
 import { useBuildModel } from "@/platform/buildModel";
 
 const slashes = (path: string) => path.replace(/\\/g, "/");
@@ -79,4 +82,40 @@ export function inGradleModule(base: RunConfig, module: string, path?: string): 
     cwd: owner ? owner.dir : base.cwd,
     args: base.args.map((a) => (a === "test" ? (owner ? `${owner.path}:${task}` : task) : a)),
   };
+}
+
+export const instrumentationClass = "-Pandroid.testInstrumentationRunnerArguments.class=";
+
+/** Android's aggregate test task cannot take --tests. Use the selected variant's task
+ * and, for device tests, pass binary class names to the instrumentation runner.
+ * undefined leaves non-Android modules to the regular Gradle resolver. */
+export function androidFileTest(
+  base: RunConfig,
+  module: string,
+  path: string,
+  content?: string,
+): RunConfig | null | undefined {
+  const root = useProject.getState().project?.root;
+  if (!root) return undefined;
+  const file = module ? path.slice(module.length + 1) : path;
+  const match = /^src\/(androidTest|test)(?:[A-Z][^/]*)?\/(?:java|kotlin)\/(.+)\.(?:kt|java)$/.exec(file);
+  if (!match || file.startsWith("src/testFixtures")) return undefined;
+  const android = useAndroidModules.getState().modules.find((m) => {
+    const dir = slashes(m.dir);
+    return (dir === slashes(root) ? "" : relativePath(slashes(root), dir)) === slashes(module);
+  });
+  if (!android) return undefined;
+  const device = match[1] === "androidTest";
+  const task = device ? android.androidTestTask : android.unitTestTask;
+  if (!task) return null;
+  const owner = gradleOwnerFor(module, base);
+  const args = base.args.map((a) => (a === "test" ? task : a));
+  if (device) {
+    const suites = content ? scanJvmTargets(content, path, path.endsWith(".kt")).filter((t) => t.kind === "suite") : [];
+    const classes = suites.length ? suites.map((t) => t.className).join(",") : match[2]!.replaceAll("/", ".");
+    args.push(instrumentationClass + classes);
+  } else {
+    args.push("--tests", "*" + match[2]!.split("/").pop());
+  }
+  return { ...base, cwd: owner ? owner.dir : base.cwd, args };
 }

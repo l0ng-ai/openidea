@@ -1,7 +1,6 @@
-<!-- OpenIDEA: Spring AOP marker on an advised method: navigate to its advices (arrow up), in the expui gutter style. -->
+<!-- OpenIDEA: Spring AOP: navigate to advice. -->
 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
-<ellipse cx="5" cy="7" rx="3.4" ry="1.9" transform="rotate(45 5 7)" stroke="#57965C" stroke-width="1.2"/>
-<ellipse cx="5" cy="7" rx="3.4" ry="1.9" transform="rotate(-45 5 7)" stroke="#57965C" stroke-width="1.2"/>
-<circle cx="5" cy="7" r="0.9" fill="#57965C"/>
-<path d="M11.5 7.5V1.5M9.5 3.5L11.5 1.5L13.5 3.5" stroke="#CED0D6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M4.5 2.5L8.5 5L4.5 7.5L.5 5Z" fill="#253627" stroke="#5FB86F" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M.5 8L4.5 10.5L8.5 8" stroke="#5FB86F" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M11.5 9.5V2.5M9.5 4.5L11.5 2.5L13.5 4.5" stroke="#CED0D6" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

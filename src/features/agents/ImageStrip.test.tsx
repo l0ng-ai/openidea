@@ -1,5 +1,7 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { commands } from "@/platform/ipc";
+import { bindMobileImages, clearMobileImages, originalImages } from "./mobileImages";
 import { registerAction } from "@/platform/actions";
 import { copyImageAction } from "./imageActions";
 import { ImageStrip } from "./ImageStrip";
@@ -176,5 +178,60 @@ it("places beside the thumbnail when neither above nor below fits but a side doe
     Object.defineProperty(window, "innerHeight", { configurable: true, value: origH });
     Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, value: origW });
     Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: origH });
+  }
+});
+
+it("fetches a nearby thumbnail once and resolves the original only on demand", async () => {
+  const attachment = { ...image, data: "" };
+  const ref = { entry: 53, index: 0, hash: "hash", width: 1024, height: 512 };
+  bindMobileImages(
+    "A",
+    "child",
+    [{ type: "user", text: "look", attachments: ["preview.png"], images: [attachment] }],
+    [ref],
+    53,
+  );
+  let intersect!: (near: boolean) => void;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: (records: { isIntersecting: boolean }[]) => void) {
+        intersect = (near) => callback([{ isIntersecting: near }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const read = vi.spyOn(commands, "agentEntryImage").mockImplementation(async (_task, _child, _ref, thumbnail) => ({
+    status: "ok" as const,
+    data: thumbnail ? "tiny" : image.data,
+  }));
+  try {
+    render(<ImageStrip images={[attachment]} />);
+    expect(read).not.toHaveBeenCalled();
+    act(() => intersect(true));
+    await waitFor(() => expect(screen.getByRole("img")).toHaveAttribute("src", "data:image/png;base64,tiny"));
+    expect(read).toHaveBeenCalledExactlyOnceWith("A", "child", expect.objectContaining(ref), true);
+    act(() => intersect(false));
+    act(() => intersect(true));
+    await waitFor(() => expect(screen.getByRole("img")).toHaveAttribute("src", "data:image/png;base64,tiny"));
+    expect(read).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("img"));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog").querySelector("img")).toHaveAttribute(
+        "src",
+        "data:image/png;base64," + image.data,
+      ),
+    );
+    expect(read).toHaveBeenLastCalledWith("A", "child", expect.objectContaining(ref), false);
+    expect(await originalImages([attachment])).toEqual([image]);
+    expect(read).toHaveBeenCalledTimes(2);
+    clearMobileImages();
+    await originalImages([attachment]);
+    expect(read).toHaveBeenCalledTimes(3);
+  } finally {
+    clearMobileImages();
+    read.mockRestore();
+    vi.unstubAllGlobals();
   }
 });

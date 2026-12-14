@@ -147,6 +147,13 @@ test("a tablet turns editing on and off from the editor tab row", async ({ workb
 
   await edit.tap();
   await expect(content).not.toHaveAttribute("inputmode", "none");
+  await expect(content).toBeFocused();
+
+  // Android resizes the WebView when the soft keyboard opens.
+  await page.setViewportSize({ width: 1180, height: 430 });
+  await expect(page.locator("html")).toHaveAttribute("data-form-factor", "tablet");
+  await expect(content).toBeFocused();
+  await page.setViewportSize({ width: 1180, height: 820 });
   await page.getByRole("button", { name: "Done", exact: true }).tap();
   await expect(content).toHaveAttribute("inputmode", "none");
 });

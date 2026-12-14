@@ -5,7 +5,11 @@ import { call, commands } from "@/platform/ipc";
 const key = "openidea.phone.project";
 
 export const lastPhoneProject = () => sessionStorage.getItem(key);
-export const forgetPhoneProject = () => sessionStorage.removeItem(key);
+let generation = 0;
+export function forgetPhoneProject() {
+  generation++;
+  sessionStorage.removeItem(key);
+}
 
 type OpenHostProject = (host: string, path: string) => Promise<boolean>;
 let hostOpener: { hosts: readonly string[]; open: OpenHostProject } | undefined;
@@ -33,7 +37,9 @@ export const rememberPhoneHostLabel = (id: string, label: string) =>
 
 /** Keep the selected location, including its host, so a reconnect can reopen it. */
 export async function openPhoneProject(path: string) {
+  const id = generation;
   const project = await call(commands.openProject(path));
+  if (id !== generation) throw { kind: "cancelled", message: "Project changed" };
   sessionStorage.setItem(key, path);
   return project;
 }

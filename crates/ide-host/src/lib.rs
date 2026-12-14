@@ -4,6 +4,7 @@
 //! runs one on a remote machine and serves it over JSON-RPC ([`rpc`]).
 
 pub mod agent_secrets;
+pub mod android_env;
 pub mod automations;
 pub mod catalogue;
 pub mod clients;
@@ -21,6 +22,7 @@ mod java_runtime;
 mod kotlin_bridge;
 pub mod mcp;
 pub mod menu;
+mod metals;
 pub mod notebook;
 pub mod ops;
 #[cfg(unix)]
@@ -645,6 +647,7 @@ impl Host {
             self.environment.project_closed();
             if self.windows_for_root(&project.root).is_empty() {
                 self.environment.direnv_closed(&project.root);
+                crate::android_env::project_closed(&project);
                 crate::github_auth::clear_project_env(&project);
             }
         }
@@ -707,6 +710,11 @@ impl Host {
             plugins.set_active_file(window, None, None);
         }
         self.terminals.drop_viewer(window);
+        // A disappearing window may not have closed its individual notebook tabs.
+        let (notebooks, views, leaving) = (project.notebooks.clone(), project.views.clone(), window.to_owned());
+        self.runtime.spawn(async move {
+            notebooks.close_window(&leaving, &views).await;
+        });
         // What the window started for itself (a plugin's PTYs) ends with its view.
         let own = self.terminals.detach_key(window);
         if !own.is_empty() {

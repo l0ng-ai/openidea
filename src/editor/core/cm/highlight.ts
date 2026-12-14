@@ -34,6 +34,8 @@ function token(
     textDecoration: variable("-effect", defaults.effect ?? "none"),
     // WebKit takes a decoration with a style or colour only through the prefixed property.
     WebkitTextDecoration: variable("-effect", defaults.effect ?? "none"),
+    // A bold effect's weight (Safari before 26.2 drops a shorthand that carries one).
+    textDecorationThickness: variable("-effect-thickness", "auto"),
   };
 }
 

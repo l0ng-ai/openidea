@@ -234,6 +234,7 @@ pub struct AgentManager {
     shared: Arc<Shared>,
     tasks: Arc<RwLock<HashMap<String, Arc<Task>>>>,
     swarms: swarm::Swarms,
+    organization: Mutex<()>,
 }
 
 pub struct AgentPaths {
@@ -258,7 +259,11 @@ pub struct AgentPaths {
 
 impl AgentPaths {
     pub(crate) fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
-        let mut specs = provider::load(self.custom_agents_dir.as_deref(), self.env_secrets.as_deref());
+        self.specs_with_env(self.env_secrets.as_deref())
+    }
+
+    fn specs_with_env(&self, secrets: Option<&dyn EnvSecrets>) -> Vec<provider::ProviderSpec> {
+        let mut specs = provider::load(self.custom_agents_dir.as_deref(), secrets);
         for spec in &mut specs {
             // An instance launching its base's command shares the base's managed install.
             let base = spec.base_id().to_owned();
@@ -387,6 +392,7 @@ struct Shared {
     turn_flights: ReadFlights<Vec<AgentChange>>,
     known: Arc<Mutex<HashMap<String, Known>>>,
     providers: RwLock<Vec<provider::ProviderSpec>>,
+    provider_env_pending: Mutex<bool>,
     /// Last probe of each provider.
     probes: Mutex<HashMap<String, AgentProbe>>,
     /// Latest usage-limit windows reported by each provider for the configured account.
@@ -456,7 +462,8 @@ impl Shared {
         roots
     }
 
-    fn spec(&self, id: &str) -> Option<provider::ProviderSpec> {
+    // Restoring task headers needs the driver and base, never the launch environment.
+    fn provider_metadata(&self, id: &str) -> Option<provider::ProviderSpec> {
         self.providers.read().iter().find(|p| p.id == id).cloned()
     }
 
@@ -494,6 +501,27 @@ impl Shared {
                 hook(provider);
             }
         }
+    }
+
+    fn resolve_provider_env(&self) {
+        let mut pending = self.provider_env_pending.lock();
+        if *pending {
+            // A Keychain prompt must not hold the lock used by metadata readers.
+            let specs = self.paths.provider_specs();
+            *self.providers.write() = specs;
+            *pending = false;
+        }
+    }
+
+    fn replace_providers(&self, specs: Vec<provider::ProviderSpec>) -> Vec<provider::ProviderSpec> {
+        let mut pending = self.provider_env_pending.lock();
+        *pending = false;
+        std::mem::replace(&mut *self.providers.write(), specs)
+    }
+
+    fn spec(&self, id: &str) -> Option<provider::ProviderSpec> {
+        self.resolve_provider_env();
+        self.provider_metadata(id)
     }
 
     /// The built-in id agent `id` is an instance of, or else `id` itself.
@@ -1362,7 +1390,8 @@ impl AgentManager {
             }
         }
         let known = paths.catalogs.store(&paths.models_file);
-        let providers = RwLock::new(paths.provider_specs());
+        let providers = paths.specs_with_env(None);
+        let pending = paths.env_secrets.is_some() && providers.iter().any(|p| !p.env.is_empty());
         let shared = Arc::new(Shared {
             _checkpoint_store: checkpoint_store,
             providers_flight: Mutex::new(None),
@@ -1392,7 +1421,8 @@ impl AgentManager {
             grouped_flights: ReadFlights::default(),
             turn_flights: ReadFlights::default(),
             known,
-            providers,
+            providers: RwLock::new(providers),
+            provider_env_pending: Mutex::new(pending),
             probes: Mutex::new(HashMap::new()),
             limits: RwLock::new(HashMap::new()),
             limits_generation: RwLock::new(HashMap::new()),
@@ -1422,7 +1452,7 @@ impl AgentManager {
         let swarms = swarm::Swarms::load(swarm::dir_for(&shared.paths.store_dir));
         let tasks = Arc::new(RwLock::new(tasks));
         let _ = shared.all_tasks.set(Arc::downgrade(&tasks));
-        Self { shared, tasks, swarms }
+        Self { shared, tasks, swarms, organization: Mutex::new(()) }
     }
 
     /// Routes events to `sink`, replacing only the sink `subscriber` (a view of the project) had;
@@ -1432,6 +1462,33 @@ impl AgentManager {
         let mut tasks: Vec<AgentTask> = self.tasks.read().values().map(|t| t.state.lock().snapshot()).collect();
         tasks.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
         tasks
+    }
+
+    /// Read the shared task list or replace it at the expected revision.
+    pub fn organize(
+        &self,
+        revision: u32,
+        organization: Option<AgentTaskOrganization>,
+    ) -> IdeResult<(bool, u32, AgentTaskOrganization)> {
+        let guard = self.organization.lock();
+        // Top-level JSON files in the store are task records.
+        let dir = self.shared.paths.store_dir.join("list");
+        let path = dir.join("organization.json");
+        let (current, saved): (u32, AgentTaskOrganization) = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(e) => return Err(e.into()),
+        };
+        let Some(next) = organization.filter(|_| current == revision) else {
+            return Ok((false, current, saved));
+        };
+        let revision = current.checked_add(1).ok_or_else(|| IdeError::internal("too many task list changes"))?;
+        std::fs::create_dir_all(&dir)?;
+        let bytes = serde_json::to_vec(&(revision, &next)).map_err(std::io::Error::other)?;
+        ide_vfs::write_atomic(&path, &bytes)?;
+        drop(guard);
+        self.shared.emit(AgentEvent::TaskOrganization { revision, organization: Box::new(next.clone()) });
+        Ok((true, revision, next))
     }
 
     /// A closed view releases its sink, never the task or its agent process.
@@ -1573,14 +1630,13 @@ impl AgentManager {
     fn list_providers(&self) -> Vec<AgentProvider> {
         let specs = self.shared.paths.provider_specs();
         {
-            let mut prev = self.shared.providers.write();
+            let prev = self.shared.replace_providers(specs.clone());
             let mut probes = self.shared.probes.lock();
             probes.retain(|id, _| {
                 let old = prev.iter().find(|p| &p.id == id);
                 let new = specs.iter().find(|p| &p.id == id);
                 matches!((old, new), (Some(a), Some(b)) if a.executable() == b.executable() && a.args == b.args && a.env == b.env)
             });
-            *prev = specs.clone();
         }
         let in_use: std::collections::HashSet<String> =
             self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
@@ -1694,7 +1750,7 @@ impl AgentManager {
             return Err(IdeError::unavailable("there is no custom agents directory"));
         };
         provider::save_custom(&dir, self.shared.env_secrets(), &input)?;
-        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        self.shared.replace_providers(self.shared.paths.provider_specs());
         self.shared.clear_limits(&input.id);
         Ok(())
     }
@@ -1705,7 +1761,7 @@ impl AgentManager {
             return Err(IdeError::unavailable("there is no custom agents directory"));
         };
         provider::remove_custom(&dir, self.shared.env_secrets(), id)?;
-        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        self.shared.replace_providers(self.shared.paths.provider_specs());
         self.shared.paths.catalogs.evict_if_idle(&self.shared, id);
         self.shared.clear_limits(id);
         Ok(())
@@ -1722,7 +1778,7 @@ impl AgentManager {
     /// Re-reads configured/installed agents, drops cached probes, and notifies subscribers.
     pub fn reload_providers(&self) {
         let specs = self.shared.paths.provider_specs();
-        *self.shared.providers.write() = specs;
+        self.shared.replace_providers(specs);
         self.shared.probes.lock().clear();
         self.shared.copilot_acp_fallback.lock().clear();
         self.shared.paths.catalogs.copilot_catalogs().clear();
@@ -1888,6 +1944,16 @@ impl AgentManager {
     /// The entries of the task's conversation, or of its subagent `subagent`'s. A task that
     /// holds a recorded session without its history starts loading it.
     pub fn entries(&self, id: &str, subagent: Option<String>) -> IdeResult<Vec<AgentEntry>> {
+        self.read_entries(id, subagent, <[AgentEntry]>::to_vec)
+    }
+
+    /// Select only what the caller needs (e.g. one attachment). The task is locked during selection.
+    pub fn read_entries<T>(
+        &self,
+        id: &str,
+        subagent: Option<String>,
+        select: impl FnOnce(&[AgentEntry]) -> T,
+    ) -> IdeResult<T> {
         let task = self.task(id)?;
         if subagent.is_none() && task.awaits_recorded_history() {
             task.load_recorded_session(self.shared.shutdown_epoch());
@@ -1895,7 +1961,7 @@ impl AgentManager {
         let s = task.state.lock();
         let timeline =
             s.history.conversation.timeline(&subagent).ok_or_else(|| IdeError::not_found("no such subagent"))?;
-        Ok(timeline.entries.clone())
+        Ok(select(&timeline.entries))
     }
 
     /// Session ids the tasks already hold (native drivers reuse the CLI's own id).
@@ -1956,6 +2022,7 @@ impl AgentManager {
     /// (`npx`, `uvx`) is asked only once this project used or probed it, so listing never
     /// downloads an agent.
     fn session_list_agents(&self) -> Vec<provider::ProviderSpec> {
+        self.shared.resolve_provider_env();
         let used: HashSet<String> = self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
         let probed: HashSet<String> = self.shared.probes.lock().keys().cloned().collect();
         let unsupported = self.shared.no_session_list.lock().clone();
@@ -3695,10 +3762,14 @@ impl AgentManager {
 
     /// Marks a task as read (`unread = false`) when the user opens or focuses it.
     pub fn mark_read(&self, id: &str) -> IdeResult<()> {
+        self.set_unread(id, false)
+    }
+
+    pub fn set_unread(&self, id: &str, unread: bool) -> IdeResult<()> {
         let task = self.task(id)?;
         let changed = {
             let mut s = task.state.lock();
-            std::mem::replace(&mut s.task.unread, false)
+            std::mem::replace(&mut s.task.unread, unread) != unread
         };
         if changed {
             task.persist();
@@ -5406,7 +5477,7 @@ impl Task {
             recipient = item.prompt.target_provider.get_or_insert_with(|| recipient.clone());
         }
         task.prompt_suggestions.clear();
-        if let Some(spec) = shared.spec(&task.provider) {
+        if let Some(spec) = shared.provider_metadata(&task.provider) {
             config::add_client_options(&spec, &mut task.config);
         }
         let mut wanted = file.wanted;
@@ -5429,7 +5500,7 @@ impl Task {
         });
         if let Some(pending) = &mut pending_model
             && pending.retained_service_tier.is_none()
-            && shared.spec(&task.provider).is_some_and(|spec| spec.driver == provider::Driver::Codex)
+            && shared.provider_metadata(&task.provider).is_some_and(|spec| spec.driver == provider::Driver::Codex)
         {
             pending.retained_service_tier = wanted.iter().find(|c| c.id == "service_tier").cloned();
         }

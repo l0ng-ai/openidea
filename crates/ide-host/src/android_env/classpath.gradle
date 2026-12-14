@@ -1,0 +1,50 @@
+// fwcd's Gradle resolver merges all variants and omits Android tests. Use the
+// compile tasks' libraries so that AGP transforms AARs to the actual API jars.
+gradle.projectsEvaluated {
+    def root = gradle.rootProject
+    root.tasks.register('openIdeaKotlinAndroidClasspath') {
+        doLast {
+            def src = new File(System.getenv('OPENIDEA_ANDROID_SOURCE_SET'))
+            def module = root.allprojects.find { it.projectDir.canonicalFile == src.parentFile.parentFile.canonicalFile }
+            def android = module?.extensions?.findByName('android')
+            if (!android) return
+            def variants = android.hasProperty('applicationVariants') ? android.applicationVariants : android.libraryVariants
+            def selected = new groovy.json.JsonSlurper().parseText(System.getenv('OPENIDEA_ANDROID_VARIANTS'))[module.path]
+            def variant = variants.find { it.name == selected } ?:
+                          variants.find { it.buildType.name == 'debug' } ?: variants.find()
+            if (!variant) return
+            def name = variant.name.capitalize()
+            def main = module.tasks.findByName("compile${name}Kotlin")
+            if (!main?.hasProperty('libraries')) return
+            def cp = module.files(android.bootClasspath, main.libraries)
+            def javac = module.tasks.findByName("compile${name}JavaWithJavac")
+            if (javac) cp.from(javac.destinationDirectory)
+            def suffix = [androidTest: 'AndroidTest', test: 'UnitTest'][src.name]
+            if (suffix) {
+                def test = module.tasks.findByName("compile${name}${suffix}Kotlin")
+                if (!test?.hasProperty('libraries')) return
+                cp.from(test.libraries)
+            }
+            // Only substitute the analysis runtime when the project's Kotlin
+            // metadata is newer than the bundled compiler can read.
+            def stdlib = System.getenv('OPENIDEA_KLS_STDLIB')
+            def version = { file ->
+                def m = file.name =~ /^kotlin-stdlib-(\d+)\.(\d+)\./
+                m.find() ? [m.group(1).toInteger(), m.group(2).toInteger()] : null
+            }
+            def files = cp.files.findAll { it.exists() }
+            if (stdlib) {
+                def bundled = new File(stdlib)
+                def compiler = version(bundled)
+                if (compiler && files.any {
+                    def v = version(it)
+                    v && (v[0] > compiler[0] || (v[0] == compiler[0] && v[1] > compiler[1] + 1))
+                }) {
+                    files.removeAll { it.name.startsWith('kotlin-stdlib-') }
+                    files.add(bundled)
+                }
+            }
+            println "openidea-classpath " + module.files(files).asPath
+        }
+    }
+}

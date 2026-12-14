@@ -162,10 +162,26 @@ pub async fn remote_list(host: &Host, connection: FsConnection, path: String) ->
     host.remote.list(&connection, &path).await
 }
 
+/// Hard cap on in-memory remote reads (`remote_read_bytes`), matching `MAX_WEB_VIEW_FILE` (16 MiB).
+const MAX_REMOTE_READ_BYTES: u64 = 16 * 1024 * 1024;
+
 #[command(trust = always)]
 pub async fn remote_open(host: &Host, connection: FsConnection, path: String) -> IdeResult<IpcPath> {
     // Opens a remote file for editing: a local copy, uploaded back on save.
     Ok(host.remote.open_remote(&connection, &path).await?.into())
+}
+
+#[command(trust = trusted)]
+pub async fn remote_read_bytes(
+    host: &Host,
+    connection: FsConnection,
+    path: String,
+    max_bytes: u64,
+) -> IdeResult<String> {
+    // Reads a remote file into memory (base64, bounded by `max_bytes` / 16 MiB) without writing
+    // to the Remote Host edit cache or racing with pending save uploads.
+    let bytes = host.remote.read_remote(&connection, &path, max_bytes.min(MAX_REMOTE_READ_BYTES)).await?;
+    Ok(ide_vfs::base64(&bytes))
 }
 
 #[command(trust = always)]
@@ -257,6 +273,7 @@ ide_command::domain!(
     remote_mkdir,
     remote_of,
     remote_open,
+    remote_read_bytes,
     remote_rename,
     remote_resolve_root,
 );
