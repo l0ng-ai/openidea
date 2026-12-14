@@ -93,10 +93,26 @@ async fn opens_unity_without_generated_solutions_and_excludes_caches_from_the_in
     host.close_project("main");
 }
 
-/// A Unity Editor of `project` in this process's place: it records the messages that aren't questions.
-fn fake_editor(project: String) -> std::sync::mpsc::Receiver<(i32, String)> {
-    let port = 56000 + std::process::id() % 1000 + 2;
-    let socket = std::net::UdpSocket::bind(("127.0.0.1", port as u16)).unwrap();
+/// A Unity Editor of `project` in the place of the returned process: it records the messages that
+/// aren't questions. The process id gives the port, which another program may hold or Windows may
+/// reserve: tries processes until the port is free.
+fn fake_editor(project: String) -> (std::process::Child, std::sync::mpsc::Receiver<(i32, String)>) {
+    use std::process::{Command, Stdio};
+    let mut busy = Vec::new();
+    let (process, socket) = loop {
+        assert!(busy.len() < 100, "no free port for a fake Unity Editor");
+        // Waits for its input to end.
+        let mut command = Command::new(if cfg!(windows) { "cmd" } else { "cat" });
+        let process = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let port = 56000 + process.id() % 1000 + 2;
+        match std::net::UdpSocket::bind(("127.0.0.1", port as u16)) {
+            Ok(socket) => break (process, socket),
+            Err(_) => busy.push(process),
+        }
+    };
+    for mut process in busy {
+        _ = process.wait();
+    }
     let (sender, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buffer = [0; 1024];
@@ -115,7 +131,7 @@ fn fake_editor(project: String) -> std::sync::mpsc::Receiver<(i32, String)> {
             socket.send_to(&reply, client).unwrap();
         }
     });
-    received
+    (process, received)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -130,11 +146,11 @@ async fn controls_the_running_editor_and_refreshes_it_after_a_save() {
         std::fs::create_dir_all(root.join(name)).unwrap();
     }
     std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
-    let instance = format!("{{\"process_id\": {}}}", std::process::id());
+    let (mut unity, received) = fake_editor(root.to_string_lossy().into_owned());
+    let instance = format!("{{\"process_id\": {}}}", unity.id());
     std::fs::write(root.join("Library/EditorInstance.json"), instance).unwrap();
     let script = root.join("Assets/Player.cs");
     std::fs::write(&script, "class Player {}\n").unwrap();
-    let received = fake_editor(root.to_string_lossy().into_owned());
 
     let host = Host::new(common::host_config(&base));
     let project = host.open_project("main", &root).unwrap();
@@ -169,6 +185,7 @@ async fn controls_the_running_editor_and_refreshes_it_after_a_save() {
     assert!(ops::unity::unity_editor_command(&host, "main", UnityCommand::Stop).await.is_err());
     assert!(received.try_recv().is_err());
     host.close_project("main");
+    unity.wait().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

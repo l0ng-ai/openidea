@@ -1,12 +1,12 @@
 import sbt._, Keys._, sbt.plugins.JvmPlugin
-import sbt.librarymanagement.{ModuleID, UpdateReport}
+import sbt.librarymanagement.{Configuration, ModuleID, UpdateReport}
 
 // The report plugin OpenIDEA adds to a build's definition (from a temporary folder, through
 // `--addPluginSbtFile`) while an sbt import runs. The keys live in a package object so the
 // command parser can resolve them. Every project gets a structure line and a dependency line
 // (allRequirements), and the build-level `openideaReport` prints the lines of all projects of
 // the build, aggregated by the root or not (as IntelliJ's structure extractor does), without
-// compiling anything.
+// compiling anything. The structure line also lists the project's configurations and scoped testOnly tasks.
 package object openidea {
   val openideaReportLine = taskKey[String]("this project's structure line")
   val openideaDepsLine = taskKey[String]("this project's dependency line")
@@ -36,7 +36,19 @@ object OpenIdeaReport extends AutoPlugin {
     out
   }
 
+  // A configuration is a test one when it is `test` or extends one (an IntegrationTest
+  // configuration usually extends `test`); sbt's configuration graph is acyclic.
+  private def isTestConfig(config: Configuration): Boolean =
+    config.name == "test" || config.extendsConfigs.exists(isTestConfig)
+
   override def projectSettings = Seq(
+    // sbt evaluates a task's key references in the scope the task is defined in, and defines
+    // these keys' defaults only for the compile, runtime and test scopes, so a custom
+    // configuration's folders cannot be read from one project-scoped task. Instead the
+    // configurations and their folders are evaluated per configuration scope directly — the
+    // three `.all` calls share one cached scope list, so their results align positionally.
+    // `?` degrades a scope without folders to empty ones, and a scope without a configuration
+    // is skipped, instead of failing the whole report.
     openideaReportLine := {
       val id = quoted(thisProject.value.id)
       val org = quoted(organization.value)
@@ -47,7 +59,34 @@ object OpenIdeaReport extends AutoPlugin {
       val mainRes = json((Compile / unmanagedResourceDirectories).value)
       val testRes = json((Test / unmanagedResourceDirectories).value)
       val tgt = quoted(target.value.getAbsolutePath)
-      s"""@openidea-model\t{"id":$id,"org":$org,"version":$ver,"base":$base,"mainSrc":$mainSrc,"testSrc":$testSrc,"mainRes":$mainRes,"testRes":$testRes,"target":$tgt}"""
+      val configurations = configuration.?.all(ScopeFilter(configurations = inAnyConfiguration)).value
+      val configs = configurations
+        .zip(unmanagedSourceDirectories.?.all(ScopeFilter(configurations = inAnyConfiguration)).value)
+        .zip(unmanagedResourceDirectories.?.all(ScopeFilter(configurations = inAnyConfiguration)).value)
+        .collect { case ((Some(config), src), res) =>
+          (config.name, src.getOrElse(Nil), res.getOrElse(Nil), isTestConfig(config))
+        }
+        .sortBy(_._1)
+        .map { case (name, src, res, test) =>
+          s"""{"name":${quoted(name)},"src":${json(src)},"res":${json(res)},"test":$test}"""
+        }
+        .mkString("[", ",", "]")
+      // A configuration extending Test can delegate testOnly to Test. Inspect the exact
+      // scope without running the task, including tasks installed on non-Test configurations.
+      val data = settingsData.value
+      val projectRef = thisProjectRef.value
+      val testTasks = configurations
+        .flatten
+        .filter { c =>
+          val scope = Scope(Select(projectRef), Select(ConfigKey(c.name)), Zero, Zero)
+          data.getDirect(scope, testOnly.key).isDefined
+        }
+        .map(c => s"${c.id}/testOnly")
+        .distinct
+        .sorted
+        .map(quoted)
+        .mkString("[", ",", "]")
+      s"""@openidea-model\t{"id":$id,"org":$org,"version":$ver,"base":$base,"mainSrc":$mainSrc,"testSrc":$testSrc,"mainRes":$mainRes,"testRes":$testRes,"configs":$configs,"testTasks":$testTasks,"target":$tgt}"""
     },
     // The update report holds every configuration of the project, so one resolution answers for
     // the compile and the test classpath. A project whose dependencies do not resolve still

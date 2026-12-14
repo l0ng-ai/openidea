@@ -237,8 +237,11 @@ export function registerCompareActions(): () => void {
       description: "Swaps the left and right sides of the diff",
       category: "Diff",
       icon: "swap-panels",
-      when: "diffEditorFocus",
-      run: () => void focusedDiffNavigator()?.swapSides(),
+      when: "diffEditorFocus || vcsCompareFocus",
+      run: async ({ ctx }) => {
+        if (ctx.vcsCompareFocus && !ctx.diffEditorFocus) (await import("./compareTool")).swapComparisonSides();
+        else focusedDiffNavigator()?.swapSides();
+      },
     },
     {
       id: "diff.showInExternalTool",
@@ -304,8 +307,19 @@ export function registerCompareActions(): () => void {
       title: "Jump to Source",
       category: "Diff",
       icon: "external-link",
-      when: "diffEditorFocus",
-      run: () => focusedDiffNavigator()?.jumpToSource(),
+      when: "diffEditorFocus || vcsCompareFocus",
+      run: async ({ ctx }) => {
+        if (ctx.vcsCompareFocus && !ctx.diffEditorFocus) (await import("./compareTool")).jumpToComparisonSource();
+        else focusedDiffNavigator()?.jumpToSource();
+      },
+    },
+    {
+      id: "vcs.compare.refresh",
+      title: "Refresh Comparison",
+      category: "Git",
+      icon: "refresh",
+      when: "vcsCompareOpen",
+      run: async () => (await import("./compareTool")).useCompareTool.getState().refresh(),
     },
     {
       id: "diff.compareWith",

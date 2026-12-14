@@ -2248,6 +2248,21 @@ it("shows a decoration's suffix after the root name, with icons and struck-out s
   await waitFor(() => expect(row("acme").textContent).not.toContain("main/"));
 });
 
+it("draws a suffix segment's effect through the prefixed property too, which WebKit needs for a style or colour", async () => {
+  const { row } = setup();
+  await waitFor(() => expect(row("acme")).toBeTruthy());
+  const effect = "var(--git-local-branch-effect, none)";
+  act(() =>
+    setFileDecorations("test-effect", new Map([[ROOT, { suffix: [{ text: "main", textDecoration: effect }] }]])),
+  );
+  await waitFor(() => expect(row("acme").textContent).toContain("main"));
+  const segment = within(row("acme")).getByText("main");
+  expect(segment.style.textDecoration).toBe(effect);
+  // The test DOM keeps a property it does not know as a plain field; WebKit applies it as `-webkit-text-decoration`.
+  expect(Reflect.get(segment.style, "WebkitTextDecoration")).toBe(effect);
+  act(() => setFileDecorations("test-effect", new Map()));
+});
+
 it("shows a decoration's display label and icon in place of the physical name", async () => {
   const { row } = setup();
   await waitFor(() => expect(row("src")).toBeTruthy());
