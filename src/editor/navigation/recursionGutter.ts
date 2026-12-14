@@ -6,7 +6,7 @@
  * confirms them and tells a class qualifier from a variable. One icon per statement, and no click
  * action, as in IDEA.
  */
-import { syntaxTree } from "@codemirror/language";
+import { foldedRanges, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension } from "@codemirror/state";
 import { GutterMarker, type EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
@@ -254,7 +254,8 @@ export function recursionGutter(ctx: EditorDocContext): Extension {
       // A tab switched away from while its edits synced asks once it is shown again.
       if (!wanted()) return { status: "ok", data: [] };
       for (const [k, { candidate }] of checked) if (!stillCandidate(state, candidate)) checked.delete(k);
-      const fresh = visibleCandidates(view).filter((c) => !checked.has(key(c.call)));
+      const visible = visibleCandidates(view);
+      const fresh = visible.filter((c) => !checked.has(key(c.call)));
       const outlines: Outlines = new Map();
       while (fresh.length) {
         const batch: RecursiveCallCandidate[] = [];
@@ -288,8 +289,12 @@ export function recursionGutter(ctx: EditorDocContext): Extension {
       }
       const statements = new Set<number>();
       const calls: Pos[] = [];
-      for (const { candidate, recursive } of [...checked.values()].sort((a, b) =>
-        comparePos(a.candidate.call, b.candidate.call),
+      // A statement's icon goes to its first call in view, then to one asked earlier (out of view or folded
+      // now), so what a view shows does not depend on what was seen before.
+      const shown = new Set(visible.map((c) => key(c.call)));
+      const inView = (c: RecursiveCallCandidate) => (shown.has(key(c.call)) ? 0 : 1);
+      for (const { candidate, recursive } of [...checked.values()].sort(
+        (a, b) => inView(a.candidate) - inView(b.candidate) || comparePos(a.candidate.call, b.candidate.call),
       )) {
         if (!recursive || statements.has(candidate.statement)) continue;
         statements.add(candidate.statement);
@@ -301,7 +306,10 @@ export function recursionGutter(ctx: EditorDocContext): Extension {
     // Resolution follows the classpath.
     refreshKind: "inheritance",
     // The lines shown move, and the parser reaches lines it had not parsed yet.
-    refreshOn: (u) => u.viewportChanged || syntaxTree(u.state) !== syntaxTree(u.startState),
+    refreshOn: (u) =>
+      u.viewportChanged ||
+      syntaxTree(u.state) !== syntaxTree(u.startState) ||
+      foldedRanges(u.state) !== foldedRanges(u.startState),
     // Another file changing can declare an overload or a class a call resolves to: the events Code Vision
     // counts follow, this document's own edits refresh through the view.
     watch: (stale) => {

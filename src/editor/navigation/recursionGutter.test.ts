@@ -293,6 +293,30 @@ describe("recursion gutter", () => {
     expect(ipc.docOutline).toHaveBeenCalledOnce();
   });
 
+  it("marks a statement at its call in view after the first one is folded", async () => {
+    const pad = Array.from({ length: 6 }, () => "        + 0");
+    const source = [
+      "class A {",
+      "  int f(int n) {",
+      "    return (",
+      "      f(n - 1)",
+      ...pad,
+      "    ) +",
+      "      f(n - 2);",
+      "  }",
+      "}",
+    ];
+    ipc.lspGotos.mockImplementation(async (_r, _d, _k, positions: Pos[]) => ({
+      status: "ok",
+      data: positions.map(() => [loc({ line: 1, col: 6 })]),
+    }));
+    open("java", 1, source.join("\n"));
+    await vi.waitFor(() => expect(iconLines()).toEqual([3]), { timeout: 2000 });
+    const doc = view!.state.doc;
+    view!.dispatch({ effects: foldEffect.of({ from: doc.line(3).to, to: doc.line(11).from }) });
+    await vi.waitFor(() => expect(iconLines()).toEqual([11]), { timeout: 2000 });
+  });
+
   it("asks at most 60 positions per request", async () => {
     ipc.lspGotos.mockImplementation(async (_r, _d, _k, positions: Pos[]) => ({
       status: "ok",
