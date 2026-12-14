@@ -1873,6 +1873,8 @@ pub struct LanguagesSettings {
     pub swift: SwiftSettings,
     pub android: AndroidSettings,
     pub unity: UnitySettings,
+    /// Build Tools › sbt.
+    pub sbt: SbtSettings,
 }
 
 impl Default for LanguagesSettings {
@@ -1909,6 +1911,7 @@ impl Default for LanguagesSettings {
             swift: SwiftSettings::default(),
             android: AndroidSettings::default(),
             unity: UnitySettings::default(),
+            sbt: SbtSettings::default(),
         }
     }
 }
@@ -2417,6 +2420,18 @@ pub enum GradleDistribution {
     #[default]
     Wrapper,
     Local,
+}
+
+/// Build Tools › sbt.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SbtSettings {
+    /// Linked build directories; absent preserves automatic discovery, empty unlinks all builds.
+    /// Inside the opened project a folder is project-relative with forward slashes; outside it,
+    /// the canonical absolute path.
+    pub linked_projects: Option<Vec<String>>,
+    /// sbt home (or its `sbt` executable); empty = the build's `sbt` script, else `sbt` on `PATH`.
+    pub home: String,
 }
 
 /// Build Tools › Maven.
@@ -3602,6 +3617,32 @@ mod gradle_settings_tests {
             let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
             assert_eq!(restored.languages.java.gradle, settings.languages.java.gradle);
         }
+    }
+}
+
+#[cfg(test)]
+mod sbt_settings_tests {
+    use super::*;
+
+    #[test]
+    fn absent_and_explicitly_empty_sbt_links_remain_distinct() {
+        let automatic: SbtSettings = serde_json::from_str("{}").unwrap();
+        let unlinked: SbtSettings = serde_json::from_str(r#"{"linkedProjects":[]}"#).unwrap();
+        assert_eq!(automatic.linked_projects, None);
+        assert_eq!(unlinked.linked_projects, Some(vec![]));
+        let restored: SbtSettings = serde_json::from_str(&serde_json::to_string(&unlinked).unwrap()).unwrap();
+        assert_eq!(restored.linked_projects, Some(vec![]));
+    }
+
+    #[test]
+    fn sbt_links_survive_a_settings_round_trip() {
+        let mut settings = Settings::default();
+        settings.languages.sbt.linked_projects = Some(vec!["backend".into(), "../shared".into()]);
+        let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.languages.sbt.linked_projects, Some(vec!["backend".into(), "../shared".into()]));
+        assert!(serde_json::to_string(&Settings::default()).unwrap().contains("\"sbt\""));
+        let home: SbtSettings = serde_json::from_str(r#"{"home":"/opt/sbt"}"#).unwrap();
+        assert_eq!(home.home, "/opt/sbt");
     }
 }
 

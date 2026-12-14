@@ -1871,7 +1871,7 @@ fn workspace(projects: &[(&str, String)], installed: &[String], files: &[(&str, 
         linked_projects: projects.iter().map(|(dir, _)| format!("{dir}/pom.xml")).collect(),
         ..Default::default()
     };
-    let mut model = crate::load_linked(&root, &cache, Some(repo), &settings, &Default::default());
+    let mut model = crate::load_linked(&root, &cache, Some(repo), &settings, &Default::default(), &Default::default());
     for p in &mut model.maven.as_mut().unwrap().projects {
         p.command = mvn.to_string_lossy().into_owned();
         p.options.extend(options.iter().cloned());

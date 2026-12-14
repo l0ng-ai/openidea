@@ -215,7 +215,8 @@ mod tests {
             linked_projects: Some(vec!["a".into(), "b".into()]),
             ..Default::default()
         };
-        let model = crate::load_linked(root, &root.join("cache"), None, &Default::default(), &settings);
+        let model =
+            crate::load_linked(root, &root.join("cache"), None, &Default::default(), &settings, &Default::default());
         let artifacts = super::artifacts(root, &model);
         assert_eq!(artifacts.len(), 2);
         assert_ne!(artifacts[0].id, artifacts[1].id);
@@ -408,7 +409,8 @@ mod tests {
 
         let settings =
             ide_core::settings::MavenSettings { linked_projects: vec!["parent/pom.xml".into()], ..Default::default() };
-        let model = crate::load_linked(root, &root.join("cache"), None, &settings, &Default::default());
+        let model =
+            crate::load_linked(root, &root.join("cache"), None, &settings, &Default::default(), &Default::default());
         let plan = build(root, &model, "maven:pom.xml", &root.join("base")).unwrap();
         assert_eq!(plan.cwd, "parent");
         assert_eq!(&plan.args[..3], &["-pl", "..", "-am"]);

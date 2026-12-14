@@ -109,6 +109,11 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
             }
         }
     }
+    if let Some(sbt) = ide_sdk::apply::sbt_command(root, settings) {
+        for b in &mut model.sbt {
+            b.command = sbt.to_string_lossy().into_owned();
+        }
+    }
     // A failed sync of a project no installed JDK can build says so first (with a Download JDK action).
     let missing = |release: Option<u32>| match jdk {
         Some(_) => None,
@@ -196,6 +201,7 @@ pub(super) fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> Bui
         ide_sdk::apply::maven_local_repository(root, settings),
         &settings.languages.java.maven,
         &settings.languages.java.gradle,
+        &settings.languages.sbt,
         maven_jdk_version(root, settings),
         &settings.languages.android.build_variants,
         skip_maven_dir(root, settings),
@@ -709,6 +715,7 @@ fn linked_gradle_paths(
     let mut linked = Vec::new();
     for path in existing {
         let normalized = ide_build::gradle::normalize_linked_projects(root, std::slice::from_ref(&path))
+            // A folder deleted since it was linked still keeps its saved entry.
             .unwrap_or_else(|_| vec![path]);
         for path in normalized {
             if !linked.contains(&path) {
@@ -781,6 +788,105 @@ pub async fn gradle_link_projects(host: &Host, window: &str, paths: Vec<String>)
 pub async fn gradle_unlink_projects(host: &Host, window: &str, paths: Vec<String>) -> IdeResult<BuildModel> {
     // Stops importing the selected independent builds; files and saved run configurations stay intact.
     set_gradle_projects(host, window, paths, false).await
+}
+
+fn linked_sbt_paths(
+    root: &Path,
+    settings: &ide_core::settings::SbtSettings,
+    paths: &[String],
+    link: bool,
+) -> IdeResult<Vec<String>> {
+    let existing = settings
+        .linked_projects
+        .clone()
+        .unwrap_or_else(|| ide_build::sbt::load_linked(root, settings).into_iter().map(|b| b.dir).collect());
+    let mut linked = Vec::new();
+    for path in existing {
+        // A folder deleted since it was linked still keeps its saved entry.
+        let normalized =
+            ide_build::sbt::normalize_linked_projects(root, std::slice::from_ref(&path)).unwrap_or_else(|_| vec![path]);
+        for path in normalized {
+            if !linked.contains(&path) {
+                linked.push(path);
+            }
+        }
+    }
+    if link {
+        let directories: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                let path = root.join(path);
+                let is_build_file = path.file_name().and_then(|n| n.to_str()) == Some("build.sbt");
+                if is_build_file && path.is_file() {
+                    path.parent().unwrap_or(root).to_string_lossy().into_owned()
+                } else {
+                    path.to_string_lossy().into_owned()
+                }
+            })
+            .collect();
+        for path in ide_build::sbt::normalize_linked_projects(root, &directories)? {
+            if !linked.contains(&path) {
+                linked.push(path);
+            }
+        }
+    } else {
+        let unlinked: Vec<String> = paths.iter().map(|p| ide_build::sbt::linked_project_key(root, p)).collect();
+        linked.retain(|path| !paths.contains(path) && !unlinked.contains(path));
+    }
+    Ok(linked)
+}
+
+/// One lock per project root, so overlapping `set_sbt_projects` calls each start from
+/// the link list the previous call saved.
+static SBT_LINK_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn sbt_link_lock(root: &Path) -> Arc<Mutex<()>> {
+    SBT_LINK_LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(root.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+async fn set_sbt_projects(host: &Host, window: &str, paths: Vec<String>, link: bool) -> IdeResult<BuildModel> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        if ide_workspace::workspace::Workspace::load(&project.root)?.is_some() {
+            return Err(IdeError::invalid("Open a workspace member as a project to link sbt builds"));
+        }
+        // Read, compute and write of the saved links are one unit per project: overlapping
+        // link/unlink requests must not each start from the list the previous one replaced.
+        let link_lock = sbt_link_lock(&project.root);
+        let _links = link_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Another window may have saved links since this window's cache was read: start from
+        // the files, not the stale cache.
+        project.settings.reload();
+        let linked = linked_sbt_paths(&project.root, &project.settings.effective().languages.sbt, &paths, link)?;
+        let key = "languages.sbt.linkedProjects";
+        let settings =
+            project.settings.set(ide_workspace::settings::SettingsScope::Project, key, serde_json::json!(linked))?;
+        project.refresh_index_scope();
+        project.lsp.reconfigure_soon();
+        project.sink.emit(IdeEvent::SettingsChanged { key: key.into() });
+        project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+        Ok::<BuildModel, IdeError>(load(&project.root, &project.build_cache_dir(), &settings))
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn sbt_link_projects(host: &Host, window: &str, paths: Vec<String>) -> IdeResult<BuildModel> {
+    // Links independent builds without changing their sbt files.
+    set_sbt_projects(host, window, paths, true).await
+}
+
+#[command(trust = trusted)]
+pub async fn sbt_unlink_projects(host: &Host, window: &str, paths: Vec<String>) -> IdeResult<BuildModel> {
+    // Stops importing the selected independent builds; files and saved run configurations stay intact.
+    set_sbt_projects(host, window, paths, false).await
 }
 
 struct MavenSourceRefresh {
@@ -2925,7 +3031,9 @@ ide_command::domain!(
     maven_local_repository,
     maven_managed_declarations,
     maven_spring_starters,
+    sbt_link_projects,
     sbt_sync,
+    sbt_unlink_projects,
     toolchain_check,
     toolchains_detect,
 );

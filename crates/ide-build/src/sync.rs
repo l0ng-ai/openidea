@@ -897,7 +897,7 @@ mod tests {
         for model in &models {
             run(model).unwrap();
         }
-        let loaded = crate::load_linked(root, &cache, None, &Default::default(), &settings);
+        let loaded = crate::load_linked(root, &cache, None, &Default::default(), &settings, &Default::default());
         assert!(loaded.gradle[0].sync_error.as_deref().unwrap().contains("cannot start"));
         assert!(loaded.gradle[1].sync_error.is_none());
         assert_eq!(loaded.gradle[1].projects[0].tasks[0].name, "healthy");
@@ -908,7 +908,7 @@ mod tests {
         std::fs::set_permissions(&plain_wrapper, std::fs::Permissions::from_mode(0o644)).unwrap();
         models[0].command = plain_wrapper.to_string_lossy().into_owned();
         run(&models[0]).unwrap();
-        let loaded = crate::load_linked(root, &cache, None, &Default::default(), &settings);
+        let loaded = crate::load_linked(root, &cache, None, &Default::default(), &settings, &Default::default());
         assert!(loaded.gradle[0].sync_error.is_none());
         assert_eq!(loaded.gradle[0].projects[0].tasks[0].name, "plain");
         assert!(loaded.gradle[1].sync_error.is_none());
@@ -968,7 +968,7 @@ mod tests {
                 root.join(&model.dir).canonicalize().unwrap().to_string_lossy()
             );
         }
-        let load = || crate::load_linked(root, &cache, None, &Default::default(), &settings);
+        let load = || crate::load_linked(root, &cache, None, &Default::default(), &settings, &Default::default());
         let model = load();
         assert_eq!(model.gradle[0].projects[0].tasks[0].name, "customa");
         assert_eq!(model.gradle[1].projects[0].tasks[0].name, "customb");
@@ -986,7 +986,11 @@ mod tests {
         assert!(sync_gradle_model(root, &cache, &models[0], &SyncOptions::default(), &cancel, &|_| {}).is_err());
         assert_eq!(std::fs::read(gradle::cache_dir(&cache, "a").join(GRADLE_CACHE)).unwrap(), before);
         let unlinked = ide_core::settings::GradleSettings { linked_projects: Some(vec![]), ..Default::default() };
-        assert!(crate::load_linked(root, &cache, None, &Default::default(), &unlinked).gradle.is_empty());
+        assert!(
+            crate::load_linked(root, &cache, None, &Default::default(), &unlinked, &Default::default())
+                .gradle
+                .is_empty()
+        );
         assert!(crate::gradle_source_roots(root, &cache, &unlinked, &Default::default()).is_empty());
     }
 
@@ -1068,7 +1072,8 @@ mod tests {
         assert!(model.projects.iter().any(|p| p.path == ":lib"), "the scripts still list the other modules");
         // A module only Gradle saw (a computed include) keeps its unit test tasks too.
         std::fs::write(root.join("settings.gradle"), "include 'lib'").unwrap();
-        let model = crate::load_linked(root, &cache, None, &Default::default(), &Default::default());
+        let model =
+            crate::load_linked(root, &cache, None, &Default::default(), &Default::default(), &Default::default());
         let projects = &model.gradle[0].projects;
         let kept = projects.iter().find(|p| p.path == ":app").unwrap();
         assert!(kept.android);
@@ -1077,7 +1082,11 @@ mod tests {
         // Its build script counts as read: another failure shows the error, not "files changed".
         std::fs::create_dir_all(root.join("app")).unwrap();
         std::fs::write(root.join("app/build.gradle"), "// android").unwrap();
-        let load = || crate::load_linked(root, &cache, None, &Default::default(), &Default::default()).gradle.remove(0);
+        let load = || {
+            crate::load_linked(root, &cache, None, &Default::default(), &Default::default(), &Default::default())
+                .gradle
+                .remove(0)
+        };
         assert!(load().stale, "the script is new");
         let resync = |script: &str| {
             std::fs::write(&launcher, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -1780,7 +1789,8 @@ printf '@openidea-model\t%s\n' '{app}'
         sync_maven(&root, &cache, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
         let args = std::fs::read_to_string(root.join("mvnw-args")).unwrap();
         assert!(args.contains("maven-help-plugin:"), "args: {args}");
-        let loaded = crate::load_linked(&root, &cache, None, &Default::default(), &Default::default());
+        let loaded =
+            crate::load_linked(&root, &cache, None, &Default::default(), &Default::default(), &Default::default());
         let maven = loaded.maven.unwrap();
         assert!(maven.synced_at.is_some() && maven.sync_error.is_none(), "{:?}", maven.sync_error);
         assert_eq!(std::fs::metadata(&mvnw).unwrap().permissions().mode() & 0o777, 0o644);
@@ -1824,6 +1834,7 @@ printf '@openidea-model\t%s\n' '{app}'
             root,
             cache,
             None,
+            &Default::default(),
             &Default::default(),
             &Default::default(),
             jdk,
@@ -2249,7 +2260,7 @@ printf '@openidea-model\t%s\n' '{app}'
         std::fs::remove_file(root.join("project/Dependencies.scala")).unwrap();
         std::fs::write(root.join("project/metals.sbt"), "addSbtPlugin(x)").unwrap();
         assert_eq!(state(), (true, false), "Metals' own plugin file is not the user's build");
-        let roots = crate::sbt_source_roots(root, &cache);
+        let roots = crate::sbt_source_roots(root, &cache, &Default::default());
         assert_eq!(
             roots
                 .iter()
@@ -2317,7 +2328,8 @@ printf '@openidea-model\t%s\n' '{app}'
         std::fs::write(&launcher, format!("#!/bin/sh\nprintf '@openidea-model\\t{report}\\n'\n")).unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cache = root.join("cache");
-        let model = || crate::load_linked(&root, &cache, None, &Default::default(), &Default::default());
+        let model =
+            || crate::load_linked(&root, &cache, None, &Default::default(), &Default::default(), &Default::default());
         fn core(model: &crate::BuildModel) -> &crate::sbt::SbtProject {
             model.sbt[0].projects.iter().find(|p| p.id == "core").unwrap()
         }
