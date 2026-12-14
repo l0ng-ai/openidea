@@ -933,7 +933,35 @@ fn a_directory_scope_lifts_only_its_containing_project_marks() {
 
 #[cfg(unix)]
 #[test]
-fn a_marked_directory_link_cannot_extend_the_search_beyond_its_project() {
+fn explicitly_searching_a_marked_external_link_keeps_other_exclusions() {
+    let p = project(&[("local.txt", b"hit")]);
+    let shared = project(&[
+        ("src/keep.txt", b"hit"),
+        ("src/skip.log", b"hit"),
+        ("private/secret.txt", b"hit"),
+        (".git/objects/file", b"hit"),
+    ]);
+    let other = project(&[("outside.txt", b"hit")]);
+    std::os::unix::fs::symlink(shared.path(), p.path().join("tools")).unwrap();
+    std::os::unix::fs::symlink(other.path(), shared.path().join("nested")).unwrap();
+    std::os::unix::fs::symlink(shared.path().join(".git/objects"), p.path().join("metadata")).unwrap();
+    let marked = vec!["/tools".into(), "/tools/private".into(), "/metadata".into()];
+    let find = |scope: SearchScope| {
+        let mut exclude = scope.project_path_masks(p.path(), &marked);
+        exclude.push("*.log".into());
+        run(p.path(), &SearchQuery { scope, exclude, ..query("hit") }).0
+    };
+    let directory = |dir: &str| SearchScope::Directory { path: p.path().join(dir).into() };
+    assert_eq!(paths(&find(directory("tools"))), ["tools/src/keep.txt"]);
+    assert_eq!(paths(&find(directory("tools/src"))), ["tools/src/keep.txt"]);
+    assert!(find(directory("tools/nested")).is_empty());
+    assert!(find(directory("metadata")).is_empty());
+    assert_eq!(paths(&find(SearchScope::Project)), ["local.txt"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_marked_internal_link_cannot_extend_the_search_beyond_its_project() {
     let p = project(&[("src/a", b"hit"), ("src/private/b", b"hit"), (".git/objects/c", b"hit")]);
     let outside = project(&[("sub/d", b"hit")]);
     let link = |from: &Path, to: &str| std::os::unix::fs::symlink(from, p.path().join(to)).unwrap();

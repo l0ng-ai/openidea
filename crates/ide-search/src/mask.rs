@@ -14,8 +14,8 @@ impl crate::SearchScope {
         };
         let mut aliases = Vec::new();
         if let Some(selected) = selected.as_ref().and_then(|p| p.strip_prefix(root).ok())
-            && paths.iter().any(|mark| selected.starts_with(mark))
-            && let Some(target) = contained_directory(root, selected)
+            && let Some(mark) = selected.ancestors().find(|p| paths.contains(p))
+            && let Some(target) = directory_target(root, selected, mark)
         {
             paths.retain(|mark| !selected.starts_with(mark));
             // A selected link is walked under its own name. Independent marks at its target
@@ -42,7 +42,7 @@ impl crate::SearchScope {
 }
 
 /// The walker follows an explicitly supplied root even though it skips links below it.
-fn contained_directory(root: &Path, selected: &Path) -> Option<std::path::PathBuf> {
+fn directory_target(root: &Path, selected: &Path, mark: &Path) -> Option<std::path::PathBuf> {
     let safe =
         |p: &Path| p.components().all(|c| matches!(c, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")));
     if !safe(selected) {
@@ -50,8 +50,17 @@ fn contained_directory(root: &Path, selected: &Path) -> Option<std::path::PathBu
     }
     let real_root = root.canonicalize().ok()?;
     let real = root.join(selected).canonicalize().ok()?;
-    let target = real.strip_prefix(real_root).ok()?;
-    safe(target).then(|| target.to_owned())
+    if let Ok(target) = real.strip_prefix(real_root) {
+        return safe(target).then(|| target.to_owned());
+    }
+    // An excluded link can itself be the requested search root. Keep its project-relative
+    // name for masks, but don't let a link below it lead to a different external tree.
+    let link = root.join(mark);
+    if !link.is_symlink() || real.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")) {
+        return None;
+    }
+    let relative = real.strip_prefix(link.canonicalize().ok()?).ok()?;
+    Some(mark.join(relative))
 }
 
 /// Masks without a `/` match the file name; masks with one match the path
