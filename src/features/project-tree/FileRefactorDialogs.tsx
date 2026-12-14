@@ -553,6 +553,8 @@ function CopyDialog({ request }: { request: Extract<FileRefactorRequest, { kind:
         }}
       >
         <div className={styles.subject}>{subject}</div>
+        {/* OK is outside the form. Enter needs a submit target when both fields are present. */}
+        <button type="submit" hidden disabled={busy || browsing || !!error} />
         <div className={styles.copyFields}>
           {single && (
             <>
