@@ -134,7 +134,7 @@ pub(crate) async fn discover(
                 (model.id.clone(), levels)
             })
             .collect();
-        Ok(crate::catalogs::Discovered { config, commands: None, levels })
+        Ok(crate::catalogs::Discovered { resumed_without_models: false, config, commands: None, levels })
     })
     .await
     .map_err(|_| "Codex model discovery timed out".to_owned())?
