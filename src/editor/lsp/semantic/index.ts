@@ -409,7 +409,12 @@ const semanticPlugin = ViewPlugin.fromClass(
       }
       const tree = syntaxTree(state);
       let deco = state.field(semanticField);
-      const { syntax, fallback } = semantics.rangesIn(tree, doc, windows);
+      const { syntax, fallback } = semantics.rangesIn(
+        tree,
+        doc,
+        windows,
+        this.rainbow ? (name) => `cm-sem-rainbow-${rainbowIndex(name)}` : undefined,
+      );
       for (const w of windows) {
         const touches = (r: { from: number; to: number }) => r.from <= w.to && r.to >= w.from;
         const shown = syntax.filter((r) => nonEmpty(r) && touches(r));

@@ -66,6 +66,27 @@ describe("color schemes", () => {
     );
   });
 
+  it("inherits PHP parameter styles until the argument or promoted property has its own override", () => {
+    const attributes = {
+      "php.parameter": { foreground: "#123456", bold: true },
+      "php.namedArgument": { foreground: "#654321" },
+    };
+    for (const parent of ["dark", "light"] as const) {
+      const schemes = { "custom-php": { name: "PHP", parent, attributes } };
+      expect(resolvedAttribute("custom-php", "php.namedArgument", schemes)).toMatchObject({
+        foreground: "#654321",
+        bold: true,
+      });
+      expect(resolvedAttribute("custom-php", "php.promotedProperty", schemes)).toMatchObject(
+        attributes["php.parameter"],
+      );
+      expect(resolvedAttribute(parent, "php.this", {}, false, undefined, attributes)).toMatchObject(
+        attributes["php.parameter"],
+      );
+      expect(resolvedAttribute("custom-php", "java.parameter", schemes).foreground).not.toBe("#123456");
+    }
+  });
+
   it("reports the italic static symbols and PHP static fields the editor draws by default (#4493)", () => {
     for (const scheme of ["dark", "light"]) {
       expect(resolvedAttribute(scheme, "staticSymbol").italic).toBe(true);

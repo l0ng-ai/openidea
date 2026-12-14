@@ -616,6 +616,21 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     ...syn(`php.${id}`, name!, ["PHP"], token!, id === "staticField" ? { defaultItalic: true } : {}),
     language: "PHP",
   })),
+  // PHP-specific roles inherit the broader role until the scheme distinguishes them.
+  ...(
+    [
+      ["namedArgument", "Identifiers › Named argument", "php-named-argument", "param"],
+      ["this", "Identifiers › $this", "php-this", "param"],
+      ["promotedProperty", "Identifiers › Promoted property", "php-promoted-property", "param"],
+      ["enumCase", "Classes › Enum case", "php-enum-case", "constant"],
+      ["classConstant", "Identifiers › Class constant", "php-class-constant", "constant"],
+      ["cast", "Braces and Operators › Cast", "php-cast", "builtin-type"],
+      ["attributeBracket", "Attributes › Attribute brackets", "php-attribute-bracket", "decorator"],
+    ] as const
+  ).map(([id, name, token, inherit]) => ({
+    ...syn(`php.${id}`, name, ["PHP"], token, { inherit, defaultItalic: inherit === "constant" }),
+    language: "PHP",
+  })),
 ];
 
 // --- scheme base values ------------------------------------------------------
@@ -1127,6 +1142,12 @@ export function resolvedAttribute(
   if (attr.language) {
     const scoped = overrideDeclarations(custom?.attributes, attr.language);
     for (const [key, value] of scoped) vars.set(key, value);
+    // Pending edits of the page's other attributes, so an inheriting attribute shows the parent
+    // colour the page shows; the attribute's own edit stays its value, not its base.
+    if (attr.inherit && baseOverrides) {
+      for (const [key, value] of overrideDeclarations(baseOverrides, attr.language))
+        if (key !== attr.fg && !key.startsWith(`${attr.fg}-`)) vars.set(key, value);
+    }
     if (attr.language === "Python")
       for (const [key, fallback] of pythonFallbacks(
         id,
