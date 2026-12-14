@@ -150,7 +150,7 @@ jobs:
       - name: dotnet-trace
         shell: bash
         run: |
-          dotnet tool install --tool-path "$RUNNER_TEMP/dotnet-trace" dotnet-trace
+          dotnet tool install --tool-path "$RUNNER_TEMP/dotnet-trace" --version 10.0.750501 dotnet-trace
           exe=dotnet-trace; [ "$RUNNER_OS" = Windows ] && exe=dotnet-trace.exe
           echo "DOTNET_TRACE=$RUNNER_TEMP/dotnet-trace/$exe" >> "$GITHUB_ENV"
       - name: Linux deps
