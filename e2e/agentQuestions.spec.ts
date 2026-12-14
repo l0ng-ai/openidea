@@ -405,5 +405,92 @@ for (const theme of ["light", "dark"] as const) {
       await expect(multiRegion.getByText("Which checks should run?")).toBeVisible();
       await expect(multiRegion.getByText("When should it ship?")).toBeVisible();
     });
+
+    test(`renders Markdown tables in question cards without horizontal card overflow at ${width}px in ${theme}`, async ({
+      workbench: page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const markdownQuestion = [
+        "Re-scanned `acme-api` for merged local branches.",
+        "",
+        "| # | Repo | Branch | Remote Branch | Worktree | PR | Merged At |",
+        "|---:|---|---|---|---|---:|---|",
+        "| 1 | acme-api | `fix/scroll-position` | `origin/fix/scroll-position` | `/dev/acme-api` | #412 | 2026-12-09 |",
+        "",
+        "**#1** is dirty. What would you like to do?",
+      ].join("\n");
+      await page.evaluate(
+        async ({ task, theme, markdownQuestion }) => {
+          const storePath = "/src/features/agents/store.ts";
+          const themePath = "/src/workbench/theme.ts";
+          const ipcPath = "/src/platform/ipc.ts";
+          const store = await import(storePath);
+          (await import(themePath)).previewTheme(theme);
+          (await import(ipcPath)).commands.agentRespond = async (
+            _task: string,
+            _permission: number,
+            answer: string | null,
+          ) => {
+            document.documentElement.dataset.questionAnswer = answer ?? "";
+            return { status: "ok", data: null };
+          };
+          store.useAgents.setState({
+            loaded: true,
+            tasks: new Map([[task.id, task]]),
+            entries: new Map([
+              [
+                task.id,
+                [
+                  {
+                    type: "permission",
+                    id: 1,
+                    title: markdownQuestion,
+                    options: [
+                      { id: "submit", name: "Submit", kind: "allow_once" },
+                      { id: "cancel", name: "Cancel", kind: "reject_once" },
+                    ],
+                    chosen: null,
+                    questions: [
+                      {
+                        header: "Question",
+                        question: markdownQuestion,
+                        multiSelect: false,
+                        options: [
+                          { label: "Cancel (delete nothing) (Recommended)", description: "", preview: null },
+                          { label: "Delete anyway", description: "", preview: null },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              ],
+            ]),
+          });
+          store.openTaskInEditorLocation(task.id);
+        },
+        { task, theme, markdownQuestion },
+      );
+
+      const card = page.getByRole("form", { name: markdownQuestion });
+      await expect(card).toBeVisible();
+      const table = card.locator("table");
+      await expect(table).toBeVisible();
+      await expect(table.locator("th")).toHaveCount(7);
+      await expect(table.locator("td code").first()).toHaveText("fix/scroll-position");
+      await expect(card.locator("strong")).toHaveText("#1");
+
+      const geometry = await card.evaluate((el) => ({
+        cardWidth: el.clientWidth,
+        cardScroll: el.scrollWidth,
+      }));
+      expect(geometry.cardScroll).toBeLessThanOrEqual(geometry.cardWidth);
+
+      await card.getByRole("radio", { name: /^Cancel \(delete nothing\)/ }).check();
+      await card.getByRole("button", { name: "Submit", exact: true }).click();
+      await expect(page.locator("html")).toHaveAttribute(
+        "data-question-answer",
+        JSON.stringify({ [markdownQuestion]: ["Cancel (delete nothing) (Recommended)"] }),
+      );
+    });
   }
 }
