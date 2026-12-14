@@ -30,12 +30,13 @@ import {
 } from "react";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { clampSelectionToRow } from "./clampSelection";
+import { userMessageText } from "../conversation";
 import { ImageStrip } from "../ImageStrip";
 import { entriesKey, isBusy, replyTimes, replyTurns, subagentWorking, turnNumbers, type SubagentEntry } from "../model";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
 import { agentIcon, loadEarlierEntries, useAgents } from "../store";
-import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
+import { loadBoard, swarmBriefReply, swarmNotice, useBoard, useSwarm } from "../swarm";
 import { thoughtDurations } from "../timeline";
 import {
   conversationRows,
@@ -425,6 +426,7 @@ export function Stream({
   const previousLength = useRef(offset + (entries?.length ?? 0));
   /** Scrolled away from the end: offer one click back to the latest message. */
   const [away, setAway] = useState(false);
+  const [activeTurnRow, setActiveTurnRow] = useState<number | null>(null);
   // Opened at the end, the last entries come first and the earlier ones follow in batches:
   // reopening a long conversation paints at once. A kept offset needs them all.
   const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
@@ -739,6 +741,7 @@ export function Stream({
       if (slack.current !== 0) setSlack(0);
       follow.resume(el, latest.current.finding ? null : "send");
       setAway(false);
+      setActiveTurnRow(null);
       return;
     }
     if (appended > 0 && !follow.position.stick && latest.current.start > 0) {
@@ -953,6 +956,7 @@ export function Stream({
     if (typeof el.scrollTo === "function") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     else el.scrollTop = el.scrollHeight;
     setAway(false);
+    setActiveTurnRow(null);
     el.focus({ preventScroll: true });
   }, [follow, setSlack]);
   // Forks and undo apply to the task's own turns, not a subagent's conversation.
@@ -1104,21 +1108,33 @@ export function Stream({
   // when background preloading stops before entry 0.
   const userTurns = useMemo<TurnMarker[]>(() => {
     if (!entries) return [];
-    const list: TurnMarker[] = (historyPage(entries)?.earlier ?? []).map(([rowIndex, preview], index) => ({
-      rowIndex,
-      preview,
-      turnNumber: index + 1,
-    }));
+    const list: TurnMarker[] = [];
+    let turnNumber = 0;
+    let subIndex = 0;
+    for (const [rowIndex, preview] of historyPage(entries)?.earlier ?? []) {
+      if (swarmNotice(preview) !== null) continue;
+      turnNumber += 1;
+      list.push({
+        rowIndex,
+        turnNumber,
+        preview: formatTurnPreview(preview),
+      });
+    }
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i]!;
-      if (entry.type === "user" && !entry.steered) {
-        const clean = entry.text.trim().replace(/\s+/g, " ");
-        list.push({
-          rowIndex: offset + i,
-          turnNumber: list.length + 1,
-          preview: clean.length > 80 ? `${clean.slice(0, 79)}…` : clean,
-        });
+      if (!isVisibleUserMessage(entry)) continue;
+      if (!entry.steered) {
+        turnNumber += 1;
+        subIndex = 0;
+      } else {
+        subIndex += 1;
       }
+      list.push({
+        rowIndex: offset + i,
+        turnNumber: Math.max(1, turnNumber),
+        preview: formatTurnPreview(entry.text),
+        ...(entry.steered ? { steered: true, subIndex } : {}),
+      });
     }
     return list;
   }, [entries, offset]);
@@ -1128,7 +1144,6 @@ export function Stream({
     preloadStart.current =
       userTurns.length * 2 > BACKGROUND_LOAD_MAX_ROWS ? (userTurns.at(-RAIL_WINDOW)?.rowIndex ?? 0) - offset : 0;
   }, [userTurns, offset]);
-  const [activeTurnRow, setActiveTurnRow] = useState<number | null>(null);
   const pendingTurnJump = useRef<number | null>(null);
   const effectiveActiveTurn =
     activeTurnRow !== null && userTurns.some((t) => t.rowIndex === activeTurnRow)
@@ -1138,12 +1153,23 @@ export function Stream({
     (el: HTMLElement) => {
       if (userTurns.length < 3) return;
       if (el.scrollHeight > el.clientHeight && el.scrollTop + el.clientHeight >= el.scrollHeight - 4) {
-        const last = userTurns[userTurns.length - 1]!.rowIndex;
-        setActiveTurnRow((prev) => (prev === last ? prev : last));
+        setActiveTurnRow((prev) => (prev === null ? prev : null));
         return;
       }
       const threshold = el.scrollTop + 64;
       const nodes = el.querySelectorAll<HTMLElement>(":scope > [data-turn-row]");
+      if (!nodes.length) {
+        const paintedFrom = offset + latest.current.start;
+        let fallback = userTurns[0]!.rowIndex;
+        for (let i = userTurns.length - 1; i >= 0; i--) {
+          if (userTurns[i]!.rowIndex < paintedFrom) {
+            fallback = userTurns[i]!.rowIndex;
+            break;
+          }
+        }
+        setActiveTurnRow((prev) => (prev === fallback ? prev : fallback));
+        return;
+      }
       // Find the last turn above the reading line without measuring every previous turn.
       let lo = 0;
       let hi = nodes.length;
@@ -1154,10 +1180,17 @@ export function Stream({
         if (top <= threshold) lo = mid + 1;
         else hi = mid;
       }
-      const current = Number(nodes[Math.max(0, lo - 1)]?.dataset.turnRow ?? userTurns[0]!.rowIndex);
+      let current: number;
+      if (lo > 0) {
+        current = Number(nodes[lo - 1]!.dataset.turnRow);
+      } else {
+        const firstPainted = Number(nodes[0]!.dataset.turnRow);
+        const firstIndex = userTurns.findIndex((t) => t.rowIndex === firstPainted);
+        current = firstIndex > 0 ? userTurns[firstIndex - 1]!.rowIndex : firstPainted;
+      }
       setActiveTurnRow((prev) => (prev === current ? prev : current));
     },
-    [userTurns],
+    [userTurns, offset],
   );
   const jumpToTurn = useCallback(
     (rowIndex: number) => {
@@ -1198,7 +1231,7 @@ export function Stream({
       const author =
         (index >= 0 && task.previousAgents?.find((segment) => index < segment.endEntry)?.provider) || task.provider;
       const images = toolImages(row);
-      const isUserTurn = row.kind === "entry" && row.entry.type === "user" && !row.entry.steered;
+      const isUserTurn = row.kind === "entry" && isVisibleUserMessage(row.entry);
       const entryEnd =
         row.kind === "process" ? offset + (row.entries[row.entries.length - 1]?.index ?? row.index) : undefined;
       return (
@@ -1407,6 +1440,22 @@ interface TurnMarker {
   rowIndex: number;
   turnNumber: number;
   preview: string;
+  steered?: boolean;
+  subIndex?: number;
+}
+
+/** Whether an entry renders as a user-authored prompt in the conversation stream. */
+function isVisibleUserMessage(entry: AgentEntry): entry is Extract<AgentEntry, { type: "user" }> {
+  return entry.type === "user" && !entry.recovery && swarmNotice(entry.text) === null;
+}
+
+function formatTurnPreview(text: string): string {
+  const clean = userMessageText(text).trim().replace(/\s+/g, " ");
+  return clean.length > 80 ? `${clean.slice(0, 79)}…` : clean;
+}
+
+function formatTurnTag(turn: Pick<TurnMarker, "turnNumber" | "steered" | "subIndex">): string {
+  return turn.steered && turn.subIndex ? `#${turn.turnNumber}.${turn.subIndex}` : `#${turn.turnNumber}`;
 }
 
 /** Most ticks the turn rail shows at once; longer conversations scroll a window over them. */
@@ -1486,7 +1535,8 @@ function TurnRail({
       {visible.map((turn, i) => {
         const active = turn.rowIndex === activeRow;
         const showingPreview = turn.rowIndex === previewRow;
-        const label = turn.preview ? `#${turn.turnNumber} ${turn.preview}` : tx`Turn ${turn.turnNumber}`;
+        const tag = formatTurnTag(turn);
+        const label = turn.preview ? `${tag} ${turn.preview}` : tx`Turn ${turn.turnNumber}`;
         // The ticks next to a hidden stretch fade out so the window reads as continuing.
         const edge =
           (above > 0 && i < RAIL_MARGIN) || (below > 0 && i >= visible.length - RAIL_MARGIN)
@@ -1498,6 +1548,7 @@ function TurnRail({
             type="button"
             className={clsx(styles.turnRailTick, active && styles.turnRailTickActive)}
             data-edge={edge}
+            data-steered={turn.steered ? "" : undefined}
             aria-label={label}
             aria-current={active ? "location" : undefined}
             onClick={() => onJump(turn.rowIndex)}
@@ -1509,7 +1560,7 @@ function TurnRail({
             <span className={styles.turnRailBar} aria-hidden="true" />
             {showingPreview && (
               <span className={styles.turnRailLabel} aria-hidden="true">
-                <span className={styles.turnRailNum}>#{turn.turnNumber}</span>
+                <span className={styles.turnRailNum}>{tag}</span>
                 {turn.preview && <span className={styles.turnRailPreview}>{turn.preview}</span>}
               </span>
             )}

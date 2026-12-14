@@ -335,13 +335,18 @@
     background var(--dur-fast) var(--ease),
     opacity var(--dur-fast) var(--ease);
 }
+.turnRailTick[data-steered] .turnRailBar {
+  width: 5px;
+}
 .turnRailTick:hover .turnRailBar,
 .turnRailTick:focus-visible .turnRailBar {
   width: 14px;
   background: var(--fg-secondary);
   opacity: 1;
 }
-.turnRailTickActive .turnRailBar {
+.turnRailTick.turnRailTickActive .turnRailBar,
+.turnRailTick.turnRailTickActive:hover .turnRailBar,
+.turnRailTick.turnRailTickActive:focus-visible .turnRailBar {
   width: 14px;
   background: var(--accent);
   opacity: 1;
