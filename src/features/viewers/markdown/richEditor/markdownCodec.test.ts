@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { getSchema } from "@tiptap/react";
 import { markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
-import { createMarkdownTipTapExtensions } from "./schema";
+import { createMarkdownTipTapExtensions, isAllowedMarkdownLinkUri } from "./schema";
 
 describe("TipTap Markdown schema (strictly CommonMark + GFM)", () => {
   it("excludes non-Markdown formatting marks and blocks (no underline, highlight, textColor, sub/sup)", () => {
@@ -22,6 +22,23 @@ describe("TipTap Markdown schema (strictly CommonMark + GFM)", () => {
     expect(schema.nodes.tableCell!.spec.attrs).toHaveProperty("align");
     expect(schema.nodes.tableHeader!.spec.attrs?.colspan?.default).toBe(1);
     expect(schema.nodes.tableHeader!.spec.attrs?.rowspan?.default).toBe(1);
+  });
+
+  it("restricts TipTap link URIs to match resolveLink() policy", () => {
+    expect(isAllowedMarkdownLinkUri("https://example.com/docs")).toBe(true);
+    expect(isAllowedMarkdownLinkUri("http://localhost:3000")).toBe(true);
+    expect(isAllowedMarkdownLinkUri("mailto:team@example.com")).toBe(true);
+    expect(isAllowedMarkdownLinkUri("file:///repo/README.md")).toBe(true);
+    expect(isAllowedMarkdownLinkUri("./guide.md#intro")).toBe(true);
+    expect(isAllowedMarkdownLinkUri("#heading")).toBe(true);
+
+    expect(isAllowedMarkdownLinkUri("javascript:alert(1)")).toBe(false);
+    expect(isAllowedMarkdownLinkUri("  JaVa\tScRiPt:alert(1)")).toBe(false);
+    expect(isAllowedMarkdownLinkUri("data:text/html,<script>alert(1)</script>")).toBe(false);
+    expect(isAllowedMarkdownLinkUri("vbscript:msgbox(1)")).toBe(false);
+    expect(isAllowedMarkdownLinkUri("ftp://example.com/file")).toBe(false);
+    expect(isAllowedMarkdownLinkUri("//evil.example/path")).toBe(false);
+    expect(isAllowedMarkdownLinkUri("")).toBe(false);
   });
 });
 

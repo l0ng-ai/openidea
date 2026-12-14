@@ -250,6 +250,25 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
     expect([...(registry.get(SELECTION_MATCH_HIGHLIGHT) ?? [])]).toEqual([]);
   });
 
+  it("strips disallowed javascript: link hrefs when rendering and rejects them in the Link toolbar", async () => {
+    const doc = "Check [bad](javascript:alert(1)) and [ok](https://example.com).\n";
+    const { rendered } = mountBackedEditor(doc);
+
+    await waitFor(() => {
+      const anchors = [...rendered.container.querySelectorAll<HTMLAnchorElement>("a")];
+      expect(anchors).toHaveLength(2);
+      expect(anchors[0]!.getAttribute("href")).toBe("");
+      expect(anchors[1]!.getAttribute("href")).toBe("https://example.com");
+    });
+
+    // Submitting a disallowed scheme via the toolbar popover leaves no javascript: link in the DOM.
+    fireEvent.click(screen.getByRole("button", { name: "Link" }));
+    const urlInput = screen.getByLabelText("Link URL");
+    fireEvent.change(urlInput, { target: { value: "javascript:alert(2)" } });
+    fireEvent.keyDown(urlInput, { key: "Enter" });
+    expect(rendered.container.querySelector('a[href^="javascript:"]')).toBeNull();
+  });
+
   it("disables formatting mutations in read-only mode", () => {
     const doc = "# Committed heading\n\nRead-only text.\n";
     mountBackedEditor(doc, true);

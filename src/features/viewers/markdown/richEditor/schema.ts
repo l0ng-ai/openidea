@@ -255,6 +255,42 @@ const MarkdownRawBlock = Node.create({
   },
 });
 
+function stripControlAndSpace(value: string): string {
+  let out = "";
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (code <= 0x20 || (code >= 0x7f && code <= 0xa0) || /\s/.test(ch)) continue;
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * Matches `resolveLink()` in `../render.ts`: allows `http:`, `https:`, `mailto:`,
+ * `file://`, `#anchor`, and schemeless relative/absolute file paths; rejects
+ * `javascript:`, `data:`, `vbscript:`, `ftp:`, protocol-relative `//`, and all other schemes.
+ */
+export function isAllowedMarkdownLinkUri(rawUrl: string): boolean {
+  const normalized = stripControlAndSpace(rawUrl);
+  if (!normalized) return false;
+  if (/^(?:https?|mailto):/i.test(normalized)) return true;
+  if (normalized.startsWith("#")) return true;
+  if (/^file:\/\//i.test(normalized)) return true;
+  if (normalized.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(normalized)) return false;
+  return true;
+}
+
+/** Autolink / paste-link guard: permits only `http(s):`, `mailto:`, and bare domain/email links. */
+function isAllowedAutoLinkUri(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed || !isAllowedMarkdownLinkUri(trimmed)) return false;
+  if (/^(?:https?|mailto):/i.test(trimmed)) return true;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
+  const hostname = (trimmed.includes("@") ? (trimmed.split("@").pop() ?? "") : trimmed).split(/[/?#:]/)[0] ?? "";
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) return false;
+  return hostname.includes(".");
+}
+
 /** Builds the strictly CommonMark + GFM TipTap extension array. */
 export function createMarkdownTipTapExtensions(): Extensions {
   return [
@@ -269,7 +305,11 @@ export function createMarkdownTipTapExtensions(): Extensions {
       link: {
         openOnClick: false,
         autolink: true,
+        defaultProtocol: "https",
         HTMLAttributes: { rel: "noopener noreferrer" },
+        isAllowedUri: (url) => isAllowedMarkdownLinkUri(url),
+        validate: (url) => isAllowedAutoLinkUri(url),
+        shouldAutoLink: (url) => isAllowedAutoLinkUri(url),
       },
       dropcursor: { color: "var(--accent)", width: 2 },
     }),
