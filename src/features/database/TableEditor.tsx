@@ -342,12 +342,19 @@ export function TableEditor({ input }: { input: EditorInput }) {
     if (!submenu.length) return [];
     return [{ label: "Go to Related Rows", shortcut: shortcutLabel("db.goToRelatedRows"), submenu }];
   };
-  /** The shortcut's popup, at the selected cell. */
+  // A selected row can have scrolled out of the virtualized grid.
+  const relatedPopup = (rows: number[]) => {
+    if (rows.length !== 1) return null;
+    const cell = viewRef.current?.querySelector('[role="gridcell"][aria-selected="true"]');
+    if (!cell) return null;
+    const items = relatedEntries(rows);
+    return items.some((item) => "run" in item && !item.disabled) ? { cell, items } : null;
+  };
   const showRelated = (rows: number[]) => {
-    const view = viewRef.current!;
-    const cell = view.querySelector('[role="gridcell"][aria-selected="true"]') ?? view;
-    const r = cell.getBoundingClientRect();
-    showContextMenu({ x: r.left, y: r.bottom }, relatedEntries(rows), { owner: view, title: "Go to Related Rows" });
+    const popup = relatedPopup(rows);
+    if (!popup) return;
+    const { left, bottom } = popup.cell.getBoundingClientRect();
+    showContextMenu({ x: left, y: bottom }, popup.items, { owner: popup.cell, title: "Go to Related Rows" });
   };
   const reloadPage = () => discardingEdits(edits, reload);
   const previousPage = () => showRows({ offset: Math.max(0, offset - limit) });
@@ -409,7 +416,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
     previousPage: { enabled: () => canPrevious, run: previousPage },
     nextPage: { enabled: () => canNext, run: nextPage },
     addRow: { enabled: () => rowsEditable, run: addRow },
-    relatedRows: { enabled: (rows) => relatedEntries(rows).length > 0, run: showRelated },
+    relatedRows: { enabled: (rows) => !!relatedPopup(rows), run: showRelated },
     exportData: {
       enabled: () => !!page,
       run: () => {
