@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index a16387f46d565aa3716de5650757b6d593683207..3e16ce323f3789314b50b444065a9befd6d29663 100644
+index a16387f46d565aa3716de5650757b6d593683207..b80454c73ac911b121781efed0de34206f48c8a6 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -3134,6 +3134,20 @@ class DocView {
@@ -215,8 +215,24 @@ index a16387f46d565aa3716de5650757b6d593683207..3e16ce323f3789314b50b444065a9bef
                      backgroundColor: "Highlight !important"
                  }
              } : {}
+@@ -11665,12 +11760,9 @@ const gutterView = ViewPlugin.fromClass(class {
+     }
+     update(update) {
+         if (this.updateGutters(update)) {
+-            // Detach during sync when the viewport changed significantly
+-            // (such as during scrolling), since for large updates that is
+-            // faster.
+-            let vpA = this.prevViewport, vpB = update.view.viewport;
+-            let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);
+-            this.syncGutters(vpOverlap < (vpB.to - vpB.from) * 0.8);
++            // Keep the gutter attached. WebKitGTK paints a detached, re-inserted sticky
++            // gutter one frame late, blanking its line numbers and change tint.
++            this.syncGutters(false);
+         }
+         if (update.geometryChanged) {
+             let min = (this.view.contentHeight / this.view.scaleY) + "px";
 diff --git a/dist/index.js b/dist/index.js
-index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..ac51b597859d76b9b390d8504ccc8020f8c9dcb7 100644
+index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..03ea14b22b67f9193bc8a363ce7b65dfc1b0d634 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -3130,6 +3130,20 @@ class DocView {
@@ -432,3 +448,19 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..ac51b597859d76b9b390d8504ccc8020
                      backgroundColor: "Highlight !important"
                  }
              } : {}
+@@ -11660,12 +11755,9 @@ const gutterView = /*@__PURE__*/ViewPlugin.fromClass(class {
+     }
+     update(update) {
+         if (this.updateGutters(update)) {
+-            // Detach during sync when the viewport changed significantly
+-            // (such as during scrolling), since for large updates that is
+-            // faster.
+-            let vpA = this.prevViewport, vpB = update.view.viewport;
+-            let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);
+-            this.syncGutters(vpOverlap < (vpB.to - vpB.from) * 0.8);
++            // Keep the gutter attached. WebKitGTK paints a detached, re-inserted sticky
++            // gutter one frame late, blanking its line numbers and change tint.
++            this.syncGutters(false);
+         }
+         if (update.geometryChanged) {
+             let min = (this.view.contentHeight / this.view.scaleY) + "px";
