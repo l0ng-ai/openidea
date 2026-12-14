@@ -620,6 +620,16 @@ fn maps_resources_to_the_output_paths_the_build_tool_writes() {
         output: output.clone(),
         resources: vec![
             ResourceRoot { directory: resources.clone(), ..Default::default() },
+            ResourceRoot {
+                directory: resources.clone(),
+                target_path: Some(root.join("target/classes").to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            ResourceRoot {
+                directory: resources.clone(),
+                target_path: Some("../external".into()),
+                ..Default::default()
+            },
             // A `<targetPath>` and an `<includes>` pattern, as a POM can configure them.
             ResourceRoot {
                 directory: resources,
@@ -639,6 +649,77 @@ fn maps_resources_to_the_output_paths_the_build_tool_writes() {
             output.join("META-INF/app.properties"),
         ])
     );
+}
+
+#[test]
+fn redirects_interpolated_resource_targets_in_a_resource_only_maven_module() {
+    let lib = LIB_POM.replace(
+        "</project>",
+        r#"<build>
+          <resources>
+            <resource>
+              <directory>src/main/resources</directory>
+              <targetPath>${project.build.outputDirectory}</targetPath>
+            </resource>
+            <resource>
+              <directory>src/export</directory>
+              <targetPath>${project.build.directory}/export</targetPath>
+            </resource>
+          </resources>
+          <testResources><testResource>
+            <directory>src/test/resources</directory>
+            <targetPath>${project.build.testOutputDirectory}/config</targetPath>
+          </testResource></testResources>
+        </build></project>"#,
+    );
+    let Some(f) = Fixture::new(&[
+        ("lib/pom.xml", &lib),
+        ("lib/src/main/resources/jdbc.properties", "port=1"),
+        ("lib/src/test/resources/test.properties", "test=true"),
+        ("lib/src/export/data.txt", "external"),
+        ("app/src/main/java/a/A.java", "package a; public class A {}"),
+    ]) else {
+        return;
+    };
+    let first = f.launch(false);
+    assert_eq!(first.failure, None, "{:?}", first.messages);
+    assert!(first.class_paths.contains(&f.out("t.lib/classes")));
+    let jdbc = f.out("t.lib/classes/jdbc.properties");
+    assert_eq!(fs::read_to_string(&jdbc).unwrap(), "port=1");
+    assert!(f.out("t.lib/test-classes/config/test.properties").is_file());
+    assert!(f.root.join("lib/target/export/data.txt").is_file());
+    assert!(!f.root.join("lib/target/classes/jdbc.properties").exists());
+
+    f.write("lib/src/main/resources/jdbc.properties", "port=22");
+    let steps = f.steps_of_launch();
+    assert!(steps.iter().any(|s| s.contains("-pl t:lib") && s.contains("resources:resources")), "{steps:?}");
+    assert_eq!(fs::read_to_string(&jdbc).unwrap(), "port=22");
+    let state = state_path_of(&model::reactor_dir(&f.cache, f.key), "t:lib", false, "resource-outputs");
+    let recorded: BTreeSet<PathBuf> = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+    assert_eq!(recorded, BTreeSet::from([jdbc]));
+    assert!(f.steps_of_launch().is_empty());
+}
+
+#[test]
+fn repairs_resource_records_outside_the_output_without_deleting_the_files() {
+    let Some(f) = Fixture::new(&[
+        ("lib/src/main/resources/jdbc.properties", "port=1"),
+        ("app/src/main/java/a/A.java", "package a; public class A {}"),
+    ]) else {
+        return;
+    };
+    assert_eq!(f.launch(false).failure, None);
+    let jdbc = f.out("t.lib/classes/jdbc.properties");
+    fs::remove_file(&jdbc).unwrap();
+    f.write("lib/target/classes/jdbc.properties", "terminal build");
+    let external = f.root.join("lib/target/classes/jdbc.properties");
+    let state = state_path_of(&model::reactor_dir(&f.cache, f.key), "t:lib", false, "resource-outputs");
+    model::write_json(&state, &[&external]).unwrap();
+
+    assert!(f.steps_of_launch().iter().any(|s| s.contains("resources:resources")));
+    assert_eq!(fs::read_to_string(external).unwrap(), "terminal build");
+    assert_eq!(fs::read_to_string(jdbc).unwrap(), "port=1");
+    assert!(f.steps_of_launch().is_empty());
 }
 
 #[test]

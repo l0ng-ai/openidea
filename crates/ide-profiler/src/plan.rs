@@ -155,11 +155,9 @@ fn python(
 fn has_yappi(config: &RunConfig, dir: &Path, py: &wrap::PythonCommand) -> bool {
     const PROBE_SECS: u64 = 20;
     let Some((command, args)) = py.interpreter.split_first() else { return false };
-    let Ok(mut child) = ide_core::process::prepare(&mut Command::new(command))
+    let Ok(mut child) = ide_core::process::prepare_tool(Command::new(command).current_dir(dir).envs(&config.env), None)
         .args(args)
         .args(["-c", "import yappi"])
-        .current_dir(dir)
-        .envs(&config.env)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

@@ -1,0 +1,5 @@
+<!-- OpenIDEA: optimize prompt (sparkles) in the expui style. -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M6.5 2.5L7.4 5.1L10 6L7.4 6.9L6.5 9.5L5.6 6.9L3 6L5.6 5.1L6.5 2.5Z" stroke="#6C707E" stroke-linejoin="round"/>
+<path d="M11.5 9.5L12.1 11.1L13.7 11.7L12.1 12.3L11.5 13.9L10.9 12.3L9.3 11.7L10.9 11.1L11.5 9.5Z" stroke="#6C707E" stroke-linejoin="round"/>
+</svg>

@@ -77,6 +77,39 @@ test("⌃R runs the selected configuration and shows its output and exit", async
   expect(started).toMatchObject({ config: { id: "npm:dev", command: "npm", args: ["run", "dev"] } });
 });
 
+test("⌃⇧R runs the selected test package while the Project view has focus", async ({ workbench: page }, testInfo) => {
+  await page.getByRole("treeitem", { name: "README.md", exact: true }).dblclick();
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await page.evaluate(async () => {
+    const treePath = "/src/features/project-tree/store.ts";
+    const { revealPath, setViewOption } = await import(treePath);
+    setViewOption("compact", false);
+    revealPath("/dev/acme-api/src/test/kotlin/com/acme/orders");
+  });
+  const folder = page.getByRole("tree", { name: "Project" }).getByRole("treeitem", { name: "orders", exact: true });
+  await expect(folder).toBeVisible();
+  await stubRun(page, [], 0, {
+    id: "gradle:test",
+    kind: "gradle",
+    name: "test",
+    command: "./gradlew",
+    args: ["test"],
+    isTest: true,
+    detected: true,
+    cwd: null,
+  });
+  await folder.click();
+  await expect(folder).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "README.md", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.screenshot({ path: testInfo.outputPath("1-selected-package.png") });
+  await page.keyboard.press("Control+Shift+r");
+  await expect
+    .poll(() => ipcCalls(page, "run_start"))
+    .toMatchObject([{ config: { args: ["test", "--tests", "com.acme.orders.*"] } }]);
+  await expect(page.getByRole("region", { name: "Run", exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("2-running-package.png") });
+});
+
 test("expanded console folds stay reachable at the start of their rows", async ({ workbench: page }) => {
   const heading = "Reconciling orders for the overnight settlement and inventory reporting pipeline";
   await stubRun(

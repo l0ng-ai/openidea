@@ -129,6 +129,7 @@ const ICONS = {
   image: "openidea/general/image",
   speaker: "openidea/general/speaker",
   microphone: "openidea/general/microphone",
+  "optimize-prompt": "openidea/general/optimizePrompt",
   "file-config": "fileTypes/config",
   "file-python": "fileTypes/python",
   "file-jupyter": "fileTypes/jupyter",

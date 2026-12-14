@@ -289,8 +289,10 @@ describe("tools store", () => {
     )!;
     expect(yamlMissing.state).toBe("none");
     expect(yamlMissing.missing.map((t) => t.name)).toEqual(["yaml-language-server"]);
+  });
 
-    // Vue with standalone vue-language-server + vtsls carrying TypeScript alternatives.
+  it("requires both Vue servers even with an installed linter", () => {
+    const template = sampleTools().find((t) => t.name === "vtsls")!;
     const vuePrimary = {
       ...template,
       name: "vue-language-server",
@@ -307,8 +309,14 @@ describe("tools store", () => {
       alternatives: ["vtsls", "typescript-language-server"],
       status: "missing" as const,
     };
-    const vueReady = groupByLanguage([vuePrimary, vtslsShared]).find((e) => e.name === "Vue")!;
-    expect(vueReady).toMatchObject({ state: "ready", missing: [] });
+    const vue = (server: typeof template, ts: typeof template) =>
+      groupByLanguage([server, ts, { ...vuePrimary, name: "eslint" }]).find((e) => e.name === "Vue")!;
+    const installed = { ...vtslsShared, status: "installed" as const };
+    const missing = { ...vuePrimary, status: "missing" as const };
+    expect(vue(vuePrimary, vtslsShared)).toMatchObject({ state: "partial", missing: [vtslsShared] });
+    expect(vue(missing, installed)).toMatchObject({ state: "partial", missing: [missing] });
+    expect(vue(missing, vtslsShared)).toMatchObject({ state: "none", missing: [missing, vtslsShared] });
+    expect(vue(vuePrimary, installed)).toMatchObject({ state: "ready", missing: [] });
   });
 
   it("lists tools serving no language under Other Tools, last", () => {
@@ -456,6 +464,17 @@ describe("missing language server prompt", () => {
     backend.tools = backend.tools.map((t) => (t.name === "pyright" ? { ...t, status: "onPath" } : t));
     expect(await promptInstall("basedpyright")).toBe(false);
     expect(notes).toEqual([]);
+  });
+
+  it("offers the missing Vue server even when vtsls and ESLint are installed", async () => {
+    const template = backend.tools.find((t) => t.name === "vtsls")!;
+    backend.tools = [
+      { ...template, languages: ["TypeScript", "Vue"], status: "installed" },
+      { ...template, name: "eslint", languages: ["Vue"], status: "onPath" },
+      { ...template, name: "vue-language-server", languages: ["Vue"] },
+    ];
+    expect(await promptInstall("vue-language-server")).toBe(true);
+    expect(notes.map((n) => n.key)).toEqual([missingKey("vue-language-server")]);
   });
 
   it("stays silent when an installed alternative serves the same languages", async () => {

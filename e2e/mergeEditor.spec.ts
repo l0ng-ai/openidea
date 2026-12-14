@@ -102,6 +102,45 @@ test("merge controls and pane titles fit while resizing the result", async ({ pa
   await expect.poll(() => text(result(page))).toContain("\nmine\n");
 });
 
+test("merge gutter buttons stay clickable beside the overview scrollbar", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 660 });
+  const tail = lines(...Array.from({ length: 120 }, (_, i) => `line ${i}`));
+  await mountMerge(page, [BASE + tail, OURS + tail, THEIRS + tail]);
+  const buttons = page.locator("#merge-host .cm-merge-op");
+  await expect(buttons).toHaveCount(11);
+  const covered = await buttons.evaluateAll((nodes) =>
+    nodes
+      .filter((button) => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return !button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      })
+      .map((button) => button.className),
+  );
+  expect(covered).toEqual([]);
+  const ignores = page.getByRole("region", { name: "Your version" }).locator(".cm-merge-ignore");
+  await ignores.last().click();
+  await expect(ignores).toHaveCount(1);
+});
+
+test("accepting a longer change keeps the Result viewport at the same line", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 660 });
+  const base = lines(...Array.from({ length: 120 }, (_, i) => `line ${i}`));
+  const theirs = base.replace("line 108\n", lines("accepted", "a", "b", "c", "d", "e"));
+  await mountMerge(page, [base, base.replace("line 108\n", "ours\n"), theirs]);
+  const scroller = result(page).locator(".cm-scroller");
+  await scroller.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  const accept = page.getByRole("region", { name: "Their version" }).locator(".cm-merge-accept");
+  await expect(accept).toBeInViewport();
+  const top = await scroller.evaluate((el) => el.scrollTop);
+  await accept.click();
+  await expect(result(page).getByText("accepted", { exact: true })).toBeInViewport();
+  // Wait for CodeMirror to measure the longer document and adjust the scroll position.
+  await page.evaluate(
+    () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
+  expect(Math.abs((await scroller.evaluate((el) => el.scrollTop)) - top)).toBeLessThanOrEqual(1);
+});
+
 test("both merge dividers scroll all three panes and redraw their ribbons", async ({ page }) => {
   await page.setViewportSize({ width: 980, height: 660 });
   const base = lines(...Array.from({ length: 200 }, (_, i) => `line ${i}`));

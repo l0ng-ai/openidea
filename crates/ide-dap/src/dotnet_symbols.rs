@@ -776,8 +776,8 @@ async fn decompile_one(ilspy: &Path, cache: &Path, dll: &Path, limit: Duration) 
         let out = tempfile::tempdir_in(dir).map_err(|_| PlaceError::Failed)?;
         let mut c = std::process::Command::new(ilspy);
         c.arg("-genpdb").arg("-o").arg(out.path()).arg(dll);
+        let mut c = ide_core::process::prepare_tool_async(c, None).await.map_err(|_| PlaceError::Failed)?;
         c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
-        ide_core::process::prepare(&mut c);
         // Dropping the future on timeout kills ilspycmd.
         let output = tokio::time::timeout(limit, tokio::process::Command::from(c).kill_on_drop(true).output()).await;
         match output {
@@ -905,7 +905,7 @@ fn list_runtimes(cwd: &Path, env: &[(String, String)]) -> String {
     if !env.iter().any(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
         c.env("PATH", ide_core::tool_path::search_path_in(cwd));
     }
-    ide_core::process::prepare(&mut c);
+    ide_core::process::prepare_tool(&mut c, None);
     c.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
 

@@ -21,6 +21,7 @@ import {
   Input,
   List,
   MenuList,
+  PickerPopup,
   Popup,
   Radio,
   Select,
@@ -516,8 +517,10 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
         />
       )}
       {sub?.item.submenu && (
-        <Popup
+        <PickerPopup
+          phoneView="actions"
           open
+          aria-label={sub.item.label}
           anchor={sub.anchor}
           placement="right-start"
           offset={2}
@@ -527,7 +530,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
           className={styles.subMenu}
         >
           <MenuList items={sub.item.submenu} aria-label={sub.item.label} onDone={closePopup} onCloseLevel={closeSub} />
-        </Popup>
+        </PickerPopup>
       )}
     </Popup>
   );
