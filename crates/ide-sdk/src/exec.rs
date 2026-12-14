@@ -123,12 +123,12 @@ fn query_command_cancellable_outcome(
     if !cmd.get_envs().any(|(k, _)| k == "PATH") {
         cmd.env("PATH", search_path_for(cmd));
     }
-    let Ok(mut child) = ide_core::process::prepare(cmd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .inspect_err(|error| {
+    ide_core::process::prepare_tool(cmd, cancel);
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return QueryOutcome::Cancelled;
+    }
+    let Ok(mut child) =
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().inspect_err(|error| {
             if cancel.is_some() {
                 tracing::warn!(program = ?cmd.get_program(), %error, "cannot query external libraries");
             }
@@ -233,10 +233,15 @@ pub(crate) fn stream(
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
-    ide_core::process::prepare(&mut cmd);
     let path = search_path_for(&cmd);
-    cmd.args(args).env("PATH", path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    cmd.envs(env.iter().map(|(k, v)| (k, v)));
+    cmd.args(args).env("PATH", path).envs(env.iter().map(|(k, v)| (k, v)));
+    ide_core::process::prepare_tool(&mut cmd, Some(cancel))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
     on_line(format!("$ {} {}", program.display(), args.join(" ")));
     let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run {}: {e}", program.display())))?;
     let (tx, rx) = mpsc::channel::<String>();

@@ -118,3 +118,20 @@ test("checks out either a local branch or the detached revision from a commit", 
   await page.getByRole("option", { name: /Primary repository commit/ }).click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Checkout Revision '11111111'", exact: true })).toBeVisible();
 });
+
+test.describe("phone log branch actions", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 667 } });
+
+  test("the actions button targets the linked branch without advancing to commits", async ({ page }) => {
+    await page.goto("/");
+    await page.locator("[data-mobile-shell]").waitFor();
+    await openGitLog(page);
+    const tree = page.getByRole("tree", { name: "Branches" });
+    await tree.getByRole("button", { name: "Actions for topic" }).tap();
+    await expect(tree).toBeVisible();
+    await page.getByRole("menuitem", { name: "Checkout", exact: true }).tap();
+    await expect
+      .poll(() => ipcCalls(page, "vcs_checkout"))
+      .toMatchObject([{ repo: "/dev/acme-web", branch: "refs/heads/topic" }]);
+  });
+});

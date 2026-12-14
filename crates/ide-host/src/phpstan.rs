@@ -386,14 +386,14 @@ fn plan(
 /// Runs `cmd` to its end; `None` when `cancel` fires first, which kills it, and removes its
 /// container: that outlives the docker CLI.
 async fn analyse(
-    mut cmd: Command,
+    cmd: Command,
     container: Option<Arc<Container>>,
     cancel: &CancellationToken,
 ) -> Option<std::io::Result<Output>> {
     if cancel.is_cancelled() {
         return None;
     }
-    ide_core::process::prepare(&mut cmd);
+    let mut cmd = ide_core::process::prepare_tool_async(cmd, Some(cancel)).await.ok()?;
     ide_core::process::own_group(&mut cmd);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut cmd = tokio::process::Command::from(cmd);

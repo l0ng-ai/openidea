@@ -39,6 +39,7 @@ pub(crate) struct ProviderSpec {
     pub args: Vec<String>,
     /// Number of trailing arguments added by the built-in agent's settings.
     pub additional_args_len: usize,
+    pub service: Option<ide_ai::ResolvedModel>,
     pub env: Vec<(String, String)>,
     /// How to sign in when the agent reports it needs authentication.
     pub login_hint: String,
@@ -109,6 +110,7 @@ fn builtins() -> Vec<ProviderSpec> {
             managed_cli: None,
             args: cmd[1..].iter().map(|a| (*a).to_owned()).collect(),
             additional_args_len: 0,
+            service: None,
             env: Vec::new(),
             login_hint: (*hint).into(),
             source: AgentSource::Builtin,
@@ -229,13 +231,21 @@ impl ProviderSpec {
         self
     }
 
-    pub(crate) fn prepare_node(mut self, cwd: &Path) -> IdeResult<Self> {
-        let mut program = PathBuf::from(&self.command);
-        crate::node_runtime::prepare(&self.name, &mut program, &mut self.args, &mut self.env, cwd)?;
-        if program != Path::new(&self.command) {
-            self.command = program.to_string_lossy().into_owned();
+    pub(crate) fn with_model_service(mut self) -> IdeResult<Self> {
+        if let Some(service) = self.service.take() {
+            crate::model_services::configure(&service, &mut self)?;
         }
         Ok(self)
+    }
+
+    pub(crate) fn prepare_node(self, cwd: &Path) -> IdeResult<Self> {
+        let mut this = self.with_model_service()?;
+        let mut program = PathBuf::from(&this.command);
+        crate::node_runtime::prepare(&this.name, &mut program, &mut this.args, &mut this.env, cwd)?;
+        if program != Path::new(&this.command) {
+            this.command = program.to_string_lossy().into_owned();
+        }
+        Ok(this)
     }
 
     /// Resolves the executable, arguments, and environment to run this agent's interactive
@@ -1025,6 +1035,11 @@ pub(crate) fn remove_custom(custom_dir: &Path, secrets: Option<&dyn EnvSecrets>,
     if agent.registry.is_some() {
         return Err(IdeError::invalid(format!("{id} is installed from the ACP Registry; uninstall it there")));
     }
+    if agent.base.is_some()
+        && let Some(store) = secrets
+    {
+        crate::model_services::detach(store, id)?;
+    }
     match std::fs::remove_file(&file) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
         _ => {
@@ -1280,6 +1295,7 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
             managed_cli: None,
             args: agent.args,
             additional_args_len: 0,
+            service: None,
             env,
             login_hint: "Sign in with the agent's own command line first.".into(),
             source,
@@ -1331,6 +1347,7 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
                 managed_cli: None,
                 args,
                 additional_args_len: 0,
+                service: None,
                 env: agent.env.into_iter().collect(),
                 login_hint,
                 source: AgentSource::Custom,
@@ -2074,6 +2091,42 @@ mod tests {
         fn keys(&self, prefix: &str) -> Vec<String> {
             self.0.lock().keys().filter(|k| k.starts_with(prefix)).cloned().collect()
         }
+    }
+
+    #[test]
+    fn model_services_survive_reload_without_changing_legacy_launch_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = MemorySecrets::default();
+        let s = Some(&secrets as &dyn EnvSecrets);
+        set_builtin_env(dir.path(), s, "claude", BTreeMap::from([("ANTHROPIC_MODEL".into(), "old".into())])).unwrap();
+        let copy = CustomAgentInput {
+            base: Some("claude".into()),
+            command: String::new(),
+            args: Vec::new(),
+            ..custom_input("work")
+        };
+        save_custom(dir.path(), s, &copy).unwrap();
+        let load_specs = || {
+            let mut specs = load(Some(dir.path()), s);
+            crate::model_services::attach(&secrets, &mut specs);
+            specs
+        };
+        let original = load_specs();
+        assert!(original.iter().all(|spec| spec.service.is_none()));
+        secrets.set("model-services/v1", &serde_json::json!({
+            "revision":"old","services":[{"id":"service","name":"My service","protocol":"anthropic",
+            "baseUrl":"https://example.org","model":"new","agents":["claude","work"],"apiKey":"test-only","hasKey":true}]
+        }).to_string()).unwrap();
+        let specs = load_specs();
+        for spec in specs.iter().filter(|spec| spec.base_id() == "claude") {
+            assert_eq!(spec.env, original.iter().find(|other| other.id == spec.id).unwrap().env);
+            let launch = spec.clone().with_model_service().unwrap();
+            assert!(launch.env.contains(&("ANTHROPIC_MODEL".into(), "new".into())));
+            assert!(launch.env.contains(&("ANTHROPIC_API_KEY".into(), "test-only".into())));
+        }
+        remove_custom(dir.path(), s, "work").unwrap();
+        save_custom(dir.path(), s, &copy).unwrap();
+        assert!(load_specs().iter().find(|spec| spec.id == "work").unwrap().service.is_none());
     }
 
     #[test]

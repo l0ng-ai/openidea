@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode, type RefObject } from "react";
-import { HighlightedText, Icon, Tree, fileIconName, lazyComponent } from "@/ui";
+import { HighlightedText, Icon, Tree, fileIconName, lazyComponent, showContextMenu, type MenuItem } from "@/ui";
 import { diffInput, openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { useDiffSource } from "./diffSource";
 import { dirKeys, type FileTreeNode } from "./fileTree";
@@ -32,6 +32,7 @@ export function ComparisonTree<F>({
   onSelect,
   diffFor,
   renderFileIcon,
+  fileMenu,
   renderDetails,
   ariaLabel,
   autoFocus,
@@ -47,6 +48,7 @@ export function ComparisonTree<F>({
   current: F | null;
   onSelect: (entry: F | null) => void;
   diffFor: (entry: F) => DiffData | null;
+  fileMenu?: (file: F, diff: () => DiffData) => MenuItem[];
   renderFileIcon?: (file: F) => ReactNode;
   renderDetails: (node: FileTreeNode<F>) => ReactNode;
   ariaLabel: string;
@@ -108,6 +110,19 @@ export function ComparisonTree<F>({
           setSelected(sel);
           onSelect(lead?.file ?? lead?.directory ?? null);
         }}
+        onContextMenu={
+          fileMenu &&
+          ((node, _, event) => {
+            const file = node?.file ?? (!node && event.target === event.currentTarget ? current : null);
+            if (!file) return;
+            const diff = diffFor(file);
+            if (!diff) return;
+            showContextMenu(
+              event,
+              fileMenu(file, () => chainedDiff(tree, file, diffFor) ?? diff),
+            );
+          })
+        }
         onActivate={(n) => {
           const entry = n.file ?? n.directory;
           if (!entry) return;

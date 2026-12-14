@@ -403,6 +403,7 @@ describe("updating a running Tomcat deployment", () => {
       false,
       "make",
       expect.anything(),
+      false,
       expect.anything(),
     );
     expect(commands.runTomcatSync).toHaveBeenCalledWith(c, "web", ["/p/web/target/classes", "/m2/lib.jar"], false);

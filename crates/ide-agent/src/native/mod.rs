@@ -180,10 +180,10 @@ fn cached_version_of(program: &Path, real: &Path) -> Option<Vec<u64>> {
 /// `x.y.z` from `<program> --version` ("codex-cli 0.164.0", "2.1.312 (Claude Code)").
 fn version_of(program: &Path) -> Option<Vec<u64>> {
     let mut cmd = std::process::Command::new(program);
-    ide_core::process::prepare(&mut cmd);
+    cmd.envs(ide_core::process::shell_env());
+    ide_core::process::prepare_tool(&mut cmd, None);
     let mut child = ide_core::process::own_group(&mut cmd)
         .arg("--version")
-        .envs(ide_core::process::shell_env())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

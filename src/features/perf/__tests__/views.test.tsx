@@ -24,7 +24,15 @@ const metrics: AppMetrics = {
   syntax: { documents: 4, trees: 2, treeTextBytes: 2 * MB, hits: 10, incrementalParses: 5, fullParses: 2 },
   memory: [
     { category: "app", label: "Backend", detail: null, pid: 10, processes: 1, bytes: 60 * MB, cpuPercent: 4.25 },
-    { category: "app", label: "Web content", detail: "idea", pid: 11, processes: 1, bytes: 300 * MB, cpuPercent: 1 },
+    {
+      category: "app",
+      label: "Web content",
+      detail: "idea [dev@box]",
+      pid: 11,
+      processes: 1,
+      bytes: 300 * MB,
+      cpuPercent: 1,
+    },
     {
       category: "languageServer",
       label: "jdtls",
@@ -60,7 +68,9 @@ describe("perf views", () => {
     expect(screen.getByRole("button", { name: /Clear caches/ })).toBeTruthy();
     expect(openidea.textContent).toContain("5.3%");
     expect(servers.textContent).toContain("0%");
-    expect(screen.getByTitle("PID 20 · 2 processes")).toBeTruthy();
+    expect(screen.getByTitle("idea [dev@box] · PID 11")).toBeTruthy();
+    expect(screen.getByTitle("idea · PID 20 · 2 processes")).toBeTruthy();
+    expect(screen.getByTitle("PID 10")).toBeTruthy();
   });
 
   it("ends language servers and processes, never OpenIDEA's own", async () => {

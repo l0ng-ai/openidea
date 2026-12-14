@@ -291,11 +291,12 @@ export async function resolveJavaLaunch(
   request: RequestId,
   build?: JavaBuildFollower,
   debug = false,
+  includeProvided = false,
 ): Promise<JavaLaunchInfo> {
   const channel = new Channel<BuildEvent>();
   channel.onmessage = (e) => build?.onEvent(e);
   try {
-    const info = await call(commands.javaResolveLaunch(module, test, debug, policy, request, channel));
+    const info = await call(commands.javaResolveLaunch(module, test, debug, policy, request, includeProvided, channel));
     build?.finish(info.build === "failed" ? "failed" : info.build === "cancelled" ? "cancelled" : "success");
     return info;
   } catch (e) {
@@ -330,6 +331,7 @@ export async function prepareJavaLaunch(config: RunConfig, preparation: JavaPrep
     preparation.request,
     preparation.build,
     preparation.debug,
+    config.kind === "spring-boot" && parsed.classpath === "runtime",
   ).catch((error: unknown) => {
     if (error instanceof IpcError && error.data?.type === "javaBuildProblems") {
       const problems = error.data.problems.join("; ");

@@ -92,7 +92,8 @@ async function endProcess(pid: number) {
 }
 
 function ProcessRow({ row }: { row: BreakdownRow }) {
-  const title = row.processes > 1 ? tx`PID ${row.pid} · ${row.processes} processes` : tx`PID ${row.pid}`;
+  const pid = row.processes > 1 ? tx`PID ${row.pid} · ${row.processes} processes` : tx`PID ${row.pid}`;
+  const title = row.detail ? `${row.detail} · ${pid}` : pid;
   return (
     <div className={clsx(styles.row, styles.indented, styles.processRow)} title={title}>
       <span className={styles.label}>

@@ -22,6 +22,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.nativeOpen, save: mock
 vi.mock("./messages", async (original) => ({ ...(await original<object>()), confirm: mocks.confirm }));
 
 import { choosePath, choosePaths, chooseSavePath } from "@/platform/choosePath";
+import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { InputDialogsHost, parentPath } from "./inputDialogs";
 
@@ -72,6 +73,7 @@ afterEach(() => {
   for (const d of screen.queryAllByRole("dialog")) fireEvent.click(within(d).getByRole("button", { name: "Cancel" }));
   cleanup();
   useRemote.setState({ session: null });
+  useProject.setState({ project: null });
   vi.clearAllMocks();
 });
 
@@ -170,6 +172,18 @@ describe("choosePath in a remote window", () => {
     fireEvent.click(dialog().getByRole("button", { name: "OK" }));
     await expect(result).resolves.toEqual(["/srv/app/pom.xml", "/srv/app/build.xml"]);
     expect(mocks.nativeOpen).not.toHaveBeenCalled();
+  });
+
+  it("starts an unnamed save destination in the project folder", async () => {
+    useProject.setState({ project: { root: "/srv/app" } as never });
+    let result!: Promise<string | null>;
+    act(() => {
+      result = chooseSavePath({ title: "Destination file", defaultPath: "/srv/app" });
+    });
+    await dialog().findByText("runner");
+    fireEvent.change(dialog().getByRole("textbox"), { target: { value: "new.go" } });
+    fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+    await expect(result).resolves.toBe("/srv/app/new.go");
   });
 
   it("keeps a proposed name while browsing to a new save destination", async () => {

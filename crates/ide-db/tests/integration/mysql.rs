@@ -37,8 +37,9 @@ async fn table_sizes_report_mysql_data_and_indexes() -> IdeResult<()> {
     assert_eq!(sizes.len(), 1, "{sizes:?}");
     let size = &sizes[0];
     assert_eq!(size.name, "orders");
-    assert!(size.data_bytes > 0 && size.index_bytes > 0);
-    assert_eq!(size.total_bytes, size.data_bytes + size.index_bytes);
+    let index_bytes = size.index_bytes.expect("orders has a known index size");
+    assert!(size.data_bytes > 0 && index_bytes > 0);
+    assert_eq!(size.total_bytes, size.data_bytes + index_bytes);
     let expected = db
         .execute(
             "m",
@@ -47,7 +48,7 @@ async fn table_sizes_report_mysql_data_and_indexes() -> IdeResult<()> {
             &c,
         )
         .await?;
-    assert_eq!(expected.rows[0], [Some(size.data_bytes.to_string()), Some(size.index_bytes.to_string())]);
+    assert_eq!(expected.rows[0], [Some(size.data_bytes.to_string()), Some(index_bytes.to_string())]);
     db.execute("m", &format!("DROP DATABASE `{schema}`"), 1, &c).await?;
     Ok(())
 }

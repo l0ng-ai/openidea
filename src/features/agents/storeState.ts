@@ -1,4 +1,5 @@
 /** Zustand state container for the Agents feature. */
+import { useMemo } from "react";
 import { create } from "zustand";
 import { useFormFactor } from "@/platform/formFactor";
 import type {
@@ -44,6 +45,7 @@ export interface AgentsState {
   /** Why the tasks could not be loaded. */
   error: string | null;
   tasks: Map<string, AgentTask>;
+  quietTasks: Set<string>;
   /** Tasks with unseen replies or status changes in this project. */
   unread: Set<string>;
   /** Entries of the tasks (and subagents) opened in this window, by `entriesKey`. */
@@ -108,6 +110,7 @@ export const useAgents = create<AgentsState>(() => ({
   shellRunning: new Set(),
   error: null,
   tasks: new Map(),
+  quietTasks: new Set(),
   unread: new Set(),
   entries: new Map(),
   entryRevisions: new Map(),
@@ -141,3 +144,15 @@ export const useAgents = create<AgentsState>(() => ({
   pinnedModels: load<string[]>(PINNED_MODELS_KEY, []),
   scrollPositions: new Map(),
 }));
+
+/** A prompt rewrite or generated commit message isn't a conversation the user can open. */
+export function useListedTasks() {
+  const tasks = useAgents((s) => s.tasks);
+  const quiet = useAgents((s) => s.quietTasks);
+  return useMemo(() => {
+    if (!quiet.size) return tasks;
+    const listed = new Map(tasks);
+    for (const id of quiet) listed.delete(id);
+    return listed;
+  }, [tasks, quiet]);
+}
