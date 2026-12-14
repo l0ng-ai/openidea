@@ -6537,3 +6537,40 @@ mod lsp_locale_tests {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod android_kotlin_routing_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn android_kotlin_routes_by_module_and_test_scope() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        std::fs::write(root.join("settings.gradle"), "").unwrap();
+        for module in ["app", "lib"] {
+            let main = root.join(module).join("src/main");
+            std::fs::create_dir_all(&main).unwrap();
+            std::fs::write(main.join("AndroidManifest.xml"), "").unwrap();
+        }
+        let languages = Arc::new(LanguageRegistry::load(None).unwrap());
+        let manager = LspManager::new(root.to_owned(), languages, Arc::new(|_: ide_core::IdeEvent| {}));
+        let language = LanguageId::new("kotlin");
+        let config = manager.languages.get(&language).unwrap();
+        let route = |server: &str, file: &str| {
+            let cfg = config.language_servers.iter().find(|s| s.name == server).unwrap();
+            manager.server_for(cfg, &language, &root.join(file)).id
+        };
+        let fallback = |file| route("kotlin-language-server", file);
+        let main = fallback("app/src/main/kotlin/A.kt");
+        let unit = fallback("app/src/test/kotlin/A.kt");
+        let device = fallback("app/src/androidTest/kotlin/A.kt");
+        assert_ne!(main, unit);
+        assert_ne!(main, device);
+        assert_ne!(unit, device);
+        assert_ne!(device, fallback("lib/src/androidTest/kotlin/A.kt"));
+        assert_eq!(main, fallback("app/src/debug/kotlin/A.kt"));
+        assert_eq!(unit, fallback("app/src/testDebug/kotlin/A.kt"));
+        assert_eq!(device, fallback("app/src/androidTestFreeDebug/kotlin/com/src/A.kt"));
+        assert_eq!(route("kotlin-lsp", "app/src/main/A.kt"), route("kotlin-lsp", "app/src/androidTest/A.kt"));
+    }
+}

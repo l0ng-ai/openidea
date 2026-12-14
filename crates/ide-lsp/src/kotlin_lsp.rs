@@ -17,7 +17,10 @@ pub(crate) fn android_source_set(server: &str, project: &Path, file: &Path) -> O
     if !cfg!(unix) || server != "kotlin-language-server" {
         return None;
     }
-    let src = file.ancestors().take_while(|p| p.starts_with(project)).find(|p| p.ends_with("src"))?;
+    let src = file
+        .ancestors()
+        .take_while(|p| p.starts_with(project))
+        .find(|p| p.ends_with("src") && p.join("main/AndroidManifest.xml").is_file())?;
     let name = file.strip_prefix(src).ok()?.iter().next()?.to_str()?;
     let scope = ["androidTest", "test"]
         .into_iter()
@@ -25,9 +28,6 @@ pub(crate) fn android_source_set(server: &str, project: &Path, file: &Path) -> O
             name.strip_prefix(prefix).is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(char::is_uppercase))
         })
         .unwrap_or("main");
-    if !src.join("main/AndroidManifest.xml").is_file() {
-        return None;
-    }
     Some(src.join(scope).to_str()?.to_owned())
 }
 
