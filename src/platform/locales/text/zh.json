@@ -14237,5 +14237,6 @@
   "Scope options for {0}": "{0} 的范围选项",
   "Enabled for this project (disabled globally)": "仅在此项目中启用（全局已禁用）",
   "Disabled for this project (enabled globally)": "在此项目中已禁用（全局已启用）",
-  "Disabled for project": "此项目已禁用"
+  "Disabled for project": "此项目已禁用",
+  "Markdown preview could not be loaded.": "Markdown 预览加载失败。"
 }
