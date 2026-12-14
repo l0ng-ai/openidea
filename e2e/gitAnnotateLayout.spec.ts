@@ -152,6 +152,28 @@ test("Git annotations align dates and full author names at UI text size", async 
     await details.evaluate((el) => getComputedStyle(el).fontFamily),
   );
 
+  // Move across the six-pixel gap slowly, then drag a real selection in the portalled popup.
+  const row = (await first.boundingBox())!;
+  const edge = (await details.boundingBox())!.x;
+  const y = row.y + row.height / 2;
+  await page.mouse.move(edge - 7, y);
+  for (const distance of [5, 3, 1]) {
+    await page.mouse.move(edge - distance, y);
+    await page.waitForTimeout(210);
+  }
+  await expect(details).toBeVisible();
+  const subject = (await details.getByText("Update totals", { exact: true }).boundingBox())!;
+  await page.mouse.move(subject.x + 1, subject.y + subject.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(subject.x + subject.width - 1, subject.y + subject.height / 2);
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe("Update totals");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Update totals");
+  await page.keyboard.press("Escape");
+  await expect(details).toBeHidden();
+
   await page.setViewportSize({ width: 430, height: 640 });
   await second.hover();
   await expect(details).toContainText(longEmail);

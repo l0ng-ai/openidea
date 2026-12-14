@@ -133,6 +133,37 @@ impl PluginWorkspace for HostWorkspace {
         Ok(host.runtime.block_on(project.agents.create(request)).map_err(failed)?.id)
     }
 
+    fn agent_usage_limits(
+        &self,
+        client: Option<&str>,
+        provider: &str,
+    ) -> Result<Vec<ide_plugin::AgentUsageLimit>, HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let convert = |limits: Vec<ide_agent::AgentLimit>| -> Vec<ide_plugin::AgentUsageLimit> {
+            limits
+                .into_iter()
+                .map(|l| ide_plugin::AgentUsageLimit {
+                    window: l.window,
+                    used_percent: l.used_percent,
+                    resets_ms: l.resets_ms,
+                })
+                .collect()
+        };
+        if let Some(client) = client {
+            let Ok(project) = host.project(client) else {
+                return Ok(Vec::new());
+            };
+            return Ok(convert(project.agents.usage_limits(provider)));
+        }
+        for project in host.projects() {
+            let limits = project.agents.usage_limits(provider);
+            if !limits.is_empty() {
+                return Ok(convert(limits));
+            }
+        }
+        Ok(Vec::new())
+    }
+
     fn buffer_text_in(&self, client: Option<&str>, path: &Path) -> Option<String> {
         client
             .and_then(|w| self.0.upgrade()?.project(w).ok()?.documents.text_of(path))
