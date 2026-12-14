@@ -277,4 +277,21 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
     expect(screen.getByRole("button", { name: "Insert Table" })).toBeDisabled();
     expect(screen.getByRole("textbox", { name: "Rich Markdown editor" })).toHaveAttribute("aria-readonly", "true");
   });
+
+  it("closes the heading dropdown on Escape and outside pointer down", () => {
+    mountBackedEditor("Hello\n");
+
+    const trigger = screen.getByRole("button", { name: "Text style" });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menu", { name: "Text style" })).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "Text style" })).not.toBeInTheDocument();
+
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menu", { name: "Text style" })).toBeInTheDocument();
+
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("menu", { name: "Text style" })).not.toBeInTheDocument();
+  });
 });

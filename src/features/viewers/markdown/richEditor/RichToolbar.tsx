@@ -7,7 +7,7 @@
  * and Image — plus a contextual GFM table bar (column alignment & row/col mutations)
  * whenever the caret is inside a table.
  */
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { Editor } from "@tiptap/react";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
@@ -35,6 +35,7 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
   const [linkUrl, setLinkUrl] = useState("");
   const [imageSrc, setImageSrc] = useState("");
   const [imageAlt, setImageAlt] = useState("");
+  const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const bump = () => setTick((n) => n + 1);
@@ -45,6 +46,28 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
       editor.off("transaction", bump);
     };
   }, [editor]);
+
+  useEffect(() => {
+    if (!popover) return;
+    const onPointerDown = (e: globalThis.MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node | null)) {
+        setPopover(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setPopover(null);
+        editor.commands.focus();
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [editor, popover]);
 
   const activeHeading = HEADING_LEVELS.find((lvl) => editor.isActive("heading", { level: lvl })) ?? null;
   const tableInfo = activeTableColumnInfo(editor);
@@ -115,7 +138,7 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
   );
 
   return (
-    <div className={styles.toolbarWrap}>
+    <div ref={wrapRef} className={styles.toolbarWrap}>
       <div className={styles.toolbar} role="toolbar" aria-label={tx("Markdown formatting")}>
         {toolBtn("undo", tx("Undo"), () => editor.chain().focus().undo().run(), {
           disabled: !editor.can().undo(),
@@ -254,6 +277,7 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 setPopover(null);
+                editor.commands.focus();
               }
             }}
           />
@@ -293,6 +317,7 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 setPopover(null);
+                editor.commands.focus();
               }
             }}
           />
@@ -310,6 +335,7 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 setPopover(null);
+                editor.commands.focus();
               }
             }}
           />

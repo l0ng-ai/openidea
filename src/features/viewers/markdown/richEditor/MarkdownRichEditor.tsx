@@ -5,7 +5,16 @@
  * dirty state, external reloads, Git diff, and split-pane editing stay unified.
  * Strictly limited to CommonMark + GFM constructs so every edit writes clean `.md`.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+} from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
@@ -115,6 +124,7 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
   const lastSyncedRef = useRef<string>(currentSource);
   const trailingNewlineRef = useRef<boolean>(currentSource.length === 0 || currentSource.endsWith("\n"));
   const suppressEmitRef = useRef<boolean>(false);
+  const readOnlyRef = useRef<boolean>(readOnly);
 
   const extensions = useMemo(() => createMarkdownTipTapExtensions(), []);
   const [initialDoc] = useState(() => markdownToTipTapDoc(currentSource));
@@ -134,9 +144,11 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
     [findBackingEditor],
   );
 
+  const syncToBackingEditorRef = useRef(syncToBackingEditor);
+
   const pasteImageBlob = useCallback(
     async (file: File, pmView: import("@tiptap/pm/view").EditorView) => {
-      if (readOnly) return;
+      if (readOnlyRef.current) return;
       try {
         const g = editorPrefs(useProject.getState().settings).general;
         const name = imageName(file.name, file.type || "image/png", g.markdownImageNamePattern);
@@ -155,8 +167,15 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
         notifications().notify({ level: "error", title: tx("Could not save image"), body: message });
       }
     },
-    [filePath, readOnly],
+    [filePath],
   );
+  const pasteImageBlobRef = useRef(pasteImageBlob);
+
+  useLayoutEffect(() => {
+    readOnlyRef.current = readOnly;
+    syncToBackingEditorRef.current = syncToBackingEditor;
+    pasteImageBlobRef.current = pasteImageBlob;
+  }, [readOnly, syncToBackingEditor, pasteImageBlob]);
 
   const editor = useEditor(
     {
@@ -171,7 +190,7 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
           spellcheck: "false",
         },
         handlePaste(pmView, event) {
-          if (readOnly) return false;
+          if (readOnlyRef.current) return false;
           const items = event.clipboardData?.items;
           if (!items) return false;
           for (const item of Array.from(items)) {
@@ -179,7 +198,7 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
               const file = item.getAsFile();
               if (file) {
                 event.preventDefault();
-                void pasteImageBlob(file, pmView);
+                void pasteImageBlobRef.current(file, pmView);
                 return true;
               }
             }
@@ -190,16 +209,18 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
       onUpdate({ editor: ed }) {
         if (suppressEmitRef.current) return;
         const nextMd = tipTapDocToMarkdown(ed.getJSON(), trailingNewlineRef.current);
-        syncToBackingEditor(nextMd);
+        syncToBackingEditorRef.current(nextMd);
       },
     },
     [extensions],
   );
 
   useEffect(() => {
-    if (editor && editor.isEditable !== !readOnly) {
+    if (!editor) return;
+    if (editor.isEditable !== !readOnly) {
       editor.setEditable(!readOnly);
     }
+    editor.view.dom.setAttribute("aria-readonly", readOnly ? "true" : "false");
   }, [editor, readOnly]);
 
   // Pull external edits (split pane, agent edits, reload from disk, mode switch) into TipTap.
