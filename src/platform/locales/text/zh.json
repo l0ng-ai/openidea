@@ -13618,7 +13618,7 @@
   "When off, Maven loads only projects you add and their modules.": "关闭后，Maven 仅加载您手动添加的项目及其模块。",
   "Add or Update OpenIDEA Package": "添加或更新 OpenIDEA 包",
   "Adds the OpenIDEA package to the Unity project's manifest, or raises its version": "将 OpenIDEA 包添加到 Unity 项目的清单中，或提高其版本",
-  "This project has an older version of the OpenIDEA package for Unity. The IDE needs a newer one to refresh, play, pause and step the Unity Editor.": "此项目中 OpenIDEA 的 Unity 包版本较旧。IDE 需要更新的版本才能让 Unity 编辑器刷新、播放、暂停和单步。",
+  "This project has an older version of the OpenIDEA package for Unity. Update it to get the latest fixes. Refreshing, playing, pausing and stepping the Unity Editor need 1.1.0 or later.": "此项目使用的是旧版 OpenIDEA Unity 包。更新后可获得最新修复。刷新、播放、暂停和单步 Unity 编辑器需要 1.1.0 或更高版本。",
   "This project does not have the OpenIDEA package for Unity. The package generates the C# project files and lets the IDE refresh, play, pause and step the Unity Editor.": "此项目没有安装 OpenIDEA 的 Unity 包。这个包会生成 C# 项目文件，并让 IDE 可以控制 Unity 编辑器刷新、播放、暂停和单步。",
   "Add Package": "添加包",
   "Update Package": "更新包",
