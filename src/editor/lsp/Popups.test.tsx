@@ -348,7 +348,7 @@ describe("list popup", () => {
       });
       open({ preview });
       await tick(200);
-      expect(panel()).toHaveTextContent(UNAVAILABLE);
+      expect(panel()).toHaveTextContent("Could not load the preview");
       move("ArrowDown");
       await tick(200);
       move("ArrowUp");

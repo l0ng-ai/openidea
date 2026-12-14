@@ -68,6 +68,7 @@ function ItemIcon({ item }: { item: ListPopupItem }) {
 }
 
 const NO_PREVIEW: ListPreview = { kind: "text", text: "Preview isn't available for this action" };
+const PREVIEW_FAILED: ListPreview = { kind: "text", text: "Could not load the preview" };
 const SLOW_PREVIEW_MS = 400;
 
 // The preview source is read when the popup renders, e.g. as the selection moves; no need to follow it.
@@ -100,39 +101,48 @@ function ListPreviewPanel({
   themeClasses?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (ref.current) ref.current.scrollTop = 0;
+    // Never shorter than the tallest preview so far: the popup doesn't shrink between rows.
+    const content = contentRef.current;
+    if (content) content.style.setProperty("--tallest-preview", `${content.offsetHeight}px`);
   }, [preview]);
   return (
     <div
       ref={ref}
-      className={clsx(styles.previewPanel, !preview && styles.previewBlank, themeClasses)}
+      className={clsx(styles.previewPanel, themeClasses)}
       role="region"
       aria-label={tx("Preview")}
       aria-busy={busy || undefined}
     >
       {busy && <SlowPreviewHint />}
-      {!preview ? null : preview.kind === "text" ? (
-        <div className={styles.previewText}>{tx(preview.text)}</div>
-      ) : (
-        <pre className={styles.diff}>
-          {preview.lines.map((l, i) => (
-            <div
-              // oxlint-disable-next-line react/no-array-index-key -- diff lines repeat; position is the identity
-              key={i}
-              className={clsx(styles.diffLine, styles[`diff-${l.kind}`])}
-            >
-              {l.kind === "gap" ? "⋯" : l.text || " "}
-            </div>
-          ))}
-          {preview.note && <div className={styles.previewText}>{preview.note}</div>}
-        </pre>
-      )}
+      <div ref={contentRef} className={styles.previewContent}>
+        {!preview ? null : preview.kind === "text" ? (
+          <div className={styles.previewText}>{tx(preview.text)}</div>
+        ) : (
+          <pre className={styles.diff}>
+            {preview.lines.map((l, i) => (
+              <div
+                // oxlint-disable-next-line react/no-array-index-key -- diff lines repeat; position is the identity
+                key={i}
+                className={clsx(styles.diffLine, styles[`diff-${l.kind}`])}
+              >
+                {l.kind === "gap" ? "⋯" : l.text || " "}
+              </div>
+            ))}
+            {preview.note && <div className={styles.previewText}>{preview.note}</div>}
+          </pre>
+        )}
+      </div>
     </div>
   );
 }
 
 const LIST_PREVIEW_WIDTH = 420;
+const LIST_PREVIEW_MAX_HEIGHT = 300;
+const LIST_HEADER_HEIGHT = 28;
+const MAX_LIST_ROWS = 12;
 const MIN_SIDE_BY_SIDE_WIDTH = 660;
 
 type ListPopupRow =
@@ -195,10 +205,10 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
     else if (!previewable) setPanel({ item: activeItem, data: NO_PREVIEW });
     else if (cachedPreview) setPanel({ item: activeItem, data: cachedPreview });
   }
-  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
   useEffect(() => {
     if (!fetchPreview) return;
-    const resize = () => setViewportWidth(window.innerWidth);
+    const resize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, [fetchPreview]);
@@ -212,7 +222,10 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
         if (data) setPreviews((known) => new Map(known).set(activeItem, { data, source }));
         setPanel({ item: activeItem, data: data ?? NO_PREVIEW });
       };
-      fetchPreview(activeItem, ctrl.signal).then(show, () => show(null));
+      fetchPreview(activeItem, ctrl.signal).then(
+        show,
+        () => !ctrl.signal.aborted && setPanel({ item: activeItem, data: PREVIEW_FAILED }),
+      );
     }, 120);
     return () => {
       clearTimeout(timer);
@@ -261,7 +274,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
 
   const rowHeight = useRowHeight();
   const height = Math.min(
-    12 * rowHeight,
+    MAX_LIST_ROWS * rowHeight,
     rows.reduce((sum, row) => sum + (dividerHeight(row) ?? rowHeight), 0) || rowHeight,
   );
   // Rows are virtualized (absolutely positioned), so size the popup from the content.
@@ -283,13 +296,20 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
   }, [popup, showIcons]);
   const hasPreview = panel !== null;
   const point = popup.anchor === "center" ? null : popup.anchor;
-  const previewBelow = hasPreview && viewportWidth <= MIN_SIDE_BY_SIDE_WIDTH;
+  const previewBelow = hasPreview && viewport.width <= MIN_SIDE_BY_SIDE_WIDTH;
   const previewLeft =
     point &&
     hasPreview &&
     !previewBelow &&
-    point.x + width + LIST_PREVIEW_WIDTH > viewportWidth - 6 &&
+    point.x + width + LIST_PREVIEW_WIDTH > viewport.width - 6 &&
     point.x >= LIST_PREVIEW_WIDTH + 6;
+  // Choose the side by the largest size the popup can get: a preview must not flip it later on.
+  const tallest =
+    LIST_HEADER_HEIGHT +
+    MAX_LIST_ROWS * rowHeight +
+    (viewport.width <= MIN_SIDE_BY_SIDE_WIDTH ? Math.min(LIST_PREVIEW_MAX_HEIGHT, 0.4 * viewport.height) : 0);
+  const roomBelow = point ? viewport.height - point.y : Infinity;
+  const above = !!fetchPreview && !!point && roomBelow < tallest + 12 && point.y > roomBelow;
   const anchor = useMemo(() => {
     if (!point || !fetchPreview) return popup.anchor;
     const x = point.x - (previewLeft ? LIST_PREVIEW_WIDTH : 0);
@@ -314,6 +334,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
     <Popup
       open
       anchor={anchor}
+      placement={above ? "top-start" : undefined}
       onClose={closePopup}
       aria-label={popup.title}
       resizable={copyPath ? "both" : undefined}
@@ -325,6 +346,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
         hasPreview && styles.withPreview,
         previewBelow && styles.previewBelow,
         previewLeft && styles.previewLeft,
+        hasPreview && above && styles.previewAbove,
         popup.anchor === "center" && styles.centeredList,
       )}
       style={popupSize}

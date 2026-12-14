@@ -866,11 +866,12 @@ test("intention previews fit narrow windows and wrap long code lines", async ({ 
       const code = (await preview.boundingBox())!;
       return {
         popupFits: menu.x >= 0 && menu.y >= 0 && menu.x + menu.width <= 521 && menu.y + menu.height <= 541,
-        previewBelow: code.y >= list.y + list.height - 1,
+        // On the list's far side from the caret.
+        stacked: code.y >= list.y + list.height - 1 || code.y + code.height <= list.y + 1,
         previewFits: code.x >= menu.x && code.x + code.width <= menu.x + menu.width + 1,
       };
     })
-    .toEqual({ popupFits: true, previewBelow: true, previewFits: true });
+    .toEqual({ popupFits: true, stacked: true, previewFits: true });
   expect(await preview.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await expect(preview.locator("pre")).toHaveCSS("font-size", "16px");
   await expect(options).toBeFocused();
@@ -879,15 +880,13 @@ test("intention previews fit narrow windows and wrap long code lines", async ({ 
   await expect.poll(() => ipcCalls(page, "lsp_execute_code_action")).toHaveLength(1);
 });
 
-test("moving the mouse over the intentions keeps the popup in place and the preview filled", async ({
-  workbench: page,
-}) => {
-  // Narrow enough for the preview to sit on the left of the list, where a resize also moves the popup.
-  await page.setViewportSize({ width: 1050, height: 900 });
+/** Opens ⌥⏎ with three server rows, whose previews differ in height, among rows without a preview. */
+async function openPreviewedIntentions(page: Page, viewport: { width: number; height: number }) {
+  await page.setViewportSize(viewport);
   const editor = await openSample(page);
   await page.evaluate(
     ({ file, edit }) => {
-      const action = (title: string, newText: string) => ({
+      const action = (title: string, newText: string | null) => ({
         title,
         kind: "refactor",
         isPreferred: false,
@@ -898,67 +897,106 @@ test("moving the mouse over the intentions keeps the popup in place and the prev
         server: 1,
       });
       window.__ipc.handlers.lsp_code_actions = () => [
-        action("Use the fully qualified type of the order", "com.acme.orders.Order"),
-        action("Remove the explicit type of the order", "Any"),
+        action("Use the qualified type", "com.acme.orders.Order"),
+        action("Expand the type", "Order<\n" + "    Any,\n".repeat(14) + ">"),
+        action("Leave it", null),
       ];
       window.__ipc.handlers.lsp_resolve_code_action = async (args) => {
-        const { action } = args as { action: { data: string } };
+        const { action } = args as { action: { data: string | null } };
         await new Promise((resolve) => setTimeout(resolve, 100));
-        return {
-          ...action,
-          edit: { files: [{ kind: "edit", path: file, edits: [{ range: edit, new_text: action.data }] }] },
-        };
+        const edits = [{ range: edit, new_text: action.data }];
+        return { ...action, edit: { files: action.data ? [{ kind: "edit", path: file, edits }] : [] } };
       };
-      const diagnostic = (code: string) => ({
-        range: edit,
-        severity: "warning",
-        message: code,
-        source: "kotlin",
-        code,
-      });
-      window.__ipc.emit({
-        type: "diagnostics",
-        path: file,
-        source: "kotlin",
-        items: [diagnostic("REDUNDANT_TYPE"), diagnostic("UNUSED_VARIABLE")],
-      });
+      window.__ipc.handlers.lsp_execute_code_action = () => [];
     },
     { file: FILE, edit: range(20, 19, 24) },
   );
   await caretAt(editor, page, "val order: Order", "Order ");
+  const caretLine = (await editor.locator(".cm-line", { hasText: "val order: Order" }).boundingBox())!;
   await page.keyboard.press("Alt+Enter");
   const popup = page.getByRole("dialog", { name: "Intentions", exact: true });
   const preview = popup.getByRole("region", { name: "Preview" });
-  const qualify = popup.getByRole("option", { name: "Use the fully qualified type" });
-  const remove = popup.getByRole("option", { name: "Remove the explicit type" });
-  const options = popup.getByRole("option", { name: /options/ }).first();
+  const row = (name: string) => popup.getByRole("option", { name });
   // Rows found without the server come first and have no preview: the panel isn't there yet.
-  await expect(qualify).toBeVisible();
+  await expect(row("Use the qualified type")).toBeVisible();
   await expect(preview).toHaveCount(0);
-  await qualify.hover();
-  await expect(preview).toContainText("com.acme.orders.Order");
+  await popup.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
+  return { popup, preview, row, caretLine };
+}
 
-  // Every frame from here on: the popup's horizontal box, and whether the preview has text.
-  const frames = await popup.evaluateHandle((element) => {
-    const seen = new Set<string>();
+/** What each painted frame shows from here on: the popup's box, its first row's top and whether the preview has text. */
+function watchFrames(popup: Locator) {
+  return popup.evaluateHandle((element) => {
+    const seen: { left: number; width: number; top: number; height: number; row: number; filled: boolean }[] = [];
+    const row = element.querySelector('[role="option"]')!;
+    // An intersection observer reports the boxes the frame is painted with, after the popup was repositioned.
     const sample = () => {
-      const { left, width } = element.getBoundingClientRect();
       const filled = !!element.querySelector('[aria-label="Preview"]')?.textContent;
-      seen.add(`${Math.round(left)} ${Math.round(width)} ${filled ? "filled" : "empty"}`);
+      const observer = new IntersectionObserver((entries) => {
+        observer.disconnect();
+        const box = entries.find((entry) => entry.target === element)!.boundingClientRect;
+        seen.push({
+          left: Math.round(box.left),
+          width: Math.round(box.width),
+          top: Math.round(box.top),
+          height: Math.round(box.height),
+          row: Math.round(entries.find((entry) => entry.target === row)!.boundingClientRect.top),
+          filled,
+        });
+      });
+      observer.observe(element);
+      observer.observe(row);
       requestAnimationFrame(sample);
     };
-    sample();
+    requestAnimationFrame(sample);
     return seen;
   });
-  await remove.hover();
-  await expect(preview).toContainText("Any");
-  await options.hover();
-  await expect(preview).toHaveText("Preview isn't available for this action");
-  await qualify.hover();
-  await expect(preview).toContainText("com.acme.orders.Order");
-  expect(await frames.evaluate((seen) => [...seen])).toEqual([expect.stringMatching(/filled$/)]);
-  expect(await ipcCalls(page, "lsp_resolve_code_action")).toHaveLength(2);
-});
+}
+
+const distinct = <T>(values: T[]) => [...new Set(values)];
+
+// Narrow enough for the preview to sit on the left of the list, where a resize also moves the popup.
+for (const [side, viewport] of [
+  ["below", { width: 1050, height: 900 }],
+  ["above", { width: 1050, height: 480 }],
+  ["below, stacked", { width: 640, height: 1100 }],
+  ["above, stacked", { width: 640, height: 480 }],
+] as const) {
+  test(`moving the mouse over the intentions ${side} the caret keeps the rows in place and the preview filled`, async ({
+    workbench: page,
+  }) => {
+    const { popup, preview, row, caretLine } = await openPreviewedIntentions(page, viewport);
+    const start = await watchFrames(popup);
+    await row("Leave it").hover();
+    await expect(preview).toContainText("No changes in this file");
+    const box = (await popup.boundingBox())!;
+    if (side.startsWith("above")) expect(box.y + box.height).toBeLessThanOrEqual(caretLine.y + caretLine.height + 8);
+    else expect(box.y).toBeGreaterThanOrEqual(caretLine.y + caretLine.height - 8);
+
+    const growing = await watchFrames(popup);
+    await row("Expand the type").hover();
+    await expect(preview).toContainText("Any,");
+    const steady = await watchFrames(popup);
+    await row("Leave it").hover();
+    await expect(preview).toContainText("No changes in this file");
+    await row("Generate Requests for Controller").hover();
+    await expect(preview).toHaveText("Preview isn't available for this action");
+    await row("Use the qualified type").hover();
+    await expect(preview).toContainText("com.acme.orders.Order");
+    await row("Expand the type").hover();
+    await expect(preview).toContainText("Any,");
+
+    // Opening and growing the panel may enlarge the popup, but not move the rows.
+    const opening = await start.evaluate((frames) => frames);
+    expect(distinct(opening.map((frame) => frame.row))).toHaveLength(1);
+    const grown = await growing.evaluate((frames) => frames);
+    expect(distinct(grown.map(({ left, width, row, filled }) => `${left} ${width} ${row} ${filled}`))).toHaveLength(1);
+    // From the tallest preview on nothing changes at all.
+    expect(distinct((await steady.evaluate((frames) => frames)).map((frame) => JSON.stringify(frame)))).toHaveLength(1);
+    expect(grown.every((frame) => frame.filled)).toBe(true);
+    expect(await ipcCalls(page, "lsp_resolve_code_action")).toHaveLength(3);
+  });
+}
 
 test("diagnostics underline the range and ⌥⏎ applies the preferred quick fix", async ({ workbench: page }) => {
   const editor = await openSample(page);

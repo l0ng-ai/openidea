@@ -504,7 +504,8 @@ export async function intentionPreview(
   const files = full.edit?.files ?? [];
   const here = files.find((f) => f.kind === "edit" && f.path === ctx.path);
   const others = new Set(files.map((f) => (f.kind === "rename" ? f.from : f.path)).filter((p) => p !== ctx.path)).size;
-  const note = others ? `Also changes ${others} other ${others === 1 ? "file" : "files"}` : undefined;
+  const note =
+    others === 1 ? tx("Also changes 1 other file") : others ? tx`Also changes ${others} other files` : undefined;
   if (here?.kind === "edit") {
     const lines = editPreviewLines(doc, here.edits);
     if (lines.length) return { kind: "diff", lines, note };

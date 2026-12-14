@@ -82,16 +82,31 @@
   flex: 0 1 auto;
   min-width: 0;
 }
+/* Where space is short the preview gives way, not the list. */
 .previewBelow .previewPanel {
-  flex: 0 1 auto;
+  flex: 0 1000 auto;
   min-width: 0;
-  min-height: 0;
-  max-height: min(300px, 40vh);
+  height: min(300px, 40vh);
   border-left: 0;
   border-top: 1px solid var(--border-popup);
 }
-.previewBelow .previewBlank {
-  height: 60px;
+/* Above the caret the popup grows upwards: the list stays at its bottom edge, so the rows don't move. */
+.previewAbove .listMain {
+  justify-content: flex-end;
+}
+.previewAbove.previewBelow {
+  flex-direction: column-reverse;
+}
+.previewAbove.previewBelow .previewPanel {
+  border-top: 0;
+  border-bottom: 1px solid var(--border-popup);
+}
+.previewContent {
+  box-sizing: border-box;
+  min-height: min(var(--tallest-preview, 0px), 300px);
+}
+.previewBelow .previewContent {
+  min-height: 0;
 }
 .previewLoading {
   position: sticky;
