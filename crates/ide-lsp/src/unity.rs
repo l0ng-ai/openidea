@@ -1,19 +1,23 @@
-//! Unity `.asmdef` / `.asmref` GUID references.
+//! Unity YAML and `.asmdef` / `.asmref` GUID references.
 //!
-//! The JSON language server validates the file, but it cannot resolve Unity's
-//! `GUID:<guid>` reference strings. A GUID is the name of the `.meta` file next
-//! to the referenced asset, so a go-to-definition request on one is answered by
-//! finding the `.meta` with that GUID under `Assets` or `Packages`.
+//! The language server validates the file, but it cannot resolve Unity's
+//! `guid:` / `GUID:` reference strings. A GUID is the name of the `.meta` file
+//! next to the referenced asset, so a go-to-definition request on one is
+//! answered by finding the `.meta` with that GUID under `Assets` or `Packages`.
 
 use ide_core::{Location, Range};
 use std::path::{Path, PathBuf};
 
-/// The GUID around `offset` in an assembly definition, when the caret is on one.
+/// The GUID around `offset`, in the `GUID:` or `guid:` form, when the caret is on one.
 pub(crate) fn guid_at(text: &str, offset: usize) -> Option<&str> {
     let offset = offset.min(text.len());
     let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
-    let start = text[line_start..offset].rfind("GUID:")? + line_start;
-    let id_start = start + "GUID:".len();
+    let line = &text[line_start..offset];
+    let start = line.rfind("GUID:").into_iter().chain(line.rfind("guid:")).max()?;
+    let mut id_start = line_start + start + "guid:".len();
+    while text.as_bytes().get(id_start).is_some_and(u8::is_ascii_whitespace) {
+        id_start += 1;
+    }
     let id = text.get(id_start..id_start + 32)?;
     if !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -50,9 +54,9 @@ pub(crate) fn asset_for_guid(root: &Path, guid: &str) -> Option<PathBuf> {
     None
 }
 
-/// The go-to-definition answer for a `GUID:` string in an `.asmdef` / `.asmref`.
+/// The go-to-definition answer for a `GUID:` or `guid:` string in a Unity file.
 pub(crate) async fn guid_navigation(root: PathBuf, path: &Path, text: &str, offset: usize) -> Option<Location> {
-    if !is_assembly_file(path) {
+    if !is_unity_file(path) {
         return None;
     }
 
@@ -61,10 +65,24 @@ pub(crate) async fn guid_navigation(root: PathBuf, path: &Path, text: &str, offs
     Some(Location { path: asset.into(), range: Range::default(), uri: None })
 }
 
-fn is_assembly_file(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("asmdef") || ext.eq_ignore_ascii_case("asmref"))
+fn is_unity_file(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "asmdef"
+                | "asmref"
+                | "asset"
+                | "scene"
+                | "unity"
+                | "prefab"
+                | "mat"
+                | "anim"
+                | "controller"
+                | "overridecontroller"
+                | "lighting"
+                | "shadervariants"
+        )
+    })
 }
 
 #[cfg(test)]
@@ -83,6 +101,10 @@ mod tests {
         assert_eq!(guid_at(text, start + 38), None);
         assert_eq!(guid_at(text, start), None);
         assert_eq!(guid_at(r#"{"references": ["Other"]}"#, 10), None);
+
+        let asset = format!("  m_Script: {{fileID: 11500000, guid: {GUID}, type: 3}}");
+        let start = asset.find("guid:").unwrap();
+        assert_eq!(guid_at(&asset, start + 6), Some(GUID));
     }
 
     #[test]
@@ -108,10 +130,18 @@ mod tests {
         let offset = text.find("GUID:").unwrap() + 5;
         let location = guid_navigation(root.to_path_buf(), &asset, &text, offset).await.unwrap();
         assert_eq!(location.path, asset);
+
+        let scene = root.join("Assets/Scenes/Main.unity");
+        std::fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        std::fs::write(&scene, "").unwrap();
+        let text = format!("  m_Script: {{fileID: 11500000, guid: {GUID}, type: 3}}");
+        let offset = text.find("guid:").unwrap() + 6;
+        let location = guid_navigation(root.to_path_buf(), &scene, &text, offset).await.unwrap();
+        assert_eq!(location.path, asset);
     }
 
     #[tokio::test]
-    async fn ignores_files_that_are_not_assembly_definitions() {
+    async fn ignores_files_that_are_not_unity_files() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let path = root.join("Assets/ProjectSettings.json");

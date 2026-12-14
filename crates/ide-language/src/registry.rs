@@ -113,6 +113,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("wgsl", include_str!("../../../languages/wgsl.toml")),
     ("xcconfig", include_str!("../../../languages/xcconfig.toml")),
     ("xml", include_str!("../../../languages/xml.toml")),
+    ("unity-yaml", include_str!("../../../languages/unity-yaml.toml")),
     ("yaml", include_str!("../../../languages/yaml.toml")),
     ("zig", include_str!("../../../languages/zig.toml")),
 ];
@@ -789,6 +790,16 @@ mod tests {
             let schema = settings["json"]["schemas"].as_array().unwrap().iter().find(|s| s["fileMatch"][0] == pattern);
             assert!(schema.unwrap()["schema"]["properties"].is_object(), "{path}");
         }
+    }
+
+    #[test]
+    fn unity_yaml_is_highlighting_only() {
+        let reg = reg();
+        let language = reg.get(&LanguageId::new("unity-yaml")).unwrap();
+        assert_eq!(language.ui_mode.as_deref(), Some("YAML"));
+        assert!(language.language_servers.is_empty(), "Unity YAML must not start the generic YAML server");
+        assert_eq!(detect(&reg, "Assets/Scenes/Main.unity"), "unity-yaml");
+        assert_eq!(detect(&reg, "Assets/Data/Hero.asset"), "unity-yaml");
     }
 
     #[test]
@@ -1742,6 +1753,13 @@ mod tests {
             ("Lighting.hlsl", "hlsl"),
             ("UnityCG.cginc", "hlsl"),
             ("Blur.compute", "hlsl"),
+            ("Assets/Scenes/Main.unity", "unity-yaml"),
+            ("Assets/Data/Hero.asset", "unity-yaml"),
+            ("Assets/Prefabs/Player.prefab", "unity-yaml"),
+            ("Assets/UI/Theme.mat", "unity-yaml"),
+            ("Assets/Anim/Idle.anim", "unity-yaml"),
+            ("Assets/Anim/Idle.controller", "unity-yaml"),
+            ("Assets/Anim/Idle.overrideController", "unity-yaml"),
             ("app-window.slint", "slint"),
             ("notes.txt", "plaintext"),
         ];
