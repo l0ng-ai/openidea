@@ -477,17 +477,24 @@ describe("shared notebook mutation session", () => {
     const m = model();
     const session = new NotebookSession("/p/a.ipynb", m.backend, true);
     await session.load();
-    // A kernel run between the OutOfSync versions touches outputs and the execution
-    // count only; the cell's own content is stable, so typing still rebases.
+    // The kernel also stores timestamps under metadata.execution.
     m.replace({
       ...snapshot(),
       version: 4,
-      cells: [{ ...snapshot().cells[0]!, executionCount: 1, outputs: [{ type: "stream", text: "ran" }] }],
+      cells: [
+        {
+          ...snapshot().cells[0]!,
+          executionCount: 1,
+          metadata: { execution: { "iopub.status.busy": "2026-01-01T00:00:00Z" } },
+          outputs: [{ type: "stream", text: "ran" }],
+        },
+      ],
     });
     session.edit({ type: "setSource", cell: "cell-a", source: "retained user intent" });
     await session.flush();
     expect(m.read().cells[0]!.source).toBe("retained user intent");
     expect(m.read().cells[0]!.executionCount).toBe(1);
+    expect(m.read().cells[0]!.metadata).toEqual({ execution: { "iopub.status.busy": "2026-01-01T00:00:00Z" } });
     expect(session.getState().snapshot?.version).toBe(5);
     expect(session.getState().pending).toBe(0);
     await session.close();
@@ -559,6 +566,60 @@ describe("shared notebook mutation session", () => {
     expect(session.isDirty()).toBe(false);
     expect(session.getState().error).toBeNull();
     await session.close();
+  });
+
+  it("still detects non-execution metadata changes when rebasing", async () => {
+    const m = model();
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    m.replace({ ...snapshot(), version: 2, cells: [{ ...snapshot().cells[0]!, metadata: { tags: ["keep"] } }] });
+    session.edit({ type: "setSource", cell: "cell-a", source: "draft" });
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(m.read().cells[0]!.source).toBe("original");
+    await session.close();
+  });
+
+  it("checks later queued sources before accepting a newer version for the first edit", async () => {
+    const m = model();
+    const cell = m.read().cells[0]!;
+    m.replace({ ...m.read(), cells: [cell, { ...cell, id: "cell-b" }] });
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    const edit = vi.spyOn(m.backend, "edit");
+    const save = vi.spyOn(m.backend, "save");
+    m.replace({ ...m.read(), version: 2, cells: [{ ...cell, source: "newer" }, m.read().cells[1]!] });
+    session.edit({ type: "setSource", cell: "cell-b", source: "unrelated" });
+    session.edit({ type: "setSource", cell: "cell-a", source: "stale" });
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    await session.prepareClose();
+    expect(session.isDirty()).toBe(true);
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    session.cancelClose();
+    await expect(session.flush()).rejects.toThrow("changed on disk");
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(save).not.toHaveBeenCalled();
+    expect(m.read().cells.map((c) => c.source)).toEqual(["newer", "original"]);
+    expect(session.cells().map((c) => c.source)).toEqual(["stale", "unrelated"]);
+    await session.close();
+  });
+
+  it("discards only the stale draft on close while another window has unsaved typing", async () => {
+    const m = model();
+    const first = new NotebookSession("/p/a.ipynb", m.backend, true);
+    const second = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await first.load();
+    await second.load();
+    first.edit({ type: "setSource", cell: "cell-a", source: "unsaved" });
+    await first.flush();
+    second.edit({ type: "setSource", cell: "cell-a", source: "stale" });
+    await second.prepareClose();
+    await expect(second.save()).rejects.toThrow("changed on disk");
+    await second.discard();
+    await second.close();
+    expect(m.read().dirty).toBe(true);
+    await first.save();
+    expect(m.read().cells[0]!.source).toBe("unsaved");
+    await first.close();
   });
 
   it("orders typing after an in-flight undo so its response cannot overwrite the new source", async () => {
