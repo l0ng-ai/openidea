@@ -39,6 +39,9 @@ pub struct WebdavStore {
 pub struct WebdavRemote {
     pub files: BTreeMap<String, String>,
     pub etags: BTreeMap<String, String>,
+    /// The files live directly in the configured directory, where versions before the
+    /// `openidea/` folder wrote them; they keep syncing there.
+    pub legacy: bool,
 }
 
 /// The configured directory and user the base snapshot belongs to; another pair starts over.
@@ -98,31 +101,45 @@ impl WebdavStore {
         if self.username.is_empty() { builder } else { builder.basic_auth(&self.username, self.password.as_deref()) }
     }
 
-    fn file_url(&self, name: &str) -> String {
-        format!("{}{name}", self.url)
+    fn file_url(&self, remote: &WebdavRemote, name: &str) -> String {
+        format!("{}{name}", if remote.legacy { &self.base } else { &self.url })
+    }
+
+    async fn read(&self, client: &reqwest::Client, remote: &mut WebdavRemote, names: &[String]) -> IdeResult<()> {
+        for name in names {
+            let resp = self.request(client.get(self.file_url(remote, name))).send().await.map_err(net_err)?;
+            let status = resp.status().as_u16();
+            match status {
+                200 => {
+                    let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned);
+                    let text = resp.text().await.map_err(net_err)?;
+                    remote.files.insert(name.clone(), text);
+                    if let Some(etag) = etag {
+                        remote.etags.insert(name.clone(), etag);
+                    }
+                }
+                404 | 409 => {}
+                _ => return Err(http_err(&format!("GET {name}"), status)),
+            }
+        }
+        Ok(())
     }
 
     /// Reads the named files the collection has; a missing file (or collection) is absent,
     /// not an error. Some servers (Jianguoyun) answer 409 rather than 404 when the parent
     /// collection is missing. Each present file's ETag is the version a later PUT must match.
+    /// While the `openidea/` folder has none of them, settings an earlier version synced
+    /// straight into the configured directory are read (and later written) there instead.
     pub fn fetch(&self, names: &[String]) -> IdeResult<WebdavRemote> {
         crate::plugins::net_runtime().block_on(async {
             let client = self.client()?;
             let mut out = WebdavRemote::default();
-            for name in names {
-                let resp = self.request(client.get(self.file_url(name))).send().await.map_err(net_err)?;
-                let status = resp.status().as_u16();
-                match status {
-                    200 => {
-                        let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned);
-                        let text = resp.text().await.map_err(net_err)?;
-                        out.files.insert(name.clone(), text);
-                        if let Some(etag) = etag {
-                            out.etags.insert(name.clone(), etag);
-                        }
-                    }
-                    404 | 409 => {}
-                    _ => return Err(http_err(&format!("GET {name}"), status)),
+            self.read(&client, &mut out, names).await?;
+            if out.files.is_empty() {
+                let mut legacy = WebdavRemote { legacy: true, ..WebdavRemote::default() };
+                self.read(&client, &mut legacy, names).await?;
+                if !legacy.files.is_empty() {
+                    return Ok(legacy);
                 }
             }
             Ok(out)
@@ -147,13 +164,15 @@ impl WebdavStore {
     pub fn publish(&self, remote: &WebdavRemote, files: &BTreeMap<String, String>) -> IdeResult<()> {
         crate::plugins::net_runtime().block_on(async {
             let client = self.client()?;
-            self.ensure_collection(&client).await?;
+            if !remote.legacy {
+                self.ensure_collection(&client).await?;
+            }
             for (name, text) in files {
                 if remote.files.get(name) == Some(text) {
                     continue;
                 }
                 let put = || {
-                    let mut req = client.put(self.file_url(name)).body(text.clone());
+                    let mut req = client.put(self.file_url(remote, name)).body(text.clone());
                     if let Some(etag) = remote.etags.get(name) {
                         req = req.header("If-Match", etag);
                     } else if !remote.files.contains_key(name) {
@@ -173,7 +192,7 @@ impl WebdavStore {
                     404 | 409 => {
                         return Err(IdeError::invalid(format!(
                             "the WebDAV server does not allow writing files at {} (HTTP {})",
-                            self.url,
+                            self.file_url(remote, ""),
                             resp.status().as_u16()
                         )));
                     }
@@ -636,6 +655,34 @@ mod tests {
         .unwrap();
         assert!(err.message.contains("PUT"), "names the operation: {}", err.message);
         assert!(!err.message.contains("password"), "403 is not a sign-in failure: {}", err.message);
+    }
+
+    /// Settings an earlier version synced straight into the configured directory keep syncing
+    /// there: nothing moves to `openidea/`, and another computer still sees the changes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settings_synced_into_the_configured_directory_stay_there() {
+        let server = Server::start(true, None).await;
+        server.state.lock().unwrap().files.insert("editor.json".into(), ("{}\n".into(), "\"v0\"".into()));
+        let tmp = tempfile::tempdir().unwrap();
+        let a = WebdavStore::open(&tmp.path().join("a"), &server.url, "", None).unwrap();
+        let b = WebdavStore::open(&tmp.path().join("b"), &server.url, "", None).unwrap();
+        let editor = files(&[("editor.json", "{\"fontSize\": 14}\n")]);
+        tokio::task::spawn_blocking({
+            let a = clone_store(&a);
+            let editor = editor.clone();
+            move || {
+                let remote = a.fetch(&names()).unwrap();
+                assert!(remote.legacy);
+                assert_eq!(remote.files, files(&[("editor.json", "{}\n")]));
+                a.publish(&remote, &editor).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let seen = tokio::task::spawn_blocking(move || b.fetch(&names()).unwrap()).await.unwrap();
+        assert_eq!(seen.files, editor);
+        let state = server.state.lock().unwrap();
+        assert!(state.files.keys().all(|name| !name.starts_with("openidea/")), "{:?}", state.files.keys());
     }
 
     fn clone_store(s: &WebdavStore) -> WebdavStore {
