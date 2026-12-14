@@ -285,10 +285,33 @@ describe("toggle case", () => {
     expect(show(v)).toBe("one [TWO] three");
   });
 
+  it("returns false without changing the editor state when there is no word at the caret", () => {
+    const v = make("one | two");
+    const before = v.state;
+    expect(toggleCase(v)).toBe(false);
+    expect(v.state).toBe(before);
+  });
+
+  it("toggles a word just once for multiple carets and maps the other selections", () => {
+    const v = make("s|tr|aße w|orld", history());
+    toggleCase(v);
+    expect(show(v)).toBe("[STRASSE] [WORLD]");
+    expect(undo(v)).toBe(true);
+    expect(show(v)).toBe("s|tr|aße w|orld");
+  });
+
   it("decides once for all carets", () => {
     const v = make("[abc] [Def]");
     toggleCase(v);
     expect(v.state.doc.toString()).toBe("abc def");
+  });
+
+  it("toggles the union when a caret's word overlaps a selection", () => {
+    const v = make("h|e[llo wo]rld", history());
+    toggleCase(v);
+    expect(show(v)).toBe("[HELLO WO]rld");
+    expect(undo(v)).toBe(true);
+    expect(show(v)).toBe("h|e[llo wo]rld");
   });
 });
 
@@ -329,6 +352,18 @@ describe("cycle case", () => {
     const v = make("let n = a - b|;");
     cycleCase(v);
     expect(show(v)).toBe("let n = a - [B];");
+  });
+
+  it("cycles an identifier only once when two carets share it", () => {
+    const v = make("f|oo|_bar a|-name");
+    cycleCase(v);
+    expect(show(v)).toBe("[FOO_BAR] [aName]");
+  });
+
+  it("cycles an identifier once when a selection is inside a caret's identifier", () => {
+    const v = make("[fo]o_b|ar");
+    cycleCase(v);
+    expect(show(v)).toBe("[FOO_BAR]");
   });
 
   it("moves each caret to the next style", () => {
@@ -424,6 +459,17 @@ describe("transpose", () => {
     expect(transpose(v)).toBe(true);
     expect(show(v)).toBe("acb|ed|f");
     expect(v.state.selection.ranges.map((r) => r.head)).toEqual([3, 5]);
+  });
+
+  it.each([
+    ["😀|a|b", "ab|😀|", "abx😀x"],
+    ["a|b|𠮷", "b𠮷|a|", "b𠮷xax"],
+  ])("keeps carets on code point boundaries after overlapping swaps in %s", (before, after, typed) => {
+    const v = make(before);
+    expect(transpose(v)).toBe(true);
+    expect(show(v)).toBe(after);
+    v.dispatch(v.state.replaceSelection("x"));
+    expect(v.state.doc.toString()).toBe(typed);
   });
 
   it("rotates selected texts from descending selection end and selects each replacement", () => {

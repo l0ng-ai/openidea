@@ -310,7 +310,7 @@ it("counts untitled buffers only when leaving for Welcome, and stays when one is
   const { confirmLeave } = await import("../closeGuard");
   let untitled = [7];
   const spy = vi.spyOn(service, "maybeEditorService").mockReturnValue({
-    dirtyDocumentIds: () => [7],
+    dirtyDocumentIds: () => untitled,
     untitledDirtyDocumentIds: () => untitled,
     saveAll: vi.fn(async () => {}),
   } as never);
@@ -325,9 +325,10 @@ it("counts untitled buffers only when leaving for Welcome, and stays when one is
     expect(left.asked[0]?.body).toContain("1");
     expect(left.d.saveAll).toHaveBeenCalled();
     // Saved: the project closes.
-    untitled = [];
     const saved = deps([{ button: "save", checked: false }]);
-    left.d.saveAll = vi.fn(async () => {});
+    saved.d.saveAll = async () => {
+      untitled = [];
+    };
     await expect(confirmLeave(saved.d, "openidea", false)).resolves.toBe(true);
   } finally {
     spy.mockRestore();

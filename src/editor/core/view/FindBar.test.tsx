@@ -77,6 +77,17 @@ function setup() {
 const setSearch = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
 
 describe("Find bar navigation", () => {
+  it("starts at the current line anchor, then moves off it on Enter", () => {
+    const { field, view } = setup();
+    act(() => useFindOptions.setState({ regexp: true }));
+    setSearch(field, "^");
+    expect(view.state.selection.main.head).toBe(0);
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(view.state.selection.main.head).toBe(4);
+    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    expect(view.state.selection.main.head).toBe(0);
+  });
+
   it.each([
     ["Next Occurrence", [4, 7]],
     ["Previous Occurrence", [8, 11]],
