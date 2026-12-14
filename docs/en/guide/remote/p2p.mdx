@@ -173,10 +173,16 @@ with a warning tint (and switches automatically back to **`P2P: <host>`** if dir
 Hovering over the badge displays whether the active transport is **Direct P2P**, **Custom relay**, or **Public relay**,
 along with the current round-trip time (RTT).
 
-## Port forwarding & custom relays
+## Port forwarding, trust boundary & custom relays
 
 - **Port forwarding:** The **Ports** tool window and built-in web preview URLs work over P2P by multiplexing TCP streams
   directly over the host's encrypted QUIC connection — no extra SSH tunnels needed.
+- **Trust boundary (host-network reachability):** Pairing a **Desktop** device grants the same host-level trust as SSH
+  access with local port forwarding (`ssh -L`). In addition to IDE RPCs (files, terminals, language servers), a paired
+  desktop can open TCP forwarding streams to **any `host:port` reachable from the remote host**, including `localhost`
+  and internal/private network services. Mobile peers are restricted from opening TCP forwarding streams and cannot
+  escalate to the Desktop role on reconnect. Only pair trusted desktop machines, and revoke lost or untrusted devices
+  immediately with `openidea-server devices revoke <id>`.
 - **Custom relay server:** Set `OPENIDEA_IROH_RELAY_URL=https://relay.example.com` on both `openidea-server` and
   OpenIDEA Desktop to route relay fallback traffic through your own iroh relay.
 

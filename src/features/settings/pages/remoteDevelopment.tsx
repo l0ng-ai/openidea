@@ -318,7 +318,9 @@ function P2pPairing() {
       ? error
       : linkedIroh
         ? tr`Paired as ${linkedIroh.name}. Use the status bar remote indicator to switch between SSH and P2P live.`
-        : tr("Pair this SSH host for encrypted P2P (iroh) access in one click without copying a pairing code.");
+        : tr(
+            "Pair this SSH host for encrypted P2P (iroh) access in one click. Paired desktops get IDE access and TCP port forwarding to any address reachable from the remote host (like SSH).",
+          );
     return (
       <Row label="P2P (iroh) pairing" hint={hint}>
         <span>{linkedIroh ? tr`Paired (${linkedIroh.name})` : tr("Not paired")}</span>

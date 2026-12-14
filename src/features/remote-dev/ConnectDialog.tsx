@@ -383,7 +383,9 @@ export function ConnectDialog({
             {(pairingOpen || irohHosts.length === 0) && (
               <div className={styles.pairBox}>
                 <p className={styles.pairHint}>
-                  {tx("Run `openidea-server pair` on the remote host and paste the pairing code below.")}
+                  {tx(
+                    "Run `openidea-server pair` on the remote host and paste the pairing code below. Paired desktops get IDE access and TCP port forwarding to any address reachable from the remote host (like SSH).",
+                  )}
                 </p>
                 <div className={styles.pairRow}>
                   <Input

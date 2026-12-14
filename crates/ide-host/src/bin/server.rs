@@ -766,6 +766,9 @@ async fn run_pair_cli(base: &std::path::Path, args: &[String]) -> i32 {
     }
     println!("Pairing code (paste in OpenIDEA Desktop › Remote Development › P2P, or scan on Mobile):\n");
     println!("{}\n", ticket.ticket);
+    println!(
+        "Note: paired desktops receive IDE access and TCP port forwarding to any host:port reachable from this machine (like SSH)."
+    );
     println!("Waiting for a device to pair (Ctrl+C to cancel)...");
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(ticket.expires_in_secs);
