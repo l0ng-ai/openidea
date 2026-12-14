@@ -98,7 +98,9 @@ impl LspManager {
             })
         });
         let mut pending = futures::stream::iter(requests).buffer_unordered(4);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        // The first JDT LS classpath can wait on build jobs even after ServiceReady.
+        // Share the regular classpath timeout across all modules.
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
         while !cancel.is_cancelled() {
             let Ok(Some(answer)) = tokio::time::timeout_at(deadline, pending.next()).await else { break };
             result.extend(answer);
