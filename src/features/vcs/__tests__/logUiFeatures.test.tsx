@@ -396,7 +396,7 @@ describe("log controls", () => {
     const cells = rows.map((row) => row.querySelector<HTMLElement>('[class*="colRepository"]')!);
     expect(
       cells.map((cell) => [cell.title, cell.querySelector<HTMLElement>("[data-repo-color]")?.style.background]),
-    ).toEqual(cells.map((cell) => [cell.title, `var(--project-color-${cell.title === "/repo" ? 1 : 2})`]));
+    ).toEqual(cells.map((cell) => [cell.title, `var(--repo-color-${cell.title === "/repo" ? 1 : 2})`]));
     expect(cells.map((cell) => cell.title)).toContain("/other");
   });
 
