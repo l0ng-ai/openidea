@@ -324,6 +324,7 @@
   "menu.navigate.typeDeclaration": "类型声明",
   "menu.navigate.sourceDefinition": "源定义",
   "menu.navigate.typeHierarchy": "类型层次结构",
+  "menu.navigate.methodHierarchy": "方法层次结构",
   "menu.navigate.superMethod": "super 方法",
   "menu.navigate.gotoTest": "测试",
   "menu.navigate.relatedSymbol": "相关符号…",

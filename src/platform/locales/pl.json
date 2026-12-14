@@ -241,6 +241,7 @@
   "menu.navigate.toggleBookmark": "Przełącz zakładkę",
   "menu.navigate.typeDeclaration": "Deklaracja typu",
   "menu.navigate.typeHierarchy": "Hierarchia typów",
+  "menu.navigate.methodHierarchy": "Hierarchia metod",
   "menu.navigate.superMethod": "Metoda nadrzędna (Super Method)",
   "menu.navigate.gotoTest": "Test",
   "menu.navigate.nextMethod": "Następna metoda",

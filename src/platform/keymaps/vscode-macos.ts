@@ -458,6 +458,7 @@ export const vscodeMacos: Record<string, string[]> = {
   // Commit tool window (change lists) and Git log; keyWhen limits them to those tool windows.
   "vcs.changelist.move": [],
   "vcs.shelveSilently": [],
+  "navigate.methodHierarchy": [],
   "vcs.unshelveSilently": [],
   "vcs.changelist.edit": [],
   "vcs.shelf.rename": [],

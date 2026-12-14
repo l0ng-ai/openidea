@@ -33,6 +33,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   MethodUp: "navigate.previousMethod",
   CallHierarchy: "navigate.callHierarchy",
   TypeHierarchy: "navigate.typeHierarchy",
+  MethodHierarchy: "navigate.methodHierarchy",
   ToggleBookmark: "navigate.toggleBookmark",
   ShowBookmarks: "navigate.showBookmarks",
   SelectIn: "navigate.selectIn",

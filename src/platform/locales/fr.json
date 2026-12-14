@@ -240,6 +240,7 @@
   "menu.navigate.toggleBookmark": "Ajouter/retirer un signet",
   "menu.navigate.typeDeclaration": "Déclaration du type",
   "menu.navigate.typeHierarchy": "Hiérarchie des types",
+  "menu.navigate.methodHierarchy": "Hiérarchie des méthodes",
   "menu.navigate.superMethod": "Méthode parente",
   "menu.navigate.gotoTest": "Test",
   "menu.navigate.nextMethod": "Méthode suivante",

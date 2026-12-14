@@ -307,6 +307,7 @@
   "menu.navigate.toggleBookmark": "切換書籤",
   "menu.navigate.typeDeclaration": "型別宣告",
   "menu.navigate.typeHierarchy": "型別層次結構",
+  "menu.navigate.methodHierarchy": "方法層次結構",
   "menu.navigate.superMethod": "super 方法",
   "menu.navigate.gotoTest": "測試",
   "menu.navigate.relatedSymbol": "相關符號…",
