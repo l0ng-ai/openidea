@@ -3,6 +3,7 @@
  * (ANSI already stripped) into events; `TestResults` folds them into a tree.
  */
 import type { OutputChunk } from "@/bindings";
+import type { Comparison } from "./comparison";
 
 export type TestStatus = "running" | "passed" | "failed" | "skipped";
 
@@ -28,6 +29,8 @@ export type TestEvent =
       durationMs?: number;
       /** Name used by the test runner's XML report when it differs from the path's method identity. */
       reportName?: string;
+      /** Expected and actual values the runner reported with a failure, for Show Diff. */
+      comparison?: Comparison;
     }
   | { type: "location"; path: string[]; location: TestLocation }
   /** `failure`: a line of the failure's message or stack trace, which no cap on the test's output leaves out. */

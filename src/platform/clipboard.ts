@@ -2,20 +2,21 @@ import { call, commands, isTauri } from "./ipc";
 import { ipcPath } from "./paths";
 import { toBase64 } from "./base64";
 import { usePlatform } from "./platformInfo";
+import { hasMachineRoute } from "./tauriCore";
 import { isWebMode } from "./webBridge";
 
-const isDesktop = () => isTauri() && !isWebMode();
+export const hasDesktopClipboard = () => isTauri() && !isWebMode() && !hasMachineRoute();
 
 /** Native menu actions and async work can outlive WebKit's user activation. */
 export async function writeClipboardText(text: string): Promise<void> {
-  if (isDesktop()) await call(commands.clipboardWriteText(text));
+  if (hasDesktopClipboard()) await call(commands.clipboardWriteText(text));
   else await navigator.clipboard.writeText(text);
 }
 
 /** Start the browser write before awaiting image conversion, preserving Safari user activation. */
 export async function writeClipboardPng(png: Promise<Blob>): Promise<void> {
   void png.catch(() => {});
-  if (isDesktop()) {
+  if (hasDesktopClipboard()) {
     const bytes = new Uint8Array(await (await png).arrayBuffer());
     await call(commands.clipboardWriteImage(toBase64(bytes)));
   } else {
@@ -31,7 +32,7 @@ export async function writeClipboardPng(png: Promise<Blob>): Promise<void> {
  * gives no text there, and WebView2 prompts for it. Rejects when the WebView refuses.
  */
 export async function readClipboardPlainText(): Promise<string> {
-  if (isDesktop()) {
+  if (hasDesktopClipboard()) {
     const text = await call(commands.clipboardText()).catch(() => undefined);
     if (text != null) return text;
     // WebKit on macOS makes the user confirm the read with a "Paste" callout; the backend found no text.
@@ -42,7 +43,7 @@ export async function readClipboardPlainText(): Promise<string> {
 
 /** The clipboard's image as base64 PNG, read natively; null when it holds none or outside the desktop app. */
 export async function readClipboardPng(): Promise<string | null> {
-  if (!isDesktop()) return null;
+  if (!hasDesktopClipboard()) return null;
   const url = await call(commands.clipboardImage());
   return url ? url.slice(url.indexOf(",") + 1) : null;
 }
@@ -56,7 +57,8 @@ export async function readClipboardText(
   formatFiles: FormatFiles = rawPaths,
 ): Promise<string> {
   const text = transfer ? transfer.getData("text/plain") : await readClipboardPlainText().catch(() => "");
-  if ((text && formatFiles === rawPaths) || (transfer && !hasClipboardFiles(transfer)) || !isDesktop()) return text;
+  if ((text && formatFiles === rawPaths) || (transfer && !hasClipboardFiles(transfer)) || !hasDesktopClipboard())
+    return text;
   let paths: string[];
   try {
     paths = await call(commands.clipboardFileList());
@@ -80,6 +82,7 @@ export function pasteClipboardFiles(
 ): boolean {
   const transfer = event.clipboardData;
   if (
+    hasMachineRoute() ||
     event.defaultPrevented ||
     !transfer ||
     (transfer.getData("text/plain") && formatFiles === rawPaths) ||

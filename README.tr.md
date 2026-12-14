@@ -16,7 +16,9 @@
 <p align="center">
   <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>İndir</b></a>
   &nbsp;·&nbsp;
-  <a href="https://openidea.sh">Belgeler</a>
+  <a href="https://openidea.sh">Web sitesi</a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh/en/introduction">Belgeler</a>
   &nbsp;·&nbsp;
   <a href="#performans-karşılaştırması">Performans</a>
   &nbsp;·&nbsp;

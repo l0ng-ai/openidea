@@ -127,8 +127,8 @@ function BackendFields() {
         <SettingText
           k="settingsSync.webdavUrl"
           label="Server URL"
-          placeholder="https://dav.example.com/dav/openidea"
-          hint="A WebDAV collection only you can read and write (Jianguoyun, Nextcloud, Alist…). A missing directory is created on the first sync."
+          placeholder="https://dav.jianguoyun.com/dav/"
+          hint="A WebDAV directory only you can read and write (Jianguoyun, Nextcloud, Alist…)."
         />
         <SettingText k="settingsSync.webdavUsername" label="Username" placeholder="user@example.com" />
         <PasswordRow />

@@ -197,6 +197,7 @@ pub(super) fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> Bui
         &settings.languages.java.maven,
         &settings.languages.java.gradle,
         maven_jdk_version(root, settings),
+        &settings.languages.android.build_variants,
         skip_maven_dir(root, settings),
     )
 }
@@ -346,6 +347,52 @@ fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) 
         step.env = config.env;
     }
     Ok(plan)
+}
+
+/// The [`Project::build_problems`] key of the builds of Android modules, from the Build window and
+/// from Gradle runs: each replaces the problems of the one before.
+pub(crate) const GRADLE_PROBLEMS: &str = "gradle";
+
+/// Clears what builds of Android modules in `root`, the window's project or a workspace member,
+/// reported once its last sync has none: later builds there don't report to [`GRADLE_PROBLEMS`],
+/// so they would not replace it.
+pub(crate) fn clear_stale_android_problems(
+    project: &Project,
+    root: &Path,
+    builds: &[ide_build::ReportedBuild],
+    sink: &ide_core::SharedSink,
+) {
+    if !project.build_problems.started(GRADLE_PROBLEMS)
+        || builds.iter().any(|b| b.projects.iter().any(|p| p.android.is_some()))
+    {
+        return;
+    }
+    let member = (root != project.root).then_some(root);
+    // The folder of a workspace is no project itself: its members are synced and cleared.
+    if member.is_none() && !matches!(ide_workspace::workspace::Workspace::load(&project.root), Ok(None)) {
+        return;
+    }
+    project.build_problems.clear(member, GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, sink);
+}
+
+/// `plan` with the Android modules of the last Gradle sync of `root`, whose builds print more than
+/// compiler messages (resources, manifests, R8).
+fn with_android(
+    mut plan: compile::BuildPlan,
+    project: &Project,
+    root: &Path,
+    cache: &Path,
+    settings: &Settings,
+) -> compile::BuildPlan {
+    if plan.system != compile::BuildSystem::Gradle && !project.build_problems.started(GRADLE_PROBLEMS) {
+        return plan;
+    }
+    let builds = ide_build::reported_gradle_builds(root, cache, &settings.languages.java.gradle);
+    clear_stale_android_problems(project, root, &builds, &project.sink);
+    if plan.system == compile::BuildSystem::Gradle {
+        plan.add_android(&builds);
+    }
+    plan
 }
 
 /// `model` building with the Maven profiles of the last sync (`-P`), as Maven runs from
@@ -549,9 +596,12 @@ async fn check_tool(path: Option<std::path::PathBuf>) -> ToolCheck {
     if !path.is_file() {
         return ToolCheck { path: shown, problem: Some("Not found".into()), ..Default::default() };
     }
-    let mut command = tokio::process::Command::new(&path);
+    let command = match ide_core::process::prepare_tool_async(std::process::Command::new(&path), None).await {
+        Ok(cmd) => cmd,
+        Err(e) => return ToolCheck { path: shown, problem: Some(e.to_string()), ..Default::default() },
+    };
+    let mut command = tokio::process::Command::from(command);
     command.arg("--version").stdin(std::process::Stdio::null()).kill_on_drop(true);
-    ide_core::process::prepare(command.as_std_mut());
     match tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await {
         Ok(Ok(output)) => {
             let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
@@ -1568,6 +1618,10 @@ pub async fn build_run(
     let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
     let result = blocking(move || {
         let single = cmake.is_none() && ide_workspace::workspace::Workspace::load(&root)?.is_none();
+        if single && launch_project.build_problems.started(GRADLE_PROBLEMS) {
+            let builds = ide_build::reported_gradle_builds(&root, &cache, &settings.languages.java.gradle);
+            clear_stale_android_problems(&launch_project, &root, &builds, &sink);
+        }
         // A Maven or Gradle project builds with the IDE's Java build (#4078), unless its
         // settings ask for the build tool, or it can't.
         if single {
@@ -1671,6 +1725,8 @@ pub async fn build_run(
                     member,
                     &settings,
                 )?;
+                let plan =
+                    with_android(plan, &launch_project, member, &workspace::cache_at(&root, &cache, member), &settings);
                 match &mut combined {
                     Some(combined) => combined.steps.extend(plan.steps),
                     None => combined = Some(plan),
@@ -1691,7 +1747,9 @@ pub async fn build_run(
                 Some(&cache),
                 &token,
             ) {
-                Ok(plan) => prepare_plan(plan, &root, &settings)?,
+                Ok(plan) => {
+                    with_android(prepare_plan(plan, &root, &settings)?, &launch_project, &root, &cache, &settings)
+                }
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
                     let (ps, roots, jdk) = structure_inputs(&root, &settings, &detected);
@@ -1757,6 +1815,9 @@ pub async fn build_run(
                 Err(e) => return Err(e),
             }
         };
+        let problems = &launch_project.build_problems;
+        // Replaces what a Gradle run of these modules reported, too.
+        let android = plan.is_android().then(|| problems.begin(GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, &sink));
         let result = compile::run(&root, &plan, &token, &|e| {
             let _ = on_event.send(e);
         });
@@ -1775,6 +1836,17 @@ pub async fn build_run(
             if file.is_none() {
                 compile::record_module_build(&cache, &root, &model, &token);
             }
+        }
+        if let Some(generation) = android {
+            let mut messages = result.messages.clone();
+            // A missing class or a failed merge names a build script, but no line in it.
+            for m in &mut messages {
+                m.range.get_or_insert_default();
+            }
+            for (path, items) in compile::diagnostics(&messages) {
+                problems.publish(GRADLE_PROBLEMS, generation, compile::DIAGNOSTICS_SOURCE, &sink, &path, items);
+            }
+            return Ok(result);
         }
         for (path, items) in compile::diagnostics(&result.messages) {
             sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
@@ -1994,6 +2066,30 @@ pub async fn build_dotnet_ef(
 ) -> IdeResult<BuildResult> {
     let startup = ide_core::project_roots::resolve(&host.project(window)?.root, &startup);
     let plan = move |file: &Path| compile::dotnet_ef_plan(file, &startup, &framework, &args);
+    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+}
+
+/// Render a T4 template with `t4` (dotnet-t4), streaming like a build; cancellable with
+/// `cancel_request(request)`. Fails with a missing-tool error when `t4` is not installed.
+#[command(trust = trusted)]
+pub async fn build_dotnet_t4(
+    host: &Host,
+    window: &str,
+    file: std::path::PathBuf,
+    request: RequestId,
+    clear: Vec<std::path::PathBuf>,
+    on_event: Channel<BuildEvent>,
+) -> IdeResult<BuildResult> {
+    let data = host.local_data_dir.clone();
+    let program = blocking(move || {
+        ide_tools::Tools::new(&data)
+            .info("t4", &[])?
+            .path
+            .map(ide_core::IpcPath::into_path_buf)
+            .ok_or_else(|| IdeError::missing_tool("t4"))
+    })
+    .await?;
+    let plan = move |file: &Path| compile::t4_plan(&program, file);
     run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
 }
 
@@ -2810,6 +2906,7 @@ ide_command::domain!(
     build_dotnet_ef,
     build_dotnet_format,
     build_dotnet_publish,
+    build_dotnet_t4,
     build_model,
     build_run,
     build_sync,

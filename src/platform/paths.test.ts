@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ipcPath, onOtherShare, opensOtherShare } from "./paths";
+import { ipcPath, onOtherShare, opensOtherShare, pathToFileUri } from "./paths";
 
 const raw = String.raw;
 const APPDATA = raw`C:\Users\me\AppData\Roaming\ai.l0ng.openidea`;
@@ -20,6 +20,24 @@ describe("ipcPath", () => {
     expect(ipcPath("/home/me/notes")).toBe("/home/me/notes");
     // A backslash is a legal character in a POSIX file name.
     expect(ipcPath(raw`/home/me/a\b.txt`)).toBe(raw`/home/me/a\b.txt`);
+  });
+});
+
+describe("pathToFileUri", () => {
+  it("percent-encodes spaces and non-ASCII characters of a drive path", () => {
+    expect(pathToFileUri("C:/proj/other file.go")).toBe("file:///C:/proj/other%20file.go");
+    expect(pathToFileUri("C:/proj/\u00e4\u4e2d\u6587.go")).toBe("file:///C:/proj/%C3%A4%E4%B8%AD%E6%96%87.go");
+  });
+
+  it("roots POSIX paths and network shares at the file host", () => {
+    expect(pathToFileUri("/home/me/a.go")).toBe("file:///home/me/a.go");
+    expect(pathToFileUri("//server/share/a.go")).toBe("file://server/share/a.go");
+  });
+
+  it("encodes the characters a URI cannot carry literally", () => {
+    expect(pathToFileUri("/a/b?c#d.go")).toBe("file:///a/b%3Fc%23d.go");
+    // Everything encodeURI already escapes stays escaped exactly once.
+    expect(pathToFileUri("/a/100%.go")).toBe("file:///a/100%25.go");
   });
 });
 

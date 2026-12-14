@@ -18,7 +18,7 @@ import { executeAction } from "@/platform/actions";
 import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolbar } from "@/ui";
+import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolbar, type MenuItem } from "@/ui";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { notifications } from "@/workbench/contributions";
 import type { RevisionComparison } from "@/workbench/gitActions";
@@ -1183,6 +1183,7 @@ export function ChangesBetweenDialog({
   onFiles,
   diffRoot,
   listOnly = false,
+  fileMenu,
 }: {
   from: Revision;
   to: Revision | null;
@@ -1204,6 +1205,7 @@ export function ChangesBetweenDialog({
   diffRoot?: RefObject<Element | null>;
   /** Files only, each diff opening in the editor (the Compare tool window's narrow sidebar). */
   listOnly?: boolean;
+  fileMenu?: (file: ComparisonFile, diff: () => DiffData) => MenuItem[];
 }) {
   const [repo] = useState(() => repositories?.[0] ?? (givenRepo === undefined ? currentRepo() : givenRepo));
   const [root] = useState(() => repo ?? currentRepoRoot());
@@ -1375,6 +1377,7 @@ export function ChangesBetweenDialog({
           inlineDiff={!listOnly}
           openOnActivate={listOnly}
           onShowDiff={showFileDiff}
+          fileMenu={fileMenu}
           renderDetails={(n) =>
             n.file ? (
               <>

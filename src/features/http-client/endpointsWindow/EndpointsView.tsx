@@ -2,7 +2,7 @@
  * Endpoints tool window: Module / Type / Framework filters, search, endpoints
  * grouped by module, and details with the generated HTTP Client request.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
@@ -302,10 +302,9 @@ function methodClass(method: string): string | undefined {
 function EndpointRowView({ endpoint: e }: { endpoint: EndpointRow }) {
   return (
     <span className={styles.endpoint} title={`${e.method} ${e.path} → ${e.target}`}>
-      <Icon name="file-http" size={16} className={styles.endpointIcon} />
+      <Icon name="toolwindow-endpoints" size={16} className={styles.endpointIcon} />
       <span className={styles.path}>{e.path}</span>
       <span className={clsx(styles.verb, methodClass(e.method))}>[{e.method}]</span>
-      <span className={styles.spacer} />
       <span className={styles.controller}>{e.targetClass}</span>
     </span>
   );
@@ -452,6 +451,10 @@ export function EndpointsView() {
   const { endpoints: all, loading, loaded, error } = useEndpoints();
   const root = useProject((s) => s.project?.root ?? null);
   const endpoints = useVisibleEndpoints();
+  const methodWidth = useMemo(
+    () => endpoints.reduce((width, e) => Math.max(width, e.method.length + 2), 0),
+    [endpoints],
+  );
   const { groupByFile: grouped, details } = useEndpointsViewOptions();
   const collapsed = useEndpointsView((s) => s.collapsed);
   const currentId = useEndpointsView((s) => s.currentId);
@@ -541,7 +544,7 @@ export function EndpointsView() {
   );
 
   return (
-    <div className={styles.view}>
+    <div className={styles.view} style={{ "--endpoint-method-width": `${methodWidth}ch` } as CSSProperties}>
       <FilterBar />
       <SearchBar />
       <div className={styles.body}>

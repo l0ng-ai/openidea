@@ -7,6 +7,8 @@ mod agent_env_secrets;
 mod agent_mcp;
 #[cfg(unix)]
 mod agent_model_refresh;
+#[cfg(unix)]
+mod android_problems;
 mod attached_excludes;
 mod binary_args;
 #[cfg(unix)]
@@ -39,6 +41,7 @@ mod nav_inheritance;
 #[cfg(windows)]
 mod network_images;
 mod open_project;
+mod plugin_agent_limits;
 mod plugin_clipboard;
 mod plugin_code_semantics;
 mod plugin_commit;

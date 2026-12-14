@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { useProject } from "@/platform/project";
 import { registerActions } from "@/platform/actions";
+import { useSpeechVoices } from "@/platform/speech";
+import { useContributions } from "@/workbench/contributions";
 import { ReplyActions } from "./AgentReply";
 import {
   chunks,
@@ -146,8 +148,104 @@ describe("reading aloud", () => {
   });
 
   it("is available once the system has voices", () => {
+    const events = new EventTarget();
+    Object.assign(synth, {
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+    });
+    synth.getVoices = () => [];
     dispose = installReadAloud();
+    expect(useReadAloud.getState().available).toBe(false);
+    synth.getVoices = () => voices;
+    events.dispatchEvent(new Event("voiceschanged"));
     expect(useReadAloud.getState().available).toBe(true);
+  });
+
+  it("registers the Agents window when WebKit can list voices but has no voice events", async () => {
+    vi.stubGlobal("speechSynthesis", { ...synth, addEventListener: undefined, removeEventListener: undefined });
+    const { activate } = await import("./index");
+    dispose = activate();
+    expect(useContributions.getState().toolWindows.has("agents")).toBe(true);
+    expect(useReadAloud.getState().available).toBe(true);
+  });
+
+  it("registers the Agents window even if Read Aloud fails to install", async () => {
+    const { activate } = await import("./index");
+    const failure = new Error("speech unavailable");
+    const install = vi.spyOn(await import("./readAloud"), "installReadAloud").mockImplementationOnce(() => {
+      throw failure;
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      dispose = activate();
+      expect(useContributions.getState().toolWindows.has("agents")).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("Read Aloud"), failure);
+    } finally {
+      warn.mockRestore();
+      install.mockRestore();
+    }
+  });
+
+  it("keeps settings usable and drops the subscriber when voice event setup throws", () => {
+    const speech = {
+      ...synth,
+      addEventListener: vi.fn().mockImplementationOnce(() => {
+        throw new Error("voice events unavailable");
+      }),
+      removeEventListener: vi.fn(),
+    };
+    vi.stubGlobal("speechSynthesis", speech);
+    const settings = renderHook(useSpeechVoices);
+    expect(settings.result.current).toEqual(voices);
+    dispose = installReadAloud();
+    dispose();
+    dispose = undefined;
+    expect(speech.removeEventListener).toHaveBeenCalledOnce();
+  });
+
+  it("reports no voices to settings and Agents when enumeration fails", () => {
+    synth.getVoices = () => {
+      throw new Error("voices unavailable");
+    };
+    dispose = installReadAloud();
+    expect(useReadAloud.getState().available).toBe(false);
+    expect(renderHook(useSpeechVoices).result.current).toEqual([]);
+  });
+
+  it("shares the legacy voice handler with settings and restores it after both unsubscribe", () => {
+    const previous = vi.fn();
+    const speech = { ...synth, addEventListener: undefined, removeEventListener: undefined, onvoiceschanged: previous };
+    vi.stubGlobal("speechSynthesis", speech);
+    speech.getVoices = () => [];
+    dispose = installReadAloud();
+    const settings = renderHook(useSpeechVoices);
+    expect(useReadAloud.getState().available).toBe(false);
+    speech.getVoices = () => voices;
+    const event = new Event("voiceschanged");
+    act(() => {
+      speech.onvoiceschanged(event);
+    });
+    expect(previous).toHaveBeenCalledWith(event);
+    expect(useReadAloud.getState().available).toBe(true);
+    expect(settings.result.current).toEqual(voices);
+    dispose();
+    dispose = undefined;
+    speech.getVoices = () => [];
+    act(() => {
+      speech.onvoiceschanged(event);
+    });
+    expect(settings.result.current).toEqual([]);
+    settings.unmount();
+    expect(speech.onvoiceschanged).toBe(previous);
+  });
+
+  it.each(["getVoices", "speak", "cancel", "SpeechSynthesisUtterance"])("disables speech without %s", (api) => {
+    if (api === "SpeechSynthesisUtterance") vi.stubGlobal(api, undefined);
+    else vi.stubGlobal("speechSynthesis", { ...synth, [api]: undefined });
+    dispose = installReadAloud();
+    expect(useReadAloud.getState().available).toBe(false);
+    toggleReadAloud("Hello");
+    expect(spoken).toEqual([]);
   });
 });
 
