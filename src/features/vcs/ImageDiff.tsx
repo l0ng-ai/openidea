@@ -14,11 +14,11 @@ import { onEditorEvent } from "@/editor/api";
 import { isSvgPath } from "@/features/viewers/fileKinds";
 import { useForwardFocus } from "@/features/viewers/forwardFocus";
 import { useT, useTx } from "@/platform/i18n";
-import { Button, IconButton, SegmentedControl, Select, T } from "@/ui";
+import { Button, IconButton, SegmentedControl, Select, Slider, T } from "@/ui";
 import { useEditorDocuments } from "@/workbench/contributions";
 import { emptyStagedStatus, stagedDiffPath, stagedDocumentAtPath } from "./stagedDocument";
 import { sideFile, sideLabel, type DiffData } from "./diffInput";
-import { IMAGE_DIFF_MODES, loadDiffOptions, saveDiffOptions, type ImageDiffMode } from "./diffOptions";
+import { IMAGE_DIFF_MODES, loadDiffOptions, saveDiffOptions } from "./diffOptions";
 import { loadImageFrames, type ImageFrame } from "./imageDiffFrames";
 import { INITIAL_SWIPE_POSITION, swipePositionAfterKey, swipePositionAt } from "./imageSwipe";
 import { canComparePixels, imageBounds, paintPixelDifference, type ImageSize } from "./imagePixels";
@@ -26,17 +26,9 @@ import { useVcs } from "./store";
 import styles from "./ImageDiff.module.css";
 
 /**
- * The comparison modes the picker offers.
+ * The after revision's opacity in Onion skin when a diff opens, in percent.
  */
-const OFFERED_MODES = IMAGE_DIFF_MODES.filter((option) => option.value !== "onion");
-
-/**
- * The remembered mode, or Side by side when the picker doesn't offer it.
- */
-function initialMode(): ImageDiffMode {
-  const stored = loadDiffOptions().imageMode;
-  return OFFERED_MODES.some((option) => option.value === stored) ? stored : "sideBySide";
-}
+const INITIAL_ONION_OPACITY = 50;
 
 function frameSize(frame: ImageFrame) {
   return frame.kind === "ready" ? [frame.size] : [];
@@ -164,17 +156,35 @@ function StackedLayer({ frame, label, bounds }: { frame: ImageFrame; label: stri
 }
 
 /**
- * The frame a stacked comparison can't show, if any: a revision still loading or unreadable.
+ * The two revisions a stacked comparison (Swipe, Onion skin) lays over each other.
  */
-function unshownFrame(before: ImageFrame | undefined, after: ImageFrame | undefined) {
+interface StackedComparisonProps {
+  /**
+   * The before revision; undefined while loading.
+   */
+  before: ImageFrame | undefined;
+  /**
+   * The after revision; undefined while loading.
+   */
+  after: ImageFrame | undefined;
+  beforeLabel: string;
+  afterLabel: string;
+  /**
+   * The extent of both images, which each is placed in from the top left.
+   */
+  bounds: ImageSize;
+}
+
+/**
+ * Whether both revisions can be stacked, and otherwise the frame whose message to show
+ * instead: undefined while one is still loading, or the unreadable one.
+ */
+function stackState(before: ImageFrame | undefined, after: ImageFrame | undefined) {
   if (!before || !after) {
-    return { shown: false, frame: undefined };
+    return { ready: false, blocking: undefined };
   }
-  const failed = [before, after].find((frame) => frame.kind === "error");
-  if (failed) {
-    return { shown: false, frame: failed };
-  }
-  return { shown: true, frame: undefined };
+  const unreadable = [before, after].find((frame) => frame.kind === "error");
+  return { ready: !unreadable, blocking: unreadable };
 }
 
 /**
@@ -182,23 +192,11 @@ function unshownFrame(before: ImageFrame | undefined, after: ImageFrame | undefi
  * before revision, right of it the after one. Drag the divider, or focus it and use the
  * arrow keys, Page Up/Down, Home and End.
  */
-function SwipeComparison({
-  before,
-  after,
-  beforeLabel,
-  afterLabel,
-  bounds,
-}: {
-  before: ImageFrame | undefined;
-  after: ImageFrame | undefined;
-  beforeLabel: string;
-  afterLabel: string;
-  bounds: ImageSize;
-}) {
+function SwipeComparison({ before, after, beforeLabel, afterLabel, bounds }: StackedComparisonProps) {
   const tx = useTx();
   const divider = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState(INITIAL_SWIPE_POSITION);
-  const unshown = unshownFrame(before, after);
+  const stack = stackState(before, after);
   const moveToPointer = (event: PointerEvent<HTMLDivElement>) => {
     const plane = event.currentTarget.getBoundingClientRect();
     setPosition(swipePositionAt(event.clientX, plane.left, plane.width));
@@ -228,7 +226,7 @@ function SwipeComparison({
   const rounded = Math.round(position);
   return (
     <Pane label={beforeLabel + " ↔ " + afterLabel}>
-      {unshown.shown && before && after ? (
+      {stack.ready && before && after ? (
         <div
           className={clsx(styles.plane, styles.swipe)}
           style={{ "--swipe": position + "%" } as CSSProperties}
@@ -254,7 +252,44 @@ function SwipeComparison({
           />
         </div>
       ) : (
-        <FrameMessage frame={unshown.frame} />
+        <FrameMessage frame={stack.blocking} />
+      )}
+    </Pane>
+  );
+}
+
+/**
+ * Both revisions stacked in one pane, the after one over the before one; a slider in the
+ * pane's heading fades the after revision in and out.
+ */
+function OnionComparison({ before, after, beforeLabel, afterLabel, bounds }: StackedComparisonProps) {
+  const [opacity, setOpacity] = useState(INITIAL_ONION_OPACITY);
+  const stack = stackState(before, after);
+  return (
+    <Pane
+      label={beforeLabel + " ↔ " + afterLabel}
+      detail={
+        <Slider
+          className={styles.opacity}
+          aria-label="After opacity"
+          value={opacity}
+          min={0}
+          max={100}
+          unit="%"
+          disabled={!stack.ready}
+          onChange={setOpacity}
+        />
+      }
+    >
+      {stack.ready && before && after ? (
+        <div className={styles.plane} style={{ "--onion": opacity / 100 } as CSSProperties}>
+          <StackedLayer frame={before} label={beforeLabel} bounds={bounds} />
+          <div className={styles.onionAfter}>
+            <StackedLayer frame={after} label={afterLabel} bounds={bounds} />
+          </div>
+        </div>
+      ) : (
+        <FrameMessage frame={stack.blocking} />
       )}
     </Pane>
   );
@@ -313,7 +348,7 @@ export function ImageDiff({
   }, [request]);
   const frames = loaded?.request === request ? loaded.frames : undefined;
   const labels = sides.map((side) => tx(sideLabel(side)));
-  const [mode, setMode] = useState(initialMode);
+  const [mode, setMode] = useState(() => loadDiffOptions().imageMode);
   const [fit, setFit] = useState(true);
   const [pair, setPair] = useState("0-1");
   const pairs: readonly (readonly [number, number])[] = middle
@@ -325,7 +360,6 @@ export function ImageDiff({
     : [[0, 1]];
   const selected = pairs.find((p) => p.join("-") === pair) ?? pairs[0]!;
   const highlight = mode === "difference";
-  const stacked = mode === "swipe";
   const visible = mode === "sideBySide" ? sides.map((_, i) => i) : selected;
   const bounds = imageBounds(visible.flatMap((i) => (frames?.[i] ? frameSize(frames[i]!) : [])));
   const hasImage = frames?.some((frame) => frame.kind === "ready");
@@ -337,7 +371,7 @@ export function ImageDiff({
           className={styles.modes}
           aria-label="Comparison mode"
           value={mode}
-          options={OFFERED_MODES}
+          options={IMAGE_DIFF_MODES}
           disabled={!hasImage}
           onChange={(next) => {
             setMode(next);
@@ -379,7 +413,15 @@ export function ImageDiff({
           } as CSSProperties
         }
       >
-        {stacked ? (
+        {mode === "onion" ? (
+          <OnionComparison
+            before={frames?.[selected[0]]}
+            after={frames?.[selected[1]]}
+            beforeLabel={labels[selected[0]]!}
+            afterLabel={labels[selected[1]]!}
+            bounds={bounds}
+          />
+        ) : mode === "swipe" ? (
           <SwipeComparison
             before={frames?.[selected[0]]}
             after={frames?.[selected[1]]}

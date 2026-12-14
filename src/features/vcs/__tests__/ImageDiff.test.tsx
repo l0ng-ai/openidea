@@ -184,3 +184,19 @@ it("shows Swipe for the chosen pair of a three-way diff", async () => {
   expect(screen.getAllByRole("region")).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Compare revisions" })).toBeInTheDocument();
 });
+
+it("fades the after revision over the before one in Onion skin", async () => {
+  const size = { width: 1, height: 1 };
+  const ready: ImageFrame = { kind: "ready", image: new Image(), intrinsic: size, size };
+  vi.mocked(loadImageFrames).mockResolvedValue([ready, ready]);
+  render(<ImageDiff data={data} />);
+  await waitFor(() => expect(screen.getByRole("radio", { name: "Onion skin" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("radio", { name: "Onion skin" }));
+  const opacity = screen.getByRole("slider", { name: "After opacity" });
+  expect(opacity).toHaveValue("50");
+  const layer = screen.getByRole("img", { name: "Your version" }).parentElement!.parentElement!;
+  expect(layer.style.getPropertyValue("--onion")).toBe("0.5");
+  fireEvent.change(opacity, { target: { value: "80" } });
+  expect(layer.style.getPropertyValue("--onion")).toBe("0.8");
+  expect(screen.queryByRole("slider", { name: "Swipe divider" })).toBeNull();
+});

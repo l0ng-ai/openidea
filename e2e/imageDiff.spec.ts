@@ -342,3 +342,24 @@ test("Swipe stacks both revisions behind a divider moved by drag and keyboard", 
   await page.keyboard.press("Home");
   expect(await clip()).toBe("inset(0px 0px 0px 0%)");
 });
+
+test("Onion skin fades the after revision over the before one", async ({ workbench: page }) => {
+  await openTwoColourDiff(page);
+  await modeButton(page, "Onion skin").click();
+  const pane = page.getByRole("region", { name: "11111111 ↔ 22222222" });
+  const before = pane.getByRole("img", { name: "11111111" });
+  const after = pane.getByRole("img", { name: "22222222" });
+  const opacity = pane.getByRole("slider", { name: "After opacity" });
+  await expect(opacity).toHaveValue("50");
+  const layerOpacity = () => after.locator("..").evaluate((element) => getComputedStyle(element).opacity);
+  expect(await layerOpacity()).toBe("0.5");
+  for (const size of ["Actual Size", "Fit to Window"]) {
+    await page.getByRole("button", { name: size }).click();
+    expect(await after.boundingBox()).toEqual(await before.boundingBox());
+  }
+  await opacity.focus();
+  await page.keyboard.press("End");
+  expect(await layerOpacity()).toBe("1");
+  await page.keyboard.press("Home");
+  expect(await layerOpacity()).toBe("0");
+});

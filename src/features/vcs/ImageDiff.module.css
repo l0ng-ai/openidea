@@ -127,6 +127,15 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
+/* Onion skin: the after revision fades over the before one. */
+.onionAfter {
+  position: absolute;
+  inset: 0;
+  opacity: var(--onion);
+}
+.opacity input {
+  width: 120px;
+}
 .message {
   margin: auto;
   text-align: center;
