@@ -1213,4 +1213,25 @@ export const TOOLS_PAGES: PageSpec[] = [
       },
     ],
   },
+  {
+    id: "tools.mobilePairing",
+    title: "Mobile Pairing",
+    group: TOOLS_GROUP,
+    order: 591,
+    keywords: ["phone", "mobile", "pair", "pairing", "relay", "iroh", "qr", "ios", "android", "self-hosted"],
+    sections: [
+      {
+        title: "Pairing Relay",
+        options: [
+          {
+            kind: "text",
+            key: "mobile.relayUrls",
+            label: "Relay URLs",
+            placeholder: "https://relay.example:3340",
+            hint: "Relay servers that phones and this computer pair through, separated by commas. Defaults to the built-in relay (https://122.51.164.233); run your own relay to cut latency or when the built-in one is unreachable. The server and the phone read their own configuration. Takes effect after a restart.",
+          },
+        ],
+      },
+    ],
+  },
 ];

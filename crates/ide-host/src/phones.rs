@@ -29,6 +29,8 @@ pub struct PhoneHost {
 }
 
 pub struct HostPhones {
+    /// The user's settings (`settings.toml`), read for the pairing relays.
+    config_dir: PathBuf,
     key_file: PathBuf,
     devices_file: PathBuf,
     listener: tokio::sync::OnceCell<Listener>,
@@ -48,6 +50,7 @@ struct Serving {
 impl HostPhones {
     pub fn new(config_dir: &Path, data_dir: &Path) -> Arc<Self> {
         Arc::new(Self {
+            config_dir: config_dir.to_path_buf(),
             key_file: data_dir.join("mobile").join("endpoint.key"),
             devices_file: config_dir.join("mobile-devices.json"),
             listener: tokio::sync::OnceCell::new(),
@@ -90,10 +93,13 @@ impl HostPhones {
             .get_or_try_init(|| async {
                 // HTTPS to iroh's relays needs a process-wide crypto provider.
                 let _ = rustls::crypto::ring::default_provider().install_default();
+                let relays = ide_pair::configured_relays(
+                    &ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile.relay_urls,
+                );
                 let endpoint = if std::env::var_os(LOOPBACK_ENV).is_some() {
                     ide_pair::bind_desktop_loopback(&self.key_file).await
                 } else {
-                    ide_pair::bind_desktop(&self.key_file).await
+                    ide_pair::bind_desktop(&self.key_file, &relays).await
                 }
                 .map_err(|e| IdeError::unavailable(e.to_string()))?;
                 let store = DeviceStore::load(&self.devices_file);
