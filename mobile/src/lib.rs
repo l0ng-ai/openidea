@@ -127,8 +127,7 @@ impl Phone {
     fn relays(&self) -> Vec<iroh::RelayUrl> {
         let urls: Vec<String> =
             std::fs::read(&self.relays_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let relays = ide_pair::parse_relays(&urls.join(","));
-        if relays.is_empty() { vec![ide_pair::OPENIDEA_RELAY.parse().unwrap()] } else { relays }
+        ide_pair::configured_relays(&urls.join(","))
     }
 
     async fn endpoint(&self) -> Reply<&iroh::Endpoint> {

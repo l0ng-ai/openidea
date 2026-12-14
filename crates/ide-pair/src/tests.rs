@@ -36,6 +36,15 @@ fn parse_relays_takes_commas_and_whitespace() {
     assert_eq!(parse_relays("https://a.example https://b.example").len(), 2);
 }
 
+#[test]
+fn configured_relays_falls_back_to_builtin_when_empty_or_invalid() {
+    let builtin: RelayUrl = OPENIDEA_RELAY.parse().unwrap();
+    assert_eq!(configured_relays(""), vec![builtin.clone()]);
+    assert_eq!(configured_relays("  , not-a-url "), vec![builtin]);
+    let custom = configured_relays("https://relay.example.net");
+    assert_eq!(custom, vec!["https://relay.example.net".parse::<RelayUrl>().unwrap()]);
+}
+
 async fn endpoint(alpns: Vec<Vec<u8>>) -> Endpoint {
     bind_local(!alpns.is_empty()).await
 }

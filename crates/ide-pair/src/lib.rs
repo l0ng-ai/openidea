@@ -196,6 +196,13 @@ pub fn parse_relays(value: &str) -> Vec<RelayUrl> {
         .collect()
 }
 
+/// Parses configured relay URLs and falls back to [`OPENIDEA_RELAY`] when nothing usable is set,
+/// so desktop, `openidea-server`, and the phone app stay consistent on empty or invalid config.
+pub fn configured_relays(value: &str) -> Vec<RelayUrl> {
+    let relays = parse_relays(value);
+    if relays.is_empty() { vec![OPENIDEA_RELAY.parse().expect("OpenIDEA relay URL")] } else { relays }
+}
+
 fn pairing_relays(mode: RelayMode, configured: &[RelayUrl]) -> RelayMode {
     if mode != RelayMode::Default {
         return mode;
