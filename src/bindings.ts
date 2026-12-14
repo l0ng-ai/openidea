@@ -20086,7 +20086,7 @@ export type TextAttributesOverride_Deserialize = {
 	background?: string | null,
 	bold?: boolean | null,
 	italic?: boolean | null,
-	/**  `underline` | `wave` | `strikeout` | `none`. */
+	/**  `underline` | `boldUnderline` | `boldDotted` | `wave` | `strikeout` | `none`. */
 	effect?: string | null,
 	effectColor?: string | null,
 	/**  IDEA's `ERROR_STRIPE_COLOR`: the diff overview-lane marker of a change type. */
@@ -20099,7 +20099,7 @@ export type TextAttributesOverride_Serialize = {
 	background?: string | null,
 	bold?: boolean | null,
 	italic?: boolean | null,
-	/**  `underline` | `wave` | `strikeout` | `none`. */
+	/**  `underline` | `boldUnderline` | `boldDotted` | `wave` | `strikeout` | `none`. */
 	effect?: string | null,
 	effectColor?: string | null,
 	/**  IDEA's `ERROR_STRIPE_COLOR`: the diff overview-lane marker of a change type. */

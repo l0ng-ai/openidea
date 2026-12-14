@@ -4183,6 +4183,8 @@
   "Uncommitted changes are stashed before the update and restored afterwards.": "更新前会储藏未提交的更改，并在之后恢复。",
   "Underline": "下划线",
   "Underscored": "下划线",
+  "Bold underscored": "粗下划线",
+  "Dotted line": "点线",
   "Underwaved": "波浪线",
   "Undo": "撤消",
   "Unread": "未读",
