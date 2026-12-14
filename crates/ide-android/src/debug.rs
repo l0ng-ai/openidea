@@ -115,41 +115,45 @@ fn start_error(output: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The VMs `adb jdwp` lists right now. It keeps running and is meant to print each new VM, but
-/// piped (not a terminal) it does not print the later ones, so each call starts it afresh, reads
-/// the list it prints at once and stops it.
+/// The VMs `adb jdwp` lists right now. Most devices end it after the list; some keep it open, yet
+/// print no later VM through a pipe. So each call starts it afresh, reads the list and stops it.
 fn jdwp_snapshot(exe: &Path, serial: &str, cancel: &CancellationToken) -> IdeResult<HashSet<u32>> {
     let stream_cancel = cancel.child_token();
     let mut jdwp = process::lines(adb(exe, serial, &["jdwp"]), &stream_cancel)?;
     let mut vms = HashSet::new();
     let mut stderr = Vec::new();
     let deadline = Instant::now() + SNAPSHOT;
-    let result = loop {
+    // Whether adb ended by itself.
+    let ended = loop {
         // Lines of the list arrive together: a pause after the first one ends it.
         let wait = if vms.is_empty() { deadline.saturating_duration_since(Instant::now()) } else { LIST_PAUSE };
         match jdwp.poll(&stream_cancel, wait) {
             Ok(Poll::Line(Stream::Stdout, line)) => vms.extend(line.trim().parse::<u32>().ok()),
             Ok(Poll::Line(Stream::Stderr, line)) if !line.trim().is_empty() => stderr.push(line),
-            Ok(Poll::Timeout) => break Ok(vms),
-            Ok(Poll::Finished) => {
-                // adb ends `jdwp` at once when the device is gone.
-                let said = stderr.join("\n");
-                break Err(IdeError::unavailable(if said.is_empty() {
-                    format!("adb jdwp on {serial} stopped: is the device still connected?")
-                } else {
-                    format!("adb jdwp on {serial} stopped: {said}")
-                }));
-            }
+            Ok(Poll::Timeout) => break Ok(false),
+            Ok(Poll::Finished) => break Ok(true),
             Ok(_) => {}
             Err(e) => break Err(e),
         }
         if Instant::now() >= deadline {
-            break Ok(vms);
+            break Ok(false);
         }
     };
-    stream_cancel.cancel();
-    let _ = jdwp.poll(&stream_cancel, Duration::ZERO);
-    result
+    if !matches!(ended, Ok(true)) {
+        stream_cancel.cancel();
+        let _ = jdwp.poll(&stream_cancel, Duration::ZERO);
+        return ended.map(|_| vms);
+    }
+    if jdwp.finish(&stream_cancel)?.success() {
+        return Ok(vms);
+    }
+    // adb fails at once when the device is gone.
+    let said = stderr.join("\n");
+    Err(IdeError::unavailable(if said.is_empty() {
+        format!("adb jdwp on {serial} stopped: is the device still connected?")
+    } else {
+        format!("adb jdwp on {serial} stopped: {said}")
+    }))
 }
 
 /// Waits until `app`'s process (or process `pid`, when given) is in `adb jdwp`: its VM accepts a debugger.
@@ -164,9 +168,6 @@ fn wait_for_jdwp(
     let deadline = Instant::now() + wait;
     let mut found = pid;
     loop {
-        if cancel.is_cancelled() {
-            return Err(IdeError::cancelled());
-        }
         if pid.is_none() {
             let ps = call(exe, serial, &["shell", "ps -A -o PID,NAME 2>/dev/null || ps"], cancel)?;
             found = pid_of(&ps, app);
@@ -175,6 +176,10 @@ fn wait_for_jdwp(
             && jdwp_snapshot(exe, serial, cancel)?.contains(&p)
         {
             return Ok(p);
+        }
+        // Stop during the last list is a cancel, not a timeout.
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
         }
         if Instant::now() >= deadline {
             return Err(IdeError::new(
@@ -227,8 +232,8 @@ fn started() -> std::sync::MutexGuard<'static, Vec<(String, String, AndroidDebug
 
 /// With `activity`, starts `app` waiting for a debugger; else (`pid`, or the running process of
 /// `app`) the app already runs. Then waits for its VM in `adb jdwp` and forwards a local port to it.
-/// An app it started is force-stopped again when this fails or is cancelled. `stop_app`: the session's
-/// end force-stops the app though this didn't start it (a run started it for debugging).
+/// `stop_app`: the app was started for this session by someone else (a run). An app started for the
+/// session is force-stopped when it ends, and when this fails or is cancelled.
 #[allow(clippy::too_many_arguments)]
 pub fn start_with(
     exe: &Path,
@@ -240,6 +245,37 @@ pub fn start_with(
     wait: Duration,
     cancel: &CancellationToken,
 ) -> IdeResult<AndroidDebugTarget> {
+    let mut launched = stop_app;
+    let attached = attach(exe, serial, app, activity, pid, wait, cancel, &mut launched);
+    match attached {
+        Ok((pid, port)) => {
+            let target = AndroidDebugTarget { pid, port, launched };
+            started().push((serial.to_owned(), app.to_owned(), target.clone()));
+            Ok(target)
+        }
+        Err(e) => {
+            if launched {
+                // Left alone it would wait for a debugger forever.
+                let _ = call(exe, serial, &["shell", "am", "force-stop", &shell_arg(app)], &CancellationToken::new());
+            }
+            Err(e)
+        }
+    }
+}
+
+/// The steps of [`start_with`]: the process and the port forwarded to it. Sets `launched` once it
+/// may have started the app.
+#[allow(clippy::too_many_arguments)]
+fn attach(
+    exe: &Path,
+    serial: &str,
+    app: &str,
+    activity: Option<&str>,
+    pid: Option<u32>,
+    wait: Duration,
+    cancel: &CancellationToken,
+    launched: &mut bool,
+) -> IdeResult<(u32, u16)> {
     check_debuggable(exe, serial, app, cancel)?;
     let quoted_app = shell_arg(app);
     if let Some(activity) = activity {
@@ -248,6 +284,7 @@ pub fn start_with(
         }
         let component = format!("{app}/{activity}");
         let quoted_component = shell_arg(&component);
+        *launched = true;
         // -S stops a running instance first, so the process found next is the one waiting for us.
         let out = call(exe, serial, &["shell", "am", "start", "-D", "-S", "-n", &quoted_component], cancel)?;
         if let Some(e) = start_error(&out) {
@@ -256,24 +293,13 @@ pub fn start_with(
     }
     // A started app is a new process: a pid from before names the one -S stopped.
     let pid = if activity.is_some() { None } else { pid };
-    let attached = wait_for_jdwp(exe, serial, app, pid, wait, cancel).and_then(|pid| {
-        let port = forward(exe, serial, pid, cancel)?;
-        Ok(AndroidDebugTarget { pid, port, launched: activity.is_some() || stop_app })
-    });
-    match &attached {
-        Ok(target) => started().push((serial.to_owned(), app.to_owned(), target.clone())),
-        Err(_) if activity.is_some() => {
-            // Left alone it would wait for a debugger forever.
-            let _ = call(exe, serial, &["shell", "am", "force-stop", &quoted_app], &CancellationToken::new());
-        }
-        Err(_) => {}
-    }
-    attached
+    let pid = wait_for_jdwp(exe, serial, app, pid, wait, cancel)?;
+    Ok((pid, forward(exe, serial, pid, cancel)?))
 }
 
 /// Undoes what [`start_with`] set up for `app` on `serial` at `port`: removes the forward and,
 /// when it started the app, force-stops it. Anything it didn't set up is left alone. A device that
-/// is gone took its forwards with it, so failures are ignored.
+/// is gone took its forwards with it, so failures are ignored; a failed removal is tried once more.
 pub fn stop_with(exe: &Path, serial: &str, app: &str, port: u16) {
     let target = {
         let mut started = started();
@@ -284,10 +310,14 @@ pub fn stop_with(exe: &Path, serial: &str, app: &str, port: u16) {
     };
     let cancel = CancellationToken::new();
     let port = format!("tcp:{}", target.port);
-    let _ = call(exe, serial, &["forward", "--remove", &port], &cancel);
+    let remove = || call(exe, serial, &["forward", "--remove", &port], &cancel);
+    let removed = remove();
     if target.launched {
         let quoted_app = shell_arg(app);
         let _ = call(exe, serial, &["shell", "am", "force-stop", &quoted_app], &cancel);
+    }
+    if removed.is_err() {
+        let _ = remove();
     }
 }
 
@@ -519,7 +549,9 @@ esac"#;
             std::fs::write(f.dir.path().join("state.gone"), "").unwrap();
             let before = f.calls().len();
             stop_with(&f.exe, SERIAL, APP, t.port);
-            assert_eq!(f.calls().len() - before, 2, "forward --remove and force-stop were tried: {:?}", f.calls());
+            let calls = f.calls().split_off(before);
+            assert_eq!(calls.iter().filter(|c| c.contains("--remove")).count(), 2, "tried once more: {calls:?}");
+            assert_eq!(calls.iter().filter(|c| c.contains("force-stop")).count(), 1, "{calls:?}");
         }
 
         #[test]
@@ -539,6 +571,71 @@ esac"#;
             assert_eq!(e.kind, ide_core::error::ErrorKind::Cancelled);
             assert!(started.elapsed() < Duration::from_secs(10), "not the 30 s of adb jdwp: {:?}", started.elapsed());
             assert!(f.calls().contains(&format!("-s {SERIAL} shell am force-stop {APP}")));
+        }
+
+        const JDWP: &str = "jdwp) echo 1000; [ -f \"$STATE.started\" ] && echo 4242; sleep 30;;";
+
+        /// Waits for an app that runs already, with or without `stop_app`.
+        fn wait_for_running(f: &Fake, stop_app: bool, cancel: &CancellationToken) -> IdeResult<AndroidDebugTarget> {
+            start_with(&f.exe, SERIAL, APP, None, None, stop_app, Duration::from_secs(1), cancel)
+        }
+
+        /// `HAPPY` with the app running from the start and `jdwp` answering with `script`.
+        fn running_with_jdwp(script: &str) -> String {
+            HAPPY.replace(JDWP, &format!("jdwp) {script};;")).replace("[ -f \"$STATE.started\" ] && ", "")
+        }
+
+        #[test]
+        fn a_jdwp_list_that_ends_normally_is_used() {
+            let f = fake(&running_with_jdwp("echo 1000; echo 4242"));
+            assert_eq!(wait_for_running(&f, false, &CancellationToken::new()).unwrap().pid, 4242);
+            drop(f);
+            // Empty at first: the app's VM is in the next list.
+            let f =
+                fake(&running_with_jdwp("if [ -f \"$STATE.asked\" ]; then echo 4242; else touch \"$STATE.asked\"; fi"));
+            assert_eq!(f.start(None, None, &CancellationToken::new()).unwrap().pid, 4242);
+        }
+
+        #[test]
+        fn a_jdwp_list_that_ends_with_a_failure_is_an_error() {
+            let f = fake(&running_with_jdwp("echo 4242; echo 'adb: device offline' >&2; exit 1"));
+            let e = wait_for_running(&f, false, &CancellationToken::new()).unwrap_err();
+            assert!(e.message.contains("stopped: adb: device offline"), "{}", e.message);
+        }
+
+        #[test]
+        fn a_run_started_app_is_stopped_when_attaching_fails_and_any_other_left_running() {
+            let happy = running_with_jdwp("echo 4242");
+            let scenarios = [
+                ("timeout", running_with_jdwp("echo 1000")),
+                ("forward", happy.replace("echo 38211", "echo 'cannot forward' >&2; exit 1")),
+                ("not debuggable", happy.replace("DEBUGGABLE ", "")),
+            ];
+            for (name, scenario) in scenarios {
+                for stop_app in [true, false] {
+                    let f = fake(&scenario);
+                    wait_for_running(&f, stop_app, &CancellationToken::new()).unwrap_err();
+                    let stopped = f.calls().contains(&format!("-s {SERIAL} shell am force-stop {APP}"));
+                    assert_eq!(stopped, stop_app, "{name}: {:?}", f.calls());
+                }
+            }
+        }
+
+        #[test]
+        fn stop_while_waiting_stops_a_run_started_app_and_leaves_any_other_running() {
+            for stop_app in [true, false] {
+                let f = fake(&running_with_jdwp("sleep 30"));
+                let cancel = CancellationToken::new();
+                let c = cancel.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    c.cancel();
+                });
+                let e = wait_for_running(&f, stop_app, &cancel).unwrap_err();
+                assert_eq!(e.kind, ide_core::error::ErrorKind::Cancelled);
+                let stopped = f.calls().contains(&format!("-s {SERIAL} shell am force-stop {APP}"));
+                assert_eq!(stopped, stop_app, "{:?}", f.calls());
+            }
         }
 
         #[test]
