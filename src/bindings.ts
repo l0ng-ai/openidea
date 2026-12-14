@@ -18142,6 +18142,23 @@ export type SbtProject = {
 	root: boolean,
 	/**  The external libraries of the last sbt sync; empty until one ran with dependencies. */
 	dependencies?: SbtDependency[],
+	/**  The project's test tasks, or null before a sync reported them. */
+	testTasks?: SbtTestTask[] | null,
+};
+
+/**  A test task of a project, as its last sync reported it. */
+export type SbtTestTask = {
+	/**
+	 *  The task path scoped with the configuration that runs the tests (`Test/testOnly`,
+	 *  `MyIT/testOnly` for a custom configuration); run as `<project id>/<path>`,
+	 *  `core/Test/testOnly`.
+	 */
+	path: string,
+	/**
+	 *  The source folders of the configuration holding the tests, relative to the opened
+	 *  project root; empty when the sync did not report the configuration.
+	 */
+	sourceFolders: string[],
 };
 
 /**  Progress of `scaffold_create`. */
