@@ -490,9 +490,9 @@ fn watch_args(serial: &str, app_id: &str, polls: u32) -> Vec<String> {
     let script = format!(
         "pid=$(pidof {app}); tries=0; \
          while [ -z \"$pid\" ] && [ $tries -lt {polls} ]; do sleep 0.2; pid=$(pidof {app}); tries=$((tries + 1)); done; \
-         if [ -z \"$pid\" ]; then echo '{app_id} is not running'; exit 0; fi; \
-         echo \"Connected to process $pid ({app_id})\"; \
-         while pidof {app} >/dev/null 2>&1; do sleep 1; done; echo '{app_id} has ended'"
+         if [ -z \"$pid\" ]; then echo {app} is not running; exit 0; fi; \
+         echo \"Connected to process $pid (\"{app}\")\"; \
+         while pidof {app} >/dev/null 2>&1; do sleep 1; done; echo {app} has ended"
     );
     vec!["-s".to_owned(), serial.to_owned(), "shell".to_owned(), script]
 }

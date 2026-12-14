@@ -6,15 +6,17 @@ import { registerAction } from "@/platform/actions";
 import { registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import { projectHasFiles } from "@/workbench/toolwindows/availability";
 import { lazyComponent } from "@/ui";
+import { withMine } from "./query";
 import { resetLogcat, useLogcat } from "./store";
 
 /**
- * Shows device `serial`'s log: what an Android App run offers after starting the app
- * (`arg`: `{ serial }`). The query stays as it is: Logcat has no `package:` filter yet.
+ * Shows device `serial`'s log filtered to the project's app (`package:mine`): what an Android
+ * App run offers after starting the app (`arg`: `{ serial }`).
  */
 export function showAppLog(arg: unknown) {
   const serial = (arg as { serial?: unknown } | null)?.serial;
-  if (typeof serial === "string" && serial) useLogcat.setState({ serial });
+  const query = withMine(useLogcat.getState().query);
+  useLogcat.setState(typeof serial === "string" && serial ? { serial, query } : { query });
   toolWindowService().show("logcat", true);
 }
 
