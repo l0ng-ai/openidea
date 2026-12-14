@@ -6793,5 +6793,14 @@
   "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json is not a valid package manifest",
   "This is not a Unity project": "This is not a Unity project",
   "Save Packages/manifest.json first, then try again.": "Save Packages/manifest.json first, then try again.",
-  "Refresh Comparison": "Refresh Comparison"
+  "Refresh Comparison": "Refresh Comparison",
+  "Optimize Prompt": "Optimize Prompt",
+  "Undo Prompt Optimization": "Undo Prompt Optimization",
+  "Prompt not replaced": "Prompt not replaced",
+  "Couldn't optimize the prompt": "Couldn't optimize the prompt",
+  "The prompt is too long to optimize": "The prompt is too long to optimize",
+  "Shorten it to {0} characters and try again.": "Shorten it to {0} characters and try again.",
+  "The prompt changed while it was being optimized.": "The prompt changed while it was being optimized.",
+  "The agent did not reply with an optimized prompt": "The agent did not reply with an optimized prompt",
+  "Has the coding agent rewrite the prompt in the message box so it is clearer and more actionable, without changing what it asks for.": "Has the coding agent rewrite the prompt in the message box so it is clearer and more actionable, without changing what it asks for."
 }

@@ -128,6 +128,7 @@ import { age, branchLabel } from "./model";
 import { ImagePreview } from "./ImagePreview";
 import { imageSrc } from "./imageActions";
 import { useAgentSettings } from "@/platform/agentSettings";
+import { clearOptimization, undoOptimization, useLastOptimization } from "./optimizePrompt";
 import styles from "./Composer.module.css";
 import { isImeKey } from "@/platform/ime";
 import { ipcPath } from "@/platform/paths";
@@ -1723,6 +1724,12 @@ export function Composer(props: ComposerProps) {
   // Edit › Start Dictation, when this system has one (macOS Dictation, Windows voice typing).
   const dictation = getAction(DICTATION);
   const canDictate = settings.dictationButton && !!dictation && isActionEnabled(dictation);
+  // The last rewrite of this draft stays undoable until the text is edited again.
+  const optimization = useLastOptimization(id);
+  const canUndoOptimize = optimization !== null && text === optimization.after;
+  useEffect(() => {
+    if (optimization && text !== optimization.after) clearOptimization(id);
+  }, [optimization, text, id]);
   const ownAddAnchor = useRef<HTMLButtonElement>(null);
   const addAnchor = props.addContextRef ?? ownAddAnchor;
   const insertMention = () => {
@@ -2137,6 +2144,23 @@ export function Composer(props: ComposerProps) {
         </div>
         <div className={styles.actions}>
           <span className={styles.spacer} />
+          <IconButton
+            icon={canUndoOptimize ? "undo" : "optimize-prompt"}
+            title={canUndoOptimize ? "Undo Prompt Optimization" : "Optimize Prompt"}
+            className={styles.composerButton}
+            disabled={props.readOnly || !text.trim()}
+            action={canUndoOptimize ? undefined : "agents.optimizePrompt"}
+            actionArg={id}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={
+              canUndoOptimize
+                ? () => {
+                    undoOptimization(id);
+                    viewRef.current?.focus();
+                  }
+                : undefined
+            }
+          />
           {props.actions}
         </div>
       </div>
