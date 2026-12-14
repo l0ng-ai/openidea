@@ -393,6 +393,12 @@ fn inputs_hash(
     let mut settings = Vec::new();
     let mut configs = BTreeSet::new();
     let args = sync_maven_options(maven_options);
+    let inherited = |key: &str| env.get(key).cloned().or_else(|| std::env::var(key).ok());
+    // The `mvn` script reads more arguments, files among them, from `MAVEN_ARGS`.
+    if inherited("MAVEN_ARGS").is_some_and(|args| !args.trim().is_empty()) {
+        return None;
+    }
+    let java_home = inherited("JAVA_HOME");
     for top in projects.iter().filter(|p| !p.aggregated) {
         let cwd = root.join(&top.dir);
         // `.mvn/maven.config` can name more files Maven reads: reuse only a sync whose
@@ -405,13 +411,15 @@ fn inputs_hash(
         }
         let program = process::program_path(maven_command.as_deref().unwrap_or(&top.command), env, &cwd);
         crate::compile::fingerprint::maven_config_files(root, &program, &args, &cwd, &mut files);
+        // An updated JDK in the same folder can switch `<jdk>` profiles of a minor version.
+        crate::compile::fingerprint::java_files(java_home.as_deref(), env, &cwd, &mut files);
         settings.extend(settings_args(&args).map(|file| cwd.join(file)));
     }
     files.extend(maven::user_settings_file(root, maven_settings));
     settings.extend(maven::user_settings_file(root, maven_settings));
     files.extend(dirs::home_dir().map(|home| home.join(".m2").join("toolchains.xml")));
     for key in ["MAVEN_HOME", "M2_HOME"] {
-        if let Some(home) = env.get(key).cloned().or_else(|| std::env::var(key).ok()) {
+        if let Some(home) = inherited(key) {
             files.extend(["settings.xml", "toolchains.xml"].map(|file| Path::new(&home).join("conf").join(file)));
         }
     }
@@ -526,8 +534,10 @@ fn activates_by_condition(file: &Path) -> bool {
 fn resolves_snapshot(dependencies: &[MavenDependency], reactor: &HashSet<String>) -> bool {
     dependencies.iter().any(|d| {
         let version = d.version.as_deref().unwrap_or_default();
-        (version.ends_with("-SNAPSHOT") && !reactor.contains(&format!("{}:{}:{version}", d.group_id, d.artifact_id)))
-            || resolves_snapshot(&d.children, reactor)
+        d.resolved()
+            && ((version.ends_with("-SNAPSHOT")
+                && !reactor.contains(&format!("{}:{}:{version}", d.group_id, d.artifact_id)))
+                || resolves_snapshot(&d.children, reactor))
     })
 }
 
@@ -578,8 +588,13 @@ pub fn confirm_layout_only_edit(
     if !model.layout_only_edit || !maven_sync_inputs_unchanged(root, model, options, cancel) {
         return;
     }
+    // The cache the model was judged by, not one another sync wrote since.
     let Some(cache) = read_cache::<MavenCache>(cache_dir, MAVEN_CACHE) else { return };
-    if cache.inputs.is_some() && cache.inputs == model.sync_inputs {
+    if model.synced_at == Some(cache.at_ms)
+        && cache.inputs.is_some()
+        && cache.inputs == model.sync_inputs
+        && poms_unchanged(&maven::build_files(root, model), &cache.pom_hashes)
+    {
         model.stale = false;
         merge_cache(model, &cache);
     }
@@ -1558,6 +1573,42 @@ printf '@openidea-model\t%s\n' '{app}'
     }
 
     #[test]
+    fn inputs_follow_maven_args_and_the_jdk_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("pom.xml"), "<project><groupId>g</groupId><artifactId>a</artifactId></project>")
+            .unwrap();
+        let jdk = tmp.path().join("jdk");
+        std::fs::create_dir_all(&jdk).unwrap();
+        std::fs::write(jdk.join("release"), "JAVA_VERSION=\"21.0.1\"").unwrap();
+        let model = maven::load_with_repo(&root, None);
+        let mut options = SyncOptions::default();
+        options.env.insert("JAVA_HOME".into(), jdk.to_string_lossy().into_owned());
+        let inputs = |options: &SyncOptions| inputs_hash(&root, &model.projects, options, &CancellationToken::new());
+        let before = inputs(&options);
+        assert!(before.is_some());
+        std::fs::write(jdk.join("release"), "JAVA_VERSION=\"21.0.2\"").unwrap();
+        assert_ne!(inputs(&options), before, "a JDK updated in place");
+        options.env.insert("MAVEN_ARGS".into(), "-s /work/custom.xml".into());
+        assert_eq!(inputs(&options), None, "MAVEN_ARGS may name a settings file");
+    }
+
+    #[test]
+    fn an_omitted_snapshot_is_not_resolved() {
+        let dep = |version: &str, omitted: bool| MavenDependency {
+            group_id: "g".into(),
+            artifact_id: "lib".into(),
+            version: Some(version.into()),
+            omitted: omitted.then_some(maven::Omission::Conflict),
+            ..Default::default()
+        };
+        let reactor = HashSet::new();
+        assert!(!resolves_snapshot(&[dep("2", false), dep("1-SNAPSHOT", true)], &reactor));
+        assert!(resolves_snapshot(&[dep("1-SNAPSHOT", false)], &reactor));
+    }
+
+    #[test]
     fn a_pom_that_does_not_parse_matches_only_its_bytes() {
         let tmp = tempfile::tempdir().unwrap();
         let pom = tmp.path().join("pom.xml");
@@ -1679,6 +1730,13 @@ printf '@openidea-model\t%s\n' '{app}'
         script(tree, 0);
         sync(&plain);
         assert!(!stale(&note));
+        // Another sync writes its cache between judging the edit and confirming it.
+        sync(&plain);
+        let mut maven = load(&note);
+        assert!(maven.layout_only_edit);
+        sync(&note);
+        confirm_layout_only_edit(&root, &cache_dir, &mut maven, &options, &cancel);
+        assert!(maven.stale && maven.projects[0].dependencies.is_empty());
     }
 
     #[test]

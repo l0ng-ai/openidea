@@ -55,7 +55,7 @@ pub struct MavenModel {
     #[specta(skip)]
     pub sync_inputs: Option<String>,
     /// The build files changed since the last sync only where Maven reads nothing
-    /// ([`pom_fingerprint`]): still `stale` until [`crate::maven_sync_inputs_unchanged`] confirms
+    /// ([`pom_fingerprint`]): still `stale` until [`crate::confirm_layout_only_edit`] confirms
     /// every other input of that sync.
     #[serde(skip)]
     #[specta(skip)]

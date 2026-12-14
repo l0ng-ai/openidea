@@ -124,6 +124,31 @@ pub(crate) fn maven_config_files(root: &Path, program: &Path, args: &[String], c
     }
 }
 
+/// The JDK files a Maven run reads: under `java_home`, else of the `java` on the path of `env` in `cwd`.
+pub(crate) fn java_files(
+    java_home: Option<&str>,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    inputs: &mut Vec<PathBuf>,
+) {
+    if let Some(home) = java_home {
+        inputs.extend([
+            Path::new(home).join("release"),
+            Path::new(home).join("lib/modules"),
+            Path::new(home).join("lib/tools.jar"),
+            Path::new(home).join(if cfg!(windows) { "bin/java.exe" } else { "bin/java" }),
+        ]);
+        return;
+    }
+    let java = process::program_path(if cfg!(windows) { "java.exe" } else { "java" }, env, cwd);
+    inputs.push(java.clone());
+    if let Ok(java) = dunce::canonicalize(java)
+        && let Some(home) = java.parent().and_then(Path::parent)
+    {
+        inputs.push(home.join("release"));
+    }
+}
+
 fn collect(
     root: &Path,
     projects: &[&maven::MavenProject],
@@ -149,13 +174,7 @@ fn collect(
         let program = process::program_path(&step.program, &step.env, &step.cwd);
         maven_config_files(root, &program, &step.args, &step.cwd, &mut inputs);
         if !environment.contains_key("JAVA_HOME") {
-            let java = process::program_path(if cfg!(windows) { "java.exe" } else { "java" }, &step.env, &step.cwd);
-            inputs.push(java.clone());
-            if let Ok(java) = dunce::canonicalize(java)
-                && let Some(home) = java.parent().and_then(Path::parent)
-            {
-                inputs.push(home.join("release"));
-            }
+            java_files(None, &step.env, &step.cwd, &mut inputs);
         }
     }
     if let Some(home) = dirs::home_dir() {
@@ -167,12 +186,7 @@ fn collect(
         }
     }
     if let Some(home) = environment.get("JAVA_HOME") {
-        inputs.extend([
-            Path::new(home).join("release"),
-            Path::new(home).join("lib/modules"),
-            Path::new(home).join("lib/tools.jar"),
-            Path::new(home).join(if cfg!(windows) { "bin/java.exe" } else { "bin/java" }),
-        ]);
+        java_files(Some(home), &BTreeMap::new(), root, &mut inputs);
     }
     let steps = plan
         .steps
