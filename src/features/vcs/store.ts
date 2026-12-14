@@ -444,6 +444,12 @@ async function runScheduled(): Promise<void> {
  * that await it read the state their operation produced.
  */
 export function refreshNow(): Promise<void> {
+  // A file confirmation can request status immediately after an operation queued a refresh.
+  // Consume that timer and its watcher paths in the same full read.
+  if (timer !== undefined && frozen === 0) {
+    pendingFull = pendingRefs = true;
+    return runScheduled();
+  }
   return refreshStatus(true);
 }
 

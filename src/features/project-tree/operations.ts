@@ -26,7 +26,7 @@ import { javaPackageAt, pastedJavaClass, withJavaPackage } from "./javaPaste";
 import { currentRoots } from "@/platform/projectRoots";
 import { notifyFileOperation } from "@/platform/fileOps";
 import { ipcPath } from "@/platform/paths";
-import { IpcError, isCancelled, isTauri } from "@/platform/ipc";
+import { IpcError, isCancelled } from "@/platform/ipc";
 import { MEMBER_PREFIX, type ProjectNode } from "./model";
 import {
   isInside,
@@ -630,11 +630,8 @@ export function copySelection(cut: boolean) {
   setClipboard({ paths, cut, remote, osWrite });
 }
 
-/** Files or an image on the OS clipboard, cached: `canPaste` runs while a menu renders. */
-let osHasFiles = false;
-let osHasImage = false;
-/** The clipboard holds Java code, which Paste turns into a file. */
-let osHasJava = false;
+/** Paste availability is cached while menus render. Only Paste parses text as Java. */
+let osCanPaste = false;
 
 let refreshing: Promise<void> | null = null;
 
@@ -643,7 +640,7 @@ let refreshing: Promise<void> | null = null;
  * while a refresh is still reading (restoring a window fires several) joins that refresh.
  */
 export function refreshOsClipboard(): Promise<void> {
-  refreshing ??= readOsClipboard()
+  refreshing ??= readOsClipboard("focus")
     .then(() => undefined)
     // A busy clipboard is not evidence that the user's copy has changed.
     .catch(() => undefined)
@@ -653,18 +650,22 @@ export function refreshOsClipboard(): Promise<void> {
   return refreshing;
 }
 
-async function readOsClipboard(): Promise<string[] | null> {
+async function readOsClipboard(reason: "focus" | "paste"): Promise<string[] | null> {
   const { clipboard } = get();
   const handedOff = await clipboard?.osWrite;
-  const [external, image] = await Promise.all([osClipboard().files(), osClipboard().hasImage()]);
+  // Requesting data can block on another app. Focus needs only the advertised
+  // types unless we must compare file URLs with a successful Copy/Cut.
+  const os = osClipboard();
+  const needPaths = reason === "paste" || handedOff;
+  const [external, files, image, text] = await Promise.all([
+    needPaths ? os.files() : [],
+    !needPaths && os.hasFiles(),
+    os.hasImage(),
+    os.hasText(),
+  ]);
   // A newer Copy/Cut owns the state if this read (or its hand-off) was delayed.
   if (get().clipboard !== clipboard) return null;
-  osHasFiles = external.length > 0;
-  osHasImage = image;
-  // Only the desktop app reads the text without asking; in a browser Paste still tries. Checked on
-  // every window focus, so a huge clipboard is not parsed for the menu item.
-  const text = !osHasFiles && !image && isTauri() ? await readClipboardPlainText().catch(() => "") : "";
-  osHasJava = text.length <= 1_000_000 && !!pastedJavaClass(text);
+  osCanPaste = external.length > 0 || files || image || text;
   // Our remote text write removes file URLs, so any files were copied later.
   // A failed write leaves ownership uncertain; retain the remote copy then.
   if (handedOff && (clipboard?.remote ? external.length > 0 : !sameFiles(external, clipboard?.paths)))
@@ -673,7 +674,7 @@ async function readOsClipboard(): Promise<string[] | null> {
 }
 
 export function canPaste(): boolean {
-  return !!get().clipboard?.paths.length || osHasFiles || osHasImage || osHasJava;
+  return !!get().clipboard?.paths.length || osCanPaste;
 }
 
 /**
@@ -685,7 +686,7 @@ export async function paste(target = targetFolder()) {
   if (!target || isReadOnlyPath(target)) return;
   let external: string[] = [];
   try {
-    const files = await readOsClipboard();
+    const files = await readOsClipboard("paste");
     if (files === null) return;
     external = files;
   } catch (e) {
@@ -722,7 +723,9 @@ export async function paste(target = targetFolder()) {
  * name. False when the clipboard holds no Java type.
  */
 async function pasteJavaCode(target: string): Promise<boolean> {
-  const text = (await readClipboardPlainText().catch(() => "")).replace(/\r\n?/g, "\n");
+  const raw = await readClipboardPlainText().catch(() => "");
+  if (raw.length > 1_000_000) return false;
+  const text = raw.replace(/\r\n?/g, "\n");
   const className = pastedJavaClass(text);
   if (!className) return false;
   const name = `${className}.java`;
@@ -795,7 +798,6 @@ async function pasteImage(target: string): Promise<boolean> {
 
 /** Pasting from Explorer copies, whatever the source: never a move or a refactoring. */
 async function pasteFromOsClipboard(paths: string[], target: string) {
-  osHasFiles = true;
   await transfer(paths, target, "copy", undefined, "local");
 }
 

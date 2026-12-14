@@ -684,12 +684,13 @@ describe("ProjectView", () => {
     }
   });
 
-  it("clears cut dimming and disables Paste on focus after the OS clipboard becomes text", async () => {
+  it("clears cut dimming and keeps Paste enabled for text on focus", async () => {
     dispatchViaKeymap();
     let files: string[] = [];
     setOsClipboardForTests({
       files: async () => files,
       hasFiles: async () => files.length > 0,
+      hasText: async () => files.length === 0,
       setFiles: async (paths) => {
         files = paths;
         return true;
@@ -710,7 +711,7 @@ describe("ProjectView", () => {
       fireEvent.focus(window);
       await waitFor(() => expect(content.className).not.toMatch(/cut/));
       expect(useProjectTree.getState().clipboard).toBeNull();
-      expect(canPaste()).toBe(false);
+      expect(canPaste()).toBe(true);
       fireEvent.keyDown(tree, { key: "v", code: "KeyV", metaKey: true });
       expect(screen.queryByRole("dialog", { name: "Copy" })).toBeNull();
       expect(screen.queryByRole("dialog", { name: "Move" })).toBeNull();

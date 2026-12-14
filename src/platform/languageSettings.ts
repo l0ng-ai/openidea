@@ -3,7 +3,7 @@
  * shape, defaults and normalisation (mirrors `ide-core::settings`).
  */
 import { useMemo } from "react";
-import type { MarkdownPreviewLayout, MarkdownSoftLineBreaks, MdxExecutionPolicy } from "@/bindings";
+import type { MarkdownPreviewLayout, MarkdownSoftLineBreaks, MdxExecutionPolicy, PhpFormatterChoice } from "@/bindings";
 import { useProject } from "./project";
 
 export interface GoBuildTags {
@@ -76,6 +76,9 @@ const DEFAULT_RUFF_FORMATTER: LanguagesValid["ruff"] = {
   ...DEFAULT_PYTHON_FORMATTER,
   fixOnSave: false,
 };
+
+/** What Reformat Code formats PHP files with (Settings › PHP › Reformat with). */
+const PHP_FORMATTERS: readonly PhpFormatterChoice[] = ["auto", "phpCsFixer", "pint", "languageServer"];
 
 /** `languages.php.languageLevel` values, newest first; `""` = Auto (from `composer.json`). */
 export const PHP_LANGUAGE_LEVELS = [
@@ -218,6 +221,8 @@ export interface LanguagesValid {
     includePaths: string[];
     stubs: string[];
     phpstanConfig: string;
+    pintConfig: string;
+    formatter: PhpFormatterChoice;
   };
   rust: {
     toolchain: string;
@@ -362,7 +367,16 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   android: { sdk: "", buildVariants: {} },
   unity: { refreshOnSave: true },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
-  php: { runTarget: "", interpreter: "", languageLevel: "", includePaths: [], stubs: [], phpstanConfig: "" },
+  php: {
+    runTarget: "",
+    interpreter: "",
+    languageLevel: "",
+    includePaths: [],
+    stubs: [],
+    phpstanConfig: "",
+    pintConfig: "",
+    formatter: "auto",
+  },
   rust: { toolchain: "", stdlib: "", checkOnSave: true, checkOnTheFly: false, checkCommand: "check", rustfmtArgs: "" },
   go: {
     goroot: "",
@@ -588,6 +602,8 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       includePaths: strings(php.includePaths),
       stubs: strings(php.stubs),
       phpstanConfig: text(php.phpstanConfig, d.php.phpstanConfig),
+      pintConfig: text(php.pintConfig, d.php.pintConfig),
+      formatter: oneOf(php.formatter, PHP_FORMATTERS, d.php.formatter),
     },
     rust: {
       toolchain: text(rust.toolchain, d.rust.toolchain),

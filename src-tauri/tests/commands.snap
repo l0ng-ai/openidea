@@ -169,6 +169,7 @@ clear_caches                                 always             desktop      bin
 clipboard_file_list                          always             desktop      bindings async
 clipboard_has_files                          always             desktop      bindings sync
 clipboard_has_image                          always             desktop      bindings sync
+clipboard_has_text                           always             desktop      bindings async
 clipboard_image                              always             desktop      bindings async
 clipboard_set_file_list                      always             desktop      bindings async
 clipboard_text                               always             desktop      bindings async
@@ -392,6 +393,7 @@ fs_create_dir                                always             project_host bin
 fs_create_file                               always             project_host bindings sync
 fs_create_file_bytes                         always             project_host bindings async
 fs_delete                                    always             project_host bindings async
+fs_delete_many                               always             project_host bindings async
 fs_delete_with_undo                          always             project_host bindings async
 fs_entry_kind                                always             project_host bindings async
 fs_has_trash                                 always             project_host bindings sync

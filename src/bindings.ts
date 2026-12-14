@@ -534,6 +534,8 @@ export const commands = {
 	 *  enabled state.
 	 */
 	clipboardHasImage: () => __TAURI_INVOKE<boolean>("clipboard_has_image"),
+	/**  Whether the clipboard offers plain text, without requesting its contents on focus. */
+	clipboardHasText: () => typedError<boolean, IdeError>(__TAURI_INVOKE("clipboard_has_text")),
 	/**
 	 *  The clipboard's image as a PNG data URL: for a paste whose event carried no files
 	 *  (WebKitGTK leaves `clipboardData` empty for a raw image, a screenshot), and for
@@ -1049,6 +1051,11 @@ export const commands = {
 	 *  off the main thread.
 	 */
 	fsDelete: (path: string, permanently: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("fs_delete", { path, permanently })),
+	/**
+	 *  Deletes in selection order. Each attempted path returns null on success or its own error.
+	 *  Cancellation leaves the unattempted suffix out of the reply.
+	 */
+	fsDeleteMany: (paths: string[], permanently: boolean, request: RequestId) => typedError<(IdeError | null)[], IdeError>(__TAURI_INVOKE("fs_delete_many", { paths, permanently, request })),
 	/**
 	 *  Moves an item to the Trash (`permanently`: deletes it) and returns the snapshot for Project
 	 *  View Undo.
@@ -13712,7 +13719,7 @@ export type LanguagesSettings_Deserialize = {
 	pluginFormatters?: { [key in string]: string },
 	python?: PythonSettings,
 	node?: NodeSettings,
-	php?: PhpSettings,
+	php?: PhpSettings_Deserialize,
 	rust?: RustSettings,
 	go?: GoSettings,
 	typescript?: TypeScriptSettings_Deserialize,
@@ -13739,7 +13746,7 @@ export type LanguagesSettings_Serialize = {
 	pluginFormatters: { [key in string]: string },
 	python: PythonSettings,
 	node: NodeSettings,
-	php: PhpSettings,
+	php: PhpSettings_Serialize,
 	rust: RustSettings,
 	go: GoSettings,
 	typescript: TypeScriptSettings_Serialize,
@@ -15627,6 +15634,12 @@ export type PendingLimitRemoval = {
 	memory: boolean,
 };
 
+/**
+ *  The formatter of PHP files. `Auto`: PHP-CS-Fixer when the project has its configuration, else
+ *  Laravel Pint when it has `pint.json`, else the language server.
+ */
+export type PhpFormatterChoice = "auto" | "phpCsFixer" | "pint" | "languageServer";
+
 /**  A PHP version and where it comes from. */
 export type PhpLanguageLevel = {
 	/**  `X.Y.Z`. */
@@ -15658,7 +15671,9 @@ export type PhpLevelSource =
 /**  The lowest version `require.php` of `composer.json` allows. */
 "require";
 
-export type PhpSettings = {
+export type PhpSettings = PhpSettings_Serialize | PhpSettings_Deserialize;
+
+export type PhpSettings_Deserialize = {
 	/**  `php` CLI executable; empty = the one on `PATH`. */
 	interpreter?: string,
 	/**  Run PHP/Composer or Node/package-manager commands in this target; empty = project default, `local` = local. */
@@ -15684,6 +15699,48 @@ export type PhpSettings = {
 	 *  `~/`, or relative to the project.
 	 */
 	phpstanConfig?: string,
+	/**
+	 *  Laravel Pint configuration file for Reformat Code; empty = the `pint.json` beside the
+	 *  `vendor` folder of `vendor/bin/pint`. Absolute, `~/`, or relative to the project.
+	 */
+	pintConfig?: string,
+	/**  What Reformat Code formats PHP files with. */
+	formatter?: PhpFormatterChoice,
+};
+
+export type PhpSettings_Serialize = {
+	/**  `php` CLI executable; empty = the one on `PATH`. */
+	interpreter: string,
+	/**  Run PHP/Composer or Node/package-manager commands in this target; empty = project default, `local` = local. */
+	runTarget: string,
+	/**
+	 *  PHP version the language server checks the code against (`7.4`); empty = from
+	 *  `composer.json` (`config.platform.php`, else the lowest version `require.php` allows).
+	 */
+	languageLevel: string,
+	/**
+	 *  Folders outside the project whose code the language server indexes too (a platform a
+	 *  module extends); absolute, `~/`, or relative to the project.
+	 */
+	includePaths: string[],
+	/**
+	 *  Intelephense stub sets loaded on top of its defaults and the `ext-*` entries of
+	 *  `composer.json` (`wordpress`).
+	 */
+	stubs: string[],
+	/**
+	 *  PHPStan configuration file for checking saved files; empty = the `phpstan.neon`,
+	 *  `phpstan.neon.dist` or `phpstan.dist.neon` PHPStan finds in the project root. Absolute,
+	 *  `~/`, or relative to the project.
+	 */
+	phpstanConfig: string,
+	/**
+	 *  Laravel Pint configuration file for Reformat Code; empty = the `pint.json` beside the
+	 *  `vendor` folder of `vendor/bin/pint`. Absolute, `~/`, or relative to the project.
+	 */
+	pintConfig: string,
+	/**  What Reformat Code formats PHP files with. */
+	formatter: PhpFormatterChoice,
 };
 
 /**  A PHP interpreter's version and the Xdebug it loads. */
