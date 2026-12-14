@@ -25,6 +25,7 @@ let host: HTMLElement | null = null;
 let currentState: BlamePopupState | null = null;
 let openTimer: ReturnType<typeof setTimeout> | undefined;
 let closeTimer: ReturnType<typeof setTimeout> | undefined;
+const CLOSE_GRACE_MS = 500;
 const commitCache = new Map<string, Promise<Commit | null>>();
 
 function loadCommit(repo: string | null, commitId: string): Promise<Commit | null> {
@@ -86,7 +87,7 @@ export function scheduleOpenBlamePopup(state: BlamePopupState, delay = 250) {
   }, delay);
 }
 
-export function scheduleCloseBlamePopup(delay = 150) {
+export function scheduleCloseBlamePopup(delay = CLOSE_GRACE_MS) {
   clearTimeout(openTimer);
   clearTimeout(closeTimer);
   closeTimer = setTimeout(() => render(null), delay);

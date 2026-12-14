@@ -210,6 +210,41 @@ describe("git blame gutter and commit popup", () => {
     });
   });
 
+  it("keeps the commit popup open while the pointer crosses the gap from the blame gutter", async () => {
+    view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({ doc: "first\nsecond\nthird", extensions: [blameSlot()] }),
+    });
+    await toggleAnnotations(view, "/repo/src/main.py");
+    const firstLine = [...view.dom.querySelectorAll<HTMLElement>(".cm-vcs-blame .cm-gutterElement")].find((el) =>
+      el.querySelector(`[data-commit="${sha}"]`),
+    )!;
+    fireEvent.mouseOver(firstLine);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(260);
+    });
+    const popup = screen.getByRole("dialog");
+    const content = popup.firstElementChild!;
+
+    fireEvent.mouseOut(firstLine, { relatedTarget: document.body });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    fireEvent.pointerEnter(content);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    fireEvent.pointerLeave(content);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it.each([undefined, "/repo/src/original.py"])("shows the line's change from its origin %s", async (originPath) => {
     const origin = originPath ?? "/repo/src/main.py";
     mocks.blame.mockResolvedValue({
