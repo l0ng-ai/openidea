@@ -70,6 +70,7 @@ const EMPTY_TAGS: string[] = [];
 
 const GROUP_KEY = "openidea.vcs.branchesPane.groupByRepository";
 const DIR_GROUP_KEY = "openidea.vcs.branchesPane.groupByDirectory";
+const COLLAPSED_KEY_PREFIX = "openidea.vcs.branchesPane.collapsed:";
 
 /** A merged ref acts in each repository that has it, with that repository's own branch. */
 function expand(n: BranchTreeNode, scopedRepo?: string): BranchTarget[] {
@@ -90,6 +91,28 @@ function loadGroupByDirectory(): boolean {
     return localStorage.getItem(DIR_GROUP_KEY) !== "false";
   } catch {
     return true;
+  }
+}
+
+function collapsedStorageKey(root: string | null): string {
+  return `${COLLAPSED_KEY_PREFIX}${root ?? ""}`;
+}
+
+function loadCollapsedKeys(root: string | null): Set<string> {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(collapsedStorageKey(root)) ?? "null");
+    return Array.isArray(raw) ? new Set(raw.filter((k): k is string => typeof k === "string")) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCollapsedKeys(root: string | null, keys: ReadonlySet<string>) {
+  try {
+    if (keys.size) localStorage.setItem(collapsedStorageKey(root), JSON.stringify([...keys]));
+    else localStorage.removeItem(collapsedStorageKey(root));
+  } catch {
+    // Collapse state is a view preference.
   }
 }
 
@@ -292,7 +315,6 @@ export function BranchesPanel() {
   const allMatches = useMemo(() => (query.trim() ? new Set(branchGroupKeys(roots)) : undefined), [roots, query]);
   const [searchKeys, setSearchKeys] = useState<ReadonlySet<string>>();
   const searchExpanded = allMatches && (searchKeys ?? allMatches);
-  const setExpanded = (keys: ReadonlySet<string>) => (allMatches ? setSearchKeys(keys) : setExpandedKeys(keys));
   const search = (next: string) => {
     setQuery(next);
     setSearchKeys(undefined);
@@ -309,15 +331,6 @@ export function BranchesPanel() {
     ],
     [allRoots, roots, current],
   );
-  // Expand All / Collapse All own the expansion; the tree's own identity (repository, grouping,
-  // reload) puts back the default set, as the `key` prop used to do on its own.
-  const treeId = JSON.stringify([root, branchesLoaded, grouped, groupByDirectory, repositories]);
-  const [shownTree, setShownTree] = useState(treeId);
-  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set(defaultExpanded));
-  if (shownTree !== treeId) {
-    setShownTree(treeId);
-    setExpandedKeys(new Set(defaultExpanded));
-  }
   const expandable = useMemo(() => {
     const keys: string[] = [];
     const parents = new Map<string, string>();
@@ -333,6 +346,32 @@ export function BranchesPanel() {
     walk(roots);
     return { keys, parents };
   }, [roots]);
+  // Expand All / Collapse All and row toggles persist which groups the user collapsed, so
+  // reopening the Git tool window or refreshing refs keeps those groups collapsed (#10138).
+  const initialExpanded = () => {
+    const collapsed = loadCollapsedKeys(root);
+    return new Set(defaultExpanded.filter((k) => !collapsed.has(k)));
+  };
+  const treeId = JSON.stringify([root, branchesLoaded, grouped, groupByDirectory, repositories]);
+  const [shownTree, setShownTree] = useState(treeId);
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(initialExpanded);
+  if (shownTree !== treeId) {
+    setShownTree(treeId);
+    setExpandedKeys(initialExpanded());
+  }
+  const setExpanded = (keys: ReadonlySet<string>) => {
+    if (allMatches) {
+      setSearchKeys(keys);
+      return;
+    }
+    setExpandedKeys(keys);
+    const collapsed = loadCollapsedKeys(root);
+    for (const k of expandable.keys) {
+      if (keys.has(k)) collapsed.delete(k);
+      else collapsed.add(k);
+    }
+    saveCollapsedKeys(root, collapsed);
+  };
   // Refs in tree order, for Copy: full refs, so the folder path comes along
   // (`feat/x`, `origin/main`).
   const refs = useMemo(() => {
