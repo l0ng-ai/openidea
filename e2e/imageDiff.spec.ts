@@ -283,3 +283,62 @@ test("remembers the comparison mode across image diffs and restarts", async ({ w
   await expect(page.locator("#splash")).toHaveCount(0);
   await expect(await open()).toHaveAttribute("aria-checked", "false");
 });
+
+async function openTwoColourDiff(page: Page) {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const paint = (colour: string) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 200;
+      canvas.height = 100;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = colour;
+      ctx.fillRect(0, 0, 200, 100);
+      return canvas.toDataURL();
+    };
+    const before = paint("teal");
+    const after = paint("orange");
+    window.__ipc.handlers.vcs_image_at = ({ rev }) => (rev === "11111111" ? before : after);
+    const input = "/src/features/vcs/diffInput.ts";
+    const { openDiff, commitFileDiffData } = await import(/* @vite-ignore */ input);
+    await openDiff(
+      commitFileDiffData(
+        { id: "22222222", shortId: "22222222", parents: ["11111111"], repo: "/dev/acme-api" },
+        { path: "banner.png", kind: "modified" },
+      ),
+    );
+  });
+}
+
+test("Swipe stacks both revisions behind a divider moved by drag and keyboard", async ({ workbench: page }) => {
+  await openTwoColourDiff(page);
+  await modeButton(page, "Swipe").click();
+  const pane = page.getByRole("region", { name: "11111111 ↔ 22222222" });
+  const before = pane.getByRole("img", { name: "11111111" });
+  const after = pane.getByRole("img", { name: "22222222" });
+  const divider = page.getByRole("slider", { name: "Swipe divider" });
+  await expect(divider).toHaveAttribute("aria-valuenow", "50");
+
+  for (const size of ["Actual Size", "Fit to Window"]) {
+    await page.getByRole("button", { name: size }).click();
+    const [beforeBox, afterBox] = [await before.boundingBox(), await after.boundingBox()];
+    expect(afterBox).toEqual(beforeBox);
+  }
+
+  const box = (await before.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 4, box.y + box.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect(divider).toHaveAttribute("aria-valuenow", "25");
+  await expect(divider).toBeFocused();
+  const clip = () => after.locator("..").evaluate((element) => getComputedStyle(element).clipPath);
+  expect(await clip()).toBe("inset(0px 0px 0px 25%)");
+
+  await page.keyboard.press("ArrowRight");
+  await expect(divider).toHaveAttribute("aria-valuenow", "26");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(divider).toHaveAttribute("aria-valuetext", "16%");
+  await page.keyboard.press("Home");
+  expect(await clip()).toBe("inset(0px 0px 0px 0%)");
+});

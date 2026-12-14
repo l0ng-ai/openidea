@@ -142,3 +142,45 @@ it("opens a saved Highlight changed pixels in Difference", async () => {
   expect(screen.getByRole("radio", { name: "Difference" })).toHaveAttribute("aria-checked", "true");
   expect(await screen.findByRole("region", { name: "Changed pixels" })).toBeInTheDocument();
 });
+
+it("stacks both revisions in Swipe with a keyboard-operable divider that resets per diff", async () => {
+  const size = { width: 4, height: 3 };
+  const ready = (src: string): ImageFrame => {
+    const image = new Image();
+    image.src = src;
+    return { kind: "ready", image, intrinsic: size, size };
+  };
+  vi.mocked(loadImageFrames).mockResolvedValue([ready("data:before"), ready("data:after")]);
+  const first = render(<ImageDiff data={data} />);
+  await waitFor(() => expect(screen.getByRole("radio", { name: "Swipe" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("radio", { name: "Swipe" }));
+  const divider = screen.getByRole("slider", { name: "Swipe divider" });
+  expect(divider).toHaveAttribute("aria-valuenow", "50");
+  expect(divider).toHaveAttribute("aria-valuetext", "50%");
+  const pane = screen.getByRole("region", { name: "HEAD ↔ Your version" });
+  expect(pane).toContainElement(screen.getByRole("img", { name: "HEAD" }));
+  expect(pane).toContainElement(screen.getByRole("img", { name: "Your version" }));
+  fireEvent.keyDown(divider, { key: "ArrowLeft" });
+  expect(divider).toHaveAttribute("aria-valuenow", "49");
+  fireEvent.keyDown(divider, { key: "ArrowRight", shiftKey: true });
+  expect(divider).toHaveAttribute("aria-valuenow", "59");
+  fireEvent.keyDown(divider, { key: "End" });
+  expect(divider).toHaveAttribute("aria-valuenow", "100");
+  first.unmount();
+
+  render(<ImageDiff data={data} />);
+  expect(screen.getByRole("radio", { name: "Swipe" })).toHaveAttribute("aria-checked", "true");
+  expect(await screen.findByRole("slider", { name: "Swipe divider" })).toHaveAttribute("aria-valuenow", "50");
+});
+
+it("shows Swipe for the chosen pair of a three-way diff", async () => {
+  const size = { width: 1, height: 1 };
+  const ready: ImageFrame = { kind: "ready", image: new Image(), intrinsic: size, size };
+  vi.mocked(loadImageFrames).mockResolvedValue([ready, ready, ready]);
+  localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ imageMode: "swipe" }));
+  const threeWay: DiffData = { ...data, middle: { type: "rev", rev: ":0" } };
+  render(<ImageDiff data={threeWay} />);
+  expect(await screen.findByRole("slider", { name: "Swipe divider" })).toBeInTheDocument();
+  expect(screen.getAllByRole("region")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Compare revisions" })).toBeInTheDocument();
+});
