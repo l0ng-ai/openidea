@@ -23,7 +23,6 @@ it.each(["float", "window"] as const)("%s follows the owner's native zoom until 
   const native = {
     destroy: vi.fn(),
     once: vi.fn(),
-    onCloseRequested: vi.fn().mockResolvedValue(() => {}),
     isFullscreen: vi.fn().mockResolvedValue(false),
     onResized: vi.fn(),
   };
@@ -67,7 +66,6 @@ it("keeps its own full screen on an Escape nothing handles (macOS)", async () =>
   const native = {
     destroy: vi.fn(),
     once: vi.fn(),
-    onCloseRequested: vi.fn().mockResolvedValue(() => {}),
     isFullscreen: vi.fn(async () => fullscreen),
     onResized: vi.fn(async (handler: () => void) => {
       resized = handler;
@@ -112,7 +110,6 @@ it("keeps the full-screen state of the latest query when replies arrive out of o
   const native = {
     destroy: vi.fn(),
     once: vi.fn(),
-    onCloseRequested: vi.fn().mockResolvedValue(() => {}),
     isFullscreen: vi.fn(() => new Promise<boolean>((resolve) => replies.push(resolve))),
     onResized: vi.fn(async (handler: () => void) => {
       resized = handler;
@@ -154,13 +151,7 @@ it("asks for no full-screen state off macOS", async () => {
   child.document.body.innerHTML = '<main id="tool-window"></main>';
   vi.spyOn(window, "open").mockReturnValue(child);
   vi.spyOn(child, "close").mockImplementation(() => {});
-  const native = {
-    destroy: vi.fn(),
-    once: vi.fn(),
-    onCloseRequested: vi.fn().mockResolvedValue(() => {}),
-    isFullscreen: vi.fn(),
-    onResized: vi.fn(),
-  };
+  const native = { destroy: vi.fn(), once: vi.fn(), isFullscreen: vi.fn(), onResized: vi.fn() };
   vi.spyOn(NativeWindow, "getByLabel").mockResolvedValue(native as unknown as NativeWindow);
   vi.spyOn(Webview, "getByLabel").mockResolvedValue({
     setZoom: vi.fn().mockResolvedValue(undefined),

@@ -325,71 +325,8 @@ export function viewModeOf(
   return viewModes[id] ?? "dockPinned";
 }
 
-interface ToolWindowMoveGuard {
-  prepare(signal: AbortSignal, mode: ToolWindowViewMode): Promise<void>;
-  failed(error: unknown): void;
-}
-
-const moveGuards = new Map<string, ToolWindowMoveGuard>();
-const pendingModeMoves = new Map<string, AbortController>();
-
-function cancelToolWindowMove(id: string) {
-  pendingModeMoves.get(id)?.abort();
-  pendingModeMoves.delete(id);
-}
-
-/** A mounted surface keeps its old parent alive until plugin frames have checkpointed their view. */
-export function registerToolWindowMoveGuard(id: string, guard: ToolWindowMoveGuard): () => void {
-  moveGuards.set(id, guard);
-  return () => {
-    if (moveGuards.get(id) !== guard) return;
-    moveGuards.delete(id);
-    cancelToolWindowMove(id);
-  };
-}
-
-/** Accept immediately: a plugin command must return before its checkpoint can run. */
-function prepareToolWindowMove(id: string, mode: ToolWindowViewMode, commit: () => void) {
-  cancelToolWindowMove(id);
-  const s = useToolWindowLayout.getState();
-  const previous = viewModeOf(id, s.viewModes);
-  const guard = moveGuards.get(id);
-  if (!guard) {
-    commit();
-    return;
-  }
-  const controller = new AbortController();
-  pendingModeMoves.set(id, controller);
-  void guard
-    .prepare(controller.signal, mode)
-    .then(
-      () => {
-        const current = useToolWindowLayout.getState();
-        if (!controller.signal.aborted && current.scope === s.scope && viewModeOf(id) === previous) commit();
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted) {
-          controller.abort();
-          guard.failed(error);
-        }
-      },
-    )
-    .finally(() => {
-      if (pendingModeMoves.get(id) === controller) pendingModeMoves.delete(id);
-    });
-}
-
-export function setToolWindowViewMode(id: string, mode: ToolWindowViewMode) {
-  cancelToolWindowMove(id);
-  const previous = viewModeOf(id);
-  if (previous === mode) return;
-  if ((!isDetachedMode(mode) && !isDetachedMode(previous)) || !isToolWindowVisible(id))
-    commitToolWindowViewMode(id, mode);
-  else prepareToolWindowMove(id, mode, () => commitToolWindowViewMode(id, mode));
-}
-
 /** Detached windows can share a home slot with a visible docked window. */
-function commitToolWindowViewMode(id: string, mode: ToolWindowViewMode) {
+export function setToolWindowViewMode(id: string, mode: ToolWindowViewMode) {
   const s = useToolWindowLayout.getState();
   if (viewModeOf(id, s.viewModes) === mode) return;
   const viewModes = { ...s.viewModes };
@@ -779,17 +716,6 @@ export function jumpToLastToolWindow() {
 }
 
 export function showToolWindow(id: string, focus = false) {
-  const s = useToolWindowLayout.getState();
-  const mode = viewModeOf(id, s.viewModes);
-  if (isDetachedMode(mode) && !s.detached.includes(id) && s.mounted.has(id))
-    prepareToolWindowMove(id, mode, () => showToolWindowNow(id, focus));
-  else {
-    cancelToolWindowMove(id);
-    showToolWindowNow(id, focus);
-  }
-}
-
-function showToolWindowNow(id: string, focus: boolean) {
   const slot = slotOfId(id);
   if (!slot) return;
   const a = slotAnchor(slot);
@@ -819,21 +745,6 @@ function showToolWindowNow(id: string, focus: boolean) {
 }
 
 export function hideToolWindow(id: string) {
-  if (useToolWindowLayout.getState().detached.includes(id))
-    prepareToolWindowMove(id, "dockPinned", () => hideToolWindowNow(id));
-  else {
-    cancelToolWindowMove(id);
-    hideToolWindowNow(id);
-  }
-}
-
-/** The native window has already gone; its caller reports that a final checkpoint was impossible. */
-export function toolWindowClosed(id: string) {
-  cancelToolWindowMove(id);
-  hideToolWindowNow(id);
-}
-
-function hideToolWindowNow(id: string) {
   const slot = slotOfId(id);
   const s = useToolWindowLayout.getState();
   if (s.detached.includes(id)) {

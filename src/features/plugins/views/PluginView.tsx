@@ -790,19 +790,10 @@ function HtmlBody({
       className={styles.frame}
       title={view}
       sandbox="allow-scripts"
-      data-plugin-frame=""
       src={host}
       onLoad={postTheme}
     />
   ) : (
-    <iframe
-      ref={frame}
-      className={styles.frame}
-      title={view}
-      sandbox="allow-scripts"
-      data-plugin-frame=""
-      srcDoc={doc}
-      onLoad={postTheme}
-    />
+    <iframe ref={frame} className={styles.frame} title={view} sandbox="allow-scripts" srcDoc={doc} onLoad={postTheme} />
   );
 }

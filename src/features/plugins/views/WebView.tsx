@@ -785,7 +785,6 @@ export function WebView({
       ref={frame}
       className={styles.frame}
       data-plugin-webview={pluginId}
-      data-plugin-frame=""
       title={label}
       sandbox="allow-scripts"
       allow={clipboard ? "clipboard-read; clipboard-write" : undefined}

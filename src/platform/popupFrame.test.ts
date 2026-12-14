@@ -123,3 +123,17 @@ it("does not send from the wrong realm when a popup helper is missing or the fra
   postToFrame(guest, { text: "removed" });
   expect(docked).not.toHaveBeenCalled();
 });
+
+it("accepts messages in a detached frame only from its current parent", () => {
+  const { host, doc } = popup();
+  const guest = frame(doc).contentWindow!;
+  const bridge = readFileSync("src/features/plugins/views/frame-bridge.js", "utf8");
+  new Function("window", "document", "const boot = " + bridge + "\nboot(null);")(guest, guest.document);
+  const receive = vi.fn();
+  (guest as Window & { openidea: { onMessage(fn: (text: string) => void): void } }).openidea.onMessage(receive);
+  const data = { tag: "openidea-view", text: "reply" };
+  guest.dispatchEvent(new MessageEvent("message", { source: window, data }));
+  expect(receive).not.toHaveBeenCalled();
+  guest.dispatchEvent(new MessageEvent("message", { source: host, data }));
+  expect(receive).toHaveBeenCalledExactlyOnceWith("reply");
+});

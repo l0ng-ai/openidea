@@ -261,20 +261,6 @@ web = "web/index.html"   # 页面；它所在的目录就是它能加载的范�
 页面获得焦点时，它自己不处理的 IDE 快捷键（保存、关闭、查找操作等）仍然有效；编辑类按键交给页面。
 声明 `clipboard` 权限后，页面可以使用 `navigator.clipboard`。
 
-**移窗时保留临时视图。** 可选的 JavaScript 桥接钩子 `openidea.onBeforeMove(fn)` 返回取消订阅函数。
-应在页面初始化时注册，用于在正常切换工具窗口模式或关闭窗口、将 frame 移到另一文档之前，记录选择、筛选和视口状态：
-
-```js
-const stopBeforeMove = window.openidea.onBeforeMove?.(async () => {
-  await checkpointViewState();
-});
-```
-
-`checkpointViewState` 是插件自己的请求/响应封装：必须等插件确认已接收检查点后才 resolve，不能在调用
-`postMessage` 后立即返回。IDE 会等待所有已注册回调；任一回调 reject，或 3 秒内未完成，就取消本次移动并保留当前窗口，
-用户可以重试。模式命令返回“请求已接受”时，这个握手可能尚未完成。没有注册钩子的旧插件会自动确认；可选链可兼容
-没有该钩子的旧宿主。此机制不增加 WIT 方法或权限。宿主退出和进程被强制终止时无法等待该钩子，仍应保留平时的检查点策略。
-
 **自定义顶栏**（API 1.3）。不分组的工具窗口网页视图可以声明 `header = "none"`：页面就绪后，IDE 用右上角的
 **选项**、**隐藏** 按钮取代标准的工具窗口标题栏，并设置 `--openidea-corner-inset-width`（`64px`）和
 `--openidea-corner-inset-height`（`34px`），页面可据此为自己的顶栏留出位置：

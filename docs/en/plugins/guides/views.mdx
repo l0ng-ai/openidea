@@ -297,26 +297,6 @@ IDE shortcuts the page doesn't handle (Save, Close, Find Action…) still work w
 focus; editing keys stay with the page. With the `clipboard` capability the page may use
 `navigator.clipboard`.
 
-**Transient state when moving a tool window.** The optional JavaScript bridge hook
-`openidea.onBeforeMove(fn)` returns an unsubscribe function. Register it during page
-initialization to checkpoint selections, filters, or viewport state before a normal
-tool-window mode change or close moves the frame to another document:
-
-```js
-const stopBeforeMove = window.openidea.onBeforeMove?.(async () => {
-  await checkpointViewState();
-});
-```
-
-`checkpointViewState` is your request/response helper: its Promise must resolve only
-after the plugin has acknowledged the checkpoint, not immediately after `postMessage`.
-The IDE waits for every registered callback. A rejection or a 3-second timeout cancels
-the transition and keeps the current window; the user can retry. A mode command may
-return that its request was accepted before this handshake completes. Plugins without
-a callback are acknowledged automatically, and optional chaining supports older hosts
-without the hook. No WIT method or additional capability is required. Host shutdown and
-forced process termination cannot wait for this hook, so retain normal checkpointing.
-
 **Custom header** (API 1.3). An ungrouped tool-window web view can declare
 `header = "none"`: once the page is ready, the IDE replaces the tool-window header with
 corner actions (**Options**, **Hide**) and sets `--openidea-corner-inset-width` (`64px`) and

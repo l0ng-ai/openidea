@@ -11,17 +11,10 @@ import { clampZoom } from "@/platform/zoom";
 import { tx } from "@/platform/i18n";
 import { installFullscreenEscapeGuard } from "../fullscreenEscape";
 import { PopupDocument, registerPopupDocument } from "@/ui/popupDocument";
-import { prepareFrameMove } from "@/platform/popupFrame";
 import { TooltipHost } from "@/ui/Tooltip";
 import { notify } from "../notificationStore";
 import { notifyFocusElement } from "../focus";
-import {
-  hideToolWindow,
-  registerToolWindowMoveGuard,
-  setToolWindowViewMode,
-  toolWindowClosed,
-  useToolWindowLayout,
-} from "./store";
+import { hideToolWindow, setToolWindowViewMode, useToolWindowLayout } from "./store";
 import styles from "./ToolWindows.module.css";
 
 /** Lazy feature styles and changes of theme must reach already-open windows too. */
@@ -86,44 +79,10 @@ export function ToolWindowSurface({
   const popup = useRef<Window | null>(null);
   const request = useToolWindowLayout((s) => s.focusRequest);
   const scope = useToolWindowLayout((s) => s.scope);
-  const preparations = useRef(0);
-  const priorInert = useRef(false);
-
-  useLayoutEffect(
-    () =>
-      registerToolWindowMoveGuard(id, {
-        prepare: async (signal, nextMode) => {
-          // A popup that could not open leaves its frame in the original document.
-          if (nextMode !== "float" && nextMode !== "window" && surface.ownerDocument === document) return;
-          if (preparations.current++ === 0) {
-            priorInert.current = surface.inert === true;
-            surface.inert = true;
-          }
-          try {
-            await Promise.all(
-              [...surface.querySelectorAll<HTMLIFrameElement>("iframe[data-plugin-frame]")].map((frame) =>
-                prepareFrameMove(frame, signal),
-              ),
-            );
-          } finally {
-            if (--preparations.current === 0) surface.inert = priorInert.current;
-          }
-        },
-        failed: (error) => {
-          console.warn("tool window move cancelled", error);
-          notify({
-            title: tx("Could not move tool window"),
-            body: tx("The plugin could not preserve its view. The current window has been kept open. Try again."),
-            level: "warning",
-          });
-        },
-      }),
-    [id, scope, surface],
-  );
 
   useLayoutEffect(() => {
     const home = dock.current!;
-    if (surface.parentElement !== home) home.append(surface);
+    home.append(surface);
     if (!mode) return;
     const serial = crypto.getRandomValues(new Uint32Array(1))[0];
     const child = window.open(
@@ -131,10 +90,7 @@ export function ToolWindowSurface({
       "_blank",
       "popup,width=560,height=420",
     );
-    let failure = false;
     const failed = () => {
-      if (failure) return;
-      failure = true;
       setToolWindowViewMode(id, "dockPinned");
       notify({ title: tx("Could not open tool window"), level: "warning" });
     };
@@ -145,15 +101,7 @@ export function ToolWindowSurface({
     popup.current = child;
     let dispose: (() => void) | undefined;
     const close = () => {
-      if (!live) return;
-      if (surface.querySelector("iframe[data-plugin-frame]")) {
-        notify({
-          title: tx("Tool window closed unexpectedly"),
-          body: tx("The window closed before its latest view could be preserved."),
-          level: "warning",
-        });
-      }
-      toolWindowClosed(id);
+      if (live) hideToolWindow(id);
     };
     const focus = () =>
       notifyFocusElement(
@@ -164,7 +112,6 @@ export function ToolWindowSurface({
     let live = true;
     const owner = windowLabel();
     const label = owner && `toolwindow-${owner}-${serial}`;
-    let closeReady = !label;
     const native = label ? NativeWindow.getByLabel(label).catch(() => null) : Promise.resolve(null);
     const stopClosed = native.then((w) =>
       live && w
@@ -173,23 +120,6 @@ export function ToolWindowSurface({
           })
         : undefined,
     );
-    const stopCloseRequest = native
-      .then(async (w) => {
-        if (!live) return;
-        if (label && !w) throw new Error("The native tool window could not be found");
-        const stop = w
-          ? await w.onCloseRequested((event) => {
-              event.preventDefault();
-              if (live) hideToolWindow(id);
-            })
-          : undefined;
-        closeReady = true;
-        return stop;
-      })
-      .catch((error) => {
-        console.warn("cannot guard tool window close", error);
-        if (live) failed();
-      });
     const closeChild = () => {
       live = false;
       void native.then((w) => w?.destroy()).catch(() => {});
@@ -204,7 +134,7 @@ export function ToolWindowSurface({
       }
       if (dispose) return;
       const root = child.document.getElementById("tool-window");
-      if (!root || !closeReady) {
+      if (!root) {
         if (Date.now() - started > 10000) failed();
         return;
       }
@@ -266,11 +196,10 @@ export function ToolWindowSurface({
     return () => {
       live = false;
       void stopClosed.then((stop) => stop?.()).catch(() => {});
-      void stopCloseRequest.then((stop) => stop?.()).catch(() => {});
       window.clearInterval(timer);
       window.removeEventListener("pagehide", closeChild);
       dispose?.();
-      if (surface.parentElement !== home) home.append(surface);
+      home.append(surface);
       setWebview(null);
       setDoc(document);
       popup.current = null;
