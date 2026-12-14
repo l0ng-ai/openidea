@@ -7,10 +7,16 @@ import { blockMouseSelection } from "./columnMode";
 /** The selection after a caret click / drag from `anchor` to `head` on top of `start`. */
 export function toggleCaret(start: EditorSelection, anchor: number, head: number): EditorSelection {
   if (anchor === head) {
-    const hit = start.ranges.findIndex((r) => r.empty && r.head === head);
-    if (hit >= 0 && start.ranges.length > 1) {
-      const ranges = start.ranges.filter((_, i) => i !== hit);
-      return EditorSelection.create(ranges, Math.min(start.mainIndex, ranges.length - 1));
+    const hit = start.ranges.findIndex((r) => r.head === head);
+    if (hit >= 0) {
+      // Clicking an existing caret removes that range — selection and caret
+      // together — while other carets remain; with a single range left, the
+      // selection collapses to its caret instead of vanishing.
+      if (start.ranges.length > 1) {
+        const ranges = start.ranges.filter((_, i) => i !== hit);
+        return EditorSelection.create(ranges, Math.min(start.mainIndex, ranges.length - 1));
+      }
+      return EditorSelection.single(head);
     }
   }
   return start.addRange(EditorSelection.range(anchor, head));
