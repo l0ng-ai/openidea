@@ -11,6 +11,7 @@ import { useProject } from "@/platform/project";
 import { onServerSettled } from "./availability";
 import { docOf, lspRequest } from "./lsp";
 import { offsetToPos } from "./positions";
+import { charAround } from "@/platform/codePoints";
 
 // Events provide invalidation; the age limit is a backstop for servers/remote
 // file systems which do not report every semantic change, and for a request the
@@ -114,8 +115,8 @@ export function navigationWord(view: EditorView, offset: number): { from: number
   const nameChar = /[\p{L}\p{N}_.$-]/u;
   let from = offset - line.from;
   let to = from;
-  while (from > 0 && nameChar.test(line.text[from - 1]!)) from--;
-  while (to < line.text.length && nameChar.test(line.text[to]!)) to++;
+  while (from > 0 && nameChar.test(charAround(line.text, from - 1))) from--;
+  while (to < line.text.length && nameChar.test(charAround(line.text, to))) to++;
   return from < to ? { from: line.from + from, to: line.from + to } : null;
 }
 
@@ -145,12 +146,17 @@ export function hasConfigurationNavigation(view: EditorView, offset: number): bo
   );
 }
 
-export function requestNavigation(view: EditorView, offset: number, kind: GotoKind): Promise<Location[]> {
+export function requestNavigation(
+  view: EditorView,
+  offset: number,
+  kind: GotoKind,
+  exact = false,
+): Promise<Location[]> {
   const doc = docOf(view)!;
   const word = navigationWord(view, offset);
   const config = isConfigurationDocument(view);
   if (!word || !(config ? kind === "definition" : SHARED_KINDS.has(kind)))
-    return lspRequest(() => commands.lspGoto(doc.doc, offsetToPos(view.state.doc, offset), kind));
+    return lspRequest(() => commands.lspGoto(doc.doc, offsetToPos(view.state.doc, offset), kind, exact));
   const key = requestKey(view, word.from, word.to, kind);
   const text = view.state.doc;
   const hit = results.get(key);
@@ -169,7 +175,7 @@ export function requestNavigation(view: EditorView, offset: number, kind: GotoKi
     size: 0,
     retain: true,
     pending: lspRequest(
-      () => commands.lspGoto(doc.doc, offsetToPos(text, at), kind),
+      () => commands.lspGoto(doc.doc, offsetToPos(text, at), kind, exact),
       () => revision === version && view.state.doc === text && docOf(view) === doc && view.dom.isConnected,
     )
       .then((locations) => {

@@ -211,7 +211,9 @@ const parseSecs = (v: string) => {
 };
 
 const windowsAbsolutePath = /^(?:[A-Za-z]:[/\\]|[/\\]{2})/;
-const jdbcUrlPlaceholder = /<[^>]+>|\{(?:host|port|database|file)\}/;
+// `{name:pattern:default}`: the pattern is ignored, the default runs to the closing brace.
+const jdbcTemplatePlaceholder = /\{(host|port|database|file)(?::[^:}]*(?::([^}]*))?)?\}/g;
+const jdbcUrlPlaceholder = /<[^>]+>|\{(?:host|port|database|file)(?::[^}]*)?\}/;
 
 function absoluteDatabaseFile(path: string, root: string | undefined): boolean {
   return root && windowsAbsolutePath.test(root)
@@ -691,10 +693,12 @@ export function SourceDialog({
           : null
     : null;
   const template = jdbcProfile?.urlTemplate ?? "";
-  const templateFields = (["host", "port", "database", "file"] as const).filter((key) => template.includes(`{${key}}`));
+  const templateKeys = new Set([...template.matchAll(jdbcTemplatePlaceholder)].map((match) => match[1]));
+  const templateFields = (["host", "port", "database", "file"] as const).filter((key) => templateKeys.has(key));
   const renderedUrl = template.replace(
-    /\{(host|port|database|file)\}/g,
-    (token, key: "host" | "port" | "database" | "file") => String(s[key] || token),
+    jdbcTemplatePlaceholder,
+    (token, key: "host" | "port" | "database" | "file", fallback: string | undefined) =>
+      String(s[key] || (fallback ?? token)),
   );
   const fromTemplate = !duckdb && !!templateFields.length && (s.url === template || s.url === renderedUrl);
   const duckDbFile = duckdb && duckDbMode === "file" ? jdbcDatabaseFile(s.file, projectRoot) : null;

@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { executeAction } from "@/platform/actions";
 import { logError } from "@/platform/errorLog";
 import { tx } from "@/platform/i18n";
 import { call, callDesktop, commands, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
@@ -233,7 +234,8 @@ export function installCloneFinishedEvents(): () => void {
           label: tx("Open"),
           run: () => {
             if (useProject.getState().project || useProject.getState().lightEdit) {
-              void call(commands.windowOpenProject(dest, true, [], false));
+              // A new window on the desktop; the phone's one window on a phone.
+              void executeAction("file.openRecentProject", { path: dest, window: "new" });
             } else {
               void openCloned(dest);
             }

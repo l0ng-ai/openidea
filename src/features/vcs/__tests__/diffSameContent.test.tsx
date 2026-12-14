@@ -72,6 +72,15 @@ const withCaret = async (pos: number) => {
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
 
 describe("DiffEditor given the same request again", () => {
+  it("keeps its views when the VCS state refreshes with the same content", async () => {
+    render(<DiffEditor input={request()} />);
+    const before = await withCaret(5);
+    act(() => useVcs.setState((s) => ({ version: s.version + 1 })));
+    await settle();
+    expect(before.dom.isConnected).toBe(true);
+    expect(before.state.selection.main.head).toBe(5);
+  });
+
   it("keeps its views when a new request object has the same content", async () => {
     const { rerender } = render(<DiffEditor input={request()} />);
     const before = await withCaret(5);

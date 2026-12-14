@@ -33,6 +33,11 @@ import { activate as activateBuildTools } from "@/features/build-tools";
 import { useBuild } from "@/features/build-tools/store";
 import { activate as activateDebugger } from "@/features/debugger";
 import { addBreakpoint, flushBreakpoints } from "@/features/debugger/breakpoints/store";
+import {
+  setExceptionCondition,
+  setExceptionFilter,
+  useExceptionBreakpoints,
+} from "@/features/debugger/breakpoints/exceptions";
 import { nodeRemoteType, remoteWaitingNote } from "@/features/debugger/remote";
 import {
   activeSession,
@@ -77,6 +82,8 @@ interface Case {
   filledValue?: RegExp;
   /** An expression evaluated there (Evaluate Expression), and its value. */
   evaluate: [string, RegExp];
+  /** A statement executed there, followed by an expression that observes its side effect. */
+  statements?: { execute: string; observe: [string, RegExp] }[];
   /** A server: the breakpoint is in this request's handler, and the session is stopped at the end. */
   request?: string;
   /** JVM languages: the live instances of a class the paused program holds (Memory tab). */
@@ -149,6 +156,7 @@ const CASES: Record<string, Case> = {
     file: "src/main/java/com/example/orders/App.java",
     variable: "book",
     evaluate: ["book.size()", /^3$/],
+    statements: [{ execute: "unused = 7;", observe: ["unused", /^7$/] }],
     memory: { className: "com.example.orders.OrderBook", instances: 1 },
     heap: { className: "com.example.orders.OrderBook", instances: 1 },
     instances: { className: "com.example.orders.OrderBook", count: 1, field: "orders" },
@@ -157,6 +165,34 @@ const CASES: Record<string, Case> = {
       at: "return orders.stream().filter(",
       next: 'System.out.println("alice placed',
     },
+  },
+  "java-analyzer": {
+    fixture: "java-app",
+    setup: (root) => {
+      const file = join(root, "src/main/java/com/example/orders/App.java");
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8").replace(
+          "int unused = 42;",
+          'int unused = 42;\n        args = new String[]{"before", "before"};',
+        ),
+      );
+    },
+    tools: ["java-analyzer"],
+    settings: { "languageServers.jdtls.enabled": false },
+    adapter: "java-analyzer",
+    file: "src/main/java/com/example/orders/App.java",
+    variable: "book",
+    evaluate: ["book.size()", /^3$/],
+    statements: [
+      { execute: 'args[1] = "sadas"', observe: ["args[1]", /^"sadas"$/] },
+      { execute: "unused = unused + 1;", observe: ["unused", /^43$/] },
+      {
+        execute: '{ unused = 1; unused = unused + 2; args[unused - 2] = "after"; }',
+        observe: ["args[1]", /^"after"$/],
+      },
+      { execute: "args[0] = args[1]; book.size();", observe: ["args[0]", /^"after"$/] },
+    ],
   },
   kotlin: {
     ...kotlin,
@@ -432,6 +468,13 @@ async function smoke(language: string) {
   // The value, not kotlin-lsp's "Collecting data…" placeholder.
   const value = await evaluate(c.evaluate[0], "repl", s);
   expect(value.value, c.evaluate[0]).toMatch(c.evaluate[1]);
+  for (const statement of c.statements ?? []) {
+    // oxlint-disable-next-line no-await-in-loop -- execute a statement before observing its side effect.
+    await evaluate(statement.execute, "repl", s);
+    // oxlint-disable-next-line no-await-in-loop -- each observation belongs to the preceding statement.
+    const observed = await evaluate(statement.observe[0], "repl", s);
+    expect(observed.value, statement.execute).toMatch(statement.observe[1]);
+  }
   if (c.adapter === "gdb") {
     const expression = await evaluate(c.variable, "watch", s);
     expect(expression.value).toBeTruthy();
@@ -657,8 +700,57 @@ async function traceStream(language: string, t: NonNullable<Case["streamTrace"]>
 /** More of a language's debugging, each with a project of its own (CI runs one test per language). */
 const MORE: Record<string, Array<() => Promise<void>>> = {
   typescript: [() => nodeReconnect(true), () => nodeReconnect(false)],
-  csharp: [() => dotnetExternalCode(true), () => dotnetExternalCode(false)],
+  csharp: [() => dotnetExternalCode(true), () => dotnetExternalCode(false), dotnetExceptionTypes],
 };
+
+const THROWS = `namespace Orders;
+
+public static class Program
+{
+    public static void Main()
+    {
+        try { throw new InvalidOperationException("not listed"); } catch (InvalidOperationException) { }
+        try { throw new ArgumentException("listed"); } catch (ArgumentException) { } // Listed
+        try { throw new NotSupportedException("listed while paused"); } catch (NotSupportedException) { } // Added
+    }
+}
+`;
+
+/**
+ * netcoredbg's "All Exceptions" filter limited to a list of types, as typed under it in the
+ * Breakpoints dialog: only a listed type stops, and a change reaches the paused session.
+ */
+async function dotnetExceptionTypes() {
+  const c = CASES.csharp!;
+  const root = await open({
+    ...c,
+    setup: (dir) => {
+      writeFileSync(join(dir, c.file), THROWS);
+      c.setup!(dir);
+    },
+  });
+  await install("netcoredbg");
+  const path = join(root, c.file);
+  const send = async (types: string) => {
+    setExceptionCondition("netcoredbg", "all", types);
+    const { choices, conditions } = useExceptionBreakpoints.getState();
+    await call(commands.debugSetExceptionBreakpoints(choices, conditions));
+  };
+  setExceptionFilter("netcoredbg", "all", true);
+  await send("System.ArgumentException");
+  const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+  await executeAction("debug.startConfig", config);
+  const first = await until("the listed exception", pausedOrEnded, 5 * 60_000);
+  expect([first.stopReason, first.frames[0]?.line], shown()).toEqual(["exception", lineOf(path, "// Listed")]);
+
+  await send("System.NotSupportedException");
+  const stops = useDebug.getState().stopSeq;
+  await executeAction("debug.resume");
+  const second = await until("the type listed while paused", stoppedAfter(stops));
+  expect([second.stopReason, second.frames[0]?.line], shown()).toEqual(["exception", lineOf(path, "// Added")]);
+  await executeAction("debug.stop");
+  await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+}
 
 /** The shared framework folders of the `dotnet` on `PATH` (`dotnet --list-runtimes`). */
 function dotnetFrameworkDirs(): string[] {

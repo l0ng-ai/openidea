@@ -13,6 +13,7 @@ import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { tx } from "@/platform/i18n";
 import {
   call,
   commands,
@@ -249,10 +250,12 @@ export async function startBuild(
   file: string | null = null,
   activate = true,
   cmake: string | null = null,
+  initialTitle: string | null = null,
 ): Promise<BuildResult | null> {
   if (isBuilding() || !useProject.getState().project) return null;
   const request = nextRequestId();
-  const taskTitle = TITLES[kind];
+  const taskTitle = initialTitle?.trim() || TITLES[kind];
+  const preparing = tx("Preparing build…");
   const cancel = () => backend.cancel(request);
   const previous = useBuildRun.getState().files;
   useBuildRun.setState({
@@ -263,12 +266,13 @@ export async function startBuild(
     cmake,
     title: taskTitle,
     status: "running",
+    message: preparing,
     files: previous,
   });
   setContext(BUILD_LAST_STATUS, null);
   setContext(BUILD_RUNNING, true);
   showBuildWindow("start", activate);
-  upsertTask({ id: BUILD_TASK_ID, title: taskTitle, message: null, fraction: null, done: false, cancel });
+  upsertTask({ id: BUILD_TASK_ID, title: taskTitle, message: preparing, fraction: null, done: false, cancel });
   return executeBuild(
     request,
     taskTitle,

@@ -104,6 +104,23 @@ describe("the .NET solution tree", () => {
     expect(solution.menuPath).toBe("/repo/App.sln");
   });
 
+  it("lists a solution's other MSBuild projects (an .esproj frontend) as folder nodes too (#9255)", async () => {
+    indexed(["/repo/aspnuxt.slnx"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [project("/repo/server/server.csproj", "server")],
+      solutions: [
+        { path: "/repo/aspnuxt.slnx", projects: ["/repo/client/client.esproj", "/repo/server/server.csproj"] },
+      ],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetSolution:/repo/aspnuxt.slnx"));
+    const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/aspnuxt.slnx")!;
+    expect(solution.children?.map((c) => [c.label, c.path, c.menuPath])).toEqual([
+      ["client", "/repo/client", "/repo/client/client.esproj"],
+      ["server", "/repo/server", "/repo/server/server.csproj"],
+    ]);
+  });
+
   it("lists a project's packages, projects, frameworks and analyzers under Dependencies", async () => {
     indexed(["/repo/App.sln"]);
     vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({

@@ -595,15 +595,15 @@ describe("Agents pinned and grouped tasks", () => {
     expect(treeRows().some((text) => text.includes("Pinned"))).toBe(false);
   });
 
-  it("pins from the row's hover button without selecting or opening the task", async () => {
+  it("archives from the row's hover button without selecting or opening the task", async () => {
     setup();
     select("one");
     vi.mocked(openTask).mockClear();
-    const pin = within(row("two") as HTMLElement).getByRole("button", { name: "Pin" });
-    fireEvent.mouseDown(pin, { button: 0 });
-    fireEvent.click(pin);
-    fireEvent.doubleClick(pin);
-    await waitFor(() => expect(useAgents.getState().organize.pinned).toEqual(["two"]));
+    const archive = within(row("two") as HTMLElement).getByRole("button", { name: "Archive" });
+    fireEvent.mouseDown(archive, { button: 0 });
+    fireEvent.click(archive);
+    fireEvent.doubleClick(archive);
+    await waitFor(() => expect(archiveTask).toHaveBeenCalledExactlyOnceWith("two"));
     expect(selectedTasks()).toEqual(["one"]);
     expect(openTask).not.toHaveBeenCalled();
   });
@@ -1063,4 +1063,38 @@ describe("Agents Automations group", () => {
     const detachedMenu = taskMenu([autoDetached]);
     expect(detachedMenu).not.toContainEqual(expect.objectContaining({ id: "automation:open" }));
   });
+});
+
+it("uses the shared pinned, custom and status order on the phone, and finds filtered runs by search", async () => {
+  const { AgentsPhone } = await import("./AgentsPhone");
+  const run = (n: number): AgentTask => ({
+    ...task("auto-" + n),
+    automation: {
+      automationName: "Daily",
+      automationId: "daily",
+      runId: "run" + n,
+      runNumber: n,
+      triggerSummary: "Daily",
+    },
+  });
+  const records = [task("one"), task("two"), task("three"), task("four"), task("five"), run(1), run(2)];
+  useAgents.setState({
+    tasks: new Map(records.map((t) => [t.id, t])),
+    organize: {
+      pinned: ["one", "two"],
+      groups: [{ id: "g", name: "My group" }],
+      groupOf: { three: "g" },
+      order: { pinned: ["two", "one"], "g:ready": ["five", "four"] },
+    },
+    unread: new Set(),
+  });
+  useAutomations.setState({ automatedRunFilter: "attention" });
+  render(<AgentsPhone />);
+  expect(screen.getAllByRole("listitem").map((row) => row.textContent)).toEqual(
+    ["two", "one", "three", "five", "four", "auto-2"].map((title) => expect.stringContaining(title)),
+  );
+  expect(screen.getByText("My group")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "auto-1" } });
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  expect(screen.getByRole("listitem")).toHaveTextContent("auto-1");
 });

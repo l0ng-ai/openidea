@@ -5,12 +5,17 @@
   min-height: 0;
 }
 .toolbar {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   height: 32px;
   flex: none;
   display: flex;
   align-items: center;
   gap: var(--space-0-5);
   padding: 0 6px;
+}
+:global(:root[data-form-factor="phone"]) .toolbar {
+  height: var(--h-header);
+  overflow-x: auto;
 }
 .sep {
   width: 1px;

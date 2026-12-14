@@ -8,7 +8,7 @@ use ide_core::event::NotifyLevel;
 use ide_core::{IdeEvent, IdeResult, SharedSink};
 use ide_ssh::secrets::SecretFile;
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 pub struct AgentSecrets {
@@ -16,6 +16,9 @@ pub struct AgentSecrets {
     /// Values the credential store refused, by key.
     local: PathBuf,
     lock: Mutex<()>,
+    /// Values read before, by key: every agent listing reads each agent's environment, and a
+    /// credential-store read can take tens of milliseconds. Writes go through this instance.
+    values: Mutex<HashMap<String, String>>,
 }
 
 /// Where [`AgentSecrets::set`] kept a value.
@@ -34,14 +37,26 @@ impl AgentSecrets {
     }
 
     fn with_store(store: SecretFile, local: PathBuf) -> Self {
-        Self { store, local, lock: Mutex::new(()) }
+        Self { store, local, lock: Mutex::new(()), values: Mutex::default() }
     }
 
     pub fn get(&self, key: &str) -> Option<String> {
-        self.store.get(key).or_else(|| self.read_local().remove(key))
+        // Held while reading, so a write cannot land between the read and the cache update.
+        let mut values = self.values.lock();
+        if let Some(value) = values.get(key) {
+            return Some(value.clone());
+        }
+        let value = self.store.get(key).or_else(|| self.read_local().remove(key));
+        // A temporarily unavailable credential store can look like a missing value.
+        if let Some(value) = &value {
+            values.insert(key.to_owned(), value.clone());
+        }
+        value
     }
 
     pub fn set(&self, key: &str, value: &str) -> IdeResult<Kept> {
+        let mut values = self.values.lock();
+        values.remove(key);
         match self.store.set(key, value) {
             Ok(()) => {
                 self.edit_local(|local| local.remove(key).is_some())?;
@@ -56,6 +71,8 @@ impl AgentSecrets {
     }
 
     pub fn delete(&self, key: &str) {
+        let mut values = self.values.lock();
+        values.remove(key);
         self.store.delete(key);
         if let Err(e) = self.edit_local(|local| local.remove(key).is_some()) {
             tracing::warn!("agent settings: could not forget {key}: {}", e.message);

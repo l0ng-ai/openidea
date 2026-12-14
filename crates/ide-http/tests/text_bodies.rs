@@ -47,7 +47,7 @@ async fn run(text: &str, content_type: &'static str, body: &'static [u8]) -> (Ht
     let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(dir.path()), env: None };
     let cancel = CancellationToken::new();
     tokio::time::timeout(Duration::from_secs(10), async {
-        let exchange = ide_http::run(input, &cancel).await.unwrap();
+        let exchange = ide_http::run(input, &Default::default(), &cancel).await.unwrap().0;
         (exchange, server.await.unwrap())
     })
     .await

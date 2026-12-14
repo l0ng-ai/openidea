@@ -7,6 +7,7 @@ import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { gutterIconMarkup, showContextMenu } from "@/ui";
 import { notifications, onEndpointsChanged, searchEndpoints, type EndpointEntry } from "@/workbench/contributions";
+import { aspnetEndpointsOf, aspnetHost } from "./aspnet/routeIndex";
 import { appendGeneratedRequests } from "./generatedRequests";
 import { headerCompletion } from "./headers";
 import { phpEndpointsOf } from "./php/routeIndex";
@@ -34,10 +35,13 @@ const DEFAULT_HOSTS: Record<string, string> = {
 
 /** The endpoint as an HTTP Client request block, with the development server's address resolved. */
 export async function endpointRequest(endpoint: EndpointEntry): Promise<string> {
+  const root = useProject.getState().project?.root ?? null;
   // The server address of the endpoint's module (`server.port`, context path), as for Spring mappings.
   const host =
     (!endpoint.pluginId && DEFAULT_HOSTS[endpoint.framework ?? ""]) ||
-    (await findHost(endpoint.path, useProject.getState().project?.root ?? null, sourceReader));
+    (!endpoint.pluginId && endpoint.framework === "ASP.NET Core"
+      ? await aspnetHost(endpoint.path, root)
+      : await findHost(endpoint.path, root, sourceReader));
   return renderEndpoint(endpoint, host);
 }
 
@@ -150,8 +154,8 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
           const seq = ++this.seq;
           const root = useProject.getState().project?.root ?? null;
           // Plugin endpoints, and the file's own routes as typed (not as last saved): Flask / FastAPI
-          // in a Python file, Laravel / Symfony in a PHP file or a routes YAML. Spring draws its own
-          // icons, with request bodies.
+          // in a Python file, Laravel / Symfony in a PHP file or a routes YAML, ASP.NET Core in a C#
+          // file or a Razor Page. Spring draws its own icons, with request bodies.
           const text = () => this.view.state.doc.toString();
           const own: Promise<EndpointEntry[]> = !root
             ? Promise.resolve([])
@@ -159,7 +163,9 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
               ? pythonEndpointsOf(root, ctx.path, text()).catch(() => [])
               : ctx.language === "php" || ctx.language === "yaml"
                 ? Promise.resolve(phpEndpointsOf(root, ctx.path, text()))
-                : Promise.resolve([]);
+                : /\.(?:cs|cshtml)$/i.test(ctx.path)
+                  ? aspnetEndpointsOf(root, ctx.path, text()).catch(() => [])
+                  : Promise.resolve([]);
           void Promise.all([searchEndpoints(root, isPluginProvider), own]).then(([plugins, routes]) => {
             const entries = [...plugins.filter((e) => e.pluginId), ...routes];
             if (this.destroyed || seq !== this.seq) return;

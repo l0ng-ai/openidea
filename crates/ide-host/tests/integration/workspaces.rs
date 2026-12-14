@@ -45,7 +45,7 @@ case " $* " in *" test-compile "*) mkdir -p app/target/test-classes;; esac
 scope=runtime
 for arg in "$@"; do
   case "$arg" in
-    -Dmdep.includeScope=*) scope="${arg#*=}";;
+    -DincludeScope=*) scope="${arg#*=}";;
   esac
 done
 for arg in "$@"; do

@@ -31,6 +31,8 @@ const ROOT = resolve(import.meta.dirname, "..");
 const OUT = join(ROOT, "target", "perf");
 
 const { values: args } = parseArgs({
+  // `pnpm perf -- --only …` passes the `--` through.
+  args: process.argv.slice(2).filter((a, i) => i > 0 || a !== "--"),
   options: {
     only: { type: "string" },
     runs: { type: "string", default: "3" },

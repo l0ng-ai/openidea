@@ -400,8 +400,18 @@ describe("build feature", () => {
       fake.resolve(result([], true));
       await rerun;
     });
-    const explicit = executeAction("build.buildProject", { cmake: "cmake:debug:other:build", activate: false });
+    const explicit = executeAction("build.buildProject", {
+      cmake: "cmake:debug:other:build",
+      activate: false,
+      title: "other: CMake Configure",
+    });
     await act(async () => {});
+    expect(useBuildRun.getState().title).toBe("other: CMake Configure");
+    expect(useBuildRun.getState().message).toBe("Preparing build…");
+    expect(useTasks.getState().tasks.find((t) => t.id === BUILD_TASK_ID)).toMatchObject({
+      title: "other: CMake Configure",
+      message: "Preparing build…",
+    });
     expect(fake.calls.at(-1)).toMatchObject({ cmake: "cmake:debug:other:build" });
     await act(async () => {
       fake.resolve(result([], true));

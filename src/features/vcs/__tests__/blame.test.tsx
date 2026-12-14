@@ -120,7 +120,7 @@ describe("git blame gutter and commit popup", () => {
     const reveal = items.find((item) => item.label === "Show Revision in SVN Log");
     expect(reveal).toBeDefined();
     reveal!.run!();
-    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", { id: "28", path });
+    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", { id: "28", path, file: path });
   });
 
   it("keeps the older SVN line's metadata if the log returns a different revision", async () => {
@@ -203,7 +203,11 @@ describe("git blame gutter and commit popup", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: sha }));
     });
-    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", { id: sha, path: "/repo/src/main.py" });
+    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", {
+      id: sha,
+      path: "/repo/src/main.py",
+      file: "/repo/src/main.py",
+    });
   });
 
   it.each([undefined, "/repo/src/original.py"])("shows the line's change from its origin %s", async (originPath) => {

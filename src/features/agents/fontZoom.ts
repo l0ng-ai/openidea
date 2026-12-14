@@ -5,7 +5,7 @@ import { monoFontFamily, uiFontFamily } from "@/platform/fonts";
 import { useProject } from "@/platform/project";
 import { registerFontZoomSurface, useEditorTabId, usePaneShown } from "@/workbench/contributions";
 import { wheelZoomStep } from "@/platform/wheelZoom";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 
 const MIN_FONT_ZOOM = -6;
 const MAX_FONT_ZOOM = 36;

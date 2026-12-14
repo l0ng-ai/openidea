@@ -22,7 +22,7 @@ export const liveTool = (entry: AgentEntry) =>
  * their own row so their output remains open.
  */
 export const isProcessEntry = (entry: AgentEntry) =>
-  entry.type === "thought" || (entry.type === "tool" && !entry.id.startsWith("shell-"));
+  entry.type === "thought" || entry.type === "plan" || (entry.type === "tool" && !entry.id.startsWith("shell-"));
 
 /**
  * The conversation's rows from `from`: a run of reasoning and tool calls becomes one folded row

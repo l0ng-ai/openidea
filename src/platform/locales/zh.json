@@ -32,6 +32,8 @@
   "app.action.quit": "{os, select, macos {退出 OpenIDEA} other {退出}}",
   "app.action.redo": "重做",
   "app.action.selectAll": "全选",
+  "app.action.startDictation": "开始听写",
+  "app.dictation.failed": "无法开始听写",
   "app.action.showLog": "{os, select, macos {在访达中显示日志} windows {在资源管理器中显示日志} other {在文件管理器中显示日志}}",
   "app.action.toggleFullScreen": "切换全屏",
   "app.action.undo": "撤销",

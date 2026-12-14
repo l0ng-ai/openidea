@@ -1,5 +1,7 @@
 //! Restore GTK geometry after mapping, using the scale of the window's actual output.
 
+#[cfg(target_os = "linux")]
+mod decoration;
 mod geometry;
 #[cfg(target_os = "linux")]
 use geometry::*;
@@ -74,8 +76,7 @@ mod runtime {
 
     static DECORATION_LAYOUT: OnceLock<Option<String>> = OnceLock::new();
 
-    /// GTK's `gtk-decoration-layout` as the desktop sets it (settings.ini, XSETTINGS, or GNOME's
-    /// `button-layout` on Wayland), read when the plugin is set up.
+    /// The desktop's caption layout, read when the plugin is set up.
     pub fn decoration_layout() -> Option<String> {
         DECORATION_LAYOUT.get().cloned().flatten()
     }
@@ -448,8 +449,8 @@ mod runtime {
                 use gtk::gdk::prelude::DisplayExtManual;
                 let _ = WAYLAND.set(gtk::gdk::Display::default().is_some_and(|d| d.backend().is_wayland()));
                 use gtk::prelude::GtkSettingsExt;
-                let _ = DECORATION_LAYOUT
-                    .set(gtk::Settings::default().and_then(|s| s.gtk_decoration_layout()).map(|l| l.to_string()));
+                let layout = gtk::Settings::default().and_then(|s| s.gtk_decoration_layout()).map(|l| l.to_string());
+                let _ = DECORATION_LAYOUT.set(super::decoration::read(layout, is_wayland()));
                 let saved = ide_host::data_dirs::config_dir(&app.config().identifier)
                     .ok()
                     .and_then(|dir| std::fs::read(dir.join(FILE)).ok())

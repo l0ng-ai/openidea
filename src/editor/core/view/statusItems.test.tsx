@@ -4,12 +4,12 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { OutlineItem, Settings } from "@/platform/ipc";
 import type { EditorStatus } from "../controller";
 
-const { openFile } = vi.hoisted(() => ({ openFile: vi.fn(async () => {}) }));
+const { openFile, slots } = vi.hoisted(() => ({ openFile: vi.fn(async () => {}), slots: new Map() }));
 
 vi.mock("../controller", async () => {
   const { create } = await import("zustand");
   return {
-    editorController: () => ({ openFile, slots: new Map() }),
+    editorController: () => ({ openFile, slots }),
     useEditorStatus: create<{ status: EditorStatus | null }>(() => ({ status: null })),
     useGotoLine: create(() => ({ open: false })),
     useTabs: create(() => ({ panes: {}, activePane: "" })),
@@ -17,8 +17,28 @@ vi.mock("../controller", async () => {
   };
 });
 
+const { KINDS } = vi.hoisted(() => ({
+  KINDS: {} as Record<string, { kind: "class" | "interface"; springBoot?: boolean }>,
+}));
+// The JVM presentation batch is covered in filePresentation.cache.test.tsx; here the
+// resolved presentation is staged per path and the real icon mapping still runs.
+vi.mock("@/ui/filePresentation", async (original) => {
+  const mod = await original<typeof import("@/ui/filePresentation")>();
+  return {
+    ...mod,
+    useFilePresentation: (path: string) => {
+      const info = KINDS[path] && { springBoot: false, runnable: false, deprecated: false, ...KINDS[path] };
+      return {
+        icon: mod.presentationIcon(path, info, [], null, false),
+        runnable: !!info?.runnable,
+        deprecated: !!info?.deprecated,
+      };
+    },
+  };
+});
+
 const { useEditorStatus, useTabs } = await import("../controller");
-const { useOutline } = await import("../model/document");
+const { useDocMeta, useOutline } = await import("../model/document");
 const { useProject } = await import("@/platform/project");
 const { clearProjectViewLead, setProjectViewLead } = await import("@/workbench/contributions");
 const { Breadcrumbs, CodeBreadcrumbs } = await import("./StatusItems");
@@ -93,6 +113,26 @@ describe("caret-driven status widgets", () => {
     expect(screen.getAllByText("cancel")).toHaveLength(2);
     expect(screen.queryByText("place")).toBeNull();
     expect(commits).toBeGreaterThan(0);
+  });
+
+  it("keeps an inactive split's symbol when the active tab shows the same document via a symlink", () => {
+    const alias = "/link/Orders.ts";
+    useProject.setState({ settings: { editor: { breadcrumbs: { show: true, placement: "bottom" } } } as never });
+    useTabs.setState({ activePane: "right", panes: { right: { active: "right-tab" } } } as never);
+    useDocMeta.setState({ [alias]: { doc: 1 } } as never);
+    slots.set("left-tab", { caret: () => caret(3, 0) });
+    useOutline.setState({ [alias]: [item("Orders", 0, 40, [item("place", 2, 10), item("cancel", 12, 20)])] });
+    useEditorStatus.setState({ status: caret(14, 0) });
+    try {
+      render(<CodeBreadcrumbs path={alias} tabId="left-tab" position="bottom" />);
+      expect(screen.getByRole("navigation", { name: "Code breadcrumbs" })).toHaveTextContent("place");
+    } finally {
+      slots.clear();
+      act(() => {
+        useTabs.setState({ panes: {}, activePane: "" });
+        useDocMeta.setState({}, true);
+      });
+    }
   });
 
   it("renders the active editor's forced breadcrumb visibility", () => {
@@ -321,6 +361,27 @@ it("shows the revision and the file's folders for a file at a Git revision", () 
   const crumbs = screen.getByRole("navigation", { name: "Breadcrumbs" });
   expect(crumbs.textContent).toBe("617f744awebsrcapp.ts");
   view.unmount();
+  useProject.setState({ project: null, settings: null });
+});
+
+it("shows the file's code element icon once its JVM presentation resolves", async () => {
+  useProject.setState({
+    project: { root: "/p", name: "app", settings: {}, trusted: true, isGit: false },
+    settings: { appearance: { navigationBar: "top" } } as unknown as Settings,
+  });
+  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/p/Orders.java" } });
+  const view = render(<Breadcrumbs className="nav" />);
+  const bar = screen.getByRole("navigation", { name: "Breadcrumbs" });
+  const fileCrumb = () => [...bar.querySelectorAll("button")].at(-1);
+  // Before the presentation arrives: the plain Java file icon.
+  expect(fileCrumb()?.getAttribute("data-crumb-icon")).toBe("file-java");
+  await act(async () => {
+    KINDS["/p/Orders.java"] = { kind: "class" };
+    useOutline.setState({ ["/p/Orders.java"]: [] });
+  });
+  expect(fileCrumb()?.getAttribute("data-crumb-icon")).toBe("class");
+  view.unmount();
+  delete KINDS["/p/Orders.java"];
   useProject.setState({ project: null, settings: null });
 });
 

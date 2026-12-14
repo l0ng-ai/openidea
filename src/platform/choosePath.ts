@@ -19,7 +19,7 @@ export interface HostPathOptions extends ChoosePathOptions {
 type HostChooser = (opts: HostPathOptions) => Promise<string[] | null>;
 let hostChooser: HostChooser | null = null;
 
-const shouldUseHostChooser = () => isRemoteWindow() || isWebMode();
+const shouldUseHostChooser = () => isRemoteWindow() || isWebMode() || otherMachine;
 
 /**
  * Registers the in-app chooser that browses the remote host (the workbench's, in `inputDialogs`):
@@ -31,6 +31,15 @@ export function registerHostPathChooser(chooser: HostChooser): () => void {
     if (hostChooser === chooser) hostChooser = null;
   };
 }
+
+/** Every command runs on another machine without a window of its own there (a paired phone). */
+let otherMachine = false;
+
+export function setCommandsRunElsewhere(elsewhere: boolean) {
+  otherMachine = elsewhere;
+}
+
+export const commandsRunElsewhere = () => otherMachine;
 
 /**
  * File / folder chooser for a path on the host this window's commands run on: the desktop's dialog

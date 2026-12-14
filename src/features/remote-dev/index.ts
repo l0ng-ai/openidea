@@ -163,7 +163,7 @@ export function activate(): () => void {
         id: "remote.stopBackend",
         title: "Stop Remote Backend",
         description:
-          "Stops the remote IDE backend and its terminals, runs and agent sessions, then closes the project.",
+          "Stops this project on the remote host with its terminals, runs and agent sessions, then closes it. The IDE backend exits once it serves nothing else.",
         category: "File",
         keywords: ["ssh", "remote", "stop", "shutdown", "backend", "server"],
         when: "projectRemote && !remoteConnectionLost",
@@ -173,7 +173,7 @@ export function activate(): () => void {
           if (
             !(await confirm({
               title: tx("Stop Remote Backend"),
-              message: tx`Stop the IDE backend on ${host} and terminate its running terminals, runs and agent sessions?`,
+              message: tx`Stop this project on ${host} and terminate its running terminals, runs and agent sessions?`,
               ok: tx("Stop Backend"),
               icon: "warning",
             }))

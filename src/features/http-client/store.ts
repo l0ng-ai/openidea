@@ -8,8 +8,10 @@ import {
   type HttpHistoryEntry,
   type HttpExchange,
   type HttpRequestBlock,
+  type HttpScriptResult,
   type RequestId,
 } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
 import { writeClipboardText } from "@/platform/clipboard";
 import { editorService, notifications, showServiceView, showStatusInfo } from "@/workbench/contributions";
 
@@ -18,6 +20,24 @@ export const SERVICE_VIEW = "httpClient";
 const HISTORY_LIMIT = 100;
 const EXCHANGE_LIMIT = 4;
 const ENV_KEY = "openidea.httpClient.environments";
+
+/** Warn when a response handler errored or a `client.test` failed; the HTTP response still shows. */
+function notifyScriptResult(script: HttpScriptResult | null | undefined) {
+  if (!script) return;
+  const failed = script.tests.filter((t) => !t.passed);
+  const count = failed.length;
+  if (!script.error && !count) return;
+  const lines = failed.map((t) => (t.message ? `${t.name}: ${t.message}` : t.name));
+  // A later handler can break after an earlier one's tests failed: report both.
+  if (script.error) lines.unshift(script.error);
+  const failedTitle = count === 1 ? tx("HTTP test failed") : tx`${count} HTTP tests failed`;
+  notifications().notify({
+    level: "warning",
+    title: script.error ? tx("Response handler error") : failedTitle,
+    body: lines.join("\n"),
+    key: "http-script",
+  });
+}
 
 function readEnvChoices(): Record<string, string> {
   try {
@@ -176,6 +196,7 @@ export async function runRequest(
       exchanges: rememberExchange(ex, s.exchanges),
       selected: ex.entry.id,
     }));
+    notifyScriptResult(ex.script);
     return true;
   } catch (e) {
     if (!isCancelled(e))

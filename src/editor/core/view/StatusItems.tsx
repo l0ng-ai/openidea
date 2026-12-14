@@ -19,8 +19,9 @@ import {
   fileIconName,
   revealHorizontally,
 } from "@/ui";
-import { notifications, useProjectViewLead } from "@/workbench/contributions";
+import { notifications, projectItemMenu, useProjectViewLead } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
+import { useFilePresentation } from "@/ui/filePresentation";
 import { ENCODING_CHOICES, useEditorPrefs } from "@/platform/editorSettings";
 import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import {
@@ -72,7 +73,8 @@ function useCaretSymbols(path: string | null, outline: readonly OutlineItem[] | 
   return useEditorStatus(
     useShallow((s) => {
       const st = s.status;
-      if (!st || st.path !== path) return null;
+      // The active editor may show the file under another spelling of its path (a symlink).
+      if (!st || (st.path !== path && (!path || useDocMeta.getState()[path]?.doc !== st.doc))) return null;
       return outline ? symbolChain(outline, st.line, st.col) : NO_SYMBOLS;
     }),
   );
@@ -98,7 +100,12 @@ function projectCrumb(project: { root: string; name: string }): Crumb {
 }
 
 /** The project › dirs › file part of the navigation path (IDEA navigation bar). */
-function pathCrumbs(project: { root: string; name: string } | null, path: string, dir = false): Crumb[] {
+function pathCrumbs(
+  project: { root: string; name: string } | null,
+  path: string,
+  dir = false,
+  fileIcon?: string,
+): Crumb[] {
   // A new-file buffer has no folder yet: only its name.
   if (isUntitledUri(path)) {
     const label = untitledTitle(path);
@@ -155,7 +162,7 @@ function pathCrumbs(project: { root: string; name: string } | null, path: string
   const file = basename(path);
   segments.push({
     label: file,
-    icon: fileIconName(file),
+    icon: fileIcon ?? fileIconName(file),
     title: project ? relativePath(project.root, path) : path,
     nav: { kind: "file", path, label: file },
   });
@@ -272,6 +279,7 @@ function CrumbNav({
               tooltip={s.title}
               aria-current={current ? "location" : undefined}
               aria-haspopup={s.nav ? "listbox" : undefined}
+              data-crumb-icon={icon ?? undefined}
               onClick={(e) => {
                 const nav = s.nav;
                 if (nav?.kind === "dir" && e.detail > 1) return;
@@ -281,6 +289,20 @@ function CrumbNav({
               }}
               onDoubleClick={() => {
                 if (s.nav?.kind === "dir") revealNavFolder(s.nav.path, () => setPopup(null));
+              }}
+              onContextMenu={(e) => {
+                // A folder or file shows the menu it has in the Project view, as in IDEA; the
+                // status bar's own menu stays for the rest of the bar.
+                const nav = s.nav;
+                const menu = projectItemMenu();
+                if (!menu || (nav?.kind !== "dir" && nav?.kind !== "file")) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setPopup(null);
+                const at = { x: e.clientX, y: e.clientY };
+                void menu(nav.path, nav.kind === "dir", at).then((items) => {
+                  if (items.length) showContextMenu(at, items);
+                });
               }}
             >
               {icon && (
@@ -320,6 +342,10 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const project = projectFolder(currentProject, path ?? "");
   const outline = useOutline((s) => (path ? s[path] : undefined));
   const chain = useCaretSymbols(path, outline) ?? NO_SYMBOLS;
+  const isDir = !!lead && lead.path === path && lead.dir;
+  // The file crumb shows the icon the project tree and editor tabs show: a Java or Kotlin
+  // file's code element (class, interface, …) once it resolves, the plain file icon before.
+  const filePresentation = useFilePresentation(path && !isDir ? path : "");
   const position = useProject((s) => s.settings?.appearance?.navigationBar);
   // The status bar is the default (where the bar lived before the three-state
   // choice), so the footer instance shows unless the user moved the bar to the
@@ -329,16 +355,15 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const distractionFree = useDistractionFree((s) => s.active);
   if (!shown || distractionFree) return null;
   const segments: Crumb[] = [];
-  const isDir = !!lead && lead.path === path && lead.dir;
   if (path) {
-    segments.push(...pathCrumbs(project, path, isDir));
+    segments.push(...pathCrumbs(project, path, isDir, filePresentation.icon));
     const file = basename(path);
     const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;
     if (!isDir)
       for (const item of chain.filter((it, i) => i > 0 || it.name !== stem))
         segments.push({
           label: item.name,
-          icon: `symbol-${badgeKind(item.kind)}`,
+          icon: `symbol-${badgeKind(item.kind, path, item.flavor)}`,
           title: item.detail ?? item.name,
           nav: { kind: "symbol", path, label: item.name, item },
         });
@@ -376,7 +401,8 @@ export function CodeBreadcrumbs({
   const language = useDocMeta((s) => s[path]?.language);
   const outline = useOutline((s) => s[path]);
   const [popup, setPopup] = useState<{ nav: NavSegment; anchor: HTMLElement } | null>(null);
-  let chain = useCaretSymbols(path, outline);
+  const activeTab = useTabs((s) => s.panes[s.activePane]?.active);
+  let chain = useCaretSymbols(activeTab && activeTab !== tabId ? null : path, outline);
   if (!chain) {
     // Not the active editor (another split): its own caret, as of this render.
     const caret = editorController().slots.get(tabId)?.caret();
@@ -682,7 +708,7 @@ export function IndentStatus() {
   const widths = [...new Set(insertSpaces ? [2, 4, 8, tabSize] : [2, 4, 8])].sort((a, b) => a - b);
   const label = insertSpaces ? spaces(tabSize) : tabs;
   const set = (indent: { tabSize: number; insertSpaces: boolean }) =>
-    editorController().manager.get(meta.path)?.setIndent(indent);
+    editorController().manager.setIndent(meta.path, indent);
   const choice = (id: string, text: string, indent: { tabSize: number; insertSpaces: boolean }) => ({
     id,
     label: text,

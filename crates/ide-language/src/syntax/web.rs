@@ -130,7 +130,7 @@ pub(crate) fn definitions(g: &Grammar, css: Option<&Grammar>, tree: &Tree, text:
             };
             if let Some((name, kind, container)) = def {
                 let range = idx.range(base + n.start_byte(), base + n.end_byte());
-                out.push(SymbolTag { name, kind, container, range, definition: true, bases: Vec::new() });
+                out.push(SymbolTag { name, kind, container, range, definition: true, bases: Vec::new(), flavor: None });
             }
             true
         });

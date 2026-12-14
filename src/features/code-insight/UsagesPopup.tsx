@@ -13,12 +13,12 @@ import { codePreviewExtensions } from "@/editor/api";
 import { disambiguateTitles } from "@/editor/core/model/tabTitles";
 import { basename } from "@/platform/project";
 import { shortcutLabel } from "@/platform/keymap";
+import { useEffectiveRoots } from "@/platform/projectRoots";
 import {
   Icon,
   IconButton,
   List,
   Popup,
-  Select,
   Spinner,
   SplitGroup,
   SplitPanel,
@@ -36,7 +36,6 @@ import {
   useUsagesPopup,
   type Usage,
   type UsageGroup,
-  type UsageScope,
 } from "./usages";
 import { UsagePreview } from "./UsagesView";
 import {
@@ -50,7 +49,13 @@ import {
 import styles from "./UsagesPopup.module.css";
 import { tx } from "@/platform/i18n";
 
-import { UsageAccessFilter, filterUsageAccess, useUsageAccessOptions } from "./UsageAccessFilter";
+import {
+  UsageAccessFilter,
+  UsageScopeSelect,
+  filterUsageAccess,
+  useUsageAccessOptions,
+  useUsageFileSet,
+} from "./UsageAccessFilter";
 
 const close = dismissUsagesPopup;
 
@@ -174,9 +179,11 @@ function UsagesPopupInner() {
   const [size, setSize] = useState<{ w: number; h: number; preview: number } | null>(null);
   const [filter, setFilter] = useState("");
   const accessOptions = useUsageAccessOptions();
+  const fileSet = useUsageFileSet(scope);
+  const roots = useEffectiveRoots();
   const items = useMemo(
-    () => filterUsages(filterUsageAccess(all, accessOptions), filter),
-    [all, filter, accessOptions],
+    () => filterUsages(filterUsageAccess(all, accessOptions, fileSet, roots), filter),
+    [all, filter, accessOptions, fileSet, roots],
   );
   const filePaths = useMemo(() => [...new Set(items.map((usage) => usage.path))], [items]);
   const rowCount = Math.max(1, visibleRowCount(items.length, preview));
@@ -363,11 +370,20 @@ function UsagesPopupInner() {
   };
   const openInFindWindow = () => {
     close();
+    const handed =
+      fileSet === "all"
+        ? groups
+        : groups
+            .map((g) => ({
+              ...g,
+              usages: filterUsageAccess(g.usages, { read: true, write: true, imports: true }, fileSet, roots),
+            }))
+            .filter((g) => g.usages.length > 0);
     void showUsageResults({
       symbol,
       note,
-      locations: usageLocations(groups),
-      classified: groups.flatMap((g) =>
+      locations: usageLocations(handed),
+      classified: handed.flatMap((g) =>
         g.usages.map((u) => ({
           location: usageLocations([{ path: g.path, usages: [u] }])[0]!,
           kind: u.kind ?? "unknown",
@@ -476,19 +492,7 @@ function UsagesPopupInner() {
           </span>
           <div ref={actions} className={styles.actions}>
             <UsageAccessFilter items={all} />
-            {scope && (
-              <Select<UsageScope>
-                variant="ghost"
-                aria-label={tx("Scope")}
-                className={styles.scope}
-                value={scope}
-                options={[
-                  { value: "project", label: tx("Project Files") },
-                  { value: "libraries", label: tx("Project and Libraries") },
-                ]}
-                onChange={setUsagesPopupScope}
-              />
-            )}
+            <UsageScopeSelect scope={scope} onScope={setUsagesPopupScope} className={styles.scope} />
             {loading && (
               <span className={styles.searching} role="status" aria-label={tx("Searching for more usages")}>
                 <Spinner size={16} variant="spokes" />
@@ -591,7 +595,7 @@ function UsagesPopupInner() {
                     {filter
                       ? tx`Nothing matches '${filter}'`
                       : total
-                        ? tx("No usages match the access filters")
+                        ? tx("No usages match the filters")
                         : loading
                           ? tx("Searching for usages…")
                           : tx("No usages found")}

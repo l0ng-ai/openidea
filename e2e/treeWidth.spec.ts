@@ -187,6 +187,51 @@ test("a scroll just before hiding takes effect when the tree is shown again", as
   await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toBeVisible();
 });
 
+// Past virtual-core's 150 ms debounce, which rereads the offset after a scroll event.
+const hiddenLongerThanDebounce = (page: Page) => page.waitForTimeout(400);
+
+test("a scroll that settles while the tree stays hidden takes effect when it is shown again", async ({ page }) => {
+  const tree = await open(page);
+  await wheel(page, tree, 0, 10000);
+  await expect(tree.getByRole("treeitem", { name: /^z_long/ })).toBeVisible();
+  const visibility = page.getByRole("button", { name: "Toggle visibility" });
+  await visibility.evaluate((button) => {
+    document.querySelector<HTMLElement>('[role="tree"]')!.scrollTop = 0;
+    (button as HTMLButtonElement).click();
+  });
+  await expect(tree).toBeHidden();
+  await hiddenLongerThanDebounce(page);
+  await visibility.click();
+  await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toBeVisible();
+});
+
+test("a tree emptied while scrolled down draws from the top when it is filled again", async ({ page }) => {
+  await page.goto("/e2e/treeWidth.html?empty");
+  const tree = page.getByRole("tree", { name: "Width fixture" });
+  await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toBeVisible();
+  await wheel(page, tree, 0, 10000);
+  await expect(tree.getByRole("treeitem", { name: /^z_long/ })).toBeVisible();
+  await page.getByRole("button", { name: "Empty list" }).click();
+  await expect(page.getByText("Nothing")).toBeVisible();
+  const grow = page.getByRole("button", { name: "Grow one" });
+  for (let i = 0; i < 30; i++) await grow.click();
+  await expect(tree.getByRole("treeitem", { name: "g0.ts", exact: true })).toBeVisible();
+});
+
+test("a replacement tree starts at the top when its first refill can scroll", async ({ page }) => {
+  await page.goto("/e2e/treeWidth.html?empty&short");
+  const tree = page.getByRole("tree", { name: "Width fixture" });
+  await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toBeInViewport();
+  await wheel(page, tree, 0, 10000);
+  await expect(tree.getByRole("treeitem", { name: /^z_long/ })).toBeInViewport();
+  await page.getByRole("button", { name: "Empty list" }).click();
+  await expect(page.getByText("Nothing")).toBeVisible();
+  await page.getByRole("button", { name: "Refill list" }).click();
+  expect(await tree.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+  await expect(tree.getByRole("treeitem", { name: "g0.ts", exact: true })).toBeInViewport();
+  await expect.poll(() => tree.evaluate((element) => element.scrollTop)).toBe(0);
+});
+
 test("large wheel and thumb jumps keep the viewport covered", async ({ page }) => {
   await page.goto("/e2e/treeWidth.html?large");
   const tree = page.getByRole("tree", { name: "Width fixture" });

@@ -54,6 +54,14 @@ const ws = (
 });
 const opts = { root: "/p", includeNonProject: false, typesOnly: false, excludeTypes: false, limit: 10 };
 
+describe("symbolItem flavor", () => {
+  it("carries the index's Kotlin flavor to the row", () => {
+    const row = symbolItem({ ...sym("Registry", "class", "/p/Registry.kt", 2), flavor: "object" });
+    expect(row.symbolFlavor).toBe("object");
+    expect(symbolItem(sym("Plain", "class", "/p/Plain.kt", 1)).symbolFlavor).toBeUndefined();
+  });
+});
+
 describe("mergeSymbols", () => {
   it("keeps index order and appends unknown LSP symbols, deduplicated", () => {
     const index = [sym("orderCount", "method", "/p/A.kt", 3), sym("ordinal", "field", "/p/B.kt", 1)];

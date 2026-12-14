@@ -499,7 +499,7 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
         chain.push(current);
         current = node.parents[0];
       }
-      if (!expand || current === target) hidden.push(...chain);
+      if (!expand || current === target) for (const id of chain) hidden.push(id);
     }
     if (expand) {
       useGitLog.setState({
@@ -609,7 +609,7 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
         }}
         onKeyDown={onKeyDown}
         onCopy={(e) => {
-          if (window.getSelection()?.toString()) return;
+          if (e.currentTarget.ownerDocument.getSelection()?.toString()) return;
           const selected = commits.filter((c) => selectedSet.has(commitKey(c)));
           if (!selected.length) return;
           e.preventDefault();

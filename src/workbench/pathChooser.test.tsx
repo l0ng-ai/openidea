@@ -110,6 +110,35 @@ describe("choosePath in a remote window", () => {
     await expect(result).resolves.toBe("/srv");
   });
 
+  it("narrows the list to what is typed and opens a typed folder (#9361)", async () => {
+    let result!: Promise<string | null>;
+    act(() => {
+      result = choosePath({ directory: false, title: "Select File", defaultPath: "/srv/app" });
+    });
+    await waitFor(() => expect(dialog().getByText("runner")).toBeTruthy());
+    const field = dialog().getByRole("textbox");
+    fireEvent.change(field, { target: { value: "/srv/app/P" } });
+    expect(dialog().getByText("pom.xml")).toBeTruthy();
+    expect(dialog().queryByText("build.xml")).toBeNull();
+    expect(dialog().queryByText("runner")).toBeNull();
+    fireEvent.change(field, { target: { value: "/srv/app/x" } });
+    expect(dialog().getByText("Nothing matches the filter")).toBeTruthy();
+    // A typed folder opens, and what follows it narrows that folder.
+    fireEvent.change(field, { target: { value: "/srv/app/runner/s" } });
+    await waitFor(() => expect(dialog().getByText("server.jar")).toBeTruthy());
+    expect(dialog().queryByText("plugins")).toBeNull();
+    expect((field as HTMLInputElement).value).toBe("/srv/app/runner/s");
+    // A folder that doesn't exist is reported only on OK.
+    fireEvent.change(field, { target: { value: "/srv/nowhere/a" } });
+    await waitFor(() => expect(mocks.readDir).toHaveBeenCalledWith("/srv/nowhere"));
+    expect(dialog().queryByText("No such file or folder")).toBeNull();
+    fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(dialog().getByText("No such file or folder")).toBeTruthy());
+    fireEvent.change(field, { target: { value: "/srv/app/runner/server.jar" } });
+    fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+    await expect(result).resolves.toBe("/srv/app/runner/server.jar");
+  });
+
   it("starts in a file's folder and rejects a missing path", async () => {
     let result!: Promise<string | null>;
     act(() => {

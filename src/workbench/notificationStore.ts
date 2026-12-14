@@ -41,6 +41,7 @@ export const NOTIFICATION_GROUPS: ReadonlyArray<{ id: string; title: string }> =
   { id: "terminal", title: "Terminal" },
   { id: "updates", title: "IDE Updates" },
   { id: "distractionFree", title: "Distraction Free Mode" },
+  { id: "systemHotkeys", title: "Shortcut Conflicts" },
 ];
 
 export type NotificationDisplay = "balloon" | "sticky" | "none";

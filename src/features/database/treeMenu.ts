@@ -193,6 +193,9 @@ function batchSourceMenu(sources: Extract<DbNode, { kind: "source" }>[]): MenuIt
       disabled: !connected,
     }),
     sep,
+    // Runs the picked script on every selected data source, one after the other.
+    { label: "SQL Scripts", submenu: [act("db.runSqlScript", sources[0]!)] },
+    sep,
     moveSourcesMenu(sources),
     sep,
     act("db.drop", sources[0]!, { label: tx`Remove ${count} Data Sources…` }),

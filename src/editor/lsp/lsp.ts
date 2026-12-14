@@ -1,12 +1,21 @@
 /** Shared plumbing: per-editor document facet, IPC wrapper and error policy. */
 import { Facet } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { focusedDiffPane, whenAllSynced, type EditorDocContext } from "@/editor/api";
+import {
+  activeEditor,
+  editorsFor,
+  focusedDiffPane,
+  whenAllSynced,
+  type EditorDocContext,
+  type WorkingCopyResolver,
+  type WorkingCopyTarget,
+} from "@/editor/api";
 import type { Action } from "@/platform/actions";
 import { IpcError, call, isCancelled, isTauri, unavailableText } from "@/platform/ipc";
 import { hasInvokeRoute } from "@/platform/tauriCore";
 import { tx } from "@/platform/i18n";
 import type { IdeError, ReferencesIncomplete } from "@/bindings";
+import { editorService } from "@/workbench/contributions";
 import { showHint } from "./hint";
 
 /** The backend document an editor shows (provided by this module's contribution). */
@@ -18,23 +27,67 @@ export function docOf(view: EditorView): EditorDocContext | null {
   return view.state.facet(lspDoc);
 }
 
+/** Set on a revision pane: navigation from it runs in the working copy (see `viaWorkingCopy`). */
+export const workingCopyTarget = Facet.define<WorkingCopyResolver, WorkingCopyResolver | null>({
+  combine: (values) => values[0] ?? null,
+});
+
+const WORKING_COPY_WAIT_MS = 3000;
+
+/** Opens the working file at the position of `offset` in a revision pane and runs `fn` on its editor. */
+export async function viaWorkingCopy(view: EditorView, offset: number, fn: (editor: EditorView) => unknown) {
+  const target: WorkingCopyTarget | undefined = await view.state.facet(workingCopyTarget)?.(view, offset);
+  if (!target) return;
+  if ("hint" in target) return showHint(view, target.hint);
+  try {
+    await editorService().openFile(target.path, { selection: { line: target.line, col: target.col }, focus: true });
+  } catch {
+    return showHint(view, "The file could not be opened for navigation");
+  }
+  // Past the deadline the user is already at the mapped line in the working file: stop quietly.
+  const editor = await untilFound(() => {
+    const active = activeEditor();
+    if (active?.tabId && active.ctx.path === target.path && docOf(active.view)) return active;
+    return editorsFor(target.path).find((e) => e.tabId && docOf(e.view));
+  }, Date.now() + WORKING_COPY_WAIT_MS);
+  if (editor) void fn(editor.view);
+}
+
+async function untilFound<T>(find: () => T | undefined, deadline: number): Promise<T | undefined> {
+  const found = find();
+  if (found || Date.now() > deadline) return found;
+  await new Promise((r) => setTimeout(r, 50));
+  return untilFound(find, deadline);
+}
+
+const docUsable = (view: EditorView) => !!docOf(view);
+
 /**
- * `action` also in a diff: on its focused pane, never on the text tab behind it. A revision
- * pane has no document to navigate from, so the action stays disabled there.
+ * `action` also in a diff or a file preview (Find in Files, TODO): on its focused pane, never on
+ * the text tab behind it. A revision pane has no document of its own: with the default `usable`
+ * the action runs in the working copy instead (`usable` says which panes it can run on otherwise).
  */
-export function alsoInDiff(action: Action, run: (view: EditorView) => unknown): Action {
+export function alsoInDiff(
+  action: Action,
+  run: (view: EditorView) => unknown,
+  usable: (view: EditorView) => boolean = docUsable,
+): Action {
+  const throughWorkingCopy = (view: EditorView) =>
+    usable === docUsable && !docOf(view) && !!view.state.facet(workingCopyTarget);
   return {
     ...action,
-    when: `(${action.when}) || diffEditorFocus`,
+    when: `(${action.when}) || diffEditorFocus || embeddedEditorFocus`,
     enabled: (c) => {
-      if (!c.ctx.diffEditorFocus) return action.enabled?.(c) ?? true;
+      if (!c.ctx.diffEditorFocus && !c.ctx.embeddedEditorFocus) return action.enabled?.(c) ?? true;
       const view = focusedDiffPane(false);
-      return !!view && !!docOf(view);
+      return !!view && (usable(view) || throughWorkingCopy(view));
     },
     run: (c) => {
-      if (!c.ctx.diffEditorFocus) return action.run(c);
+      if (!c.ctx.diffEditorFocus && !c.ctx.embeddedEditorFocus) return action.run(c);
       const view = focusedDiffPane(false);
-      if (view) void run(view);
+      if (!view) return;
+      if (throughWorkingCopy(view)) void viaWorkingCopy(view, view.state.selection.main.head, run);
+      else void run(view);
     },
   };
 }

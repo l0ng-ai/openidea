@@ -121,6 +121,10 @@ async fn windows_stop_releases_the_debuggees_port_before_returning() {
 struct Script {
     /// Send a `runInTerminal` reverse request when `launch` arrives.
     run_in_terminal: Option<Vec<String>>,
+    /// Make Evaluate return array references so Java statement assignment can address them.
+    java_assignment_values: bool,
+    /// Continue thread 1 while the request is in flight and wait for the test to release the reply.
+    java_resume_during_request: Option<(&'static str, Arc<tokio::sync::Notify>)>,
     /// Send a `startDebugging` reverse request (child session) when a non-child `launch` arrives.
     start_debugging: bool,
     /// The child's `startDebugging` arguments instead of a js-debug style `launch`.
@@ -222,6 +226,8 @@ impl Default for Script {
     fn default() -> Self {
         Self {
             run_in_terminal: None,
+            java_assignment_values: false,
+            java_resume_during_request: None,
             unbound_breakpoints: false,
             start_debugging: false,
             child_request: None,
@@ -310,6 +316,7 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
     let mut thread_requests = 0;
     let mut unity = false;
     let mut breakpoints_left = script.breakpoints_after_continue;
+    let mut java_resumed = false;
     macro_rules! send {
         ($v:expr) => {{
             let mut v: Value = $v;
@@ -328,6 +335,16 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
         log.lock().push(msg.clone());
         if msg["type"] == "response" {
             continue;
+        }
+        if !java_resumed
+            && let Some((request, release)) = &script.java_resume_during_request
+            && msg["command"] == *request
+        {
+            java_resumed = true;
+            send!(
+                json!({"type": "event", "event": "continued", "body": {"threadId": 1, "allThreadsContinued": false}})
+            );
+            release.notified().await;
         }
         if script.hang_up_after_stop && stopped {
             break;
@@ -515,9 +532,16 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                     send!(event);
                 }
                 send!(json!({"type": "event", "event": "output", "body": {"category": "stdout", "output": "hello\n"}}));
+                let two_threads =
+                    script.java_resume_during_request.as_ref().is_some_and(|(command, _)| *command == "variables");
                 send!(
-                    json!({"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1, "allThreadsStopped": true}})
+                    json!({"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1, "allThreadsStopped": !two_threads}})
                 );
+                if two_threads {
+                    send!(
+                        json!({"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 2, "allThreadsStopped": false}})
+                    );
+                }
                 stopped = true;
                 if script.invalidated_after_stop {
                     send!(
@@ -594,6 +618,9 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                     ]})
                 ),
             },
+            "evaluate" if script.java_assignment_values && msg["arguments"]["expression"] == "args" => {
+                ok!(msg, json!({"result": "String[2]", "type": "String[]", "variablesReference": 300}))
+            }
             "evaluate" if msg["arguments"]["expression"] == "&msg[0]" => ok!(
                 msg,
                 json!({"result": "0x1000 \"Hello\"", "type": "char *", "variablesReference": 1, "memoryReference": "0x1000"})
@@ -1637,10 +1664,46 @@ async fn unknown_adapter_is_unavailable() {
     assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
 }
 
+#[test]
+fn netcoredbg_exception_filters_take_a_list_of_types() {
+    // netcoredbg 3.2.0-1092's `initialize` response.
+    let caps = json!({
+        "supportsExceptionFilterOptions": true,
+        "exceptionBreakpointFilters": [
+            { "filter": "user-unhandled", "label": "user-unhandled" },
+            { "filter": "all", "label": "all" },
+        ],
+    });
+    let filters = exception_filters_from(&caps, "netcoredbg");
+    let shown: Vec<_> = filters.iter().map(|f| (f.label.as_str(), f.supports_condition)).collect();
+    assert_eq!(shown, [("User-Unhandled Exceptions", true), ("All Exceptions", true)]);
+    // Another adapter's filters stay as it describes them.
+    assert_eq!(exception_filters_from(&caps, "debugpy")[1].label, "all");
+
+    let both = || vec!["user-unhandled".to_owned(), "all".to_owned()];
+    let conditions = |c: &str| BTreeMap::from([("netcoredbg:all".to_owned(), c.to_owned())]);
+    assert_eq!(
+        exception_arguments(&filters, both(), &conditions(" System.ArgumentException "), "netcoredbg"),
+        json!({
+            "filters": ["user-unhandled"],
+            "filterOptions": [{ "filterId": "all", "condition": "System.ArgumentException" }],
+        })
+    );
+    // A blank condition is none, and a disabled filter's condition is not sent.
+    assert_eq!(
+        exception_arguments(&filters, both(), &conditions("   "), "netcoredbg"),
+        json!({ "filters": ["user-unhandled", "all"] })
+    );
+    assert_eq!(
+        exception_arguments(&filters, vec![], &conditions("System.ArgumentException"), "netcoredbg"),
+        json!({ "filters": [] })
+    );
+}
+
 #[tokio::test]
 async fn exception_filters_and_set_variable() {
     let h = harness(Script::default());
-    h.manager.set_exception_breakpoints(BTreeMap::from([("raised".into(), true)])).await.unwrap();
+    h.manager.set_exception_breakpoints(BTreeMap::from([("raised".into(), true)]), BTreeMap::new()).await.unwrap();
     let id = h.start(config()).await.unwrap();
     let sets = || -> Vec<Value> {
         h.log
@@ -1660,16 +1723,22 @@ async fn exception_filters_and_set_variable() {
     assert_eq!(all[0].filters[1].description.as_deref(), Some("Uncaught exceptions"));
 
     h.manager
-        .set_exception_breakpoints(BTreeMap::from([("raised".into(), false), ("uncaught".into(), false)]))
+        .set_exception_breakpoints(
+            BTreeMap::from([("raised".into(), false), ("uncaught".into(), false)]),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
     assert_eq!(sets().last().unwrap(), &json!([]), "live update");
     h.manager
-        .set_exception_breakpoints(BTreeMap::from([
-            ("debugpy:raised".into(), true),
-            ("raised".into(), false),
-            ("js-debug:uncaught".into(), true),
-        ]))
+        .set_exception_breakpoints(
+            BTreeMap::from([
+                ("debugpy:raised".into(), true),
+                ("raised".into(), false),
+                ("js-debug:uncaught".into(), true),
+            ]),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -2062,6 +2131,104 @@ async fn memory_view_reads_memory_from_a_reference() {
     let _ = h.manager.read_memory(id, "0x1000".into(), 0, u32::MAX).await;
     let last = h.log.lock().iter().rev().find(|m| m["command"] == "readMemory").cloned().unwrap();
     assert_eq!(last["arguments"]["count"], MAX_READ, "one read never asks for more than a few pages");
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn java_repl_executes_assignment_statements_through_set_variable() {
+    let h = harness(Script { java_assignment_values: true, ..Script::default() });
+    let id = h.start(LaunchConfig { adapter: adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    h.manager.stack_trace(id, 1).await.unwrap();
+
+    let array = h.manager.evaluate_in(id, Some(10), r#"args[1] = "sadas";"#.into(), Some("repl".into())).await.unwrap();
+    assert_eq!(array.name, r#"args[1] = "sadas";"#);
+    {
+        let log = h.log.lock();
+        let evaluate =
+            log.iter().find(|m| m["command"] == "evaluate" && m["arguments"]["expression"] == "args").unwrap();
+        assert_eq!(evaluate["arguments"], json!({"expression": "args", "context": "repl", "frameId": 10}));
+        let set = log.iter().find(|m| m["command"] == "setVariable").unwrap();
+        assert_eq!(set["arguments"], json!({"variablesReference": 300, "name": "1", "value": r#""sadas""#}));
+    }
+
+    h.manager
+        .evaluate_in(id, Some(10), "{ x = 4; service.refresh(); x = x + 1; }".into(), Some("repl".into()))
+        .await
+        .unwrap();
+    let sets: Vec<Value> = requests(&h, "setVariable");
+    assert_eq!(sets[1], json!({"variablesReference": 100, "name": "x", "value": "4"}));
+    assert_eq!(sets[2], json!({"variablesReference": 100, "name": "x", "value": "x + 1"}));
+
+    {
+        let log = h.log.lock();
+        let commands: Vec<&str> = log
+            .iter()
+            .filter_map(|m| match m["command"].as_str()? {
+                "setVariable" => m["arguments"]["value"].as_str(),
+                "evaluate" => m["arguments"]["expression"].as_str(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(commands, ["args", r#""sadas""#, "4", "service.refresh()", "x + 1"]);
+    }
+
+    let evaluations = requests(&h, "evaluate").len();
+    assert!(h.manager.evaluate_in(id, Some(11), "lookup().field = x".into(), Some("repl".into())).await.is_err());
+    assert!(h.manager.evaluate_in(id, Some(11), "args[1] = x".into(), Some("repl".into())).await.is_err());
+    assert_eq!(requests(&h, "evaluate").len(), evaluations, "an unsupported frame must not invoke receiver methods");
+    for (input, context) in [("x = 3; if (true) x = 5;", "repl"), ("x = 3", "watch")] {
+        let _ = h.manager.evaluate_in(id, Some(10), input.into(), Some(context.into())).await;
+        assert_eq!(requests(&h, "evaluate").last().unwrap()["expression"], input);
+    }
+    assert_eq!(requests(&h, "setVariable").len(), 3);
+    let result =
+        h.manager.evaluate_in(id, Some(10), "{ service.refresh(); }".into(), Some("repl".into())).await.unwrap();
+    assert_eq!(result.evaluate_name, None);
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn java_repl_aborts_before_index_evaluation_when_the_receiver_outlives_the_stop() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let h = harness(Script {
+        java_assignment_values: true,
+        java_resume_during_request: Some(("evaluate", release.clone())),
+        ..Script::default()
+    });
+    let id = h.start(LaunchConfig { adapter: adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { thread_id: 1, .. })).await;
+    h.manager.stack_trace(id, 1).await.unwrap();
+
+    let mgr = h.manager.clone();
+    let pending =
+        tokio::spawn(async move { mgr.evaluate(id, Some(10), "args[nextIndex()] = replacement()".into()).await });
+    h.wait_event(|e| matches!(e, DebugEvent::Continued { thread_id: 1, .. })).await;
+    release.notify_one();
+    let result = pending.await.unwrap();
+    assert!(result.unwrap_err().message.contains("evaluation frame"));
+    let evals = requests(&h, "evaluate");
+    assert_eq!(evals.len(), 1);
+    assert_eq!(evals[0]["expression"], "args");
+    assert!(requests(&h, "setVariable").is_empty());
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn java_repl_does_not_write_a_resumed_locals_frame_while_another_thread_is_paused() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let h = harness(Script { java_resume_during_request: Some(("variables", release.clone())), ..Script::default() });
+    let id = h.start(LaunchConfig { adapter: adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { thread_id: 2, .. })).await;
+    h.manager.stack_trace(id, 1).await.unwrap();
+
+    let mgr = h.manager.clone();
+    let pending = tokio::spawn(async move { mgr.evaluate(id, Some(10), "x = 4;".into()).await });
+    h.wait_event(|e| matches!(e, DebugEvent::Continued { thread_id: 1, .. })).await;
+    assert_eq!(h.manager.session(id).unwrap().suspended.stopped_thread(), Some(2));
+    release.notify_one();
+    assert!(pending.await.unwrap().unwrap_err().message.contains("evaluation frame"));
+    assert!(requests(&h, "setVariable").is_empty());
     h.manager.stop(id).await.unwrap();
 }
 

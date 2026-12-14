@@ -13,6 +13,8 @@ pub struct Project {
     pub executable: bool,
     pub frameworks: Vec<String>,
     pub test: bool,
+    /// A .NET Aspire AppHost: it starts the other services and serves the Aspire Dashboard.
+    pub aspire_host: bool,
 }
 
 #[derive(Default)]
@@ -172,7 +174,11 @@ fn parse_project_tags(tags: &[Element]) -> Option<Project> {
         || testing_platform
         || (flag("IsTestProject") != Some(false)
             && (uses_sdk("MSTest.Sdk") || packages.iter().any(|p| is_test_framework_package(p))));
-    Some(Project { executable, frameworks, test })
+    // `Aspire.AppHost.Sdk` and the `Aspire.Hosting.AppHost` package both set `IsAspireHost`.
+    let aspire_host = flag("IsAspireHost").unwrap_or_else(|| {
+        uses_sdk("Aspire.AppHost.Sdk") || packages.iter().any(|p| p.eq_ignore_ascii_case("Aspire.Hosting.AppHost"))
+    });
+    Some(Project { executable, frameworks, test, aspire_host })
 }
 
 /// A package only a test project references: the test SDK, or a test framework's main package.
@@ -284,6 +290,12 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
     );
     config.extras.params.insert("project".into(), project.to_string_lossy().into_owned());
     config.extras.params.insert("profileArgs".into(), profile.command_line_args);
+    // Tells the run and debug consoles to look for the Aspire Dashboard's address.
+    if parse_project_file(&project, &dunce::canonicalize(root)?).is_some_and(|p| p.aspire_host) {
+        config.extras.params.insert("aspireHost".into(), "true".into());
+    } else {
+        config.extras.params.remove("aspireHost");
+    }
     Ok(config)
 }
 

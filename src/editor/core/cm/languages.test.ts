@@ -920,6 +920,37 @@ describe("language modes", () => {
   });
 });
 
+describe("JSON comment tokens", () => {
+  it.each([
+    ["package.json", true],
+    ["settings.JSON", true],
+    ["events.jsonl", false],
+    ["events.ndjson", false],
+    ["bundle.json.map", false],
+    ["composer.lock", false],
+  ])("scopes the comment commands for %s", async (basename, allowsComments) => {
+    const path = `/p/${basename}`;
+    const support = await loadSupport(findLanguageDescription("JSON", path)!);
+    const tokens = commentTokens(
+      {
+        id: "json",
+        name: "JSON",
+        extensions: ["json"],
+        uiMode: "JSON",
+        lineComment: "//",
+        blockComment: ["/*", "*/"],
+        indent: { tabSize: 2, insertSpaces: true },
+      },
+      "json",
+      path,
+    );
+    const state = EditorState.create({ doc: "{}", extensions: [support!, tokens] });
+    expect(state.languageDataAt("commentTokens", 0)).toEqual(
+      allowsComments ? [{ line: "//", block: { open: "/*", close: "*/" } }] : [],
+    );
+  });
+});
+
 describe("Slint indentation", () => {
   it("indents element blocks by their braces under the C highlighting mode", async () => {
     const support = await loadSupport(findLanguageDescription("C", "/p/app.slint")!);

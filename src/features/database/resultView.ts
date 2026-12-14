@@ -4,6 +4,7 @@
  * Aggregates of a selection, the series of the chart, and how long a statement took.
  */
 import type { Cell } from "./model";
+import { charAround } from "@/platform/codePoints";
 
 /** Column index → the values still shown (IDEA's local filter: checked values). */
 export type LocalFilter = ReadonlyMap<number, ReadonlySet<Cell>>;
@@ -420,7 +421,10 @@ export function cellMatcher(query: string, options: SearchOptions): ((text: stri
         if (!options.wholeWord) return true;
         continue;
       }
-      if (!options.wholeWord || (!WORD_CHAR.test(text[start - 1] ?? "") && !WORD_CHAR.test(text[end] ?? "")))
+      if (
+        !options.wholeWord ||
+        (!WORD_CHAR.test(charAround(text, start - 1)) && !WORD_CHAR.test(charAround(text, end)))
+      )
         return true;
     }
     return false;

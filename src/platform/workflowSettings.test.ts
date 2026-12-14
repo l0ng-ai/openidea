@@ -90,6 +90,15 @@ describe("validateWorkflow", () => {
     expect(sync("off")).toBe(true);
   });
 
+  it("shows the branch beside repository roots in the Project view unless switched off", () => {
+    const show = (showBranchInProjectView: unknown) =>
+      validateWorkflow({ vcs: { git: { showBranchInProjectView } } }).vcs.git.showBranchInProjectView;
+    expect(DEFAULT_WORKFLOW.vcs.git.showBranchInProjectView).toBe(true);
+    expect(show(undefined)).toBe(true);
+    expect(show(false)).toBe(false);
+    expect(show("on")).toBe(true);
+  });
+
   it("records the cherry-pick origin unless explicitly turned off", () => {
     const origin = (addCherryPickOrigin: unknown) =>
       validateWorkflow({ vcs: { git: { addCherryPickOrigin } } }).vcs.git.addCherryPickOrigin;

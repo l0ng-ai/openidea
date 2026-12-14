@@ -1,13 +1,15 @@
 /**
  * The dividers between the merge editor's panes: a curved band joins each change in a side
- * pane to where it lands in the result, as IDEA's merge viewer draws them (DiffDividerDrawUtil),
- * so neighbouring changes read apart. A side's band goes once that side is accepted or ignored,
- * like its highlighting.
+ * pane to where it lands in the result, as IDEA's merge viewer draws them (DiffDividerDrawUtil):
+ * in the full colour of the change's type, the same as its lines in both panes. A side's band
+ * goes once that side is accepted or ignored, like its highlighting.
  */
 import { StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { bandPath, extent } from "./diffScroll";
-import { changesSide, isConflict, mergeField, type MergeSide } from "./mergeModel";
+import { mergeChangeType } from "./mergeGutters";
+import { changesSide, mergeField, type MergeSide } from "./mergeModel";
+import "./diffBands.css";
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -74,12 +76,12 @@ export function drawMergeDivider(
     const [r0, r1] = extent(result, c.from, c.to).map((y) => y + offResult) as [number, number];
     if ((s1 < -1 && r1 < -1) || (s0 > h + 1 && r0 > h + 1)) continue;
     const [a0, a1, b0, b1] = side === "left" ? [s0, s1, r0, r1] : [r0, r1, s0, s1];
-    const kind = isConflict(c) ? "conflict" : "change";
+    const type = mergeChangeType(c);
     const midA = (a0 + a1) / 2;
     const midB = (b0 + b1) / 2;
     paths +=
-      `<path class="cm-mergeBand cm-mergeBand-${kind}" d="${bandPath(w, a0, a1, b0, b1)}"/>` +
-      `<path class="cm-mergeBandLine cm-mergeBand-${kind}" d="M0 ${midA}C${w * 0.3} ${midA} ${w * 0.7} ${midB} ${w} ${midB}"/>`;
+      `<path class="cm-diffBand cm-diffBand-${type}" d="${bandPath(w, a0, a1, b0, b1)}"/>` +
+      `<path class="cm-diffBandLine cm-diffBand-${type}" d="M0 ${midA}C${w * 0.3} ${midA} ${w * 0.7} ${midB} ${w} ${midB}"/>`;
   }
   svg.innerHTML = paths;
 }

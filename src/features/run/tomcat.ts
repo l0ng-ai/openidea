@@ -2,7 +2,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { call, commands, isCancelled, nextRequestId, type BuildEvent, type RunConfig } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { resolveJavaLaunch } from "@/platform/javaLaunch";
-import { followLaunchBuild } from "@/features/build/store";
+import { followLaunchBuild } from "@/workbench/contributions";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import { updatePolicyDefaults, updatePolicyFields } from "./updatePolicies";
 import { runUpdateBuild, updateBuildError } from "./buildUpdate";
@@ -286,7 +286,9 @@ export async function syncTomcatOutputs(
   config: RunConfig,
   resourcesOnly: boolean,
   buildPolicy: "make" | "noBuild" = "make",
-): Promise<boolean> {
+): Promise<false | { classFiles: string[]; outputDirs: string[] }> {
+  const classFiles = new Set<string>();
+  const outputDirs = new Set<string>();
   const deployments = tomcatDeploymentConfigs(config);
   if (deployments.some((d) => (d.params?.deployment ?? "artifact") !== "artifact")) return false;
   const artifacts = await call(commands.runTomcatArtifacts());
@@ -309,8 +311,10 @@ export async function syncTomcatOutputs(
     // oxlint-disable-next-line no-await-in-loop
     if (!(await call(commands.runTomcatSync(deployment, artifact.module, info.classPaths, resourcesOnly))))
       return false;
+    for (const file of info.writtenClasses) classFiles.add(file);
+    for (const dir of info.outputDirs) outputDirs.add(dir);
   }
-  return true;
+  return { classFiles: [...classFiles], outputDirs: [...outputDirs] };
 }
 
 /**

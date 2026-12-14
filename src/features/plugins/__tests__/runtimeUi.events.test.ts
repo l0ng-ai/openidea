@@ -8,7 +8,7 @@ import { useProject } from "@/platform/project";
 import { createMemoryPluginsBackend, setPluginsBackend, tauriPluginsBackend } from "../backend";
 import { providePluginEditorContext } from "../editorContext";
 import { refreshEventKinds, startRuntimeUi } from "../runtimeUi";
-import { notifyProjectViewExpanded } from "@/workbench/contributions";
+import { notifyJavaClassesRedefined, notifyProjectViewExpanded } from "@/workbench/contributions";
 
 const project: ProjectInfo = { root: "/work", name: "work", trusted: true, isGit: false, settings: {} };
 let received: WorkbenchEvent[];
@@ -366,5 +366,27 @@ describe("tauriPluginsBackend window event ordering", () => {
       setActiveSpy.mockRestore();
       postSpy.mockRestore();
     }
+  });
+});
+
+describe("java-classes-redefined events", () => {
+  it("post a session's HotSwap reload only to plugins that subscribed to it", async () => {
+    const reload = { session: "1", config: "orders", classes: ["com.x.A"], error: null };
+    notifyJavaClassesRedefined(reload);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(received).toEqual([]);
+
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => ["java-classes-redefined"],
+      postEvents: async (events) => {
+        received.push(...events);
+      },
+    });
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+    notifyJavaClassesRedefined(reload);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(received).toEqual([{ kind: "javaClassesRedefined", value: reload }]);
   });
 });

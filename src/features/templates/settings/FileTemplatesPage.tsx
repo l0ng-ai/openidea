@@ -25,6 +25,7 @@ import {
 } from "../files/store";
 import styles from "./Settings.module.css";
 import layout from "./FileTemplatesPage.module.css";
+import { templateIcon } from "../files/icon";
 
 const NAME_STYLES: Array<{ value: NameStyle; label: string }> = [
   { value: "asis", label: "As typed" },
@@ -156,7 +157,7 @@ function FilesTab() {
                   onChange={(v) => saveFileTemplate({ ...t, enabled: v })}
                   aria-label={tx`Enable ${t.name}`}
                 />
-                <Icon name={t.icon} size={14} className={layout.itemIcon} />
+                <Icon name={templateIcon(t)} size={14} className={layout.itemIcon} />
                 <span className={clsx(layout.itemName, isModifiedFileTemplate(t.id) && styles.modified)} title={t.name}>
                   {t.name}
                 </span>

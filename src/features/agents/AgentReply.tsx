@@ -2,7 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { RowTask } from "./session/shared";
 import { IconButton } from "@/ui";
 import { Markdown } from "./Markdown";
-import { copyReplyAction, type CopyReply } from "./replyActions";
+import { useReadAloud } from "./readAloud";
+import { copyReplyAction, readReplyAloudAction, type CopyReply } from "./replyActions";
 import { replyOperations, type ReplyTurn } from "./model";
 import styles from "./Session.module.css";
 
@@ -11,6 +12,8 @@ export function AgentReply({
   streaming,
   cwd,
   task,
+  sessionKey,
+  entryIndex,
   reply,
   turnCount = 0,
   onDiagramDrawn,
@@ -20,6 +23,8 @@ export function AgentReply({
   streaming?: boolean;
   cwd: string;
   task?: RowTask;
+  sessionKey?: string;
+  entryIndex?: number;
   reply?: ReplyTurn;
   turnCount?: number;
   onDiagramDrawn?: () => void;
@@ -28,7 +33,16 @@ export function AgentReply({
 }) {
   return (
     <div className={styles.reply}>
-      <Markdown text={text} streaming={streaming} cwd={cwd} onDiagramDrawn={onDiagramDrawn} />
+      <Markdown
+        text={text}
+        streaming={streaming}
+        cwd={cwd}
+        projectRoot={task?.projectRoot}
+        isolation={task?.isolation}
+        sessionKey={sessionKey ?? task?.id}
+        entryIndex={entryIndex}
+        onDiagramDrawn={onDiagramDrawn}
+      />
       {actions && text.trim() && (
         <div className={styles.replyFooter}>
           <ReplyActions text={text} task={task} reply={reply} turnCount={turnCount} />
@@ -59,6 +73,8 @@ export function ReplyActions({
   turnCount?: number;
 }) {
   const [copied, setCopied] = useState<string | null>(null);
+  const canRead = useReadAloud((s) => s.available);
+  const reading = useReadAloud((s) => s.speaking === text);
   const operations = task ? replyOperations(task, reply, turnCount) : { regenerate: false, fork: false };
   useEffect(() => {
     if (copied === null) return;
@@ -74,6 +90,16 @@ export function ReplyActions({
         action={copyReplyAction.id}
         actionArg={{ text, onCopied: () => setCopied(text) } satisfies CopyReply}
       />
+      {canRead && (
+        <IconButton
+          icon="speaker"
+          title={reading ? "Stop Reading" : "Read Aloud"}
+          size="small"
+          pressed={reading}
+          action={readReplyAloudAction.id}
+          actionArg={{ text }}
+        />
+      )}
       {task && task.status !== "archived" && (
         <IconButton
           icon="quote"

@@ -18,6 +18,8 @@ describe("IDEA keymap parity", () => {
     ["editor.decreaseFontSize", [], []],
     ["editor.increaseFontSizeAll", ["Ctrl+Shift+."], ["Alt+Shift+."]],
     ["editor.decreaseFontSizeAll", ["Ctrl+Shift+,"], ["Alt+Shift+,"]],
+    ["editor.resetFontSize", [], []],
+    ["editor.resetFontSizeAll", [], []],
     ["vcs.changelist.move", ["Meta+Shift+M"], ["Alt+Shift+M"]],
     ["vcs.changelist.edit", ["F2", "Shift+F6"], ["F2", "Shift+F6"]],
     ["code.quickDocumentation", ["F1", "Ctrl+J"], ["Ctrl+Q"]],

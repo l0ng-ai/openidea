@@ -557,7 +557,7 @@
   min-width: 0;
   margin-left: 6px;
   overflow: hidden;
-  color: var(--git-local-branch, var(--accent));
+  color: var(--git-local-branch, var(--fg-muted));
   white-space: nowrap;
 }
 .gitSuffixSegment {

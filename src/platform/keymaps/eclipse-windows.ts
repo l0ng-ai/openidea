@@ -6,6 +6,8 @@
 import { intellijWindows } from "./intellij-windows";
 
 export const eclipseWindows: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijWindows,
   "agents.focusInput": ["Ctrl+L"],
   "agents.cycleEffort": ["Alt+T"],

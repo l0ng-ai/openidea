@@ -16,7 +16,7 @@ const isDivider = (item: TabItem | null) => item === null;
 interface Props {
   anchor: RefObject<HTMLButtonElement | null>;
   scroller: RefObject<HTMLDivElement | null>;
-  buttons: RefObject<Map<string, HTMLButtonElement>>;
+  buttons: RefObject<Map<string, HTMLElement>>;
   items: readonly TabItem[];
   closePosition: "left" | "right";
   onSelect: (id: string) => void;

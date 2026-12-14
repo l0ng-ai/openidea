@@ -25,7 +25,17 @@ import { pushHistoryRepo, rememberPushTarget } from "./pushHistory";
 import { describePush, formatPushOutcomes, partialPushReport, pushedCommits, type RepoPushOutcome } from "./pushReport";
 import { cancelIncomingCheck } from "./incomingRequest";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";
-import { beginGitWork, conflictedFiles, currentRepo, refreshNow, repoName, repoOf, useVcs, vcsKindOf } from "./store";
+import {
+  beginGitWork,
+  conflictedFiles,
+  currentRepo,
+  freezeLocalChanges,
+  refreshNow,
+  repoName,
+  repoOf,
+  useVcs,
+  vcsKindOf,
+} from "./store";
 
 // ---------------------------------------------------------------------------
 // Console (Git tool window → Console tab)
@@ -338,6 +348,7 @@ export async function runRemoteRound<Op extends RemoteOp>(
   };
   activeRemote = { taskId, cancel };
   useVcs.setState({ remoteBusy: progressTitle });
+  const thaw = isUpdate(first) ? freezeLocalChanges() : null;
   const task = (message: string | null, fraction: number | null, done: boolean) =>
     upsertTaskSoon({ id: taskId, title: progressTitle, message, fraction, done, cancel });
   task(detail ?? null, null, false);
@@ -676,6 +687,7 @@ export async function runRemoteRound<Op extends RemoteOp>(
     return null;
   } finally {
     await shelfBatch.finish();
+    thaw?.();
     task(null, 1, true);
     if (activeRemote?.taskId === taskId) {
       activeRemote = null;

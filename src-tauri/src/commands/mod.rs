@@ -34,6 +34,7 @@ pub mod window_group;
 pub mod workspace;
 pub mod wsl;
 
+use crate::mobile;
 use crate::remote_dev;
 use ide_host::catalogue::{Command, Placement, TrustClass};
 use std::sync::LazyLock;
@@ -46,6 +47,7 @@ use app::{
 };
 use doc::doc_edit;
 use plugin::plugin_event_kinds;
+use workspace::{workspace_attach, workspace_update};
 
 /// A Tauri channel as the shared implementation's streaming argument.
 pub(crate) fn sender<T: tauri::ipc::IpcResponse + Send + Sync + 'static>(
@@ -200,6 +202,7 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop hotkeys;
         desktop http;
         desktop lsp;
+        desktop mobile;
         desktop nav;
         desktop notification;
         desktop perf;
@@ -212,7 +215,6 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop window;
         desktop window_drag;
         desktop window_group;
-        desktop workspace;
         desktop wsl;
         host;
         // Its raw response isn't a JSON type: `lib.rs` registers it outside the bindings.

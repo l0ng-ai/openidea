@@ -193,6 +193,20 @@ describe(":action ids", () => {
     expect(resolveActionId("FindInPath")).toBe("find.inPath");
     expect(resolveActionId("SaveAs")).toBe("file.saveAs");
     expect(resolveActionId("EditorCutLineBackward")).toBe("code.cutLineBackward");
+    expect(resolveActionId("Git.Pull")).toBe("vcs.pull");
+    expect(resolveActionId("Git.Merge")).toBe("vcs.merge");
+    expect(resolveActionId("Git.Rebase")).toBe("vcs.rebase");
+    expect(resolveActionId("Git.Fetch")).toBe("vcs.fetch");
+    expect(resolveActionId("Git.Stash")).toBe("vcs.stash");
+    expect(resolveActionId("Git.Unstash")).toBe("vcs.unstash");
+    expect(resolveActionId("Git.ResolveConflicts")).toBe("vcs.resolveConflicts");
+    expect(resolveActionId("Git.CreateNewBranch")).toBe("vcs.newBranch");
+    expect(resolveActionId("Git.Add")).toBe("vcs.addToVcs");
+    expect(resolveActionId("ChangesView.Revert")).toBe("vcs.rollback");
+    expect(resolveActionId("MoveEditorToOppositeTabGroup")).toBe("editor.moveToOppositeGroup");
+    expect(resolveActionId("OpenEditorInOppositeTabGroup")).toBe("editor.openInOppositeGroup");
+    expect(resolveActionId("ManageRecentProjects")).toBe("welcome.recentProjects");
+    expect(resolveActionId("RefactoringMenu")).toBe("refactor.thisMenu");
     expect(resolveActionId("code.commentLine")).toBe("code.commentLine");
   });
 
@@ -202,11 +216,24 @@ describe(":action ids", () => {
       "editor.closeAllTabs",
       "code.cutLineBackward",
       "editor.disableStickyLinesForLanguage",
+      "editor.moveToOppositeGroup",
+      "editor.openInOppositeGroup",
       "editor.unsplit",
       "editor.splitDown",
+      "welcome.recentProjects",
       "vcs.update",
+      "vcs.pull",
+      "vcs.merge",
+      "vcs.rebase",
+      "vcs.fetch",
+      "vcs.stash",
+      "vcs.unstash",
+      "vcs.resolveConflicts",
       "vcs.copyBranchName",
       "navigate.selectInProjectView",
+      "project.copyFileName",
+      "project.copyRelativePath",
+      "project.copySourceRootPath",
     ]);
     const missing = Object.entries(IDEA_ACTIONS).filter(([, id]) => !known.has(id));
     expect(missing).toEqual([]);

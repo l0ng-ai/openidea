@@ -16,6 +16,7 @@ mod debugpy;
 mod disassembly;
 mod dotnet_symbols;
 mod exception_classes;
+mod java_evaluate;
 pub mod jdwp;
 mod js_cdp;
 mod js_debug;
@@ -26,12 +27,16 @@ pub mod kotlin_lsp;
 mod lldb_server;
 mod memory;
 pub mod native;
+mod portable_pdb;
 mod session;
 mod stream_trace;
 mod swiftpm;
 pub mod unity;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod utf8_console;
 
-pub use dotnet_symbols::{fetch_source, set_cache_root};
+pub use dotnet_symbols::{fetch_source, set_cache_root, set_decompiler};
 
 use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
 use connection::{Connection, DapError};
@@ -276,10 +281,14 @@ pub struct StackFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub missing_source: Option<String>,
-    /// The module (DLL file name) of a frame missing its symbols.
+    /// The module (DLL file name) of a frame missing its symbols or shown decompiled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub module: Option<String>,
+    /// `path` is C# ILSpy decompiled from `module` (a read-only cache file).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub decompiled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -340,6 +349,7 @@ pub struct ExceptionFilter {
     pub description: Option<String>,
     /// Enabled unless the user chose otherwise.
     pub default: bool,
+    /// The filter takes a condition (`filterOptions`).
     pub supports_condition: bool,
 }
 
@@ -414,6 +424,8 @@ pub struct DebugManager {
     states: Mutex<HashMap<PathBuf, Vec<BreakpointState>>>,
     /// Explicit exception filter choices (filter id → enabled); unset filters use the adapter default.
     exception_choices: Mutex<BTreeMap<String, bool>>,
+    /// `adapter:filter` → the condition that filter is limited to.
+    exception_conditions: Mutex<BTreeMap<String, String>>,
     exception_classes: Mutex<Vec<ExceptionClassBreakpoint>>,
     /// In-flight stops, by session: a second Stop sets `stop_force`, the waiting one kills.
     stopping: Mutex<HashMap<DebugSessionId, Arc<Session>>>,
@@ -697,12 +709,28 @@ pub(crate) fn frame_from(f: &Value) -> StackFrame {
             .map(str::to_owned),
         source_url: None,
         missing_source: None,
+        decompiled: false,
         module: None,
     }
 }
 
-pub(crate) fn exception_filters_from(caps: &Value) -> Vec<ExceptionFilter> {
-    caps.get("exceptionBreakpointFilters")
+/// netcoredbg labels its filters with their ids, and takes a condition on each (a list of exception
+/// types) while saying so only through `supportsExceptionFilterOptions`.
+fn describe_netcoredbg_filters(caps: &Value, filters: &mut [ExceptionFilter]) {
+    let conditions = caps.get("supportsExceptionFilterOptions").and_then(Value::as_bool).unwrap_or(false);
+    for f in filters {
+        f.label = match f.filter.as_str() {
+            "all" => "All Exceptions".into(),
+            "user-unhandled" => "User-Unhandled Exceptions".into(),
+            _ => continue,
+        };
+        f.supports_condition = conditions;
+    }
+}
+
+pub(crate) fn exception_filters_from(caps: &Value, adapter: &str) -> Vec<ExceptionFilter> {
+    let mut filters: Vec<ExceptionFilter> = caps
+        .get("exceptionBreakpointFilters")
         .and_then(Value::as_array)
         .map(|a| {
             a.iter()
@@ -722,7 +750,37 @@ pub(crate) fn exception_filters_from(caps: &Value) -> Vec<ExceptionFilter> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if adapter == dotnet_symbols::ADAPTER {
+        describe_netcoredbg_filters(caps, &mut filters);
+    }
+    filters
+}
+
+/// `setExceptionBreakpoints` arguments: an enabled filter with a condition goes in `filterOptions`
+/// only, since netcoredbg lets a plain id in `filters` win over it.
+fn exception_arguments(
+    filters: &[ExceptionFilter],
+    enabled: Vec<String>,
+    conditions: &BTreeMap<String, String>,
+    adapter: &str,
+) -> Value {
+    let (mut plain, mut options) = (Vec::new(), Vec::new());
+    for id in enabled {
+        let condition = conditions
+            .get(&format!("{adapter}:{id}"))
+            .map(|c| c.trim())
+            .filter(|c| !c.is_empty() && filters.iter().any(|f| f.filter == id && f.supports_condition));
+        match condition {
+            Some(condition) => options.push(json!({ "filterId": id, "condition": condition })),
+            None => plain.push(id),
+        }
+    }
+    let mut arguments = json!({ "filters": plain });
+    if !options.is_empty() {
+        arguments["filterOptions"] = options.into();
+    }
+    arguments
 }
 
 /// Filter ids to enable: explicit choices win (`adapter:filter`, then the bare filter id,
@@ -884,6 +942,28 @@ async fn session_variables(session: &Session, reference: i64) -> IdeResult<Vec<V
         .unwrap_or_default())
 }
 
+async fn evaluate_request(
+    session: &Session,
+    frame_id: Option<i64>,
+    expression: &str,
+    context: &str,
+) -> IdeResult<Variable> {
+    let mut args = json!({ "expression": expression, "context": context });
+    if let Some(frame) = frame_id {
+        args["frameId"] = frame.into();
+    }
+    let body = session.conn.request_timeout("evaluate", args, REQUEST_TIMEOUT).await?;
+    Ok(Variable {
+        name: expression.to_owned(),
+        value: body.get("result").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        type_name: body.get("type").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned),
+        variables_reference: body.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
+        evaluate_name: Some(expression.to_owned()),
+        lazy: body.pointer("/presentationHint/lazy").and_then(Value::as_bool).unwrap_or(false),
+        memory_reference: memory_reference(&body),
+    })
+}
+
 async fn resolve_in(session: &Session, variable: Variable) -> IdeResult<Variable> {
     if !variable.lazy || variable.variables_reference <= 0 {
         return Ok(variable);
@@ -927,6 +1007,7 @@ impl DebugManager {
             breakpoints: Mutex::default(),
             states: Mutex::default(),
             exception_choices: Mutex::default(),
+            exception_conditions: Mutex::default(),
             exception_classes: Mutex::default(),
             stopping: Mutex::default(),
             jvm_finder: Mutex::new(Arc::new(jvm_memory::find_local_jvm)),
@@ -1322,6 +1403,11 @@ impl DebugManager {
         if request != "launch" && request != "attach" {
             return Err(IdeError::invalid(format!("request must be `launch` or `attach`, got `{request}`")));
         }
+        // IDE-side (never sent to the adapter): the command line of a JVM the adapter launches, for the console.
+        let launch_echo = arguments
+            .as_object_mut()
+            .and_then(|o| o.remove("__launchEcho"))
+            .and_then(|v| v.as_str().map(str::to_owned));
         // Xcode Debug attaches to the app its run launched: a shared lldb-dap server keeps the
         // system libraries it parsed, so the next attach skips that (#6665 E7).
         let xcode_attach = arguments.as_object_mut().and_then(|args| args.remove(XCODE_ATTACH));
@@ -1395,6 +1481,10 @@ impl DebugManager {
             adapter: session.adapter.clone(),
             parent,
         });
+        if let Some(echo) = launch_echo {
+            session
+                .emit(ide_core::event::DebugEvent::Output { category: "console".into(), output: format!("{echo}\n") });
+        }
         tokio::spawn(session::event_loop(self.me.clone(), session.clone(), incoming));
 
         if debugpy::listens(&session.adapter, &session.request, &arguments) {
@@ -1875,9 +1965,10 @@ impl DebugManager {
     }
 
     async fn send_exception_breakpoints(&self, s: &Arc<Session>) -> IdeResult<()> {
-        let filters = exception_filters_from(&s.caps.lock());
+        let filters = exception_filters_from(&s.caps.lock(), &s.adapter);
         let enabled = enabled_filters(&filters, &self.exception_choices.lock(), &s.adapter);
-        s.conn.request_timeout("setExceptionBreakpoints", json!({ "filters": enabled }), REQUEST_TIMEOUT).await?;
+        let arguments = exception_arguments(&filters, enabled, &self.exception_conditions.lock(), &s.adapter);
+        s.conn.request_timeout("setExceptionBreakpoints", arguments, REQUEST_TIMEOUT).await?;
         Ok(())
     }
 
@@ -1889,21 +1980,27 @@ impl DebugManager {
             .map(|s| SessionExceptionFilters {
                 session: s.id,
                 adapter: s.adapter.clone(),
-                filters: exception_filters_from(&s.caps.lock()),
+                filters: exception_filters_from(&s.caps.lock(), &s.adapter),
                 classes: exception_classes::support(s),
             })
             .collect()
     }
 
-    /// Stores exception filter choices (filter id → enabled; kept without a session, applied on
-    /// start) and sends them to every configured session that offers exception filters.
-    pub async fn set_exception_breakpoints(&self, choices: BTreeMap<String, bool>) -> IdeResult<()> {
+    /// Stores exception filter choices (filter id → enabled) and conditions (`adapter:filter` →
+    /// condition), kept without a session and applied on start, and sends them to every configured
+    /// session that offers exception filters.
+    pub async fn set_exception_breakpoints(
+        &self,
+        choices: BTreeMap<String, bool>,
+        conditions: BTreeMap<String, String>,
+    ) -> IdeResult<()> {
         *self.exception_choices.lock() = choices;
+        *self.exception_conditions.lock() = conditions;
         for s in self.live_sessions() {
             if !s.configured.load(Ordering::Acquire) || s.conn.is_closed() {
                 continue;
             }
-            if exception_filters_from(&s.caps.lock()).is_empty() {
+            if exception_filters_from(&s.caps.lock(), &s.adapter).is_empty() {
                 continue;
             }
             let _turn = s.exception_turn.lock().await;
@@ -1983,6 +2080,8 @@ impl DebugManager {
         const MAX_FRAMES: u64 = 400;
         let session = self.session(s)?;
         session.check_thread(thread_id)?;
+        let java_stop =
+            (session.adapter == adapter::JAVA_ANALYZER).then(|| session.suspended.thread_ticket(thread_id)).flatten();
         let request = |start: u64, levels: u64| {
             session.conn.request_timeout(
                 "stackTrace",
@@ -2025,6 +2124,9 @@ impl DebugManager {
             frame
         };
         let mut frames: Vec<StackFrame> = raw.iter().map(frame).collect();
+        if let Some(stop) = java_stop {
+            session.java_evaluate_frames.lock().stack(&session, thread_id, stop, frames.iter().map(|f| f.id));
+        }
         if session.adapter == dotnet_symbols::ADAPTER {
             // Reads PDBs from disk the first time a module shows up.
             let s = session.clone();
@@ -2089,24 +2191,118 @@ impl DebugManager {
         if context == "hover" && !session.supports("supportsEvaluateForHovers") {
             context = "watch".into();
         }
-        let mut args = json!({ "expression": expression, "context": context });
-        if let Some(f) = frame_id {
-            args["frameId"] = f.into();
+        if session.adapter == adapter::JAVA_ANALYZER
+            && context == "repl"
+            && session.supports("supportsSetVariable")
+            && let Some(frame) = frame_id
+        {
+            let origin = session.java_evaluate_frames.lock().get(frame);
+            let input = expression.clone();
+            let statements = tokio::task::spawn_blocking(move || java_evaluate::statements(&input))
+                .await
+                .map_err(|e| IdeError::internal(e.to_string()))?;
+            if let Some(statements) = statements {
+                let origin = origin.ok_or_else(java_evaluate::stale_frame)?;
+                let mut result = None;
+                for statement in statements {
+                    let evaluated = if let Err(error) = origin.check(&session, false) {
+                        Err(error)
+                    } else {
+                        match statement {
+                            java_evaluate::Statement::Evaluate(expr) => {
+                                evaluate_request(&session, Some(frame), &expr, "repl").await
+                            }
+                            java_evaluate::Statement::Assign { expression, target, value } => {
+                                self.java_assign(&session, frame, origin, &expression, target, &value).await
+                            }
+                        }
+                    };
+                    if evaluated.is_err() {
+                        session.emit(ide_core::event::DebugEvent::Invalidated { areas: vec!["variables".into()] });
+                    }
+                    result = Some(evaluated?);
+                }
+                if let Some(mut result) = result {
+                    session.emit(ide_core::event::DebugEvent::Invalidated { areas: vec!["variables".into()] });
+                    result.name = expression;
+                    result.evaluate_name = None;
+                    return Ok(result);
+                }
+            }
         }
-        let body = session.conn.request_timeout("evaluate", args, REQUEST_TIMEOUT).await?;
-        let result = Variable {
-            name: expression.clone(),
-            value: body.get("result").and_then(Value::as_str).unwrap_or_default().to_owned(),
-            type_name: body.get("type").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned),
-            variables_reference: body.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
-            evaluate_name: Some(expression),
-            lazy: body.pointer("/presentationHint/lazy").and_then(Value::as_bool).unwrap_or(false),
-            memory_reference: memory_reference(&body),
-        };
+        let result = evaluate_request(&session, frame_id, &expression, &context).await?;
         if !session.spec.resolve_lazy_variables {
             return Ok(result);
         }
         Ok(resolve_lazy(&session, result).await)
+    }
+
+    async fn java_assign(
+        &self,
+        session: &Arc<Session>,
+        frame_id: i64,
+        origin: java_evaluate::Frame,
+        expression: &str,
+        target: java_evaluate::Target,
+        value: &str,
+    ) -> IdeResult<Variable> {
+        use java_evaluate::Target;
+
+        let (container, name, frame_local) = match target {
+            Target::Local(name) => {
+                let mut reference = None;
+                let mut this = None;
+                // java-analyzer returns locals first, then static fields. Only the locals
+                // reference carries its frame into setVariable's RHS evaluator.
+                for (index, scope) in self.scopes(session.id, frame_id).await?.into_iter().enumerate() {
+                    origin.check(session, false)?;
+                    let variables = self.variables(session.id, scope.variables_reference).await?;
+                    if variables.iter().any(|v| v.name == name) {
+                        reference = Some((scope.variables_reference, index == 0));
+                        break;
+                    }
+                    this = this.or_else(|| variables.iter().find(|v| v.name == "this").map(|v| v.variables_reference));
+                }
+                origin.check(session, false)?;
+                if reference.is_none()
+                    && let Some(this) = this
+                    && self.variables(session.id, this).await?.iter().any(|v| v.name == name)
+                {
+                    reference = Some((this, false));
+                }
+                let (reference, local) = reference.ok_or_else(|| {
+                    IdeError::unavailable(format!("Cannot find writable variable `{name}` in this frame"))
+                })?;
+                (reference, name, local)
+            }
+            Target::Field { container, name } => {
+                origin.check(session, true)?;
+                let variable = evaluate_request(session, Some(frame_id), &container, "repl").await?;
+                if variable.variables_reference == 0 {
+                    return Err(IdeError::unavailable(format!("`{container}` is not a writable object")));
+                }
+                (variable.variables_reference, name, false)
+            }
+            Target::Element { container, index } => {
+                origin.check(session, true)?;
+                let variable = evaluate_request(session, Some(frame_id), &container, "repl").await?;
+                if variable.variables_reference == 0 {
+                    return Err(IdeError::unavailable(format!("`{container}` is not a writable array")));
+                }
+                let index = if index.parse::<usize>().is_ok() {
+                    index
+                } else {
+                    origin.check(session, true)?;
+                    evaluate_request(session, Some(frame_id), &index, "repl").await?.value
+                };
+                (variable.variables_reference, index, false)
+            }
+        };
+        origin.check(session, !frame_local)?;
+        let mut result = self.set_variable(session.id, container, name, None, Some(frame_id), value.to_owned()).await?;
+        result.name = expression.to_owned();
+        result.evaluate_name = None;
+        Ok(result)
     }
 
     /// Completions for `text` at `line` / `column` (0-based, UTF-16) in the frame's scope; none

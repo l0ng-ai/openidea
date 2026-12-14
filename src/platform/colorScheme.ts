@@ -205,6 +205,7 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   syn("invalid", "Bad character", ["General", "Errors and Warnings"], "invalid"),
   syn("todo", "TODO defaults", ["General", "Code"], "todo"),
   { id: "inlineValue", name: "Inline debugger values", path: ["Debugger"], fg: "--syn-inline-value" },
+  { id: "executionPoint", name: "Execution point", path: ["Debugger"], bg: "--bg-debug-line" },
   { id: "breakpointLine", name: "Breakpoint line", path: ["Debugger"], bg: "--bg-breakpoint-line" },
 
   // Console / terminal: IDEA's Console Colors (background + 16 ANSI). `--ansi-*` is mirrored
@@ -317,9 +318,9 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   },
 
   // Color Scheme › Diff & Merge: IDEA's DiffColors attributes (the four change types) and
-  // the DIFF_SEPARATOR_WAVE color key. The change types paint the diff line strips (`--diff-*`)
-  // and their overview-lane markers (`--diff-*-stripe`); the wave is the separator drawn where
-  // IDEA folds an unchanged fragment. Names/keys mirror DiffColorsPageFactory + DiffBundle.
+  // the DIFF_SEPARATOR_WAVE color key. The change types paint the diff and merge line strips
+  // (`--diff-*`) and their overview-lane markers (`--diff-*-stripe`); the wave is the separator
+  // drawn where IDEA folds an unchanged fragment. Names/keys mirror DiffColorsPageFactory + DiffBundle.
   {
     id: "diffChanged",
     name: "Changed lines › Changed",
@@ -328,10 +329,10 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
     stripe: "--diff-modified-stripe",
   },
   {
-    // IDEA's DIFF_CONFLICT carries only ERROR_STRIPE_COLOR (no line strip of its own).
     id: "diffConflict",
     name: "Changed lines › Conflict",
     path: ["Diff & Merge"],
+    bg: "--diff-conflict",
     stripe: "--diff-conflict-stripe",
   },
   {
@@ -503,6 +504,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
   {
     ...syn("javascript.globalFunction", "Identifiers › Global function", [JS], "global-function", {
       inherit: "function",
+    }),
+    language: JS,
+  },
+  // WebStorm's Exported variable: a module variable that is imported or exported.
+  {
+    ...syn("javascript.exportedVariable", "Identifiers › Exported variable", [JS], "javascript-exported-variable", {
+      inherit: "identifier",
     }),
     language: JS,
   },
@@ -696,10 +704,17 @@ function splitSelectors(list: string): string[] {
   return out;
 }
 
+/** One probe for every red-green match. A fresh document per selector piled up detached documents. */
+let redGreenProbe: HTMLElement | undefined;
+
 /** Whether a `[data-red-green]` rule of tokens.css applies to a window showing built-in scheme `id`. */
 function redGreenApplies(id: SchemeId, selector: string): boolean {
   if (!selector.includes("[data-red-green]") || typeof document === "undefined") return false;
-  const root = document.implementation.createHTMLDocument("").documentElement;
+  const root = (redGreenProbe ??= document.implementation.createHTMLDocument("").documentElement);
+  root.removeAttribute("data-theme");
+  root.removeAttribute("data-red-green");
+  root.removeAttribute("data-contrast");
+  root.removeAttribute("data-color-theme");
   root.dataset.theme = themeKind(id);
   root.dataset.redGreen = "";
   if (id === "dark-hc") root.dataset.contrast = "high";
@@ -1048,7 +1063,9 @@ const italicFromCss = (value: string | undefined): boolean | undefined => {
  * An attribute's token, then the tokens it falls back to: its `inherit`, then that Language Defaults
  * attribute's own `inherit` (Java's Constant → Static field → Instance field).
  */
-export function inheritChain(attr: AttributeDef): string[] {
+export function inheritChain(attr: AttributeDef, suffix = ""): string[] {
+  // A doc comment has its own colours and effects but sits inside the block comment's font.
+  if (attr.token === "doc-comment" && (suffix === "-bold" || suffix === "-italic")) return ["doc-comment", "comment"];
   const chain = attr.token ? [attr.token] : [];
   for (let parent = attr.inherit; parent && !chain.includes(parent);) {
     chain.push(parent);
@@ -1075,7 +1092,12 @@ export function resolvedAttribute(
   const custom = customSchemes(customs)[id];
   const own = custom?.attributes[attr.id];
   // A language's attribute inherits the user's Language Defaults overrides (`lineComment`, …).
-  const vars = resolvedSchemeTokens(id, customs, redGreen, attr.language ? baseOverrides : undefined, themeTokens);
+  const inherited = attr.language
+    ? baseOverrides
+    : attr.id === "docComment" && baseOverrides?.lineComment
+      ? { lineComment: baseOverrides.lineComment }
+      : undefined;
+  const vars = resolvedSchemeTokens(id, customs, redGreen, inherited, themeTokens);
   if (attr.language) {
     const scoped = overrideDeclarations(custom?.attributes, attr.language);
     for (const [key, value] of scoped) vars.set(key, value);
@@ -1091,9 +1113,10 @@ export function resolvedAttribute(
 
   const token = attr.token;
   // An inheriting token's own value, else its parent's, and so on up the chain.
-  const chain = inheritChain(attr);
   const syn = (suffix: string) =>
-    chain.map((t) => vars.get(`--syn-${t}${suffix}`)).find((value) => value !== undefined);
+    inheritChain(attr, suffix)
+      .map((t) => vars.get(`--syn-${t}${suffix}`))
+      .find((value) => value !== undefined);
   const foreground = attr.fg ? (attr.inherit ? syn("") : vars.get(attr.fg)) : undefined;
   const background = attr.bg ? vars.get(attr.bg) : token ? syn("-bg") : undefined;
   const stripe = attr.stripe ? vars.get(attr.stripe) : undefined;

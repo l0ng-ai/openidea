@@ -14,21 +14,34 @@ pub const SETTINGS_FILES: &[&str] = &["settings.gradle.kts", "settings.gradle"];
 pub const BUILD_FILES: &[&str] = &["build.gradle.kts", "build.gradle"];
 const ISOLATED_PROJECTS: [&str; 2] = ["org.gradle.isolated-projects", "org.gradle.unsafe.isolated-projects"];
 
-/// Arguments turning Isolated Projects off for the IDE's own model reads of the build at `dir`, when
-/// the build enables it: Gradle refuses them without the configuration cache, and their init scripts
-/// read projects across the build. Other builds keep their command line. Gradle 9 still reads the
-/// Gradle 8 name.
+/// Tells the IDE's model-reading init scripts that the build enables Isolated Projects: each project
+/// then adds itself instead of being read from the root, and a task reports, which a reused
+/// configuration cache still runs.
+pub(crate) const ISOLATED_PROJECTS_ARG: &str = "-Popenidea.isolated=true";
+
+/// Appended to those scripts for such a build.
+pub(crate) const CANONICAL_PATHS_SCRIPT: &str = include_str!("gradle-canonical-paths.gradle");
+
+/// Arguments turning Isolated Projects off for the IDE build step of the build at `dir`, when the
+/// build enables it: Gradle refuses the step without the configuration cache, and its init script
+/// reads projects across the build. Other builds keep their command line.
 pub(crate) fn no_isolated_projects(dir: &Path, env: &BTreeMap<String, String>) -> Vec<String> {
+    if !enables_isolated_projects(dir, env) {
+        return Vec::new();
+    }
+    ISOLATED_PROJECTS.iter().map(|key| format!("-D{key}=false")).collect()
+}
+
+/// Whether the build at `dir` enables Isolated Projects, which Gradle refuses to run without the
+/// configuration cache. Gradle 9 still reads the Gradle 8 name.
+pub(crate) fn enables_isolated_projects(dir: &Path, env: &BTreeMap<String, String>) -> bool {
     // The variable as the Gradle process gets it: the project's and the login shell's environment too.
     let inherited = ide_core::process::host_vars_in(dir)
         .chain(ide_core::process::shell_env_in(dir))
         .find(|(key, _)| key == "GRADLE_USER_HOME")
         .map(|(_, value)| value);
     let home = user_home(dir, env, inherited, dirs::home_dir());
-    if !isolated_projects(dir, home.as_deref()) {
-        return Vec::new();
-    }
-    ISOLATED_PROJECTS.iter().map(|key| format!("-D{key}=false")).collect()
+    isolated_projects(dir, home.as_deref())
 }
 
 fn user_home(
@@ -438,6 +451,9 @@ pub struct ReportedProject {
     /// Identity path of the nested build (included build, buildSrc) reporting the project.
     #[serde(default)]
     pub build: Option<String>,
+    /// The Android Gradle plugin's model, for Android modules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android: Option<crate::android::ReportedAndroid>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -475,10 +491,33 @@ pub fn parse_reported_projects(output: &str) -> Vec<ReportedProject> {
     output.lines().filter_map(|l| serde_json::from_str(l.trim_end().strip_prefix(MODEL_LINE)?).ok()).collect()
 }
 
+/// Records `dir` as `kind` of the project at `owner`: the first role wins, except that any
+/// role wins over [`ReportedRoot::Hidden`] (one module's other variant may be another's selected root).
+fn claim(out: &mut Vec<(PathBuf, ReportedRoot, PathBuf)>, dir: PathBuf, kind: ReportedRoot, owner: &str) {
+    match out.iter_mut().find(|(d, _, _)| *d == dir) {
+        None => out.push((dir, kind, PathBuf::from(owner))),
+        Some(entry) if entry.1 == ReportedRoot::Hidden && kind != ReportedRoot::Hidden => {
+            *entry = (dir, kind, PathBuf::from(owner));
+        }
+        Some(_) => {}
+    }
+}
+
 /// Source roots of the reported source sets: `(absolute folder, role, absolute folder of its project)`.
-pub fn reported_source_roots(reported: &[ReportedProject]) -> Vec<(PathBuf, ReportedRoot, PathBuf)> {
+/// Android modules contribute the folders of the variant `variants` maps their Gradle path to.
+pub fn reported_source_roots(
+    reported: &[ReportedProject],
+    variants: &std::collections::BTreeMap<String, String>,
+) -> Vec<(PathBuf, ReportedRoot, PathBuf)> {
     let mut out: Vec<(PathBuf, ReportedRoot, PathBuf)> = Vec::new();
     for p in reported {
+        if let Some(a) = &p.android
+            && let Some(variant) = a.select(variants.get(&p.path).map(String::as_str))
+        {
+            for (dir, kind) in a.roots(&variant, p.build_dir.as_deref().map(Path::new)) {
+                claim(&mut out, dir, kind, &p.dir);
+            }
+        }
         for set in &p.source_sets {
             let (src, res) = if set.test {
                 (ReportedRoot::Test, ReportedRoot::TestResources)
@@ -488,9 +527,7 @@ pub fn reported_source_roots(reported: &[ReportedProject]) -> Vec<(PathBuf, Repo
             for (dir, kind) in set.src.iter().map(|d| (d, src)).chain(set.res.iter().map(|d| (d, res))) {
                 let dir = PathBuf::from(dir);
                 // A folder shared by `main` and another set is `main`'s, as in IDEA.
-                if !out.iter().any(|(d, _, _)| *d == dir) {
-                    out.push((dir, kind, PathBuf::from(&p.dir)));
-                }
+                claim(&mut out, dir, kind, &p.dir);
             }
         }
         // IDEA excludes the build folder of every module.
@@ -509,6 +546,8 @@ pub enum ReportedRoot {
     Resources,
     TestResources,
     Excluded,
+    /// Not a root, and not one static detection may guess either: another build variant's folder.
+    Hidden,
 }
 
 /// Replaces the statically read projects with the ones Gradle reported (root first):
@@ -606,6 +645,14 @@ pub fn load_build(root: &Path, dir: &Path) -> Option<GradleModel> {
     Some(GradleModel { dir: rel(root, &dir), projects, java_version, command: wrapper(&dir), ..GradleModel::default() })
 }
 
+/// The settings script and the build scripts of the build in `dir` and of the modules it includes,
+/// without their comments.
+pub fn scripts(dir: &Path) -> Vec<String> {
+    let modules = load_build(dir, Path::new("")).map(|b| b.projects).unwrap_or_default();
+    let files = modules.into_iter().filter_map(|p| std::fs::read_to_string(dir.join(p.build_file?)).ok());
+    read_first(dir, SETTINGS_FILES).map(|(_, text)| text).into_iter().chain(files).map(|t| strip_comments(&t)).collect()
+}
+
 /// Validates user-selected build folders and stores a stable, deduplicated identity.
 pub fn normalize_linked_projects(root: &Path, dirs: &[String]) -> ide_core::IdeResult<Vec<String>> {
     let root = dunce::canonicalize(root)?;
@@ -638,7 +685,7 @@ pub(crate) fn linked_dirs(root: &Path, settings: &ide_core::settings::GradleSett
 }
 
 /// [`linked_dirs`] for hot paths (project and index roots): discovered builds are reused for a while.
-pub(crate) fn linked_dirs_cached(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
+pub fn linked_dirs_cached(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
     linked_dirs_from(root, settings, cached_build_dirs)
 }
 
@@ -723,8 +770,10 @@ fn is_dependency_configuration(name: &str) -> bool {
 }
 
 /// `(group, artifact, version)` of the external dependencies a build script declares:
-/// `implementation 'g:a:v'`, `api("g:a:v:classifier@jar")`, and the map notation
-/// `implementation group: 'g', name: 'a', version: 'v'` (Groovy) / `group = "g", …` (Kotlin).
+/// `implementation 'g:a:v'`, `api("g:a:v:classifier@jar")`, the map notation
+/// `implementation group: 'g', name: 'a', version: 'v'` (Groovy) / `group = "g", …` (Kotlin),
+/// and whole-statement references into an `ext` map from an applied script
+/// (`compile libraries.exampleCommon`, see [`assigned_map`]).
 /// Versions written as `${gsonVersion}` are filled in from `properties` (`ext` values, see
 /// [`script_properties`]); ranges, unknown names and catalog aliases (`libs.x`) are skipped.
 pub fn script_dependencies(text: &str, properties: &BTreeMap<String, String>) -> Vec<(String, String, String)> {
@@ -743,15 +792,37 @@ pub fn script_dependencies(text: &str, properties: &BTreeMap<String, String>) ->
             let after = rest[i + key.len()..].trim_start().strip_prefix([':', '='])?;
             literals(after).into_iter().next()
         };
-        let coordinate = match (map_value("group"), map_value("name"), map_value("version")) {
-            (Some(g), Some(a), Some(v)) => Some((g, a, v)),
-            _ => lits.first().and_then(|l| {
-                let l = l.split('@').next().unwrap_or(l);
-                let mut parts = l.split(':');
-                Some((parts.next()?.to_owned(), parts.next()?.to_owned(), parts.next()?.to_owned()))
-            }),
+        let split = |l: &str| {
+            let l = l.split('@').next().unwrap_or(l);
+            let mut parts = l.split(':');
+            Some((parts.next()?.to_owned(), parts.next()?.to_owned(), parts.next()?.to_owned()))
         };
-        if let Some((g, a, v)) = coordinate {
+        let coordinates: Vec<(String, String, String)> =
+            match (map_value("group"), map_value("name"), map_value("version")) {
+                (Some(g), Some(a), Some(v)) => vec![(g, a, v)],
+                _ => match lits.first() {
+                    Some(l) => split(l).into_iter().collect(),
+                    None => {
+                        // `compile libraries.exampleCommon`: the whole statement references an
+                        // entry of an `ext` map from an applied script (a shared libraries.gradle).
+                        // The entry holds the full coordinate, or one per line for a list entry,
+                        // its versions interpolated from the sibling entries.
+                        let name = rest.trim_start();
+                        let value = (!name.is_empty() && !name.contains([' ', '\t', '(']) && name.contains('.'))
+                            .then(|| {
+                                properties
+                                    .get(name)
+                                    .or_else(|| name.rsplit('.').next().and_then(|last| properties.get(last)))
+                            })
+                            .flatten();
+                        value
+                            .map(|value| interpolate(value, properties))
+                            .map(|value| value.lines().filter_map(split).collect())
+                            .unwrap_or_default()
+                    }
+                },
+            };
+        for (g, a, v) in coordinates {
             let v = interpolate(&v, properties);
             let plain = |s: &str| {
                 !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
@@ -851,6 +922,14 @@ pub fn script_properties(text: &str) -> BTreeMap<String, String> {
                 && !name.is_empty()
             {
                 out.insert(name.to_owned(), value);
+            } else if !name.is_empty()
+                && let Some(entries) = assigned_map(rest)
+            {
+                // `ext.versions = [ springBoot : '2.0.8', … ]`: entries are stored as
+                // `<map>.<key>` so a `${versions.springBoot}` reference finds them.
+                for (key, value) in entries {
+                    out.insert(format!("{name}.{key}"), value);
+                }
             }
         } else if let Some(rest) = rest.strip_prefix('[')
             && let Some((name, used)) = literal(rest.trim_start())
@@ -1036,6 +1115,83 @@ fn assigned_literal(text: &str) -> Option<String> {
     // Do not turn a computed value (`'1.' + suffix`) into a concrete version.
     let tail = rest[used..].trim_start_matches([' ', '\t', '\r']);
     (tail.is_empty() || tail.starts_with(['\n', ';', '}'])).then_some(value)
+}
+
+/// The entries of a Groovy map literal (`= [ key : 'value', … ]`), each `key` paired with
+/// the first quoted literal of its entry (`dependencies.create("g:a:v") { … }` included).
+fn assigned_map(text: &str) -> Option<Vec<(String, String)>> {
+    let rest = text.trim_start().strip_prefix('=')?.trim_start();
+    let inner = rest.strip_prefix('[')?;
+    let mut depth = 0usize;
+    let mut end = None;
+    let mut chars = inner.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        match c {
+            '"' | '\'' => {
+                for (_, skipped) in chars.by_ref() {
+                    if skipped == c {
+                        break;
+                    }
+                }
+            }
+            '[' => depth += 1,
+            ']' => {
+                if depth == 0 {
+                    // Closes the map itself; nested `]` (array-valued entries) just unwind.
+                    end = Some(index);
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    let inner = &inner[..end?];
+    let mut out = Vec::new();
+    for statement in map_entries(inner) {
+        let (name, rest) = identifier(statement.trim_start());
+        if name.is_empty() {
+            continue;
+        }
+        // A list entry (`poi : ["g:a:v", "g:b:v"]`) adds each of its coordinates, one per line.
+        let value = if rest.trim_start().strip_prefix(':').is_some_and(|v| v.trim_start().starts_with('[')) {
+            literals(rest).join("\n")
+        } else {
+            let Some(value) = literals(rest).into_iter().next() else { continue };
+            value
+        };
+        if value.is_empty() {
+            continue;
+        }
+        out.push((name.to_owned(), value));
+    }
+    Some(out)
+}
+
+/// The entries of a map literal's body: split at the commas outside strings and nested
+/// `[…]`, `(…)` and `{…}`, so a list or a closure stays in its entry across lines.
+fn map_entries(inner: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut start, mut depth, mut index) = (0, 0usize, 0);
+    while index < inner.len() {
+        let c = inner[index..].chars().next().unwrap();
+        match c {
+            '"' | '\'' => {
+                index += literal(&inner[index..]).map_or(inner.len() - index, |(_, used)| used);
+                continue;
+            }
+            '[' | '(' | '{' => depth += 1,
+            ']' | ')' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(&inner[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+        index += c.len_utf8();
+    }
+    out.push(&inner[start..]);
+    out
 }
 
 /// The quoted string at the start of `s`, and how many bytes it spans.
@@ -1486,6 +1642,46 @@ dependencies {
     }
 
     #[test]
+    fn resolves_a_dependency_declared_through_an_ext_map_reference() {
+        let script = r#"
+            ext.versions = [
+                springBoot : '2.0.8.RELEASE',
+                exampleCommon : '1.0.30-SNAPSHOT',
+            ]
+
+            ext.libraries = [
+                exampleCommon : "com.example:example-common:${versions.exampleCommon}",
+                springWeb : "org.springframework:spring-web:${versions.springBoot}",
+                poi : ["org.example:easypoi-base:${versions.springBoot}",
+                    "org.example:easypoi-web:${versions.springBoot}"],
+                flextable : dependencies.create("com.example:internal-flextable:0.2.8-SNAPSHOT") {
+                    exclude group: 'org.apache.tomcat.embed', module: 'tomcat-embed-core'
+                    force = true
+                },
+            ]
+
+            dependencies {
+                compile libraries.exampleCommon
+                compile libraries.springWeb
+                compile libraries.poi
+                compile libraries.flextable
+                compile 'org.apache.commons:commons-collections4:4.1'
+            }
+        "#;
+        assert_eq!(
+            script_dependencies(script, &script_properties(script)),
+            [
+                ("com.example".into(), "example-common".into(), "1.0.30-SNAPSHOT".into()),
+                ("org.springframework".into(), "spring-web".into(), "2.0.8.RELEASE".into()),
+                ("org.example".into(), "easypoi-base".into(), "2.0.8.RELEASE".into()),
+                ("org.example".into(), "easypoi-web".into(), "2.0.8.RELEASE".into()),
+                ("com.example".into(), "internal-flextable".into(), "0.2.8-SNAPSHOT".into()),
+                ("org.apache.commons".into(), "commons-collections4".into(), "4.1".into())
+            ]
+        );
+    }
+
+    #[test]
     fn parsers_ignore_apply_and_ext_inside_strings() {
         let script = r#"
             println "apply from: 'fake.gradle'"
@@ -1696,10 +1892,34 @@ dependencies {
         }
         assert!(build_files(root, &model).contains(&root.join("included/deps.gradle")));
         let model = crate::BuildModel { maven: None, gradle: vec![model], sbt: Vec::new() };
-        assert_eq!(crate::dependency_coordinates(root, &model)[0].artifact_id, "included");
+        assert_eq!(
+            crate::dependency_coordinates(root, &model, root.join(".cache").as_path())[0].artifact_id,
+            "included"
+        );
     }
 
     use super::*;
+
+    #[test]
+    fn a_selected_root_beats_another_modules_hidden_claim_in_either_order() {
+        let shared = PathBuf::from("/p/shared/src");
+        let a = (shared.clone(), ReportedRoot::Hidden, "/p/a");
+        let b = (shared.clone(), ReportedRoot::Source, "/p/b");
+        let c = (shared.clone(), ReportedRoot::Test, "/p/c");
+        for order in [[&a, &b, &c], [&b, &a, &c], [&c, &a, &b]] {
+            let mut out = Vec::new();
+            for (dir, kind, owner) in order {
+                claim(&mut out, dir.clone(), *kind, owner);
+            }
+            assert_eq!(out.len(), 1);
+            let expected = if order[0].1 == ReportedRoot::Test { ReportedRoot::Test } else { ReportedRoot::Source };
+            assert_eq!(out[0].1, expected, "the first active role wins, Hidden never does: {order:?}");
+        }
+        let mut hidden_only = Vec::new();
+        claim(&mut hidden_only, shared.clone(), ReportedRoot::Hidden, "/p/a");
+        claim(&mut hidden_only, shared, ReportedRoot::Hidden, "/p/b");
+        assert_eq!(hidden_only.len(), 1);
+    }
 
     #[test]
     fn isolated_projects_are_read_from_the_build_and_the_user_home() {

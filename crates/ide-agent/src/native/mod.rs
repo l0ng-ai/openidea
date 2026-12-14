@@ -25,6 +25,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const VERSION_CACHE_TTL: Duration = Duration::from_secs(60);
+/// A `--version` that hangs (a wrapper waiting on a lock or a prompt) must not stall agent loading.
+/// Generous: Node-based CLIs and a binary's first run after install (macOS assesses it) can take
+/// over a second.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct VersionCacheKey {
@@ -68,21 +72,47 @@ fn version_cache() -> &'static Mutex<HashMap<VersionCacheKey, VersionSlot>> {
 /// A path, or a name not found on `PATH`, is used as it is; a single match returns its
 /// resolved path so Windows `PATHEXT` shims (`claude.cmd`, `codex.cmd`) start.
 pub(crate) fn newest_install(command: &str) -> String {
-    newest_install_in(command, &ide_core::tool_path::search_path())
+    newest_install_in(command, std::env::split_paths(&ide_core::tool_path::search_path()))
 }
 
-fn newest_install_in(command: &str, search: &std::ffi::OsStr) -> String {
+pub(crate) fn newest_install_in(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> String {
     if Path::new(command).components().count() > 1 || Path::new(command).is_absolute() {
         return command.to_owned();
     }
-    let pathext = ide_core::process::host_var_os("PATHEXT");
-    let names =
-        ide_core::process::executable_names(command, cfg!(windows), pathext.as_deref().and_then(|p| p.to_str()));
+    let candidates = path_installs(command, dirs);
+    if candidates.len() < 2 {
+        return candidates
+            .into_iter()
+            .next()
+            .map_or_else(|| command.to_owned(), |(p, _)| p.to_string_lossy().into_owned());
+    }
+    let versions = probe_versions(&candidates);
+    candidates
+        .into_iter()
+        .zip(versions)
+        .filter_map(|((p, _), v)| v.map(|v| (v, p)))
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map_or_else(|| command.to_owned(), |(_, p)| p.to_string_lossy().into_owned())
+}
+
+/// Every install of `command` in directory order with its `--version`. Links to the same
+/// file count once.
+pub(crate) fn installs_in(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Vec<(PathBuf, Option<Vec<u64>>)> {
+    let candidates = path_installs(command, dirs);
+    let versions = probe_versions(&candidates);
+    candidates.into_iter().map(|(p, _)| p).zip(versions).collect()
+}
+
+/// `--version` of `program`, from the cache while it is fresh.
+pub(crate) fn install_version(program: &Path) -> Option<Vec<u64>> {
+    let real = dunce::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
+    cached_version_of(program, &real)
+}
+
+/// The distinct installations of `command`, each with its resolved path.
+fn path_installs(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Vec<(PathBuf, PathBuf)> {
     let mut seen = Vec::new();
-    let candidates: Vec<(PathBuf, PathBuf)> = std::env::split_paths(search)
-        .filter(|d| !d.as_os_str().is_empty())
-        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
-        .filter(|p| p.is_file())
+    install_candidates(command, dirs)
         .filter_map(|p| {
             let real = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
             if seen.contains(&real) {
@@ -91,25 +121,30 @@ fn newest_install_in(command: &str, search: &std::ffi::OsStr) -> String {
             seen.push(real.clone());
             Some((p, real))
         })
-        .collect();
-    if candidates.len() < 2 {
-        return candidates
-            .into_iter()
-            .next()
-            .map_or_else(|| command.to_owned(), |(p, _)| p.to_string_lossy().into_owned());
-    }
-    // Probe distinct installs in parallel; per-binary cache + single-flight avoids re-spawning
-    // `--version` on concurrent or repeated lookups while still noticing upgraded binaries.
-    let versions: Vec<Option<Vec<u64>>> = std::thread::scope(|s| {
+        .collect()
+}
+
+pub(crate) fn first_install_in(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    install_candidates(command, dirs).next()
+}
+
+fn install_candidates(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> impl Iterator<Item = PathBuf> {
+    let pathext = ide_core::process::host_var_os("PATHEXT");
+    let names =
+        ide_core::process::executable_names(command, cfg!(windows), pathext.as_deref().and_then(|p| p.to_str()));
+    dirs.into_iter()
+        .filter(|d| !d.as_os_str().is_empty())
+        .flat_map(move |dir| names.clone().into_iter().map(move |name| dir.join(name)))
+        .filter(|p| p.is_file())
+}
+
+/// Probes distinct installs in parallel; per-binary cache + single-flight avoids re-spawning
+/// `--version` on concurrent or repeated lookups while still noticing upgraded binaries.
+fn probe_versions(candidates: &[(PathBuf, PathBuf)]) -> Vec<Option<Vec<u64>>> {
+    std::thread::scope(|s| {
         let handles: Vec<_> = candidates.iter().map(|(p, real)| s.spawn(|| cached_version_of(p, real))).collect();
         handles.into_iter().map(|h| h.join().ok().flatten()).collect()
-    });
-    candidates
-        .into_iter()
-        .zip(versions)
-        .filter_map(|((p, _), v)| v.map(|v| (v, p)))
-        .max_by(|a, b| a.0.cmp(&b.0))
-        .map_or_else(|| command.to_owned(), |(_, p)| p.to_string_lossy().into_owned())
+    })
 }
 
 fn cached_version_of(program: &Path, real: &Path) -> Option<Vec<u64>> {
@@ -146,7 +181,26 @@ fn cached_version_of(program: &Path, real: &Path) -> Option<Vec<u64>> {
 fn version_of(program: &Path) -> Option<Vec<u64>> {
     let mut cmd = std::process::Command::new(program);
     ide_core::process::prepare(&mut cmd);
-    let out = cmd.arg("--version").envs(ide_core::process::shell_env()).output().ok()?;
+    let mut child = ide_core::process::own_group(&mut cmd)
+        .arg("--version")
+        .envs(ide_core::process::shell_env())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                ide_core::process::kill_tree(&mut child);
+                return None;
+            }
+        }
+    }
+    let out = child.wait_with_output().ok()?;
     parse_version(&ide_core::output_encoding::decode_tool_output(&out.stdout))
 }
 
@@ -198,14 +252,14 @@ mod tests {
         std::fs::create_dir_all(&b).unwrap();
         std::fs::write(a.join("claude"), "#!/bin/sh\n").unwrap();
         std::fs::write(b.join("claude.cmd"), "@echo off\n").unwrap();
-        let search = std::env::join_paths([&a, &b]).unwrap();
+        let dirs = [a.clone(), b.clone()];
         if cfg!(windows) {
-            assert_eq!(newest_install_in("claude", &search), b.join("claude.cmd").to_string_lossy());
+            assert_eq!(newest_install_in("claude", dirs.iter().cloned()), b.join("claude.cmd").to_string_lossy());
         } else {
-            assert_eq!(newest_install_in("claude", &search), a.join("claude").to_string_lossy());
+            assert_eq!(newest_install_in("claude", dirs.iter().cloned()), a.join("claude").to_string_lossy());
         }
-        assert_eq!(newest_install_in("nope", &search), "nope");
-        assert_eq!(newest_install_in("bin/claude", &search), "bin/claude");
+        assert_eq!(newest_install_in("nope", dirs.iter().cloned()), "nope");
+        assert_eq!(newest_install_in("bin/claude", dirs.iter().cloned()), "bin/claude");
     }
 
     #[cfg(unix)]
@@ -222,10 +276,33 @@ mod tests {
             std::fs::write(&executable, format!("#!/bin/sh\necho {version}\n")).unwrap();
             std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        for paths in [[&old, &new], [&new, &old]] {
-            let search = std::env::join_paths(paths).unwrap();
-            assert_eq!(newest_install_in("agent", &search), new.join("agent").to_string_lossy());
+        for dirs in [[&old, &new], [&new, &old]] {
+            assert_eq!(newest_install_in("agent", dirs.into_iter().cloned()), new.join("agent").to_string_lossy());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installs_lists_each_file_once_in_path_order_with_its_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, link) = (dir.path().join("a"), dir.path().join("b"), dir.path().join("link"));
+        for (path, version) in [(&a, "2.10.0"), (&b, "garbled")] {
+            std::fs::create_dir_all(path).unwrap();
+            let executable = path.join("agent");
+            std::fs::write(&executable, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::create_dir_all(&link).unwrap();
+        std::os::unix::fs::symlink(a.join("agent"), link.join("agent")).unwrap();
+        let dirs = [b.clone(), link.clone(), a.clone()];
+        assert_eq!(
+            installs_in("agent", dirs.iter().cloned()),
+            [(b.join("agent"), None), (link.join("agent"), Some(vec![2, 10, 0]))],
+            "the link and its target are one install"
+        );
+        assert_eq!(installs_in("nope", dirs.iter().cloned()), []);
     }
 
     #[cfg(unix)]
@@ -245,9 +322,9 @@ mod tests {
                 .unwrap();
             std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let search = std::env::join_paths([&old, &new]).unwrap();
-        assert_eq!(newest_install_in("agent", &search), new.join("agent").to_string_lossy());
-        assert_eq!(newest_install_in("agent", &search), new.join("agent").to_string_lossy());
+        let dirs = [old.clone(), new.clone()];
+        assert_eq!(newest_install_in("agent", dirs.iter().cloned()), new.join("agent").to_string_lossy());
+        assert_eq!(newest_install_in("agent", dirs.iter().cloned()), new.join("agent").to_string_lossy());
         assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 1);
         assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
 
@@ -256,7 +333,7 @@ mod tests {
         std::fs::write(&upgraded, format!("#!/bin/sh\nprintf 'x\\n' >> '{}'\necho 2.11.0\n", old_log.display()))
             .unwrap();
         std::fs::set_permissions(&upgraded, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(newest_install_in("agent", &search), upgraded.to_string_lossy());
+        assert_eq!(newest_install_in("agent", dirs.iter().cloned()), upgraded.to_string_lossy());
         assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 2);
         assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
     }
@@ -281,7 +358,7 @@ mod tests {
             .unwrap();
             std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let search = std::env::join_paths([&old, &new]).unwrap();
+        let dirs = [old.clone(), new.clone()];
         let expected = new.join("agent").to_string_lossy().into_owned();
         let barrier = std::sync::Barrier::new(4);
         std::thread::scope(|s| {
@@ -289,7 +366,7 @@ mod tests {
                 .map(|_| {
                     s.spawn(|| {
                         barrier.wait();
-                        newest_install_in("agent", &search)
+                        newest_install_in("agent", dirs.iter().cloned())
                     })
                 })
                 .collect();
@@ -299,5 +376,29 @@ mod tests {
         });
         assert_eq!(std::fs::read_to_string(&old_log).unwrap().lines().count(), 1);
         assert_eq!(std::fs::read_to_string(&new_log).unwrap().lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn newest_install_ignores_a_version_probe_that_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let slow = dir.path().join("slow");
+        let fast = dir.path().join("fast");
+        for path in [&slow, &fast] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let slow_agent = slow.join("agent");
+        std::fs::write(&slow_agent, "#!/bin/sh\nsleep 30\necho 9.9.9\n").unwrap();
+        std::fs::set_permissions(&slow_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fast_agent = fast.join("agent");
+        std::fs::write(&fast_agent, "#!/bin/sh\necho 2.10.0\n").unwrap();
+        std::fs::set_permissions(&fast_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let dirs = [slow, fast];
+        let start = Instant::now();
+        assert_eq!(newest_install_in("agent", dirs.iter().cloned()), fast_agent.to_string_lossy());
+        assert!(start.elapsed() < VERSION_PROBE_TIMEOUT + Duration::from_secs(5));
     }
 }

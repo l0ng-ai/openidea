@@ -147,6 +147,25 @@ const SNOWFLAKE_TYPE: &str = "CASE WHEN data_type = 'NUMBER' THEN 'NUMBER(' || n
      WHEN data_type = 'TEXT' THEN 'VARCHAR(' || character_maximum_length || ')' \
      WHEN data_type LIKE 'TIME%' THEN data_type || '(' || datetime_precision || ')' ELSE data_type END";
 
+/// One schema's storage figures. PostgreSQL returns total + index bytes; MySQL returns data + index bytes.
+pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
+    match driver {
+        DbDriver::Postgres => Some(format!(
+            "SELECT c.relname, pg_total_relation_size(c.oid), pg_indexes_size(c.oid) \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = {} AND c.relkind IN ('r', 'm') ORDER BY c.relname",
+            quote_literal(driver, schema)
+        )),
+        DbDriver::Mysql => Some(format!(
+            "SELECT table_name, data_length, index_length FROM information_schema.tables \
+             WHERE table_schema = {} AND table_type = 'BASE TABLE' \
+             AND data_length IS NOT NULL AND index_length IS NOT NULL ORDER BY table_name",
+            quote_literal(driver, schema)
+        )),
+        _ => None,
+    }
+}
+
 /// Rows: `name, type, nullable (YES/NO or 0/1), default, is_pk (0/1)`, and the column's
 /// comment on the engines that keep one (PostgreSQL, MySQL, Oracle, ClickHouse).
 pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
@@ -1014,7 +1033,8 @@ pub fn object_ddl(driver: DbDriver, schema: &str, kind: crate::DbObjectKind, nam
         (DbDriver::Postgres, K::Function | K::Procedure) => (
             format!(
                 "SELECT pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-                 WHERE n.nspname = {s} AND p.proname = {n} ORDER BY pg_get_function_identity_arguments(p.oid)"
+    \
+             WHERE n.nspname = {s} AND p.proname = {n} ORDER BY pg_get_function_identity_arguments(p.oid)"
             ),
             0,
         ),

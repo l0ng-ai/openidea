@@ -1,6 +1,8 @@
 .area {
+  composes: surface from "../styles/BackgroundImage.module.css";
   flex: 1;
-  background: var(--bg-island);
+  --background-image-surface: var(--bg-island);
+  background-color: var(--background-image-surface);
   display: flex;
   flex-direction: column;
   min-width: 0;

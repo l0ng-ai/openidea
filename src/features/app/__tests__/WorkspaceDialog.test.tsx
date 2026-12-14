@@ -1,30 +1,30 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { choosePaths } from "@/platform/choosePath";
 import { commands, type ProjectDiscovery } from "@/platform/ipc";
 import { provideProjectTrustPrompt } from "@/platform/projectTrust";
-import { invokeLocal } from "@/platform/tauriCore";
 import { useProject } from "@/platform/project";
 import { WorkspaceDialogHost, showWorkspaceDialog } from "../WorkspaceDialog";
 import { openProjectWithPolicy } from "../windows";
+import { openRemoteProject } from "@/workbench/projectWindow";
 
 vi.mock("../windows", () => ({ openProjectWithPolicy: vi.fn(async () => {}) }));
-vi.mock("@/platform/remote", () => ({ isRemoteWindow: () => false }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
-vi.mock("@/platform/tauriCore", async (original) => ({
-  ...(await original<typeof import("@/platform/tauriCore")>()),
-  invokeLocal: vi.fn(async () => {}),
-}));
+const remote = vi.hoisted(() => ({ session: null as null | { target: { kind: "ssh"; config: string } } }));
+vi.mock("@/platform/remote", () => ({ isRemoteWindow: () => !!remote.session, useRemote: { getState: () => remote } }));
+vi.mock("@/workbench/projectWindow", () => ({ openRemoteProject: vi.fn(async () => true) }));
+// The folder chooser of the host the window's commands run on (the remote machine in a remote window).
+vi.mock("@/platform/choosePath", () => ({ choosePaths: vi.fn(async () => []), choosePath: vi.fn(async () => null) }));
 
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.mocked(openProjectWithPolicy).mockClear();
-  vi.mocked(open).mockReset();
+  vi.mocked(openRemoteProject).mockClear();
+  remote.session = null;
+  vi.mocked(choosePaths).mockReset();
   vi.spyOn(commands, "projectTrustStatus").mockResolvedValue({
     status: "ok",
     data: { root: "/work", trusted: true, decided: true },
   });
-  vi.mocked(invokeLocal).mockClear();
   useProject.setState({ project: null, settings: null, lightEdit: false });
 });
 
@@ -42,7 +42,7 @@ it.each(["create", "manage"] as const)(
       workspace: mode === "manage" ? { name: "Workspace", projects: ["/work/one/linked"], version: 1 } : null,
     };
     useProject.setState({ project, settings: {} } as never);
-    vi.mocked(open).mockResolvedValue(["/work/one", "/work/two", "/work/empty", "/work/one/direct"]);
+    vi.mocked(choosePaths).mockResolvedValue(["/work/one", "/work/two", "/work/empty", "/work/one/direct"]);
     const scan = vi.spyOn(commands, "workspaceDiscoverProjects").mockResolvedValue({
       status: "ok",
       data: {
@@ -94,7 +94,7 @@ it.each(["create", "manage"] as const)(
 );
 
 it("adds direct and empty folders without a checklist and retains an entry-limit warning", async () => {
-  vi.mocked(open).mockResolvedValue(["/work/direct", "/work/empty"]);
+  vi.mocked(choosePaths).mockResolvedValue(["/work/direct", "/work/empty"]);
   vi.spyOn(commands, "workspaceDiscoverProjects").mockResolvedValue({
     status: "ok",
     data: { direct: ["/work/direct", "/work/empty"], projects: [], truncated: true },
@@ -108,7 +108,7 @@ it("adds direct and empty folders without a checklist and retains an entry-limit
 });
 
 it("returns from the checklist without adding unchecked projects", async () => {
-  vi.mocked(open).mockResolvedValue("/work");
+  vi.mocked(choosePaths).mockResolvedValue(["/work"]);
   vi.spyOn(commands, "workspaceDiscoverProjects").mockResolvedValue({
     status: "ok",
     data: { direct: [], projects: [discovered("/work/app", "/work")], truncated: false },
@@ -120,8 +120,8 @@ it("returns from the checklist without adding unchecked projects", async () => {
   expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
 });
 
-it("cancels scanning locally on close and ignores late results", async () => {
-  vi.mocked(open).mockResolvedValue("/work");
+it("cancels scanning on the window's host on close and ignores late results (#9085)", async () => {
+  vi.mocked(choosePaths).mockResolvedValue(["/work"]);
   let finish!: (result: { status: "ok"; data: ProjectDiscovery }) => void;
   const scan = vi.spyOn(commands, "workspaceDiscoverProjects").mockImplementation(
     () =>
@@ -129,7 +129,7 @@ it("cancels scanning locally on close and ignores late results", async () => {
         finish = resolve;
       }),
   );
-  const routedCancel = vi.spyOn(commands, "cancelRequest");
+  const cancel = vi.spyOn(commands, "cancelRequest").mockResolvedValue();
   showWorkspaceDialog("create");
   render(<WorkspaceDialogHost />);
   fireEvent.click(screen.getByRole("button", { name: "Add Projects…" }));
@@ -137,21 +137,20 @@ it("cancels scanning locally on close and ignores late results", async () => {
   expect(screen.getByRole("button", { name: "Add Projects…" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(invokeLocal).toHaveBeenCalledWith("cancel_request", { id: scan.mock.calls[0]![0] });
-  expect(routedCancel).not.toHaveBeenCalled();
+  expect(cancel).toHaveBeenCalledWith(scan.mock.calls[0]![0]);
   await act(async () =>
     finish({ status: "ok", data: { direct: [], projects: [discovered("/work/app", "/work")], truncated: false } }),
   );
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
-it("does not scan when the native picker is cancelled", async () => {
-  vi.mocked(open).mockResolvedValue(null);
+it("does not scan when the folder chooser is cancelled", async () => {
+  vi.mocked(choosePaths).mockResolvedValue([]);
   const scan = vi.spyOn(commands, "workspaceDiscoverProjects");
   showWorkspaceDialog("create");
   render(<WorkspaceDialogHost />);
   fireEvent.click(screen.getByRole("button", { name: "Add Projects…" }));
-  await waitFor(() => expect(open).toHaveBeenCalled());
+  await waitFor(() => expect(choosePaths).toHaveBeenCalled());
   expect(scan).not.toHaveBeenCalled();
 });
 
@@ -179,6 +178,22 @@ it("uses the shared opening policy after creation from an already open project",
   fireEvent.click(screen.getByRole("button", { name: /^Create$/ }));
   await waitFor(() => expect(openProjectWithPolicy).toHaveBeenCalledWith("/work/full"));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+it("opens a workspace created in a remote window on that window's host (#9085)", async () => {
+  remote.session = { target: { kind: "ssh", config: "box" } };
+  useProject.setState({
+    project: { root: "/srv/app", name: "app", trusted: true, isGit: false, settings: {} },
+    settings: {},
+  } as never);
+  vi.spyOn(commands, "workspaceCreate").mockResolvedValue({ status: "ok", data: "/srv/workspace" });
+  showWorkspaceDialog("create");
+  render(<WorkspaceDialogHost />);
+  expect(screen.getByLabelText("Workspace location")).toHaveValue("/srv/workspace");
+  fireEvent.click(screen.getByRole("button", { name: /^Create$/ }));
+  await waitFor(() => expect(openRemoteProject).toHaveBeenCalledWith({ kind: "ssh", config: "box" }, "/srv/workspace"));
+  expect(commands.workspaceCreate).toHaveBeenCalledWith("/srv/workspace", "Workspace", ["/srv/app"]);
+  expect(openProjectWithPolicy).not.toHaveBeenCalled();
 });
 
 it("retains the form and linked folders when saving fails", async () => {

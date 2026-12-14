@@ -42,8 +42,13 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
     else root.style.setProperty(name, `${size + delta}px`);
   }
   if (a.useCustomFont) {
-    root.style.setProperty("--font-ui", `${uiFontFamily(a.uiFontFamily, a.uiFontFallback)}, var(--font-icons)`);
-  } else root.style.removeProperty("--font-ui");
+    const family = `${uiFontFamily(a.uiFontFamily, a.uiFontFallback)}, var(--font-icons)`;
+    root.style.setProperty("--font-ui", family);
+    root.style.setProperty("--font-message-dialog", family);
+  } else {
+    root.style.removeProperty("--font-ui");
+    root.style.removeProperty("--font-message-dialog");
+  }
 
   flag(root, "compact", a.compactMode);
   setCompactMode(a.compactMode);
@@ -52,6 +57,7 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
   flag(root, "reduceMotion", a.reduceMotion);
   flag(root, "toolWindowBg", a.differentToolWindowBackground, "different");
   flag(root, "projectColors", !a.projectColorsInToolbar, "off");
+  flag(root, "projectTabs", a.projectTabsFitNames, "fit");
   if (a.projectColorStrength === DEFAULT_SETTINGS.appearance.projectColorStrength)
     root.style.removeProperty("--project-gradient-strength");
   else root.style.setProperty("--project-gradient-strength", `${a.projectColorStrength}%`);
@@ -67,8 +73,8 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
 }
 
 // ---------------------------------------------------------------------------
-// Background image (IDEA: Appearance › Background Image): drawn over the workbench
-// by `Workbench.module.css` from these variables, under dialogs and popups.
+// Background image (IDEA: Appearance › Background Image): editor and tool window
+// surfaces use these variables to paint the image beneath their content.
 
 const FILLS = {
   scale: { size: "cover", repeat: "no-repeat" },

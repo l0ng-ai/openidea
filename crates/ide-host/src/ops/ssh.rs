@@ -54,21 +54,8 @@ pub async fn ssh_trust_host(host: &Host, id: String) -> IdeResult<()> {
     host.ssh.trust_host(&id).await
 }
 
-/// Ids of the configurations with an open connection.
-#[command(trust = always)]
-pub fn ssh_connected(host: &Host) -> Vec<String> {
-    host.ssh.connected()
-}
-
-#[command(trust = always)]
-pub fn ssh_disconnect(host: &Host, id: String) {
-    host.ssh.disconnect(&id);
-}
-
 ide_command::domain!(
     ssh:
-    ssh_connected,
-    ssh_disconnect,
     ssh_legacy_passwords,
     ssh_needs_secret,
     ssh_password_saved,

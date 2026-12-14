@@ -18,7 +18,11 @@ export type Cell = string | null;
 
 /** Tab-separated values (Excel / IDEA "Copy"): NULL is empty, tabs / newlines become spaces. */
 export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
-  const clean = (v: Cell) => (v ?? "").replace(/[\t\r\n]+/g, " ");
+  const clean = (v: Cell) => {
+    const text = (v ?? "").replace(/[\t\r\n]+/g, " ");
+    // Paste treats a quote at the start of a field as the opening delimiter.
+    return text.startsWith('"') ? `"${text.replace(/"/g, '""')}"` : text;
+  };
   const lines = rows.map((r) => r.map(clean).join("\t"));
   if (header) lines.unshift(header.map(clean).join("\t"));
   return lines.join("\n");
@@ -37,20 +41,26 @@ export function toOneRow(rows: ReadonlyArray<readonly Cell[]>, literal: (v: Cell
 export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const field = (v: Cell) => {
     const s = v ?? "";
-    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    return /[",\t\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const lines = rows.map((r) => r.map(field).join(","));
-  if (header) lines.unshift(header.map(field).join(","));
+  const record = (row: readonly Cell[]) => (row.length === 1 && !row[0] ? '""' : row.map(field).join(","));
+  const lines = rows.map(record);
+  if (header) lines.unshift(record(header));
   return lines.join("\r\n");
 }
 
 /** Rows of RFC 4180 text with separator `sep` (quoted fields, `""`, CR LF); a trailing newline adds no row. */
-export function parseDelimited(text: string, sep: string): string[][] {
+export function parseDelimited(text: string, sep: string, skipBlankLines = false): string[][] {
+  return readDelimited(text, sep, false, skipBlankLines)!;
+}
+
+function readDelimited(text: string, sep: string, clipboardCsv: boolean, skipBlankLines = false): string[][] | null {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
   let quoted = false;
   let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let recordStart = i;
   for (; i < text.length; i++) {
     const ch = text[i]!;
     if (quoted) {
@@ -58,24 +68,43 @@ export function parseDelimited(text: string, sep: string): string[][] {
       else if (text[i + 1] === '"') {
         field += '"';
         i++;
-      } else quoted = false;
+      } else {
+        const next = text[i + 1];
+        if (clipboardCsv && next !== sep && next !== "\r" && next !== "\n" && next !== undefined) return null;
+        quoted = false;
+      }
     } else if (ch === '"' && field === "") quoted = true;
+    else if (clipboardCsv && (ch === "\t" || ch === '"')) return null;
     else if (ch === sep) {
       row.push(field);
       field = "";
     } else if (ch === "\n" || ch === "\r") {
+      if (!skipBlankLines || i > recordStart) {
+        row.push(field);
+        rows.push(row);
+      }
       if (ch === "\r" && text[i + 1] === "\n") i++;
-      row.push(field);
-      rows.push(row);
+      recordStart = i + 1;
       row = [];
       field = "";
     } else field += ch;
   }
-  if (field !== "" || row.length) {
+  if (clipboardCsv && quoted) return null;
+  if (i > recordStart) {
     row.push(field);
     rows.push(row);
   }
   return rows;
+}
+
+/** Infer CSV for a selected rectangle. Tabs outside CSV quotes indicate TSV. */
+export function parseGridPaste(text: string, selectedColumns: number): string[][] {
+  if (selectedColumns > 1 && text.includes(",")) {
+    const csv = readDelimited(text, ",", true);
+    const width = csv?.[0]?.length ?? 0;
+    if (csv && width > 1 && width <= selectedColumns && csv.every((row) => row.length === width)) return csv;
+  }
+  return parseDelimited(text, "\t");
 }
 
 /** The separator of delimited text: tab when its first line has more tabs than commas or semicolons. */
@@ -307,6 +336,7 @@ export function connectRemedy(
   if (/^SSH authentication failed/.test(message))
     // With OpenSSH config + agent there is nothing to type unless a key is encrypted.
     return source?.ssh?.auth === "openSsh" ? null : "sshSecret";
+  if (message.startsWith("SSH ")) return null;
   return "password";
 }
 

@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { provideNotificationService } from "@/workbench/contributions";
 import { MemoryToolsBackend, sampleTools, setToolsBackend } from "../backend";
+import { serverChoiceToggles, serverChoiceValue } from "../serverChoice";
 import { LanguageServersPage } from "../LanguageServersPage";
-import { resetLanguageChoices } from "../ServerSettings";
+import { resetLanguageChoices, ToolSettings } from "../ServerSettings";
 import { useTools } from "../store";
 import { formatArgs, nameFromCommand, parseArgs, parseEnv, parseJsonObject, parseList } from "../serverConfig";
 import { resetTestForm, stagedFor, TestSettingsForm, useTestForm } from "./settingsForm";
@@ -44,6 +46,18 @@ describe("server settings text fields", () => {
     expect(nameFromCommand("/opt/bin/ruff")).toBe("ruff");
     expect(nameFromCommand("C:\\tools\\my server.exe")).toBe("my-server");
   });
+});
+
+it("maps server choices to existing enabled toggles and preserves partial selections", () => {
+  expect(serverChoiceValue(["a", "b"], {})).toBe("auto");
+  expect(serverChoiceValue(["a", "b"], { a: { enabled: false }, b: { enabled: false } })).toBe("none");
+  expect(serverChoiceValue(["a", "b"], { a: { enabled: false } })).toBe("b");
+  expect(serverChoiceToggles(["a", "b"], "b")).toEqual([
+    { name: "a", enabled: false },
+    { name: "b", enabled: true },
+  ]);
+  expect(serverChoiceValue(["a", "b", "c"], { c: { enabled: false } })).toBeNull();
+  expect(serverChoiceToggles(["a", "b"], "none").every((entry) => !entry.enabled)).toBe(true);
 });
 
 describe("Language Servers page settings", () => {
@@ -93,6 +107,35 @@ describe("Language Servers page settings", () => {
   });
 
   afterEach(() => setToolsBackend(null));
+
+  it("translates the manual ArkTS executable hint when the locale changes", async () => {
+    const hint =
+      "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server.";
+    const tool = {
+      ...backend.tools.find((t) => t.name === "gopls")!,
+      name: "arkts",
+      command: "arkts-lsp",
+      status: "missing" as const,
+      path: null,
+      installHint: hint,
+      canInstall: false,
+    };
+    render(
+      <TestSettingsForm>
+        <ToolSettings tool={tool} />
+      </TestSettingsForm>,
+    );
+    expect(screen.getByRole("textbox", { name: "Path" })).toBeInTheDocument();
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    try {
+      await act(() => setLocale("zh"));
+      expect(
+        screen.getByText("在设置 › 语言和框架 › 语言服务器中选择 arkts，然后在可执行文件 › 路径中填写服务器的路径。"),
+      ).toBeInTheDocument();
+    } finally {
+      await act(() => setLocale("en"));
+    }
+  });
 
   const pythonPicker = async (user: ReturnType<typeof userEvent.setup>) => {
     const python = await open(user, "Python");
@@ -152,11 +195,52 @@ describe("Language Servers page settings", () => {
     expect(stagedFor("languageServers.ty.enabled")).toBeNull();
     expect(group.getByRole("radio", { name: /^Use only ty/ })).toBeChecked();
     expect(group.getByRole("radio", { name: "Automatic" })).not.toBeChecked();
+    expect(group.getByText("No server in this group will run")).toBeInTheDocument();
+    // Selecting a candidate via radio also selects its details panel so install hints are visible.
+    expect(group.getByRole("button", { name: /No server in this group will run/ })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
     await user.click(group.getByRole("radio", { name: "Automatic" }));
     for (const name of ["basedpyright", "pyright", "ty", "pyrefly"]) {
       expect(stagedFor(`languageServers.${name}.enabled`)).toBeNull();
       expect(useTestForm.getState().values).not.toHaveProperty(`languageServers.${name}.enabled`);
     }
+  });
+
+  it("describes a missing choice to keyboard users and reveals the localized install hint", async () => {
+    const user = userEvent.setup();
+    const hint = "Install PHPantom in Settings › Languages & Frameworks › Language Servers";
+    const base = {
+      ...backend.tools.find((t) => t.name === "gopls")!,
+      languages: ["PHP"],
+      alternatives: ["intelephense", "phpantom"],
+    };
+    backend.tools.push(
+      { ...base, name: "intelephense", displayName: "Intelephense", status: "onPath" },
+      { ...base, name: "phpantom", displayName: "PHPantom", installHint: hint, canInstall: false },
+    );
+    renderPage();
+    const php = await open(user, "PHP");
+    const group = within(php.getByRole("radiogroup", { name: "Language server for PHP" }));
+    const radio = group.getByRole("radio", { name: "Use only PHPantom" });
+    radio.focus();
+    await user.keyboard(" ");
+    expect(radio).toHaveFocus();
+    expect(radio).toHaveAccessibleDescription("No server in this group will run");
+    expect(within(details("PHPantom")).getByText(hint)).toBeInTheDocument();
+    try {
+      await act(() => setLocale("zh"));
+      expect(radio).toHaveAccessibleDescription("本组不会启动任何语言服务器");
+      expect(group.getByText("本组不会启动任何语言服务器")).toHaveAttribute(
+        "title",
+        "在设置 › 语言和框架 › 语言服务器中安装 PHPantom",
+      );
+    } finally {
+      await act(() => setLocale("en"));
+    }
+    await user.click(group.getByRole("radio", { name: "Automatic" }));
+    expect(group.queryByText("No server in this group will run")).toBeNull();
   });
 
   it("spells out the chosen Python analyzer in project settings", async () => {

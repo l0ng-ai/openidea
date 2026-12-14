@@ -6,7 +6,7 @@
  * `windows::auxiliary` in src-tauri/src/windows.rs.
  */
 import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
-import { TauriEvent } from "@tauri-apps/api/event";
+import { emitTo, TauriEvent } from "@tauri-apps/api/event";
 import { isTauri } from "./ipc";
 
 export type AuxKind =
@@ -14,25 +14,27 @@ export type AuxKind =
   | "comparison"
   | "diff"
   | "editor"
+  | "toolwindow"
   | "deployment"
   | "new-project"
   | "clone"
   | "connect";
 
 /** Kinds with several windows per parent (`<kind>-<parent>-<n>`); the others have one (`<kind>-<parent>`). */
-const MULTIPLE: ReadonlySet<AuxKind> = new Set(["comparison", "diff", "editor"]);
+const MULTIPLE: ReadonlySet<AuxKind> = new Set(["comparison", "diff", "editor", "toolwindow"]);
 const KINDS: readonly AuxKind[] = [
   "settings",
   "comparison",
   "diff",
   "editor",
+  "toolwindow",
   "deployment",
   "new-project",
   "clone",
   "connect",
 ];
 /** Kinds that show none of the parent's documents (`AuxKind::shares_documents` in windows.rs). */
-const WITHOUT_DOCUMENTS: ReadonlySet<AuxKind> = new Set(["settings", "new-project", "clone", "connect"]);
+const WITHOUT_DOCUMENTS: ReadonlySet<AuxKind> = new Set(["settings", "new-project", "clone", "connect", "toolwindow"]);
 
 /** An auxiliary window reports to its parent whether it closed, and which documents it released. */
 export const AUX_CLOSED = "openidea://auxiliary/closed";
@@ -114,4 +116,53 @@ export async function closeDocumentWindows(): Promise<boolean> {
     }
   }
   return true;
+}
+
+/**
+ * Guards an auxiliary window's close request: prevents re-entrant closes, runs `onClose` to
+ * settle unsaved documents, prevents closing when cancelled or failed, and reports `AUX_CLOSED`
+ * back to `parent`. Returns a synchronous disposer.
+ */
+export function installAuxCloseGuard(options: {
+  parent: string;
+  onClose: () => Promise<{ closed: boolean; documents: number[] }>;
+  onError: (error: unknown) => void;
+  warnLabel?: string;
+}): () => void {
+  const native = getCurrentWindow();
+  let disposed = false;
+  let closing = false;
+  let stopClose: (() => void) | undefined;
+  void native
+    .onCloseRequested(async (event) => {
+      if (closing) {
+        event.preventDefault();
+        return;
+      }
+      closing = true;
+      let closed = false;
+      let documents: number[] = [];
+      try {
+        const outcome = await options.onClose();
+        closed = outcome.closed;
+        documents = outcome.closed ? outcome.documents : [];
+      } catch (error) {
+        options.onError(error);
+      } finally {
+        if (!closed) event.preventDefault();
+        const result: AuxCloseResult = { label: native.label, closed, documents };
+        await emitTo(options.parent, AUX_CLOSED, result).catch((error) =>
+          console.warn(`cannot report ${options.warnLabel ?? "auxiliary window"} close`, error),
+        );
+        closing = false;
+      }
+    })
+    .then((off) => {
+      if (disposed) off();
+      else stopClose = off;
+    });
+  return () => {
+    disposed = true;
+    stopClose?.();
+  };
 }

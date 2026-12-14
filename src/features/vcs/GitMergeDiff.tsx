@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { EditorInput } from "@/workbench/contributions";
 import { readDiffSide } from "./diffInput";
 import { repositoryPath } from "./repositoryPaths";
-import { compareThreeTexts, ThreePaneDiff, type ThreePanes } from "./ThreePaneDiff";
+import { compareThreeTexts, type ThreePanes } from "./ThreePaneDiff";
+import { ThreePaneViewer } from "./ThreePaneViewer";
 
 /** Read-only parent / merge result / parent comparison, independent of the worktree. */
 export function GitMergeDiff({ input }: { input: EditorInput }) {
@@ -41,7 +42,7 @@ export function GitMergeDiff({ input }: { input: EditorInput }) {
   return (
     <>
       {error && <div role="alert">{error}</div>}
-      <ThreePaneDiff path={path} labels={labels} model={model} />
+      <ThreePaneViewer path={path} labels={labels} model={model} />
     </>
   );
 }

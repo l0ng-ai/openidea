@@ -12,6 +12,7 @@ import { defaultKeymap, history, redo, undo } from "@codemirror/commands";
 import { embeddedEditorExtensions } from "./api";
 import { editorHistoryKeymap } from "./core/cm/baseKeymap";
 import { caretStyles } from "./core/cm/theme";
+import { imeSyllableSpaces } from "./core/cm/imeCommit";
 
 /** Marks a transaction the field itself made (an external value or a host echo): no `onChange`. */
 export const fieldEcho = Annotation.define<boolean>();
@@ -138,7 +139,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
         extensions: [
           FIELD_THEME,
           history(),
-          keymap.of([...defaultKeymap, ...editorHistoryKeymap]),
+          imeSyllableSpaces,
           wrapCompartment.current.of(wrap ? EditorView.lineWrapping : []),
           readOnlyCompartment.current.of(readOnlyExtension(readOnly)),
           Prec.highest(
@@ -184,6 +185,9 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
               return false;
             },
           }),
+          // Field shortcuts such as Mod-Enter must run before CodeMirror's insertBlankLine.
+          keymap.of([...defaultKeymap, ...editorHistoryKeymap]),
+          EditorView.editorAttributes.of({ "data-editor-text-field": "" }),
           EditorView.contentAttributes.of({
             "aria-label": ariaLabel ?? "",
             "aria-multiline": "true",

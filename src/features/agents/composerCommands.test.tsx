@@ -14,6 +14,7 @@ const agentMemoryList = vi.fn();
 const vcsBranches = vi.fn();
 const vcsBranchInfo = vi.fn();
 const clipboardImage = vi.fn();
+const clipboardFileList = vi.fn();
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -40,6 +41,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
           error: null,
         },
       }),
+      clipboardFileList: () => clipboardFileList(),
       clipboardImage: () => clipboardImage(),
       vcsBranchInfo: (root: string | null) => vcsBranchInfo(root),
       vcsBranches: (root: string | null) => vcsBranches(root),
@@ -68,6 +70,7 @@ vi.mock("@/platform/tauriCore", async (importOriginal) => ({
   invokeLocal: (cmd: string, args: unknown) => invokeLocal(cmd, args),
 }));
 
+import { useContextMenuStore } from "@/ui";
 import { isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import type { ProjectInfo } from "@/bindings";
@@ -127,6 +130,7 @@ beforeEach(() => {
       workspaceTrusted: true,
     },
   });
+  clipboardFileList.mockReset().mockResolvedValue({ status: "ok", data: [] });
   clipboardImage.mockReset().mockResolvedValue({
     status: "ok",
     data: "data:image/png;base64,iVBORw0KGgo=",
@@ -175,6 +179,7 @@ describe("New Task composer commands", () => {
         .map((o) => o.textContent),
     ).toEqual([
       "/compact",
+      "/swarm<task>Plan a team of agents that work on this in parallel",
       "/mcpConfigure MCP servers for this session",
       "/skillsConfigure skills for this session",
       "/memoryConfigure memory and instructions for this session",
@@ -183,7 +188,7 @@ describe("New Task composer commands", () => {
     ]);
     expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/compact");
     fireEvent.keyDown(box, { key: "ArrowDown" });
-    expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/mcp");
+    expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/swarm");
     fireEvent.keyDown(box, { key: "ArrowUp" });
     fireEvent.keyDown(box, { key: "ArrowUp" });
     expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/review");
@@ -618,6 +623,62 @@ describe("New Task composer commands", () => {
 });
 
 describe("New Task composer paste", () => {
+  it.each(["Files", "empty", "menu", "file URLs"])("adds copied files to the draft via %s", async (source) => {
+    useProject.setState({ project: { root: "/project", name: "project" } as ProjectInfo });
+    const outside = "/elsewhere/config one.yaml";
+    clipboardFileList.mockResolvedValue({ status: "ok", data: [outside, "/project/README.md", outside] });
+    render(<HomeEditor />);
+    const box = screen.getByRole("textbox");
+    typeIn(box, "review");
+    setCaret(box, 0, 6);
+    if (source === "menu") {
+      fireEvent.contextMenu(box);
+      const item = useContextMenuStore.getState().menu?.items.find((i) => "label" in i && i.label === "Paste");
+      await act(async () => {
+        if (item && "run" in item) item.run?.();
+      });
+    } else {
+      fireEvent.paste(box, {
+        clipboardData: {
+          types: source === "file URLs" ? ["text/uri-list"] : source === "Files" ? ["Files", "text/plain"] : [],
+          files: source === "Files" ? [new File(["yaml"], "config one.yaml")] : [],
+          getData: (type: string) => {
+            if (source === "file URLs" && type === "text/uri-list") return "file:///elsewhere/config%20one.yaml";
+            return source === "Files" && type === "text/plain" ? "config one.yaml" : "";
+          },
+        },
+      });
+    }
+    await waitFor(() =>
+      expect(composerDraft(HOME).files).toEqual([
+        { path: outside, rel: "config one.yaml", attached: true },
+        { path: "/project/README.md", rel: "README.md" },
+      ]),
+    );
+    expect(textOf(box).trim()).toBe("review @README.md");
+    expect(clipboardImage).not.toHaveBeenCalled();
+  });
+
+  it("keeps both the image and the document from a mixed file copy", async () => {
+    clipboardFileList.mockResolvedValue({ status: "ok", data: ["/tmp/shot.png", "/tmp/config.yaml"] });
+    invokeLocal.mockResolvedValueOnce("data:image/png;base64,iVBORw0KGgo=");
+    render(<HomeEditor />);
+    fireEvent.paste(screen.getByRole("textbox"), {
+      clipboardData: {
+        types: ["Files"],
+        files: [new File(["image"], "shot.png", { type: "image/png" }), new File(["yaml"], "config.yaml")],
+        getData: () => "",
+      },
+    });
+    await waitFor(() =>
+      expect(composerDraft(HOME)).toMatchObject({
+        text: "[Image #1]",
+        images: [expect.objectContaining({ name: "shot.png" })],
+        files: [{ path: "/tmp/config.yaml", rel: "config.yaml", attached: true }],
+      }),
+    );
+  });
+
   it("attaches the clipboard's image when WebKitGTK pastes an empty clipboardData", async () => {
     render(<HomeEditor />);
     fireEvent.paste(screen.getByRole("textbox"), {
@@ -705,6 +766,7 @@ describe("New Task composer paste", () => {
     fireEvent.paste(box, { clipboardData: { types: [], files: [], getData: () => "" } });
     expect(textOf(box)).toBe("keep prompt");
     typeIn(box, "edited while reading");
+    await waitFor(() => expect(clipboardImage).toHaveBeenCalledTimes(1));
     await act(async () => finish({ status: "ok", data: "data:image/png;base64,iVBORw0KGgo=" }));
     expect(textOf(box)).toBe("[Image #1]edited while reading");
     expect(composerDraft(HOME)).toMatchObject({ text: "[Image #1]edited while reading", images: [expect.anything()] });

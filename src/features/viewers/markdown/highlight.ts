@@ -105,7 +105,8 @@ function collectRuns(root: Node): TextRun[] {
     if (tag === "PRE" && el.parentElement?.getAttribute("data-mermaid-state") === "ok") return;
     const isBlock = BLOCK_TAGS.has(tag);
     if (isBlock) flush();
-    for (let child = el.firstChild; child; child = child.nextSibling) walk(child);
+    // Mermaid drawings live in shadow roots (`./diagramHost`); their labels are text too.
+    for (let child = (el.shadowRoot ?? el).firstChild; child; child = child.nextSibling) walk(child);
     if (isBlock) flush();
   };
   walk(root);

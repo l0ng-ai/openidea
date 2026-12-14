@@ -38,8 +38,14 @@ const HEARTBEAT: Duration = Duration::from_millis(100);
 type Handled = Result<Option<Value>, Value>;
 type Body = Either<Full<Bytes>, EventStream>;
 
+enum Registry {
+    Project(Arc<dyn ToolRegistry>),
+    Private(Arc<dyn crate::SessionTools>),
+}
+
 struct Shared {
-    registry: Arc<dyn ToolRegistry>,
+    registry: Registry,
+    forwarded_ports: Arc<std::sync::RwLock<Vec<u16>>>,
     token: String,
     /// The address listened on (`0.0.0.0` / `::`: every address).
     address: IpAddr,
@@ -51,6 +57,7 @@ struct Shared {
 /// The running server. Stopping it (or dropping it) closes the port and
 /// removes its discovery file.
 pub struct McpServer {
+    forwarded_ports: Arc<std::sync::RwLock<Vec<u16>>>,
     address: IpAddr,
     port: u16,
     /// Why the port asked for in [`ServerOptions::port`] was not used.
@@ -81,6 +88,35 @@ impl McpServer {
     /// `127.0.0.1:<random port>` with a new token.
     pub fn start_with(
         registry: Arc<dyn ToolRegistry>,
+        discovery: Option<PathBuf>,
+        runtime: &tokio::runtime::Handle,
+        options: ServerOptions,
+    ) -> std::io::Result<Self> {
+        Self::listen(Registry::Project(registry), discovery, runtime, options)
+    }
+
+    /// A session-authenticated loopback listener, absent from IDE server discovery.
+    pub fn start_private(
+        tools: Arc<dyn crate::SessionTools>,
+        runtime: &tokio::runtime::Handle,
+    ) -> std::io::Result<Self> {
+        Self::listen(Registry::Private(tools), None, runtime, ServerOptions::default())
+    }
+
+    pub fn accept_forwarded_port(&self, port: u16) {
+        let mut ports = self.forwarded_ports.write().unwrap();
+        ports.push(port);
+    }
+
+    pub fn remove_forwarded_port(&self, port: u16) {
+        let mut ports = self.forwarded_ports.write().unwrap();
+        if let Some(i) = ports.iter().position(|p| *p == port) {
+            ports.swap_remove(i);
+        }
+    }
+
+    fn listen(
+        registry: Registry,
         discovery: Option<PathBuf>,
         runtime: &tokio::runtime::Handle,
         options: ServerOptions,
@@ -122,7 +158,9 @@ impl McpServer {
         }
         let (shutdown, stopped) = watch::channel(false);
         let cancel = CancellationToken::new();
+        let forwarded_ports = Arc::<std::sync::RwLock<Vec<u16>>>::default();
         let shared = Arc::new(Shared {
+            forwarded_ports: forwarded_ports.clone(),
             registry,
             token: token.clone(),
             address,
@@ -132,7 +170,7 @@ impl McpServer {
         });
         runtime.spawn(accept(listener, shared, stopped));
         tracing::info!("MCP server on {}", SocketAddr::new(address, port));
-        Ok(Self { address, port, port_unavailable, token, discovery, shutdown, cancel })
+        Ok(Self { forwarded_ports, address, port, port_unavailable, token, discovery, shutdown, cancel })
     }
 
     /// The address listened on (`0.0.0.0` / `::`: every address).
@@ -233,10 +271,16 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
     if req.uri().path() != "/mcp" {
         return plain(StatusCode::NOT_FOUND, "not found: the endpoint is /mcp");
     }
-    if !local_request(req.headers(), shared.address, shared.port) {
+    if !local_request(req.headers(), shared.address, shared.port, &shared.forwarded_ports.read().unwrap()) {
         return plain(StatusCode::FORBIDDEN, "requests from web pages are refused");
     }
-    if !authorized(req.headers(), &shared.token) {
+    let credential = bearer(req.headers()).unwrap_or_default().to_owned();
+    let authorized = !credential.is_empty()
+        && match &shared.registry {
+            Registry::Project(_) => constant_time_eq(credential.as_bytes(), shared.token.as_bytes()),
+            Registry::Private(tools) => tools.accepts(&credential),
+        };
+    if !authorized {
         let mut response = plain(StatusCode::UNAUTHORIZED, "missing or wrong bearer token");
         response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         return response;
@@ -272,21 +316,25 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
     let id = message.as_ref().and_then(|m| m.get("id")).cloned().unwrap_or(Value::Null);
     let progress_token = message.as_ref().and_then(|m| m.pointer("/params/_meta/progressToken")).cloned();
     let response_scope = scope.clone();
-    let registry = shared.registry.clone();
+
     let shared = shared.clone();
     let cancel = shared.cancel.child_token();
     // Cancels the call when the client goes away (the response is dropped).
     let guard = cancel.clone().drop_guard();
     let mut handled = tokio::task::spawn_blocking(move || {
-        protocol::handle_body(
-            registry.as_ref(),
-            project.as_deref(),
-            session_nonce.as_deref(),
-            &body,
-            &shared.requests,
-            &scope,
-            cancel,
-        )
+        let mut scope = scope;
+        let endpoint = match &shared.registry {
+            Registry::Project(registry) => protocol::Endpoint::Project {
+                registry: registry.as_ref(),
+                project: project.as_deref(),
+                nonce: session_nonce.as_deref(),
+            },
+            Registry::Private(tools) => {
+                scope = format!("{credential}/{scope}");
+                protocol::Endpoint::Private { tools: tools.as_ref(), credential: &credential }
+            }
+        };
+        protocol::handle_body(endpoint, &body, &shared.requests, &scope, cancel)
     });
     if streams && !initializing {
         match tokio::time::timeout(STREAM_AFTER, &mut handled).await {
@@ -383,11 +431,12 @@ impl hyper::body::Body for EventStream {
 /// (loopback, the address listened on, or any when listening on every address) or as
 /// `localhost`: never another host name, so a web page (DNS rebinding) can't reach the tools
 /// even before the token check.
-fn local_request(headers: &HeaderMap, address: IpAddr, port: u16) -> bool {
+fn local_request(headers: &HeaderMap, address: IpAddr, port: u16, forwarded: &[u16]) -> bool {
     let ours = |authority: &str| {
         authority.eq_ignore_ascii_case(&format!("localhost:{port}"))
             || authority.parse::<SocketAddr>().is_ok_and(|a| {
-                a.port() == port && (a.ip().is_loopback() || a.ip() == address || address.is_unspecified())
+                (a.port() == port && (a.ip().is_loopback() || a.ip() == address || address.is_unspecified()))
+                    || (a.ip().is_loopback() && forwarded.contains(&a.port()))
             })
     };
     let host_ok = headers.get(header::HOST).is_none_or(|h| h.to_str().is_ok_and(ours));
@@ -398,10 +447,9 @@ fn local_request(headers: &HeaderMap, address: IpAddr, port: u16) -> bool {
     host_ok && origin_ok
 }
 
-fn authorized(headers: &HeaderMap, token: &str) -> bool {
-    let Some(given) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) else { return false };
-    let Some((scheme, given)) = given.trim().split_once(' ') else { return false };
-    scheme.eq_ignore_ascii_case("bearer") && constant_time_eq(given.trim().as_bytes(), token.as_bytes())
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, token) = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim().split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim()).filter(|s| !s.is_empty())
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -588,20 +636,27 @@ mod tests {
             h
         };
         let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        let host = |h: &str, address: IpAddr| local_request(&headers(&[(header::HOST, h)]), address, 80);
-        assert!(local_request(&headers(&[]), loopback, 80));
+        let host = |h: &str, address: IpAddr| local_request(&headers(&[(header::HOST, h)]), address, 80, &[]);
+        assert!(local_request(&headers(&[]), loopback, 80, &[]));
         assert!(host("127.0.0.1:80", loopback));
         assert!(host("[::1]:80", loopback));
         assert!(local_request(
             &headers(&[(header::HOST, "localhost:80"), (header::ORIGIN, "http://localhost:80")]),
             loopback,
-            80
+            80,
+            &[]
         ));
         assert!(!host("evil.example:80", loopback));
         assert!(!host("127.0.0.1:81", loopback));
+
+        assert!(
+            local_request(&headers(&[(header::HOST, "127.0.0.1:41873")]), loopback, 80, &[41873]),
+            "a port an SSH host forwards here"
+        );
+        assert!(!host("100.92.72.95:41873", loopback));
         assert!(!host("100.92.72.95:80", loopback), "another address of a loopback server");
-        assert!(!local_request(&headers(&[(header::ORIGIN, "https://evil.example")]), loopback, 80));
-        assert!(!local_request(&headers(&[(header::ORIGIN, "null")]), loopback, 80));
+        assert!(!local_request(&headers(&[(header::ORIGIN, "https://evil.example")]), loopback, 80, &[]));
+        assert!(!local_request(&headers(&[(header::ORIGIN, "null")]), loopback, 80, &[]));
 
         // Listening on one address: that address too, still never a host name.
         let lan: IpAddr = "100.92.72.95".parse().unwrap();
@@ -614,7 +669,8 @@ mod tests {
         assert!(local_request(
             &headers(&[(header::HOST, "192.168.1.7:80"), (header::ORIGIN, "http://192.168.1.7:80")]),
             every,
-            80
+            80,
+            &[]
         ));
     }
 
@@ -629,12 +685,12 @@ mod tests {
     #[test]
     fn bearer_tokens_compare_exactly() {
         let mut h = HeaderMap::new();
-        assert!(!authorized(&h, "abc"));
+        assert_eq!(bearer(&h), None);
         h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer abc"));
-        assert!(authorized(&h, "abc"));
-        assert!(!authorized(&h, "abcd"));
+        assert_eq!(bearer(&h), Some("abc"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
         h.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic abc"));
-        assert!(!authorized(&h, "abc"));
+        assert_eq!(bearer(&h), None);
         assert_eq!(new_token().unwrap().len(), 64);
     }
 }

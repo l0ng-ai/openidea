@@ -13,19 +13,25 @@ function cappedBackground(color: string) {
     background: `linear-gradient(${color}, ${color}) center no-repeat`,
     // Separate from `background` so Safari before 16.4 ignores only the unsupported `lh` and still paints the fill.
     backgroundSize: "100% 1lh",
-    WebkitBoxDecorationBreak: "clone",
-    boxDecorationBreak: "clone",
   };
 }
 
 /** Paints an inline mark's background over the full row height, as the selection is. */
 export function inlineBackground(color: string) {
-  return { ...cappedBackground(color), paddingBlock: FULL_ROW_PADDING };
+  return {
+    ...cappedBackground(color),
+    paddingBlock: FULL_ROW_PADDING,
+    // Each row of a soft-wrapped mark gets its own padding.
+    WebkitBoxDecorationBreak: "clone",
+    boxDecorationBreak: "clone",
+  };
 }
 
 // Semantic roles can override this colour on nested syntax tokens without repainting
 // unrelated descendants (e.g. a selection). An unset colour produces no background image.
-// Token spans stay at the font's height: they are on every token, not just marks.
+// Token spans stay at the font's height: they are on every token, not just marks. Without
+// padding they need no `clone`, which makes Chromium lay out a long soft-wrapped line many
+// times slower.
 export const inlineTokenBackground = cappedBackground("var(--openidea-token-bg)");
 
 /** Fallback style for an inline mark with a 1px frame (`inlineFramedModern` caps it at `1lh`). */

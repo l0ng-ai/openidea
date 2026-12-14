@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StreamLanguage } from "@codemirror/language";
+import { go } from "@codemirror/legacy-modes/mode/go";
 import { EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { history, selectAll } from "@codemirror/commands";
@@ -15,6 +17,7 @@ import { executeAction, registerAction } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { editCommand } from "../../app/appActions";
 import { _handleEx, applyRcCommands, vimExtension } from "../engine";
+import { closeVimActionList, useVimActionList } from "../ActionList";
 import { activate } from "../index";
 import { useVimMode } from "../mode";
 import { parseVimrc } from "../rc";
@@ -103,6 +106,34 @@ describe("Vim engine", () => {
     Vim.mapclear();
   });
 
+  it.each(["", "  "])(
+    "draws the Visual Line cursor at Vim's column before and after % (trailing space %j)",
+    async (space) => {
+      const doc = `func check() {${space}\n\tif ready() {\n\t\trun()\n\t}\n}`;
+      const view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({ doc, extensions: [StreamLanguage.define(go), vimExtension()] }),
+      });
+      const press = (key: string, code: string) =>
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent("keydown", { key, code, shiftKey: true, bubbles: true, cancelable: true }),
+        );
+      const cursor = () => view.dom.querySelector(".cm-fat-cursor")?.textContent;
+      vi.spyOn(view, "coordsAtPos").mockReturnValue(new DOMRect(0, 0, 8, 16));
+      try {
+        press("V", "KeyV");
+        expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.indexOf("\n") });
+        await until(() => cursor() === "f");
+
+        press("%", "Digit5");
+        await until(() => cursor() === ")");
+        expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.indexOf("\n") });
+      } finally {
+        view.destroy();
+      }
+    },
+  );
+
   it("leaves IDE overrides to the editor for Select All and paste without a selection", () => {
     const view = makeView([vimExtension(), keymap.of([{ key: "Ctrl-a", run: selectAll }])]);
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "n 5" } });
@@ -134,6 +165,24 @@ describe("Vim engine", () => {
     await tick();
     expect(ran).toEqual(["navigate.declaration", "code.reformat"]);
     view.destroy();
+  });
+
+  it(":actionlist and :actionl open the action list dialog with the optional pattern", async () => {
+    closeVimActionList();
+    const view = makeView();
+    try {
+      _handleEx(view, "actionlist git merge");
+      await tick();
+      expect(useVimActionList.getState()).toMatchObject({ open: true, query: "git merge" });
+
+      closeVimActionList();
+      _handleEx(view, "actionl");
+      await tick();
+      expect(useVimActionList.getState()).toMatchObject({ open: true, query: "" });
+    } finally {
+      closeVimActionList();
+      view.destroy();
+    }
   });
 
   it(":w saves, :q closes the tab, :wq does both", async () => {

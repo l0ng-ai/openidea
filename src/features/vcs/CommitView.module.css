@@ -12,8 +12,14 @@
   flex: 1;
   min-height: 0;
 }
+.changesPanel {
+  /* Override the splitter's inline overflow: auto. Only the tree scrolls (#7433). */
+  overflow: hidden !important;
+}
+/* Sized by flex, not `height: 100%`: WebKit does not reliably resolve a percentage against a split
+   panel's height. */
 .changes {
-  height: 100%;
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -27,6 +33,7 @@
   padding: 0 6px;
 }
 .changesToolbar {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   height: auto;
   min-height: 32px;
   flex-wrap: wrap;
@@ -39,6 +46,15 @@
   align-items: center;
   gap: var(--space-0-5);
   max-width: 100%;
+}
+:global(:root[data-form-factor="phone"]) .changesToolbar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+:global(:root[data-form-factor="phone"]) .changesTools {
+  flex: none;
+  max-width: none;
+  flex-wrap: nowrap;
 }
 .sep {
   width: 1px;
@@ -136,6 +152,7 @@
   background: none;
 }
 .commitBar {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   flex: none;
   /* The legend shortens with the row's width (IDEA's compact CommitStatusPanel). */
   container-type: inline-size;
@@ -198,12 +215,10 @@
   color: var(--warning);
 }
 .message {
-  composes: framed from "../../ui/Input.module.css";
   --pad: var(--space-2);
   flex: 1;
   min-height: 40px;
-  /* Visible frame in NonModalCommitPanel's CommitInputBorder. */
-  margin: var(--space-1) var(--space-3);
+  border-block: 1px solid var(--border);
   color: var(--fg-editor);
   line-height: var(--lh-code);
   /* Right margin guide at the subject length limit; the editor's content
@@ -222,8 +237,8 @@
 .message > :global(.cm-editor.cm-focused) {
   outline: none;
 }
-:global(:root[data-compact]) .message {
-  margin: var(--space-0-5) var(--space-1-5);
+.message:focus-within {
+  border-block-color: var(--focus-ring);
 }
 .commitAuthor {
   display: flex;
@@ -244,6 +259,7 @@
 }
 /* IDEA: Commit and Commit and Push… on one row under the message, the gear at its end. */
 .commitActions {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   flex: none;
   display: flex;
   align-items: center;
@@ -339,8 +355,8 @@
 .activeList {
   font-weight: 600;
 }
-.messageError {
-  composes: invalid from "../../ui/Input.module.css";
+.message.messageError {
+  border-block-color: var(--danger);
 }
 .inspectionError {
   color: var(--danger);

@@ -38,6 +38,7 @@ import { renderCode } from "./markdown";
 import { describeSummary } from "./workspaceEdit";
 import { searchInComments, setSearchInComments } from "./renameOptions";
 import { useUsagesStatus } from "./navigation";
+import { useFileColors } from "@/workbench/fileColors";
 import styles from "./Popups.module.css";
 import fieldsetStyles from "@/ui/DialogFieldset.module.css";
 import { tx } from "@/platform/i18n";
@@ -126,6 +127,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
   const activeItem = activeRow?.kind === "action" ? activeRow.item : undefined;
   const showIcons = !popup.compact || popup.items.some((item) => item.icon || item.symbol);
   const hasTargets = popup.items.some((item) => item.target);
+  const fileColors = useFileColors("navigation");
 
   // Choosers highlight what the selected row would act on.
   useEffect(() => activeItem?.onActive?.(), [activeItem]);
@@ -306,6 +308,9 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
             hoverSelects
             autoFocus
             aria-label={popup.title}
+            rowTint={(row) =>
+              fileColors && row.kind === "action" && row.item.location ? fileColors(row.item.location.path) : undefined
+            }
             onActivate={(row) => row.kind === "action" && activate(row.item)}
             empty={
               popup.busy ? (

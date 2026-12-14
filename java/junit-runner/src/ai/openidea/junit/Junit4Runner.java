@@ -189,7 +189,10 @@ final class Junit4Runner extends RunListener {
         for (Capture c : captures) c.drain();
     }
 
-    /** System.out / System.err: buffered, then reported with the running test or printed outside one. */
+    /**
+     * System.out / System.err: reported with the running test, or printed outside one, on every
+     * flush (each print of the auto-flushing streams), so the console follows a running test.
+     */
     final class Capture extends OutputStream {
         private final String kind;
         private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
@@ -211,7 +214,7 @@ final class Junit4Runner extends RunListener {
 
         @Override
         public void flush() {
-            if (current == null) drain();
+            drain();
         }
 
         synchronized void drain() {

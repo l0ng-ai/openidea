@@ -263,16 +263,55 @@ describe("toggle case", () => {
     expect(v.state.doc.toString()).toBe("FOOBAR");
   });
 
+  it("keeps the full selection when case conversion changes its length", () => {
+    const v = make("one [straße] two");
+    toggleCase(v);
+    expect(show(v)).toBe("one [STRASSE] two");
+    toggleCase(v);
+    expect(show(v)).toBe("one [strasse] two");
+  });
+
+  it("preserves a backward selection when the replacement grows", () => {
+    const v = make("straße");
+    v.dispatch({ selection: EditorSelection.range(6, 0) });
+    toggleCase(v);
+    expect(v.state.selection.main.anchor).toBe(7);
+    expect(v.state.selection.main.head).toBe(0);
+  });
+
   it("selects the word at the caret without a selection", () => {
     const v = make("one tw|o three");
     toggleCase(v);
     expect(show(v)).toBe("one [TWO] three");
   });
 
+  it("returns false without changing the editor state when there is no word at the caret", () => {
+    const v = make("one | two");
+    const before = v.state;
+    expect(toggleCase(v)).toBe(false);
+    expect(v.state).toBe(before);
+  });
+
+  it("toggles a word just once for multiple carets and maps the other selections", () => {
+    const v = make("s|tr|aße w|orld", history());
+    toggleCase(v);
+    expect(show(v)).toBe("[STRASSE] [WORLD]");
+    expect(undo(v)).toBe(true);
+    expect(show(v)).toBe("s|tr|aße w|orld");
+  });
+
   it("decides once for all carets", () => {
     const v = make("[abc] [Def]");
     toggleCase(v);
     expect(v.state.doc.toString()).toBe("abc def");
+  });
+
+  it("toggles the union when a caret's word overlaps a selection", () => {
+    const v = make("h|e[llo wo]rld", history());
+    toggleCase(v);
+    expect(show(v)).toBe("[HELLO WO]rld");
+    expect(undo(v)).toBe(true);
+    expect(show(v)).toBe("h|e[llo wo]rld");
   });
 });
 
@@ -283,6 +322,12 @@ describe("cycle case", () => {
     expect(show(v)).toBe("int [MyVarName] = 1;");
     cycleCase(v);
     expect(show(v)).toBe("int [my_var_name] = 1;");
+  });
+
+  it("cycles an identifier with supplementary-plane letters as a whole", () => {
+    const v = make("𠮷my|Var = 1;");
+    cycleCase(v);
+    expect(show(v)).toBe("[𠮷my_var] = 1;");
   });
 
   it("cycles the identifier the caret just left", () => {
@@ -307,6 +352,18 @@ describe("cycle case", () => {
     const v = make("let n = a - b|;");
     cycleCase(v);
     expect(show(v)).toBe("let n = a - [B];");
+  });
+
+  it("cycles an identifier only once when two carets share it", () => {
+    const v = make("f|oo|_bar a|-name");
+    cycleCase(v);
+    expect(show(v)).toBe("[FOO_BAR] [aName]");
+  });
+
+  it("cycles an identifier once when a selection is inside a caret's identifier", () => {
+    const v = make("[fo]o_b|ar");
+    cycleCase(v);
+    expect(show(v)).toBe("[FOO_BAR]");
   });
 
   it("moves each caret to the next style", () => {
@@ -402,6 +459,17 @@ describe("transpose", () => {
     expect(transpose(v)).toBe(true);
     expect(show(v)).toBe("acb|ed|f");
     expect(v.state.selection.ranges.map((r) => r.head)).toEqual([3, 5]);
+  });
+
+  it.each([
+    ["😀|a|b", "ab|😀|", "abx😀x"],
+    ["a|b|𠮷", "b𠮷|a|", "b𠮷xax"],
+  ])("keeps carets on code point boundaries after overlapping swaps in %s", (before, after, typed) => {
+    const v = make(before);
+    expect(transpose(v)).toBe(true);
+    expect(show(v)).toBe(after);
+    v.dispatch(v.state.replaceSelection("x"));
+    expect(v.state.doc.toString()).toBe(typed);
   });
 
   it("rotates selected texts from descending selection end and selects each replacement", () => {

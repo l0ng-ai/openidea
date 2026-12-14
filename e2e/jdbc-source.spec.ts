@@ -1,6 +1,66 @@
 import type { DataSource_Deserialize, DbJdbcDriver } from "../src/bindings";
 import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
+for (const theme of ["light", "dark"]) {
+  test(`previews JDBC template defaults and saves field overrides in ${theme}`, async ({ workbench: page }, info) => {
+    await stubDesktop(page);
+    const preset = await page.evaluate(async (theme) => {
+      const template = "jdbc:example://{host::localhost}:{port::5432}/{database::app}";
+      const driver = {
+        id: "defaults-fixture",
+        name: "JDBC defaults",
+        jars: ["/mock/driver.jar"],
+        className: "org.example.jdbc.Driver",
+        urlTemplate: template,
+      };
+      let sources: Record<string, unknown>[] = [];
+      Object.assign(window.__ipc.handlers, {
+        db_jdbc_drivers: () => [driver],
+        db_test: () => "Mock JDBC database",
+        db_approve_jdbc_source: () => null,
+        db_save_sources: ({ sources: value }: { sources: Record<string, unknown>[] }) => {
+          sources = value;
+          return null;
+        },
+        db_sources: () => sources,
+        db_connected: () => [],
+        db_set_password: () => null,
+      });
+      const themePath = "/src/workbench/theme.ts";
+      (await import(/* @vite-ignore */ themePath)).previewTheme(theme);
+      const storePath = "/src/features/database/store.ts";
+      const { openSourceDialog, useDatabase } = await import(/* @vite-ignore */ storePath);
+      openSourceDialog(null, { driver: "jdbc", jdbcDriver: driver.id, host: "", url: template });
+      return useDatabase.getState().dialog;
+    }, theme);
+    const source = page.getByRole("dialog", { name: "New Data Source", exact: true });
+    await expect(source.getByLabel("URL:", { exact: true })).toHaveValue("jdbc:example://localhost:5432/app");
+    await expect(source.getByLabel("Host:", { exact: true })).toHaveValue("");
+    await expect(source.getByLabel("Port:", { exact: true })).toHaveValue("");
+    await expect(source.getByLabel("Database:", { exact: true })).toHaveValue("");
+    expect(preset).toMatchObject({
+      kind: "source",
+      preset: { url: "jdbc:example://{host::localhost}:{port::5432}/{database::app}" },
+    });
+    await source.screenshot({ path: info.outputPath(`jdbc-defaults-${theme}.png`), animations: "disabled" });
+    await source.getByLabel("Host:", { exact: true }).fill("db.example");
+    await source.getByLabel("Port:", { exact: true }).fill("15432");
+    await source.getByLabel("Database:", { exact: true }).fill("catalog");
+    await source.getByRole("button", { name: "Test Connection", exact: true }).click();
+    await expect(source.getByText("Succeeded: Mock JDBC database", { exact: true })).toBeVisible();
+    expect(await ipcCalls(page, "db_test")).toEqual([
+      expect.objectContaining({ source: expect.objectContaining({ url: "jdbc:example://db.example:15432/catalog" }) }),
+    ]);
+    await source.getByRole("button", { name: "OK", exact: true }).click();
+    const [saved] = await ipcCalls(page, "db_save_sources");
+    expect((saved!.sources as DataSource_Deserialize[])[0]).toMatchObject({
+      driver: "jdbc",
+      jdbcDriver: "defaults-fixture",
+      url: "jdbc:example://db.example:15432/catalog",
+    });
+  });
+}
+
 test("uses a local JDBC profile for a named data source through mocked IPC", async ({ workbench: page }, info) => {
   await stubDesktop(page);
   await page.evaluate(async () => {

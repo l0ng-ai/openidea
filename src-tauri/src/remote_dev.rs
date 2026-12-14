@@ -57,10 +57,34 @@ pub(crate) const SERVER_DIR: &str = ".openidea/server";
 /// File name of the server binary on every host.
 pub(crate) const SERVER_BIN: &str = "openidea-server";
 
-/// Canonical window key sent to the per-project `openidea-server` daemon, so
-/// reopening the project in another desktop window (`main` vs `project-1`)
-/// rebinds to the same open project and live terminal sessions on the server.
-const SERVER_WINDOW: &str = "main";
+/// The window name a desktop window's connection uses on the server, under its client name
+/// (see [`desktop_id`]).
+pub(crate) const SERVER_WINDOW: &str = "main";
+
+/// This desktop among the clients of a host's `openidea-server`: each window names itself
+/// `<desktop id>.<window>` there, so a window's reconnect replaces its own connection only.
+fn desktop_id(state: &AppState) -> String {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let file = state.host.config_dir.join("remote-client-id");
+        if let Ok(id) = std::fs::read_to_string(&file)
+            && !id.trim().is_empty()
+        {
+            return id.trim().to_owned();
+        }
+        use std::hash::{BuildHasher, Hasher};
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),
+        );
+        let id = format!("{:016x}", hasher.finish());
+        if let Err(e) = std::fs::write(&file, &id) {
+            tracing::warn!("cannot save {}: {e}", file.display());
+        }
+        id
+    })
+    .clone()
+}
 
 /// Printed before a probe's answer: shell start-up files and `wsl.exe` may print first.
 pub(crate) const PROBE_MARK: &str = "__OPENIDEA_PROBE__";
@@ -80,11 +104,14 @@ pub struct Connection {
     /// The version the server reports; another version than this app's lacks newer commands.
     pub server_version: String,
     pub commands: Vec<String>,
-    /// Streaming arguments by connection-wide id: the frontend channel and the id
-    /// it expects (each webview numbers its own, and a settings window shares this
-    /// connection with its parent).
+    /// Streaming arguments by connection-wide id: where their values go (each webview numbers
+    /// its own channels, a settings window shares this connection with its parent, and paired
+    /// phones' windows use it too).
     channels: Channels,
     next_channel: std::sync::atomic::AtomicU64,
+    /// Paired phones' windows on this project (`mobile.rs`). The server knows them by these
+    /// labels, as views of the same project, and its events for them go to the phone.
+    pub(crate) phones: Mutex<Vec<String>>,
     /// Keeps the SSH connection alive; `None` for WSL and dev containers.
     session: Option<Arc<ide_ssh::Session>>,
     /// How to reach a dev container's ports; `None` for SSH and WSL.
@@ -120,7 +147,9 @@ impl Forward {
     }
 }
 
-type Channels = Arc<Mutex<HashMap<u64, (Channel<ChannelFrame>, u64)>>>;
+/// Where the values of one streaming argument go.
+pub(crate) type ChannelTarget = Arc<dyn Fn(Value) + Send + Sync>;
+type Channels = Arc<Mutex<HashMap<u64, ChannelTarget>>>;
 
 #[derive(Default)]
 pub struct Connections {
@@ -176,6 +205,81 @@ impl Connection {
     /// The target of this project's decisions on this machine, as JSON.
     fn target_key(&self) -> String {
         serde_json::to_string(&self.target).unwrap_or_default()
+    }
+
+    pub(crate) fn host_peer(&self) -> Option<Peer> {
+        (!self.stopping.load(Ordering::Relaxed) && !self.peer.is_closed()).then(|| self.peer.clone())
+    }
+
+    /// A connection-wide id for a streaming argument whose values go to `target`.
+    pub(crate) fn open_channel(&self, target: ChannelTarget) -> u64 {
+        let id = self.next_channel.fetch_add(1, Ordering::Relaxed);
+        self.channels.lock().insert(id, target);
+        id
+    }
+
+    /// Runs `cmd` on the server in `window`, one of the project's windows there.
+    pub(crate) async fn invoke(&self, window: &str, cmd: String, args: Value) -> IdeResult<Value> {
+        let call = Invoke { window: window.to_owned(), cmd, args };
+        invoke_reply(&self.peer, call, std::time::Duration::from_secs(30))
+            .await
+            .map_err(|e| lost_connection_error(older_server_error(e, &self.server_version, &self.host), self))
+    }
+}
+
+/// An edit made in `source` (the desktop's window of `c` or one of its phones' windows) goes to
+/// the project's other windows as a patch: the server does not echo it back.
+pub(crate) fn mirror_edit(app: &AppHandle, c: &Connection, desktop: &str, source: &str, edit: MirroredEdit) {
+    let MirroredEdit { doc, base_version, version, changes } = edit;
+    let windows = if ide_pair::scope_of(source).is_some() {
+        let mut windows = crate::events::document_edit_peers(app, desktop);
+        windows.push(desktop.to_owned());
+        windows
+    } else {
+        crate::events::document_edit_peers(app, source)
+    };
+    let phones: Vec<String> = c.phones.lock().iter().filter(|p| *p != source).cloned().collect();
+    if !phones.is_empty() {
+        let mobile = app.state::<AppState>().mobile.clone();
+        let event = ide_core::IdeEvent::DocPatched {
+            doc,
+            base_version,
+            version,
+            changes: changes.clone(),
+            workspace_edit: false,
+        };
+        for phone in phones {
+            if let Some(sink) = mobile.sink(&phone) {
+                sink.emit(event.clone());
+            }
+        }
+    }
+    if !windows.is_empty() {
+        crate::events::emit_document_edit(app, windows, doc, base_version, version, changes);
+    }
+}
+
+/// A `doc_edit` that succeeded, as [`mirror_edit`] sends it on.
+pub(crate) struct MirroredEdit {
+    pub doc: ide_core::DocId,
+    pub base_version: u32,
+    pub version: u32,
+    pub changes: Vec<ide_core::TextChange>,
+}
+
+impl MirroredEdit {
+    /// The edit `doc_edit` with `args` made, which the server answered with `result`.
+    pub(crate) fn of(args: &Value, result: &Value) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct DocumentEdit {
+            doc: ide_core::DocId,
+            base_version: u32,
+            changes: ide_core::ChangeSet,
+        }
+        let edit: DocumentEdit = serde_json::from_value(args.clone()).ok()?;
+        let version = result.as_u64().and_then(|v| u32::try_from(v).ok())?;
+        Some(Self { doc: edit.doc, base_version: edit.base_version, version, changes: edit.changes.changes })
     }
 }
 
@@ -382,6 +486,37 @@ struct ClientHandler {
 }
 
 impl ClientHandler {
+    /// The server's windows are this window, and the phones' windows on its project, which it
+    /// knows by their own labels.
+    fn deliver(&self, m: EventMessage) {
+        let phones = self
+            .connection
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|c| c.phones.lock().clone())
+            .unwrap_or_default();
+        let mobile = || self.app.state::<AppState>().mobile.clone();
+        match m.window.as_deref() {
+            Some(window) if ide_pair::scope_of(window).is_some() => {
+                if phones.iter().any(|p| p == window)
+                    && let Some(sink) = mobile().sink(window)
+                {
+                    sink.emit(m.event);
+                }
+            }
+            None if !phones.is_empty() => {
+                let mobile = mobile();
+                for phone in &phones {
+                    if let Some(sink) = mobile.sink(phone) {
+                        sink.emit(m.event.clone());
+                    }
+                }
+                TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event);
+            }
+            _ => TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event),
+        }
+    }
+
     /// Whether this machine trusts the connection's project. Until it does, the server may not
     /// reach this machine's plugin keychain, OAuth listeners or plugin UI.
     fn trusted(&self) -> bool {
@@ -402,9 +537,7 @@ impl Handler for ClientHandler {
             "event" => match serde_json::from_value::<EventMessage>(params) {
                 Ok(m) => {
                     if ide_host::rpc::client_accepts(&m.event, self.trusted()) {
-                        // The server's windows are this window.
-                        let _ = m.window;
-                        TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event);
+                        self.deliver(m);
                     }
                 }
                 Err(e) => tracing::warn!("remote event: {e}"),
@@ -412,18 +545,19 @@ impl Handler for ClientHandler {
             // Plugin code of this window's project runs on the server.
             ide_host::plugins::remote_host::EVENT_NOTIFICATION if self.trusted() => {
                 match serde_json::from_value::<ide_host::plugins::remote_host::PluginEventMessage>(params) {
-                    Ok(m) if ide_host::plugins::remote_host::forwarded(&m.event) => {
-                        crate::commands::plugin::deliver_to(&self.window, m.event)
+                    Ok(m) => {
+                        if let Some(event) = ide_host::plugins::remote_host::sanitize_forwarded(m.event) {
+                            crate::commands::plugin::deliver_to(&self.window, event);
+                        }
                     }
-                    Ok(_) => {}
                     Err(e) => tracing::warn!("remote plugin event: {e}"),
                 }
             }
             "channel" => match serde_json::from_value::<ChannelMessage>(params) {
                 Ok(m) => {
                     let channel = self.channels.lock().get(&m.id).cloned();
-                    if let Some((c, id)) = channel {
-                        let _ = c.send(ChannelFrame { id, data: m.data.to_string() });
+                    if let Some(target) = channel {
+                        target(m.data);
                     }
                 }
                 Err(e) => tracing::warn!("remote channel: {e}"),
@@ -724,6 +858,83 @@ fn binary_hash(path: &std::path::Path) -> IdeResult<blake3::Hash> {
     Ok(hash)
 }
 
+async fn attach_ssh(
+    session: &ide_ssh::Session,
+    bin: &str,
+    path: &str,
+    replace: bool,
+    handler: Arc<dyn Handler>,
+    tail: crate::remote_wsl::Tail,
+) -> IdeResult<Peer> {
+    let attach_arg = if path.trim().is_empty() { "~" } else { path.trim() };
+    let stream = session
+        .exec_stream(&format!(
+            "{} --attach {}{} 2>&1",
+            ide_ssh::shell::tilde_quote(bin),
+            ide_ssh::shell::quote(attach_arg),
+            if replace { " --replace" } else { "" },
+        ))
+        .await
+        .map_err(|e| IdeError::unavailable(format!("cannot start openidea-server: {e}")))?;
+    let (reader, writer) = tokio::io::split(stream);
+    Ok(Peer::connect_with_output(reader, writer, handler, move |line| tail.push(line)))
+}
+
+async fn initialize_server(
+    peer: &Peer,
+    client: &str,
+    host: &str,
+    tail: &crate::remote_wsl::Tail,
+) -> IdeResult<ServerInfo> {
+    // A server that dies on start-up says why on stderr (`wsl.exe` prints its own errors too).
+    let with_output = |e: IdeError| match tail.text() {
+        t if t.is_empty() => e,
+        // Another build's backend holds the project: the window offers to stop it (#6119).
+        t if t.contains(ide_host::rpc::OTHER_BUILD_BUSY) => IdeError {
+            data: Some(ide_core::error::ErrorData::RemoteBackendBusy),
+            ..IdeError::unavailable(ide_host::rpc::OTHER_BUILD_BUSY)
+        },
+        t => IdeError::unavailable(format!("{}: {t}", e.message)),
+    };
+    let info: ServerInfo = peer
+        .request(
+            "initialize",
+            serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": client }),
+            None,
+        )
+        .await
+        .map_err(|e| with_output(ide_host::rpc::error_from_reply(e)))?;
+    if info.protocol != ide_host::rpc::PROTOCOL_VERSION {
+        return Err(IdeError::unavailable(format!(
+            "openidea-server {} speaks protocol {}, this app {}",
+            info.version,
+            info.protocol,
+            ide_host::rpc::PROTOCOL_VERSION
+        )));
+    }
+    if info.version != env!("CARGO_PKG_VERSION") {
+        tracing::warn!(
+            "{host}: openidea-server {} with OpenIDEA {}: commands added since are not available",
+            info.version,
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+    Ok(info)
+}
+
+/// A short-lived desktop client of the host daemon. Attaching doesn't open a project.
+/// A distinct client name keeps simultaneous grants from taking over each other's sessions.
+pub(crate) async fn attach_for_phone(state: &AppState, config: &str) -> IdeResult<Peer> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let session = state.ssh.session(config).await?;
+    let bin = ensure_server(state, &session, Arc::new(|_, _| {})).await?;
+    let tail = crate::remote_wsl::Tail::default();
+    let peer = attach_ssh(&session, &bin, "~", false, Arc::new(ide_jsonrpc::NoopHandler), tail.clone()).await?;
+    let client = format!("{}.phone-{}", desktop_id(state), NEXT.fetch_add(1, Ordering::Relaxed));
+    initialize_server(&peer, &client, session.label(), &tail).await?;
+    Ok(peer)
+}
+
 /// File › Remote Development: opens `path` on `target` (an SSH host, a WSL distribution, or a
 /// dev container, whose project folder is the container's own) in this window (installs /
 /// starts the server as needed).
@@ -765,24 +976,8 @@ pub async fn remote_connect(
             let session = state.ssh.session(id).await?;
             let bin = ensure_server(&state, &session, progress.clone()).await?;
             progress(RemoteStage::Starting, None);
-            let attach_arg = if path.trim().is_empty() { "~" } else { path.trim() };
-            let stream = session
-                .exec_stream(&format!(
-                    "{} --attach {}{} 2>&1",
-                    ide_ssh::shell::tilde_quote(&bin),
-                    ide_ssh::shell::quote(attach_arg),
-                    if replace { " --replace" } else { "" },
-                ))
-                .await
-                .map_err(|e| IdeError::unavailable(format!("cannot start openidea-server: {e}")))?;
-            let (reader, writer) = tokio::io::split(stream);
-            let output = tail.clone();
-            (
-                Peer::connect_with_output(reader, writer, handler, move |line| output.push(line)),
-                Some(session),
-                config.label(),
-                config.label(),
-            )
+            let peer = attach_ssh(&session, &bin, &path, replace, handler, tail.clone()).await?;
+            (peer, Some(session), config.label(), config.label())
         }
         RemoteTarget::Wsl { distro } => {
             let bin = crate::remote_wsl::ensure_server(&state, distro, progress.clone()).await?;
@@ -804,35 +999,8 @@ pub async fn remote_connect(
             (peer, None, name.clone(), format!("Dev Container: {name}"))
         }
     };
-    // A server that dies on start-up says why on stderr (`wsl.exe` prints its own errors too).
-    let with_output = |e: IdeError| match tail.text() {
-        t if t.is_empty() => e,
-        // Another build's backend holds the project: the window offers to stop it (#6119).
-        t if t.contains(ide_host::rpc::OTHER_BUILD_BUSY) => IdeError {
-            data: Some(ide_core::error::ErrorData::RemoteBackendBusy),
-            ..IdeError::unavailable(ide_host::rpc::OTHER_BUILD_BUSY)
-        },
-        t => IdeError::unavailable(format!("{}: {t}", e.message)),
-    };
-    let info: ServerInfo = peer
-        .request("initialize", serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION }), None)
-        .await
-        .map_err(|e| with_output(ide_host::rpc::error_from_reply(e)))?;
-    if info.protocol != ide_host::rpc::PROTOCOL_VERSION {
-        return Err(IdeError::unavailable(format!(
-            "openidea-server {} speaks protocol {}, this app {}",
-            info.version,
-            info.protocol,
-            ide_host::rpc::PROTOCOL_VERSION
-        )));
-    }
-    if info.version != env!("CARGO_PKG_VERSION") {
-        tracing::warn!(
-            "{host}: openidea-server {} with OpenIDEA {}: commands added since are not available",
-            info.version,
-            env!("CARGO_PKG_VERSION")
-        );
-    }
+    let client = format!("{}.{label}", desktop_id(&state));
+    let info = initialize_server(&peer, &client, &host, &tail).await?;
     let commands: Vec<String> = crate::commands::routed().into_iter().map(str::to_owned).collect();
     let root = if path.trim().is_empty() || path.trim() == "~" {
         info.home.clone()
@@ -865,6 +1033,7 @@ pub async fn remote_connect(
         commands: commands.clone(),
         channels,
         next_channel: std::sync::atomic::AtomicU64::new(1),
+        phones: Mutex::default(),
         session,
         forwards: Mutex::new(Vec::new()),
         web_forwards: Mutex::new(Vec::new()),
@@ -882,8 +1051,12 @@ pub async fn remote_connect(
         return Err(IdeError::cancelled());
     }
     let _ = window.set_title(&format!("{} [{title_tag}]", project.display_name));
+    crate::mobile::remote_connected(window.app_handle(), &connection);
     state.host.close_project(&label);
     state.host.mcp_reports.set_remote(&label, std::path::PathBuf::from(&connection.root));
+    if let Err(error) = crate::window_groups::ensure_merged_into_existing(window.app_handle(), &label) {
+        tracing::warn!(%error, "cannot merge remote project window into existing window");
+    }
     crate::window_groups::notify_changed(window.app_handle());
     let weak = Arc::downgrade(&connection);
     let peer = connection.peer.clone();
@@ -892,6 +1065,9 @@ pub async fn remote_connect(
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn(async move {
         peer.closed().await;
+        if let Some(connection) = weak.upgrade() {
+            crate::mobile::remote_closed(&app, &connection);
+        }
         let current = app.state::<AppState>().remote_dev.get(&auth_window);
         if current.is_none() {
             auth_plugins.forget_remote_loopbacks(&auth_window);
@@ -1415,11 +1591,16 @@ pub fn remote_cancel_connect(window: Window, state: State<'_, AppState>) {
 pub fn remote_disconnect(window: Window, state: State<'_, AppState>) {
     state.host.mcp_reports.remove_remote(AppState::owner_window(window.label()));
     state.remote_dev.disconnect(AppState::owner_window(window.label()));
+    state.mobile.projects_changed();
     crate::window_groups::notify_changed(window.app_handle());
 }
 
-/// Stops the persistent `openidea-server` daemon for this window's remote project,
-/// terminating its terminals, runs, language servers and agent sessions, then disconnects.
+/// Stops this window's remote project on its `openidea-server`, terminating its terminals, runs,
+/// language servers and agent sessions, then disconnects. The server exits when it has nothing
+/// else to serve: no other window's project, and no paired phone it lets in.
+///
+/// Returns once the daemon accepts the request: from then on it refuses every command and
+/// finishes stopping its processes on its own, which can take longer than the window should wait.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -1429,17 +1610,11 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
     if c.stopping.swap(true, Ordering::AcqRel) {
         return Err(IdeError::unavailable("The remote backend is already stopping"));
     }
-    let result: IdeResult<()> = async {
+    let result =
         tokio::time::timeout(Duration::from_secs(10), c.peer.request::<_, Value>("shutdown", Value::Null, None))
             .await
-            .map_err(|_| IdeError::unavailable("The remote backend did not respond to the shutdown request"))?
-            .map_err(ide_host::rpc::error_from_reply)?;
-        tokio::time::timeout(ide_host::rpc::SHUTDOWN_TIMEOUT, c.peer.closed())
-            .await
-            .map_err(|_| IdeError::unavailable("Timed out waiting for the remote backend to stop"))?;
-        Ok(())
-    }
-    .await;
+            .map_err(|_| IdeError::unavailable("The remote backend did not respond to the shutdown request"))
+            .and_then(|reply| reply.map_err(ide_host::rpc::error_from_reply));
     if result.is_err() {
         c.stopping.store(false, Ordering::Release);
     }
@@ -1451,6 +1626,8 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
             state.host.mcp_reports.remove_remote(&label);
         }
     }
+    c.peer.kill();
+    c.forwards.lock().clear();
     crate::window_groups::notify_changed(window.app_handle());
     Ok(())
 }
@@ -1479,8 +1656,10 @@ pub async fn remote_invoke(
     if let Value::Object(map) = &mut args {
         for (name, v) in map {
             if let Some(id) = v.get("$channel").and_then(Value::as_u64) {
-                let own = c.next_channel.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                c.channels.lock().insert(own, (on_channel.clone(), id));
+                let channel = on_channel.clone();
+                let own = c.open_channel(Arc::new(move |data: Value| {
+                    let _ = channel.send(ChannelFrame { id, data: data.to_string() });
+                }));
                 if (batch_execution && name == "onProgress")
                     || (cmd == "vcs_watch_commit_messages" && name == "onMessages")
                     || cmd.starts_with("docker_")
@@ -1492,23 +1671,7 @@ pub async fn remote_invoke(
             }
         }
     }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct DocumentEdit {
-        doc: ide_core::DocId,
-        base_version: u32,
-        changes: ide_core::ChangeSet,
-    }
-    let mirrored = if cmd == "doc_edit" {
-        let peers = crate::events::document_edit_peers(window.app_handle(), window.label());
-        if peers.is_empty() {
-            None
-        } else {
-            serde_json::from_value::<DocumentEdit>(args.clone()).ok().map(|edit| (peers, edit))
-        }
-    } else {
-        None
-    };
+    let mirrored = (cmd == "doc_edit").then(|| args.clone());
     let web_url = cmd == "web_url";
     let call = Invoke { window: SERVER_WINDOW.into(), cmd, args };
     let reply = invoke_reply(&c.peer, call, std::time::Duration::from_secs(30)).await;
@@ -1531,17 +1694,8 @@ pub async fn remote_invoke(
     if web_url && let Some(url) = result.as_str() {
         result = Value::String(forward_web_url(&c, url).await?);
     }
-    if let (Some((peers, edit)), Some(version)) =
-        (mirrored, result.as_u64().and_then(|version| u32::try_from(version).ok()))
-    {
-        crate::events::emit_document_edit(
-            window.app_handle(),
-            peers,
-            edit.doc,
-            edit.base_version,
-            version,
-            edit.changes.changes,
-        );
+    if let Some(edit) = mirrored.and_then(|args| MirroredEdit::of(&args, &result)) {
+        mirror_edit(window.app_handle(), &c, &label, window.label(), edit);
     }
     Ok(result.to_string())
 }
@@ -1638,16 +1792,20 @@ fn lost_connection_error(e: IdeError, c: &Connection) -> IdeError {
     if c.peer.is_closed() { IdeError::unavailable(format!("Lost the connection to {}", c.host)) } else { e }
 }
 
-// Conversation reads are snapshots; a silent host must not leave them pending forever.
-async fn invoke_reply(peer: &Peer, call: Invoke, entries_timeout: std::time::Duration) -> IdeResult<Value> {
+// Snapshot reads are one-shot requests; a silent host must not leave them pending forever.
+async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Duration) -> IdeResult<Value> {
     let reply = peer.request("invoke", &call, None);
-    if call.cmd == "agent_entries" {
-        tokio::time::timeout(entries_timeout, reply)
+    let timeout = match call.cmd.as_str() {
+        "agent_entries" => Some("Loading the conversation timed out. Try again."),
+        "agent_providers" => Some("Loading agents timed out. Try again."),
+        _ => None,
+    };
+    match timeout {
+        Some(message) => tokio::time::timeout(snapshot_timeout, reply)
             .await
-            .map_err(|_| IdeError::unavailable("Loading the conversation timed out. Try again."))?
-            .map_err(ide_host::rpc::error_from_reply)
-    } else {
-        reply.await.map_err(ide_host::rpc::error_from_reply)
+            .map_err(|_| IdeError::unavailable(message))?
+            .map_err(ide_host::rpc::error_from_reply),
+        None => reply.await.map_err(ide_host::rpc::error_from_reply),
     }
 }
 
@@ -1756,6 +1914,18 @@ mod tests {
         peer.kill();
     }
 
+    #[tokio::test]
+    async fn providers_read_times_out_when_the_host_never_replies() {
+        let (client, _silent_host) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let peer = Peer::connect(reader, writer, Arc::new(ide_jsonrpc::NoopHandler));
+        let call = Invoke { window: "main".into(), cmd: "agent_providers".into(), args: serde_json::json!({}) };
+        let error = invoke_reply(&peer, call, std::time::Duration::from_millis(10)).await.unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
+        assert_eq!(error.message, "Loading agents timed out. Try again.");
+        peer.kill();
+    }
+
     /// A server that reports its project as trusted.
     struct TrustingServer;
 
@@ -1772,6 +1942,7 @@ mod tests {
                 workspace: None,
                 unity: None,
                 unreal: None,
+                carried_untitled: None,
             })
             .unwrap())
         }
@@ -1797,6 +1968,7 @@ mod tests {
             commands: Vec::new(),
             channels: Arc::default(),
             next_channel: std::sync::atomic::AtomicU64::new(1),
+            phones: Mutex::default(),
             session: None,
             exec: None,
             _attached: None,

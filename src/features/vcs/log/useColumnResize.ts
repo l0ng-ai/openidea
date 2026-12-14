@@ -3,11 +3,13 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useSyncExternalStore,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { logOptions, type LogOptions } from "../logOptions";
 import { updateLogOptions } from "../logStore";
+import { repoName, useVcs } from "../store";
 import { SUBJECT_COLUMN, type LogColumn } from "./shared";
 
 const MIN_WIDTH = 40;
@@ -24,8 +26,84 @@ export type ResizeTarget = {
   leftOnly?: boolean;
 };
 
-/** Default width of the Repository column, which stays left of the reorderable columns. */
+/** Narrowest default width of the Repository column, which stays left of the reorderable columns. */
 export const REPOSITORY_WIDTH = 100;
+/** IDEA fits its root column to the longest root name, up to this (`RootCellRenderer.ROOT_NAME_MAX_WIDTH`). */
+const REPOSITORY_MAX_WIDTH = 300;
+/** The colour square before the name: 10px wide with 3px on its right (`.repoColor`). */
+const REPOSITORY_SWATCH = 13;
+
+let measureContext: CanvasRenderingContext2D | null | undefined;
+let fitted: { key: string; width: number; roots: readonly string[]; version: number } | undefined;
+
+/**
+ * The Repository column's width: the one the user dragged, else wide enough for the longest
+ * repository name (between `REPOSITORY_WIDTH` and `REPOSITORY_MAX_WIDTH`), so the names that tell
+ * a repository from its worktrees are not cut to the same prefix.
+ */
+export function repositoryWidth(options: LogOptions): number {
+  return options.columnWidths.repository ?? fittedRepositoryWidth(useVcs.getState().roots);
+}
+
+// Bumped when the UI font may have changed: a font finished loading, or the appearance settings
+// rewrote the root's `--fs-ui` / `--font-ui`. Rows are memoized, so they re-render through this.
+// One observer for every subscribed row and header, started with the first and stopped with the last.
+let fontVersion = 0;
+const fontListeners = new Set<() => void>();
+let stopWatchingFonts: (() => void) | null = null;
+const bumpFontVersion = () => {
+  fontVersion++;
+  for (const listener of fontListeners) listener();
+};
+const fontChanges = (onChange: () => void) => {
+  fontListeners.add(onChange);
+  if (!stopWatchingFonts) {
+    document.fonts?.addEventListener("loadingdone", bumpFontVersion);
+    const observer = new MutationObserver(bumpFontVersion);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+    stopWatchingFonts = () => {
+      document.fonts?.removeEventListener("loadingdone", bumpFontVersion);
+      observer.disconnect();
+    };
+  }
+  return () => {
+    fontListeners.delete(onChange);
+    if (fontListeners.size === 0) {
+      stopWatchingFonts?.();
+      stopWatchingFonts = null;
+    }
+  };
+};
+const currentFontVersion = () => fontVersion;
+
+/** `repositoryWidth` for rendering: measured again when the UI font loads or changes. */
+export function useRepositoryWidth(options: LogOptions): number {
+  useVcs((s) => s.roots);
+  useSyncExternalStore(fontChanges, currentFontVersion);
+  return repositoryWidth(options);
+}
+
+function fittedRepositoryWidth(roots: readonly string[]): number {
+  if (fitted?.roots === roots && fitted.version === fontVersion) return fitted.width;
+  const names = roots.map(repoName);
+  const size = getComputedStyle(document.documentElement).getPropertyValue("--fs-ui").trim() || "13px";
+  // The UI font comes from the settings, which can apply after the Log first renders.
+  const font = `${size} ${getComputedStyle(document.body).fontFamily}`;
+  const key = `${font}\0${names.join("\0")}`;
+  if (fitted?.key === key) {
+    fitted = { ...fitted, roots, version: fontVersion };
+    return fitted.width;
+  }
+  measureContext ??= document.createElement("canvas").getContext("2d");
+  if (!measureContext) return REPOSITORY_WIDTH;
+  measureContext.font = font;
+  const text = names.reduce((widest, name) => Math.max(widest, measureContext!.measureText(name).width), 0);
+  const width = Math.min(REPOSITORY_MAX_WIDTH, Math.max(REPOSITORY_WIDTH, Math.ceil(text) + REPOSITORY_SWATCH));
+  // Measured in a fallback font while the UI font loads: measure again after `loadingdone`.
+  if (document.fonts?.check(measureContext.font) === false) void document.fonts.load(measureContext.font);
+  else fitted = { key, width, roots, version: fontVersion };
+  return width;
+}
 
 /**
  * Resolve the column immediately left of `id` in the visible order. With `repository`, the
@@ -39,8 +117,7 @@ export function columnPrev(
   repository = false,
 ): { prevId: string | null; prevWidth: number } {
   const index = ids.indexOf(id);
-  if (index === 0 && repository)
-    return { prevId: "repository", prevWidth: options.columnWidths.repository ?? REPOSITORY_WIDTH };
+  if (index === 0 && repository) return { prevId: "repository", prevWidth: repositoryWidth(options) };
   const prevId = index > 0 ? ids[index - 1] : null;
   // The Commit column is flex:1 and absorbs space on its own — never store a width for it.
   // (When *we are* the Commit column the caller handles the left neighbour via leftOnly,

@@ -11,14 +11,17 @@ commands to it.
 You don't start it yourself. When you open a remote project ([SSH](/en/guide/remote/ssh),
 [Containers](/en/guide/remote/containers)), the desktop app installs the server on the host if needed, runs
 `openidea-server --attach <project>` over the SSH connection (or `wsl.exe` / `docker exec`) to attach to a persistent
-per-project daemon over a private Unix socket, and talks to it over stdin and stdout.
+daemon over a private Unix socket, and talks to it over stdin and stdout. One daemon serves every project you open on
+the host: windows on the same project share its documents, language servers, terminals and agent sessions, even
+from different computers.
 
 ## Closing or stopping a remote backend
 
 - **Keep Backend Running** (the default when closing a remote window) disconnects the window without interrupting
   terminal sessions, runs, indexing or agent turns. Reopen the same project to reattach. A network drop also leaves
   the backend running.
-- **Stop Backend** on close, or **File › Stop Remote Backend**, shuts down the IDE backend and its workloads.
+- **Stop Backend** on close, or **File › Stop Remote Backend**, stops the project and its workloads on the host. The
+  backend exits once it serves no other project and no paired phone.
   Active Run configurations with a stop command, such as `docker compose down`, run that command first. Stopping the
   IDE backend in a dev container does not stop the dev container itself.
 - By default, a backend stops after **3 hours** with no connected window, live terminal, run, debug session, or agent
@@ -121,7 +124,7 @@ The flags are meant for the desktop app, but `--version` is handy for checking a
 | Flag                            | Meaning                                                                                                        |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `--version`                     | Print the server version and protocol version, then exit.                                                      |
-| `--attach <project>`            | Start or attach to the persistent per-project daemon and bridge stdin / stdout to its Unix socket.             |
+| `--attach <project>`            | Start or attach to the host's persistent daemon and bridge stdin / stdout to its Unix socket.                  |
 | `--stdio`                       | Serve a single desktop client directly over stdin / stdout and exit on EOF. Logs go to stderr.                 |
 | `--mcp-stdio [--project <dir>]` | Relay stdio MCP traffic to the running `openidea-server` MCP server on this host.                              |
 | `--connect <host> <port>`       | Relay one TCP connection to `<host>:<port>` over stdin / stdout. Used for port forwarding into dev containers. |
