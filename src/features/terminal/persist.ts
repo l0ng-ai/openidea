@@ -19,6 +19,7 @@ export interface StoredTab {
   shell: string | null;
   /** Backend PTY id for reattaching across persistent remote sessions. */
   terminalId?: number | null;
+  desktopPty?: boolean;
 }
 
 export interface StoredTerminals {
@@ -101,6 +102,7 @@ function decodeTab(item: unknown, groups: Set<string>, fallback: string): Stored
     group,
     shell,
     ...(terminalId !== null ? { terminalId } : {}),
+    ...(t.desktopPty === true ? { desktopPty: true } : {}),
   };
 }
 

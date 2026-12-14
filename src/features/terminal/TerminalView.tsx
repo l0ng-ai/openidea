@@ -8,7 +8,7 @@ import { usePlatform } from "@/platform/platformInfo";
 import { commands, isTauri } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
 import { sshLabel, type SshConfigValid } from "@/platform/remoteSettings";
-import { workflowSettings } from "@/platform/workflowSettings";
+import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import {
   Badge,
   dropZoneAt,
@@ -402,6 +402,9 @@ function focusActiveTab(raf: { current: number }) {
 
 /** A tab group's session tabs. */
 function GroupTabs({ group }: { group: string }) {
+  // tabTitle and tabFullTitle also depend on settings when the PTY is idle.
+  useWorkflowSettings((s) => s.terminal.appTitleAsTabName);
+  useWorkflowSettings((s) => s.terminal.keepSshTabName);
   const allTabs = useTerminals((s) => s.tabs);
   const selected = useTerminals((s) => s.selected[group] ?? null);
   const sessions = useTerminals((s) => s.sessions);

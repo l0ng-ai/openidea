@@ -576,6 +576,22 @@ describe("terminal tab titles", () => {
     expect(tabFullTitle(tab, snap(long))).toBe(long);
   });
 
+  it("can keep an SSH connection's name over the remote host's title", () => {
+    const ssh = snap("deploy@build-01: ~");
+    ssh.s1!.ssh = true;
+    expect(tabTitle(tab, ssh)).toBe("deploy@build-01: ~");
+    useProject.setState({
+      settings: { terminal: { keepSshTabName: true, appTitleAsTabName: "always" } } as unknown as Settings,
+    });
+    try {
+      expect(tabTitle(tab, ssh)).toBe("Local");
+      expect(tabFullTitle(tab, ssh)).toBe("Local");
+      expect(tabTitle(tab, snap("vim notes.md"))).toBe("vim notes.md");
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
   it("uses the program's title always or never, per Settings › Terminal", () => {
     const set = (appTitleAsTabName: string) =>
       useProject.setState({ settings: { terminal: { appTitleAsTabName } } as unknown as Settings });
