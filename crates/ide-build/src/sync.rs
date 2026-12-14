@@ -1073,6 +1073,47 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("actual-env")).unwrap(), "/jdk21\n/gradle-cache\n");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn gradle_task_listing_keeps_the_configuration_cache_for_isolated_projects() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle"), "include 'app'").unwrap();
+        std::fs::write(
+            root.join("gradle.properties"),
+            "org.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\n",
+        )
+        .unwrap();
+        let launcher = root.join("gradlew");
+        let app = serde_json::json!({"path": ":app", "dir": root.join("app")});
+        std::fs::write(
+            &launcher,
+            format!(
+                r#"#!/bin/sh
+printf '%s\n' "$@" >> actual-args
+printf '%s\n' 'Build tasks' '-----------' 'app:assembleDemo - Assembles the demo.'
+printf '@openidea-model\t%s\n' '{app}'
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = SyncOptions {
+            env: BTreeMap::from([("GRADLE_USER_HOME".into(), root.join("gradle-home").to_string_lossy().into_owned())]),
+            ..Default::default()
+        };
+        let cache = root.join("cache");
+        sync_gradle(root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        let args = std::fs::read_to_string(root.join("actual-args")).unwrap();
+        assert!(!args.contains("configuration-cache=false"), "{args}");
+        assert!(!args.contains("isolated-projects=false"), "{args}");
+        assert!(args.lines().any(|arg| arg == gradle::ISOLATED_PROJECTS_ARG), "{args}");
+        assert!(args.ends_with("tasks\n--all\n"), "{args}");
+        let cached: GradleCache = read_cache(&cache, GRADLE_CACHE).unwrap();
+        assert!(cached.tasks.iter().any(|(project, task)| project == ":app" && task.name == "assembleDemo"));
+    }
+
     /// A build without Isolated Projects is synced with the command line and script it had before #8261.
     #[cfg(unix)]
     #[test]
