@@ -12133,6 +12133,7 @@
   "Toggle Field Watchpoint": "切换字段监视点",
   "Toggle File Bookmark": "切换文件书签",
   "Toggle Fold": "切换折叠",
+  "Toggle Inlay Hints Globally": "全局切换嵌入提示",
   "Toggle Insert/Overwrite": "切换插入/改写",
   "Toggle Light/Dark Theme": "切换浅色/深色主题",
   "Toggle Line Breakpoint": "切换行断点",
