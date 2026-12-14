@@ -69,9 +69,8 @@ async fn registry_tool(state: &AppState, name: &'static str) -> IdeResult<PathBu
     let data = state.host.local_data_dir.clone();
     blocking(move || {
         ide_tools::Tools::new(&data)
-            .info(name, &[])
-            .ok()
-            .and_then(|t| t.path)
+            .info(name, &[])?
+            .path
             .map(ide_core::IpcPath::into_path_buf)
             .ok_or_else(|| IdeError::missing_tool(name))
     })
