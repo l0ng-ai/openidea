@@ -119,6 +119,21 @@ const SUB_OUTLINE = [
 const javaState = () => completedSyntaxState(EditorState.create({ doc: SOURCE, extensions: java() }));
 
 describe("recursive call candidates", () => {
+  it("ignores bound and unbound method references and calls inside lambdas", () => {
+    const doc = [
+      "class A {",
+      "  void f() {",
+      "    Runnable r = this::f;",
+      "    java.util.function.Consumer<A> c = A::f;",
+      "    Runnable l = () -> { this.f(); };",
+      "    this.f();",
+      "  }",
+      "}",
+    ].join("\n");
+    const state = completedSyntaxState(EditorState.create({ doc, extensions: java() }));
+    expect(recursiveCallCandidates(state).map((c) => c.call)).toEqual([{ line: 5, col: 9 }]);
+  });
+
   it("are calls of the enclosing method's name outside lambdas and nested types, not on super", () => {
     expect(recursiveCallCandidates(javaState()).map((c) => [c.call, c.qualifier])).toEqual([
       [call(3, "fact"), null],
@@ -205,6 +220,47 @@ describe("recursion gutter", () => {
     await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledTimes(2), { timeout: 2000 });
     view!.dispatch({ changes: { from: 0, insert: "// edited\n" } });
     await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledTimes(3), { timeout: 2000 });
+  });
+
+  it("does not treat an ambiguous overload as a resolved recursive call", async () => {
+    const source = ["class A {", "  void f(String s) { f(null); f(s); }", "  void f(Integer i) { f(null); }", "}"].join(
+      "\n",
+    );
+    const str = loc({ line: 1, col: 7 });
+    const num = loc({ line: 2, col: 7 });
+    ipc.lspGotos.mockResolvedValue({ status: "ok", data: [[str, num], [str], [str, num]] });
+    open("java", 1, source);
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledOnce(), { timeout: 2000 });
+    expect(iconLines()).toEqual([1]);
+  });
+
+  it("requires a class qualifier to resolve consistently", async () => {
+    const source = ["class A {", "  void f(A other) { other.f(this); }", "}"].join("\n");
+    const method = loc({ line: 1, col: 7 });
+    const type = loc({ line: 0, col: 6 });
+    const parameter = loc({ line: 1, col: 11 });
+    ipc.lspGotos.mockResolvedValue({ status: "ok", data: [[method], [type, parameter]] });
+    open("java", 1, source);
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledOnce(), { timeout: 2000 });
+    expect(iconLines()).toEqual([]);
+  });
+
+  it("places only visible statements and reuses answers when scrolling back", async () => {
+    const source = ["class A {", "  void f() {", "    f();", "    f();", "  }", "}"].join("\n");
+    const target = loc({ line: 1, col: 7 });
+    ipc.lspGotos.mockResolvedValue({ status: "ok", data: [[target]] });
+    open("java", 1, source);
+    const line = (n: number) => view!.state.doc.line(n + 1);
+    const ranges = vi.spyOn(view!, "visibleRanges", "get").mockReturnValue([line(2)]);
+    await vi.waitFor(() => expect(iconLines()).toEqual([2]), { timeout: 2000 });
+    ranges.mockReturnValue([line(3)]);
+    setEditor({ tabSize: 7 });
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledTimes(2), { timeout: 2000 });
+    expect(iconLines()).toEqual([3]);
+    ranges.mockReturnValue([line(2)]);
+    setEditor({ tabSize: 8 });
+    await vi.waitFor(() => expect(iconLines()).toEqual([2]), { timeout: 2000 });
+    expect(ipc.lspGotos).toHaveBeenCalledTimes(2);
   });
 
   it("marks a statement over several lines once", async () => {

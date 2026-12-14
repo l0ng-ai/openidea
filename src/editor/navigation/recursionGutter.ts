@@ -176,10 +176,10 @@ async function namesType(
     // Where the parser has not reached in this document, its outline answers as another file's does.
     // oxlint-disable-next-line no-await-in-loop -- a qualifier has one definition; the loop rarely runs twice
     const type = (t.path === path ? declaresType(state, t) : undefined) ?? (await outlinedType(t, outlines, wanted));
-    if (type) return true;
+    if (type === false) return false;
     if (type === undefined) unknown = true;
   }
-  return unknown ? undefined : false;
+  return unknown ? undefined : true;
 }
 
 interface Checked {
@@ -188,6 +188,7 @@ interface Checked {
 }
 
 const key = (p: Pos) => `${p.line}:${p.col}`;
+const callKey = (c: RecursiveCallCandidate) => `${key(c.call)}:${c.qualifier ? key(c.qualifier) : ""}`;
 
 /**
  * Whether the parser still reads the call as `c` says: it may not once it reaches further (an
@@ -195,14 +196,23 @@ const key = (p: Pos) => `${p.line}:${p.col}`;
  */
 function stillCandidate(state: EditorState, c: RecursiveCallCandidate): boolean {
   const at = posToOffset(state.doc, c.call);
-  const q = (p: Pos | null) => p && key(p);
   return recursiveCallCandidates(state, at, at).some(
-    (n) =>
-      key(n.call) === key(c.call) &&
-      n.statement === c.statement &&
-      n.method.from === c.method.from &&
-      q(n.qualifier) === q(c.qualifier),
+    (n) => callKey(n) === callKey(c) && n.statement === c.statement && n.method.from === c.method.from,
   );
+}
+
+/** Keep a multiline statement's first known call above the viewport unless it was folded away. */
+function hasEarlierCall(state: EditorState, c: RecursiveCallCandidate, checked: ReadonlyMap<string, Checked>): boolean {
+  for (const { candidate, recursive } of checked.values()) {
+    if (!recursive || comparePos(candidate.call, c.call) >= 0) continue;
+    const at = posToOffset(state.doc, candidate.call);
+    let folded = false;
+    foldedRanges(state).between(at, at, (from, to) => {
+      if (from < at && at < to) folded = true;
+    });
+    if (!folded && stillCandidate(state, candidate)) return true;
+  }
+  return false;
 }
 
 class RecursionMarker extends GutterMarker {
@@ -246,21 +256,27 @@ const backoff = featureBackoff();
 /** Java source documents of the project, as the other language-server gutter icons. */
 export function recursionGutter(ctx: EditorDocContext): Extension {
   if (ctx.doc < 0 || ctx.language !== "java") return [];
-  return lspMarkerGutter<Pos, Checked>(ctx, {
+  return lspMarkerGutter<Pos, Map<string, Checked>>(ctx, {
     request: async (request, doc, { view, memo, wanted }) => {
       const state = view.state;
-      // Calls on the lines shown are asked once per text, server state and other files' state.
-      const checked = memo;
       // A tab switched away from while its edits synced asks once it is shown again.
       if (!wanted()) return { status: "ok", data: [] };
-      for (const [k, { candidate }] of checked) if (!stillCandidate(state, candidate)) checked.delete(k);
-      const fresh = visibleCandidates(view).filter((c) => !checked.has(key(c.call)));
+      // Index by statement so scrolling never walks all previously visited methods.
+      const statementCalls = (c: RecursiveCallCandidate) => {
+        const id = `${c.method.from}:${c.method.to}:${c.statement}`;
+        let calls = memo.get(id);
+        if (!calls) memo.set(id, (calls = new Map()));
+        return calls;
+      };
+      const visible = visibleCandidates(view);
+      const fresh = visible.filter((c) => !statementCalls(c).has(callKey(c)));
       const outlines: Outlines = new Map();
-      while (fresh.length) {
+      let next = 0;
+      while (next < fresh.length) {
         const batch: RecursiveCallCandidate[] = [];
         let positions = 0;
-        while (fresh.length && (positions === 0 || positions + (fresh[0]!.qualifier ? 2 : 1) <= BATCH_POSITIONS)) {
-          const c = fresh.shift()!;
+        while (next < fresh.length && positions + (fresh[next]!.qualifier ? 2 : 1) <= BATCH_POSITIONS) {
+          const c = fresh[next++]!;
           batch.push(c);
           positions += c.qualifier ? 2 : 1;
         }
@@ -278,7 +294,8 @@ export function recursionGutter(ctx: EditorDocContext): Extension {
             // The server answers no definition for a position whose request failed: unknown, asked again.
             const call = answer.data[i] ?? [];
             if (!call.length) return undefined;
-            if (!call.some((t) => resolvesToMethod(state, ctx.path, c, t))) return false;
+            // Ambiguous overloads can include this method without resolving to it.
+            if (!call.every((t) => resolvesToMethod(state, ctx.path, c, t))) return false;
             const q = qualifiers.get(c);
             if (q === undefined) return true;
             const targets = answer.data[q] ?? [];
@@ -288,28 +305,18 @@ export function recursionGutter(ctx: EditorDocContext): Extension {
         if (!wanted()) return { status: "ok", data: [] };
         // An outline that could not be read leaves the call unknown: asked again on the next pass.
         batch.forEach((candidate, i) => {
-          if (results[i] !== undefined) checked.set(key(candidate.call), { candidate, recursive: results[i]! });
+          if (results[i] !== undefined)
+            statementCalls(candidate).set(callKey(candidate), { candidate, recursive: results[i]! });
         });
       }
       const statements = new Set<number>();
       const calls: Pos[] = [];
-      // A statement's icon goes to its first call outside a fold, so what a view shows does not depend
-      // on whether the folded call was asked before.
-      const folds = foldedRanges(state);
-      const folded = (c: RecursiveCallCandidate) => {
-        const at = posToOffset(state.doc, c.call);
-        let inside = 0;
-        folds.between(at, at, (from, to) => {
-          if (from < at && at < to) inside = 1;
-        });
-        return inside;
-      };
-      for (const { candidate, recursive } of [...checked.values()].sort(
-        (a, b) => folded(a.candidate) - folded(b.candidate) || comparePos(a.candidate.call, b.candidate.call),
-      )) {
-        if (!recursive || statements.has(candidate.statement)) continue;
-        statements.add(candidate.statement);
-        calls.push(candidate.call);
+      for (const c of visible) {
+        if (statements.has(c.statement)) continue;
+        const checked = statementCalls(c);
+        if (!checked.get(callKey(c))?.recursive) continue;
+        statements.add(c.statement);
+        if (!hasEarlierCall(state, c, checked)) calls.push(c.call);
       }
       return { status: "ok", data: calls };
     },
