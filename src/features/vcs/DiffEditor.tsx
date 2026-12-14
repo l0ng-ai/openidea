@@ -694,9 +694,9 @@ function TwoPaneDiff({
   }, [asked]);
   const setOpts = (patch: Partial<DiffViewOptions>) =>
     setOptsState((o) => {
-      const next = { ...o, ...patch };
-      saveDiffOptions(next);
-      return next;
+      // Merge into what is stored now: options another viewer saved since this one opened stay.
+      saveDiffOptions({ ...loadDiffOptions(), ...patch });
+      return { ...o, ...patch };
     });
 
   // Live documents for file-backed sides (edits sync with editors, undo, save).
