@@ -273,6 +273,15 @@ describe("languages settings", () => {
     expect(validateLanguages({ markdown: { previewFontSize: "x" } }).markdown.previewFontSize).toBeNull();
   });
 
+  it("defaults Markdown defaultViewMode to remember and accepts fixed modes", () => {
+    expect(validateLanguages({}).markdown.defaultViewMode).toBe("remember");
+    expect(validateLanguages({ markdown: { defaultViewMode: "preview" } }).markdown.defaultViewMode).toBe("preview");
+    expect(validateLanguages({ markdown: { defaultViewMode: "live" } }).markdown.defaultViewMode).toBe("live");
+    expect(validateLanguages({ markdown: { defaultViewMode: "split" } }).markdown.defaultViewMode).toBe("split");
+    expect(validateLanguages({ markdown: { defaultViewMode: "editor" } }).markdown.defaultViewMode).toBe("editor");
+    expect(validateLanguages({ markdown: { defaultViewMode: "other" } }).markdown.defaultViewMode).toBe("remember");
+  });
+
   it("defaults Markdown preview to side by side and accepts a stacked layout", () => {
     expect(validateLanguages({}).markdown.previewLayout).toBe("sideBySide");
     expect(validateLanguages({ markdown: { previewLayout: "stacked" } }).markdown.previewLayout).toBe("stacked");

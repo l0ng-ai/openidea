@@ -51,12 +51,18 @@ describe("diff options", () => {
       syncScroll: false,
       alignChanges: false,
       softWrap: true,
+      imageHighlight: false,
     });
     expect(parseDiffOptions({ ignore: "bogus", highlight: 3, collapse: "x", softWrap: "yes" })).toEqual(
       DEFAULT_DIFF_OPTIONS,
     );
     // Options saved before soft wraps existed follow the editor's setting.
     expect(parseDiffOptions({ mode: "unified" }).softWrap).toBeNull();
+  });
+
+  it("parses the remembered image highlight, ignoring other values", () => {
+    expect(parseDiffOptions({ imageHighlight: true }).imageHighlight).toBe(true);
+    expect(parseDiffOptions({ imageHighlight: "yes" }).imageHighlight).toBe(false);
   });
 
   it.each([true, false, null])("round-trips the soft-wrap override %s", (softWrap) => {

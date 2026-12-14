@@ -544,6 +544,17 @@ describe("Gradle tree and runs", () => {
     ]);
   });
 
+  it("runs an Android module's unit test task as a test run", () => {
+    const android = { ...gradle, projects: gradle.projects.map((p, i) => ({ ...p, android: i === 1 })) };
+    const isTest = (task: string, model = android) =>
+      gradleTaskConfig(model, model.projects[1]!, [task], { offline: false, skipTests: false }).isTest;
+    expect(isTest("testFreeDebugUnitTest")).toBe(true);
+    expect(isTest(":app:testDebugUnitTest")).toBe(true);
+    // Compiles the tests only.
+    expect(isTest("compileDebugUnitTestKotlin")).toBe(false);
+    expect(isTest("testFastUnitTest", gradle as typeof android)).toBe(false);
+  });
+
   it("appends -x test to task runs when Skip Tests is on", () => {
     const app = gradle.projects[1]!;
     const skipped = gradleTaskConfig(gradle, app, ["build"], { offline: false, skipTests: true });

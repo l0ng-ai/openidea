@@ -80,7 +80,7 @@ import { declaresMathMacros } from "@/editor/lsp/markdownMath";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import type { renderMathSvg } from "./mathSvg";
 import { renderParallelMath } from "./parallelMathSvg";
-import { modeOf, pinMarkdownMode, useMarkdownModes } from "./modes";
+import { pinMarkdownMode, releaseMarkdownMode, useMarkdownMode } from "./modes";
 import { MarkdownLayoutActions } from "./MarkdownLayoutActions";
 import {
   ANCHOR_PREFIX,
@@ -115,6 +115,9 @@ import { markTableMath } from "./tableMath";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
 
 const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
+const LazyMarkdownRichEditor = lazyComponent(() =>
+  import("./richEditor/MarkdownRichEditor").then((m) => m.MarkdownRichEditor),
+);
 
 type MdxTabChoice = "run" | "safe";
 
@@ -177,12 +180,14 @@ export function MarkdownEditor({
   children: ReactNode;
   actionsInTabs?: boolean;
 }) {
-  const mode = useMarkdownModes((s) => modeOf(s, tabId));
+  const isMdx = isMdxPath(path);
+  const mode = useMarkdownMode(tabId, path);
   const tabError = useTabErrors((s) => s[tabId]);
   const shown = usePaneShown();
   const stacked = useMarkdownPreviewLayout() === "stacked";
   const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
-  useEffect(() => pinMarkdownMode(tabId), [tabId]);
+  useEffect(() => pinMarkdownMode(tabId, path), [tabId, path]);
+  useEffect(() => () => releaseMarkdownMode(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
 
@@ -266,10 +271,14 @@ export function MarkdownEditor({
         storageKey={mode === "split" ? storageKey : undefined}
         defaultLayout={mode === "split" ? DEFAULT_SPLIT_LAYOUT : undefined}
       >
-        {/* Hidden but mounted in Preview only (its caret drives the preview). Disabled, it leaves the group a
-            single resizable panel: two enabled panels without a separator get an implicit resize region between
-            them, which for a hidden panel spans everything left of the preview. */}
-        <SplitPanel id="editor" style={{ overflow: "hidden" }} disabled={mode === "preview"} {...splitBounds}>
+        {/* Hidden but mounted in Preview only and Live Preview (its DocModel backs saves, dirty state,
+            and external sync). Disabled, it leaves the group a single resizable panel. */}
+        <SplitPanel
+          id="editor"
+          style={{ overflow: "hidden" }}
+          disabled={mode === "preview" || mode === "live"}
+          {...splitBounds}
+        >
           <div ref={editorRef} className={styles.editor}>
             {children}
           </div>
@@ -284,7 +293,9 @@ export function MarkdownEditor({
                 </div>
               }
             >
-              {isMdxPath(path) ? (
+              {mode === "live" && !isMdx ? (
+                <LazyMarkdownRichEditor path={sourcePath} filePath={path} tabId={tabId} />
+              ) : isMdx ? (
                 <MdxPreviewPane path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
               ) : (
                 <MarkdownPreview path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />

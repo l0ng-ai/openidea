@@ -86,10 +86,12 @@ pub fn load_linked(
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
 ) -> BuildModel {
-    load_linked_with_jdk(root, cache_dir, maven_repo, settings, gradle_settings, None, |_| false)
+    load_linked_with_jdk(root, cache_dir, maven_repo, settings, gradle_settings, None, &Default::default(), |_| false)
 }
 
-/// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles.
+/// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles, and the Android
+/// build variants (`languages.android.buildVariants`) whose unit test tasks come first.
+#[allow(clippy::too_many_arguments)]
 pub fn load_linked_with_jdk(
     root: &Path,
     cache_dir: &Path,
@@ -97,6 +99,7 @@ pub fn load_linked_with_jdk(
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
     maven_jdk_version: Option<u32>,
+    android_variants: &std::collections::BTreeMap<String, String>,
     skip_maven_dir: impl Fn(&Path) -> bool,
 ) -> BuildModel {
     let maven =
@@ -117,7 +120,9 @@ pub fn load_linked_with_jdk(
     let gradle = gradle::load_linked(root, gradle_settings)
         .into_iter()
         .map(|mut g| {
-            sync::apply_gradle_cache(root, &gradle::cache_dir(cache_dir, &g.dir), &mut g);
+            let cache = gradle::cache_dir(cache_dir, &g.dir);
+            sync::apply_gradle_cache(root, &cache, &mut g);
+            android::add_unit_test_tasks(root, &mut g, &sync::reported_gradle_projects(&cache), android_variants);
             g
         })
         .collect();
@@ -217,9 +222,26 @@ pub fn reported_gradle_projects(
     cache_dir: &Path,
     settings: &ide_core::settings::GradleSettings,
 ) -> Vec<gradle::ReportedProject> {
+    reported_gradle_builds(root, cache_dir, settings).iter().flat_map(|b| b.projects.iter().cloned()).collect()
+}
+
+/// A linked Gradle build and the projects it reported at its last sync.
+pub struct ReportedBuild {
+    /// [`GradleModel::dir`].
+    pub dir: String,
+    pub projects: std::sync::Arc<Vec<gradle::ReportedProject>>,
+}
+
+/// [`reported_gradle_projects`] by linked build: two builds may each have an `:app`, and a
+/// project's folder may lie outside its build's.
+pub fn reported_gradle_builds(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<ReportedBuild> {
     gradle::linked_dirs_cached(root, settings)
-        .iter()
-        .flat_map(|dir| sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, dir)).as_ref().clone())
+        .into_iter()
+        .map(|dir| ReportedBuild { projects: sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, &dir)), dir })
         .collect()
 }
 
@@ -479,9 +501,16 @@ mod tests {
             serde_json::from_value(serde_json::json!({"autoDiscover": false})).unwrap();
         assert!(!maven::has_projects(root, &settings));
         let load = |settings: &ide_core::settings::MavenSettings| {
-            load_linked_with_jdk(root, &root.join("cache"), None, settings, &Default::default(), None, |_| {
-                panic!("automatic discovery is off")
-            })
+            load_linked_with_jdk(
+                root,
+                &root.join("cache"),
+                None,
+                settings,
+                &Default::default(),
+                None,
+                &Default::default(),
+                |_| panic!("automatic discovery is off"),
+            )
         };
         assert!(load(&settings).maven.is_none());
         std::fs::write(root.join("pom.xml"), "<project/>").unwrap();

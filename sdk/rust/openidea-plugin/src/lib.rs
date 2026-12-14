@@ -356,7 +356,7 @@ pub mod project_view_bindings {
 }
 
 /// The plugin API version this SDK targets.
-pub const API_VERSION: &str = "1.22";
+pub const API_VERSION: &str = "1.24";
 
 /// A plugin. One instance lives as long as the plugin's Wasm instance (until
 /// it is disabled, crashes or is reclaimed when idle).

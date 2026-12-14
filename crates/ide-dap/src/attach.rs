@@ -350,7 +350,7 @@ mod windows_processes {
 
 /// The full executable path: `comm` keeps a relative path a process was started with.
 #[cfg(target_os = "macos")]
-fn exe_path(pid: u32) -> Option<String> {
+pub(crate) fn exe_path(pid: u32) -> Option<String> {
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: the buffer holds `PROC_PIDPATHINFO_MAXSIZE` bytes, as the call requires.
     let n = unsafe { libc::proc_pidpath(i32::try_from(pid).ok()?, buf.as_mut_ptr().cast(), buf.len() as u32) };
@@ -358,7 +358,7 @@ fn exe_path(pid: u32) -> Option<String> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn exe_path(_pid: u32) -> Option<String> {
+pub(crate) fn exe_path(_pid: u32) -> Option<String> {
     None
 }
 
