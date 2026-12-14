@@ -22,8 +22,10 @@ const REQUEST_LINE = new RegExp(`^\\s*(?:(?:${METHODS.join("|")})\\s+\\S|https?:
 export function isDirectivePosition(lines: Iterable<string>, number: number): boolean {
   let script: string | null = null;
   let afterRequest = false;
+  let inBody = false;
+  let templateOpen = false;
   let candidate = false;
-  let closed = false;
+  let preScriptClosed = false;
   let line = 0;
   for (const text of lines) {
     if (++line === number) candidate = !script && !afterRequest;
@@ -31,6 +33,8 @@ export function isDirectivePosition(lines: Iterable<string>, number: number): bo
       if (script === "<") return false;
       script = null;
       afterRequest = false;
+      inBody = false;
+      templateOpen = false;
       continue;
     }
     const open: RegExpExecArray | null = script ? null : INLINE_SCRIPT.exec(text);
@@ -39,6 +43,7 @@ export function isDirectivePosition(lines: Iterable<string>, number: number): bo
     }
     const rest = open ? text.slice(open[0].length) : text;
     if (script) {
+      templateOpen = false;
       const end = scriptEnd(rest);
       if (end < 0) continue;
       if (script === "<") {
@@ -46,26 +51,40 @@ export function isDirectivePosition(lines: Iterable<string>, number: number): bo
         if (rest.slice(end).trim()) return false;
         if (afterRequest && (/(?:^|[^:])\/\//.test(before) || before.lastIndexOf("/*") > before.lastIndexOf("*/")))
           return false;
-        closed = true;
+        preScriptClosed = true;
       }
       script = null;
     } else {
-      if (closed && unmatchedClose(rest)) return false;
+      if (preScriptClosed) {
+        const literal = inBody && !/^\s*(?:[<>] |<>|>>)/.test(rest);
+        const pending = scanTemplate(rest, literal && templateOpen);
+        if (pending === undefined) return false;
+        templateOpen = literal && pending;
+      }
+      if (afterRequest && !text.trim()) inBody = true;
       if (REQUEST_LINE.test(text)) afterRequest = true;
     }
   }
   return candidate && script !== "<";
 }
 
-function unmatchedClose(line: string): boolean {
+/** Mirrors ide-http's scan_template. Only literal body lines can share an opener. */
+function scanTemplate(line: string, pending: boolean): boolean | undefined {
+  const comment = /^\s*(?:#|\/\/)/.test(line);
   let end = scriptEnd(line);
   while (end >= 0) {
     const before = line.slice(0, end - 2);
     line = line.slice(end);
     const suffix = line.trimStart();
-    if (!before.includes("{%") && (!before.trim() || !suffix || suffix.startsWith("//") || suffix.startsWith("/*")))
-      return true;
+    if (
+      !comment &&
+      !pending &&
+      !before.includes("{%") &&
+      (!before.trim() || !suffix || suffix.startsWith("//") || suffix.startsWith("/*"))
+    )
+      return undefined;
+    pending = false;
     end = scriptEnd(line);
   }
-  return false;
+  return pending || line.includes("{%");
 }
