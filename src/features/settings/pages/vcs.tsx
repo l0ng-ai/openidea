@@ -82,7 +82,12 @@ function mappingPath(root: string, key: string): string {
 function MappingsTable() {
   const project = useProject((s) => s.project);
   const root = project?.root ?? null;
-  const [{ excluded, added }, setMappings] = useSetting<VcsSettingsValid["mappings"]>("vcs.mappings", "project");
+  const [excluded, setExcluded] = useSetting<string[]>("vcs.mappings.excluded", "project");
+  const [added, setAdded] = useSetting<string[]>("vcs.mappings.added", "project");
+  const setMappings = (next: VcsSettingsValid["mappings"]) => {
+    setAdded(next.added);
+    setExcluded(next.excluded);
+  };
   const [detected, setDetected] = useState<string[] | null>(null);
   const [registered, setRegistered] = useState<{ root: string; kind: VcsKind }[]>([]);
   // Git roots that are Subversion working copies too, by mapping key.

@@ -29,7 +29,9 @@ Settings have two levels:
 - **Global** values apply to every project.
 - **Project** values apply to one project and override the global value.
 
-Pages that can hold project values show a **Global** / **This project** switch at the top. With **This project** selected, your changes are saved to `.openidea/settings.toml` in the project and override the global value. Commit that file if your team should share the values.
+Pages that can hold project values show a **Global** / **This project** switch at the top. With **This project** selected, OpenIDEA saves shared settings in `.openidea/settings.toml`. Commit that file to share it with your team.
+
+OpenIDEA saves personal choices such as the Git update method in `.openidea/settings.local.toml` and adds the file to `.openidea/.gitignore`. The page shows where the current value comes from. Choose **Use inherited value** and click **Apply** to remove your override. **Reset** discards pending changes on the page.
 
 Some settings are global only, such as the MCP server and HTTP proxy. Project files can never mark a project as trusted; trust decisions stay in your user data (see [Quickstart](/en/guide/quickstart#trust-the-project)).
 
@@ -62,7 +64,7 @@ Never synced: passwords and tokens, environment variables, arguments, commands a
 
 ## Settings files
 
-Settings are stored as TOML: the global values in `settings.toml` in the configuration directory, the project values in `<project>/.openidea/settings.toml`. You can edit them by hand. See the [settings reference](/en/reference/settings) for the file format and keys, and [Data directories](/en/reference/data-directories) for where the global file lives.
+Settings are stored as TOML: the global values in `settings.toml` in the configuration directory, the shared and personal project files in `<project>/.openidea/`. You can edit them by hand. See the [settings reference](/en/reference/settings) for the file format and keys, and [Data directories](/en/reference/data-directories) for where the global file lives.
 
 ## Related pages
 

@@ -57,8 +57,6 @@ describe("Directory Mappings with a Subversion working copy", () => {
 });
 
 describe("Directory Mappings for a folder with both .git and .svn", () => {
-  const staged = () =>
-    useSettingsDialog.getState().staged["project|vcs.mappings"]?.value as { excluded: string[] } | undefined;
   const saved = useSettingsDialog.getState();
   afterEach(() => useSettingsDialog.setState(saved));
 
@@ -82,7 +80,8 @@ describe("Directory Mappings for a folder with both .git and .svn", () => {
     fireEvent.click(vcs);
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Git", "Subversion"]);
     fireEvent.click(screen.getByRole("option", { name: "Subversion" }));
-    expect(staged()?.excluded).toEqual(["legacy"]);
+    expect(useSettingsDialog.getState().staged["project|vcs.mappings.excluded"]?.value).toEqual(["legacy"]);
+    expect(useSettingsDialog.getState().staged["project|vcs.mappings.added"]).toBeUndefined();
     // Still a mapped root, now Subversion's, and not removable from the list.
     expect(screen.queryByText("Unregistered roots")).toBeNull();
     expect(screen.getByRole("button", { name: "VCS of legacy" })).toHaveTextContent("Subversion");

@@ -2666,6 +2666,8 @@ export const commands = {
 	settingsImport: (path: string) => typedError<SettingsImport_Serialize, IdeError>(__TAURI_INVOKE("settings_import", { path })),
 	/**  The settings folders of the JetBrains IDEs installed for this user, to import from. */
 	settingsListJetbrainsIdes: () => typedError<InstalledIdeSettings[], IdeError>(__TAURI_INVOKE("settings_list_jetbrains_ides")),
+	/**  Personal project overrides and the values that removing them would restore. */
+	settingsPersonal: () => typedError<{ [key in string]: PersonalSetting }, IdeError>(__TAURI_INVOKE("settings_personal")),
 	/**
 	 *  Import Settings… with a JetBrains `settings.zip` or an IDE's settings folder: reads it; the
 	 *  frontend maps and applies it.
@@ -12649,6 +12651,8 @@ export type IndexedMarker = {
 	icon: string | null,
 };
 
+export type InheritedFrom = "default" | "global" | "shared";
+
 /**  Injection data. */
 export type Injection = {
 	range: Range,
@@ -15550,6 +15554,13 @@ export type PendingCommitApply = {
 export type PendingLimitRemoval = {
 	cpus: boolean,
 	memory: boolean,
+};
+
+/**  The value a personal project setting inherits when its local override is removed. */
+export type PersonalSetting = {
+	overridden: boolean,
+	inheritedFrom: InheritedFrom,
+	inherited: unknown,
 };
 
 /**  A PHP version and where it comes from. */

@@ -1,5 +1,5 @@
 //! User-facing settings. Layered: defaults → global `settings.toml` →
-//! project `.openidea/settings.toml`. Loading/merging lives in `ide-workspace`.
+//! shared project settings → personal project settings. Loading/merging lives in `ide-workspace`.
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -10,6 +10,24 @@ pub use crate::inspection_settings::*;
 pub use crate::proxy_settings::{ProxyKind, ProxyMode, ProxySettings};
 pub use crate::remote_settings::*;
 pub use crate::workflow_settings::*;
+
+/// The value a personal project setting inherits when its local override is removed.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalSetting {
+    pub overridden: bool,
+    pub inherited_from: InheritedFrom,
+    #[specta(type = specta_typescript::Unknown)]
+    pub inherited: serde_json::Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum InheritedFrom {
+    Default,
+    Global,
+    Shared,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]

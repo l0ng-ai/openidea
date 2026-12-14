@@ -6,6 +6,7 @@ import { commands, type Settings } from "@/platform/ipc";
 const settingsSet = vi.fn();
 const settingsGet = vi.fn();
 const settingsGetGlobal = vi.fn();
+const settingsPersonal = vi.fn();
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -17,6 +18,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       settingsSet: (...a: unknown[]) => settingsSet(...a),
       settingsGet: () => settingsGet(),
       settingsGetGlobal: () => settingsGetGlobal(),
+      settingsPersonal: () => settingsPersonal(),
     },
   };
 });
@@ -57,6 +59,7 @@ beforeEach(() => {
     current = setAt(current, key, JSON.parse(json));
     return { status: "ok", data: current };
   });
+  settingsPersonal.mockReset().mockResolvedValue({ status: "ok", data: {} });
   settingsGet.mockReset().mockImplementation(async () => current);
   settingsGetGlobal.mockReset().mockImplementation(async () => current);
   useProject.setState({ settings: current, project: null });
@@ -371,6 +374,55 @@ describe("Settings dialog", () => {
     expect(settingsSet).not.toHaveBeenCalled();
     expect(useSettingsDialog.getState().open).toBe(false);
     expect(useProject.getState().settings?.editor?.fontFamily).toBe("JetBrains Mono");
+  });
+
+  it("previews the inherited Git method, discards on Reset or Cancel and only removes it on Apply", async () => {
+    const key = "vcs.git.updateMethod";
+    current = setAt(current, key, "rebase");
+    settingsPersonal.mockResolvedValue({
+      status: "ok",
+      data: { [key]: { overridden: true, inheritedFrom: "shared", inherited: "merge" } },
+    });
+    settingsSet.mockImplementation(async () => {
+      current = setAt(current, key, "merge");
+      settingsPersonal.mockResolvedValue({
+        status: "ok",
+        data: { [key]: { overridden: false, inheritedFrom: "shared", inherited: "merge" } },
+      });
+      return { status: "ok", data: current };
+    });
+    useProject.setState({
+      settings: current,
+      project: { root: "/sample", name: "sample", settings: current } as never,
+    });
+    useSettingsDialog.setState({ scopes: {} });
+    const dialog = await openDialog("vcs.git");
+    expect(within(dialog).queryByText("Use inherited value")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "This project" }));
+    const inherit = () => fireEvent.click(screen.getByText("Use inherited value"));
+    const merge = () => screen.getByRole("radio", { name: "Merge" });
+    expect(await screen.findByText("Update method · Personal")).toBeInTheDocument();
+    expect(merge()).not.toBeChecked();
+    inherit();
+    expect(merge()).toBeChecked();
+    expect(screen.getByText("Update method · Shared project")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(merge()).not.toBeChecked();
+    inherit();
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    expect(merge()).not.toBeChecked();
+    inherit();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(settingsSet).not.toHaveBeenCalled();
+    act(() => openSettings("vcs.git"));
+    await screen.findByText("Use inherited value");
+    expect(merge()).not.toBeChecked();
+    inherit();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Apply" })));
+    expect(settingsSet.mock.calls).toEqual([["project", key, "null"]]);
+    expect(merge()).toBeChecked();
+    expect(screen.queryByText("Use inherited value")).toBeNull();
+    useSettingsDialog.setState({ scopes: {} });
   });
 
   it("keeps global and project font edits separate when switching scope", async () => {

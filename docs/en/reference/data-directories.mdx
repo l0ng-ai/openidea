@@ -47,7 +47,8 @@ To clear caches from inside the IDE, use **File › Invalidate Caches…**. The 
 
 Each project keeps its own files in `.openidea/` at the project root:
 
-- `settings.toml`: settings saved with **This project** selected.
+- `settings.toml` holds shared project settings.
+- `settings.local.toml` holds personal project settings. OpenIDEA adds it to `.openidea/.gitignore`.
 - `run.toml`: run configurations stored as project files, meant to be committed.
 - `run.local.toml`: run configurations kept to yourself. OpenIDEA adds it to `.openidea/.gitignore`.
 - `data-source-folders.toml`: Database data source folders, saved with the project.

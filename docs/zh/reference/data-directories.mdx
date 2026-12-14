@@ -47,7 +47,8 @@ OpenIDEA 的应用 id 是 `ai.l0ng.openidea`，下面所有目录都以它命名
 
 每个项目在根目录的 `.openidea/` 中保存自己的文件：
 
-- `settings.toml`：选中 **此项目** 时保存的设置。
+- `settings.toml` 保存项目的共享设置。
+- `settings.local.toml` 保存项目的个人设置，OpenIDEA 会把它加入 `.openidea/.gitignore`。
 - `run.toml`：作为项目文件保存的运行配置，适合提交到版本库。
 - `run.local.toml`：只给自己用的运行配置，OpenIDEA 会把它加入 `.openidea/.gitignore`。
 - `data-source-folders.toml`：随项目保存的数据库数据源文件夹。

@@ -21,6 +21,8 @@ export interface StagedChange {
   /** Literal map segments; dots inside plugin IDs and keys are data. */
   path?: string[];
   value: unknown;
+  /** Preview of the inherited value while a personal override is staged for removal. */
+  inherited?: unknown;
   /** Page that made the change (Reset discards per page). */
   page: string;
 }
@@ -122,7 +124,7 @@ export const useSettingsDialog = create<SettingsDialogState>(() => ({
   pagesLoading: false,
 }));
 
-const stageKey = (scope: Scope, key: string) => `${scope}|${key}`;
+export const stageKey = (scope: Scope, key: string) => `${scope}|${key}`;
 
 /** Legacy settings page ids redirected into their consolidated targets. */
 const PAGE_ALIASES: Record<string, string> = {
@@ -414,14 +416,15 @@ export function stageMapEntry(page: string, scope: Scope, key: string, path: str
  */
 export function stagedValue(s: Bases & Pick<SettingsDialogState, "staged">, scope: Scope, key: string): unknown {
   const changes = mergedChanges(s);
+  const preview = (c: StagedChange) => ("inherited" in c ? c.inherited : c.value);
   const hit = changes.find((c) => c.scope === scope && c.key === key);
-  if (hit) return hit.value;
+  if (hit) return preview(hit);
   const related = changes.filter((c) => c.scope === scope && (isInside(key, c.key) || isInside(c.key, key)));
   let value = getAt(baseFor(s, scope), key);
   for (const c of related.sort((a, b) => a.key.length - b.key.length)) {
     value = isInside(key, c.key)
-      ? (getAt(c.value, key.slice(c.key.length + 1)) ?? undefined)
-      : putAt(value, c.key.slice(key.length + 1), c.value);
+      ? (getAt(preview(c), key.slice(c.key.length + 1)) ?? undefined)
+      : putAt(value, c.key.slice(key.length + 1), preview(c));
   }
   return value;
 }
@@ -447,6 +450,18 @@ export function stage(page: string, scope: Scope, key: string, value: unknown) {
     // Back to the scope's current value: nothing to write.
     if (deepEqual(next ?? undefined, getAt(baseFor(s, scope), key))) delete staged[id];
     else staged[id] = { scope, key, value: next, page };
+    return { staged, error: null };
+  });
+}
+
+/** Show the layer below now, but only remove the override on Apply. */
+export function togglePersonalReset(page: string, key: string, inherited: unknown) {
+  const id = stageKey("project", key);
+  useSettingsDialog.setState((s) => {
+    const staged = { ...s.staged };
+    const pending = staged[id];
+    if (pending && "inherited" in pending) delete staged[id];
+    else staged[id] = { page, key, scope: "project", value: null, inherited };
     return { staged, error: null };
   });
 }
@@ -487,7 +502,7 @@ export function resetPage(page: string) {
 /** Writes to perform, global layer first so a project value still wins afterwards. */
 export function pendingChanges(s: Bases & Pick<SettingsDialogState, "staged">): StagedChange[] {
   return mergedChanges(s)
-    .filter((c) => !deepEqual(c.value ?? undefined, getAt(baseFor(s, c.scope), c.key)))
+    .filter((c) => "inherited" in c || !deepEqual(c.value ?? undefined, getAt(baseFor(s, c.scope), c.key)))
     .sort((a, b) => (a.scope === b.scope ? a.key.localeCompare(b.key) : a.scope === "global" ? -1 : 1));
 }
 

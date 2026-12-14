@@ -1,6 +1,6 @@
 use crate::{Host, OpenedProject, Project};
 use ide_command::command;
-use ide_core::settings::Settings;
+use ide_core::settings::{PersonalSetting, Settings};
 use ide_core::{IdeEvent, IdeResult, RequestId, TaskId};
 use ide_workspace::settings::SettingsScope;
 use serde::{Deserialize, Serialize};
@@ -44,13 +44,14 @@ impl From<OpenedProject> for LightEditInfo {
     }
 }
 
-/// The name File › Rename Project… stored in the settings of the project at `root`, read from its
-/// own settings file alone (no merge or validation: this runs for window titles).
+/// A workspace member's display name, without merging global settings for window titles.
 fn own_name(root: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(ide_core::project_dir::path(root, "settings.toml")).ok()?;
-    let value: toml::Value = toml::from_str(&text).ok()?;
-    let name = value.get("general")?.get("projectName")?.as_str()?.trim();
-    (!name.is_empty()).then(|| name.to_owned())
+    let name = ["settings.local.toml", "settings.toml"].into_iter().find_map(|file| {
+        let text = std::fs::read_to_string(ide_core::project_dir::path(root, file)).ok()?;
+        let value: toml::Value = toml::from_str(&text).ok()?;
+        Some(value.get("general")?.get("projectName")?.as_str()?.trim().to_owned())
+    })?;
+    (!name.is_empty()).then_some(name)
 }
 
 pub fn info(project: &Project) -> ProjectInfo {
@@ -133,6 +134,13 @@ pub fn settings_get(host: &Host, window: &str) -> Settings {
 #[command(trust = always)]
 pub fn settings_get_global(host: &Host) -> Settings {
     host.with_settings_sync_password(host.with_proxy_password(host.global_settings.effective()))
+}
+
+/// Personal project overrides and the values that removing them would restore.
+#[command(trust = always)]
+pub async fn settings_personal(host: &Arc<Host>, window: &str) -> IdeResult<BTreeMap<String, PersonalSetting>> {
+    let project = host.project(window)?;
+    host.blocking(move || Ok(project.settings.personal_settings())).await
 }
 
 /// Read the same host-wide value for the close dialog and the idle timer: another project's
@@ -796,6 +804,7 @@ ide_command::domain!(
     remote_idle_timeout_minutes,
     settings_get,
     settings_get_global,
+    settings_personal,
     settings_removed_theme,
     settings_set,
     workspace_attach,

@@ -7,8 +7,10 @@
  * fallback for the browser build and tests.
  */
 import { PhoneStack } from "@/ui/PhoneStack";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
+import type { PersonalSetting } from "@/bindings";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { useFormFactor } from "@/platform/formFactor";
@@ -56,6 +58,8 @@ import {
   closeSettings,
   pendingChanges,
   resetPage,
+  stageKey,
+  togglePersonalReset,
   selectNextPage,
   selectPage,
   selectPreviousPage,
@@ -139,6 +143,81 @@ function ScopeSwitch({ pageId, scope }: { pageId: string; scope: Scope }) {
         </button>
       ))}
     </div>
+  );
+}
+
+const personalRows: Record<string, Record<string, string>> = {
+  "vcs.git": { "vcs.git.updateMethod": "Update method" },
+  "vcs.mappings": { "vcs.mappings.excluded": "Excluded repositories" },
+  "build.maven": {
+    "languages.java.maven.linkedProjects": "Linked Maven projects",
+    "languages.java.maven.unlinkedProjects": "Unlinked Maven projects",
+  },
+  "build.gradle": { "languages.java.gradle.linkedProjects": "Linked Gradle projects" },
+};
+
+function ProjectNote({ pageId }: { pageId: string }) {
+  const rows = personalRows[pageId];
+  const root = useProject((s) => s.project?.root);
+  const base = useSettingsDialog((s) => s.base);
+  const staged = useSettingsDialog((s) => s.staged);
+  const [personal, setPersonal] = useState<Record<string, PersonalSetting>>({});
+  useEffect(() => {
+    if (!rows || !isTauri()) return;
+    let live = true;
+    void call(commands.settingsPersonal()).then(
+      (result) => live && setPersonal(result),
+      () => live && setPersonal({}),
+    );
+    return () => {
+      live = false;
+    };
+  }, [base, root, rows]);
+  if (!rows || !Object.keys(personal).length) {
+    if (pageId === "vcs.mappings") return null;
+    return (
+      <div className={styles.scopeNote}>
+        <Icon name="info" size={14} />
+        <T>Saved to .openidea/settings.toml in this project; overrides the global value.</T>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className={styles.scopeNote}>
+        <Icon name="info" size={14} />
+        <span>
+          <T>
+            Personal settings go to .openidea/settings.local.toml. Other project settings go to .openidea/settings.toml.
+          </T>
+        </span>
+      </div>
+      {Object.entries(rows).map(([key, label]) => {
+        const info = personal[key];
+        if (!info) return null;
+        const pending = staged[stageKey("project", key)];
+        const local = pending ? pending.value !== null : info.overridden;
+        const source = local
+          ? "Personal"
+          : { shared: "Shared project", global: "Global", default: "Default" }[info.inheritedFrom];
+        return (
+          <div key={key} className={styles.personalRow}>
+            <span>
+              <T>{label}</T> · <T>{source}</T>
+            </span>
+            {info.overridden && (
+              <button
+                type="button"
+                className={styles.reset}
+                onClick={() => togglePersonalReset(pageId, key, info.inherited)}
+              >
+                <T>{local ? "Use inherited value" : "Undo"}</T>
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </>
   );
 }
 
@@ -232,11 +311,8 @@ function PageHost({
                 />
               </span>
             </div>
-            {scope === "project" && (
-              <div className={styles.scopeNote}>
-                <Icon name="info" size={14} />
-                <T>Saved to .openidea/settings.toml in this project; overrides the global value.</T>
-              </div>
+            {(scope === "project" || (hasProject && !newProjects && pageId === "vcs.mappings")) && (
+              <ProjectNote pageId={pageId} />
             )}
             {globalNote && (
               <div className={styles.scopeNote}>

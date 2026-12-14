@@ -1,4 +1,4 @@
-use ide_core::settings::Settings;
+use ide_core::settings::{InheritedFrom, PersonalSetting, Settings};
 use ide_core::{IdeError, IdeResult, project_dir};
 use parking_lot::RwLock;
 use serde_json::Value as Json;
@@ -42,13 +42,29 @@ pub fn initialize_global_locale(config_dir: &Path, system_language: impl FnOnce(
     }
 }
 
-/// Layered settings: defaults → `<app-config>/settings.toml` → `<project>/.openidea/settings.toml`.
+/// Layered settings: defaults → global → shared project → personal project.
 /// Writes go through `toml_edit` so user comments survive.
 ///
 /// TOML keys use the camelCase names of the serde [`Settings`] struct, e.g.
 /// `[editor]` / `fontSize = 14`. A layer that fails to parse or holds values of
 /// the wrong type is logged and ignored as a whole.
 const PROJECT_FILE: &str = "settings.toml";
+const LOCAL_FILE: &str = "settings.local.toml";
+
+/// These keys go to the personal file on project writes. Both project files can
+/// supply them, including shared settings written before the split.
+const PERSONAL: &[&str] = &[
+    "vcs.git.updateMethod",
+    "vcs.mappings.excluded",
+    "languages.java.maven.unlinkedProjects",
+    "languages.java.maven.linkedProjects",
+    // An empty list is how Gradle records unlinking all builds.
+    "languages.java.gradle.linkedProjects",
+];
+
+fn project_files(shared: &Path) -> [PathBuf; 2] {
+    [shared.to_owned(), shared.with_file_name(LOCAL_FILE)]
+}
 
 pub struct SettingsStore {
     global_file: PathBuf,
@@ -61,6 +77,22 @@ pub struct SettingsStore {
 pub enum SettingsScope {
     Global,
     Project,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layer {
+    Global,
+    Shared,
+    Personal,
+}
+
+impl Layer {
+    fn scope(self) -> SettingsScope {
+        match self {
+            Self::Global => SettingsScope::Global,
+            Self::Shared | Self::Personal => SettingsScope::Project,
+        }
+    }
 }
 
 /// Settings a project's own file can't hold: the IDE's MCP server, imported color schemes, and
@@ -284,14 +316,16 @@ fn user_layer(file: &Path, text: Option<&str>) -> UserLayer {
 /// The effective settings of the project whose settings file is `project_file` (none: the user's
 /// alone), merged onto `user`.
 fn project_settings(user: std::borrow::Cow<'_, UserLayer>, project_file: Option<&Path>) -> Settings {
-    let below = &user.0;
-    let layer = project_file.and_then(|file| Some((file, read_layer(file)?)));
-    let merged = layer.and_then(|(file, mut layer)| {
+    let mut merged: Option<(Json, Settings)> = None;
+    for file in project_file.into_iter().flat_map(project_files) {
+        let Some(mut layer) = read_layer(&file) else { continue };
+        let below = merged.as_ref().map_or(&user.0, |(json, _)| json);
         restrict_layer(SettingsScope::Project, below, &mut layer);
-        merged_onto(below, layer)
-            .inspect_err(|e| tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display()))
-            .ok()
-    });
+        match merged_onto(below, layer) {
+            Ok(next) => merged = Some(next),
+            Err(e) => tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display()),
+        }
+    }
     let mut settings = match (merged, user) {
         (Some((_, settings)), _) => settings,
         (None, std::borrow::Cow::Owned((_, Some(settings)))) => settings,
@@ -421,6 +455,55 @@ fn set_in_document(doc: &mut DocumentMut, segments: &[&str], value: Option<toml_
     }
 }
 
+struct SettingEdit<'a> {
+    layer: Layer,
+    path: Vec<&'a str>,
+    value: &'a Json,
+}
+
+/// A caller can set a table such as `vcs.mappings` in one operation. Split it
+/// along personal key boundaries and leave unrelated tables and map keys intact.
+fn project_edits<'a>(path: Vec<&'a str>, value: &'a Json, edits: &mut Vec<SettingEdit<'a>>) {
+    let key = path.join(".");
+    let prefix = format!("{key}.");
+    if PERSONAL.iter().any(|personal| personal.starts_with(&prefix)) {
+        if value.is_null() || value.as_object().is_some_and(|table| table.is_empty()) {
+            // Reset the whole group, including overrides, without creating an empty local file.
+            edits.push(SettingEdit { layer: Layer::Personal, path: path.clone(), value: &Json::Null });
+        } else if let Some(table) = value.as_object() {
+            for (child, value) in table {
+                let mut sub = path.clone();
+                sub.push(child);
+                project_edits(sub, value, edits);
+            }
+            return;
+        }
+    }
+    let layer = if PERSONAL.contains(&key.as_str()) { Layer::Personal } else { Layer::Shared };
+    edits.push(SettingEdit { layer, path, value });
+}
+
+struct SettingsWrite {
+    file: PathBuf,
+    original: Option<String>,
+    text: String,
+}
+
+impl SettingsWrite {
+    fn restore(&self) -> IdeResult<()> {
+        // Don't undo an intervening edit from outside this store.
+        if std::fs::read_to_string(&self.file)? == self.text {
+            match &self.original {
+                Some(text) => {
+                    ide_vfs::write_atomic(&self.file, text.as_bytes())?;
+                }
+                None => std::fs::remove_file(&self.file)?,
+            }
+        }
+        Ok(())
+    }
+}
+
 impl SettingsStore {
     pub fn load(config_dir: &Path, project_root: Option<&Path>) -> Self {
         let store = Self {
@@ -444,11 +527,13 @@ impl SettingsStore {
         }
     }
 
-    fn layers(&self) -> Vec<(SettingsScope, PathBuf)> {
-        [SettingsScope::Global, SettingsScope::Project]
-            .into_iter()
-            .filter_map(|scope| Some((scope, self.file(scope)?.to_path_buf())))
-            .collect()
+    fn layers(&self) -> Vec<(Layer, PathBuf)> {
+        let mut layers = vec![(Layer::Global, self.global_file.clone())];
+        if let Some(shared) = &self.project_file {
+            let [shared, local] = project_files(shared);
+            layers.extend([(Layer::Shared, shared), (Layer::Personal, local)]);
+        }
+        layers
     }
 
     /// The removed built-in theme id (`REMOVED_THEMES`) a settings file still names, if any.
@@ -478,18 +563,52 @@ impl SettingsStore {
         read(&self.effective.read())
     }
 
-    /// Settings defined in `scope`'s file alone (without merging the other layer).
+    /// Settings defined in this scope alone. The project scope includes both files.
     pub fn layer(&self, scope: SettingsScope) -> Settings {
         let mut merged = defaults_json();
-        if let Some(file) = self.file(scope)
-            && let Some(mut layer) = read_layer(file)
-        {
+        for (_, file) in self.layers().into_iter().filter(|(layer, _)| layer.scope() == scope) {
+            let Some(mut layer) = read_layer(&file) else { continue };
             restrict_layer(scope, &merged, &mut layer);
             if let Err(e) = try_merge(&mut merged, layer) {
                 tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display());
             }
         }
         serde_json::from_value(merged).unwrap_or_default()
+    }
+
+    /// Track explicit entries even when they equal the value below. Only the Settings
+    /// window requests this, so opening projects doesn't pay for provenance.
+    pub fn personal_settings(&self) -> BTreeMap<String, PersonalSetting> {
+        let mut merged = defaults_json();
+        let mut result = BTreeMap::new();
+        for &key in PERSONAL {
+            let inherited = key.split('.').fold(&merged, |v, k| &v[k]).clone();
+            result.insert(
+                key.to_owned(),
+                PersonalSetting { overridden: false, inherited_from: InheritedFrom::Default, inherited },
+            );
+        }
+        for (source, file) in self.layers() {
+            let Some(mut layer) = read_layer(&file) else { continue };
+            restrict_layer(source.scope(), &merged, &mut layer);
+            if try_merge(&mut merged, layer.clone()).is_err() {
+                continue;
+            }
+            for (key, setting) in &mut result {
+                if let Some(value) = key.split('.').try_fold(&layer, |v, k| v.get(k)) {
+                    setting.inherited_from = match source {
+                        Layer::Global => InheritedFrom::Global,
+                        Layer::Shared => InheritedFrom::Shared,
+                        Layer::Personal => {
+                            setting.overridden = true;
+                            continue;
+                        }
+                    };
+                    setting.inherited = value.clone();
+                }
+            }
+        }
+        result
     }
 
     /// Sets one dotted key, e.g. `editor.fontSize`, to a JSON value in `scope`.
@@ -521,7 +640,7 @@ impl SettingsStore {
         segments: &[&str],
         value: serde_json::Value,
     ) -> IdeResult<Settings> {
-        let file = self.file(scope).ok_or_else(|| IdeError::invalid("no project is open"))?.to_path_buf();
+        let base = self.file(scope).ok_or_else(|| IdeError::invalid("no project is open"))?;
         if segments.iter().any(|s| s.is_empty()) {
             return Err(IdeError::invalid(format!("invalid settings key {key:?}")));
         }
@@ -540,36 +659,65 @@ impl SettingsStore {
             }
         }
 
-        let text = match std::fs::read_to_string(&file) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e.into()),
-        };
-        let mut doc: DocumentMut = text
-            .parse()
-            .map_err(|e| IdeError::invalid(format!("{} is not valid TOML; fix it first: {e}", file.display())))?;
-        let new_value = if value.is_null() { None } else { Some(json_to_toml(&value)?) };
-        set_in_document(&mut doc, segments, new_value, map_entry);
-        let new_text = doc.to_string();
+        let mut edits = Vec::new();
+        if scope == SettingsScope::Project {
+            project_edits(segments.to_vec(), &value, &mut edits);
+        } else {
+            edits.push(SettingEdit { layer: Layer::Global, path: segments.to_vec(), value: &value });
+        }
 
-        // Validate the resulting stack before touching the disk.
-        let mut merged = defaults_json();
-        for (layer_scope, layer_file) in self.layers() {
-            let is_target = layer_scope == scope;
-            let layer = if is_target { parse_layer(&new_text).ok() } else { read_layer(&layer_file) };
-            let Some(mut layer) = layer else { continue };
-            restrict_layer(layer_scope, &merged, &mut layer);
-            if let Err(e) = try_merge(&mut merged, layer)
-                && is_target
-            {
-                return Err(IdeError::invalid(format!("invalid value for {key}: {e}")));
+        // Validate both destinations against the layers below before writing either file.
+        let mut writes = Vec::new();
+        let mut merged = defaults;
+        for (source, file) in self.layers() {
+            let mut changes = edits.iter().filter(|edit| edit.layer == source).peekable();
+            if changes.peek().is_none() {
+                if let Some(mut layer) = read_layer(&file) {
+                    restrict_layer(source.scope(), &merged, &mut layer);
+                    let _ = try_merge(&mut merged, layer);
+                }
+                continue;
+            }
+            let original = match std::fs::read_to_string(&file) {
+                Ok(t) => Some(t),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            let text = original.as_deref().unwrap_or_default();
+            let mut doc: DocumentMut = text
+                .parse()
+                .map_err(|e| IdeError::invalid(format!("{} is not valid TOML; fix it first: {e}", file.display())))?;
+            for SettingEdit { path, value, .. } in changes {
+                let new_value = if value.is_null() { None } else { Some(json_to_toml(value)?) };
+                set_in_document(&mut doc, path, new_value, map_entry);
+            }
+            let new_text = doc.to_string();
+            let mut layer = parse_layer(&new_text).map_err(IdeError::invalid)?;
+            restrict_layer(source.scope(), &merged, &mut layer);
+            try_merge(&mut merged, layer).map_err(|e| IdeError::invalid(format!("invalid value for {key}: {e}")))?;
+            if new_text != text {
+                writes.push(SettingsWrite { file, original, text: new_text });
             }
         }
-
-        if let Some(dir) = file.parent() {
+        if let Some(dir) = base.parent()
+            && !writes.is_empty()
+        {
             std::fs::create_dir_all(dir)?;
+            if writes.iter().any(|write| write.file != base) {
+                project_dir::ensure_ignored(dir, &["/settings.local.toml"])?;
+            }
         }
-        ide_vfs::write_atomic(&file, new_text.as_bytes())?;
+        for (i, write) in writes.iter().enumerate() {
+            if let Err(error) = ide_vfs::write_atomic(&write.file, write.text.as_bytes()) {
+                for previous in &writes[..i] {
+                    if let Err(e) = previous.restore() {
+                        tracing::warn!("could not restore {}: {e}", previous.file.display());
+                    }
+                }
+                self.reload();
+                return Err(error);
+            }
+        }
         Ok(self.reload())
     }
 

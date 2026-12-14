@@ -29,7 +29,9 @@ description: "打开和搜索设置窗口，区分全局值与项目值，以及
 - **全局** 值对所有项目生效。
 - **项目** 值只对某个项目生效，并覆盖全局值。
 
-支持项目值的页面顶部有 **全局** / **此项目** 切换。选中 **此项目** 时，修改会保存到项目中的 `.openidea/settings.toml`，并覆盖全局值。如果希望团队共享这些值，把该文件提交到版本库即可。
+支持项目值的页面顶部有 **全局** / **此项目** 切换。选中 **此项目** 时，OpenIDEA 会把共享设置保存到 `.openidea/settings.toml`。提交该文件即可与团队共享。
+
+Git 更新方式等个人设置会自动保存到 `.openidea/settings.local.toml`，OpenIDEA 会把该文件加入 `.openidea/.gitignore`。页面会显示当前值的来源。选择 **使用继承的值** 并点击 **应用** 可移除个人覆盖值。**重置** 会丢弃当前页尚未应用的修改。
 
 有些设置只能全局配置，例如 MCP 服务器和 HTTP 代理。项目文件永远不能把项目标记为受信任，信任决定只保存在你的用户数据中（参见[快速上手](/zh/guide/quickstart)）。
 
@@ -62,7 +64,7 @@ description: "打开和搜索设置窗口，区分全局值与项目值，以及
 
 ## 设置文件
 
-设置以 TOML 格式保存：全局值在配置目录的 `settings.toml` 中，项目值在 `<项目>/.openidea/settings.toml` 中，都可以手动编辑。文件格式和配置键参见[设置项](/zh/reference/settings)，全局文件的位置参见[数据目录与日志](/zh/reference/data-directories)。
+设置以 TOML 格式保存：全局值在配置目录的 `settings.toml` 中，项目共享设置和个人设置在 `<项目>/.openidea/` 目录中，都可以手动编辑。文件格式和配置键参见[设置项](/zh/reference/settings)，全局文件的位置参见[数据目录与日志](/zh/reference/data-directories)。
 
 ## 相关页面
 

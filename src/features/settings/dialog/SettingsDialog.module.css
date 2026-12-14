@@ -190,6 +190,7 @@
   background: var(--bg-active);
   color: var(--fg-strong);
 }
+.personalRow,
 .scopeNote {
   display: flex;
   align-items: center;
@@ -197,6 +198,13 @@
   margin: 0 16px 6px;
   color: var(--fg-subtle);
   font-size: var(--fs-small);
+}
+.personalRow {
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+.scopeNote span {
+  overflow-wrap: anywhere;
 }
 .pageBody {
   flex: 1;

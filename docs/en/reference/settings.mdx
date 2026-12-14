@@ -7,18 +7,21 @@ Most settings are easiest to change in the Settings window (see [Settings](/en/g
 
 ## Files and layers
 
-Settings are combined from three layers, each overriding the one before:
+OpenIDEA reads four layers in order. Later values take precedence.
 
 1. Built-in defaults.
 2. The global file, `settings.toml` in the configuration directory:
    - macOS: `~/Library/Application Support/ai.l0ng.openidea/settings.toml`
    - Windows: `%APPDATA%\ai.l0ng.openidea\settings.toml`
    - Linux: `~/.config/ai.l0ng.openidea/settings.toml`
-3. The project file, `<project>/.openidea/settings.toml`, written when you save a page with **This project** selected.
+3. The shared project file, `<project>/.openidea/settings.toml`.
+4. The personal project file, `<project>/.openidea/settings.local.toml`.
 
-A file holds only the values that differ from the layer below. Tables merge key by key; a value or array in a higher layer replaces the lower one entirely (for example, setting `files.exclude` in a project replaces the global list).
+With **This project** selected, OpenIDEA writes the Git update method (`vcs.git.updateMethod`), excluded repositories (`vcs.mappings.excluded`), Maven links and exclusions (`languages.java.maven.linkedProjects` and `unlinkedProjects`) and Gradle links (`languages.java.gradle.linkedProjects`) to the personal file. Existing values in the shared file still apply until you override them. An empty Gradle list unlinks all builds.
 
-Some settings are ignored in the project file: `mcpServer`, imported color schemes (`editor.customSchemes`) and `agents.newTaskApprovals` are global only. Project trust is never read from settings.
+Tables merge key by key. A value or array in a higher layer replaces the lower one entirely (for example, setting `files.exclude` in a project replaces the global list).
+
+Both project files follow the same restrictions. `mcpServer`, imported color schemes (`editor.customSchemes`) and `agents.newTaskApprovals` are global only. Project trust is never read from settings.
 
 A project file can't loosen what coding agents may do: `agentSecurity.allowedCommands` and `agents.defaults` are global only, and `agentSecurity.blockedCommands` in a project adds to the global list rather than replacing it. An MCP server in the project's `agents.mcpServers` stays off until you turn it on in **Settings › Agents › MCP › External Servers**, and again after its definition changes.
 

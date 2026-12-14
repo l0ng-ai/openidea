@@ -7,18 +7,21 @@ description: "OpenIDEA 的设置保存在哪里、全局文件与项目文件如
 
 ## 文件与层级
 
-设置由三层合并而成，后一层覆盖前一层：
+设置由四层合并而成，后一层覆盖前一层。
 
 1. 内置默认值。
 2. 全局文件，即配置目录中的 `settings.toml`：
    - macOS：`~/Library/Application Support/ai.l0ng.openidea/settings.toml`
    - Windows：`%APPDATA%\ai.l0ng.openidea\settings.toml`
    - Linux：`~/.config/ai.l0ng.openidea/settings.toml`
-3. 项目文件 `<项目>/.openidea/settings.toml`，在设置页选中 **此项目** 并保存时写入。
+3. 项目共享文件 `<项目>/.openidea/settings.toml`。
+4. 项目个人文件 `<项目>/.openidea/settings.local.toml`。
 
-每个文件只保存与下层不同的值。表（table）按键逐个合并；而单个值或数组会整个替换下层的值（例如在项目中设置 `files.exclude`，会替换全局的整个列表）。
+选中 **此项目** 后，OpenIDEA 会把 Git 更新方式（`vcs.git.updateMethod`）、排除的仓库（`vcs.mappings.excluded`）、Maven 项目的关联和取消关联（`languages.java.maven.linkedProjects` 和 `unlinkedProjects`）以及 Gradle 项目的关联（`languages.java.gradle.linkedProjects`）写入个人文件。共享文件中的旧值仍然有效，直到被个人设置覆盖。空的 Gradle 列表表示取消关联所有构建。
 
-有些设置在项目文件中会被忽略：`mcpServer`、导入的配色方案（`editor.customSchemes`）和 `agents.newTaskApprovals` 只能全局配置。项目信任状态永远不会从设置文件中读取。
+表（table）按键逐个合并。单个值或数组会整个替换下层的值（例如在项目中设置 `files.exclude`，会替换全局的整个列表）。
+
+两个项目文件遵循相同的限制。`mcpServer`、导入的配色方案（`editor.customSchemes`）和 `agents.newTaskApprovals` 只能全局配置。项目信任状态永远不会从设置文件中读取。
 
 项目文件不能放宽编码智能体的权限：`agentSecurity.allowedCommands` 和 `agents.defaults` 只能全局配置；项目中的 `agentSecurity.blockedCommands` 会追加到全局列表中，而不是替换它。项目 `agents.mcpServers` 中的 MCP 服务器会保持关闭，直到你在 **设置 › 智能体 › MCP › 外部服务器** 中将其开启；服务器定义改变后也需要重新开启。
 
