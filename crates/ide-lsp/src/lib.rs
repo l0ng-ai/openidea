@@ -2671,8 +2671,13 @@ impl LspManager {
     pub async fn goto_with(&self, doc: DocId, pos: Pos, kind: GotoKind, restore: bool) -> IdeResult<Vec<Location>> {
         if matches!(kind, GotoKind::Definition) {
             let snap = self.snapshot(doc)?;
-            if let Some(found) =
-                unity::guid_navigation(&self.project_root, &snap.path, snap.text.as_str(), snap.text.byte_offset(pos))
+            if let Some(found) = unity::guid_navigation(
+                self.project_root.clone(),
+                &snap.path,
+                snap.text.as_str(),
+                snap.text.byte_offset(pos),
+            )
+            .await
             {
                 return Ok(vec![found]);
             }

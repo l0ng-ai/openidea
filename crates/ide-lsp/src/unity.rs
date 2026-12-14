@@ -51,13 +51,13 @@ pub(crate) fn asset_for_guid(root: &Path, guid: &str) -> Option<PathBuf> {
 }
 
 /// The go-to-definition answer for a `GUID:` string in an `.asmdef` / `.asmref`.
-pub(crate) fn guid_navigation(root: &Path, path: &Path, text: &str, offset: usize) -> Option<Location> {
+pub(crate) async fn guid_navigation(root: PathBuf, path: &Path, text: &str, offset: usize) -> Option<Location> {
     if !is_assembly_file(path) {
         return None;
     }
 
-    let guid = guid_at(text, offset)?;
-    let asset = asset_for_guid(root, guid)?;
+    let guid = guid_at(text, offset)?.to_owned();
+    let asset = tokio::task::spawn_blocking(move || asset_for_guid(&root, &guid)).await.ok().flatten()?;
     Some(Location { path: asset.into(), range: Range::default(), uri: None })
 }
 
@@ -92,8 +92,8 @@ mod tests {
         assert_eq!(guid_at(text, start + 6), None);
     }
 
-    #[test]
-    fn resolves_a_guid_to_its_asset() {
+    #[tokio::test]
+    async fn resolves_a_guid_to_its_asset() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let asset = root.join("Assets/Core/Game.asmdef");
@@ -106,17 +106,19 @@ mod tests {
 
         let text = format!(r#"{{"references": ["GUID:{GUID}"]}}"#);
         let offset = text.find("GUID:").unwrap() + 5;
-        let location = guid_navigation(root, &asset, &text, offset).unwrap();
+        let location = guid_navigation(root.to_path_buf(), &asset, &text, offset).await.unwrap();
         assert_eq!(location.path, asset);
     }
 
-    #[test]
-    fn ignores_files_that_are_not_assembly_definitions() {
+    #[tokio::test]
+    async fn ignores_files_that_are_not_assembly_definitions() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let path = root.join("Assets/ProjectSettings.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "").unwrap();
-        assert!(guid_navigation(root, &path, r#"GUID:0123456789abcdef0123456789abcdef"#, 7).is_none());
+        assert!(
+            guid_navigation(root.to_path_buf(), &path, r#"GUID:0123456789abcdef0123456789abcdef"#, 7).await.is_none()
+        );
     }
 }
