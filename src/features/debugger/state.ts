@@ -61,7 +61,7 @@ import {
 import { missingAdapter } from "./missingAdapter";
 import { startFailureMessage } from "./startFailure";
 import { evaluateWithImports, forgetImports } from "./classImports";
-import { JAVA_ADAPTER } from "./java";
+import { JAVA_ADAPTER, JAVA_ANALYZER_ADAPTER, KOTLIN_ADAPTER } from "./java";
 import { listensAgain, reconnects, remoteWaitingNote } from "./remote";
 import { isTracing, markTraceStop } from "./streams/streamStore";
 
@@ -507,14 +507,15 @@ function replaceFinished(name: string, configId?: string, defer = false): Replac
  * An attach to `process` this soon after a session on it ended may be to such a JVM.
  */
 const RELISTEN_MS = 3000;
-/** The JVM debuggers, whose test workers reconnect to the same run (`DebugToolWindow`'s `JVM_ADAPTERS`). */
-const JDWP_ADAPTERS = new Set(["java-debug", "kotlin-debug-adapter", "kotlin-lsp"]);
+const JDWP_ADAPTERS = new Set([JAVA_ADAPTER, JAVA_ANALYZER_ADAPTER, KOTLIN_ADAPTER, "kotlin-lsp"]);
 export function justDetached(process: RunId | null | undefined, adapter?: string): boolean {
   if (process == null) return false;
   if (adapter && !JDWP_ADAPTERS.has(adapter)) return false;
   const now = Date.now();
   return Object.values(useDebug.getState().sessions).some(
-    (s) => s.process === process && s.status === "terminated" && s.endedAt != null && now - s.endedAt < RELISTEN_MS,
+    (s) =>
+      s.process === process &&
+      (s.status === "stopping" || (s.status === "terminated" && s.endedAt != null && now - s.endedAt < RELISTEN_MS)),
   );
 }
 
@@ -1109,9 +1110,10 @@ export async function startSession(
     void syncSpecial();
     return id;
   } catch (e) {
+    const detached = afterDetach || justDetached(options.process, launch.adapter);
     takeReplacement(replaced);
-    settleStart(null, afterDetach);
-    if (afterDetach) {
+    settleStart(null, detached);
+    if (detached) {
       // The JVM that announced the port ended as its previous debugger detached.
       console.info("Debugger not attached: the JVM is gone", { name: launch.name, error: e });
       const { sessions, active } = useDebug.getState();
@@ -1416,7 +1418,7 @@ async function openFrameSource(
   if (useDebug.getState().sessions[id]?.sourceError) patch(id, { sourceError: null });
   if (!frame.path || frame.missingSource) return;
   const selection = { line: frame.line, col: frame.column };
-  if (frame.decompiled) {
+  if (frame.decompiled || frame.adapterSource) {
     await openCodeLocation(frame.path, selection, { focus, scroll });
     return;
   }

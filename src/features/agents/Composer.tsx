@@ -69,6 +69,7 @@ import {
   badgeKind,
   type MenuItem,
   firstSelectable,
+  HighlightedText,
   listNavigate,
   fileIconName,
   registerDropTarget,
@@ -127,6 +128,14 @@ import { age, branchLabel } from "./model";
 import { ImagePreview } from "./ImagePreview";
 import { imageSrc } from "./imageActions";
 import { useAgentSettings } from "@/platform/agentSettings";
+import {
+  optimizerAgent,
+  readOnlyChoice,
+  registerOptimizer,
+  useLastOptimization,
+  useOptimizing,
+  type OptimizationTarget,
+} from "./optimizePrompt";
 import styles from "./Composer.module.css";
 import { isImeKey } from "@/platform/ime";
 import { ipcPath } from "@/platform/paths";
@@ -245,6 +254,8 @@ export interface ComposerProps {
   history: readonly string[];
   /** Settings; Shift+Tab cycles the mode one. */
   config: readonly AgentConfigOption[];
+  /** The exact agent and picker settings shown in a single-recipient composer. */
+  optimization?: OptimizationTarget;
   onConfig?: (option: string, value: string) => void;
   /** `now`: send even while the agent works, into its turn (by default ⌘↵). */
   onSubmit: (now: boolean) => void;
@@ -309,36 +320,6 @@ export function sendKeyAction(
     other = e.shiftKey;
   }
   return (whileRunning === "steer") !== other ? "now" : "queue";
-}
-
-/** Highlights the matched characters of `text` (`indices` counted from `offset`). */
-function Matched({ text, indices, offset = 0 }: { text: string; indices?: readonly number[]; offset?: number }) {
-  if (!indices?.length) return <>{text}</>;
-  const marked = new Set(indices.map((i) => i - offset));
-  const out: ReactNode[] = [];
-  let run = "";
-  let runMarked = false;
-  const flush = (key: number) => {
-    if (!run) return;
-    out.push(
-      runMarked ? (
-        <mark key={key} className={styles.match}>
-          {run}
-        </mark>
-      ) : (
-        run
-      ),
-    );
-    run = "";
-  };
-  [...text].forEach((ch, i) => {
-    const m = marked.has(i);
-    if (m !== runMarked) flush(i);
-    runMarked = m;
-    run += ch;
-  });
-  flush(text.length);
-  return <>{out}</>;
 }
 
 const DICTATION = "edit.startDictation";
@@ -1752,6 +1733,21 @@ export function Composer(props: ComposerProps) {
   // Edit › Start Dictation, when this system has one (macOS Dictation, Windows voice typing).
   const dictation = getAction(DICTATION);
   const canDictate = settings.dictationButton && !!dictation && isActionEnabled(dictation);
+  const target = !isRemoteWindow() && !isWebMode() && props.optimization;
+  const optimizer = target ? optimizerAgent(target, projectRoot) : null;
+  const optimizing = useOptimizing(id);
+  const optimization = useLastOptimization(id);
+  const canUndoOptimize = !!optimization && draft === optimization.after;
+  useLayoutEffect(() => {
+    if (!optimizer || props.readOnly || props.disabled) return;
+    return registerOptimizer(id, optimizer, () => !!hostRef.current?.getClientRects().length);
+  }, [id, optimizer, props.readOnly, props.disabled]);
+  const optimizationUnavailable =
+    target && !optimizer
+      ? readOnlyChoice(target.config)
+        ? "Select an available model to optimize the prompt"
+        : "Optimize Prompt requires an agent with a read-only mode"
+      : null;
   const ownAddAnchor = useRef<HTMLButtonElement>(null);
   const addAnchor = props.addContextRef ?? ownAddAnchor;
   const insertMention = () => {
@@ -1891,7 +1887,11 @@ export function Composer(props: ComposerProps) {
                   <>
                     <Icon name={`symbol-${badgeKind(item.symbol.kind, item.path, item.symbol.flavor)}`} size={16} />
                     <span className={styles.itemName}>
-                      <Matched text={item.symbol.name} indices={item.symbol.indices} />
+                      <HighlightedText
+                        text={item.symbol.name}
+                        indices={item.symbol.indices}
+                        markClassName={styles.match}
+                      />
                     </span>
                     <span className={styles.itemDetail}>
                       {item.symbol.container ? `${item.symbol.container} · ` : ""}
@@ -1943,12 +1943,17 @@ export function Composer(props: ComposerProps) {
                   </>
                 );
               const name = basename(item.rel);
-              const dir = item.rel.slice(0, item.rel.length - name.length).replace(/\/$/, "");
+              const nameAt = item.rel.length - name.length;
+              const dir = item.rel.slice(0, nameAt).replace(/\/$/, "");
               return (
                 <>
                   <Icon name={item.dir ? "folder" : fileIconName(name, item.rel)} size={16} />
                   <span className={styles.itemName}>
-                    <Matched text={name} indices={item.indices} offset={item.rel.length - name.length} />
+                    <HighlightedText
+                      text={name}
+                      indices={item.indices?.filter((i) => i >= nameAt).map((i) => i - nameAt)}
+                      markClassName={styles.match}
+                    />
                     {item.dir && "/"}
                   </span>
                   <span className={styles.itemDetail}>{dir}</span>
@@ -2157,6 +2162,32 @@ export function Composer(props: ComposerProps) {
         </div>
         <div className={styles.actions}>
           <span className={styles.spacer} />
+          {(target || optimizing) && (
+            <IconButton
+              icon={optimizing ? "stop" : canUndoOptimize ? "undo" : "optimize-prompt"}
+              title={
+                optimizing
+                  ? "Cancel Prompt Optimization"
+                  : canUndoOptimize
+                    ? "Undo Prompt Optimization"
+                    : (optimizationUnavailable ?? "Optimize Prompt")
+              }
+              className={styles.composerButton}
+              aria-busy={optimizing || undefined}
+              disabled={
+                !optimizing && (props.readOnly || props.disabled || !text.trim() || text.startsWith("!") || !optimizer)
+              }
+              action={
+                optimizing
+                  ? "agents.cancelOptimizePrompt"
+                  : canUndoOptimize
+                    ? "agents.undoOptimizePrompt"
+                    : "agents.optimizePrompt"
+              }
+              actionArg={id}
+              onMouseDown={(e) => e.preventDefault()}
+            />
+          )}
           {props.actions}
         </div>
       </div>

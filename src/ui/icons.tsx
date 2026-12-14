@@ -33,6 +33,7 @@ const RAW = import.meta.glob<string>(["./expui/**/*.svg", "./openidea/**/*.svg",
 });
 
 const ICONS = {
+  "project-android": "brands/android",
   "project-flutter": "brands/flutter",
   "project-vite": "brands/vite",
   "project-angular": "brands/angular",
@@ -128,6 +129,7 @@ const ICONS = {
   image: "openidea/general/image",
   speaker: "openidea/general/speaker",
   microphone: "openidea/general/microphone",
+  "optimize-prompt": "openidea/general/optimizePrompt",
   "file-config": "fileTypes/config",
   "file-python": "fileTypes/python",
   "file-jupyter": "fileTypes/jupyter",
@@ -558,6 +560,7 @@ const ICONS = {
   "gutter-implementing": "gutter/implementingMethod",
   "gutter-overridden": "gutter/overridenMethod",
   "gutter-overriding": "gutter/overridingMethod",
+  "gutter-recursive": "gutter/recursiveMethod",
   "gutter-javadoc-read": "gutter/javadocRead",
   "gutter-javadoc-edit": "gutter/javadocEdit",
   "gutter-spring-to-bean": "openidea/gutter/springBeanToBean",
@@ -566,6 +569,7 @@ const ICONS = {
   "gutter-spring-aop-to-advised": "openidea/gutter/springAopToAdvised",
   "gutter-spring-event-publisher": "openidea/gutter/springEventPublisher",
   "gutter-spring-event-listener": "openidea/gutter/springEventListener",
+  "gutter-spring-request": "openidea/gutter/springRequest",
   stop: "run/stop",
   rerun: "run/rerun",
   "rerun-automatically": "actions/rerunAutomatically",

@@ -8,6 +8,7 @@ import { executeAction } from "@/platform/actions";
 import { onIdeEvent } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { expiredKey } from "./expired";
+import { VUE_LANGUAGE_SERVER } from "./serverChoice";
 import { jdkRequiredKey } from "./jdk";
 import { installTool, refreshTools, SETTINGS_PAGE_ID, toolByName, useTools } from "./store";
 import { tx } from "@/platform/i18n";
@@ -47,7 +48,8 @@ export async function promptInstall(
         (!tool.alternatives.length || tool.alternatives.includes(t.name)) &&
         t.languages.some((l) => tool.languages.includes(l)),
     );
-  if (!formatter && !refactoring && served) return false;
+  // vtsls and linters also handle .vue files, but neither supplies the Vue plugin.
+  if (!formatter && !refactoring && name !== VUE_LANGUAGE_SERVER && served) return false;
   const key = missingKey(name);
   const langs = tool.languages.length ? tool.languages.join(", ") : "these files";
   notifications().notify({

@@ -448,6 +448,9 @@ pub enum EventKind {
     /// A Java debug session redefined classes through HotSwap (`Event::Other`
     /// `"java-classes-redefined"`, JSON `{session, config, classes, error}`; API 1.23).
     JavaClassesRedefined,
+    /// An agent provider's cached usage limits changed or were cleared (`Event::Other`
+    /// `"agent-limits-changed"`, JSON `{provider}`, requires `agents.limits`; API 1.24).
+    AgentLimitsChanged,
 }
 
 impl EventKind {
@@ -478,6 +481,7 @@ impl EventKind {
             Self::ProjectTreeExpanded => "project-tree-expanded",
             Self::BuildSynced => "build-synced",
             Self::JavaClassesRedefined => "java-classes-redefined",
+            Self::AgentLimitsChanged => "agent-limits-changed",
             Self::Scheduled => "scheduled",
         }
     }
@@ -1036,6 +1040,20 @@ pub struct NewTask {
     pub provider: String,
     pub prompt: String,
     pub fork: Option<RecordedSession>,
+}
+/// One usage-limit window reported by an agent (API 1.24).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUsageLimit {
+    pub window: String,
+    pub used_percent: f64,
+    pub resets_ms: Option<f64>,
+}
+/// Payload delivered by `agent-limits-changed` events (API 1.24).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLimitsChangedEvent {
+    pub provider: String,
 }
 /// A project-tree annotation. Badge is at most two Unicode characters.
 #[derive(Clone, Debug, PartialEq, Eq)]

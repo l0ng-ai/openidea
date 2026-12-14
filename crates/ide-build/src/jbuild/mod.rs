@@ -842,9 +842,14 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
         if is_debug_option(&key) || is_launcher_option(&key) {
             continue;
         }
-        args.push(key);
-        if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
-            args.push(value.clone());
+        match value.as_ref().filter(|v| !v.is_empty()) {
+            // javac's -A option is adjacent: `-Akey=value` has to be one argument (#10063).
+            Some(value) if key.starts_with("-A") => args.push(format!("{key}={value}")),
+            Some(value) => {
+                args.push(key);
+                args.push(value.clone());
+            }
+            None => args.push(key),
         }
     }
     if let Some(argument) = &c.compiler_argument {
@@ -1547,12 +1552,16 @@ impl JavaBuild<'_> {
     ) -> IdeResult<Option<LaunchOutputs>> {
         let mut changed: Vec<(&ProjectModel, bool, BTreeMap<PathBuf, FileStamp>)> = Vec::new();
         for (project, test) in projects {
-            let stamp = resource_stamp(project.set(*test), cancel)?;
+            let set = project.set(*test);
+            let stamp = resource_stamp(set, cancel)?;
             let recorded: Option<BTreeMap<PathBuf, FileStamp>> =
                 std::fs::read(state_path(dir, project, *test, "resources"))
                     .ok()
                     .and_then(|b| serde_json::from_slice(&b).ok());
-            if recorded.as_ref() != Some(&stamp) {
+            // Older builds could record a copy in Maven's target/classes as up to date.
+            if recorded.as_ref() != Some(&stamp)
+                || recorded_resource_outputs(dir, project, *test).iter().any(|path| !owns_resource(set, path))
+            {
                 changed.push((project, *test, stamp));
             }
         }
@@ -1615,11 +1624,8 @@ impl JavaBuild<'_> {
     ) -> IdeResult<()> {
         let set = project.set(test);
         let expected = resource_outputs(set, cancel)?;
-        let recorded: BTreeSet<PathBuf> = std::fs::read(state_path(dir, project, test, "resource-outputs"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        for stale in recorded.difference(&expected) {
+        let recorded = recorded_resource_outputs(dir, project, test);
+        for stale in recorded.difference(&expected).filter(|path| owns_resource(set, path)) {
             let _ = std::fs::remove_file(stale);
             // The folders a removed resource leaves empty are not part of the output either.
             let mut parent = stale.parent();
@@ -1964,19 +1970,35 @@ fn resource_stamp(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<BTre
     Ok(out)
 }
 
+fn recorded_resource_outputs(dir: &Path, project: &ProjectModel, test: bool) -> BTreeSet<PathBuf> {
+    std::fs::read(state_path(dir, project, test, "resource-outputs"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn owns_resource(set: &SourceSet, path: &Path) -> bool {
+    path.strip_prefix(&set.output).is_ok_and(|rel| {
+        !rel.as_os_str().is_empty() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+    })
+}
+
 /// Where `process-resources` puts each file of a source set's resource folders: the output folder,
 /// the root's target path, then the path under the root, filtered by its includes and excludes.
 fn resource_outputs(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<BTreeSet<PathBuf>> {
     let mut out = BTreeSet::new();
     for root in &set.resources {
+        let target = set.output.join(root.target_path.as_deref().unwrap_or("").replace('\\', "/"));
         walk_files(&root.directory, cancel, &mut |path, _, _| {
             let rel = path.strip_prefix(&root.directory).unwrap_or(&path).to_string_lossy().replace('\\', "/");
             let included = root.includes.is_empty() || root.includes.iter().any(|p| ant_match(p, &rel));
             if !included || root.excludes.iter().any(|p| ant_match(p, &rel)) {
                 return;
             }
-            let target = root.target_path.as_deref().unwrap_or("").replace('\\', "/");
-            out.insert(set.output.join(target.trim_matches('/')).join(&rel));
+            let path = target.join(&rel);
+            if owns_resource(set, &path) {
+                out.insert(path);
+            }
         })?;
     }
     Ok(out)

@@ -95,7 +95,7 @@ Composer 项目没有 `vendor/`，或已安装的包与 `composer.lock` 不一�
 
 PHPUnit 运行配置类型包含 **目标**、**配置文件**、**测试过滤器** 和 **PHPUnit 选项** 等字段。
 
-**运行上下文配置**（`⌃⇧R` / `Ctrl+Shift+F10`）对 `*Test.php` 文件走 PHPUnit 配置，对其他 PHP 文件用所选解释器直接运行。在 `*Test.php` 文件以及 `test/`、`tests/` 下的文件中，边栏图标可以单独运行某个测试类、测试方法或 Pest 测试。结果显示在测试树中，支持 **重新运行失败的测试**。详见[测试](/zh/guide/testing)。
+**运行上下文配置**（`⌃⇧R` / `Ctrl+Shift+F10`）对 `*Test.php` 文件走 PHPUnit 配置，对其他 PHP 文件用所选解释器直接运行。在 `*Test.php` 文件以及 `test/`、`tests/` 下的文件中，边栏图标可以单独运行某个测试类、测试方法或 Pest 测试。智能体通过 [MCP 服务器](/zh/guide/mcp) 也能使用这些测试：`get_run_configurations` 传入文件的 `filePath` 即可列出它们，`execute_run_configuration` 按行号运行其中一个。结果显示在测试树中，支持 **重新运行失败的测试**。详见[测试](/zh/guide/testing)。
 
 ## 调试
 

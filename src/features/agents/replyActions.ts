@@ -1,3 +1,4 @@
+import { firstTurn } from "./historyPage";
 import { writeClipboardText } from "@/platform/clipboard";
 import type { Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
@@ -43,7 +44,7 @@ function resolveReply(arg: unknown) {
   if (!task || !entries) return null;
   const reply = [...replyTurns(entries).values()].find((r) => r.turn === target.turn);
   if (!reply) return null;
-  return { task, reply, operations: replyOperations(task, reply, turnNumbers(entries).size) };
+  return { task, reply, operations: replyOperations(task, reply, firstTurn(entries) + turnNumbers(entries).size) };
 }
 
 const pending = new Set<string>();

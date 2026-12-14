@@ -18,7 +18,11 @@ export type Cell = string | null;
 
 /** Tab-separated values (Excel / IDEA "Copy"): NULL is empty, tabs / newlines become spaces. */
 export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
-  const clean = (v: Cell) => (v ?? "").replace(/[\t\r\n]+/g, " ");
+  const clean = (v: Cell) => {
+    const text = (v ?? "").replace(/[\t\r\n]+/g, " ");
+    // Paste treats a quote at the start of a field as the opening delimiter.
+    return text.startsWith('"') ? `"${text.replace(/"/g, '""')}"` : text;
+  };
   const lines = rows.map((r) => r.map(clean).join("\t"));
   if (header) lines.unshift(header.map(clean).join("\t"));
   return lines.join("\n");

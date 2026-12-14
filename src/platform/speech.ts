@@ -7,39 +7,80 @@ import { useSyncExternalStore } from "react";
 import type { ReadAloudSpeed } from "@/bindings";
 
 export function speechSynthesisOrNull(): SpeechSynthesis | null {
-  return typeof window !== "undefined" && "speechSynthesis" in window ? window.speechSynthesis : null;
+  if (typeof window === "undefined" || typeof SpeechSynthesisUtterance !== "function") return null;
+  const speech = window.speechSynthesis;
+  return typeof speech?.getVoices === "function" &&
+    typeof speech.speak === "function" &&
+    typeof speech.cancel === "function"
+    ? speech
+    : null;
 }
 
 const NO_VOICES: SpeechSynthesisVoice[] = [];
 let cached: SpeechSynthesisVoice[] | null = null;
 
-function snapshot(): SpeechSynthesisVoice[] {
+export function speechVoices(): SpeechSynthesisVoice[] {
   if (cached) return cached;
   // An empty list isn't kept: the voices may not be loaded yet.
-  const voices = speechSynthesisOrNull()?.getVoices() ?? [];
-  if (!voices.length) return NO_VOICES;
-  cached = voices;
-  return cached;
+  try {
+    const voices = speechSynthesisOrNull()?.getVoices();
+    if (!voices?.length) return NO_VOICES;
+    cached = voices;
+    return cached;
+  } catch {
+    return NO_VOICES;
+  }
 }
 
-function subscribe(changed: () => void): () => void {
-  const speech = speechSynthesisOrNull();
-  if (!speech) return () => {};
+const listeners = new Set<() => void>();
+let detach: (() => void) | undefined;
+
+function listen(speech: SpeechSynthesis): () => void {
   const update = () => {
     cached = null;
-    changed();
+    for (const listener of listeners) listener();
   };
-  speech.addEventListener("voiceschanged", update);
-  return () => speech.removeEventListener("voiceschanged", update);
+  if (typeof speech.addEventListener === "function" && typeof speech.removeEventListener === "function") {
+    speech.addEventListener("voiceschanged", update);
+    return () => speech.removeEventListener("voiceschanged", update);
+  }
+  // Older WebKit may expose only the handler property, or no voice notifications at all.
+  if (!("onvoiceschanged" in speech)) return () => {};
+  const previous = speech.onvoiceschanged;
+  const handler = (event: Event) => {
+    if (typeof previous === "function") previous.call(speech, event);
+    update();
+  };
+  speech.onvoiceschanged = handler;
+  return () => {
+    if (speech.onvoiceschanged === handler) speech.onvoiceschanged = previous;
+  };
+}
+
+/** Settings and the Agents window share the single legacy handler and can unmount in either order. */
+export function subscribeSpeechVoices(changed: () => void): () => void {
+  try {
+    const speech = speechSynthesisOrNull();
+    if (!speech) return () => {};
+    detach ??= listen(speech);
+  } catch (error) {
+    console.warn("Voice change notifications unavailable", error);
+    return () => {};
+  }
+  listeners.add(changed);
+  return () => {
+    listeners.delete(changed);
+    if (!listeners.size) {
+      detach?.();
+      detach = undefined;
+      cached = null;
+    }
+  };
 }
 
 /** The voices installed on this device, updated when the system reports more. */
 export function useSpeechVoices(): SpeechSynthesisVoice[] {
-  return useSyncExternalStore(subscribe, snapshot, () => NO_VOICES);
-}
-
-export function speechVoices(): SpeechSynthesisVoice[] {
-  return snapshot();
+  return useSyncExternalStore(subscribeSpeechVoices, speechVoices, () => NO_VOICES);
 }
 
 const THAI = /[\u0E00-\u0E7F]/;

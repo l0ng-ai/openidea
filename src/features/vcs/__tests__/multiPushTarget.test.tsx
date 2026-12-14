@@ -121,7 +121,8 @@ import { registerVcsActions } from "../actions";
 import { commonBranchMenu } from "../branchMenu";
 import { VcsDialogHost } from "../dialogs";
 import { showPushDialog } from "../remoteUi";
-import { useVcs } from "../store";
+import { repoColorOf } from "../repoBranches";
+import { repoName, useVcs } from "../store";
 
 type Note = { title: string; body?: string };
 let notes: Note[] = [];
@@ -384,6 +385,17 @@ async function openPushDialog() {
   await screen.findByRole("combobox", { name: "Target branch of a" });
 }
 
+it("marks each repository row with the repository's colour from the branches popup", async () => {
+  await openPushDialog();
+  const { roots, branchRoots } = useVcs.getState();
+  for (const root of roots) {
+    const row = screen.getByTitle(repoName(root)).closest('[role="treeitem"]');
+    expect(row).not.toBeNull();
+    const slot = row?.querySelector("[data-repo-color]")?.getAttribute("data-repo-color");
+    expect(slot).toBe(String(repoColorOf(root, roots, branchRoots)));
+  }
+});
+
 it("lists every repository on Push all, checks those with commits, expands none and shows no files", async () => {
   mocks.upToDate.add("/p/c");
   render(<VcsDialogHost />);
@@ -505,9 +517,9 @@ it("shows the new remote branch hint for a typed branch but not for a typed ref"
 
   const target = await screen.findByRole("combobox", { name: "Target branch of b" });
   fireEvent.change(target, { target: { value: "release" } });
-  expect(screen.getByText("new remote branch")).toBeInTheDocument();
+  expect(screen.getByTitle("new remote branch")).toHaveTextContent("New");
   fireEvent.change(target, { target: { value: "refs/for/main" } });
-  expect(screen.queryByText("new remote branch")).toBeNull();
+  expect(screen.queryByTitle("new remote branch")).toBeNull();
 });
 
 it("normalizes a full branch ref for ordinary branch pushes", async () => {

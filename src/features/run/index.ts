@@ -109,6 +109,7 @@ import {
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
+import { selectAndroidVariant, toggleAndroidVariants } from "./AndroidVariantChooser";
 import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
 import { cmakeConfigureConfigs, cmakeDebugUnavailable, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
@@ -386,7 +387,7 @@ async function runContext(debug: boolean, arg?: unknown) {
 
 /** "Current File" stays selected after running the file's context (which adopts a temporary configuration). */
 async function runCurrentFile(debug: boolean) {
-  await runContext(debug);
+  await runContext(debug, CURRENT_FILE);
   selectConfig(CURRENT_FILE);
 }
 
@@ -889,6 +890,36 @@ export function activate(): () => void {
         },
       },
       {
+        id: "run.androidChooseVariant",
+        title: "Select Build Variant…",
+        category: "Build",
+        keywords: ["android", "build variant", "flavor", "build type", "debug", "release"],
+        when: "projectOpen && androidProject",
+        run: () => toggleAndroidVariants(),
+      },
+      {
+        id: "run.androidSelectVariant",
+        title: "Use Build Variant",
+        category: "Build",
+        hidden: true,
+        run: async ({ arg }) => {
+          const { module, variant } = (arg ?? {}) as { module?: string | null; variant?: string };
+          if (typeof variant !== "string" || !variant) return;
+          try {
+            await selectAndroidVariant(module ?? null, variant);
+          } catch (e) {
+            notifications().notify({ level: "error", title: tx("Cannot select the build variant"), body: String(e) });
+          }
+        },
+      },
+      {
+        id: "run.androidSdkSettings",
+        title: "Android SDK Settings…",
+        category: "Build",
+        keywords: ["android", "sdk", "android_home", "sdkmanager"],
+        run: () => void executeAction("file.settings", "languages.android"),
+      },
+      {
         id: "run.cmakeSettings",
         title: "CMake Settings…",
         category: "Run",
@@ -1351,7 +1382,7 @@ export function activate(): () => void {
           }
           await ensureConfigs();
           if (config === undefined && currentFileSelected()) {
-            if (!(await executeContext(executor, undefined))) nothingToRun();
+            if (!(await executeContext(executor, CURRENT_FILE))) nothingToRun();
             return;
           }
           const target = config !== undefined ? configFromArg(config) : selectedConfig();

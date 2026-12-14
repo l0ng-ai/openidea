@@ -24,6 +24,9 @@ test("an edge swipe reveals More behind Project and can be cancelled", async ({ 
   await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("More").tap();
+  await button("Edit Tab Bar").tap();
+  await page.getByRole("main").getByRole("button", { name: "Project", exact: true }).tap();
+  await button("Done").tap();
   await button("Project").tap();
   const project = page.getByRole("region", { name: "Project", exact: true });
   await expect(project).toBeInViewport({ ratio: 0.95 });
@@ -57,9 +60,44 @@ test("swiping back from Font keeps the Settings sheet and its expanded tree", as
   await touch.move(225);
   await expect.poll(async () => (await options.boundingBox())!.x).toBeGreaterThan(190);
   expect((await dialog.boundingBox())!.x).toBe(0);
+  const detail = await dialog.locator("[data-phone-detail]").elementHandle();
+  const leftmost = detail!.evaluate(
+    (el) =>
+      new Promise<number>((resolve) => {
+        let left = Infinity;
+        const sample = () => {
+          if (!el.isConnected) return resolve(left);
+          left = Math.min(left, el.getBoundingClientRect().x);
+          requestAnimationFrame(sample);
+        };
+        sample();
+      }),
+  );
   await touch.up();
   await expect(font).toBeVisible();
   await expect(options).toHaveCount(0);
+  expect(await leftmost).toBeGreaterThan(190);
+});
+
+test("a back swipe takes over an unfinished push without jumping or drifting", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings", exact: true }).tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("treeitem", { name: "Editor", exact: true }).tap();
+  // Stop partway through the push so the gesture always interrupts the same frame.
+  await page.addStyleTag({ content: "[data-phone-detail] { animation-play-state: paused; animation-delay: -52ms }" });
+  await dialog.getByRole("treeitem", { name: "Font", exact: true }).tap();
+  const detail = dialog.locator("[data-phone-detail]");
+  const start = (await detail.boundingBox())!.x;
+  expect(start).toBeGreaterThan(50);
+  const touch = await finger(page);
+  await touch.down(5);
+  await touch.move(55);
+  await expect(detail).toHaveAttribute("data-swiping", "x");
+  expect((await detail.boundingBox())!.x).toBeCloseTo(start + 50, 0);
+  await touch.cancel();
+  await expect(detail).not.toHaveAttribute("data-swiping", "x");
+  expect((await detail.boundingBox())!.x).toBeCloseTo(0, 0);
 });
 
 test("cancelling a tab drag at the edge leaves the saved order intact", async ({ page }) => {
@@ -75,25 +113,23 @@ test("cancelling a tab drag at the edge leaves the saved order intact", async ({
   await touch.move(170, y);
   await expect.poll(async () => (await tabs.first().boundingBox())!.x).toBeGreaterThan(130);
   await touch.cancel();
-  await expect(tabs).toHaveText(["Agents", "Editor", "Git", "Database", "More"]);
+  await expect(tabs).toHaveText(["Agents", "Project", "Git", "Database", "More"]);
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
   await touch.down(12, y);
   await touch.move(170, y);
   await touch.up();
-  await expect(tabs).toHaveText(["Editor", "Git", "Agents", "Database", "More"]);
+  await expect(tabs).toHaveText(["Project", "Git", "Agents", "Database", "More"]);
 });
 
 test("a tap reopens the current file and swiping back keeps its existing tab", async ({ page }) => {
   await page.goto("/");
   const bar = page.getByRole("navigation", { name: "Tool Windows" });
-  await bar.getByRole("button", { name: "More" }).tap();
-  await page.getByRole("button", { name: "Project", exact: true }).tap();
+  await bar.getByRole("button", { name: "Project", exact: true }).tap();
   const file = page.getByRole("treeitem", { name: "settings.gradle.kts" });
   await file.tap();
   const editor = page.locator("[data-editor-area]");
   await expect(editor).toBeInViewport({ ratio: 0.95 });
-  await bar.getByRole("button", { name: "More" }).tap();
-  await page.getByRole("button", { name: "Project", exact: true }).tap();
+  await bar.getByRole("button", { name: "Project", exact: true }).tap();
   await file.tap();
   await expect(editor).toBeInViewport({ ratio: 0.95 });
   // WebKit may leave a compatibility mouse press behind after the touch has ended.
@@ -106,7 +142,8 @@ test("a tap reopens the current file and swiping back keeps its existing tab", a
   await expect(page.locator('body > div[aria-hidden="true"]', { hasText: "settings.gradle.kts" })).toHaveCount(0);
   await touch.up();
   await expect(file).toBeVisible();
-  await bar.getByRole("button", { name: "Editor" }).tap();
+  await bar.getByRole("button", { name: "More" }).tap();
+  await page.getByRole("button", { name: "Editor", exact: true }).tap();
   await expect(editor.getByText("settings.gradle.kts", { exact: true }).first()).toBeVisible();
 });
 

@@ -315,6 +315,15 @@ impl RemoteService {
         Ok(local)
     }
 
+    /// Reads a remote file into memory up to `max_bytes` without touching the edit cache or
+    /// any pending save upload.
+    pub async fn read_remote(&self, connection: &FsConnection, remote: &str, max_bytes: u64) -> IdeResult<Vec<u8>> {
+        let fs = self.fs(connection).await?;
+        let r = fs.read_bounded(remote, max_bytes).await;
+        fs.close().await;
+        r
+    }
+
     /// The remote file a local copy stands for.
     pub fn remote_of(&self, local: &Path) -> Option<(FsConnection, String)> {
         self.edits.lock().get(local).map(|e| (e.connection.clone(), e.remote.clone()))

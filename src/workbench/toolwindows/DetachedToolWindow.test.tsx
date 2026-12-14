@@ -2,6 +2,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Window as NativeWindow } from "@tauri-apps/api/window";
 import { Webview } from "@tauri-apps/api/webview";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { ToolWindowSurface } from "./DetachedToolWindow";
 
@@ -19,7 +20,12 @@ it.each(["float", "window"] as const)("%s follows the owner's native zoom until 
   const open = vi.spyOn(window, "open").mockReturnValue(child);
   vi.spyOn(child, "close").mockImplementation(() => {});
   const setZoom = vi.fn().mockResolvedValue(undefined);
-  const native = { destroy: vi.fn(), once: vi.fn() };
+  const native = {
+    destroy: vi.fn(),
+    once: vi.fn(),
+    isFullscreen: vi.fn().mockResolvedValue(false),
+    onResized: vi.fn(),
+  };
   vi.spyOn(NativeWindow, "getByLabel").mockResolvedValue(native as unknown as NativeWindow);
   const webview = { setZoom };
   const lookup = vi.spyOn(Webview, "getByLabel").mockResolvedValue(webview as unknown as Webview);
@@ -45,5 +51,121 @@ it.each(["float", "window"] as const)("%s follows the owner's native zoom until 
   setZoom.mockClear();
   changeZoom(125);
   expect(setZoom).not.toHaveBeenCalled();
+  frame.remove();
+});
+
+it("keeps its own full screen on an Escape nothing handles (macOS)", async () => {
+  usePlatform.setState({ os: "macos" });
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const child = frame.contentWindow!;
+  child.document.body.innerHTML = '<main id="tool-window"></main>';
+  vi.spyOn(window, "open").mockReturnValue(child);
+  vi.spyOn(child, "close").mockImplementation(() => {});
+  let fullscreen = true;
+  let resized = () => {};
+  const native = {
+    destroy: vi.fn(),
+    once: vi.fn(),
+    isFullscreen: vi.fn(async () => fullscreen),
+    onResized: vi.fn(async (handler: () => void) => {
+      resized = handler;
+      return () => {};
+    }),
+  };
+  vi.spyOn(NativeWindow, "getByLabel").mockResolvedValue(native as unknown as NativeWindow);
+  vi.spyOn(Webview, "getByLabel").mockResolvedValue({
+    setZoom: vi.fn().mockResolvedValue(undefined),
+  } as unknown as Webview);
+  const escape = () => {
+    const e = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    child.document.body.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+
+  const view = render(
+    <ToolWindowSurface id="project" title="Project" mode="window">
+      Project
+    </ToolWindowSurface>,
+  );
+  await waitFor(() => expect(escape()).toBe(true));
+  const ime = new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true, cancelable: true });
+  child.document.body.dispatchEvent(ime);
+  expect(ime.defaultPrevented).toBe(false);
+  fullscreen = false;
+  resized();
+  await waitFor(() => expect(escape()).toBe(false));
+  view.unmount();
+  frame.remove();
+});
+
+it("keeps the full-screen state of the latest query when replies arrive out of order", async () => {
+  usePlatform.setState({ os: "macos" });
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const child = frame.contentWindow!;
+  child.document.body.innerHTML = '<main id="tool-window"></main>';
+  vi.spyOn(window, "open").mockReturnValue(child);
+  vi.spyOn(child, "close").mockImplementation(() => {});
+  const replies: Array<(on: boolean) => void> = [];
+  let resized = () => {};
+  const native = {
+    destroy: vi.fn(),
+    once: vi.fn(),
+    isFullscreen: vi.fn(() => new Promise<boolean>((resolve) => replies.push(resolve))),
+    onResized: vi.fn(async (handler: () => void) => {
+      resized = handler;
+      return () => {};
+    }),
+  };
+  vi.spyOn(NativeWindow, "getByLabel").mockResolvedValue(native as unknown as NativeWindow);
+  vi.spyOn(Webview, "getByLabel").mockResolvedValue({
+    setZoom: vi.fn().mockResolvedValue(undefined),
+  } as unknown as Webview);
+  const escape = () => {
+    const e = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    child.document.body.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+
+  const view = render(
+    <ToolWindowSurface id="project" title="Project" mode="window">
+      Project
+    </ToolWindowSurface>,
+  );
+  await waitFor(() => expect(native.onResized).toHaveBeenCalled());
+  await waitFor(() => expect(replies).toHaveLength(1));
+  resized();
+  await waitFor(() => expect(replies).toHaveLength(2));
+  replies[1]!(true);
+  await waitFor(() => expect(escape()).toBe(true));
+  replies[0]!(false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(escape()).toBe(true);
+  view.unmount();
+  frame.remove();
+});
+
+it("asks for no full-screen state off macOS", async () => {
+  usePlatform.setState({ os: "windows" });
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const child = frame.contentWindow!;
+  child.document.body.innerHTML = '<main id="tool-window"></main>';
+  vi.spyOn(window, "open").mockReturnValue(child);
+  vi.spyOn(child, "close").mockImplementation(() => {});
+  const native = { destroy: vi.fn(), once: vi.fn(), isFullscreen: vi.fn(), onResized: vi.fn() };
+  vi.spyOn(NativeWindow, "getByLabel").mockResolvedValue(native as unknown as NativeWindow);
+  vi.spyOn(Webview, "getByLabel").mockResolvedValue({
+    setZoom: vi.fn().mockResolvedValue(undefined),
+  } as unknown as Webview);
+
+  const view = render(
+    <ToolWindowSurface id="project" title="Project" mode="window">
+      Project
+    </ToolWindowSurface>,
+  );
+  await waitFor(() => expect(child.document.getElementById("tool-window")!.childElementCount).toBe(1));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(native.isFullscreen).not.toHaveBeenCalled();
+  expect(native.onResized).not.toHaveBeenCalled();
+  view.unmount();
   frame.remove();
 });

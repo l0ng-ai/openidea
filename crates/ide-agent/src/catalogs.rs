@@ -853,6 +853,21 @@ impl AgentCatalogs {
         }
     }
 
+    // Signing out affects all projects using this account, even when the initiating project had no limits.
+    pub(crate) fn clear_peer_limits(&self, shared: &Shared, provider: &str) {
+        let peers: Vec<_> = self
+            .state
+            .lock()
+            .subscribers
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|s| s.paths.models_file == shared.paths.models_file && !std::ptr::eq(s.as_ref(), shared))
+            .collect();
+        for peer in peers {
+            peer.clear_limits(provider);
+        }
+    }
+
     fn subscribers(&self, shared: &Shared) -> Vec<Arc<Shared>> {
         self.state
             .lock()
@@ -876,7 +891,7 @@ impl crate::AgentManager {
     /// Return cached choices immediately and schedule discovery when eligible.
     pub fn refresh_models(&self, provider: &str, force: bool, model: Option<&str>) -> IdeResult<AgentModelCatalog> {
         // Settings and environment secrets can change while this window is open.
-        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        self.shared.replace_providers(self.shared.paths.provider_specs());
         let spec = self.shared.spec(provider).ok_or_else(|| IdeError::invalid(format!("unknown agent {provider}")))?;
         Ok(self.shared.paths.catalogs.request(&self.shared, spec, force, model).0)
     }

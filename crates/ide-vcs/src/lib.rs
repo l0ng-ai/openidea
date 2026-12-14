@@ -2696,6 +2696,15 @@ impl Repo {
     }
     /// A binary-safe patch of the selected files between two revisions.
     pub fn create_revisions_patch(&self, before: &str, after: &str, paths: &[PathBuf]) -> IdeResult<String> {
+        self.create_comparison_patch(Some(before), Some(after), paths)
+    }
+    /// A file comparison patch, optionally against the working tree on either side.
+    pub fn create_comparison_patch(
+        &self,
+        before: Option<&str>,
+        after: Option<&str>,
+        paths: &[PathBuf],
+    ) -> IdeResult<String> {
         let _scope = self.execution_scope();
         patch::revisions_patch(self, before, after, paths)
     }

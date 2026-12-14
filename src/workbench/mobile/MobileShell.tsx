@@ -2,7 +2,7 @@
  * The workbench on a phone: one page at a time above a bottom bar, instead of
  * tool window stripes and side panels around the editor. Pages are the
  * registered tool windows themselves (`ToolWindowView`, header and all) and the
- * editor area; More lists the tool windows without a place in the bar.
+ * editor area; More lists the pages without a place in the bar.
  */
 import {
   useCallback,
@@ -13,7 +13,9 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import clsx from "clsx";
+import { PhoneRecoveryBanner } from "@/phone/PhoneRecoveryBanner";
 import { T } from "@/ui/T";
 import { Icon } from "@/ui";
 import { backFromPopup, isPopupOpen, topPopupElement } from "@/ui/popupState";
@@ -204,7 +206,7 @@ function toolWindowOfGit(): string | null {
   return toolWindowOfPage("git", useMobileShell.getState().gitView, (id) => windows.has(id));
 }
 
-/** A page the bar or More can open: a fixed page (Agents, Git, Database) or a tool window. */
+/** A page the bar or More can open: a built-in page or a tool window. */
 interface Destination {
   slot: TabSlot;
   label: string;
@@ -345,6 +347,7 @@ export function MobileShell() {
       icon: "toolwindow-agents",
       badgeOf: windows.get("agents"),
     },
+    { slot: "editor", label: tx("Editor"), icon: "file-code" },
     GIT_VIEWS.some((id) => windows.has(id)) && {
       slot: "git",
       label: "Git",
@@ -360,7 +363,6 @@ export function MobileShell() {
   destinations.sort((a, b) => compareSlots(usage, a.slot, b.slot, (s) => bySlot.get(s)?.label ?? s));
   const tabs: Tab[] = [
     ...pinned.flatMap((item): Tab[] => {
-      if (item === "editor") return [{ page: "editor", label: tx("Editor"), icon: "file-code" }];
       const d = bySlot.get(item);
       return d ? [asTab(d)] : [];
     }),
@@ -435,7 +437,8 @@ export function MobileShell() {
         if (layer === active.current) return layer;
         return layer.matches("[data-phone-sheet='page']") ? layer.closest<HTMLElement>("[data-dialog-backdrop]") : null;
       },
-      complete: () => void goBack(),
+      // Commit the pop before the browser can paint the outgoing page back at x = 0.
+      complete: () => flushSync(() => goBack()),
     });
   }, []);
 
@@ -482,6 +485,7 @@ export function MobileShell() {
           </button>
         </header>
       )}
+      {import.meta.env.VITE_OPENIDEA_PHONE && <PhoneRecoveryBanner />}
       {page === "git" && <GitSwitcher windows={windows} view={gitView} />}
       <ToolWindowAsPage.Provider value={true}>
         <main className={styles.pages}>
@@ -506,7 +510,7 @@ export function MobileShell() {
           {tabPage === "more" && (
             <div
               ref={page === "more" ? active : null}
-              className={clsx(styles.page, (offBar || returnTo === "more") && styles.behind)}
+              className={clsx(styles.page, (returnTo ? returnTo === "more" : offBar) && styles.behind)}
               hidden={page !== "more"}
               inert={page !== "more"}
               aria-hidden={page !== "more"}
