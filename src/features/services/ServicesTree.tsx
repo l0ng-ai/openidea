@@ -276,6 +276,7 @@ export function ServicesTreeView() {
               <Tree<ServiceTreeItem>
                 key={location}
                 focusContext={SERVICES_VIEW_FOCUS}
+                jumpToSourceAction={owner?.id === "docker" ? "docker.jumpToSource" : undefined}
                 reorder={reorder}
                 roots={roots}
                 getKey={(n) => n.key}

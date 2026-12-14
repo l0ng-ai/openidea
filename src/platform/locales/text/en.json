@@ -19,6 +19,8 @@
   "Install Phpactor in Settings › Languages & Frameworks › Language Servers (it runs on PHP)": "Install Phpactor in Settings › Languages & Frameworks › Language Servers (it runs on PHP)",
   "Install Phoxite in Settings › Languages & Frameworks › Language Servers": "Install Phoxite in Settings › Languages & Frameworks › Language Servers",
   "Fields": "Fields",
+  "Inherited from {action}": "Inherited from {action}",
+  "Stop Inheriting Shortcuts": "Stop Inheriting Shortcuts",
   "Inherited": "Inherited",
   "Show": "Show",
   "Sort": "Sort",

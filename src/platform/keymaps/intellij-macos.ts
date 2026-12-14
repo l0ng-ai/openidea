@@ -2,6 +2,8 @@
  * Default keymap, matching IntelliJ IDEA's "macOS" keymap. Action ids are the
  * contract between features (which register actions) and keymaps.
  */
+const jumpToSource = ["F4", "Meta+Down"];
+
 export const intellijMacos: Record<string, string[]> = {
   "editor.addOrRemoveCaret": ["Alt+Shift+Button1"],
   "editor.createRectangularSelectionOnMouseDrag": ["Alt+Button1", "Button2"],
@@ -298,7 +300,8 @@ export const intellijMacos: Record<string, string[]> = {
   "project.cut": ["Meta+X"],
   "project.paste": ["Meta+V"],
   "project.copyAbsolutePath": ["Meta+Shift+C"],
-  "project.open": ["F4", "Meta+Down"],
+  "view.jumpToSource": jumpToSource,
+  "project.open": jumpToSource,
   "project.quickPreview": ["Space"],
   "project.openInRightSplit": ["Shift+Enter"],
   "project.findUsages": ["Alt+F7"],
@@ -400,7 +403,7 @@ export const intellijMacos: Record<string, string[]> = {
   "debug.toggleTemporaryBreakpoint": ["Meta+Alt+Shift+F8"],
   "debug.attachToProcess": ["Alt+Shift+F5"],
   "debug.setValue": ["F2"],
-  "debug.jumpToSource": ["F4", "Meta+Down"],
+  "debug.jumpToSource": jumpToSource,
   "debug.evaluate": ["Alt+F8"],
   "debug.quickEvaluate": ["Meta+Alt+F8", "Alt+Button1"],
   "debug.browseConsoleHistory": ["Meta+Alt+E"],
@@ -460,7 +463,7 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.resetFontSizeAll": [],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
-  "diff.jumpToSource": ["F4", "Meta+Down"],
+  "diff.jumpToSource": jumpToSource,
   "diff.applyLeftSide": ["Ctrl+Meta+Right"],
   "diff.applyRightSide": ["Ctrl+Meta+Left"],
   "diff.nextFile": ["Ctrl+Shift+Right"],
@@ -591,7 +594,7 @@ export const intellijMacos: Record<string, string[]> = {
   // selection keys, so these win while the popup is open.
   "find.popup.nextResult": ["Meta+G"],
   "find.popup.previousResult": ["Meta+Shift+G"],
-  "find.popup.openResult": ["F4", "Meta+Down"],
+  "find.popup.openResult": jumpToSource,
   "find.popup.recentSearches": ["Alt+Down"],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.
   "find.openInWindow": ["Alt+F7"],
