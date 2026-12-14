@@ -5775,6 +5775,8 @@
   "Undeployed {name} ({contextPath})": "Undeployed {name} ({contextPath})",
   "Connected to server ({startupMs} ms)": "Connected to server ({startupMs} ms)",
   "Server stopped": "Server stopped",
+  "Changes made while offline may be lost if you switch projects.": "Changes made while offline may be lost if you switch projects.",
+  "Reconnecting…": "Reconnecting…",
   "Server disconnected": "Server disconnected",
   "Server exited with code {exitCode}": "Server exited with code {exitCode}",
   "Undeploying {name} ({contextPath})…": "Undeploying {name} ({contextPath})…",

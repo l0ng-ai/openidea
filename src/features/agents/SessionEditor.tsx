@@ -1,4 +1,5 @@
 /** An agent task as an editor tab: the conversation and a composer. */
+import { firstEntry } from "./historyPage";
 import { executeAction } from "@/platform/actions";
 import type { AgentTask } from "@/bindings";
 import { formatMessage, useTx } from "@/platform/i18n";
@@ -172,7 +173,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
             revision={viewRevision}
             loadError={loadError}
             subagent={view ? (cards.at(-1) ?? null) : null}
-            rootCardIndex={cards[0] && entries?.indexOf(cards[0])}
+            rootCardIndex={cards[0] && entries && firstEntry(entries) + entries.indexOf(cards[0])}
             onOpenSubagent={openSubagent}
             finding={finding}
             findFocus={findFocus}

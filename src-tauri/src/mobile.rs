@@ -12,7 +12,7 @@
 //! it detaches its live views. Local projects retained by the phone stay open until Close Project.
 //!
 //! A phone may also reach a remote host without this desktop: from the phone, the desktop lets
-//! it in on a host it is connected to (`mobile_host_allow`, the server's `phone_allow`), and the
+//! it in on an SSH host, connecting in the background if needed (`mobile_host_allow`, the server's `phone_allow`), and the
 //! phone saves the host's address. Unpairing the phone takes that back on every such host, at the
 //! next connection to the ones not connected then.
 //!
@@ -530,8 +530,12 @@ fn host_key(target: &crate::remote_dev::RemoteTarget) -> String {
     crate::remote_dev::remote_location(target, "")
 }
 
-/// Lets the phone of `window` reach the host of remote project `location` directly, through this
-/// desktop's connection to it.
+async fn phone_command(peer: &Peer, cmd: &str, args: Value) -> IdeResult<Value> {
+    let call = rpc::Invoke { window: crate::remote_dev::SERVER_WINDOW.into(), cmd: cmd.into(), args };
+    peer.request("invoke", call, None).await.map_err(rpc::error_from_reply)
+}
+
+/// Lets the phone reach an SSH host without opening a project in a desktop window.
 async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResult<AllowedHost> {
     let state = app.state::<AppState>();
     let (target, _) = crate::remote_dev::parse_remote_location(location)
@@ -542,21 +546,26 @@ async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResu
     };
     let device = scope_of(window).and_then(|scope| state.mobile.devices.lock().get(scope).cloned());
     let Some((id, name)) = device else { return Err(IdeError::unavailable("this phone is not connected")) };
-    let Some(connection) = state.remote_dev.all().into_iter().map(|(_, c)| c).find(|c| c.target == target) else {
-        return Err(IdeError::unavailable(format!(
-            "Connect to {} on {} first: the phone gets the host's address through it.",
-            crate::remote_dev::remote_location(&target, ""),
-            desktop_name()
-        )));
-    };
-    let reply = connection
-        .invoke(
-            crate::remote_dev::SERVER_WINDOW,
-            "phone_allow".into(),
-            serde_json::json!({ "device": id, "name": name }),
-        )
-        .await?;
     let key = host_key(&target);
+    let existing =
+        state.remote_dev.all().into_iter().filter(|(_, c)| c.target == target).find_map(|(_, c)| c.host_peer());
+    let peer = match existing {
+        Some(peer) => peer,
+        None => {
+            let peer =
+                tokio::time::timeout(REMOTE_CONNECT_TIMEOUT, crate::remote_dev::attach_for_phone(&state, config))
+                    .await
+                    .map_err(|_| IdeError::unavailable("Timed out connecting to the SSH host"))??;
+            revoke_pending(&state.mobile, &key, &peer).await;
+            peer
+        }
+    };
+    // The phone can be unpaired while SSH connects or installs the server.
+    let paired = || state.mobile.listener.get().is_some_and(|l| l.devices().iter().any(|(d, _)| d.id == id));
+    if !paired() {
+        return Err(IdeError::cancelled());
+    }
+    let reply = phone_command(&peer, "phone_allow", serde_json::json!({ "device": id, "name": name })).await?;
     state.mobile.update_grants(|grants| {
         let hosts = grants.granted.entry(id.clone()).or_default();
         if !hosts.contains(&key) {
@@ -566,7 +575,12 @@ async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResu
             pending.retain(|d| d != &id);
         }
     });
-    tracing::info!(device = %name, host = %connection.host, "a phone may reach the host directly");
+    if !paired() {
+        revoke_on_hosts(app, &id);
+        revoke_pending(&state.mobile, &key, &peer).await;
+        return Err(IdeError::cancelled());
+    }
+    tracing::info!(device = %name, host = %config, "a phone may reach the host directly");
     Ok(AllowedHost { name: config.clone(), addr: reply.get("addr").cloned().unwrap_or(Value::Null) })
 }
 
@@ -596,29 +610,28 @@ pub fn remote_connected(app: &AppHandle, connection: &Arc<Connection>) {
     let state = app.state::<AppState>();
     state.mobile.projects_changed();
     let key = host_key(&connection.target);
-    let pending = state.mobile.update_grants(|grants| grants.revoke.get(&key).cloned().unwrap_or_default());
-    if pending.is_empty() {
-        return;
+    if let Some(peer) = connection.host_peer() {
+        let mobile = state.mobile.clone();
+        tauri::async_runtime::spawn(async move { revoke_pending(&mobile, &key, &peer).await });
     }
-    let (app, connection) = (app.clone(), connection.clone());
-    tauri::async_runtime::spawn(async move {
-        for id in pending {
-            let args = serde_json::json!({ "device": id });
-            match connection.invoke(crate::remote_dev::SERVER_WINDOW, "phone_revoke".into(), args).await {
-                Ok(_) => app.state::<AppState>().mobile.update_grants(|grants| {
-                    if let Some(left) = grants.revoke.get_mut(&key) {
-                        left.retain(|d| d != &id);
-                        if left.is_empty() {
-                            grants.revoke.remove(&key);
-                        }
+}
+
+async fn revoke_pending(mobile: &Mobile, key: &str, peer: &Peer) {
+    let pending = mobile.update_grants(|grants| grants.revoke.get(key).cloned().unwrap_or_default());
+    for id in pending {
+        let args = serde_json::json!({ "device": id });
+        match phone_command(peer, "phone_revoke", args).await {
+            Ok(_) => mobile.update_grants(|grants| {
+                if let Some(left) = grants.revoke.get_mut(key) {
+                    left.retain(|d| d != &id);
+                    if left.is_empty() {
+                        grants.revoke.remove(key);
                     }
-                }),
-                Err(e) => {
-                    tracing::warn!(host = %connection.host, "cannot take back an unpaired phone's access: {}", e.message)
                 }
-            }
+            }),
+            Err(e) => tracing::warn!(host = %key, "cannot take back an unpaired phone's access: {}", e.message),
         }
-    });
+    }
 }
 
 /// A pairing code to show as a QR code.

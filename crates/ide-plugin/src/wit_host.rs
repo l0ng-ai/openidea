@@ -2791,8 +2791,16 @@ pub fn normalize_view_badge(badge: Option<&str>) -> Result<Option<String>, Strin
 const MAX_WEB_TAB_KEY: usize = 128;
 const MAX_WEB_TAB_TITLE: usize = 256;
 const MAX_WEB_TAB_ICON: usize = 128;
+const MAX_WEB_TAB_ICON_PATH: usize = 256;
+const MAX_WEB_TAB_ICON_DATA_BYTES: usize = 32 << 10;
+const MAX_WEB_TAB_ICON_DIM: u32 = 256;
 const MAX_WEB_TAB_TOOLTIP: usize = 128;
 const MAX_WEB_TAB_PARAMS: usize = 256 << 10;
+
+/// Returns `true` when `icon` names a package `.svg` path rather than a built-in icon name.
+pub fn is_web_tab_svg_path(icon: &str) -> bool {
+    icon.ends_with(".svg")
+}
 
 /// Validates a plugin web tab key (API 1.23): 1–128 bytes with no control characters.
 pub fn validate_web_tab_key(key: &str) -> Result<(), String> {
@@ -2812,6 +2820,77 @@ fn validate_single_line(value: &str, name: &str, max: usize, allow_empty: bool) 
     Ok(())
 }
 
+fn validate_web_tab_icon(icon: &str, allow_empty: bool) -> Result<(), String> {
+    if allow_empty && icon.is_empty() {
+        return Ok(());
+    }
+    if icon.trim().is_empty() || icon.chars().any(char::is_control) {
+        return Err("web tab icon must be a non-empty built-in icon name or relative package .svg path".into());
+    }
+    if icon.contains('/') || icon.contains('\\') || icon.contains('.') || icon.contains(':') {
+        if icon.len() > MAX_WEB_TAB_ICON_PATH {
+            return Err(format!("web tab icon path is up to {MAX_WEB_TAB_ICON_PATH} bytes"));
+        }
+        if !icon.ends_with(".svg") || icon.contains('\\') || icon.contains(':') {
+            return Err("web tab icon must be a built-in icon name or a relative package .svg path".into());
+        }
+        ide_extension::check_relative(Path::new(icon), "web tab icon")?;
+        return Ok(());
+    }
+    if icon.len() > MAX_WEB_TAB_ICON {
+        return Err(format!("web tab icon is up to {MAX_WEB_TAB_ICON} bytes without control characters"));
+    }
+    Ok(())
+}
+
+/// Validates a `web-tab.icon-data` / `web-tab-patch.icon-data` raster data URI (API 1.23):
+/// `data:image/<png|jpeg|gif|webp>;base64,...`, decoded <= 32 KiB, that decodes as an image of
+/// its declared type, 1..=256 px on each side.
+pub fn validate_web_tab_icon_data(data_url: &str, allow_empty: bool) -> Result<(), String> {
+    use base64::Engine as _;
+    use image::{ImageFormat, ImageReader, Limits};
+    const SHAPE: &str = "web tab icon-data must be a data:image/<png|jpeg|gif|webp>;base64,... URI";
+
+    if allow_empty && data_url.is_empty() {
+        return Ok(());
+    }
+    let (format, payload) = [
+        ("png", ImageFormat::Png),
+        ("jpeg", ImageFormat::Jpeg),
+        ("gif", ImageFormat::Gif),
+        ("webp", ImageFormat::WebP),
+    ]
+    .into_iter()
+    .find_map(|(mime, format)| Some((format, data_url.strip_prefix(&format!("data:image/{mime};base64,"))?)))
+    .ok_or_else(|| SHAPE.to_owned())?;
+    // Checked before decoding so an oversized payload is never allocated.
+    if payload.len() > MAX_WEB_TAB_ICON_DATA_BYTES.div_ceil(3) * 4 {
+        return Err(format!("web tab icon-data decodes to at most {} KiB", MAX_WEB_TAB_ICON_DATA_BYTES >> 10));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload)
+        .map_err(|_| "web tab icon-data is not valid base64".to_owned())?;
+    if bytes.is_empty() || bytes.len() > MAX_WEB_TAB_ICON_DATA_BYTES {
+        return Err(format!("web tab icon-data decodes to 1 byte – {} KiB", MAX_WEB_TAB_ICON_DATA_BYTES >> 10));
+    }
+    let not_image = |_| "web tab icon-data does not decode as an image of its declared type".to_owned();
+    let reader = || ImageReader::with_format(std::io::Cursor::new(bytes.as_slice()), format);
+    let (w, h) = reader().into_dimensions().map_err(not_image)?;
+    if w == 0 || h == 0 || w > MAX_WEB_TAB_ICON_DIM || h > MAX_WEB_TAB_ICON_DIM {
+        return Err(format!(
+            "web tab icon-data dimensions must be 1×1 to {MAX_WEB_TAB_ICON_DIM}×{MAX_WEB_TAB_ICON_DIM} px (got {w}×{h})"
+        ));
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_WEB_TAB_ICON_DIM);
+    limits.max_image_height = Some(MAX_WEB_TAB_ICON_DIM);
+    limits.max_alloc = Some(4 << 20);
+    let mut decoder = reader();
+    decoder.limits(limits);
+    decoder.decode().map_err(not_image)?;
+    Ok(())
+}
+
 /// Validates a `views.open-web-tab` payload (API 1.23).
 pub fn validate_web_tab(tab: &crate::WebTab) -> Result<(), String> {
     if tab.tab_id.trim().is_empty() || tab.tab_id.len() > 64 || tab.tab_id.chars().any(char::is_control) {
@@ -2820,7 +2899,10 @@ pub fn validate_web_tab(tab: &crate::WebTab) -> Result<(), String> {
     validate_web_tab_key(&tab.key)?;
     validate_single_line(&tab.title, "title", MAX_WEB_TAB_TITLE, false)?;
     if let Some(icon) = &tab.icon {
-        validate_single_line(icon, "icon", MAX_WEB_TAB_ICON, false)?;
+        validate_web_tab_icon(icon, false)?;
+    }
+    if let Some(icon_data) = &tab.icon_data {
+        validate_web_tab_icon_data(icon_data, false)?;
     }
     if let Some(params) = &tab.params
         && params.len() > MAX_WEB_TAB_PARAMS
@@ -2839,7 +2921,10 @@ pub fn validate_web_tab_patch(patch: &crate::WebTabPatch) -> Result<(), String> 
         validate_single_line(title, "title", MAX_WEB_TAB_TITLE, false)?;
     }
     if let Some(icon) = &patch.icon {
-        validate_single_line(icon, "icon", MAX_WEB_TAB_ICON, true)?;
+        validate_web_tab_icon(icon, true)?;
+    }
+    if let Some(icon_data) = &patch.icon_data {
+        validate_web_tab_icon_data(icon_data, true)?;
     }
     if let Some(params) = &patch.params
         && params.len() > MAX_WEB_TAB_PARAMS
@@ -2886,6 +2971,7 @@ impl From<views::WebTab> for crate::WebTab {
             key: tab.key,
             title: tab.title,
             icon: tab.icon,
+            icon_data: tab.icon_data,
             params: tab.params,
             badge: tab.badge.map(Into::into),
             badge_tooltip: tab.badge_tooltip,
@@ -2900,6 +2986,7 @@ impl From<views::WebTabPatch> for crate::WebTabPatch {
         Self {
             title: patch.title,
             icon: patch.icon,
+            icon_data: patch.icon_data,
             params: patch.params,
             badge: patch.badge.map(Into::into),
             badge_tooltip: patch.badge_tooltip,

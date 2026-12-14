@@ -520,6 +520,7 @@ function DialogInner({
     if (takesFocusRef.current) {
       engage();
       target?.focus({ preventScroll: true });
+      if (el && !el.contains(document.activeElement)) el.focus({ preventScroll: true });
     }
     const ownsPrimaryEnter = (e: KeyboardEvent) =>
       primaryEnterRef.current &&
