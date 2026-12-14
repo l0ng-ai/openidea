@@ -7428,5 +7428,6 @@
   "Disabled for this project (enabled globally)": "Disabled for this project (enabled globally)",
   "This project": "This project",
   "Disabled for project": "Disabled for project",
-  "Markdown preview could not be loaded.": "Markdown preview could not be loaded."
+  "Markdown preview could not be loaded.": "Markdown preview could not be loaded.",
+  "Debugging an Android app needs the Kotlin debugger (kotlin-debug-adapter).": "Debugging an Android app needs the Kotlin debugger (kotlin-debug-adapter)."
 }

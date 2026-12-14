@@ -13740,7 +13740,6 @@
   "{all} is not available in a remote project.": "{all} 在远程项目中不可用。",
   "{behind} incoming commits": "{behind} 个传入提交",
   "{behind} incoming, {ahead} outgoing commits": "{behind} 个传入提交，{ahead} 个传出提交",
-
   "{branch} has been deleted. {restore}": "{branch} 已删除。{restore}",
   "{catchAll} matches every file of its type: the built-in mappings no longer apply to them.": "{catchAll} 匹配该类型的所有文件：内置映射不再作用于它们。",
   "{chosen} (not found)": "{chosen}（未找到）",
@@ -14248,5 +14247,6 @@
   "Enabled for this project (disabled globally)": "仅在此项目中启用（全局已禁用）",
   "Disabled for this project (enabled globally)": "在此项目中已禁用（全局已启用）",
   "Disabled for project": "此项目已禁用",
-  "Markdown preview could not be loaded.": "Markdown 预览加载失败。"
+  "Markdown preview could not be loaded.": "Markdown 预览加载失败。",
+  "Debugging an Android app needs the Kotlin debugger (kotlin-debug-adapter).": "调试 Android 应用需要 Kotlin 调试器（kotlin-debug-adapter）。"
 }

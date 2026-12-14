@@ -1075,6 +1075,8 @@ interface StartRunOptions {
   check?: { signal: AbortSignal; own: (sessionId: string) => void };
   /** The debugger of this run has started already and waits for the program: not another instance of it. */
   debuggerWaiting?: boolean;
+  /** Gets the chosen device ready for `launch` too, which otherwise names its device itself. */
+  prepareDevice?: boolean;
   /** A helper run (before launch build): not on the device chosen in the title bar. */
   noDevice?: boolean;
 }
@@ -1348,7 +1350,8 @@ async function startRunIn(
       if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     }
     // On the device chosen in the title bar: after `prepareLaunch`, which rebuilds the arguments.
-    const device = options.launch || options.noDevice ? undefined : chosenDevice(launch);
+    const ownDevice = options.noDevice || (options.launch && !options.prepareDevice);
+    const device = ownDevice ? undefined : chosenDevice(launch);
     if (device) {
       enqueue(sessionId, { kind: "system", text: tx`Preparing ${device.device.name}…\n` });
       flush(sessionId);

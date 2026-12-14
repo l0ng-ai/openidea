@@ -39,7 +39,10 @@ afterEach(() => {
   setBuiltinProvider("android-devices", null);
 });
 
-it("Stop while the chosen emulator boots gives up the wait and starts nothing", async () => {
+it.each([
+  ["a run", { prepared: true }],
+  ["an Android Debug", { launch: { ...install, name: "waiting for the debugger" }, prepareDevice: true }],
+])("Stop of %s while the chosen emulator boots gives up the wait and starts nothing", async (_name, options) => {
   provideToolWindowService({ show: vi.fn(), hide: vi.fn(), isVisible: () => true } as unknown as ToolWindowService);
   let seen: AbortSignal | undefined;
   const provider: BuiltinDeviceProvider = {
@@ -60,7 +63,7 @@ it("Stop while the chosen emulator boots gives up the wait and starts nothing", 
   setBuiltinProvider(provider.id, provider);
   selectDevice(provider, { id: "avd:Pixel_9", name: "Pixel 9" });
 
-  const run = startRun(install, undefined, undefined, { prepared: true });
+  const run = startRun(install, undefined, undefined, options);
   await vi.waitFor(() => expect(seen).toBeDefined());
   const session = useRun.getState().sessions.at(-1)!;
   await stopSession(session.id);

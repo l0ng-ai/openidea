@@ -108,10 +108,16 @@ export async function moduleHasKotlinSources(cwd: string): Promise<boolean> {
  * Whether the debugger for the JVMs of `module` is installed. Maven / Gradle start those JVMs
  * before the debugger attaches, so a missing Kotlin debugger is offered here, before the build
  * runs: "Install and Debug" installs it and calls `retry`. An installed kotlin-lsp debugs Kotlin
- * itself (the backend falls back to kotlin-debug-adapter only when it can't).
+ * itself (the backend falls back to kotlin-debug-adapter only when it can't). `reason`: what needs
+ * that debugger whatever the module's sources are (an Android app).
  */
-export async function jvmAttachDebuggerReady(module: string, root: string, retry: () => void): Promise<boolean> {
-  if (!(await moduleHasKotlinSources(module ? join(root, module) : root))) return true;
+export async function jvmAttachDebuggerReady(
+  module: string,
+  root: string,
+  retry: () => void,
+  reason?: string,
+): Promise<boolean> {
+  if (!reason && !(await moduleHasKotlinSources(module ? join(root, module) : root))) return true;
   const tools = await call(commands.toolsList()).catch(() => []);
   const missing = (name: string) => tools.find((t) => t.name === name)?.status === "missing";
   if (!missing(KOTLIN_ADAPTER) || !missing(KOTLIN_LSP)) return true;
@@ -120,7 +126,7 @@ export async function jvmAttachDebuggerReady(module: string, root: string, retry
     level: "warning",
     key: "debug.start",
     title: "The Kotlin debugger is not installed",
-    body: "This module has Kotlin sources, so debugging it needs the Kotlin debugger (kotlin-debug-adapter).",
+    body: reason ?? "This module has Kotlin sources, so debugging it needs the Kotlin debugger (kotlin-debug-adapter).",
     sticky: true,
     actions: [
       { label: "Install and Debug", run: () => void executeAction("tools.install", KOTLIN_ADAPTER).then(retry) },
