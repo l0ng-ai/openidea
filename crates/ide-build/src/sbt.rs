@@ -561,11 +561,6 @@ fn test_tasks(root: &Path, p: &ReportedSbtProject) -> Vec<SbtTestTask> {
     out
 }
 
-/// `dir` relative to `root`, as Gradle's reported folders are.
-fn rel(root: &Path, dir: &Path) -> String {
-    dir.strip_prefix(root).unwrap_or(dir).to_string_lossy().replace('\\', "/")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

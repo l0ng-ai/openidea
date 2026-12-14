@@ -18909,6 +18909,18 @@ export type SbtProject = {
 	testTasks?: SbtTestTask[] | null,
 };
 
+/**  Build Tools › sbt. */
+export type SbtSettings = {
+	/**
+	 *  Linked build directories; absent preserves automatic discovery, empty unlinks all builds.
+	 *  Inside the opened project a folder is project-relative with forward slashes; outside it,
+	 *  the canonical absolute path.
+	 */
+	linkedProjects?: string[] | null,
+	/**  sbt home (or its `sbt` executable); empty = the build's `sbt` script, else `sbt` on `PATH`. */
+	home?: string,
+};
+
 /**  A test task of a project, as its last sync reported it. */
 export type SbtTestTask = {
 	/**
@@ -18922,18 +18934,6 @@ export type SbtTestTask = {
 	 *  project root; empty when the sync did not report the configuration.
 	 */
 	sourceFolders: string[],
-};
-
-/**  Build Tools › sbt. */
-export type SbtSettings = {
-	/**
-	 *  Linked build directories; absent preserves automatic discovery, empty unlinks all builds.
-	 *  Inside the opened project a folder is project-relative with forward slashes; outside it,
-	 *  the canonical absolute path.
-	 */
-	linkedProjects?: string[] | null,
-	/**  sbt home (or its `sbt` executable); empty = the build's `sbt` script, else `sbt` on `PATH`. */
-	home?: string,
 };
 
 /**  Progress of `scaffold_create`. */
