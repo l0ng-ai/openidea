@@ -34,8 +34,8 @@ export interface ConsoleCaretOptions {
   topRow(): number;
   /** Scrolls a row into view; a page move scrolls the view by the `page` rows the caret moved. */
   reveal(row: number, page: number): void;
-  /** Called right before the caret sets the browser's selection. */
-  markKeyboardSelection(): void;
+  /** Pins a pending jump before scrolling and marks the browser selection when it lands. */
+  markKeyboardSelection(jump?: { anchor: number; focus: number }): void;
   /** The console's current stay in one document (`useConsoleSelection`): caret state is kept only for it. */
   mount: object;
 }
@@ -176,7 +176,9 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
     const next = moveCaret(rows, current.focus, key.move, options.pageRows(), live().goal);
     live().goal = next.goal;
     const focus = next.position;
-    live().pending = { anchor: key.extend ? current.anchor : focus, focus };
+    const anchor = key.extend ? current.anchor : focus;
+    live().pending = { anchor, focus };
+    if (anchor.row !== focus.row) options.markKeyboardSelection({ anchor: anchor.row, focus: focus.row });
     const end = same(focus, endOf());
     live().atEnd = end && !key.extend;
     if (end !== options.follow) options.onFollowChange(end);

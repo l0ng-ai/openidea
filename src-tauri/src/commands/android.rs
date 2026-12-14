@@ -1,11 +1,12 @@
 //! Logcat tool window: Android devices, iOS Simulators and their logs (`ide-android`).
 
 use crate::state::AppState;
-use ide_android::{AndroidDevice, BootedSimulator, LogcatLine};
+use ide_android::{AndroidDevice, AndroidRunTargets, BootedSimulator, LogcatLine};
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, RequestId};
-use tauri::State;
+use std::path::Path;
 use tauri::ipc::Channel;
+use tauri::{State, WebviewWindow};
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + 'static) -> IdeResult<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| IdeError::internal(e.to_string()))?
@@ -42,6 +43,79 @@ pub async fn android_logcat(
     result
 }
 
+/// Runs `f` with the Android SDK of `window`'s project, found on each call so a changed setting
+/// takes effect.
+async fn with_sdk<T: Send + 'static>(
+    state: &AppState,
+    window: &WebviewWindow,
+    f: impl FnOnce(Option<&Path>) -> IdeResult<T> + Send + 'static,
+) -> IdeResult<T> {
+    let project = state.project(window.label()).ok();
+    blocking(move || f(project.and_then(|p| ide_host::android_env::tools_sdk(&p)).as_deref())).await
+}
+
+/// Devices and AVDs for the run device chooser; running AVDs carry their emulator's serial.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_run_targets(state: State<'_, AppState>, window: WebviewWindow) -> IdeResult<AndroidRunTargets> {
+    with_sdk(&state, &window, ide_android::run_targets).await
+}
+
+/// Starts AVD `avd`; `cold_boot` ignores its saved snapshot. Returns once the emulator process
+/// is running, not when the device is online.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_launch_avd(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    avd: String,
+    cold_boot: bool,
+) -> IdeResult<()> {
+    with_sdk(&state, &window, move |sdk| ide_android::launch_avd(sdk, &avd, cold_boot)).await
+}
+
+/// Why the emulator this IDE last started for `avd` has ended (its last output); `None` while it runs.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_emulator_exit(avd: String) -> IdeResult<Option<String>> {
+    Ok(ide_android::emulator_exit(&avd))
+}
+
+/// Asks emulator `serial` (`emulator-5554`) to quit.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_stop_emulator(state: State<'_, AppState>, window: WebviewWindow, serial: String) -> IdeResult<()> {
+    with_sdk(&state, &window, move |sdk| ide_android::stop_emulator(sdk, &serial)).await
+}
+
+/// Wi-Fi debugging: `adb pair` with the pairing code (skipped when `code` is empty), then
+/// `adb connect` to `address` (skipped when empty). Returns what adb answered.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_pair_wifi(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    pairing_address: String,
+    code: String,
+    address: String,
+) -> IdeResult<Vec<String>> {
+    with_sdk(&state, &window, move |sdk| ide_android::pair_wifi(sdk, &pairing_address, &code, &address)).await
+}
+
+/// Uninstalls `application_id` from `serial`: what an Android App run offers, after the user
+/// confirmed, when the installed app's signature or version blocks the install.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_uninstall(serial: String, application_id: String) -> IdeResult<()> {
+    blocking(move || ide_android::run::uninstall(&serial, &application_id)).await
+}
+
 /// Booted iOS Simulators; always empty off macOS.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -71,4 +145,15 @@ pub async fn ios_simulator_log(
     result
 }
 
-ide_command::desktop_domain!(android_devices, android_logcat, ios_booted_simulators, ios_simulator_log);
+ide_command::desktop_domain!(
+    android_devices,
+    android_logcat,
+    android_run_targets,
+    android_launch_avd,
+    android_emulator_exit,
+    android_stop_emulator,
+    android_pair_wifi,
+    android_uninstall,
+    ios_booted_simulators,
+    ios_simulator_log
+);

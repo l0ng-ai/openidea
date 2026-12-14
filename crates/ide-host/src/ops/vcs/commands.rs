@@ -570,8 +570,8 @@ pub enum PatchSource {
     Staging { entries: Vec<StagingPatchEntry>, reverse: bool },
     /// Changes made by these commits (oldest first).
     Commits { commits: Vec<String>, reverse: bool },
-    /// Selected files between two revisions, including both paths of a rename.
-    Revisions { before: String, after: String, paths: Vec<PathBuf> },
+    /// Selected files between revisions. A null endpoint denotes the working tree.
+    Revisions { before: Option<String>, after: Option<String>, paths: Vec<PathBuf> },
 }
 
 fn patch_export_base(project: &Project, base: PathBuf) -> IdeResult<PathBuf> {
@@ -3120,7 +3120,7 @@ pub async fn vcs_create_patch(
                 export_patch(r.create_commits_patch(&commits, reverse)?, r.root(), base)
             }),
             PatchSource::Revisions { before, after, paths } => project.with_repo_at(repo.as_deref(), |r| {
-                export_patch(r.create_revisions_patch(&before, &after, &paths)?, r.root(), base)
+                export_patch(r.create_comparison_patch(before.as_deref(), after.as_deref(), &paths)?, r.root(), base)
             }),
         }
     })
@@ -3643,6 +3643,42 @@ pub async fn vcs_backend_changelist_create(
     .await
 }
 
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_edit(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    id: String,
+    name: String,
+    comment: String,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        project.with_backend_at(repo.as_deref(), |b| b.edit_changelist(&id, &name, &comment))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_delete(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    id: String,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        project.with_backend_at(repo.as_deref(), |b| b.delete_changelist(&id))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
 /// Moves `paths` to changelist `id` of the working copy each belongs to.
 #[command(trust = trusted)]
 pub async fn vcs_backend_changelist_move(host: &Host, window: &str, paths: Vec<PathBuf>, id: String) -> IdeResult<()> {
@@ -3753,6 +3789,8 @@ ide_command::domain!(
     vcs_branches,
     vcs_backend_changelists,
     vcs_backend_changelist_create,
+    vcs_backend_changelist_edit,
+    vcs_backend_changelist_delete,
     vcs_backend_changelist_move,
     vcs_changelists_load,
     vcs_changelists_save,

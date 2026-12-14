@@ -7,6 +7,8 @@ import { Channel, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/co
 import { invokeRuntime, setInvokeRoute, setMachineRoute, type InvokeRoute } from "@/platform/tauriCore";
 import type { ChannelFrame, ProjectInfo } from "@/platform/ipc";
 import { encodeArgs } from "@/platform/remote";
+import { setRemoteUserFonts, uiIconFaces } from "@/platform/fonts";
+import { loadSystemFonts, resetSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
 import { tx } from "@/platform/i18n";
 
 /** A connection to the desktop, or to a host directly (`PhoneSession` of `mobile/src/lib.rs`). */
@@ -46,12 +48,14 @@ function runsOnPhone(cmd: string): boolean {
 
 let served = new Set<string>();
 let activeSession: PhoneSession | undefined;
+let lastFontSession: { id: string; userFonts: boolean } | undefined;
 let closing = new Set<Promise<unknown>>();
 
 /** Stop routing immediately. Never wait for a round trip to leave an offline project. */
 export function phoneDisconnect() {
   activeSession = undefined;
   served.clear();
+  setRemoteUserFonts(false);
   return invokeRuntime<null>("phone_disconnect");
 }
 
@@ -85,6 +89,10 @@ export function routeToDesktop(session: PhoneSession) {
   activeSession = session;
   closing = new Set();
   served = new Set(session.commands);
+  const userFonts = served.has("user_font_data");
+  setRemoteUserFonts(userFonts, session.id);
+  const switched = lastFontSession && (lastFontSession.id !== session.id || lastFontSession.userFonts !== userFonts);
+  lastFontSession = { id: session.id, userFonts };
   let subscription: Promise<void> | undefined;
   let projectVersion = 0;
   const route: InvokeRoute = (cmd, args, options) => {
@@ -128,6 +136,18 @@ export function routeToDesktop(session: PhoneSession) {
   // The phone's own backend only pairs and forwards: "this machine" is the desktop too.
   setInvokeRoute(route);
   setMachineRoute(route);
+  // The phone reuses its workbench, so startup font discovery only runs on the first desktop.
+  if (switched || useSystemFontStore.getState().status === "error") {
+    resetSystemFonts();
+    document.documentElement.style.removeProperty("--font-icons");
+    if (served.has("system_font_families")) {
+      void loadSystemFonts().then(() => {
+        if (activeSession !== session || !userFonts) return;
+        const faces = uiIconFaces();
+        if (faces.length) document.documentElement.style.setProperty("--font-icons", faces.join(", "));
+      });
+    }
+  }
 }
 
 export interface PhoneLink {

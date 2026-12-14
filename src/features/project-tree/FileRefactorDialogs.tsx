@@ -52,6 +52,8 @@ export type FileRefactorRequest =
       target: string;
       /** The single copied item is a folder. */
       dir?: boolean;
+      /** Non-conflicting name already chosen for a local clipboard item. */
+      initialName?: string;
       /** Save As always opens the copy without changing the remembered Copy option. */
       forceOpenInEditor?: boolean;
       /** Copies into `target` (`name`: the single item's new name); false keeps the dialog open. */
@@ -467,6 +469,7 @@ function CopyDialog({ request }: { request: Extract<FileRefactorRequest, { kind:
   const single = request.paths.length === 1 ? request.paths[0]! : null;
   const taken = useNamesIn(dest);
   const [name, setName] = useState(() => {
+    if (request.initialName) return request.initialName;
     const own = single ? nameOf(single) : "";
     const taken = new Set((useProjectTree.getState().listings.get(request.target) ?? []).map((e) => fold(e.name)));
     return single ? uniqueName(own, (n) => taken.has(fold(n)), !!request.dir) : "";
@@ -550,6 +553,8 @@ function CopyDialog({ request }: { request: Extract<FileRefactorRequest, { kind:
         }}
       >
         <div className={styles.subject}>{subject}</div>
+        {/* OK is outside the form. Enter needs a submit target when both fields are present. */}
+        <button type="submit" hidden disabled={busy || browsing || !!error} />
         <div className={styles.copyFields}>
           {single && (
             <>

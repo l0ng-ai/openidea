@@ -1011,6 +1011,10 @@ pub struct NewAgentTask {
     /// restart, and the agent keeps no session history of its own for it.
     #[serde(default)]
     pub ephemeral: bool,
+    /// Restrict this ephemeral task to rewriting a draft with a verified model and read-only mode.
+    #[serde(default)]
+    #[specta(optional)]
+    pub prompt_optimization: bool,
     /// Starts a swarm: the task becomes its coordinator.
     #[serde(default)]
     #[specta(optional)]

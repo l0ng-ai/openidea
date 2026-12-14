@@ -7,10 +7,11 @@ import {
   provideToolWindowService,
   type ToolWindowService,
 } from "@/workbench/contributions";
-import { followsVariant, withChosenVariant } from "./androidVariantRun";
+import { followsVariant, unitTestProblem, withChosenVariant } from "./androidVariantRun";
 import { testConfigFor } from "./context";
 import { jvmTestConfig } from "./application";
 import { jdwpLaunch } from "./javaDebug";
+import { junitType } from "./junitType";
 import { upsertConfig } from "./configs";
 import { rerunFailed, rerunSession, resetRuns, runtime, startRun, useRun } from "./store";
 
@@ -168,5 +169,45 @@ describe("running an Android unit test again after choosing another variant", ()
     choose("FreeRelease", "FreeDebug", "PaidRelease", "PaidDebug");
     expect(await rerunFailed(session.id)).toBe(true);
     await vi.waitFor(() => expect(last()).toEqual([":app:testFreeReleaseUnitTest", "--tests", "demo.TierTest.known"]));
+  });
+});
+
+describe("a JUnit form's class in an Android module", () => {
+  const problem = (find: Find, className = "demo.DeviceTest", module = "app") =>
+    unitTestProblem(module, className, find);
+  const device: [string, string] = ["DeviceTest", "app/src/androidTest/kotlin/demo/DeviceTest.kt"];
+
+  it("is refused when only folders the unit tests don't hold declare it", async () => {
+    expect(await problem(only(device))).toContain("demo.DeviceTest");
+    expect(await problem(only(device), "demo.DeviceTest$Inner")).toContain("demo.DeviceTest$Inner");
+    // `release` has no unit tests with AGP 9.
+    choose("PaidDebug", "FreeDebug");
+    expect(await problem(only(["OnlyTest", "app/src/testRelease/kotlin/demo/OnlyTest.kt"]), "demo.OnlyTest")).toContain(
+      "demo.OnlyTest",
+    );
+  });
+
+  it("runs when a unit test folder declares it too, or the index does not know it", async () => {
+    const unit: [string, string] = ["DeviceTest", "app/src/test/kotlin/demo/DeviceTest.kt"];
+    expect(await problem(only(device, unit))).toBeNull();
+    expect(await problem(only(["DeviceTest", "app/src/testPaid/kotlin/demo/DeviceTest.kt"]))).toBeNull();
+    expect(await problem(none)).toBeNull();
+    expect(await problem(() => Promise.reject(new Error("no")))).toBeNull();
+  });
+
+  it("is refused in a module without unit tests; other Gradle modules are not looked up", async () => {
+    const unused: Find = () => Promise.reject(new Error("looked up"));
+    expect(await problem(unused, "demo.JvmTest", "jvm")).toBeNull();
+    choose();
+    expect(await problem(unused)).toBe("The Android module app has no unit tests");
+    expect(await unitTestProblem("app", undefined, unused)).toBe("The Android module app has no unit tests");
+  });
+
+  it("stops the launch with the reason", async () => {
+    choose();
+    const params = { module: "app", testKind: "class", className: "demo.DeviceTest" };
+    await expect(junitType.prepareLaunch!({ ...gradleTest, kind: "junit", params }, {} as never)).rejects.toThrow(
+      "The Android module app has no unit tests",
+    );
   });
 });

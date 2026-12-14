@@ -159,7 +159,7 @@ pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
         DbDriver::Mysql => Some(format!(
             "SELECT table_name, data_length, index_length FROM information_schema.tables \
              WHERE table_schema = {} AND table_type = 'BASE TABLE' \
-             AND data_length IS NOT NULL AND index_length IS NOT NULL ORDER BY table_name",
+             AND data_length IS NOT NULL ORDER BY table_name",
             quote_literal(driver, schema)
         )),
         _ => None,
@@ -1235,6 +1235,13 @@ mod tests {
 
     fn cv(c: &str, v: Option<&str>) -> CellValue {
         CellValue { column: c.into(), value: v.map(Into::into) }
+    }
+
+    #[test]
+    fn mysql_table_sizes_require_only_data_length() {
+        let sql = table_sizes(DbDriver::Mysql, "shop").unwrap();
+        assert!(sql.contains("data_length IS NOT NULL"));
+        assert!(!sql.contains("index_length IS NOT NULL"));
     }
 
     #[test]

@@ -5,7 +5,9 @@ import swiftXCTests from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallyXC
 import swiftTesting from "../../../fixtures/swiftpm-app/Tests/TallyTests/TallySwiftTests.swift?raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as projectRoots from "@/platform/projectRoots";
+import { useAndroidModules } from "@/platform/android";
 import { useBuildModel } from "@/platform/buildModel";
+import { useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import type { HierarchyItem, RunConfig } from "@/platform/ipc";
 import {
@@ -1570,6 +1572,8 @@ describe("Android local unit tests", () => {
   };
   afterEach(() => {
     useBuildModel.setState({ model: null } as never);
+    useAndroidModules.setState({ modules: [] });
+    useProject.setState({ project: null });
     useBuildPresentation.setState({ modules: new Map() });
   });
 
@@ -1627,8 +1631,20 @@ describe("Android local unit tests", () => {
     expect(jdwpLaunch(config)!.args).toEqual([...config.args, "-Dopenidea.run.debug=true"]);
   });
 
-  it("offer no run for a test that needs a device", () => {
+  it("run a device test with the chosen variant's connected test task, and offer no run without one", () => {
     sync();
+    useProject.setState({ project: { root: ROOT } } as never);
+    const variant = (androidTestTask: string | null) =>
+      useAndroidModules.setState({ modules: [{ path: ":app", dir: `${ROOT}/app`, androidTestTask }] } as never);
+    variant(":app:connectedFreeDebugAndroidTest");
+    expect(at("app/src/androidTest/kotlin/demo/TierTest.kt", 6)!.args).toEqual([
+      ":app:connectedFreeDebugAndroidTest",
+      "-Pandroid.testInstrumentationRunnerArguments.class=demo.TierTest#known",
+    ]);
+    // Local unit tests keep the tasks of the build model beside it.
+    expect(file(TIER)!.args).toEqual([":app:testFreeDebugUnitTest", "--tests", "*TierTest"]);
+    expect(folder("app/src/androidTest/kotlin")).toBeUndefined();
+    variant(null);
     expect(at("app/src/androidTest/kotlin/demo/TierTest.kt", 6)).toBeUndefined();
     expect(at("app/src/androidTestFree/kotlin/demo/TierTest.kt", 4)).toBeUndefined();
     const markers = (path: string) => fileTargets({ path: `${ROOT}/${path}`, root: ROOT, configs: configs() }, CONTENT);
@@ -1672,6 +1688,20 @@ describe("Android local unit tests", () => {
     sync("none");
     expect(at(TIER, 6)).toBeUndefined();
     expect(folder("app/src/test/kotlin/demo")).toBeUndefined();
+    for (const testKind of ["all", "package", "class", "method", "pattern"])
+      expect(
+        junitCommandLine(
+          {
+            module: "app",
+            testKind,
+            className: "demo.TierTest",
+            methodName: "known",
+            packageName: "demo",
+            pattern: "*",
+          },
+          configs(),
+        ),
+      ).toEqual({ command: "", args: [], cwd: null });
     expect(at("app/src/androidTest/kotlin/demo/TierTest.kt", 6)).toBeUndefined();
     expect(file("jvm/src/test/kotlin/demo/TierTest.kt")!.args[0]).toBe(":jvm:test");
   });

@@ -1,4 +1,7 @@
-import type { GradleProject, RunConfig } from "@/platform/ipc";
+import type { AndroidModule, GradleProject, RunConfig } from "@/platform/ipc";
+import { useAndroidModules } from "@/platform/android";
+import { relativePath, useProject } from "@/platform/project";
+import { scanJvmTargets } from "./jvmTargets";
 import { useBuildModel } from "@/platform/buildModel";
 
 const slashes = (path: string) => path.replace(/\\/g, "/");
@@ -38,21 +41,31 @@ export function unitTestTaskFor(module: string, path: string | undefined): strin
   return holding.find((t) => t.name === "test")?.name ?? holding[0]?.name ?? fallback;
 }
 
+export const isAndroidModule = (module: string): boolean => !!projectOf(module)?.android;
+
+/** Whether `module` is an Android module none of whose variants has unit tests. */
+export const androidWithoutUnitTests = (module: string): boolean =>
+  isAndroidModule(module) && androidUnitTestTask(module) === undefined;
+
 /**
- * Whether no Gradle task can run the test at `path` of an Android module: it needs a device
+ * Whether no unit test task of an Android module runs the test at `path`: it needs a device
  * (`src/androidTest`), only variants without unit tests hold it (`src/testRelease` with AGP 9), the
  * module keeps its tests elsewhere, or has none at all. Other unreported folders may still be shared
  * with the unit tests (`src/commonTest` of a multiplatform module).
  */
-export function androidTestUnavailable(module: string, path: string): boolean {
+export function outsideUnitTests(module: string, path: string): boolean {
   const project = projectOf(module);
   if (!project?.android || tasksHolding(module, path).length) return false;
-  if (androidUnitTestTask(module) === undefined) return true;
+  if (androidWithoutUnitTests(module)) return true;
   const target = slashes(path);
   // `src/test` itself holds the reported `src/test/java`.
   const inside = project.testTasks?.some((t) => t.sourceFolders.some((f) => slashes(f).startsWith(`${target}/`)));
   return !inside && /(^|\/)src\/(android(Instrumented)?Test|test)[^/]*(\/|$)/.test(target);
 }
+
+/** Whether no Gradle task runs the test at `path` of an Android module, on a device either. */
+export const androidTestUnavailable = (module: string, path: string): boolean =>
+  outsideUnitTests(module, path) && !deviceTestTask(module, path);
 
 /**
  * The Gradle test source folder holding `path` (project-relative), as Gradle reported it, and the
@@ -114,4 +127,56 @@ export function inGradleModule(base: RunConfig, module: string, path?: string): 
     cwd: owner ? owner.dir : base.cwd,
     args: base.args.map((a) => (a === "test" ? (owner ? `${owner.path}:${task}` : task) : a)),
   };
+}
+
+const ANDROID_TEST_FILE = /^src\/(androidTest|test)(?:[A-Z][^/]*)?\/(?:java|kotlin)\/(.+)\.(?:kt|java)$/;
+
+/** The standard Android test set and class path of the file at `path` in `module`. */
+function androidTestFile(module: string, path: string): RegExpExecArray | null {
+  const file = slashes(module ? path.slice(module.length + 1) : path);
+  return file.startsWith("src/testFixtures") ? null : ANDROID_TEST_FILE.exec(file);
+}
+
+function androidModuleAt(module: string): AndroidModule | undefined {
+  const root = useProject.getState().project?.root;
+  if (!root) return undefined;
+  return useAndroidModules.getState().modules.find((m) => {
+    const dir = slashes(m.dir);
+    return (dir === slashes(root) ? "" : relativePath(slashes(root), dir)) === slashes(module);
+  });
+}
+
+/** The chosen variant's connected test task when `path` is a device test file of `module`. */
+const deviceTestTask = (module: string, path: string): string | null | undefined =>
+  androidTestFile(module, path)?.[1] === "androidTest" ? androidModuleAt(module)?.androidTestTask : undefined;
+
+export const instrumentationClass = "-Pandroid.testInstrumentationRunnerArguments.class=";
+
+/** Android's aggregate test task cannot take --tests. Use the selected variant's task
+ * and, for device tests, pass binary class names to the instrumentation runner.
+ * undefined leaves non-Android modules to the regular Gradle resolver, and local unit tests too
+ * once the build model lists their tasks: the chosen variant may have none. */
+export function androidFileTest(
+  base: RunConfig,
+  module: string,
+  path: string,
+  content?: string,
+): RunConfig | null | undefined {
+  const match = androidTestFile(module, path);
+  const android = match && androidModuleAt(module);
+  if (!android) return undefined;
+  const device = match[1] === "androidTest";
+  if (!device && projectOf(module)?.android) return undefined;
+  const task = device ? android.androidTestTask : android.unitTestTask;
+  if (!task) return null;
+  const owner = gradleOwnerFor(module, base);
+  const args = base.args.map((a) => (a === "test" ? task : a));
+  if (device) {
+    const suites = content ? scanJvmTargets(content, path, path.endsWith(".kt")).filter((t) => t.kind === "suite") : [];
+    const classes = suites.length ? suites.map((t) => t.className).join(",") : match[2]!.replaceAll("/", ".");
+    args.push(instrumentationClass + classes);
+  } else {
+    args.push("--tests", "*" + match[2]!.split("/").pop());
+  }
+  return { ...base, cwd: owner ? owner.dir : base.cwd, args };
 }

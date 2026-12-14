@@ -30,7 +30,11 @@ const packageOf = (className: string) =>
 /** Whether a JVM source file declares `pkg` (Kotlin files needn't sit in their package's directory). */
 async function declaresPackage(path: string, pkg: string): Promise<boolean> {
   try {
-    const text = (await call(commands.fsReadText(path))).slice(0, 20_000);
+    // Comments first: a commented-out `package` line is not the file's package.
+    const text = (await call(commands.fsReadText(path)))
+      .slice(0, 20_000)
+      // One pass, so a `/*` inside a line comment does not start a block comment.
+      .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
     const declared = /^\s*package\s+([\w.`]+)/m.exec(text)?.[1]?.replace(/`/g, "") ?? "";
     return declared === pkg;
   } catch {
@@ -53,20 +57,44 @@ async function indexedNamedPaths(name: string, module?: string | null): Promise<
   return scopeToRunModule(found, build.root, module, build.model);
 }
 
-async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
-  const name = target.path.split("/").pop() ?? target.path;
+/** The project's files named like the target: those under the printed path (a JVM frame's package directory), and the others. */
+async function namedHits(target: FileTarget, module?: string | null): Promise<{ exact: string[]; rest: string[] }> {
+  const hits = await indexedNamedPaths(target.path.split("/").pop() ?? target.path, module);
+  const tail = target.path.replace(/^\.?\//, "");
+  const isExact = (path: string) => path === tail || path.endsWith(`/${tail}`);
+  return { exact: hits.filter(isExact), rest: hits.filter((path) => !isExact(path)) };
+}
+
+/**
+ * The project files a bare-name target can be, best first: those under the printed path, then the
+ * others declaring the frame's package; without a class, the files under the printed path, else
+ * every same-named file.
+ */
+export async function nameCandidates(target: FileTarget, module?: string | null): Promise<string[]> {
   try {
-    const hits = await indexedNamedPaths(name, module);
-    const tail = target.path.replace(/^\.?\//, "");
-    const exact = hits.find((path) => path === tail || path.endsWith(`/${tail}`));
-    if (exact) return exact;
-    // A stack frame names its class: a same-named file of another package is not it.
+    const { exact, rest } = await namedHits(target, module);
+    // A stack frame names its class: a same-named file of another package is not it, but one of
+    // the same package outside its package directory (another source set) still is.
     if (target.className) {
       const pkg = packageOf(target.className);
-      for (const path of hits) if (await declaresPackage(path, pkg)) return path;
-      return null;
+      const declaring = await Promise.all(rest.map((path) => declaresPackage(path, pkg)));
+      return [...exact, ...rest.filter((_, i) => declaring[i])];
     }
-    return hits[0] ?? null;
+    return exact.length ? exact : rest;
+  } catch {
+    return [];
+  }
+}
+
+/** The best of `nameCandidates`, reading other files only when none is under the printed path. */
+async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
+  try {
+    const { exact, rest } = await namedHits(target, module);
+    if (exact.length) return exact[0]!;
+    if (!target.className) return rest[0] ?? null;
+    const pkg = packageOf(target.className);
+    for (const path of rest) if (await declaresPackage(path, pkg)) return path;
+    return null;
   } catch {
     return null;
   }

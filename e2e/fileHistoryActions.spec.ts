@@ -180,8 +180,11 @@ test("File History creates and copies a patch for only the selected changed file
   const tree = page.getByRole("tree", { name: "Changed files" });
   const selected = tree.getByText("selected.ts", { exact: true });
   await expect(selected).toBeVisible();
-  await expect(tree.getByText("other.ts", { exact: true })).toBeVisible();
+  const other = tree.getByText("other.ts", { exact: true });
+  await expect(other).toHaveCount(0);
   const toolbar = page.getByRole("toolbar", { name: "Changed files" });
+  await toolbar.getByRole("button", { name: "Show Only Affected Changes" }).click();
+  await expect(other).toBeVisible();
   const create = toolbar.getByRole("button", { name: "Create Patch…", exact: true });
   await expect(create).toBeDisabled();
   await selected.click();

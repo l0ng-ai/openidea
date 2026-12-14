@@ -8,6 +8,7 @@ import { RangeSet, StateEffect, StateField, type EditorState, type Extension } f
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart, type EditorDocContext } from "@/editor/api";
 import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
+import { useAndroidModules } from "@/platform/android";
 import { useBuildModel } from "@/platform/buildModel";
 import type { BuildModel } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -243,12 +244,14 @@ export function runGutter(ctx: EditorDocContext): Extension {
   const detector = ViewPlugin.fromClass(
     class {
       timer: ReturnType<typeof setTimeout> | undefined;
-      // Only the build model tells an Android module, whose device tests have no Run icon.
+      // The build model tells which tests of an Android module have a task, and the chosen variant
+      // whether the device tests do: others have no Run icon.
       readonly offModel = /\.(java|kt)$/.test(path)
         ? useBuildModel.subscribe((s, prev) => {
             if (s.model !== prev.model && (hasAndroidModule(s.model) || hasAndroidModule(prev.model))) this.schedule(0);
           })
         : () => {};
+      readonly offVariants = /\.(java|kt)$/.test(path) ? useAndroidModules.subscribe(() => this.schedule(0)) : () => {};
       readonly unsubscribe: () => void;
       readonly offServers: () => void;
       readonly offConfigs: () => void;
@@ -308,6 +311,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
       }
       destroy() {
         this.offModel();
+        this.offVariants();
         clearTimeout(this.timer);
         this.destroyed = true;
         this.offServers();

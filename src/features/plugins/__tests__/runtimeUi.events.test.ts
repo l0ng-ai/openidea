@@ -40,7 +40,7 @@ beforeEach(async () => {
   activate(a);
   setPluginsBackend({
     ...createMemoryPluginsBackend(),
-    eventKinds: async () => ["caret-moved", "file-closed", "file-saved"],
+    eventKinds: async () => ["caret-moved", "file-closed", "file-saved", "input-mode-changed"],
     postEvents: async (events) => {
       received.push(...events);
     },
@@ -67,6 +67,22 @@ describe("runtime UI caret event lifetime", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(received).toEqual([{ kind: "fileClosed", value: "/work/a.ts" }]);
   });
+});
+
+it("posts Vim mode transitions immediately and in order without a later duplicate", async () => {
+  const path = "/work/a.ts";
+  _emitEditorEvent({ type: "docSaved", doc: 1, path });
+  expect(received).toEqual([]);
+  for (const mode of ["normal", "insert"]) {
+    _emitEditorEvent({ type: "inputModeChanged", path, mode, sub: null });
+  }
+  expect(received).toEqual([
+    { kind: "fileSaved", value: path },
+    { kind: "inputModeChanged", value: { path, mode: "normal", sub: null } },
+    { kind: "inputModeChanged", value: { path, mode: "insert", sub: null } },
+  ]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(received).toHaveLength(3);
 });
 
 describe("project tree expansion events", () => {

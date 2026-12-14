@@ -19,7 +19,7 @@ import { MemoryFs, setProjectFsForTests } from "./fs";
 import { MessagesHost } from "@/workbench/messages";
 import { FileRefactorDialogHost } from "./FileRefactorDialogs";
 import { setRefactorBackendForTests } from "./fileRefactor";
-import { ProjectView, formatFileDetails } from "./ProjectView";
+import { ProjectView, edgeScrollDelta, formatFileDetails } from "./ProjectView";
 import styles from "./ProjectView.module.css";
 import { beginNew, beginRename, canPaste, dropPaths } from "./operations";
 import { initProjectTree, revealPath, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
@@ -37,6 +37,7 @@ import { useBuildPresentation } from "@/platform/projectPresentation";
 import { iconResolver } from "@/features/plugins/iconThemeResolver";
 import { FILES_DRAG, registerDropTarget, setFileIconTheme, type MenuItem } from "@/ui";
 import { loadOutline } from "./store";
+import { setTreeStickyScroll } from "@/ui/treeStickyScroll";
 
 const ipc = vi.hoisted(() => ({
   docOpen: vi.fn(),
@@ -683,12 +684,13 @@ describe("ProjectView", () => {
     }
   });
 
-  it("clears cut dimming and disables Paste on focus after the OS clipboard becomes text", async () => {
+  it("clears cut dimming and keeps Paste enabled for text on focus", async () => {
     dispatchViaKeymap();
     let files: string[] = [];
     setOsClipboardForTests({
       files: async () => files,
       hasFiles: async () => files.length > 0,
+      hasText: async () => files.length === 0,
       setFiles: async (paths) => {
         files = paths;
         return true;
@@ -709,7 +711,7 @@ describe("ProjectView", () => {
       fireEvent.focus(window);
       await waitFor(() => expect(content.className).not.toMatch(/cut/));
       expect(useProjectTree.getState().clipboard).toBeNull();
-      expect(canPaste()).toBe(false);
+      expect(canPaste()).toBe(true);
       fireEvent.keyDown(tree, { key: "v", code: "KeyV", metaKey: true });
       expect(screen.queryByRole("dialog", { name: "Copy" })).toBeNull();
       expect(screen.queryByRole("dialog", { name: "Move" })).toBeNull();
@@ -855,6 +857,31 @@ describe("ProjectView", () => {
     expect(action.toggled!()).toBe(false);
     act(() => void executeAction(action.id));
     await waitFor(() => expect(item().checked).toBe(true));
+  });
+
+  it("toggles sticky folders from the Appearance menu and its action", async () => {
+    ipc.settingsSet.mockImplementation(async (_scope: string, _key: string, value: string) =>
+      ok({ appearance: { treeStickyScroll: JSON.parse(value) as boolean } }),
+    );
+    const { result } = renderHook(() => useProjectHeaderMenu());
+    type Item = Extract<MenuItem, { id?: string }>;
+    const appearance = () => (result.current[1] as Item).submenu as Item[];
+    const item = () => appearance().find((entry) => entry.id === "treeStickyScroll")!;
+    try {
+      expect(item().checked).toBe(false);
+      act(() => item().run!());
+      await waitFor(() =>
+        expect(ipc.settingsSet).toHaveBeenLastCalledWith("global", "appearance.treeStickyScroll", "true"),
+      );
+      // Settings pushes the stored value into the store the menu reads.
+      act(() => setTreeStickyScroll({ enabled: true, maxRows: 5 }));
+      await waitFor(() => expect(item().checked).toBe(true));
+      const action = getAction("project.option.treeStickyScroll")!;
+      expect(action.title).toBe("Project View: Sticky Folders");
+      expect(action.toggled!()).toBe(true);
+    } finally {
+      act(() => setTreeStickyScroll({ enabled: false, maxRows: 5 }));
+    }
   });
 
   it("drops the former view-only preview tab option from saved view options", () => {
@@ -1597,6 +1624,83 @@ describe("ProjectView", () => {
       return { ...view, scroll };
     }
 
+    describe("sticky folders", () => {
+      beforeEach(() => act(() => setTreeStickyScroll({ enabled: true, maxRows: 5 })));
+      afterEach(() => act(() => setTreeStickyScroll({ enabled: false, maxRows: 5 })));
+
+      it("keeps the rename editor out of sticky rows", async () => {
+        const { tree, rows, scroll } = await scrolledBigFolder();
+        scroll(0);
+        await waitFor(() => expect(rows()).toContain("f000.txt"));
+        act(() => beginRename(selectModel(useProjectTree.getState()).byKey.get("/w/acme/big")!));
+        expect(await screen.findByRole("textbox", { name: "New name" })).toBeInTheDocument();
+        scroll(10 * 22);
+        await waitFor(() => expect(tree.querySelector("[data-sticky]")).not.toBeNull());
+        expect(tree.querySelector("[data-sticky] input")).toBeNull();
+        expect(within(tree).getAllByRole("textbox")).toHaveLength(1);
+      });
+
+      it("collapses a folder from its sticky chevron and scrolls it to its slot", async () => {
+        const { tree, rows } = await scrolledBigFolder();
+        const stickyBig = () =>
+          [...tree.querySelectorAll<HTMLElement>("[data-sticky]")].find((row) => row.textContent?.startsWith("big"))!;
+        await waitFor(() => expect(stickyBig()).toBeTruthy());
+        const index = Number(stickyBig().dataset.row);
+        const slot = [...tree.querySelectorAll("[data-sticky]")].indexOf(stickyBig());
+        fireEvent.mouseDown(stickyBig().querySelector("[data-tree-toggle]")!, { button: 0, detail: 1 });
+        await waitFor(() => expect(rows()).not.toContain("f240.txt"));
+        const real = within(tree)
+          .getAllByRole("treeitem")
+          .find((row) => !row.hasAttribute("data-sticky") && row.textContent?.startsWith("big"))!;
+        expect(real).toHaveAttribute("aria-expanded", "false");
+        const padY = 4;
+        await waitFor(() => expect(tree.scrollTop).toBe(padY + index * 22 - slot * 22));
+      });
+
+      it("starts the drag auto-scroll zone below the sticky folders", async () => {
+        const { tree, row, rows } = await scrolledBigFolder();
+        await waitFor(() => expect(tree.querySelector("[data-sticky]")).not.toBeNull());
+        await waitFor(() => expect(rows()).toContain("f260.txt"));
+        document.elementFromPoint = () => null;
+        tree.getBoundingClientRect = () => DOMRect.fromRect({ x: 0, y: 100, width: 300, height: 400 });
+        Object.defineProperty(tree, "scrollHeight", { configurable: true, value: 400 * 22 });
+        // jsdom has no layout: the host is zero-height like in a browser, the pinned stack 45px.
+        const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight")!.get!;
+        const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+          this: HTMLElement,
+        ) {
+          if (this.hasAttribute("data-tree-sticky-stack")) {
+            return 45;
+          }
+          if (this.hasAttribute("data-tree-sticky")) {
+            return 0;
+          }
+          return offsetHeight.call(this) as number;
+        });
+        const flushFrame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+        const moveTo = (y: number) =>
+          act(() => void window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1, clientX: 40, clientY: y })));
+        try {
+          const start = tree.scrollTop;
+          fireEvent(
+            row("f260.txt").querySelector("[data-project-path]")!,
+            new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+          );
+          // Over the sticky folders: a drop target, not the scroll zone.
+          moveTo(100 + 10);
+          await flushFrame();
+          expect(tree.scrollTop).toBe(start);
+          // Right below them: scrolls up.
+          moveTo(100 + 45 + 10);
+          await flushFrame();
+          expect(tree.scrollTop).toBeLessThan(start);
+        } finally {
+          act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })));
+          height.mockRestore();
+        }
+      });
+    });
+
     it("brings a new file's name field into view", async () => {
       await scrolledBigFolder();
       await act(() => beginNew("file", "/w/acme/big"));
@@ -1618,6 +1722,23 @@ describe("ProjectView", () => {
       act(() => beginRename(selectModel(useProjectTree.getState()).byKey.get("/w/acme/big/f001.txt")!));
       expect(await screen.findByRole("textbox", { name: "New name" })).toHaveFocus();
     });
+  });
+});
+
+describe("edgeScrollDelta", () => {
+  const rect = { top: 100, bottom: 500 };
+
+  it("starts the top zone below the sticky folders", () => {
+    expect(edgeScrollDelta(110, rect, 0)).toBe(-8);
+    expect(edgeScrollDelta(110, rect, 48)).toBe(0);
+    expect(edgeScrollDelta(148, rect, 48)).toBe(-8);
+    expect(edgeScrollDelta(171, rect, 48)).toBe(-8);
+    expect(edgeScrollDelta(172, rect, 48)).toBe(0);
+  });
+
+  it("keeps the bottom zone", () => {
+    expect(edgeScrollDelta(480, rect, 48)).toBe(8);
+    expect(edgeScrollDelta(300, rect, 48)).toBe(0);
   });
 });
 
@@ -2126,6 +2247,21 @@ it("shows a decoration's suffix after the root name, with icons and struck-out s
   expect(within(root).getByLabelText("Up to date with origin/main").textContent).toBe("0");
   act(() => setFileDecorations("test-suffix", new Map()));
   await waitFor(() => expect(row("acme").textContent).not.toContain("main/"));
+});
+
+it("draws a suffix segment's effect through the prefixed property too, which WebKit needs for a style or colour", async () => {
+  const { row } = setup();
+  await waitFor(() => expect(row("acme")).toBeTruthy());
+  const effect = "var(--git-local-branch-effect, none)";
+  act(() =>
+    setFileDecorations("test-effect", new Map([[ROOT, { suffix: [{ text: "main", textDecoration: effect }] }]])),
+  );
+  await waitFor(() => expect(row("acme").textContent).toContain("main"));
+  const segment = within(row("acme")).getByText("main");
+  expect(segment.style.textDecoration).toBe(effect);
+  // The test DOM keeps a property it does not know as a plain field; WebKit applies it as `-webkit-text-decoration`.
+  expect(Reflect.get(segment.style, "WebkitTextDecoration")).toBe(effect);
+  act(() => setFileDecorations("test-effect", new Map()));
 });
 
 it("shows a decoration's display label and icon in place of the physical name", async () => {

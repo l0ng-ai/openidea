@@ -101,7 +101,7 @@ describe("unaligned side-by-side scrolling", () => {
 });
 
 describe("synchronized navigation scrolling", () => {
-  function panes(sync = true) {
+  function panes(sync = true, aligned = false) {
     const root = document.createElement("div");
     const text = doc(Array.from({ length: 200 }, () => "line").join("\n"));
     const view = () => {
@@ -128,7 +128,7 @@ describe("synchronized navigation scrolling", () => {
     };
     const a = view();
     const b = view();
-    const controller = new UnalignedPanes({ sync });
+    const controller = aligned ? new PaddedPanes(sync) : new UnalignedPanes({ sync });
     controller.attach({ a, b, chunks: [] } as unknown as MergeView);
     const scroll = (view: EditorView, top: number) => {
       view.scrollDOM.scrollTop = top;
@@ -208,6 +208,35 @@ describe("synchronized navigation scrolling", () => {
     }
   });
 
+  it.each([false, true])("keeps a wheel at the bottom while the follower redraws (aligned: %s)", (aligned) => {
+    vi.useFakeTimers();
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    const p = panes(true, aligned);
+    try {
+      p.a.scrollDOM.dispatchEvent(new Event("wheel"));
+      const end = p.a.scrollDOM.scrollHeight - p.a.scrollDOM.clientHeight;
+      p.scroll(p.a, end);
+      expect(p.b.scrollDOM.scrollTop).toBe(end);
+      // WebKit clamps the follower while CodeMirror replaces its viewport gaps.
+      vi.advanceTimersByTime(100);
+      p.scroll(p.b, 800);
+      vi.advanceTimersByTime(100);
+      p.scroll(p.b, 0);
+      expect(p.a.scrollDOM.scrollTop).toBe(end);
+      expect(p.b.scrollDOM.scrollTop).toBe(0);
+      expect(p.b.dispatch).toHaveBeenLastCalledWith({
+        effects: EditorView.scrollIntoView(p.b.lineBlockAtHeight(end).from, { y: "start", yMargin: 0 }),
+      });
+      p.scroll(p.b, end);
+      vi.advanceTimersByTime(3000);
+      expect(p.a.scrollDOM.scrollTop).toBe(end);
+    } finally {
+      p.controller.destroy();
+      frame.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the wheel-scrolled pane in charge when the follower pane adjusts scrollTop on measure", () => {
     vi.useFakeTimers();
     const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
@@ -222,7 +251,8 @@ describe("synchronized navigation scrolling", () => {
       // Follower shifts from CodeMirror height measurement must not yank the wheel source back.
       p.scroll(p.a, 800);
       expect(p.b.scrollDOM.scrollTop).toBe(1200);
-      expect(p.a.scrollDOM.scrollTop).toBe(1200);
+      expect(p.a.dispatch).toHaveBeenCalledTimes(1);
+      p.scroll(p.a, 1200);
       // Pointer interaction on the other pane hands control back immediately.
       p.a.scrollDOM.dispatchEvent(new Event("pointerdown"));
       p.scroll(p.a, 400);
@@ -271,6 +301,11 @@ describe("wheel over a pane that cannot scroll further", () => {
         get documentTop() {
           return -scrollDOM.scrollTop;
         },
+        dispatch: vi.fn(),
+        lineBlockAtHeight: (h: number) => ({
+          from: text.line(Math.floor(h / LINE) + 1).from,
+          top: Math.floor(h / LINE) * LINE,
+        }),
         lineBlockAt: (pos: number) => {
           const line = text.lineAt(pos).number;
           return { top: (line - 1) * LINE, bottom: line * LINE };
@@ -709,7 +744,8 @@ describe("padded pane scrolling (aligned diff)", () => {
       expect(p.a.scrollDOM.scrollTop).toBeCloseTo(900, 5);
       p.scroll(p.a, 500);
       expect(p.b.scrollDOM.scrollTop).toBeCloseTo(900, 5);
-      expect(p.a.scrollDOM.scrollTop).toBeCloseTo(900, 5);
+      expect(p.a.dispatch).toHaveBeenCalledTimes(1);
+      p.scroll(p.a, 900);
       vi.advanceTimersByTime(150);
       p.scroll(p.a, 200);
       expect(p.b.scrollDOM.scrollTop).toBeCloseTo(200, 5);

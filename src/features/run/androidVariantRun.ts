@@ -8,7 +8,14 @@ import { call, commands, type GradleProject, type GradleTestTask, type RunConfig
 import { useBuildModel } from "@/platform/buildModel";
 import { isAbsolutePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
-import { androidTestUnavailable, unitTestTaskFor } from "./gradleModuleTests";
+import { tx } from "@/platform/i18n";
+import {
+  androidTestUnavailable,
+  androidWithoutUnitTests,
+  isAndroidModule,
+  outsideUnitTests,
+  unitTestTaskFor,
+} from "./gradleModuleTests";
 
 const slashes = (path: string) => path.replace(/\\/g, "/");
 const UNIT_TEST_TASK = /^(?:(.*):)?(test.+UnitTest)$/;
@@ -40,6 +47,36 @@ function classOf(filter: string): { name: string; folder: string } | null {
   return name ? { name, folder: pkg!.slice(0, -1).replace(/\./g, "/") } : null;
 }
 
+/** The files among `found` that declare `cls`. */
+function filesOf(cls: { name: string; folder: string }, found: { name: string; path: string }[]): string[] {
+  const paths = found.filter((f) => f.name === cls.name).map((f) => slashes(f.path));
+  // Kotlin files need not follow their package; one that does wins over a class of another package.
+  const own = paths.filter((p) => p.slice(0, p.lastIndexOf("/")).endsWith(`/${cls.folder}`));
+  return own.length ? own : paths;
+}
+
+/**
+ * Why the unit test task of the Android module in `module` can't run a JUnit form's tests, or null:
+ * the module has no unit tests, or `className` is only in folders they don't hold (`src/androidTest`).
+ */
+export async function unitTestProblem(
+  module: string,
+  className: string | undefined,
+  find: FindClasses = findClasses,
+): Promise<string | null> {
+  const dir = slashes(module);
+  if (!isAndroidModule(dir)) return null;
+  const name = dir || ".";
+  if (androidWithoutUnitTests(dir)) return tx`The Android module ${name} has no unit tests`;
+  const cls = className ? classOf(className) : null;
+  if (!cls || !className) return null;
+  const root = absolute("");
+  const files = filesOf(cls, await find([cls.name], absolute(dir)).catch(() => []));
+  const runs = (file: string) => !outsideUnitTests(dir, file.slice(root.length + 1));
+  if (!files.length || files.some(runs)) return null;
+  return tx`No unit test task runs ${className}. Run a test in src/androidTest from the editor: it needs a device.`;
+}
+
 /**
  * The task running `path`, or the tests named by `filters`, with the chosen variant. Named tests
  * found only in other variants' folders (`src/testPaid`) go to the closest variant holding them all.
@@ -61,10 +98,8 @@ async function taskNow(
   const folders = [...new Set(tasks.flatMap((t) => t.sourceFolders))];
   const holders = classes
     .map((c) => {
-      const paths = found.filter((f) => f.name === c.name).map((f) => slashes(f.path));
-      // Kotlin files need not follow their package; one that does wins over a class of another package.
-      const own = paths.filter((p) => p.slice(0, p.lastIndexOf("/")).endsWith(`/${c.folder}`));
-      return folders.filter((folder) => (own.length ? own : paths).some((p) => p.startsWith(`${absolute(folder)}/`)));
+      const paths = filesOf(c, found);
+      return folders.filter((folder) => paths.some((p) => p.startsWith(`${absolute(folder)}/`)));
     })
     .filter((held) => held.length > 0);
   const runsAll = (t: GradleTestTask) => holders.every((held) => held.some((f) => t.sourceFolders.includes(f)));

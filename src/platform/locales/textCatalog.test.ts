@@ -103,6 +103,8 @@ const UNTRANSLATED = new Set<string>([
   "IntelliJ IDEA",
   "GitHub",
   "PHPStan",
+  "PHP-CS-Fixer",
+  "Laravel Pint",
   "Xdebug",
   "Zig",
   // Resource kinds of a browser's network panel
@@ -118,6 +120,8 @@ const UNTRANSLATED = new Set<string>([
   // Docker run target placeholder values
   "compose.yaml",
   "python:3.12",
+  // The Laravel Pint configuration file placeholder.
+  "pint.json",
   // Go environment variables and placeholder values
   "CGO",
   "GOPROXY",

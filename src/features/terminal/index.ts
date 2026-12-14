@@ -397,6 +397,32 @@ export function activate(): () => void {
         },
       },
       {
+        id: "terminal.sendKey",
+        title: "Send Terminal Key",
+        when: "formFactor == 'phone' && (terminalFocus || activeToolWindow == 'terminal')",
+        category: "Terminal",
+        hidden: true,
+        run: ({ arg }) => {
+          const session = terminalRuntime()?.activeSession();
+          if (!session || session.state.status !== "running") return;
+          const cursor = session.term.modes.applicationCursorKeysMode ? "\x1bO" : "\x1b[";
+          const keys = new Map([
+            ["Escape", "\x1b"],
+            ["Tab", "\t"],
+            ["Ctrl+C", "\x03"],
+            ["ArrowUp", cursor + "A"],
+            ["ArrowDown", cursor + "B"],
+            ["ArrowRight", cursor + "C"],
+            ["ArrowLeft", cursor + "D"],
+          ]);
+          const data = typeof arg === "string" && keys.get(arg);
+          if (data) {
+            session.focus();
+            session.input(data);
+          }
+        },
+      },
+      {
         id: "terminal.find",
         title: "Find in Terminal",
         category: "Terminal",
