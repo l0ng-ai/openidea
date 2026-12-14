@@ -11738,6 +11738,36 @@ async fn extract_interface_falls_back_to_jdtls_without_capability() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cancelling_imported_java_libraries_stops_a_slow_classpath_request() {
+    let h = harness_configured("java", "java", &[("jdtls", incremental_caps())], |_| {});
+    h.open("Main.java", "class Main {}");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let server = h.launcher.state("jdtls");
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    *server.responder.lock() = Some(Arc::new(move |_, method, params| {
+        (method == "workspace/executeCommand" && params["command"] == "java.project.getClasspaths").then(|| {
+            held.hold();
+            Value::Null
+        })
+    }));
+    let revision = h.mgr.java_classpath_revision();
+    server.peer().notify("language/status", json!({"type":"ServiceReady"})).unwrap();
+    eventually(|| h.mgr.java_classpath_revision() > revision).await;
+    let cancel = CancellationToken::new();
+    let scan = h.mgr.imported_java_libraries(vec![h.root.clone()], &cancel);
+    let stop = async {
+        eventually(|| gate.entered()).await;
+        cancel.cancel();
+    };
+    let result = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(scan, stop) }).await;
+    gate.open();
+    assert!(result.unwrap().0.is_empty());
+    eventually(|| !server.notified("$/cancelRequest").is_empty()).await;
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn imported_java_libraries_follow_running_servers_only() {
     for (name, method) in [("java-analyzer", "java-analyzer/projectClasspath"), ("jdtls", "workspace/executeCommand")] {
         let h = harness_configured("java", "java", &[(name, incremental_caps())], |_| {});
