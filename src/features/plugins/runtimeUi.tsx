@@ -504,7 +504,9 @@ function post(event: WorkbenchEvent) {
     return;
   }
   queue.push(event);
-  const delay = event.kind === "caretMoved" ? CARET_FLUSH_MS : POST_INTERVAL_MS;
+  // Mode changes drive input-method switches in plugins; a late batch lets the
+  // old IME swallow the first normal-mode keys, so flush them on the next tick.
+  const delay = event.kind === "caretMoved" ? CARET_FLUSH_MS : event.kind === "inputModeChanged" ? 0 : POST_INTERVAL_MS;
   const due = Date.now() + delay;
   // Keep whichever timer fires first (a caret event shortens a pending batch).
   if (postTimer) {

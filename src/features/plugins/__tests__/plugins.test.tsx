@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { Consent, InstallPreview, MarketPlugin, PluginInfo, ProjectInfo } from "@/bindings";
-import { _setActiveEditor } from "@/editor/api";
+import { _emitEditorEvent, _setActiveEditor, reportInputMode } from "@/editor/api";
 import { executeAction, executeActionFrom, getAction, registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import {
@@ -369,6 +369,34 @@ describe("plugin actions", () => {
     } finally {
       stop();
       act(() => useProject.setState({ project: null }));
+    }
+  });
+
+  it("flushes input-mode changes on the next tick instead of the 500ms batch", async () => {
+    vi.useFakeTimers();
+    const posted: unknown[] = [];
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => ["input-mode-changed", "file-opened"],
+      postEvents: async (events) => void posted.push(...events),
+    });
+    act(() => useProject.setState({ project: { root: "/p", trusted: true } as never }));
+    const stop = startRuntimeUi();
+    try {
+      await vi.advanceTimersByTimeAsync(20);
+      act(() => reportInputMode("/p/a.go", "normal", null));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(posted).toEqual([{ kind: "inputModeChanged", value: { path: "/p/a.go", mode: "normal", sub: null } }]);
+      posted.length = 0;
+      act(() => _emitEditorEvent({ type: "docOpened", doc: 1, path: "/p/b.go", language: "go" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(posted).toEqual([]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(posted).toEqual([{ kind: "fileOpened", value: "/p/b.go" }]);
+    } finally {
+      stop();
+      act(() => useProject.setState({ project: null }));
+      vi.useRealTimers();
     }
   });
 });
