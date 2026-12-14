@@ -3,7 +3,8 @@ import { Fragment, useEffect, useId, useState } from "react";
 import type { CommitApplyKind, CommitSelection, FileStatus, Stash } from "@/bindings";
 import { attachDocument } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
-import { call, commands, IpcError, isTauri } from "@/platform/ipc";
+import { call, commands, IpcError, isTauri, nextRequestId } from "@/platform/ipc";
+import { useRemote } from "@/platform/remote";
 import { Button, Checkbox, Dialog, Input, Radio, T } from "@/ui";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { upsertTaskSoon } from "@/workbench/tasks";
@@ -41,7 +42,18 @@ import { controlLabel, controlOperation } from "./operations";
 import { FileChecklist } from "./shelf";
 import { reloadLog } from "./logStore";
 import { closeCommittedDiffs } from "./committedDiffs";
-import { currentRepo, loadStashes, refreshNow, repoName, repoOf, rootOfKind, useVcs, vcsKindOf } from "./store";
+import {
+  currentRepo,
+  freezeLocalChanges,
+  loadStashes,
+  refreshNow,
+  repoName,
+  repoOf,
+  rootOfKind,
+  scheduleRefresh,
+  useVcs,
+  vcsKindOf,
+} from "./store";
 import styles from "./common.module.css";
 import rollbackStyles from "./RollbackDialog.module.css";
 import unstashStyles from "./UnstashDialog.module.css";
@@ -509,6 +521,41 @@ function finishCommitDraft(
   });
 }
 
+async function deleteMany(paths: string[], permanently: boolean) {
+  const { session } = useRemote.getState();
+  if (session && !session.commands.includes("fs_delete_many")) return null;
+  const request = nextRequestId();
+  let cancelled = false;
+  const task = {
+    id: `vcs-delete-${request}`,
+    title: tx("Delete"),
+    message: null,
+    fraction: null,
+    cancel: () => {
+      cancelled = true;
+      void commands.cancelRequest(request);
+    },
+  };
+  upsertTaskSoon({ ...task, done: false });
+  try {
+    const errors = await call(commands.fsDeleteMany(paths, permanently, request));
+    return errors.map((error) => (error ? { error: new IpcError(error) } : { value: null }));
+  } catch (error) {
+    // The desktop advertises its own command list. Only a missing method guarantees nothing ran.
+    if (
+      session &&
+      useRemote.getState().session === session &&
+      error instanceof IpcError &&
+      (error.kind === "protocol" || error.kind === "unavailable") &&
+      error.message.includes("command fs_delete_many is not available remotely")
+    )
+      return cancelled ? [] : null;
+    throw error;
+  } finally {
+    upsertTaskSoon({ ...task, done: true });
+  }
+}
+
 /** Delete… in the Changes view: moves the files to the Trash (a tracked file then shows as deleted). */
 export async function deleteFiles(paths: readonly string[]) {
   if (!paths.length) return;
@@ -532,18 +579,25 @@ export async function deleteFiles(paths: readonly string[]) {
     ),
   });
   if (!ok) return;
-  await runOp("Delete", async () => {
-    const { failed } = await deleteToTrash(
-      paths,
-      async (path, permanent) => {
-        await call(commands.fsDelete(path, permanent));
-        notifyFileOperation({ kind: "deleted", paths: [path] });
-      },
-      permanently,
-    );
-    if (failed.length)
-      throw new Error(failed.map(({ path, error }) => `${baseName(path)}: ${errorMessage(error)}`).join("\n"));
-  });
+  await runOp(
+    "Delete",
+    async () => {
+      const thaw = freezeLocalChanges();
+      const { deleted, failed } = await deleteToTrash(
+        paths,
+        (path, permanent) => call(commands.fsDelete(path, permanent)),
+        permanently,
+        deleteMany,
+      ).finally(() => {
+        thaw();
+        scheduleRefresh(0);
+      });
+      if (deleted.length) notifyFileOperation({ kind: "deleted", paths: deleted.map((item) => item.path) });
+      if (failed.length)
+        throw new Error(failed.map(({ path, error }) => `${baseName(path)}: ${errorMessage(error)}`).join("\n"));
+    },
+    { refresh: false },
+  );
 }
 
 /** Files the Rollback action applies to by default. */
