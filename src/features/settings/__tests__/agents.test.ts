@@ -52,6 +52,12 @@ describe("agent chat settings", () => {
         maxDirtyWorktrees: 5,
       },
       swarm: { machines: {}, memberModels: {}, memberEfforts: {} },
+      observability: {
+        enabled: true,
+        deadWeightMinSessions: 3,
+        otlpEndpoint: "",
+        otlpHeaders: {},
+      },
     });
     const stored = validateSettings({
       agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },
@@ -160,5 +166,21 @@ describe("swarm settings", () => {
       memberModels: { codex: "gpt-5" },
       memberEfforts: { codex: "high" },
     });
+  });
+
+  it("strips secret-bearing header names from observability.otlpHeaders", () => {
+    const { observability } = validateSettings({
+      agents: {
+        observability: {
+          otlpEndpoint: "http://127.0.0.1:4318/v1/traces",
+          otlpHeaders: {
+            Authorization: "Bearer secret",
+            "X-API-Key": "k",
+            "X-Tenant": "acme",
+          },
+        },
+      },
+    }).agents;
+    expect(observability.otlpHeaders).toEqual({ "X-Tenant": "acme" });
   });
 });
