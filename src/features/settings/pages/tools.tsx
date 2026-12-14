@@ -253,6 +253,7 @@ function TerminalOptions() {
         <Grid
           left={
             <>
+              <BoundToggle k="terminal.keepSshTabName" label="Keep SSH connection name as tab name" />
               <BoundToggle k="terminal.audibleBell" label="Audible bell" />
               <BoundToggle k="terminal.closeOnExit" label="Close session when it ends" />
               <BoundToggle k="terminal.mouseReporting" label="Mouse reporting" />
@@ -905,6 +906,7 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Audible bell",
             keywords: [
+              "Keep SSH connection name as tab name",
               "Close session when it ends",
               "Mouse reporting",
               "Copy to clipboard on selection",
@@ -1006,15 +1008,7 @@ export const TOOLS_PAGES: PageSpec[] = [
       "speech",
       "text to speech",
       "tts",
-      "disable agents",
-      "ai",
     ],
-    master: {
-      key: "agents.enabled",
-      label: "Enable agents",
-      hint: "Off, the IDE runs no coding agent: running turns are cancelled, scheduled automations pause, and agent actions, menus and tool windows are hidden. Applies to all projects.",
-      scope: "global",
-    },
     sections: [
       {
         title: "Session Recovery",

@@ -1,4 +1,5 @@
 /** Pure helpers: task grouping, entry updates, labels. */
+import { firstTurn } from "./historyPage";
 import type {
   AgentEntry,
   AgentStatus,
@@ -397,8 +398,9 @@ export function recoveryDividerLabel(reason: InterruptionReason): string {
 /** Index of each turn-starting message in `entries`: its turn's number (messages steered into a running turn don't start one). */
 export function turnNumbers(entries: AgentEntry[]): Map<number, number> {
   const out = new Map<number, number>();
+  const offset = firstTurn(entries);
   entries.forEach((e, i) => {
-    if (e.type === "user" && !e.steered) out.set(i, out.size);
+    if (e.type === "user" && !e.steered) out.set(i, offset + out.size);
   });
   return out;
 }
@@ -434,7 +436,7 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   const out = new Map<number, ReplyTurn>();
   let current: ReplyTurn | null = null;
   let previous: number | null = null;
-  let turn = 0;
+  let turn = firstTurn(entries);
   entries.forEach((entry, i) => {
     if (entry.type === "user") {
       if (!entry.steered) {

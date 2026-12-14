@@ -496,6 +496,15 @@ checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
 
 [[package]]
 name = "base64"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b25d992356d2eb0ed82172f5248873db5560c4721f564b13cb5193bda5e668e"
+dependencies = [
+ "byteorder",
+]
+
+[[package]]
+name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d297deb1925b89f2ccc13d7635fa0714f12c87adce1c75356b39ca9b7178567"
@@ -1123,6 +1132,12 @@ checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
 name = "combine"
@@ -2841,6 +2856,17 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
+version = "0.1.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fc3cb4d91f53b50155bdcfd23f6a4c39ae1969c2ae85982b135750cccaf5fce"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "wasi 0.9.0+wasi-snapshot-preview1",
+]
+
+[[package]]
+name = "getrandom"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
@@ -2896,6 +2922,16 @@ checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
  "polyval 0.7.3",
  "zeroize",
+]
+
+[[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl",
 ]
 
 [[package]]
@@ -4355,12 +4391,13 @@ checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 
 [[package]]
 name = "ide-agent"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "base64 0.22.1",
  "blake3",
  "dunce",
  "encoding_rs",
+ "ide-ai",
  "ide-core",
  "ide-jsonrpc",
  "ide-mcp",
@@ -4386,8 +4423,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-ai"
+version = "0.1.60"
+dependencies = [
+ "ide-core",
+ "ide-http",
+ "parking_lot 0.12.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "specta",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "ide-analysis"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "ast-grep-core",
  "ide-core",
@@ -4399,7 +4451,7 @@ dependencies = [
 
 [[package]]
 name = "ide-android"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "ide-core",
  "serde",
@@ -4411,7 +4463,7 @@ dependencies = [
 
 [[package]]
 name = "ide-build"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "blake3",
  "chardetng",
@@ -4424,13 +4476,14 @@ dependencies = [
  "serde_json",
  "specta",
  "tempfile",
+ "toml 0.9.12+spec-1.1.0",
  "tracing",
  "zip",
 ]
 
 [[package]]
 name = "ide-cli"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -4444,7 +4497,7 @@ dependencies = [
 
 [[package]]
 name = "ide-clipboard"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "gtk",
  "objc2 0.6.5",
@@ -4455,7 +4508,7 @@ dependencies = [
 
 [[package]]
 name = "ide-command"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -4466,7 +4519,7 @@ dependencies = [
 
 [[package]]
 name = "ide-core"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -4481,6 +4534,7 @@ dependencies = [
  "specta-typescript",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tokio-util",
  "tracing",
  "windows-sys 0.61.2",
@@ -4488,7 +4542,7 @@ dependencies = [
 
 [[package]]
 name = "ide-coverage"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "dunce",
  "ide-core",
@@ -4502,7 +4556,7 @@ dependencies = [
 
 [[package]]
 name = "ide-dap"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -4538,7 +4592,7 @@ dependencies = [
 
 [[package]]
 name = "ide-db"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "base64 0.22.1",
  "bb8",
@@ -4577,7 +4631,7 @@ dependencies = [
 
 [[package]]
 name = "ide-docker"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "ide-core",
  "serde",
@@ -4590,7 +4644,7 @@ dependencies = [
 
 [[package]]
 name = "ide-drag-out"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "block2 0.6.2",
  "gtk",
@@ -4606,7 +4660,7 @@ dependencies = [
 
 [[package]]
 name = "ide-extension"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4626,7 +4680,7 @@ dependencies = [
 
 [[package]]
 name = "ide-flutter"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "ide-android",
  "ide-core",
@@ -4637,7 +4691,7 @@ dependencies = [
 
 [[package]]
 name = "ide-fonts"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "objc2-core-foundation",
  "objc2-core-text",
@@ -4649,7 +4703,7 @@ dependencies = [
 
 [[package]]
 name = "ide-github"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "ide-core",
  "ide-vcs",
@@ -4661,7 +4715,7 @@ dependencies = [
 
 [[package]]
 name = "ide-heap"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "criterion",
  "ide-core",
@@ -4680,7 +4734,7 @@ dependencies = [
 
 [[package]]
 name = "ide-host"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
@@ -4698,7 +4752,9 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ide-agent",
+ "ide-ai",
  "ide-analysis",
+ "ide-android",
  "ide-build",
  "ide-command",
  "ide-core",
@@ -4719,6 +4775,7 @@ dependencies = [
  "ide-lsp",
  "ide-mcp",
  "ide-notebook",
+ "ide-p4",
  "ide-pair",
  "ide-plugin",
  "ide-remote",
@@ -4739,6 +4796,7 @@ dependencies = [
  "ide-web",
  "ide-workspace",
  "ignore",
+ "image",
  "jsonschema",
  "notify",
  "parking_lot 0.12.5",
@@ -4768,14 +4826,16 @@ dependencies = [
 
 [[package]]
 name = "ide-http"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
+ "hmac",
  "http",
  "hyper-util",
  "ide-core",
  "ide-vfs",
+ "md-5",
  "objc2-cf-network",
  "objc2-core-foundation",
  "parking_lot 0.12.5",
@@ -4785,6 +4845,8 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.1",
  "specta",
  "tempfile",
  "tokio",
@@ -4793,7 +4855,7 @@ dependencies = [
 
 [[package]]
 name = "ide-index"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "blake3",
  "criterion",
@@ -4817,7 +4879,7 @@ dependencies = [
 
 [[package]]
 name = "ide-jdwp"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "ide-jvm-inspect",
  "proptest",
@@ -4829,7 +4891,7 @@ dependencies = [
 
 [[package]]
 name = "ide-jsonrpc"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "encoding_rs",
  "ide-core",
@@ -4845,7 +4907,7 @@ dependencies = [
 
 [[package]]
 name = "ide-jvm-attach"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "libc",
  "tempfile",
@@ -4854,7 +4916,7 @@ dependencies = [
 
 [[package]]
 name = "ide-jvm-inspect"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "futures",
  "serde",
@@ -4865,7 +4927,7 @@ dependencies = [
 
 [[package]]
 name = "ide-language"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "blake3",
  "criterion",
@@ -4927,7 +4989,7 @@ dependencies = [
 
 [[package]]
 name = "ide-lsp"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "criterion",
  "dunce",
@@ -4959,7 +5021,7 @@ dependencies = [
 
 [[package]]
 name = "ide-mcp"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "bytes",
  "dunce",
@@ -4978,7 +5040,7 @@ dependencies = [
 
 [[package]]
 name = "ide-notebook"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "futures",
  "ide-core",
@@ -5002,8 +5064,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-p4"
+version = "0.1.60"
+dependencies = [
+ "dunce",
+ "encoding_rs",
+ "ide-core",
+ "ide-vcs",
+ "parking_lot 0.12.5",
+ "serde",
+ "serde_json",
+ "specta",
+ "tempfile",
+ "tracing",
+ "which",
+]
+
+[[package]]
 name = "ide-pair"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -5019,12 +5098,14 @@ dependencies = [
 
 [[package]]
 name = "ide-plugin"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "dunce",
  "ide-core",
  "ide-extension",
+ "image",
  "parking_lot 0.12.5",
  "semver",
  "serde",
@@ -5041,7 +5122,7 @@ dependencies = [
 
 [[package]]
 name = "ide-profiler"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "ide-core",
  "ide-jvm-attach",
@@ -5055,7 +5136,7 @@ dependencies = [
 
 [[package]]
 name = "ide-remote"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "dunce",
  "futures",
@@ -5075,7 +5156,7 @@ dependencies = [
 
 [[package]]
 name = "ide-run"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "blake3",
  "dunce",
@@ -5102,7 +5183,7 @@ dependencies = [
 
 [[package]]
 name = "ide-scaffold"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "ide-core",
  "ide-tools",
@@ -5118,7 +5199,7 @@ dependencies = [
 
 [[package]]
 name = "ide-sdk"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -5145,7 +5226,7 @@ dependencies = [
 
 [[package]]
 name = "ide-search"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "criterion",
  "encoding_rs",
@@ -5166,7 +5247,7 @@ dependencies = [
 
 [[package]]
 name = "ide-spell"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "ide-core",
  "parking_lot 0.12.5",
@@ -5179,7 +5260,7 @@ dependencies = [
 
 [[package]]
 name = "ide-ssh"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "dirs 6.0.0",
  "flate2",
@@ -5204,7 +5285,7 @@ dependencies = [
 
 [[package]]
 name = "ide-streams"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "ide-core",
  "ide-language",
@@ -5217,7 +5298,7 @@ dependencies = [
 
 [[package]]
 name = "ide-svn"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "dunce",
  "encoding_rs",
@@ -5233,7 +5314,7 @@ dependencies = [
 
 [[package]]
 name = "ide-syntax"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "ide-core",
  "ide-language",
@@ -5248,7 +5329,7 @@ dependencies = [
 
 [[package]]
 name = "ide-terminal"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "ide-core",
  "libc",
@@ -5262,7 +5343,7 @@ dependencies = [
 
 [[package]]
 name = "ide-text"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "criterion",
  "ide-core",
@@ -5275,7 +5356,7 @@ dependencies = [
 
 [[package]]
 name = "ide-tools"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5302,7 +5383,7 @@ dependencies = [
 
 [[package]]
 name = "ide-vcs"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "blake3",
  "dunce",
@@ -5325,7 +5406,7 @@ dependencies = [
 
 [[package]]
 name = "ide-vfs"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "chardetng",
  "dunce",
@@ -5352,7 +5433,7 @@ dependencies = [
 
 [[package]]
 name = "ide-web"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "dirs 6.0.0",
  "ide-core",
@@ -5368,7 +5449,7 @@ dependencies = [
 
 [[package]]
 name = "ide-workspace"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "blake3",
  "dunce",
@@ -5470,11 +5551,24 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+dependencies = [
+ "byteorder-lite",
+ "quick-error 2.0.1",
 ]
 
 [[package]]
@@ -6407,6 +6501,12 @@ dependencies = [
  "cfg-if",
  "digest 0.11.3",
 ]
+
+[[package]]
+name = "md5"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e6bcd6433cff03a4bfc3d9834d504467db1f1cf6d0ea765d37d330249ed629d"
 
 [[package]]
 name = "md5"
@@ -7570,7 +7670,7 @@ dependencies = [
 
 [[package]]
 name = "openidea"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -7647,7 +7747,7 @@ dependencies = [
 
 [[package]]
 name = "openidea-mobile"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "futures",
  "ide-jsonrpc",
@@ -8434,6 +8534,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1d01941d82fa2ab50be1e79e6714289dd7cde78eba4c074bc5a4374f650dfe0"
 
 [[package]]
+name = "quick-error"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
+
+[[package]]
 name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8474,11 +8580,24 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rand"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a6b1679d49b24bbfe0c803429aa1874472f50d9b363131f0e89fc356b544d03"
+dependencies = [
+ "getrandom 0.1.16",
+ "libc",
+ "rand_chacha 0.2.2",
+ "rand_core 0.5.1",
+ "rand_hc",
+]
+
+[[package]]
+name = "rand"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
 dependencies = [
- "rand_chacha",
+ "rand_chacha 0.9.0",
  "rand_core 0.9.5",
 ]
 
@@ -8495,12 +8614,31 @@ dependencies = [
 
 [[package]]
 name = "rand_chacha"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4c8ed856279c9737206bf725bf36935d8666ead7aa69b52be55af369d193402"
+dependencies = [
+ "ppv-lite86",
+ "rand_core 0.5.1",
+]
+
+[[package]]
+name = "rand_chacha"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3022b5f1df60f26e1ffddd6c66e8aa15de382ae63b3a0c1bfc0e4d3e3f325cb"
 dependencies = [
  "ppv-lite86",
  "rand_core 0.9.5",
+]
+
+[[package]]
+name = "rand_core"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90bde5296fc891b0cef12a6d03ddccc162ce7b2aff54160af9338f8d40df6d19"
+dependencies = [
+ "getrandom 0.1.16",
 ]
 
 [[package]]
@@ -8517,6 +8655,15 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_hc"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca3129af7b92a17112d59ad498c6f81eaf463253766b90396d39ea7a39d6613c"
+dependencies = [
+ "rand_core 0.5.1",
+]
 
 [[package]]
 name = "rand_pcg"
@@ -8914,7 +9061,7 @@ dependencies = [
  "inout 0.2.5",
  "keccak",
  "log",
- "md5",
+ "md5 0.8.1",
  "ml-kem",
  "module-lattice",
  "num-bigint 0.5.1",
@@ -9129,7 +9276,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc6bf79ff24e648f6da1f8d1f011e9cac26491b619e6b9280f2b47f1774e6ee2"
 dependencies = [
  "fnv",
- "quick-error",
+ "quick-error 1.2.3",
  "tempfile",
  "wait-timeout",
 ]
@@ -10705,9 +10852,9 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-single-instance"
-version = "2.5.4"
+version = "2.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "561cd99484561bc39c954768e7b41a66cebbe1ac3d9d081c34361f740c489e2c"
+checksum = "726b6da0dd5bd1344f84f4108a622c07d01923baacb5c803a605189672c5352f"
 dependencies = [
  "serde",
  "serde_json",
@@ -11020,6 +11167,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "winauth",
  "zeroize",
 ]
 
@@ -12145,6 +12293,12 @@ dependencies = [
 
 [[package]]
 name = "wasi"
+version = "0.9.0+wasi-snapshot-preview1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cccddf32554fecc6acb585f82a32a72e28b48f8c4c1883ddfeeeaa96f7d8e519"
+
+[[package]]
+name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
@@ -12762,6 +12916,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "weezl"
+version = "0.1.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
+
+[[package]]
 name = "which"
 version = "8.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12830,6 +12990,20 @@ name = "winapi-x86_64-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
+
+[[package]]
+name = "winauth"
+version = "0.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e03c9d0fde636447315ff38695b14c85c6ccc738ade05a400a3ce568a557021"
+dependencies = [
+ "base64 0.10.1",
+ "bitflags 1.3.2",
+ "byteorder",
+ "md5 0.6.1",
+ "rand 0.7.3",
+ "winapi",
+]
 
 [[package]]
 name = "window-vibrancy"

@@ -4,6 +4,8 @@
  * editor tab (its changed files in a Changes tab beside it), and New Task is an editor page.
  */
 import { createElement } from "react";
+import { onPhoneReconnect } from "@/phone/session";
+import { phoneServes } from "@/phone/route";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
@@ -59,6 +61,15 @@ import { openWorkspaceObservability, useObservabilityUi } from "./observabilityM
 import { sendPaths, sendSelection, trackEditorCopies } from "./references";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
+import {
+  cancelOptimization,
+  canOptimizePrompt,
+  canUndoOptimization,
+  composerKeyOf,
+  isOptimizing,
+  optimizePrompt,
+  undoOptimization,
+} from "./optimizePrompt";
 import { focusedSession, inputSession } from "./sessionFocus";
 import { cycleFocusedEffort } from "./effortFocus";
 import { clearAgentTabFontZoom } from "./fontZoom";
@@ -95,7 +106,6 @@ import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
 import { auxiliaryWindow } from "@/platform/auxWindow";
-import { whileAgents } from "@/platform/agentsEnabled";
 
 export { activateSettingsPages } from "./settingsPages";
 
@@ -114,37 +124,9 @@ function trackAgentButtonSetting(): () => void {
 /** A lightweight editor window has agents only once it shows a conversation. */
 const agentsHere = () => !auxiliaryWindow() || useAgents.getState().loaded;
 
-const AGENT_KINDS = new Set([
-  SESSION_KIND,
-  SWARM_KIND,
-  COMPARE_KIND,
-  CHANGES_KIND,
-  HOME_KIND,
-  AUTOMATIONS_KIND,
-  OBSERVABILITY_KIND,
-]);
-
-/** Agents off: the agent tabs close, restored ones included; their tasks are kept for when agents are back on. */
-function closeAgentTabs(): () => void {
-  const close = () => {
-    const editors = maybeEditorService();
-    for (const tab of editors?.openTabs?.() ?? []) {
-      if (AGENT_KINDS.has(tab.input.kind)) void editors?.closeInput?.(tab.input.key);
-    }
-  };
-  close();
-  return maybeEditorService()?.onOpenTabsChange?.(close) ?? (() => {});
-}
-
 export function activate(): () => void {
   // Messages expand `~/` paths with it: known before the first conversation renders.
   void loadHomeDir();
-  // The Agents settings pages stay while agents are off: Enable agents is on the first of them.
-  const disposers = [activateSettingsPages(), whileAgents(true, activateAgents), whileAgents(false, closeAgentTabs)];
-  return () => disposers.reverse().forEach((d) => d());
-}
-
-function activateAgents(): () => void {
   const sync = (root: string | null | undefined) => {
     disconnect();
     if (root) void connect().catch((e: unknown) => console.warn("agents unavailable", e));
@@ -155,11 +137,16 @@ function activateAgents(): () => void {
     activateTaskWindows(),
     trackPromptHistory(),
     trackNetworkOnline(),
-    installReadAloud(),
+    onPhoneReconnect({
+      async resume(signal) {
+        if (phoneServes("agent_subscribe") || phoneServes("agent_subscribe_mobile")) await connect(signal);
+      },
+    }),
     registerRunningAgentTasksProvider({
       running: activeAgentTasks,
       setAutoResumeOnce,
     }),
+    activateSettingsPages(),
     trackEditorCopies(),
     trackComparisonAvailability(),
     registerActions(copyAgentReferenceActions),
@@ -679,6 +666,35 @@ function activateAgents(): () => void {
         },
       },
       {
+        id: "agents.optimizePrompt",
+        title: "Optimize Prompt",
+        description:
+          "Has the coding agent rewrite the prompt in the message box so it is clearer and more actionable, without changing what it asks for.",
+        category: "Agents",
+        icon: "optimize-prompt",
+        keywords: ["agent", "prompt", "optimize", "improve", "rewrite", "ai"],
+        enabled: ({ arg }) => canOptimizePrompt(arg),
+        run: async ({ arg }) => {
+          await optimizePrompt(composerKeyOf(arg));
+        },
+      },
+      {
+        id: "agents.cancelOptimizePrompt",
+        title: "Cancel Prompt Optimization",
+        category: "Agents",
+        icon: "stop",
+        enabled: ({ arg }) => isOptimizing(composerKeyOf(arg)),
+        run: ({ arg }) => cancelOptimization(composerKeyOf(arg)),
+      },
+      {
+        id: "agents.undoOptimizePrompt",
+        title: "Undo Prompt Optimization",
+        category: "Agents",
+        icon: "undo",
+        enabled: ({ arg }) => canUndoOptimization(composerKeyOf(arg)),
+        run: ({ arg }) => undoOptimization(composerKeyOf(arg)),
+      },
+      {
         id: "agents.showToolWindow",
         title: "Agents",
         category: "Agents",
@@ -689,6 +705,11 @@ function activateAgents(): () => void {
       },
     ]),
   ];
+  try {
+    disposers.push(installReadAloud());
+  } catch (error) {
+    console.warn("Read Aloud unavailable", error);
+  }
   provideAgentsService({ openTaskWithPrompt });
   return () => {
     provideAgentsService(undefined);

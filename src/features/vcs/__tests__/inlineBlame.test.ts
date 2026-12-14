@@ -512,6 +512,13 @@ describe("current line decoration", () => {
     expect(inlineBlameTheme['.cm-vcs-inline-blame-inner[role="button"]']).toEqual({ cursor: "pointer" });
   });
 
+  it("sets each part's scheme effect through the prefixed property too, which WebKit needs for a style or colour", () => {
+    for (const part of ["author", "date", "subject", "issue"] as const) {
+      const style = inlineBlameTheme[`.cm-vcs-inline-blame-${part}`];
+      expect(style.WebkitTextDecoration).toBe(style.textDecoration);
+    }
+  });
+
   it("caps the commit tooltip's height and scrolls inside it, so a long message stays on screen", () => {
     expect(inlineBlameTheme[".cm-vcs-inline-blame-tooltip"]).toMatchObject({
       maxHeight: expect.any(String),

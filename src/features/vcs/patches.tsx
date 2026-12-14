@@ -1,4 +1,5 @@
 import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
+import type { ComparisonFile } from "./operations";
 import { commitRepo } from "./multiRoot";
 import { canCreatePatchFromLogChanges, logPatchRanges, logPatchRepository, type LogChange } from "./logChanges";
 /** Create Patch… (from local changes or commits) and Apply Patch… (file or clipboard, with a preview). */
@@ -69,6 +70,7 @@ import { useDiffSource } from "./diffSource";
 export type PatchOrigin =
   | { kind: "changes"; files: FileStatus[]; staging?: readonly StagingPatchEntry[] }
   | { kind: "commits"; commits: Commit[] }
+  | { kind: "comparison"; file: ComparisonFile; to: string | null; swapped: boolean }
   | { kind: "logChanges"; changes: LogChange[]; commits: Commit[] }
   | { kind: "shelf"; entry: ShelvedChangeList; path?: string };
 
@@ -83,9 +85,11 @@ export function suggestedPatchName(origin: PatchOrigin, listName: string): strin
           : origin.kind === "logChanges"
             ? `${origin.changes.length} files`
             : "0 commits"
-      : origin.kind === "shelf"
-        ? origin.entry.name
-        : listName;
+      : origin.kind === "comparison"
+        ? baseName(origin.file.path)
+        : origin.kind === "shelf"
+          ? origin.entry.name
+          : listName;
   const clean = base
     .replace(/[^\p{L}\p{N}._-]+/gu, "_")
     .replace(/^_+|_+$/g, "")
@@ -159,6 +163,10 @@ export async function copyChangesAsPatch(selection?: PatchSelection) {
     },
     { success: (copied) => (copied ? "Patch copied to the clipboard" : ""), refresh: false },
   );
+}
+
+export function showCreatePatchForComparison(file: ComparisonFile, to: string | null, swapped: boolean) {
+  openDialog((close) => <CreatePatchDialog origin={{ kind: "comparison", file, to, swapped }} onClose={close} />);
 }
 
 export function showCreatePatchForCommits(commits: Commit[]) {
@@ -258,11 +266,13 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
   const root = useVcs((s) => s.root) ?? "";
   const roots = useVcs((s) => s.roots);
   const [repo] = useState(() =>
-    origin.kind === "commits"
-      ? (commitRepo(origin.commits[0]!) ?? currentRepoRoot())
-      : origin.kind === "logChanges"
-        ? (logPatchRepository(origin.changes) ?? currentRepoRoot())
-        : currentRepoRoot(),
+    origin.kind === "comparison"
+      ? origin.file.root
+      : origin.kind === "commits"
+        ? (commitRepo(origin.commits[0]!) ?? currentRepoRoot())
+        : origin.kind === "logChanges"
+          ? (logPatchRepository(origin.changes) ?? currentRepoRoot())
+          : currentRepoRoot(),
   );
   const listName = useChangelists((s) => activeList(s.state).name);
   const [selected, setSelected] = useState(
@@ -270,7 +280,7 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
   );
   const [toFile, setToFile] = useState(true);
   const [file, setFile] = useState(() => `${root}/${suggestedPatchName(origin, listName)}`);
-  const [reverse, setReverse] = useState(false);
+  const [reverse, setReverse] = useState(origin.kind === "comparison" && origin.swapped);
   const [baseInput, setBaseInput] = useState<string | null>(null);
   const [encoding, setEncoding] = useState(() => {
     const { project, global } = editorPrefs().encodings;
@@ -300,11 +310,18 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
         ? null
         : origin.kind === "changes"
           ? localPatchSource(origin, selected, reverse)
-          : {
-              from: "commits",
-              commits: [...origin.commits].sort((a, b) => (a.timeMs ?? 0) - (b.timeMs ?? 0)).map((c) => c.id),
-              reverse,
-            };
+          : origin.kind === "comparison"
+            ? {
+                from: "revisions",
+                before: reverse ? origin.to : origin.file.revision,
+                after: reverse ? origin.file.revision : origin.to,
+                paths: origin.file.oldPath ? [origin.file.path, origin.file.oldPath] : [origin.file.path],
+              }
+            : {
+                from: "commits",
+                commits: [...origin.commits].sort((a, b) => (a.timeMs ?? 0) - (b.timeMs ?? 0)).map((c) => c.id),
+                reverse,
+              };
     const done = await runOp(
       t("Create patch"),
       async () => {
@@ -317,7 +334,7 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
               )
             : origin.kind === "logChanges"
               ? await createLogChangesPatch(origin.changes, reverse, directory)
-              : await call(commands.vcsCreatePatch(origin.kind === "commits" ? repo : null, source!, directory));
+              : await call(commands.vcsCreatePatch(origin.kind === "changes" ? null : repo, source!, directory));
         if (!patch) {
           noPatchChanges();
           return false;
@@ -361,6 +378,8 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
           </div>
           <FileChecklist files={origin.files} selected={selected} onChange={setSelected} label="Files to include" />
         </>
+      ) : origin.kind === "comparison" ? (
+        <div className={styles.section}>{origin.file.path}</div>
       ) : origin.kind === "shelf" ? (
         <div className={styles.section}>{origin.path ?? origin.entry.name}</div>
       ) : (

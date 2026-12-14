@@ -372,6 +372,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         ("file_dialog_needs_gtk", Always),
         ("clipboard_has_files", Always),
         ("clipboard_has_image", Always),
+        ("clipboard_has_text", Always),
     ] {
         dispatcher.add(noop_false, trust, |_| async move { Ok(false) });
     }
@@ -469,7 +470,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
 
     dispatcher.add("http_requests", TrustClass::Trusted, |c| async move {
         let text: String = c.arg("text")?;
-        Ok(ide_http::parse::requests(&text))
+        ide_http::parse::requests(&text)
     });
 
     dispatcher.add("http_from_curl", TrustClass::Trusted, |c| async move {

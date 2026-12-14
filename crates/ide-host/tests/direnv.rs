@@ -106,6 +106,19 @@ fn direnv_runs_in_trusted_projects_and_reaches_their_children() {
     assert!(reloaded.changed.iter().any(|c| c == "OPENIDEA_DEVSHELL"), "{:?}", reloaded.changed);
     assert_eq!(child_var(&project, "OPENIDEA_DEVSHELL"), "two");
 
+    // An `.envrc` naming another Android SDK: the settings page reads the SDK again on this event.
+    let reload_with = |sdk: &str| {
+        std::fs::create_dir_all(project.join(sdk)).unwrap();
+        let out = format!(r#"{{"OPENIDEA_DEVSHELL":"two","ANDROID_HOME":"{}"}}"#, project.join(sdk).display());
+        std::fs::write(project.join("out.json"), out).unwrap();
+        runtime.block_on(ide_host::ops::env::env_reload(&host, "main")).unwrap();
+        events.0.lock().iter().filter(|e| matches!(e, IdeEvent::AndroidSdkChanged { .. })).count()
+    };
+    // Every reload asks an open page again, whether or not the SDK changed.
+    let told = reload_with("sdk-a");
+    assert_eq!(reload_with("sdk-a"), told + 1, "the same SDK");
+    assert_eq!(reload_with("sdk-b"), told + 2);
+
     // Blocked after an edit: said so, never allowed by the IDE, and the environment goes.
     std::fs::write(project.join("blocked"), "").unwrap();
     runtime.block_on(ide_host::ops::env::env_reload(&host, "main")).unwrap();

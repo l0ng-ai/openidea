@@ -12,17 +12,17 @@ import { effectivePython, interpreterTarget, targetChoices, useSdks, type Sdk } 
 import { tildify } from "./components";
 import { validateRunTargets } from "@/platform/remoteSettings";
 import { interpreterIcon, interpreterPathKey } from "./interpreters";
-import { trackStatusWidgetAvailability } from "./statusAvailability";
+import { indexedExtensions, trackStatusWidgetAvailability } from "./statusAvailability";
 
 /** What the widget last resolved for a project, so the popup action can read it without a render. */
 interface Status {
   root: string;
   configured: string;
-  visible: boolean;
   python: string | null;
   sdks: Sdk[];
 }
 
+const usePythonRoot = create<string | null>(() => null);
 const usePopup = create<{ open: boolean; status: Status | null }>(() => ({ open: false, status: null }));
 const close = () => usePopup.setState({ open: false });
 const reset = () => usePopup.setState({ open: false, status: null });
@@ -36,8 +36,7 @@ function popupShown(): boolean {
   const root = project.project?.root;
   const configured = project.settings?.languages?.python?.interpreter ?? "";
   const status = usePopup.getState().status;
-  if (!root || !status || status.root !== root || status.configured !== configured) return false;
-  return status.visible || !!configured;
+  return !!root && status?.root === root && status.configured === configured;
 }
 const markers = [
   "pyproject.toml",
@@ -82,16 +81,24 @@ export function interpreterChoices(sdks: Sdk[], current: string | null): (Sdk | 
 }
 
 async function hasPythonFiles(): Promise<boolean> {
-  const matches = await Promise.all(
-    [".py", "requirements", ...markers].map((query) => call(commands.findFiles(query, 10000))),
-  );
-  return matches.some((files) => files.some((file) => isPythonPath(file.path)));
+  const extensions = await indexedExtensions();
+  if (["py", "pyi", "pyw"].some((ext) => extensions.has(ext))) return true;
+  const names = markers.filter((name) => {
+    const dot = name.lastIndexOf(".");
+    return dot <= 0 || extensions.has(name.slice(dot + 1));
+  });
+  const matches = await Promise.all(names.map((name) => call(commands.findFilesNamed(name))));
+  if (matches.some((paths) => paths.length > 0)) return true;
+  // requirements-dev.txt and similar names are not exact markers.
+  if (!extensions.has("txt")) return false;
+  return (await call(commands.findFiles("requirements", 10000))).some((file) => isPythonPath(file.path));
 }
 
 function PythonStatus() {
   const root = useProject((s) => s.project?.root);
   const trusted = useProject((s) => s.project?.trusted !== false);
   const configured = useProject((s) => s.settings?.languages?.python?.interpreter ?? "");
+  const visible = usePythonRoot() === root || !!configured;
   const runTargets = useProject((s) => s.settings?.runTargets);
   const hidden = useProject((s) => s.settings?.languages?.python?.hiddenInterpreters ?? EMPTY);
   const members = useProject((s) => s.project?.workspace?.projects);
@@ -99,11 +106,11 @@ function PythonStatus() {
   const open = usePopup((s) => s.open);
   // A workspace member's files resolve through that member's own settings first,
   // so the widget names the interpreter the open file actually runs with.
-  const active = useEditorRegistry((s) => s.active?.ctx.path);
+  const near = useEditorRegistry((s) => nearMember(members, s.active?.ctx.path));
   const anchor = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     reset();
-    if (!root || !trusted || !isTauri()) return;
+    if (!root || !visible || !trusted || !isTauri()) return;
     let live = true;
     let sequence = 0;
     let detected: Promise<Sdk[]> | undefined;
@@ -111,19 +118,14 @@ function PythonStatus() {
     const refresh = async () => {
       const request = ++sequence;
       try {
-        const visible = await hasPythonFiles();
-        if (!live || sequence !== request) return;
-        const [python, sdks] =
-          visible || configured
-            ? await Promise.all([
-                effectivePython(nearMember(members, active)),
-                (detected ??= call(commands.sdkDetect("python"))).then((found) => [
-                  ...(useSdks.getState().byKind.python ?? []),
-                  ...found,
-                ]),
-              ])
-            : [null, [] as Sdk[]];
-        if (live && sequence === request) usePopup.setState({ status: { root, configured, visible, python, sdks } });
+        const [python, sdks] = await Promise.all([
+          effectivePython(near),
+          (detected ??= call(commands.sdkDetect("python"))).then((found) => [
+            ...(useSdks.getState().byKind.python ?? []),
+            ...found,
+          ]),
+        ]);
+        if (live && sequence === request) usePopup.setState({ status: { root, configured, python, sdks } });
       } catch (e) {
         console.warn("Cannot refresh Python interpreter status", e);
       }
@@ -134,9 +136,6 @@ function PythonStatus() {
     };
     void refresh();
     const off = [
-      onIdeEvent("indexState", (e) => {
-        if (!e.indexing) schedule();
-      }),
       onIdeEvent("fsChanged", (e) => {
         if (e.created.length || e.removed.length) detected = undefined;
         if (
@@ -164,7 +163,7 @@ function PythonStatus() {
       off.forEach((dispose) => dispose());
       reset();
     };
-  }, [root, configured, trusted, members, active]);
+  }, [root, visible, configured, trusted, near]);
   // The widget only renders once its project's status is in the store, so the popup action
   // sees the same state as the button without waiting for an effect to publish a flag.
   if (!popupShown() || !status) return null;
@@ -256,6 +255,7 @@ export function activatePythonStatus(): () => void {
     trackStatusWidgetAvailability(
       "python.interpreter",
       async () => !!useProject.getState().settings?.languages?.python?.interpreter || (await hasPythonFiles()),
+      (root) => usePythonRoot.setState(root),
     ),
     registerActions([
       {

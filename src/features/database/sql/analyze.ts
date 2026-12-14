@@ -572,11 +572,12 @@ export function templateContexts(a: Analysis): string[] {
   return out;
 }
 
-/** Source ranges include the whitespace around each expression so the caret tooltip also works while typing. */
+/** Slots include whitespace for the typing tooltip. Only the expression itself is highlighted. */
 export interface InsertValues {
   target: { name: string; schema: string | null; database?: string };
+  fields: Token[];
   columns: string[] | null;
-  slots: { from: number; to: number; value: number | null; index: number }[];
+  slots: { from: number; to: number; value: ColumnSpan | null; index: number }[];
 }
 
 function readInsertHeader(st: Token[], driver: SqlDriver) {
@@ -620,7 +621,7 @@ function readInsertValues(
     if (isW(st[i], "ROW")) i++;
     if (!isP(st[i], "(")) break;
     let from = st[i++]!.to;
-    let value: number | null = null;
+    let value: ColumnSpan | null = null;
     let index = 0;
     let depth = 0;
     for (; ; i++) {
@@ -632,7 +633,8 @@ function readInsertValues(
         value = null;
         index++;
       } else {
-        value ??= t.from;
+        if (value) value.to = t.to;
+        else value = { from: t.from, to: t.to };
         if (isP(t, "(") || isP(t, "[") || isP(t, "{")) depth++;
         else if (isP(t, ")") || isP(t, "]") || isP(t, "}")) depth--;
       }
@@ -640,7 +642,7 @@ function readInsertValues(
     if (!isP(st[i++], ")") || !isP(st[i], ",")) break;
     i++;
   } while (i < st.length);
-  return slots.length ? { target, columns, slots } : null;
+  return slots.length ? { target, fields, columns, slots } : null;
 }
 
 export interface ColumnSpan {

@@ -6,7 +6,6 @@ import { useProject } from "./project";
 type ResolvedAgentSettings = Required<AgentSettings>;
 
 export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
-  enabled: true,
   showContextUsage: true,
   showWorkTime: true,
   showUsageLimits: true,

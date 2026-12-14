@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { registerAction } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
@@ -370,5 +370,36 @@ describe("blocking prompt keyboard ownership", () => {
     await expect(result).resolves.toBeNull();
     press(window, "j", "KeyJ", { metaKey: true });
     expect(navigate).toHaveBeenCalledOnce();
+  });
+});
+
+describe("fetched choices", () => {
+  it("drops the prior selection on typing and ignores late replies even if the provider ignores cancellation", async () => {
+    type Items = { key: string; label: string }[];
+    let finish!: (items: Items) => void;
+    const stale = new Promise<Items>((resolve) => {
+      finish = resolve;
+    });
+    const fetch = vi.fn(async (query: string, _signal: AbortSignal) =>
+      query === "b" ? stale : [{ key: query || "a", label: query || "a" }],
+    );
+    let result!: Promise<string[] | null>;
+    act(() => {
+      result = pickItems({ title: "Interface", items: [], multiple: false, fetch, signal: signal() });
+    });
+    await screen.findByText("a");
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "b" } });
+    press(input, "Enter", "Enter");
+    expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+    expect(screen.queryByRole("option")).toBeNull();
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    fireEvent.change(input, { target: { value: "c" } });
+    expect(fetch.mock.calls[1]![1].aborted).toBe(true);
+    await screen.findByText("c");
+    await act(async () => finish([{ key: "b", label: "b" }]));
+    expect(screen.queryByText("b")).toBeNull();
+    press(input, "Enter", "Enter");
+    expect(await result).toEqual(["c"]);
   });
 });

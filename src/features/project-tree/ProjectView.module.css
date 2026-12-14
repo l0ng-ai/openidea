@@ -217,3 +217,7 @@
   pointer-events: none;
   z-index: 1;
 }
+
+:global(:root[data-form-factor="phone"]) .detail {
+  max-width: 40vw;
+}

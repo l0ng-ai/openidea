@@ -121,6 +121,60 @@ function setup(initial: string, keepLocalOnResync = false) {
 }
 
 describe("DocSync", () => {
+  it("rebases edits typed offline on a missed remote change", async () => {
+    const { server, view, sync, type, frame } = setup("base");
+    sync.pause();
+    type(4, 4, " draft");
+    frame();
+    expect(server.pending()).toBe(0);
+    server.patch([{ from: 0, to: 0, insert: "remote " }]);
+    sync.resume(await server.transport.snapshot());
+    await server.processAll();
+    expect(view.text.toString()).toBe("remote base draft");
+    expect(server.text).toBe("remote base draft");
+    expect(sync.idle).toBe(true);
+  });
+
+  it("does not replay an acknowledged edit when its reply arrives after disconnect", async () => {
+    const { server, view, sync, type, frame } = setup("base");
+    type(0, 0, "local ");
+    frame();
+    server.step();
+    sync.pause();
+    type(10, 10, " draft");
+    sync.resume(await server.transport.snapshot());
+    await server.processAll();
+    expect(server.text).toBe("local base draft");
+    expect(view.text.toString()).toBe(server.text);
+    expect(server.edits).toHaveLength(2);
+    expect(sync.acked).toBe(2);
+  });
+
+  it("keeps later typing if an old edit commits between the snapshot and its retry", async () => {
+    const { server, sync, type, frame, view } = setup("base");
+    type(0, 0, "local ");
+    frame();
+    sync.pause();
+    type(10, 10, " draft");
+    sync.resume(await server.transport.snapshot());
+    await server.processAll();
+    expect(server.text).toBe("local base draft");
+    expect(view.text.toString()).toBe(server.text);
+    expect(sync.idle).toBe(true);
+  });
+
+  it("keeps an uncertain edit local when later changes obscure its acknowledgement", async () => {
+    const { server, sync, type, frame, view } = setup("base");
+    type(0, 0, "local ");
+    frame();
+    sync.pause();
+    server.step();
+    server.patch([{ from: 0, to: 0, insert: "remote " }]);
+    expect(sync.canResume(await server.transport.snapshot(), true)).toBe(false);
+    expect(view.text.toString()).toBe("local base");
+    expect(server.pending()).toBe(0);
+  });
+
   it.each([0, 1])(
     "resends only the buffered edit after a lost acknowledgement and %s failed snapshots",
     async (fail) => {

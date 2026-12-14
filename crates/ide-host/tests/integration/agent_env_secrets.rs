@@ -73,7 +73,8 @@ async fn values_in_agent_files_move_to_the_credential_store() {
     .unwrap();
     let host = host(tmp.path());
     open(&host, &tmp);
-    assert_eq!(files_containing(tmp.path(), VALUE), Vec::<PathBuf>::new());
+    // Opening reads no credential: the values move once the agents' environment is first read.
     assert_eq!(env_of(&host, "mine").await, BTreeMap::from([("TOKEN".to_owned(), VALUE.to_owned())]));
+    assert_eq!(files_containing(tmp.path(), VALUE), Vec::<PathBuf>::new());
     host.close_project("main");
 }

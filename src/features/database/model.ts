@@ -18,7 +18,11 @@ export type Cell = string | null;
 
 /** Tab-separated values (Excel / IDEA "Copy"): NULL is empty, tabs / newlines become spaces. */
 export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
-  const clean = (v: Cell) => (v ?? "").replace(/[\t\r\n]+/g, " ");
+  const clean = (v: Cell) => {
+    const text = (v ?? "").replace(/[\t\r\n]+/g, " ");
+    // Paste treats a quote at the start of a field as the opening delimiter.
+    return text.startsWith('"') ? `"${text.replace(/"/g, '""')}"` : text;
+  };
   const lines = rows.map((r) => r.map(clean).join("\t"));
   if (header) lines.unshift(header.map(clean).join("\t"));
   return lines.join("\n");
@@ -323,7 +327,7 @@ export type ConnectRemedy = "password" | "sshSecret" | "trustHostKey" | null;
 export function connectRemedy(
   kind: string | undefined,
   message: string,
-  source?: Pick<DataSource, "ssh">,
+  source?: Pick<DataSource, "ssh" | "auth">,
 ): ConnectRemedy {
   if (/^Unknown SSH host key/.test(message)) return "trustHostKey";
   if (kind !== "permissionDenied") return null;
@@ -332,7 +336,7 @@ export function connectRemedy(
   if (/^SSH authentication failed/.test(message))
     // With OpenSSH config + agent there is nothing to type unless a key is encrypted.
     return source?.ssh?.auth === "openSsh" ? null : "sshSecret";
-  if (message.startsWith("SSH ")) return null;
+  if (message.startsWith("SSH ") || source?.auth === "windows") return null;
   return "password";
 }
 

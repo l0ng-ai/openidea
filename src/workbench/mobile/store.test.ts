@@ -10,7 +10,7 @@ import {
   useMobileShell,
 } from "./store";
 
-afterEach(() => useMobileShell.setState({ page: "editor", gitView: "commit", returnTo: null, pushed: null }, true));
+afterEach(() => useMobileShell.setState(useMobileShell.getInitialState(), true));
 
 /** An editor service whose tabs the test opens. */
 function fakeEditor() {
@@ -75,6 +75,7 @@ describe("phone shell pages", () => {
   });
 
   it("shows an editor opened from a page over it, and Back returns there closing the new tab", () => {
+    setMobilePage("editor");
     const editor = fakeEditor();
     const off = installMobileShellFollow();
     try {
@@ -93,6 +94,7 @@ describe("phone shell pages", () => {
   });
 
   it("keeps a tab that was open already when going back, and leaves the Editor tab alone", () => {
+    setMobilePage("editor");
     const editor = fakeEditor();
     const off = installMobileShellFollow();
     try {

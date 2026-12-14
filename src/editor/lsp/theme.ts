@@ -98,6 +98,7 @@ function semanticAttributes(token: string, fallback: string) {
     "--openidea-token-bg": `var(--syn-${token}-bg, initial)`,
     textDecoration: `var(--syn-${token}-effect, none)`,
     WebkitTextDecoration: `var(--syn-${token}-effect, none)`,
+    textDecorationThickness: `var(--syn-${token}-effect-thickness, auto)`,
   };
 }
 
@@ -117,6 +118,7 @@ function inheritedStyle(token: string, parent: string) {
     ...inlineTokenBackground,
     textDecoration: v("-effect", "none"),
     WebkitTextDecoration: v("-effect", "none"),
+    textDecorationThickness: v("-effect-thickness", "auto"),
   };
 }
 
@@ -132,6 +134,7 @@ function fallbackStyle(token: string, parents: string[]) {
     ...inlineTokenBackground,
     textDecoration: v("-effect", "none"),
     WebkitTextDecoration: v("-effect", "none"),
+    textDecorationThickness: v("-effect-thickness", "auto"),
   };
 }
 
@@ -142,6 +145,7 @@ function reassignedStyle(token: string, parents: string[]) {
     ...fallbackStyle(token, parents),
     textDecoration: effect,
     WebkitTextDecoration: effect,
+    textDecorationThickness: `var(--syn-${token}-effect-thickness, auto)`,
     textUnderlineOffset: "3px",
   };
 }
@@ -158,6 +162,7 @@ function staticFieldStyle(tokens: string[]) {
     "--openidea-token-bg": v(chain, "-bg", "initial"),
     textDecoration: v(chain, "-effect", "none"),
     WebkitTextDecoration: v(chain, "-effect", "none"),
+    textDecorationThickness: v(chain, "-effect-thickness", "auto"),
   };
 }
 
@@ -638,6 +643,8 @@ export const lspTheme = EditorView.theme({
     ...semanticStyle("python-docstring-tag", "doc-comment-tag"),
     textDecoration: "var(--syn-python-docstring-tag-effect, var(--syn-doc-comment-tag-effect, none))",
     WebkitTextDecoration: "var(--syn-python-docstring-tag-effect, var(--syn-doc-comment-tag-effect, none))",
+    textDecorationThickness:
+      "var(--syn-python-docstring-tag-effect-thickness, var(--syn-doc-comment-tag-effect-thickness, auto))",
   },
   ".cm-sem-python-docstring-keyword": semanticStyle("python-docstring-keyword", "doc-comment-tag-value"),
   ".cm-sem-python-bytes": semanticStyle("python-bytes", "string"),
@@ -724,6 +731,7 @@ export const lspTheme = EditorView.theme({
     "--openidea-token-bg": "var(--syn-static-property-bg, initial)",
     textDecoration: "var(--syn-static-property-effect, none)",
     WebkitTextDecoration: "var(--syn-static-property-effect, none)",
+    textDecorationThickness: "var(--syn-static-property-effect-thickness, auto)",
   },
   // IntelliJ's Java › Class Fields: unset, a final field keeps its field's style, and a field keeps
   // the Language Defaults instance / static field style.

@@ -1625,6 +1625,25 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-small);
 }
+.mobileThumbnail {
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  color: var(--fg-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+.mobileThumbnail img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.toolImages .mobileThumbnail {
+  max-width: 200px;
+  max-height: 96px;
+}
 /* Images a tool read (screenshots, crops): one row height whatever their size; a click shows the whole image. */
 .toolImages .image {
   width: auto;

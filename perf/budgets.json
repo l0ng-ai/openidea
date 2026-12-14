@@ -105,6 +105,11 @@
     "projectTree.droppedFramesPct": 2,
     "projectTree.arrowKeyP95Ms": 20,
     "projectTree.arrowKeyMissedFramePct": 2,
+    "projectTreeSticky.expandMs": 50,
+    "projectTreeSticky.frameP95Ms": 17.5,
+    "projectTreeSticky.droppedFramesPct": 2,
+    "projectTreeSticky.arrowKeyP95Ms": 20,
+    "projectTreeSticky.arrowKeyMissedFramePct": 2,
 
     "leaks.heapGrowthMb": 4,
     "leaks.domNodeGrowth": 100,

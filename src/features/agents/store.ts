@@ -1,4 +1,7 @@
 /** Agent tasks of the open project, mirrored from `ide-agent` through `agentSubscribe`. */
+import { firstEntry, historyPage, withHistoryTimeout, withPage } from "./historyPage";
+import { bindMobileImages, clearMobileImages, originalImages } from "./mobileImages";
+import { hostSupports } from "@/platform/hostCommands";
 import { phoneServes } from "@/phone/route";
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
@@ -55,6 +58,7 @@ import {
 import { highestImageNumber, prependImagePrompt, retainedImages } from "./composerImages";
 import { withQuote } from "./conversation";
 import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
+import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from "./organizationSync";
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
 import {
   CHANGES_KIND,
@@ -101,7 +105,7 @@ import {
   type SessionLocation,
   type StashedPrompt,
 } from "./storePersistence";
-import { sessionLocation, useAgents, type AgentsState, type ConversationPreview } from "./storeState";
+import { sessionLocation, useAgents, type AgentsState } from "./storeState";
 
 export {
   HOME,
@@ -446,21 +450,36 @@ function setUnread(task: string, value: boolean, syncBackend = true) {
 
 /** Marks tasks read or unread from the list's menu. */
 export function setTasksUnread(tasks: readonly string[], value: boolean) {
-  for (const task of tasks) setUnread(task, value);
+  for (const task of tasks) {
+    setUnread(task, value);
+    if (value && isTauri()) void commands.agentMarkUnread?.(task)?.catch(() => {});
+  }
 }
 
 function markUnread(task: string) {
-  const current = useAgents.getState().tasks.get(task);
+  const { tasks, quietTasks } = useAgents.getState();
+  const current = tasks.get(task);
   if (current && current.status !== "archived" && !viewing(task) && !quietTasks.has(task)) setUnread(task, true);
 }
 
-/** Tasks the IDE runs on its own account (a generated commit message): no notifications, no unread mark. */
-const quietTasks = new Set<string>();
+// A cancelled turn can finish after deletion. Only internal, single-use task ids are never reopened.
+const retiredQuietTasks = new Set<string>();
 
+/** Internal turns stay observable by their caller, outside the task list and notifications. */
 export function runQuietly(task: string): () => void {
-  quietTasks.add(task);
+  useAgents.setState((s) => ({ quietTasks: new Set(s.quietTasks).add(task) }));
   setUnread(task, false);
-  return () => void quietTasks.delete(task);
+  return () => {
+    const s = useAgents.getState();
+    if (!s.quietTasks.has(task)) return;
+    // The delete reply can arrive before the removal event.
+    retiredQuietTasks.add(task);
+    const tasks = new Map(s.tasks);
+    tasks.delete(task);
+    const quietTasks = new Set(s.quietTasks);
+    quietTasks.delete(task);
+    useAgents.setState({ tasks, quietTasks });
+  };
 }
 
 export function markVisible(task: string): () => void {
@@ -639,19 +658,25 @@ async function subscribeTasks(channel: Channel<AgentEvent>) {
 }
 
 /** Subscribes this window to the project's agents (again after the project changed). */
-export async function connect(): Promise<void> {
+export async function connect(resume?: AbortSignal): Promise<void> {
   if (!isTauri()) return;
   for (const restore of [...pendingRestores]) restore();
+  stopOrganizationSync();
   const gen = ++generation;
   clearChangeRefreshes();
   const channel = new Channel<AgentEvent>();
+  // Events can overtake a compressed snapshot while it is being decoded.
+  let pending: AgentEvent[] | null = resume ? [] : null;
   channel.onmessage = (e) => {
-    if (gen === generation) onEvent(e);
+    if (gen !== generation || resume?.aborted) return;
+    if (pending) pending.push(e);
+    else onEvent(e);
   };
   let tasks: AgentTask[];
   try {
     tasks = await subscribeTasks(channel);
   } catch (e) {
+    if (resume) throw e;
     if (gen === generation)
       useAgents.setState({
         loaded: true,
@@ -659,8 +684,11 @@ export async function connect(): Promise<void> {
       });
     return;
   }
-  if (gen !== generation) return;
-  const organizeRoot = projectLocation(useProject.getState().project?.root);
+  if (gen !== generation || resume?.aborted) return;
+  const root = useProject.getState().project?.root;
+  const location = projectLocation(root);
+  // Only the main desktop window has a project-local list to seed the host.
+  const organizeRoot = phoneServes("agent_organize") || auxiliaryWindow() ? null : location;
   const initialUnread = new Set<string>();
   for (const t of tasks) {
     if (t.unread && t.status !== "archived") {
@@ -671,12 +699,29 @@ export async function connect(): Promise<void> {
       }
     }
   }
+  const entries = new Map<string, AgentEntry[]>();
+  const refresh = new Set<string>();
+  if (resume) {
+    arrivedWhileLoading.clear();
+    const current = useAgents.getState();
+    for (const task of tasks) {
+      if (!isTaskOpenInUi(task.id)) continue;
+      refresh.add(task.id);
+      for (const [key, history] of current.entries) {
+        if (isTaskKey(key, task.id)) {
+          entries.set(key, history);
+          refresh.add(key);
+        }
+      }
+      for (const key of current.entryLoads.keys()) if (isTaskKey(key, task.id)) refresh.add(key);
+    }
+  }
   useAgents.setState({
     loaded: true,
     error: null,
     tasks: new Map(tasks.map((t) => [t.id, t])),
     unread: initialUnread,
-    entries: new Map(),
+    entries,
     entryRevisions: new Map(),
     pendingPrompts: new Map(),
     entryLoads: new Map(),
@@ -688,6 +733,16 @@ export async function connect(): Promise<void> {
     organizeRoot,
     organize: pruneOrganize(loadOrganize(organizeRoot), tasks),
   });
+  const organizationReady = hostSupports("agent_organize") ? startOrganizationSync(root) : undefined;
+  if (pending) {
+    for (const key of refresh) {
+      const slash = key.indexOf("/");
+      if (slash < 0) void loadEntries(key);
+      else void loadEntries(key.slice(0, slash), key.slice(slash + 1));
+    }
+    for (const event of pending) onEvent(event);
+    pending = null;
+  }
   // The task list is usable while the host discovers installed providers.
   const providersReady = useProject.getState().project?.trusted !== false ? refreshProviders() : undefined;
   notifyTabTitlesChanged();
@@ -697,7 +752,7 @@ export async function connect(): Promise<void> {
     useProject.getState().project?.trusted !== false &&
     typeof (commands as Partial<typeof commands>).agentReconcileInterrupted === "function"
   ) {
-    void reconcileInterruptedOnConnect(gen, organizeRoot);
+    void reconcileInterruptedOnConnect(gen, location);
   }
   // Restored tabs of tasks deleted meanwhile close, like editors of deleted files.
   const editors = editorService();
@@ -721,7 +776,7 @@ export async function connect(): Promise<void> {
       // oxlint-disable-next-line no-await-in-loop -- closeInput takes a tabs-state snapshot and may await guarded/busy closes; parallel closes could stack prompts/evictions
       await editors.closeInput?.(t.input.key);
   }
-  await providersReady;
+  if (!resume) await Promise.all([providersReady, organizationReady]);
 }
 
 type EntryEvent = Extract<AgentEvent, { type: "entry" | "append" | "toolOutput" }>;
@@ -731,8 +786,13 @@ const arrivedWhileLoading = new Map<string, EntryEvent[]>();
 
 /** `entries` with the event applied; `null` when the copy can't take it. */
 function applyEntryEvent(entries: AgentEntry[], e: EntryEvent): AgentEntry[] | null {
-  if (e.type === "append" || e.type === "toolOutput") return appendEntry(entries, e.index, e.from, e.text);
-  const have = entries[e.index];
+  const index = e.index - firstEntry(entries);
+  if (index < 0) return entries;
+  if (e.type === "append" || e.type === "toolOutput") {
+    const next = appendEntry(entries, index, e.from, e.text);
+    return next && withPage(next, historyPage(entries));
+  }
+  const have = entries[index];
   // Sent before the loaded copy was read: that copy already holds more of the message.
   if (
     have &&
@@ -742,7 +802,8 @@ function applyEntryEvent(entries: AgentEntry[], e: EntryEvent): AgentEntry[] | n
     have.text.startsWith(e.entry.text)
   )
     return entries;
-  return upsertEntry(entries, e.index, e.entry);
+  const next = upsertEntry(entries, index, e.entry);
+  return next && withPage(next, historyPage(entries));
 }
 
 /** A conversation's streamed text grew in place: tell its subscribers to read it again. */
@@ -762,12 +823,17 @@ function onEntryEvent(s: AgentsState, e: EntryEvent) {
   const current = s.entries.get(key);
   if (!current) return;
   if (e.type === "append" || e.type === "toolOutput") {
-    // Streamed text writes into the conversation it grows: copying it per chunk is O(entries)
-    // work and allocation. The revision tells subscribers to read the changed conversation instead.
-    const changed = appendEntryInPlace(current, e.index, e.from, e.text);
-    if (changed === null) void loadEntries(e.task, e.subagent);
-    else if (changed) bumpEntryRevision(key);
-    return;
+    const index = e.index - firstEntry(current);
+    if (index < 0) return;
+    // The first nonblank text moves the turn's actions to this reply (replyTurns).
+    // Publish a new list for that change. Other chunks only replace individual entries.
+    const entry = current[index];
+    if (entry?.type !== "agent" || entry.text.trim() || !e.text.trim()) {
+      const changed = appendEntryInPlace(current, index, e.from, e.text);
+      if (changed === null) void loadEntries(e.task, e.subagent);
+      else if (changed) bumpEntryRevision(key);
+      return;
+    }
   }
   const next = applyEntryEvent(current, e);
   if (!next) void loadEntries(e.task, e.subagent);
@@ -897,9 +963,12 @@ export function releaseClosedTaskCache(taskId: string) {
 }
 
 export function disconnect() {
+  retiredQuietTasks.clear();
   for (const restore of [...pendingRestores]) restore();
+  stopOrganizationSync();
   generation++;
   arrivedWhileLoading.clear();
+  clearMobileImages();
   modelFlights.clear();
   closedTaskMru.length = 0;
   clearChangeRefreshes();
@@ -909,6 +978,7 @@ export function disconnect() {
     loaded: false,
     error: null,
     tasks: new Map(),
+    quietTasks: new Set(),
     unread: new Set(),
     entries: new Map(),
     entryRevisions: new Map(),
@@ -937,7 +1007,11 @@ export function disconnect() {
 function onEvent(e: AgentEvent) {
   const s = useAgents.getState();
   switch (e.type) {
+    case "taskOrganization":
+      receiveOrganization(e.revision, e.organization);
+      break;
     case "task": {
+      if (retiredQuietTasks.has(e.task.id)) return;
       const prev = s.tasks.get(e.task.id);
       useAgents.setState({ tasks: new Map(s.tasks).set(e.task.id, e.task) });
       if (
@@ -949,7 +1023,7 @@ function onEvent(e: AgentEvent) {
       )
         notifyTabTitlesChanged();
       if (e.task.unread && !prev?.unread) markUnread(e.task.id);
-      else if (prev?.unread && !e.task.unread && isBusy(e.task.status)) setUnread(e.task.id, false, false);
+      else if (prev?.unread && !e.task.unread) setUnread(e.task.id, false, false);
       if (e.task.status === "archived") {
         setUnread(e.task.id, false, false);
         if (prev && prev.status !== "archived") {
@@ -969,11 +1043,13 @@ function onEvent(e: AgentEvent) {
       break;
     }
     case "attention": {
+      if (retiredQuietTasks.has(e.task)) return;
       markUnread(e.task);
       notifyAttention(e.task, e.reason);
       break;
     }
     case "removed": {
+      if (s.quietTasks.has(e.id)) retiredQuietTasks.add(e.id);
       clearTaskMaps(e.id);
       const tasks = new Map(s.tasks);
       tasks.delete(e.id);
@@ -986,8 +1062,7 @@ function onEvent(e: AgentEvent) {
       unread.delete(e.id);
       // A deleted task leaves its group and the pinned area.
       const organize = pruneOrganize(s.organize, tasks.values());
-      // The project window saves it: a lightweight window's copy may be older.
-      if (organize !== s.organize && !auxiliaryWindow()) saveOrganize(s.organizeRoot, organize);
+      if (organize !== s.organize) saveOrganize(s.organizeRoot, organize);
       useAgents.setState({
         tasks,
         composers,
@@ -1006,10 +1081,20 @@ function onEvent(e: AgentEvent) {
     }
     case "truncated": {
       const current = s.entries.get(e.task);
-      if (current)
-        useAgents.setState({
-          entries: new Map(s.entries).set(e.task, current.slice(0, e.length)),
-        });
+      if (current || s.entryLoads.has(e.task)) {
+        const start = firstEntry(current);
+        const page = historyPage(current);
+        if (!current || (start > 0 && e.length <= start) || s.entryLoads.has(e.task)) {
+          const entryLoads = new Map(s.entryLoads);
+          entryLoads.delete(e.task);
+          arrivedWhileLoading.delete(e.task);
+          useAgents.setState({ entryLoads });
+          void loadEntries(e.task);
+        } else {
+          const kept = withPage(current.slice(0, e.length - start), page && { start, earlier: page.earlier });
+          useAgents.setState({ entries: new Map(s.entries).set(e.task, kept) });
+        }
+      }
       scheduleChanges(e.task);
       break;
     }
@@ -1052,7 +1137,7 @@ function onEvent(e: AgentEvent) {
 function notifyAttention(taskId: string, reason: "finished" | "input" | "failed") {
   // The project window remains responsible for task notifications.
   if (auxiliaryWindow()) return;
-  if (viewing(taskId) || quietTasks.has(taskId)) return;
+  if (viewing(taskId) || useAgents.getState().quietTasks.has(taskId)) return;
   const task = useAgents.getState().tasks.get(taskId);
   const title = task?.title ?? "Agent";
   const body =
@@ -1085,50 +1170,63 @@ async function decodeSnapshot<T>(encoded: string): Promise<T> {
   return new Response(stream).json();
 }
 
-async function readConversation(
+async function readPage(task: string, subagent: string | null, before: number | null, from: number | null) {
+  const page = await call(commands.agentEntriesMobile(task, subagent, before, from));
+  const entries = await decodeSnapshot<AgentEntry[]>(page.entries);
+  bindMobileImages(task, subagent, entries, page.images, page.start);
+  return { entries, start: page.start, earlier: page.earlier };
+}
+
+async function readConversation(task: string, subagent: string | null) {
+  if (!phoneServes("agent_entries_mobile")) return call(commands.agentEntries(task, subagent));
+  const { entries, start, earlier } = await readPage(task, subagent, null, null);
+  return withPage(entries, { start, earlier });
+}
+
+/** Read only the missing range, keeping live updates to the tail while the request is in flight. */
+export async function loadEarlierEntries(
   task: string,
   subagent: string | null,
-  preview: (snippets: ConversationPreview) => boolean,
-) {
-  if (phoneServes("agent_entries_mobile") && typeof DecompressionStream !== "undefined") {
-    try {
-      let history = await call(commands.agentEntriesMobile(task, subagent, true));
-      if (history.kind === "recent") {
-        if (!preview(history.data)) return [];
-        history = await call(commands.agentEntriesMobile(task, subagent, false));
-      }
-      if (history.kind !== "gzip") throw new Error(tx("Unknown error"));
-      return await decodeSnapshot<AgentEntry[]>(history.data);
-    } catch (error) {
-      // A newer desktop may forward this window to an older SSH backend.
-      if (!(error instanceof Error && error.message.includes("command agent_entries_mobile is not available remotely")))
-        throw error;
-    }
+  from: number | null = null,
+): Promise<void> {
+  const key = entriesKey(task, subagent);
+  const page = historyPage(useAgents.getState().entries.get(key));
+  if (!page || (from !== null && from >= page.start)) return;
+  if (page.loading) {
+    await page.loading;
+    if (from !== null) await loadEarlierEntries(task, subagent, from);
+    return;
   }
-  return call(commands.agentEntries(task, subagent));
+  page.loading = withHistoryTimeout(readPage(task, subagent, page.start, from))
+    .then(({ entries, start }) => {
+      const state = useAgents.getState();
+      const tail = state.entries.get(key);
+      if (!tail || historyPage(tail) !== page || state.entryLoads.has(key)) return;
+      if (start + entries.length !== page.start || !entries.length) throw new Error(tx("Unknown error"));
+      const combined = withPage(entries.concat(tail), { start, earlier: page.earlier.filter(([i]) => i < start) });
+      useAgents.setState({ entries: new Map(state.entries).set(key, combined) });
+    })
+    .catch((error) => {
+      if (historyPage(useAgents.getState().entries.get(key)) === page) {
+        notifications().notify({ level: "error", title: tx`Couldn't load the conversation: ${String(error)}` });
+      }
+    })
+    .finally(() => {
+      delete page.loading;
+    });
+  await page.loading;
 }
 
 /** Loads the entries of the task's conversation, or of its subagent `subagent`'s. */
 export async function loadEntries(task: string, subagent: string | null = null): Promise<void> {
   const key = entriesKey(task, subagent);
   if (useAgents.getState().entryLoads.get(key)?.error === null) return;
-  let load: { error: null; preview?: ConversationPreview } = { error: null };
+  const load = { error: null };
   useAgents.setState((s) => ({
     entryLoads: new Map(s.entryLoads).set(key, load),
   }));
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const entries = await Promise.race([
-      readConversation(task, subagent, (preview) => {
-        if (useAgents.getState().entryLoads.get(key) !== load) return false;
-        load = { error: null, preview };
-        useAgents.setState((s) => ({ entryLoads: new Map(s.entryLoads).set(key, load) }));
-        return true;
-      }),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(tx("Loading the conversation timed out. Try again."))), 35_000);
-      }),
-    ]);
+    const entries = await withHistoryTimeout(readConversation(task, subagent));
     if (useAgents.getState().entryLoads.get(key) !== load) return;
     let loaded = entries;
     for (const event of arrivedWhileLoading.get(key) ?? []) loaded = applyEntryEvent(loaded, event) ?? loaded;
@@ -1145,8 +1243,6 @@ export async function loadEntries(task: string, subagent: string | null = null):
     useAgents.setState((s) => ({
       entryLoads: new Map(s.entryLoads).set(key, { error }),
     }));
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -2163,7 +2259,8 @@ export async function retrySubmittedDraft(task: string, draft: ComposerDraft): P
 function previewSubmittedPrompt(task: string, prompt: AgentPrompt) {
   const state = useAgents.getState();
   const current = state.tasks.get(task);
-  const index = state.entries.get(task)?.length;
+  const history = state.entries.get(task);
+  const index = history && firstEntry(history) + history.length;
   if (
     !current ||
     isBusy(current.status) ||
@@ -2195,8 +2292,9 @@ function previewSubmittedPrompt(task: string, prompt: AgentPrompt) {
       s.pendingPrompts.get(task) !== entry ||
       !updated ||
       !entries ||
-      entries.length < index ||
-      (entries.length > index && entries.slice(index).some((e) => e.type === "user" && e.text === entry.text)) ||
+      firstEntry(entries) + entries.length < index ||
+      (firstEntry(entries) + entries.length > index &&
+        entries.slice(index - firstEntry(entries)).some((e) => e.type === "user" && e.text === entry.text)) ||
       updated.queue.some((q) => q.prompt.text === entry.text) ||
       updated.status === "archived" ||
       (updated !== current && (updated.status === "failed" || updated.status === "limited"))
@@ -2317,6 +2415,8 @@ export async function rerunFrom(
   ) {
     return false;
   }
+  // Resolve before rolling back: the rollback removes the source attachment.
+  images = await originalImages(images);
   try {
     await stopForEdit(task);
     await call(commands.agentRollback(task, turn, true));
@@ -2333,6 +2433,8 @@ export async function rerunFrom(
  * and puts the message back in the composer to edit.
  */
 export async function rollBackTo(task: string, turn: number, text: string, images: AgentImage[] = []): Promise<void> {
+  // Resolve before rolling back: the rollback removes the source attachment.
+  images = await originalImages(images);
   try {
     await stopForEdit(task);
     const prompt = await call(commands.agentRollback(task, turn, true));

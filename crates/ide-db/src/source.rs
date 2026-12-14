@@ -71,6 +71,21 @@ pub enum DbSslMode {
     VerifyFull,
 }
 
+/// How a data source signs in (DataGrip's Authentication choice).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbAuth {
+    /// The user and password of the data source.
+    #[default]
+    UserPassword,
+    /// The signed-in Windows account (SQL Server integrated security, Windows only).
+    Windows,
+}
+
+fn is_default_auth(auth: &DbAuth) -> bool {
+    *auth == DbAuth::default()
+}
+
 /// IDEA's data source colours (tree node and console tab tint), e.g. red for production.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -353,6 +368,8 @@ pub struct DataSource {
     pub port: Option<u16>,
     pub database: String,
     pub user: String,
+    #[serde(skip_serializing_if = "is_default_auth")]
+    pub auth: DbAuth,
     /// SQLite database file (absolute, or relative to the project root).
     pub file: Option<IpcPath>,
     pub ssl: DbSslMode,
@@ -404,6 +421,7 @@ impl Default for DataSource {
             port: None,
             database: String::new(),
             user: String::new(),
+            auth: DbAuth::UserPassword,
             file: None,
             ssl: DbSslMode::Prefer,
             save_password: false,
@@ -1264,6 +1282,26 @@ mod tests {
         assert!(text.contains("privateKeyFile = \"~/.ssh/rsa_key.p8\""), "{text}");
         assert_eq!(DbDriver::Snowflake.default_port(), Some(443));
         assert_eq!(DataSource::default().snowflake(), DbSnowflake::default());
+    }
+
+    #[test]
+    fn sql_server_windows_credentials_round_trip_and_older_sources_use_user_and_password() {
+        let tmp = tempfile::tempdir().unwrap();
+        let windows = DataSource {
+            id: "mssql".into(),
+            name: "mssql".into(),
+            driver: DbDriver::SqlServer,
+            auth: DbAuth::Windows,
+            ..Default::default()
+        };
+        let older = DataSource { id: "pg".into(), name: "pg".into(), driver: DbDriver::Postgres, ..Default::default() };
+        save(tmp.path(), &[windows.clone(), older.clone()]).unwrap();
+        let text = std::fs::read_to_string(project_dir::path(tmp.path(), FILE)).unwrap();
+        assert_eq!(text.matches("auth = \"windows\"").count(), 1, "{text}");
+        assert!(!text.contains("userPassword"), "the default is not written: {text}");
+        let loaded = load(tmp.path()).unwrap();
+        assert_eq!(loaded, vec![windows, older]);
+        assert_eq!(loaded[1].auth, DbAuth::UserPassword);
     }
 
     #[test]
