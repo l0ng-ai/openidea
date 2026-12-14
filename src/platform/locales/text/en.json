@@ -6793,5 +6793,12 @@
   "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json is not a valid package manifest",
   "This is not a Unity project": "This is not a Unity project",
   "Save Packages/manifest.json first, then try again.": "Save Packages/manifest.json first, then try again.",
-  "Refresh Comparison": "Refresh Comparison"
+  "Refresh Comparison": "Refresh Comparison",
+  "Actions for URL": "Actions for URL",
+  "Copy Full URL": "Copy Full URL",
+  "Show All Endpoints of Module": "Show All Endpoints of Module",
+  "Show all modules": "Show all modules",
+  "Cannot copy the URL": "Cannot copy the URL",
+  "No Spring request mapping at the caret": "No Spring request mapping at the caret",
+  "Generate Request in HTTP Client": "Generate Request in HTTP Client"
 }

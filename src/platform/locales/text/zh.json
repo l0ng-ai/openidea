@@ -13632,5 +13632,10 @@
   "Packages/manifest.json is not a valid package manifest": "Packages/manifest.json 不是有效的包清单",
   "This is not a Unity project": "这不是 Unity 项目",
   "Save Packages/manifest.json first, then try again.": "请先保存 Packages/manifest.json，然后重试。",
-  "Refresh Comparison": "刷新比较"
+  "Refresh Comparison": "刷新比较",
+  "Actions for URL": "URL 操作",
+  "Copy Full URL": "复制完整 URL",
+  "Show All Endpoints of Module": "显示模块的所有端点",
+  "Show all modules": "显示所有模块",
+  "Cannot copy the URL": "无法复制 URL"
 }

@@ -15,6 +15,24 @@
   cursor: pointer;
 }
 
+/* The globe before a Spring mapping's path. */
+.urlIcon {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  height: 1lh;
+  margin: 0 var(--space-1) 0 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+.urlIcon:hover {
+  background: var(--bg-tree-hover);
+}
+
 /* Toolbar panel above `.http` files. */
 .toolbar {
   display: flex;

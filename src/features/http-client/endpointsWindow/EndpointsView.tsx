@@ -10,6 +10,7 @@ import { basename, useProject } from "@/platform/project";
 import { editorService, notifications, useOccurrenceNavigator } from "@/workbench/contributions";
 import {
   Button,
+  Chip,
   EmptyState,
   Icon,
   IconButton,
@@ -33,6 +34,7 @@ import {
   distinct,
   filterEndpoints,
   groupBy,
+  moduleDir,
   navigationTarget,
   relativeTo,
   type EndpointGroup,
@@ -83,6 +85,8 @@ interface ViewState {
   collapsed: Set<string>;
   tab: DetailsTab;
   currentId: string | null;
+  /** Show All Endpoints of Module: only the endpoints of this module folder. */
+  scope: string | null;
 }
 
 export const useEndpointsView = create<ViewState>(() => ({
@@ -93,6 +97,7 @@ export const useEndpointsView = create<ViewState>(() => ({
   collapsed: new Set(),
   tab: "http",
   currentId: null,
+  scope: null,
 }));
 
 export function resetEndpointsView(): void {
@@ -103,7 +108,14 @@ export function resetEndpointsView(): void {
     hiddenFrameworks: new Set(),
     collapsed: new Set(),
     currentId: null,
+    scope: null,
   });
+}
+
+/** Only the endpoints of the module at `dir`, whatever was filtered or searched before. */
+export function showModuleEndpoints(dir: string): void {
+  resetEndpointsView();
+  useEndpointsView.setState({ scope: dir });
 }
 
 export function useEndpointsHeaderMenu(): MenuItem[] {
@@ -132,15 +144,21 @@ export function useVisibleEndpoints(): EndpointRow[] {
   const hiddenModules = useEndpointsView((s) => s.hiddenModules);
   const hiddenTypes = useEndpointsView((s) => s.hiddenTypes);
   const hiddenFrameworks = useEndpointsView((s) => s.hiddenFrameworks);
+  const scope = useEndpointsView((s) => s.scope);
+  const project = useProject((s) => s.project);
   return useMemo(
     () =>
       filterEndpoints(
         endpoints.filter(
-          (e) => !hiddenModules.has(e.module) && !hiddenTypes.has(e.type) && !hiddenFrameworks.has(e.framework),
+          (e) =>
+            !hiddenModules.has(e.module) &&
+            !hiddenTypes.has(e.type) &&
+            !hiddenFrameworks.has(e.framework) &&
+            (scope === null || moduleDir(e.file, project) === scope),
         ),
         query,
       ),
-    [endpoints, query, hiddenModules, hiddenTypes, hiddenFrameworks],
+    [endpoints, query, hiddenModules, hiddenTypes, hiddenFrameworks, scope, project],
   );
 }
 
@@ -206,6 +224,7 @@ function FilterBar() {
   const project = useProject((s) => s.project?.name ?? "");
   const { hiddenModules, hiddenTypes, hiddenFrameworks } = useEndpointsView();
   const details = useEndpointsViewOptions((o) => o.details);
+  const scope = useEndpointsView((s) => s.scope);
   const modules = distinct([project, ...endpoints.map((e) => e.module)].filter(Boolean));
   const types = distinct(endpoints.map((e) => e.type));
   const frameworks = distinct(endpoints.map((e) => e.framework));
@@ -227,6 +246,14 @@ function FilterBar() {
       {filter("Module", modules, hiddenModules, "hiddenModules")}
       {filter("Type", types, hiddenTypes, "hiddenTypes")}
       {filter("Framework", frameworks, hiddenFrameworks, "hiddenFrameworks")}
+      {scope !== null && (
+        <Chip icon="module" title={tx("Show all modules")} onClick={() => useEndpointsView.setState({ scope: null })}>
+          <span className={styles.scope}>
+            {basename(scope)}
+            <Icon name="close" size={14} />
+          </span>
+        </Chip>
+      )}
       <span className={styles.spacer} />
       <IconButton
         icon="eye"
