@@ -1288,17 +1288,22 @@ export const joinLines: Command = (view) => {
 };
 
 /** Escape sequences keep their case: `\n` must not become `\N`. */
-function caseOf(state: EditorState, from: number, to: number, lower: boolean): string {
-  const text = state.sliceDoc(from, to);
-  const conv = (t: string) => (lower ? t.toLowerCase() : t.toUpperCase());
-  const keep: Array<[number, number]> = [];
+function escapesIn(state: EditorState, from: number, to: number): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
   syntaxTree(state).iterate({
     from,
     to,
     enter: (n) => {
-      if (/Escape/.test(n.type.name)) keep.push([Math.max(n.from, from) - from, Math.min(n.to, to) - from]);
+      if (/Escape/.test(n.type.name)) spans.push([Math.max(n.from, from) - from, Math.min(n.to, to) - from]);
     },
   });
+  return spans;
+}
+
+function caseOf(state: EditorState, from: number, to: number, lower: boolean): string {
+  const text = state.sliceDoc(from, to);
+  const conv = (t: string) => (lower ? t.toLowerCase() : t.toUpperCase());
+  const keep = escapesIn(state, from, to);
   if (!keep.length) return conv(text);
   let out = "";
   let pos = 0;
@@ -1342,13 +1347,27 @@ function changeCase(
 
 /**
  * ⌘⇧U: Toggle Case of the selections (the word at a caret, which stays
- * selected): lower case when any of them has an upper-case letter, else upper.
+ * selected): lower case when any of them has an upper-case letter outside
+ * escape sequences, else upper.
  */
 export const toggleCase: Command = (view) => {
   const { state } = view;
   if (state.readOnly) return false;
   const targets = caseTargets(state, (pos) => state.wordAt(pos));
-  const lower = targets.ranges.some((t) => state.sliceDoc(t.from, t.to) !== state.sliceDoc(t.from, t.to).toLowerCase());
+  // The direction ignores escapes: their digits keep their case either way.
+  const lower = targets.ranges.some((t) => {
+    const text = state.sliceDoc(t.from, t.to);
+    const keep = escapesIn(state, t.from, t.to);
+    let body = "";
+    let pos = 0;
+    for (const [a, b] of keep) {
+      if (a < pos) continue;
+      body += text.slice(pos, a);
+      pos = b;
+    }
+    body += text.slice(pos);
+    return body !== body.toLowerCase();
+  });
   return changeCase(view, targets, ({ from, to }) => ({ from, to, insert: caseOf(state, from, to, lower) }));
 };
 

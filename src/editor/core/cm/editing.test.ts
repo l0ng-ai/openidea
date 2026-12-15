@@ -32,6 +32,7 @@ import { restructuredtextLanguage } from "./restructuredtext";
 import { commentBlock, enterInLineComment, lineCommentStyle } from "./comments";
 import { languages } from "@codemirror/language-data";
 import { java } from "@codemirror/lang-java";
+import { javascript as jsLanguage } from "@codemirror/lang-javascript";
 
 /** Brace languages in miniature: one unit deeper after a line ending in `{`. */
 const javascript = () =>
@@ -44,6 +45,9 @@ const javascript = () =>
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((v) => v.destroy()));
+
+/** Real JavaScript so string escapes parse as Escape syntax-tree nodes. */
+const javascriptLang = () => jsLanguage();
 
 /** `|` marks carets, `[`/`]` a selection. */
 function make(text: string, extensions: Extension = []) {
@@ -312,6 +316,20 @@ describe("toggle case", () => {
     expect(show(v)).toBe("[HELLO WO]rld");
     expect(undo(v)).toBe(true);
     expect(show(v)).toBe("h|e[llo wo]rld");
+  });
+
+  it("ignores the digits of a preserved escape when picking the direction", () => {
+    const v = make('["abc\\u00AF"]', javascriptLang());
+    toggleCase(v);
+    expect(v.state.doc.toString()).toBe('"ABC\\u00AF"');
+    toggleCase(v);
+    expect(v.state.doc.toString()).toBe('"abc\\u00AF"');
+  });
+
+  it("keeps the escape spelling while toggling lowercase escapes", () => {
+    const v = make('["abc\\u00af"]', javascriptLang());
+    toggleCase(v);
+    expect(v.state.doc.toString()).toBe('"ABC\\u00af"');
   });
 });
 
