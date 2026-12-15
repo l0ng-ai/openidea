@@ -536,6 +536,39 @@ describe("php (PHPUnit)", () => {
     expect(run?.args).toEqual(["--filter", "/(CalcTest::testAdd( with data set .*)?)$/", "tests/CalcTest.php"]);
     expect(run?.command).toBe("vendor/bin/phpunit");
   });
+
+  it("keeps PHPUnit option values when selecting a file or replacing its filter", () => {
+    const rel = "tests/CalcTest.php";
+    const options = [
+      "vendor/bin/phpunit",
+      "-d",
+      "memory_limit=512M",
+      "--coverage-html=build/html",
+      "--log-junit",
+      "my report.xml",
+    ];
+    const phpunit = cfg({
+      id: "phpunit",
+      kind: "phpunit",
+      command: "php",
+      args: [...options, "--filter", "old", "--coverage-text", "tests"],
+    });
+    expect(testConfigFor(rel, [phpunit], undefined, src)?.args).toEqual([
+      ...options,
+      "--filter",
+      "old",
+      "--coverage-text",
+      rel,
+    ]);
+    const method = detectRunTargets(src, rel)[1]!;
+    expect(targetConfig(method, rel, [phpunit], src)?.args).toEqual([
+      ...options,
+      "--coverage-text",
+      "--filter",
+      "/(CalcTest::testAdd( with data set .*)?)$/",
+      rel,
+    ]);
+  });
 });
 
 describe("php (Pest)", () => {
