@@ -1482,6 +1482,7 @@
   "Copy Stdio Config": "Copy Stdio Config",
   "Copy URL": "Copy URL",
   "Copy URL failed": "Copy URL failed",
+  "Copy Working Directory": "Copy Working Directory",
   "Copy as CSV": "Copy as CSV",
   "Copy as One-Row": "Copy as One-Row",
   "Copy as TSV": "Copy as TSV",
