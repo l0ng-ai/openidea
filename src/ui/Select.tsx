@@ -216,20 +216,30 @@ export function SelectListbox<V extends string = string>({
       ? (() => {
           const q = query.trim().toLowerCase();
           const tokens = q.split(/\s+/).filter(Boolean);
-          const matches = (o: SelectOption<V>) => {
+          /** 0: every token is a substring, 1: some only as a loose subsequence, null: no match. */
+          const rank = (o: SelectOption<V>) => {
             const label = labelOf(o).toLowerCase();
             // The loose subsequence is for the name alone: over a long description or the
             // provider name it matches almost anything (#9327).
             const rest = `${detailOf(o) ?? ""} ${o.keywords ?? ""}`.toLowerCase();
-            return tokens.every((tok) => rest.includes(tok) || containsOrFuzzy(label, tok));
+            let loose = false;
+            for (const tok of tokens) {
+              if (label.includes(tok) || rest.includes(tok)) continue;
+              if (!containsOrFuzzy(label, tok)) return null;
+              loose = true;
+            }
+            return loose ? 1 : 0;
           };
           // Keep section headers visible as long as at least one of their
           // items matches, so the provider grouping survives filtering.
           const out: SelectOption<V>[] = [];
           let section: SelectOption<V> | null = null;
           let bucket: SelectOption<V>[] = [];
+          let loose: SelectOption<V>[] = [];
           let sectionMatched = false;
           const flush = () => {
+            // Within a section, whole-substring matches come before loose ones (#10304).
+            bucket.push(...loose);
             if (section && sectionMatched) {
               out.push(section, ...bucket);
             } else if (!section && bucket.length) {
@@ -237,14 +247,17 @@ export function SelectListbox<V extends string = string>({
             }
             section = null;
             bucket = [];
+            loose = [];
             sectionMatched = false;
           };
           for (const o of options) {
             if (o.section) {
               flush();
               section = o;
-            } else if (matches(o)) {
-              bucket.push(o);
+            } else {
+              const r = rank(o);
+              if (r === null) continue;
+              (r === 0 ? bucket : loose).push(o);
               sectionMatched = true;
             }
           }
