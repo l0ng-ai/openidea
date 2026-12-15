@@ -527,6 +527,31 @@ const kotlin = group(
   ],
 );
 
+/** Unity assembly definition and reference JSON, for JSON with Comments files. */
+const unityJson = group(
+  "Unity JSON",
+  "unity.json",
+  ["jsonc"],
+  [
+    {
+      abbrev: "asmdef",
+      description: "Unity assembly definition",
+      body:
+        '{\n  "name": "$NAME$",\n  "rootNamespace": "",\n  "references": [$END$],\n' +
+        '  "includePlatforms": [],\n  "excludePlatforms": [],\n  "allowUnsafeCode": false,\n' +
+        '  "overrideReferences": false,\n  "precompiledReferences": [],\n  "autoReferenced": true,\n' +
+        '  "defineConstraints": [],\n  "versionDefines": [],\n  "noEngineReferences": false\n}',
+      variables: [v("NAME", "fileNameWithoutExtension()", '"Assembly"')],
+    },
+    {
+      abbrev: "asmref",
+      description: "Unity assembly reference",
+      body: '{\n  "reference": "$NAME$"$END$\n}',
+      variables: [v("NAME", "fileNameWithoutExtension()", '"Assembly"')],
+    },
+  ],
+);
+
 const method = (abbrev: string, modifiers: string): Def => ({
   abbrev,
   description: `${modifiers} function`,
@@ -765,6 +790,7 @@ export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
   ...cpp,
   ...java,
   ...kotlin,
+  ...unityJson,
   ...php,
   ...sqlQuery,
   ...sqlStatement,

@@ -93,6 +93,29 @@ export const BUILTIN_CODE_TEMPLATES: readonly TemplateFragment[] = [
   },
 ];
 
+/** Unity assembly definition: standard fields, named after the file. */
+const ASMDEF_BODY = `{
+  "name": "$NAME$",
+  "rootNamespace": "",
+  "references": [$END$],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
+`;
+
+/** Unity assembly reference: references an assembly by name (`$NAME$` by default). */
+const ASMREF_BODY = `{
+  "reference": "$NAME$"$END$
+}
+`;
+
 export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
   {
     id: "file",
@@ -516,6 +539,22 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     extension: "json",
     nameStyle: "asis",
     kinds: [{ id: "json", label: "JSON file", body: "{\n  $END$\n}\n" }],
+  },
+  {
+    id: "asmdef",
+    name: "Unity Assembly Definition",
+    icon: "file-json",
+    extension: "asmdef",
+    nameStyle: "asis",
+    kinds: [{ id: "assembly-definition", label: "Assembly Definition", body: ASMDEF_BODY }],
+  },
+  {
+    id: "asmref",
+    name: "Unity Assembly Reference",
+    icon: "file-json",
+    extension: "asmref",
+    nameStyle: "asis",
+    kinds: [{ id: "assembly-reference", label: "Assembly Reference", body: ASMREF_BODY }],
   },
   {
     id: "yaml",
