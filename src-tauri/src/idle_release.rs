@@ -47,7 +47,13 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
     let target =
         ws.last_focused().as_deref() == Some(label) || windows::target_window(&app).is_some_and(|w| w.label() == label);
     let closing = ws.quitting() || ws.is_closing(label);
-    if !windows::is_main_window(label) || !local || aux_open || target || closing || window.is_focused().unwrap_or(true)
+    if !windows::is_main_window(label)
+        || !local
+        || aux_open
+        || target
+        || closing
+        || window.is_focused().unwrap_or(true)
+        || on_screen(&window)
     {
         return Ok(false);
     }
@@ -61,12 +67,9 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
                 && windows::auxiliary_parent(l) != Some(label)
                 && host.project(l).is_ok_and(|p| std::sync::Arc::ptr_eq(&p, project))
         });
-        // Unsaved edits in any document (ones that reached the backend while the page was checking
-        // too; per document, as `Documents::with_doc` locks), or a process started from the project
-        // (a Python Console).
-        let dirty =
-            || project.documents.open_documents().into_iter().any(|d| project.documents.is_dirty(d).unwrap_or(false));
-        if shared || dirty() || !host.processes.running_in(&project.root).is_empty() {
+        // Unsaved edits (ones that reached the backend while the page was checking too), or a
+        // process started from the project (a Python Console).
+        if shared || unsaved(&app, label) || !host.processes.running_in(&project.root).is_empty() {
             return Ok(false);
         }
     }
@@ -92,6 +95,55 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
     end_page_process_soon(&app, label.to_owned());
     tracing::info!(window = label, "released idle window page");
     Ok(true)
+}
+
+/// A window the user can see keeps its page: only a hidden, minimized or fully covered one unloads.
+fn on_screen(window: &WebviewWindow) -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::macos::on_screen(window);
+    #[cfg(not(target_os = "macos"))]
+    return window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+}
+
+/// Unsaved edits in any document of `label`'s project, a phone's included. Per document, in the
+/// lock order of `Documents::with_doc` (`has_unsaved_changes` would deadlock with Save As).
+fn unsaved(app: &AppHandle, label: &str) -> bool {
+    app.state::<AppState>().project(label).is_ok_and(|project| {
+        project.documents.open_documents().into_iter().any(|d| project.documents.is_dirty(d).unwrap_or(false))
+    })
+}
+
+/// A released window that shows on screen again (uncovered, or its Space entered) loads its page,
+/// as a focused one does: the user should not look at a blank window.
+#[cfg(target_os = "macos")]
+pub fn restore_when_shown(app: &AppHandle) {
+    use objc2_app_kit::{NSWindowDidChangeOcclusionStateNotification, NSWindowOcclusionState};
+    let app = app.clone();
+    let block = block2::RcBlock::new(move |note| {
+        let Some(shown) = crate::titlebar::noted_window(note) else { return };
+        if !shown.occlusionState().contains(NSWindowOcclusionState::Visible) {
+            return;
+        }
+        let released: Vec<String> = app.state::<Released>().0.lock().keys().cloned().collect();
+        for label in released {
+            let same = app.get_webview_window(&label).and_then(|w| w.ns_window().ok()).is_some_and(|ns| {
+                std::ptr::eq(ns.cast::<objc2_app_kit::NSWindow>(), objc2::rc::Retained::as_ptr(&shown))
+            });
+            if same {
+                restore(&app, &label, false);
+            }
+        }
+    });
+    // SAFETY: registered once at startup on the main thread; the observer lives as long as the app.
+    let observer = unsafe {
+        objc2_foundation::NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSWindowDidChangeOcclusionStateNotification),
+            None,
+            None,
+            &block,
+        )
+    };
+    std::mem::forget(observer);
 }
 
 /// WebKit keeps a blank page's process at its old size; ending it frees the memory. Tauri reloads a
@@ -257,6 +309,11 @@ pub fn close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) -> 
             app.state::<Released>().0.lock().remove(label);
             return false;
         }
+        if unsaved(app, label) {
+            // Unsaved edits (a phone's) are never dropped: the close waits, as for a stuck page.
+            api.prevent_close();
+            return true;
+        }
         // The old page's close listener still holds the close back; nothing in this window needs it.
         tracing::warn!(window = label, "released window page did not come back: closing it");
         let _ = window.destroy();
@@ -286,7 +343,9 @@ fn close_if_not_back(app: AppHandle, label: String) {
             }
         }
         // A page that loaded keeps the close for its own flow (unsaved changes) once it reports back.
+        // Unsaved edits (a phone's) are never dropped: the close waits, as for a stuck page.
         if window_is_blank(&app, &label)
+            && !unsaved(&app, &label)
             && let Some(window) = app.get_webview_window(&label)
         {
             tracing::warn!(window = label, "released window page did not come back: closing it");

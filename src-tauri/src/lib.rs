@@ -274,6 +274,8 @@ pub fn run() {
         }
         app.manage(application_focus::ApplicationFocus::default());
         app.manage(idle_release::Released::default());
+        #[cfg(target_os = "macos")]
+        idle_release::restore_when_shown(app.handle());
         system_notifications::init(app.handle());
         #[cfg(target_os = "macos")]
         macos::intercept_system_quit(app.handle());

@@ -94,6 +94,13 @@ pub fn prepare_window_tabbing(mtm: MainThreadMarker) {
     NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
 }
 
+/// Whether any part of `window` shows on screen (not hidden, minimized, fully covered or on
+/// another Space). Main thread only: `true` elsewhere, so a caller keeps what it would drop.
+pub fn on_screen(window: &WebviewWindow) -> bool {
+    objc2::MainThreadMarker::new().is_none()
+        || native(window).is_none_or(|native| native.occlusionState().contains(NSWindowOcclusionState::Visible))
+}
+
 fn native(window: &WebviewWindow) -> Option<&'static NSWindow> {
     let pointer = window.ns_window().ok()?;
     Some(unsafe { &*pointer.cast::<NSWindow>() })

@@ -49,7 +49,8 @@ function holdsPageState(): boolean {
 
 /** Whether loading this window again loses nothing: what it shows is saved, nothing unsaved or running. */
 export async function canRelease(): Promise<boolean> {
-  if (holdsPageState()) return false;
+  // Only a window the user cannot see (hidden, minimized, covered) unloads; the backend checks it too.
+  if (document.visibilityState !== "hidden" || holdsPageState()) return false;
   const [processes, agents, terminals] = await Promise.all([
     runningProcesses().catch(() => null),
     runningAgentTasks().catch(() => null),
@@ -72,7 +73,7 @@ export function activate(): (() => void) | void {
   const schedule = (ms?: number) => {
     clearTimeout(timer);
     const gen = ++generation;
-    if (focused || !minutes()) return;
+    if (focused || !minutes() || document.visibilityState !== "hidden") return;
     timer = setTimeout(() => void attempt(gen), ms ?? minutes() * 60_000);
   };
   const attempt = async (gen: number) => {
@@ -86,6 +87,7 @@ export function activate(): (() => void) | void {
       return;
     if (gen === generation) schedule(RETRY_MS);
   };
+  const onVisibility = () => schedule();
   const offs = [
     onIdeEvent("runExited", () => (ranSomething = true)),
     onIdeEvent("debug", () => (ranSomething = true)),
@@ -93,6 +95,8 @@ export function activate(): (() => void) | void {
       if (idleReleaseMinutes(s.settings) !== idleReleaseMinutes(prev.settings)) schedule();
     }),
   ];
+  // The countdown runs while the window is out of sight.
+  document.addEventListener("visibilitychange", onVisibility);
   const offFocus = win.onFocusChanged(({ payload }) => {
     focused = payload;
     schedule();
@@ -108,6 +112,7 @@ export function activate(): (() => void) | void {
     generation++;
     clearTimeout(timer);
     for (const off of offs) off();
+    document.removeEventListener("visibilitychange", onVisibility);
     void offFocus.then((off) => off());
   };
 }

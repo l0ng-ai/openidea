@@ -69,6 +69,7 @@ beforeEach(() => {
     duringQuery: () => {},
   });
   document.body.replaceChildren();
+  Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
 });
 
 describe("canRelease", () => {
@@ -106,6 +107,10 @@ describe("canRelease", () => {
         state.tabs.push({ input: { kind: "notebook", key: "n" } });
         state.kinds.set("notebook", { restorable: true, document: { isDirty: () => true } });
       },
+    ],
+    [
+      "the window on screen",
+      () => Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true }),
     ],
   ])("keeps the window with %s", async (_, arrange) => {
     arrange();
