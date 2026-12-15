@@ -99,6 +99,15 @@ describe("validateWorkflow", () => {
     expect(show("on")).toBe(true);
   });
 
+  it("keeps Project view sync details off unless explicitly enabled", () => {
+    const sync = (showSyncInProjectView: unknown) =>
+      validateWorkflow({ vcs: { git: { showSyncInProjectView } } }).vcs.git.showSyncInProjectView;
+    expect(DEFAULT_WORKFLOW.vcs.git.showSyncInProjectView).toBe(false);
+    expect(sync(undefined)).toBe(false);
+    expect(sync("true")).toBe(false);
+    expect(sync(true)).toBe(true);
+  });
+
   it("records the cherry-pick origin unless explicitly turned off", () => {
     const origin = (addCherryPickOrigin: unknown) =>
       validateWorkflow({ vcs: { git: { addCherryPickOrigin } } }).vcs.git.addCherryPickOrigin;

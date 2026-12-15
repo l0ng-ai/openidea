@@ -445,6 +445,7 @@
   "Also linked in": "Also linked in",
   "Also move the agent's own session history to the Trash": "Also move the agent's own session history to the Trash",
   "Also move the agents' own session histories to the Trash": "Also move the agents' own session histories to the Trash",
+  "Also show incoming/outgoing commits and local changes": "Also show incoming/outgoing commits and local changes",
   "Also show the other platform's shortcut": "Also show the other platform's shortcut",
   "Also stops at errors a framework catches, such as one thrown in an event handler. Library code is skipped while \"Do not step into library scripts\" is on.": "Also stops at errors a framework catches, such as one thrown in an event handler. Library code is skipped while \"Do not step into library scripts\" is on.",
   "Also used for {others}; settings apply to all of them.": "Also used for {others}; settings apply to all of them.",

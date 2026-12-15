@@ -754,6 +754,7 @@
   "Also recognized by its first line:": "也可通过首行识别：",
   "Also remove its worktree folder": "同时删除它的 worktree 目录",
   "Also remove their worktree folders": "同时删除它们的 worktree 目录",
+  "Also show incoming/outgoing commits and local changes": "同时显示传入、传出提交和本地更改",
   "Also show the other platform's shortcut": "同时显示另一平台的快捷键",
   "Also stops at errors a framework catches, such as one thrown in an event handler. Library code is skipped while \"Do not step into library scripts\" is on.": "也会在框架捕获的错误处暂停，例如事件处理函数中抛出的错误。开启“不要步入库脚本”时会跳过库代码。",
   "Also toggled by Sort by name in the completion popup.": "也可通过补全弹出窗口中的“按名称排序”切换。",

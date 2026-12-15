@@ -1,4 +1,49 @@
-import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, stubSettingsWrites, test } from "./fixtures";
+
+test("Project view sync details require branch labels and are opt-in", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await stubSettingsWrites(page);
+  await page.evaluate(async () => {
+    const h = window.__ipc.handlers;
+    const project = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ project);
+    h.settings_get_global = h.settings_get = () => useProject.getState().settings ?? {};
+    h.vcs_branch_info = () => ({
+      head: "main",
+      headCommit: "abc",
+      upstream: "origin/main",
+      ahead: 2,
+      behind: 1,
+      operation: null,
+    });
+    const path = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ path);
+    useVcs.setState({ available: true, roots: ["/dev/acme-api", "/dev/acme-api/src"] });
+  });
+  const root = page.locator('[data-project-path="/dev/acme-api"]');
+  await expect(root).toContainText("main");
+  await expect(root.getByRole("img", { name: "2 outgoing commits" })).toHaveCount(0);
+  await page.keyboard.press("Meta+,");
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(settings).toBeVisible();
+  await page.evaluate(async () => {
+    const path = "/src/features/settings/model/staging.ts";
+    (await import(/* @vite-ignore */ path)).selectPage("vcs.git");
+  });
+  const branch = settings.getByRole("checkbox", { name: /Show the current branch beside/ });
+  const details = settings.getByRole("checkbox", { name: /Also show incoming/ });
+  await expect(details).not.toBeChecked();
+  await branch.click();
+  await expect(details).toBeDisabled();
+  await branch.click();
+  await details.click();
+  await expect(details).toBeChecked();
+  await settings.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(settings).toBeHidden();
+  await expect(root.getByRole("img", { name: "2 outgoing commits" })).toBeVisible();
+  await expect(root.getByRole("img", { name: "1 incoming commits" })).toBeVisible();
+  await expect(root.getByRole("img", { name: "No local changes" })).toBeVisible();
+});
 
 test("Git settings keep the executable and Test button together at narrow widths", async ({ workbench: page }) => {
   await page.setViewportSize({ width: 560, height: 740 });

@@ -604,6 +604,26 @@ function InlineBlameRows() {
   );
 }
 
+function ProjectViewBranchRows() {
+  const [show] = useSetting<boolean>("vcs.git.showBranchInProjectView");
+  return (
+    <>
+      <BoundToggle
+        k="vcs.git.showBranchInProjectView"
+        label="Show the current branch beside repository roots in the Project view"
+        hint="Only applies to projects with several Git repositories."
+      />
+      <Indented>
+        <BoundToggle
+          k="vcs.git.showSyncInProjectView"
+          label="Also show incoming/outgoing commits and local changes"
+          disabled={!show}
+        />
+      </Indented>
+    </>
+  );
+}
+
 function PushDialogRows() {
   const [show] = useSetting<boolean>("vcs.git.showPushDialog");
   return (
@@ -1192,10 +1212,10 @@ export const VCS_PAGES: PageSpec[] = [
             component: InlineBlameRows,
           },
           {
-            kind: "toggle",
-            key: "vcs.git.showBranchInProjectView",
+            kind: "custom",
             label: "Show the current branch beside repository roots in the Project view",
-            hint: "Only applies to projects with several Git repositories.",
+            keywords: ["Also show incoming/outgoing commits and local changes"],
+            component: ProjectViewBranchRows,
           },
           {
             kind: "toggle",

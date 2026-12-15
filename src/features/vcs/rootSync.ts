@@ -1,8 +1,11 @@
-import type { BranchInfo } from "@/bindings";
+import type { BranchInfo, FileStatus } from "@/bindings";
+import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { setFileDecorations, type DecorationSegment, type FileDecoration } from "@/workbench/contributions";
-import { useVcs, vcsKindOf, type RepoHead } from "./store";
+import { rootOf } from "./model";
+import { unfetchedBranch, useVcs, vcsKindOf, type RepoHead } from "./store";
+import { outgoingCount } from "./syncCommits";
 
 const PROVIDER = "vcs-root-sync";
 const GIT_CHANGE_DELAY_MS = 250;
@@ -31,6 +34,56 @@ export function rootBranchSuffix(info: BranchInfo): DecorationSegment | null {
       ? "master-without-remote"
       : "local-branch";
   return styled(branchAttr, { text: info.head, color: `var(--git-${branchAttr}, var(--fg-muted))` });
+}
+
+function syncDetails(info: BranchInfo, count: number, unfetched: boolean): DecorationSegment[] {
+  const { upstream, behind } = info;
+  const ahead = outgoingCount(info);
+  const counts: DecorationSegment[] = [];
+  if (ahead > 0)
+    counts.push(
+      styled("branch-changed", {
+        text: String(ahead),
+        icon: "vcs-outgoing",
+        label: tx`${ahead} outgoing commits`,
+        color: "var(--git-branch-changed, var(--accent))",
+      }),
+    );
+  if (upstream && (behind > 0 || unfetched))
+    counts.push(
+      styled("branch-changed", {
+        text: behind > 0 ? String(behind) : "",
+        icon: "vcs-incoming",
+        label: behind > 0 ? tx`${behind} incoming commits` : tx("Remote changes available to fetch"),
+        color: "var(--git-branch-changed, var(--accent))",
+      }),
+    );
+  const tagsColor = "var(--git-head-tags, var(--fg-muted))";
+  const separator = styled("head-tags", {
+    text: "/",
+    color: tagsColor,
+    ...(upstream && counts.length === 0 ? { label: tx`Up to date with ${upstream}` } : {}),
+  });
+  const workingTree: DecorationSegment =
+    count > 0
+      ? styled("branch-changed", {
+          text: `${count} Δ`,
+          label: tx`${count} changed files`,
+          color: "var(--git-branch-changed, var(--vcs-modified))",
+        })
+      : styled("head-tags", { text: "∅", label: tx("No local changes"), color: tagsColor });
+  return [...counts, separator, workingTree];
+}
+
+/** Changed files per repository root (each file counted once, in its innermost repository). */
+function changedByRoot(status: readonly FileStatus[], roots: readonly string[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const f of status) {
+    if (f.staged === "ignored" || f.unstaged === "ignored") continue;
+    const root = rootOf(f.path, roots);
+    if (root) out.set(root, (out.get(root) ?? 0) + 1);
+  }
+  return out;
 }
 
 async function branchInfoOf(root: string): Promise<[string, BranchInfo] | null> {
@@ -94,11 +147,23 @@ export function installRootSync(): () => void {
   };
 
   const render = () => {
+    const visible = visibleRoots();
+    if (!visible.length) return publish(new Map());
+    const { status, roots, unfetched } = useVcs.getState();
+    // Include non-Git roots when assigning files so their changes never leak into a parent Git root.
+    const changed = workflowSettings().vcs.git.showSyncInProjectView ? changedByRoot(status, roots) : null;
     const next = new Map<string, FileDecoration>();
-    for (const root of visibleRoots()) {
+    for (const root of visible) {
       const info = branches.get(root);
-      const branch = info ? rootBranchSuffix(info) : null;
-      if (branch) next.set(root, { suffix: [branch], suffixColor: SUFFIX_COLOR });
+      if (!info) continue;
+      const branch = rootBranchSuffix(info);
+      if (!branch) continue;
+      const suffix = [branch];
+      if (changed) {
+        const pending = unfetchedBranch(unfetched, root, info.head, info.trackedTip);
+        suffix.push(...syncDetails(info, changed.get(root) ?? 0, !!pending));
+      }
+      next.set(root, { suffix, suffixColor: SUFFIX_COLOR });
     }
     publish(next);
   };
@@ -140,9 +205,15 @@ export function installRootSync(): () => void {
       (prev.remoteBusy && !s.remoteBusy)
     )
       schedule();
+    else if (
+      (s.status !== prev.status || s.unfetched !== prev.unfetched) &&
+      workflowSettings().vcs.git.showSyncInProjectView
+    )
+      render();
   });
   const offGit = onIdeEvent("vcsChanged", scheduleSoon);
   const offSettings = onWorkflowSettingsChange((s) => s.vcs.git.showBranchInProjectView, schedule);
+  const offDetails = onWorkflowSettingsChange((s) => s.vcs.git.showSyncInProjectView, render);
   schedule();
   return () => {
     disposed = true;
@@ -150,6 +221,7 @@ export function installRootSync(): () => void {
     unsubVcs();
     offGit();
     offSettings();
+    offDetails();
     setFileDecorations(PROVIDER, new Map());
   };
 }

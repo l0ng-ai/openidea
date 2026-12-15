@@ -35,6 +35,7 @@ export interface GitSettingsValid {
   inlineBlame: boolean;
   inlineBlameClickable: boolean;
   showBranchInProjectView: boolean;
+  showSyncInProjectView: boolean;
   syncBranchOperations: boolean;
   executable: string;
   cloneSubmodules: boolean;
@@ -339,6 +340,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       inlineBlame: false,
       inlineBlameClickable: true,
       showBranchInProjectView: true,
+      showSyncInProjectView: false,
       syncBranchOperations: true,
       executable: "",
       cloneSubmodules: true,
@@ -539,6 +541,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       inlineBlame: bool(g.inlineBlame, d.git.inlineBlame),
       inlineBlameClickable: bool(g.inlineBlameClickable, d.git.inlineBlameClickable),
       showBranchInProjectView: bool(g.showBranchInProjectView, d.git.showBranchInProjectView),
+      showSyncInProjectView: bool(g.showSyncInProjectView, d.git.showSyncInProjectView),
       syncBranchOperations: bool(g.syncBranchOperations, d.git.syncBranchOperations),
       executable: text(g.executable, d.git.executable).trim(),
       cloneSubmodules: bool(g.cloneSubmodules, d.git.cloneSubmodules),

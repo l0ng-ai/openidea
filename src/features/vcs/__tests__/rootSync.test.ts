@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BranchInfo } from "@/bindings";
+import type { BranchInfo, ChangeKind, FileStatus } from "@/bindings";
 
 const ipc = vi.hoisted(() => ({ branchInfo: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => {
@@ -62,8 +62,17 @@ describe("rootBranchSuffix", () => {
 });
 
 describe("installRootSync", () => {
-  const enable = (on: boolean) =>
-    useProject.setState({ settings: { vcs: { git: { showBranchInProjectView: on } } } } as never);
+  const enable = (on: boolean, details = false) =>
+    useProject.setState({
+      settings: { vcs: { git: { showBranchInProjectView: on, showSyncInProjectView: details } } },
+    } as never);
+  const file = (path: string, unstaged: ChangeKind): FileStatus => ({
+    path,
+    relPath: path,
+    staged: null,
+    unstaged,
+    renamedFrom: null,
+  });
   const gitChanged = () => emitLocalIdeEvent({ type: "vcsChanged", root: "/p" });
   const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
   let dispose: () => void;
@@ -73,7 +82,7 @@ describe("installRootSync", () => {
       status: "ok",
       data: root === "/p" ? info("main", "origin/main", 1, 0) : info("dev", null),
     }));
-    useVcs.setState({ available: true, roots: ["/p", "/p/lib"], kinds: {}, status: [] });
+    useVcs.setState({ available: true, roots: ["/p", "/p/lib"], kinds: {}, status: [], unfetched: new Map() });
   });
 
   afterEach(() => {
@@ -182,14 +191,88 @@ describe("installRootSync", () => {
     enable(true);
     dispose = installRootSync();
     await vi.waitFor(() => expect(ipc.branchInfo).toHaveBeenCalledTimes(2));
-    const file = (path: string, unstaged: string) =>
-      ({ path, relPath: path, staged: null, unstaged, renamedFrom: null }) as never;
     useVcs.setState({
       status: [file("/p/a.ts", "modified"), file("/p/b.ts", "untracked"), file("/p/lib/c.ts", "added")],
     });
     await settle();
     expect(getFileDecoration("/p")?.suffix?.map((s) => s.text)).toEqual(["main"]);
     expect(getFileDecoration("/p/lib")?.suffix?.map((s) => s.text)).toEqual(["dev"]);
+  });
+
+  it("toggles sync details from cached branches and counts changes in the innermost root without Git calls", async () => {
+    useVcs.setState({ roots: ["/p", "/p/lib", "/p/svn"], kinds: { "/p/svn": "subversion" } });
+    dispose = installRootSync();
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix).toHaveLength(1));
+    enable(true, true);
+    expect(getFileDecoration("/p")?.suffix?.slice(1)).toEqual([
+      {
+        icon: "vcs-outgoing",
+        text: "1",
+        label: "1 outgoing commits",
+        color: "var(--git-branch-changed, var(--accent))",
+        ...styleOf("branch-changed"),
+      },
+      { text: "/", color: "var(--git-head-tags, var(--fg-muted))", ...styleOf("head-tags") },
+      { text: "∅", label: "No local changes", color: "var(--git-head-tags, var(--fg-muted))", ...styleOf("head-tags") },
+    ]);
+    useVcs.setState({
+      status: [
+        file("/p/a.ts", "modified"),
+        file("/p/b.ts", "untracked"),
+        file("/p/out.js", "ignored"),
+        file("/p/lib/c.ts", "modified"),
+        file("/p/svn/d.ts", "added"),
+      ],
+    });
+    expect(getFileDecoration("/p")?.suffix?.at(-1)).toMatchObject({
+      text: "2 Δ",
+      label: "2 changed files",
+      ...styleOf("branch-changed"),
+    });
+    expect(getFileDecoration("/p/lib")?.suffix?.map((s) => s.text)).toEqual(["dev", "/", "1 Δ"]);
+    expect(getFileDecoration("/p/lib")?.suffix?.[1]?.label).toBeUndefined();
+    expect(getFileDecoration("/p/svn")).toBeUndefined();
+    useVcs.setState({ status: [] });
+    expect(getFileDecoration("/p")?.suffix?.at(-1)?.text).toBe("∅");
+    enable(true);
+    expect(getFileDecoration("/p")?.suffix?.map((s) => s.text)).toEqual(["main"]);
+    enable(false, true);
+    expect(getFileDecoration("/p")?.suffix).toBeUndefined();
+    expect(ipc.branchInfo).toHaveBeenCalledTimes(2);
+  });
+
+  it("distinguishes known incoming counts, pending fetches and an up-to-date upstream", async () => {
+    const trackedTip = { commit: "a", tracking: { remote: "origin", branch: "dev" } };
+    ipc.branchInfo.mockResolvedValueOnce({ status: "ok", data: info("main", "origin/main", 2, 3) });
+    ipc.branchInfo.mockResolvedValueOnce({ status: "ok", data: { ...info("dev", "origin/dev"), trackedTip } });
+    enable(true, true);
+    dispose = installRootSync();
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix).toHaveLength(5));
+    expect(getFileDecoration("/p")?.suffix?.[2]).toMatchObject({
+      icon: "vcs-incoming",
+      text: "3",
+      label: "3 incoming commits",
+    });
+    const details = () => getFileDecoration("/p/lib")?.suffix?.[1];
+    expect(details()).toMatchObject({ text: "/", label: "Up to date with origin/dev" });
+    const pending = { branch: "dev", trackedTip, advertisedCommit: "b" };
+    useVcs.setState({ unfetched: new Map([["/p/lib", new Map([["dev", pending]])]]) });
+    expect(details()).toMatchObject({ icon: "vcs-incoming", text: "", label: "Remote changes available to fetch" });
+    useVcs.setState({ unfetched: new Map() });
+    expect(details()).toMatchObject({ text: "/", label: "Up to date with origin/dev" });
+    expect(ipc.branchInfo).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the push destination for outgoing counts and never adds details to a detached HEAD", async () => {
+    const outgoing = { remote: "fork", branch: "main", reference: "refs/remotes/fork/main", count: 4 };
+    ipc.branchInfo.mockResolvedValueOnce({ status: "ok", data: { ...info("main", "origin/main", 1), outgoing } });
+    ipc.branchInfo.mockResolvedValueOnce({ status: "ok", data: info(null, null) });
+    enable(true, true);
+    dispose = installRootSync();
+    await vi.waitFor(() =>
+      expect(getFileDecoration("/p")?.suffix?.[1]).toMatchObject({ text: "4", icon: "vcs-outgoing" }),
+    );
+    expect(getFileDecoration("/p/lib")?.suffix).toBeUndefined();
   });
 
   it("queries again when a HEAD moves or a fetch / pull / push finishes, without a .git event", async () => {
