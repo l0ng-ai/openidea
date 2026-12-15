@@ -527,6 +527,110 @@ const kotlin = group(
   ],
 );
 
+/** Unity messages and common idioms, for C# scripts. */
+const unityMessage = (name: string, description: string, params = ""): Def => ({
+  abbrev: name.toLowerCase(),
+  description,
+  body: `void ${name}(${params})\n{\n\t$END$\n}`,
+});
+
+const unity = group(
+  "Unity C#",
+  "unity",
+  ["csharp"],
+  [
+    unityMessage("Awake", "Awake message"),
+    unityMessage("Start", "Start message"),
+    unityMessage("Update", "Update message"),
+    unityMessage("FixedUpdate", "FixedUpdate message"),
+    unityMessage("LateUpdate", "LateUpdate message"),
+    unityMessage("OnEnable", "OnEnable message"),
+    unityMessage("OnDisable", "OnDisable message"),
+    unityMessage("OnDestroy", "OnDestroy message"),
+    unityMessage("OnValidate", "OnValidate message"),
+    unityMessage("Reset", "Reset message"),
+    {
+      abbrev: "oncollisionenter",
+      description: "OnCollisionEnter message",
+      body: "void OnCollisionEnter(Collision $COLLISION$)\n{\n\t$END$\n}",
+      variables: [v("COLLISION", undefined, '"collision"')],
+    },
+    {
+      abbrev: "oncollisionexit",
+      description: "OnCollisionExit message",
+      body: "void OnCollisionExit(Collision $COLLISION$)\n{\n\t$END$\n}",
+      variables: [v("COLLISION", undefined, '"collision"')],
+    },
+    {
+      abbrev: "oncollisionstay",
+      description: "OnCollisionStay message",
+      body: "void OnCollisionStay(Collision $COLLISION$)\n{\n\t$END$\n}",
+      variables: [v("COLLISION", undefined, '"collision"')],
+    },
+    {
+      abbrev: "ontriggerenter",
+      description: "OnTriggerEnter message",
+      body: "void OnTriggerEnter(Collider $OTHER$)\n{\n\t$END$\n}",
+      variables: [v("OTHER", undefined, '"other"')],
+    },
+    {
+      abbrev: "ontriggerexit",
+      description: "OnTriggerExit message",
+      body: "void OnTriggerExit(Collider $OTHER$)\n{\n\t$END$\n}",
+      variables: [v("OTHER", undefined, '"other"')],
+    },
+    {
+      abbrev: "ontriggerstay",
+      description: "OnTriggerStay message",
+      body: "void OnTriggerStay(Collider $OTHER$)\n{\n\t$END$\n}",
+      variables: [v("OTHER", undefined, '"other"')],
+    },
+    unityMessage("OnMouseDown", "OnMouseDown message"),
+    unityMessage("OnMouseUp", "OnMouseUp message"),
+    unityMessage("OnMouseUpAsButton", "OnMouseUpAsButton message"),
+    unityMessage("OnMouseEnter", "OnMouseEnter message"),
+    unityMessage("OnMouseExit", "OnMouseExit message"),
+    unityMessage("OnMouseOver", "OnMouseOver message"),
+    unityMessage("OnMouseDrag", "OnMouseDrag message"),
+    {
+      abbrev: "onapplicationfocus",
+      description: "OnApplicationFocus message",
+      body: "void OnApplicationFocus(bool $HAS_FOCUS$)\n{\n\t$END$\n}",
+      variables: [v("HAS_FOCUS", undefined, '"hasFocus"')],
+    },
+    {
+      abbrev: "onapplicationpause",
+      description: "OnApplicationPause message",
+      body: "void OnApplicationPause(bool $PAUSE_STATUS$)\n{\n\t$END$\n}",
+      variables: [v("PAUSE_STATUS", undefined, '"pauseStatus"')],
+    },
+    unityMessage("OnApplicationQuit", "OnApplicationQuit message"),
+    unityMessage("OnBecameVisible", "OnBecameVisible message"),
+    unityMessage("OnBecameInvisible", "OnBecameInvisible message"),
+    unityMessage("OnDrawGizmos", "OnDrawGizmos message"),
+    unityMessage("OnDrawGizmosSelected", "OnDrawGizmosSelected message"),
+    unityMessage("OnGUI", "OnGUI message"),
+    {
+      abbrev: "serializefield",
+      description: "[SerializeField] private field",
+      body: "[SerializeField] private $TYPE$ $NAME$;$END$",
+      variables: [v("TYPE", undefined, '"float"'), v("NAME", undefined, '"value"')],
+    },
+    {
+      abbrev: "debuglog",
+      description: "Debug.Log message",
+      body: 'Debug.Log("$MESSAGE$");$END$',
+      variables: [v("MESSAGE", undefined, '"message"')],
+    },
+    {
+      abbrev: "ifnull",
+      description: "Null check",
+      body: "if ($VALUE$ == null)\n{\n\t$END$\n}",
+      variables: [v("VALUE", undefined, '"target"')],
+    },
+  ],
+);
+
 const method = (abbrev: string, modifiers: string): Def => ({
   abbrev,
   description: `${modifiers} function`,
@@ -765,6 +869,7 @@ export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
   ...cpp,
   ...java,
   ...kotlin,
+  ...unity,
   ...php,
   ...sqlQuery,
   ...sqlStatement,
