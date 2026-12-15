@@ -5,7 +5,7 @@ import { actionForShortcut } from "@/platform/keymap";
 import { shortcutFamilies } from "@/platform/keymaps/shortcutInheritance";
 import { revealInFileManager } from "@/platform/fileManager";
 import { t } from "@/platform/i18n";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, callDesktop, commands, isTauri } from "@/platform/ipc";
 import { selectReadingPane } from "@/ui";
 import { maybeEditorService, notifications, runUndoHandlers } from "@/workbench/contributions";
 import { showAbout } from "./AboutDialog";
@@ -18,6 +18,35 @@ import { readClipboardPlainText } from "@/platform/clipboard";
 
 function errorText(e: unknown) {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** The scene assistant passes explicit HKLs as its `arg`: `EN=<hkl>,CN=<hkl>`. */
+function inputLayouts(arg: unknown): { english: string; chinese: string } {
+  const raw = typeof arg === "string" ? arg : "";
+  let english = "";
+  let chinese = "";
+  for (const part of raw.split(",")) {
+    const [key, value] = part.split("=");
+    if (key === "EN" && value) english = value;
+    if (key === "CN" && value) chinese = value;
+  }
+  return { english, chinese };
+}
+
+async function switchInputMethod(language: "EN" | "CN" | "TOGGLE", arg: unknown): Promise<void> {
+  const layouts = inputLayouts(arg);
+  if (language === "TOGGLE") {
+    await callDesktop("input_method_toggle", {
+      englishLayout: layouts.english,
+      chineseLayout: layouts.chinese,
+    });
+  } else {
+    await callDesktop("input_method_set", {
+      language,
+      englishLayout: layouts.english,
+      chineseLayout: layouts.chinese,
+    });
+  }
 }
 
 export async function showLog(): Promise<void> {
@@ -140,6 +169,30 @@ export function appActions(): Action[] {
     edit("edit.copy", "copy", "app.action.copy"),
     edit("edit.paste", "paste", "app.action.paste"),
     edit("edit.selectAll", "selectAll", "app.action.selectAll"),
+    {
+      id: "inputMethod.switchToEnglish",
+      title: t("app.action.inputMethodEnglish"),
+      category: t("app.category.edit"),
+      keywords: ["ime", "input method", "english", "英文", "输入法"],
+      hidden: true,
+      run: (c) => switchInputMethod("EN", c.arg),
+    },
+    {
+      id: "inputMethod.switchToChinese",
+      title: t("app.action.inputMethodChinese"),
+      category: t("app.category.edit"),
+      keywords: ["ime", "input method", "chinese", "中文", "输入法"],
+      hidden: true,
+      run: (c) => switchInputMethod("CN", c.arg),
+    },
+    {
+      id: "inputMethod.toggle",
+      title: t("app.action.inputMethodToggle"),
+      category: t("app.category.edit"),
+      keywords: ["ime", "input method", "toggle", "切换", "输入法"],
+      hidden: true,
+      run: (c) => switchInputMethod("TOGGLE", c.arg),
+    },
   ];
   if (!import.meta.env.VITE_OPENIDEA_PHONE) {
     actions.push({

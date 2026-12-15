@@ -1283,6 +1283,10 @@ export const commands = {
 	indexFileExtensions: () => typedError<ExtensionCount[], IdeError>(__TAURI_INVOKE("index_file_extensions")),
 	indexSetPaused: (id: TaskId, paused: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("index_set_paused", { id, paused })),
 	indexStatus: () => typedError<IndexStatus_Serialize, IdeError>(__TAURI_INVOKE("index_status")),
+	inputMethodLayouts: () => typedError<InputMethodLayout[], IdeError>(__TAURI_INVOKE("input_method_layouts")),
+	inputMethodSet: (language: string, englishLayout: string, chineseLayout: string) => typedError<InputMethodState, IdeError>(__TAURI_INVOKE("input_method_set", { language, englishLayout, chineseLayout })),
+	inputMethodState: () => typedError<InputMethodState, IdeError>(__TAURI_INVOKE("input_method_state")),
+	inputMethodToggle: (englishLayout: string, chineseLayout: string) => typedError<InputMethodState, IdeError>(__TAURI_INVOKE("input_method_toggle", { englishLayout, chineseLayout })),
 	/**
 	 *  Inspect Code: diagnostics of every file in `scope` that a language server
 	 *  serves. Files stream through `on_event` as they finish; ends with `Done`.
@@ -13418,6 +13422,19 @@ export type InlineCompletionSettings = {
 	onlyOnPause?: boolean,
 	pauseMs?: number,
 	disabledLanguages?: string[],
+};
+
+/**  One installed keyboard layout, identified by the Win32 HKL pointer value. */
+export type InputMethodLayout = {
+	hkl: string,
+	language: string,
+};
+
+/**  The input state observed on the focused window's thread. */
+export type InputMethodState = {
+	language: string,
+	hkl: string,
+	ime_open: boolean,
 };
 
 /**  The focused editor's input mode and optional visual sub-mode. */
