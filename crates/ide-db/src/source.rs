@@ -178,9 +178,17 @@ impl DbIntrospection {
     /// match one of the `schemas` patterns. The completion model uses the same test, so it
     /// offers exactly the tables the tree lists (and does not read the ones it never shows).
     pub fn shows_schema(&self, name: &str) -> bool {
-        self.all_schemas
-            || self.schemas.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).any(|p| schema_matches(p, name))
+        self.all_schemas || matches_any(&self.schemas, name)
     }
+
+    /// MySQL uses one namespace for databases and schemas. Both selections apply.
+    pub(crate) fn shows_mysql_schema(&self, name: &str) -> bool {
+        self.shows_schema(name) && (self.all_databases || matches_any(&self.databases, name))
+    }
+}
+
+fn matches_any(patterns: &[String], name: &str) -> bool {
+    patterns.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).any(|p| schema_matches(p, name))
 }
 
 /// `*` matches any run of characters, `?` a single one; a pattern without wildcards matches the
@@ -1339,6 +1347,23 @@ mod tests {
         assert_eq!(r.database, "DB");
         assert_eq!(r.snowflake().auth, DbSnowflakeAuth::Browser);
         assert_eq!(scheme_driver("snowflake"), Some(DbDriver::Snowflake));
+    }
+
+    #[test]
+    fn mysql_completion_intersects_active_database_and_schema_rules() {
+        let mut rules =
+            DbIntrospection { all_databases: false, databases: vec!["claim-*".into()], ..Default::default() };
+        assert!(rules.shows_mysql_schema("claim-core"));
+        assert!(!rules.shows_mysql_schema("other"));
+        rules.all_schemas = false;
+        assert!(!rules.shows_mysql_schema("claim-core"));
+        rules.schemas = vec!["claim-?pi".into(), "other".into()];
+        assert!(rules.shows_mysql_schema("claim-api"));
+        assert!(!rules.shows_mysql_schema("claim-core"));
+        assert!(!rules.shows_mysql_schema("other"));
+        rules.all_databases = true;
+        assert!(rules.shows_mysql_schema("other"));
+        assert!(!rules.shows_mysql_schema("claim-core"));
     }
 
     #[test]
