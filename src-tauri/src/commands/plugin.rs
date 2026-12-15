@@ -58,19 +58,32 @@ pub(crate) fn deliver_to(window: &str, event: PluginEvent) {
     deliver(Some(window), event);
 }
 
-/// Re-syncs remote servers' plugins once plugin changes settle.
+/// Re-syncs remote servers' plugins once plugin changes settle, coalescing bursts so at most
+/// one sync runs at a time and any changes arriving mid-sync trigger one trailing pass.
 fn schedule_remote_sync(app: &AppHandle) {
-    static SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if SCHEDULED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    PENDING.store(true, Ordering::Release);
+    if RUNNING.swap(true, Ordering::AcqRel) {
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(REMOTE_SYNC_DELAY).await;
-        SCHEDULED.store(false, std::sync::atomic::Ordering::Release);
-        let Some(state) = app.try_state::<crate::state::AppState>() else { return };
-        for (window, connection) in state.remote_dev.all() {
-            crate::remote_dev::sync_plugin_packages(&state.plugins, &connection, &window).await;
+        loop {
+            tokio::time::sleep(REMOTE_SYNC_DELAY).await;
+            PENDING.store(false, Ordering::Release);
+            if let Some(state) = app.try_state::<crate::state::AppState>() {
+                for (window, connection) in state.remote_dev.all() {
+                    crate::remote_dev::sync_plugin_packages(&state.plugins, &connection, &window).await;
+                }
+            }
+            if !PENDING.load(Ordering::Acquire) {
+                RUNNING.store(false, Ordering::Release);
+                if !PENDING.load(Ordering::Acquire) || RUNNING.swap(true, Ordering::AcqRel) {
+                    break;
+                }
+            }
         }
     });
 }

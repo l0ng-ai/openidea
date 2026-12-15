@@ -1298,6 +1298,28 @@ export const commands = {
 	 *  the chooser opens: `simctl` has no change feed, and one listing takes a fraction of a second.
 	 */
 	iosSimulators: () => typedError<IosSimulator[] | null, IdeError>(__TAURI_INVOKE("ios_simulators")),
+	/**  Lists a directory on a paired P2P host before opening a project window. */
+	irohBootstrapList: (hostId: string, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("iroh_bootstrap_list", { hostId, path })),
+	/**  Forgets a paired remote P2P host and drops its pooled QUIC connection. */
+	irohForgetHost: (hostId: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("iroh_forget_host", { hostId })),
+	/**  Lists all remote `openidea-server` hosts paired with this desktop over iroh P2P. */
+	irohHosts: () => __TAURI_INVOKE<IrohHostInfo_Serialize[]>("iroh_hosts"),
+	/**  Associates (or clears) a local SSH configuration ID on a paired P2P host for 1-click SSH ↔ P2P switching. */
+	irohLinkSsh: (hostId: string, sshConfig: string | null) => typedError<IrohHostInfo_Serialize, IdeError>(__TAURI_INVOKE("iroh_link_ssh", { hostId, sshConfig })),
+	/**  Returns live transport details (direct P2P vs relay + RTT) if this window is on an `iroh://` remote. */
+	irohLinkStatus: () => __TAURI_INVOKE<{
+	hostId: string,
+	direct: boolean,
+	rttMs: number | null,
+	/**  True when `OPENIDEA_IROH_RELAY_URL` is configured instead of n0's rate-limited public relay. */
+	customRelay: boolean,
+} | null>("iroh_link_status"),
+	/**  Pairs the remote host of the currently active SSH window for iroh P2P in one click (no manual ticket copy). */
+	irohPairCurrentSsh: () => typedError<IrohHostInfo_Serialize, IdeError>(__TAURI_INVOKE("iroh_pair_current_ssh")),
+	/**  Pairs this desktop with a remote `openidea-server` host using a one-time `openidea-pair:…` ticket. */
+	irohPairHost: (ticket: string) => typedError<IrohHostInfo_Serialize, IdeError>(__TAURI_INVOKE("iroh_pair_host", { ticket })),
+	/**  Probes whether `host_id` can reach direct UDP P2P or falls back to a relay before switching from SSH. */
+	irohProbeHost: (hostId: string) => typedError<IrohLinkInfo, IdeError>(__TAURI_INVOKE("iroh_probe_host", { hostId })),
 	/**  Incremental build of the jdtls workspace serving `module` (e.g. before HotSwap). */
 	javaBuildWorkspace: (module: string, request: number | null) => typedError<JavaBuildStatus, IdeError>(__TAURI_INVOKE("java_build_workspace", { module, request })),
 	/**
@@ -2323,7 +2345,7 @@ export const commands = {
 	 *  dev container, whose project folder is the container's own) in this window (installs /
 	 *  starts the server as needed).
 	 */
-	remoteConnect: (target: RemoteTarget, path: string, replace: boolean, onProgress: Channel<RemoteProgress>) => typedError<RemoteProject_Serialize, IdeError>(__TAURI_INVOKE("remote_connect", { target, path, replace, onProgress })),
+	remoteConnect: (target: RemoteTarget, path: string, replace: boolean, switching: boolean, onProgress: Channel<RemoteProgress>) => typedError<RemoteProject_Serialize, IdeError>(__TAURI_INVOKE("remote_connect", { target, path, replace, switching, onProgress })),
 	/**  The remote session of this window (a settings window: its parent's), if any. */
 	remoteCurrent: () => __TAURI_INVOKE<{
 	target: RemoteTarget,
@@ -13486,6 +13508,34 @@ export type IpcBytes = string;
 /**  A path field of an IPC type. */
 export type IpcPath = string;
 
+/**  Summary of a paired P2P remote host exposed to the frontend. */
+export type IrohHostInfo = IrohHostInfo_Serialize | IrohHostInfo_Deserialize;
+
+/**  Summary of a paired P2P remote host exposed to the frontend. */
+export type IrohHostInfo_Deserialize = {
+	id: string,
+	name: string,
+	pairedAt: number,
+	sshConfig?: string | null,
+};
+
+/**  Summary of a paired P2P remote host exposed to the frontend. */
+export type IrohHostInfo_Serialize = {
+	id: string,
+	name: string,
+	pairedAt: number,
+	sshConfig?: string | null,
+};
+
+/**  Live transport diagnostics for an active or probed `iroh://` remote host. */
+export type IrohLinkInfo = {
+	hostId: string,
+	direct: boolean,
+	rttMs: number | null,
+	/**  True when `OPENIDEA_IROH_RELAY_URL` is configured instead of n0's rate-limited public relay. */
+	customRelay: boolean,
+};
+
 export type Isolation = 
 /**  A new git worktree on its own branch. */
 "worktree" | 
@@ -18260,7 +18310,9 @@ export type RemoteTarget =
  *  The dev container of local folder `folder`, built and started with the Dev Containers CLI;
  *  `config` is its `devcontainer.json`, relative to the folder (empty = the default one).
  */
-{ kind: "devContainer"; folder: string; config: string };
+{ kind: "devContainer"; folder: string; config: string } | 
+/**  A paired remote `openidea-server` host reachable over iroh P2P (`host`: its EndpointId). */
+{ kind: "iroh"; host: string };
 
 export type Renamed = {
 	/**  Indexed names always require preview, including a single-file rename. */
