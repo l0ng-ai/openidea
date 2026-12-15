@@ -1734,8 +1734,9 @@ const MAIN_RS: &str = "fn main() {\n    let a = price(1);\n    show(a);\n}\nfn s
 const C_RS: &str = "fn helper() {\n    price(2);\n}\n";
 const LIBRARY_URI: &str = "jar:file:///lib.jar!/Caller.class";
 
-/// A language server for `rust` that knows the call hierarchy and implementation targets.
+/// A language server for Rust navigation and hierarchy requests.
 struct CallServer {
+    type_hierarchy: bool,
     root: PathBuf,
     started: tokio::sync::Notify,
     cancelled: tokio::sync::Notify,
@@ -1744,6 +1745,13 @@ struct CallServer {
 }
 
 impl CallServer {
+    fn wait_for_cancel(&self) -> Value {
+        self.started.notify_one();
+        if self.wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
+            self.cancelled.notify_one();
+        }
+        Value::Null
+    }
     fn uri(&self, path: &str) -> String {
         ide_lsp::path_to_uri_string(&self.root.join(path))
     }
@@ -1758,6 +1766,16 @@ impl CallServer {
             _ => (LIBRARY_URI.to_owned(), r(0, 0, 9, 1), r(2, 4, 2, 10)),
         };
         json!({"name":name,"kind":12,"uri":uri,"range":range,"selectionRange":selection})
+    }
+    fn type_item(&self, name: &str) -> Value {
+        let (file, kind, line, col) = match name {
+            "Price" => ("src/api.rs", 11, 0, 13),
+            _ => ("src/rates.rs", 23, 1, 7),
+        };
+        let pos = |character: usize| json!({"line":line,"character":character});
+        json!({"name":name,"kind":kind,"uri":self.uri(file),"data":{"key":name},"tags":[1],
+            "range":{"start":pos(0),"end":pos(col + name.len() + 1)},
+            "selectionRange":{"start":pos(col),"end":pos(col + name.len())}})
     }
     fn call(&self, name: &str, key: &str, sites: &[(u32, u32, u32)]) -> Value {
         let sites: Vec<Value> = sites
@@ -1795,6 +1813,7 @@ impl ide_jsonrpc::Handler for CallServer {
             "initialize" => json!({"capabilities": {
                 "textDocumentSync": {"openClose": true, "change": 1},
                 "callHierarchyProvider": true,
+                "typeHierarchyProvider": self.type_hierarchy,
                 "implementationProvider": true,
                 "documentSymbolProvider": true,
             }}),
@@ -1832,12 +1851,73 @@ impl ide_jsonrpc::Handler for CallServer {
                 add("src/link.rs", 0);
                 Value::Array(locations)
             }
-            "textDocument/implementation" if p["position"] == json!({"line":0,"character":2}) => {
-                self.started.notify_one();
-                if self.wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
-                    self.cancelled.notify_one();
+            "textDocument/implementation" if p["position"] == json!({"line":0,"character":2}) => self.wait_for_cancel(),
+            "textDocument/prepareTypeHierarchy" => {
+                if p["textDocument"]["uri"] == self.uri("src/lib.rs") {
+                    if p["position"]["line"] != 0 {
+                        return Ok(json!([]));
+                    }
+                    return Ok(match p["position"]["character"].as_u64() {
+                        Some(0) => json!([self.type_item("First"), self.type_item("Second")]),
+                        Some(1) => json!([self.type_item("Many")]),
+                        Some(2) => self.wait_for_cancel(),
+                        Some(3) => json!([self.type_item("Pending")]),
+                        Some(4) => json!([self.type_item("Broken")]),
+                        _ => json!([]),
+                    });
+                }
+                for name in ["Price", "Rate"] {
+                    let ty = self.type_item(name);
+                    if p["textDocument"]["uri"] == ty["uri"] && p["position"] == ty["selectionRange"]["start"] {
+                        return Ok(json!([ty]));
+                    }
                 }
                 Value::Null
+            }
+            "typeHierarchy/subtypes" | "typeHierarchy/supertypes" => {
+                if p["item"]["data"]["key"] != item || p["item"]["tags"] != json!([1]) {
+                    return Err((-32602, "missing type data".into()));
+                }
+                match (method, item) {
+                    (_, "Pending") => self.wait_for_cancel(),
+                    (_, "Broken") => return Err((-32603, "type lookup failed".into())),
+                    ("typeHierarchy/subtypes", "First") => {
+                        let mut first = self.type_item("Rate");
+                        first["detail"] = json!("first");
+                        let mut library = self.type_item("Library");
+                        library["uri"] = json!(LIBRARY_URI);
+                        json!([library, first])
+                    }
+                    ("typeHierarchy/subtypes", "Second") => {
+                        let mut other = self.type_item("Rate");
+                        other["detail"] = json!("second");
+                        let mut longer = other.clone();
+                        longer["selectionRange"]["end"]["character"] = json!(12);
+                        let mut external = self.type_item("External");
+                        let path = self.root.parent().unwrap().join("external.rs");
+                        external["uri"] = json!(ide_lsp::path_to_uri_string(&path));
+                        json!([other, longer, self.type_item("Cost"), external])
+                    }
+                    ("typeHierarchy/subtypes", "Many") => {
+                        let mut rate = self.type_item("Rate");
+                        Value::Array(
+                            (0..=1000)
+                                .rev()
+                                .map(|line| {
+                                    for key in ["range", "selectionRange"] {
+                                        rate[key]["start"]["line"] = json!(line);
+                                        rate[key]["end"]["line"] = json!(line);
+                                    }
+                                    rate.clone()
+                                })
+                                .collect(),
+                        )
+                    }
+                    ("typeHierarchy/subtypes", "Price") => json!([self.type_item("Rate")]),
+                    ("typeHierarchy/supertypes", "Rate") => json!([self.type_item("Price")]),
+                    ("typeHierarchy/subtypes", _) => Value::Null,
+                    _ => json!([]),
+                }
             }
             "textDocument/prepareCallHierarchy" => self.prepare(&p),
             "callHierarchy/incomingCalls" if item == "price" => json!([
@@ -1864,11 +1944,11 @@ impl ide_jsonrpc::Handler for CallServer {
 
 /// The harness with the files above and [`CallServer`] serving them.
 async fn call_hierarchy_harness() -> (Harness, tokio::task::JoinHandle<()>) {
-    let (h, accept, _) = navigation_harness().await;
+    let (h, accept, _) = navigation_harness(true).await;
     (h, accept)
 }
 
-async fn navigation_harness() -> (Harness, tokio::task::JoinHandle<()>, Arc<CallServer>) {
+async fn navigation_harness(type_hierarchy: bool) -> (Harness, tokio::task::JoinHandle<()>, Arc<CallServer>) {
     let h = Harness::new();
     h.trust().await;
     for (path, text) in [("src/lib.rs", LIB_RS), ("src/main.rs", MAIN_RS), ("other/c.rs", C_RS)] {
@@ -1879,6 +1959,7 @@ async fn navigation_harness() -> (Harness, tokio::task::JoinHandle<()>, Arc<Call
     let port = listener.local_addr().unwrap().port();
     let (release, wait) = std::sync::mpsc::sync_channel(1);
     let calls = Arc::new(CallServer {
+        type_hierarchy,
         root: h.root.clone(),
         started: Default::default(),
         cancelled: Default::default(),
@@ -1989,7 +2070,7 @@ async fn implementations_read_only_available_lines_in_allowed_roots_including_un
 
 #[tokio::test(flavor = "multi_thread")]
 async fn implementations_cancel_the_server_request_close_the_document_and_allow_retry() {
-    let (h, _accept, server) = navigation_harness().await;
+    let (h, _accept, server) = navigation_harness(true).await;
     let project = h.host.project("main").unwrap();
     let source = h.root.join("src/lib.rs");
     let (host, root) = (h.host.clone(), h.root.clone());
@@ -2059,6 +2140,173 @@ async fn implementations_are_read_only_and_report_missing_support() {
     h.set("disabledTools", json!(["find_implementations"]));
     assert!(registry.tools(&h.root).unwrap().iter().all(|t| t.name != "find_implementations"));
     assert!(h.error("find_implementations", args).await.contains("turned off"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn type_hierarchy_is_read_only_and_reports_missing_support() {
+    let h = Harness::new();
+    let registry = Registry::new(h.host.clone());
+    let tools = registry.tools(&h.root).unwrap();
+    let tool = tools.iter().find(|t| t.name == "get_type_hierarchy").unwrap();
+    assert!(tool.read_only && !tool.destructive);
+    assert_eq!(tool.input_schema["required"], json!(["filePath", "line", "column"]));
+    let args = json!({"filePath":"src/a.txt","line":1,"column":1});
+    let error = h.error("get_type_hierarchy", args.clone()).await;
+    assert!(error.contains("no running language server supports type hierarchy"), "{error}");
+    h.set("disabledTools", json!(["get_type_hierarchy"]));
+    assert!(registry.tools(&h.root).unwrap().iter().all(|t| t.name != "get_type_hierarchy"));
+    assert!(h.error("get_type_hierarchy", args).await.contains("turned off"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn type_hierarchy_follows_name_positions_in_both_directions() {
+    let (h, _server) = call_hierarchy_harness().await;
+    let source = h.root.join("src/api.rs");
+    std::fs::write(&source, "/*📦*/ trait Price {}\r\n").unwrap();
+    std::fs::write(h.root.join("src/rates.rs"), "\nstruct Rate;\n").unwrap();
+    let project = h.host.project("main").unwrap();
+    let doc = project.documents.open(&source).unwrap();
+    let mut args = json!({"filePath":source,"line":1,"column":14});
+    let children = h.json("get_type_hierarchy", args.clone()).await;
+    assert_eq!(
+        children,
+        json!({"total":1,"items":[{"name":"Rate","kind":"struct",
+        "filePath":"src/rates.rs","startLine":2,"startColumn":8,"endLine":2,"endColumn":12}]})
+    );
+    assert_eq!(project.documents.by_path(&source), Some(doc.id));
+    let child = &children["items"][0];
+    let mut next = json!({"filePath":child["filePath"],"line":child["startLine"],"column":child["startColumn"]});
+    assert_eq!(h.json("get_type_hierarchy", next.clone()).await, json!({"items":[],"total":0}));
+    next["direction"] = json!("supertypes");
+    assert_eq!(
+        h.json("get_type_hierarchy", next).await,
+        json!({"total":1,"items":[{"name":"Price",
+        "kind":"interface","filePath":"src/api.rs","startLine":1,"startColumn":14,"endLine":1,"endColumn":19}]})
+    );
+    args["direction"] = json!("supertypes");
+    assert_eq!(h.json("get_type_hierarchy", args).await, json!({"items":[],"total":0}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn type_hierarchy_merges_roots_by_name_and_full_range_before_paging() {
+    let (h, _server) = call_hierarchy_harness().await;
+    let external = h.root.parent().unwrap().join("external.rs");
+    std::fs::write(&external, "struct External;").unwrap();
+    let mut args = json!({"filePath":"src/lib.rs","line":1,"column":1,"direction":"subtypes","paths":[" "]});
+    let all = h.json("get_type_hierarchy", args.clone()).await;
+    assert_eq!(all["total"], 5);
+    let items = all["items"].as_array().unwrap();
+    assert!(items.iter().any(|i| i["filePath"] == LIBRARY_URI));
+    let outside = items.iter().find(|i| i["name"] == "External").unwrap();
+    assert_eq!(outside["filePath"], ide_core::ipc_path::to_ipc(&external));
+    let denied = json!({"filePath":outside["filePath"],"line":1,"column":1});
+    assert!(h.error("get_type_hierarchy", denied).await.contains("outside"));
+    args["paths"] = json!(["!other/"]);
+    let excluded = h.json("get_type_hierarchy", args.clone()).await;
+    assert!(!names(&excluded).contains(&"Library"));
+    args["paths"] = json!(["src/"]);
+    let local = h.json("get_type_hierarchy", args.clone()).await;
+    assert_eq!(names(&local), ["Cost", "Rate", "Rate"]);
+    assert_eq!(local["items"][1]["detail"], "first");
+    assert_eq!(local["items"][1]["endColumn"], 12);
+    assert_eq!(local["items"][2]["endColumn"], 13);
+    args["limit"] = json!(1);
+    args["offset"] = json!(1);
+    assert_eq!(
+        h.json("get_type_hierarchy", args).await,
+        json!({"items":[local["items"][1]],"total":3,"more":true,"nextOffset":2})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn type_hierarchy_sorts_and_bounds_large_pages() {
+    let (h, _server) = call_hierarchy_harness().await;
+    let mut args = json!({"filePath":"src/lib.rs","line":1,"column":2,"offset":0});
+    for (limit, count) in [(None, 100), (Some(1), 1), (Some(100), 100), (Some(1000), 1000), (Some(1001), 1000)] {
+        if let Some(n) = limit {
+            args["limit"] = json!(n);
+        }
+        let page = h.json("get_type_hierarchy", args.clone()).await;
+        assert_eq!(page["total"], 1001);
+        assert_eq!(page["items"].as_array().unwrap().len(), count);
+        assert_eq!(page["items"][0]["startLine"], 1);
+        assert_eq!(page["nextOffset"], count);
+        assert_eq!(page["more"], true);
+    }
+    args["offset"] = json!(1000);
+    let last = h.json("get_type_hierarchy", args.clone()).await;
+    assert_eq!(names(&last), ["Rate"]);
+    assert_eq!(last["items"][0]["startLine"], 1001);
+    assert!(last.get("more").is_none() && last.get("nextOffset").is_none());
+    args["offset"] = json!(1002);
+    assert_eq!(h.json("get_type_hierarchy", args).await, json!({"total":1001,"items":[]}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn type_hierarchy_cancels_preparation_and_lookup_and_allows_retry() {
+    for column in [3, 4] {
+        let (h, _accept, server) = navigation_harness(true).await;
+        let (host, root) = (h.host.clone(), h.root.clone());
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let pending = tokio::task::spawn_blocking(move || {
+            let args = json!({"filePath":"src/lib.rs","line":1,"column":column});
+            Registry::new(host).call(&root, "get_type_hierarchy", &args.to_string(), token)
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            server.started.notified().await;
+            cancel.cancel();
+            server.cancelled.notified().await;
+            let error = pending.await.unwrap().unwrap_err();
+            assert!(matches!(error, ide_mcp::ToolCallError::Failed(e) if e == ide_core::IdeError::cancelled().message));
+            assert!(h.host.project("main").unwrap().documents.by_path(&h.root.join("src/lib.rs")).is_none());
+            let retry = h.json("get_type_hierarchy", json!({"filePath":"src/lib.rs","line":1,"column":1})).await;
+            assert_eq!(retry["total"], 5);
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn type_hierarchy_distinguishes_invalid_input_missing_types_and_server_errors() {
+    let (h, _server) = call_hierarchy_harness().await;
+    let at_end = json!({"filePath":"src/lib.rs","line":3,"column":2});
+    for key in ["filePath", "line", "column"] {
+        let mut args = at_end.clone();
+        args.as_object_mut().unwrap().remove(key);
+        assert!(h.error("get_type_hierarchy", args).await.contains(key));
+    }
+    for (key, value, reason) in [
+        ("line", json!(-1), "positive"),
+        ("line", json!(0), "positive"),
+        ("column", json!(-1), "positive"),
+        ("column", json!(0), "positive"),
+        ("line", json!(99), "out of bounds"),
+        ("column", json!(3), "out of bounds"),
+        ("line", json!(4294967296_u64), "positive"),
+        ("column", json!(4294967296_u64), "positive"),
+        ("limit", json!(-1), "limit"),
+        ("limit", json!(0), "limit"),
+        ("offset", json!(-1), "offset"),
+        ("paths", json!(["["]), "glob"),
+        ("direction", json!("incoming"), "direction must be subtypes or supertypes"),
+    ] {
+        let mut args = at_end.clone();
+        args[key] = value;
+        let error = h.error("get_type_hierarchy", args.clone()).await;
+        assert!(error.contains(reason), "{args}: {error}");
+    }
+    for args in [at_end, json!({"filePath":"src/main.rs","line":1,"column":1})] {
+        let error = h.error("get_type_hierarchy", args).await;
+        assert!(error.contains("No symbol to show the hierarchy of at the caret"), "{error}");
+    }
+    let args = json!({"filePath":"src/lib.rs","line":1,"column":5});
+    let error = h.error("get_type_hierarchy", args.clone()).await;
+    assert!(error.contains("type lookup failed"), "{error}");
+    let (unsupported, _accept, _) = navigation_harness(false).await;
+    let error = unsupported.error("get_type_hierarchy", args).await;
+    assert!(error.contains("doesn't support type hierarchy"), "{error}");
 }
 
 fn names(result: &Value) -> Vec<&str> {
