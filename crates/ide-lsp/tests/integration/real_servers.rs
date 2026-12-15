@@ -2326,8 +2326,9 @@ async fn jdtls_overlapping_windows_do_not_rebuild_the_same_maven_outputs() {
 
 /// Project and Libraries with java-analyzer: a library class used by other classes of its
 /// jar (a Minecraft screen registered by `MenuScreens`), by name and through a subclass.
+/// Needs a java-analyzer that announces `java-analyzer/findUsagesInLibraries`.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires OPENIDEA_TEST_JAVA_ANALYZER, with javac and jar on PATH"]
+#[ignore = "requires OPENIDEA_TEST_JAVA_ANALYZER (with findUsagesInLibraries), javac and jar on PATH"]
 async fn java_analyzer_finds_usages_in_libraries() {
     let analyzer = std::env::var("OPENIDEA_TEST_JAVA_ANALYZER").expect("set OPENIDEA_TEST_JAVA_ANALYZER");
     let dir = tempfile::tempdir().unwrap();

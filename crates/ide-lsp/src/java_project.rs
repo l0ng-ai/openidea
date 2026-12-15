@@ -14,9 +14,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// `{ uri, scope: "runtime" | "test" }` → `{ projectRoot, classPaths, modulePaths, jdkHome }`.
-pub(crate) const CLASSPATH: &str = "java-analyzer/projectClasspath";
-pub(crate) const CLASS_FILE: &str = "java-analyzer/classFile";
-pub(crate) const SOURCE_ORIGIN: &str = "java-analyzer/sourceOrigin";
+const CLASSPATH: &str = "java-analyzer/projectClasspath";
+const CLASS_FILE: &str = "java-analyzer/classFile";
+const SOURCE_ORIGIN: &str = "java-analyzer/sourceOrigin";
 const ATTACH_SOURCES: &str = "java-analyzer/attachSources";
 /// Asked on every reveal of a cached library file, Autoscroll from Source included.
 const ORIGIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -480,12 +480,12 @@ fn disk_class_params(path: &Path, name: &str) -> Value {
     }
 }
 
-pub(crate) fn classpath_params(path: &Path, test: bool) -> Value {
+fn classpath_params(path: &Path, test: bool) -> Value {
     json!({"uri": uri::path_to_uri_string(path), "scope": if test { "test" } else { "runtime" }})
 }
 
 /// `None` for a `null` answer (the server has no module for the path).
-pub(crate) fn parse(v: &Value) -> Option<ServerClasspath> {
+fn parse(v: &Value) -> Option<ServerClasspath> {
     if v.is_null() {
         return None;
     }

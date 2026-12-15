@@ -424,12 +424,7 @@ impl LspManager {
     /// Opens `files` on `t` (read from disk) unless the user has them open;
     /// they are closed when the returned guard drops. Files too large or not
     /// readable as text are left out and flagged on the guard.
-    pub(crate) async fn open_transient(
-        &self,
-        t: &Target,
-        files: Vec<PathBuf>,
-        cancel: &CancellationToken,
-    ) -> TransientFiles<'_> {
+    async fn open_transient(&self, t: &Target, files: Vec<PathBuf>, cancel: &CancellationToken) -> TransientFiles<'_> {
         // The server already sees the user's files, however large.
         let open: HashSet<PathBuf> = self.docs.lock().values().map(|d| d.canonical.clone()).collect();
         let (read, skipped) = {

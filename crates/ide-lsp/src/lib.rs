@@ -3486,7 +3486,7 @@ impl LspManager {
                             first.extend(found.second.iter().flatten().cloned());
                             shown(&first);
                         }
-                        result = self.with_library_usages(snap, t, pos, cancel, found, &query).await;
+                        result = self.with_library_usages(snap, t, pos, include_declaration, cancel, found).await;
                     }
                 }
                 (t, result)
