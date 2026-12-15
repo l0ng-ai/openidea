@@ -1,3 +1,21 @@
+.draft {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.draftHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.draftHeader .layoutActions {
+  margin-left: auto;
+}
 .split {
   flex: 1;
   min-height: 0;

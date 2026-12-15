@@ -253,7 +253,7 @@ function removeTabs(s: TabsState, paneId: string, ids: Set<string>): TabsState {
   let pane = paneOf(s, paneId);
   const closed: ClosedTab[] = [];
   pane.tabs.forEach((t, index) => {
-    if (ids.has(t.id)) closed.push({ input: t.input, paneId, index, pinned: t.pinned });
+    if (ids.has(t.id) && !t.input.skipReopen) closed.push({ input: t.input, paneId, index, pinned: t.pinned });
   });
   const tabs = pane.tabs.filter((t) => !ids.has(t.id));
   const mru = pane.mru.filter((id) => !ids.has(id));

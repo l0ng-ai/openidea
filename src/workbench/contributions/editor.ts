@@ -9,6 +9,8 @@ export interface EditorInput {
   kind: string; // "file" for text documents
   /** Stable key; tabs with equal keys are the same tab. */
   key: string;
+  /** A temporary input whose owner goes away on close cannot be reopened from tab history. */
+  skipReopen?: boolean;
   path?: string;
   data?: unknown;
 }

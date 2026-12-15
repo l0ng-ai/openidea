@@ -583,6 +583,8 @@ export function resolveLink(file: string, href: string): LinkTarget | null {
   if (!h) return null;
   if (/^(https?|mailto):/i.test(h)) return { kind: "external", url: h };
   if (h.startsWith("#")) return { kind: "anchor", id: decodeLenient(h.slice(1)) };
+  // A draft has no filesystem location against which to resolve links or load media.
+  if (!file) return null;
   let rest = h;
   if (/^file:\/\//i.test(rest)) rest = rest.replace(/^file:\/\//i, "");
   else if (/^[a-z][a-z0-9+.-]*:/i.test(rest)) return null;
