@@ -53,15 +53,20 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
     }
     if let Some(project) = &project {
         let host = &app.state::<AppState>().host;
-        // Unsaved edits in any document of the project (a phone's too, or ones that reached the
-        // backend while the page was checking), a process started from it (a Python Console), or
-        // another window on the same project, whose editor session the reload would take.
+        // Another window, phone or retained holder on the same project: the page would miss its
+        // edits (unsaved changes it must ask about on close) and the reload would take the editor
+        // session another window saved.
         let shared = host.windows().iter().any(|l| {
             l != label
-                && windows::is_main_window(l)
+                && windows::auxiliary_parent(l) != Some(label)
                 && host.project(l).is_ok_and(|p| std::sync::Arc::ptr_eq(&p, project))
         });
-        if project.documents.has_unsaved_changes() || !host.processes.running_in(&project.root).is_empty() || shared {
+        // Unsaved edits in any document (ones that reached the backend while the page was checking
+        // too; per document, as `Documents::with_doc` locks), or a process started from the project
+        // (a Python Console).
+        let dirty =
+            || project.documents.open_documents().into_iter().any(|d| project.documents.is_dirty(d).unwrap_or(false));
+        if shared || dirty() || !host.processes.running_in(&project.root).is_empty() {
             return Ok(false);
         }
     }

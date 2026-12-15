@@ -206,6 +206,15 @@ async fn serve(app: AppHandle, session: Session) {
             let info = ide_host::ops::project::open_project(&c.host, &c.window, c.arg("path")?).await?;
             let state = app.state::<AppState>();
             let project = c.host.project(&c.window)?;
+            // A desktop window that unloaded this project would miss the phone's edits (and ask
+            // nothing about them on close): load it again.
+            for window in c.host.windows() {
+                if crate::idle_release::is_released(&app, &window)
+                    && c.host.project(&window).is_ok_and(|p| Arc::ptr_eq(&p, &project))
+                {
+                    crate::idle_release::load(&app, &window).await;
+                }
+            }
             if keep {
                 c.host.retain_project(&project);
             }
