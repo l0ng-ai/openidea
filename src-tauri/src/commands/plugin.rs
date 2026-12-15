@@ -142,6 +142,15 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
                 }
             }
         }
+        // A local path can also exist on a remote server. Its windows get their own events via deliver_to.
+        if matches!(event, PluginEvent::LineMarkersChanged { .. }) {
+            if let Some(projects) = projects.upgrade() {
+                for window in projects.windows() {
+                    deliver_filtered(Some(&app), Some(&window), event.clone());
+                }
+            }
+            return;
+        }
         deliver_filtered(Some(&app), client, event);
     };
     let host = Arc::new(PluginHost::new(data_dir.join("plugins"), Arc::new(sink), Limits::default())?);

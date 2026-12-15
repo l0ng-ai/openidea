@@ -575,6 +575,7 @@ impl PluginHost {
             pins.clone(),
             ui.clone(),
             ledger.clone(),
+            providers.clone(),
             registry.clone(),
         );
         let official_keys = market::built_in_official_keys();

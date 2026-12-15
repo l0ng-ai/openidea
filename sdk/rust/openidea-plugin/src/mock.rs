@@ -225,6 +225,7 @@ struct State {
     children: BTreeMap<u64, ChildState>,
     next_child: u64,
     refreshed: Vec<String>,
+    line_marker_refreshes: Vec<(String, Option<String>)>,
     project_view_refreshes: Vec<(String, Option<String>)>,
     project_view_selections: Vec<(String, String, bool)>,
     view_messages: Vec<(String, String)>,
@@ -818,6 +819,11 @@ impl MockHost {
     /// Active stripe badges set with [`crate::host::set_view_badge`], by view id.
     pub fn view_badges(&self) -> BTreeMap<String, String> {
         self.state.borrow().view_badges.clone()
+    }
+
+    /// Project roots and optional paths passed to [`crate::Project::refresh_line_markers`], in order.
+    pub fn line_marker_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().line_marker_refreshes.clone()
     }
 
     pub fn project_view_refreshes(&self) -> Vec<(String, Option<String>)> {
@@ -2150,6 +2156,11 @@ pub mod current {
             }
             Ok(Document { version: e.version, text: e.text.clone() })
         })
+    }
+
+    pub fn project_refresh_line_markers(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.line_marker_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
     }
 
     pub fn project_apply_document_edits(

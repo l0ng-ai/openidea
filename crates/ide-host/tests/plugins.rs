@@ -9033,6 +9033,64 @@ fn line_markers_too_late_from_one_provider_keep_the_others() {
     });
 }
 
+#[test]
+fn line_markers_refresh_from_a_timer_and_a_window_command_in_every_window() {
+    let f = fixture(Limits::default());
+    f.install(&sample("timers"));
+    let doc = ide_plugin::ProviderDocument { language: "plaintext".into(), ..markers_doc(&f) };
+    // A timer armed during activation has no invoking window.
+    f.run("timers", "arm-on-activate", Some("markers:markers.txt 300")).unwrap();
+    f.host.reload("timers").unwrap();
+    f.run("timers", "fired", None).unwrap();
+    assert!(eventually(|| f.host.provide_line_markers(&doc) == (vec![], vec![])));
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
+    assert!(f.host.wait_events(Duration::from_secs(10)));
+    let refreshed = |file: Option<&Path>| {
+        f.events.lock().iter().any(|(client, event)| {
+            let PluginEvent::LineMarkersChanged { plugin_id, root, path, languages } = event else { return false };
+            client.is_none()
+                && plugin_id == "timers"
+                && root == &f.project
+                && path.as_deref() == file
+                && languages == &["plaintext"]
+                && remote_host::forwarded(event)
+        })
+    };
+    assert!(refreshed(Some(&doc.path)));
+    assert!(eventually(|| f.host.provide_line_markers(&doc).0.len() == 1));
+    f.run("timers", "refresh-markers", None).unwrap();
+    assert!(refreshed(None));
+    assert!(eventually(|| f.host.provide_line_markers(&doc) == (vec![], vec![])));
+}
+
+#[test]
+fn line_marker_refresh_requires_a_provider_a_relative_path_and_project_trust() {
+    let f = fixture(Limits::default());
+    for (id, from, to) in [("no-provider", "line-markers", "definition"), ("old-api", "^1.24", "^1.23")] {
+        let pkg = f._tmp.path().join(id);
+        copy_dir(&sample("timers"), &pkg);
+        let manifest = pkg.join("plugin.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("id = \"timers\"", &format!("id = \"{id}\"")).replace(from, to);
+        std::fs::write(&manifest, text).unwrap();
+        f.install(&pkg);
+    }
+    f.install(&sample("timers"));
+    let rejected = |plugin, path| f.host.run_command(plugin, "refresh-markers", path, f.inv()).unwrap_err();
+    assert!(rejected("old-api", None).message.contains("new in plugin API 1.24"));
+    let err = rejected("no-provider", None);
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert!(err.message.contains("line-markers"));
+    for path in ["", "../other", "/absolute"] {
+        assert_eq!(rejected("timers", Some(path)).kind, ErrorKind::InvalidInput);
+    }
+    let mut untrusted = TestWorkspace::new(&f.project);
+    Arc::get_mut(&mut untrusted).unwrap().trusted = false;
+    f.host.set_workspace(Some(untrusted));
+    assert_eq!(rejected("timers", None).kind, ErrorKind::PermissionDenied);
+    assert!(!f.events.lock().iter().any(|(_, event)| matches!(event, PluginEvent::LineMarkersChanged { .. })));
+}
+
 /// A disabled plugin's languages don't make a save ask for line markers again.
 #[test]
 fn line_marker_languages_leave_out_disabled_plugins() {

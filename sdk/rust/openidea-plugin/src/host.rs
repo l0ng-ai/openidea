@@ -355,6 +355,10 @@ mod imp {
         wit::editor::document_at(p, path).map(|d| Document { version: d.version, text: d.text }).map_err(error)
     }
 
+    pub fn project_refresh_line_markers(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        wit::editor::refresh_line_markers(p, path).map_err(error)
+    }
+
     pub fn project_apply_document_edits(
         p: &ProjectRes,
         path: &str,
@@ -1996,6 +2000,12 @@ impl Project {
     /// background events and requires `project.read` plus `editor.read`.
     pub fn document(&self, path: &str) -> Result<Document, Error> {
         imp::project_document(&self.inner, path)
+    }
+
+    /// Refresh line markers for one project-relative path or every file of a
+    /// declared language in this trusted project. Works from timers too (API 1.24).
+    pub fn refresh_line_markers(&self, path: Option<&str>) -> Result<(), Error> {
+        imp::project_refresh_line_markers(&self.inner, path)
     }
 
     /// Applies versioned edits to an explicitly named open document. Returns

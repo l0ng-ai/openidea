@@ -593,6 +593,8 @@ pub trait HostApi: Send + Sync {
     fn buffer_text(&self, path: &Path) -> Option<String>;
     /// Version and text of the open document at `path`.
     fn document(&self, path: &Path) -> Option<(u64, String)>;
+    /// Ask visible editors for this plugin's line markers again.
+    fn refresh_line_markers(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
     /// Applies edits to the open document at `path` if it is still at `version`.
     fn apply_edits(
         &self,

@@ -106,6 +106,68 @@ async fn until(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_line_marker_refresh_reaches_the_editor_without_an_edit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(tmp.path()).unwrap();
+    let project = home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let path = project.join("markers.txt");
+    std::fs::write(&path, "target").unwrap();
+    let desktop = PluginHost::new(home.join("desktop"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+    desktop.install_from_dir(&fixture("timers"), &Consent::default()).unwrap();
+
+    let client = Arc::new(Client::default());
+    let peer = Peer::spawn(
+        env!("CARGO_BIN_EXE_openidea-server"),
+        &["--stdio".into()],
+        &home,
+        &[
+            ("OPENIDEA_SERVER_HOME".into(), home.join("server").to_string_lossy().into_owned()),
+            ("OPENIDEA_SKIP_SHELL_ENV".into(), "1".into()),
+        ],
+        client.clone(),
+        Box::new(|line| eprintln!("{line}")),
+    )
+    .unwrap();
+    let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
+    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
+    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    let report = sync(&peer, &desktop, &["timers"]).await;
+    assert_eq!(report.installed, ["timers"], "{report:?}");
+    let opened = invoke(&peer, "doc_open", json!({ "path": path })).await.unwrap();
+    let args = json!({ "doc": opened["id"] });
+    let first = invoke(&peer, "plugin_line_markers", args.clone()).await.unwrap();
+    assert_eq!(first["markers"], json!([]));
+
+    invoke(
+        &peer,
+        "plugin_run_command",
+        json!({
+            "pluginId": "timers", "commandId": "schedule", "arg": "markers:markers.txt 300", "editor": null
+        }),
+    )
+    .await
+    .unwrap();
+    until("line marker refresh", 5, || {
+        client.plugin_events.lock().iter().any(|m| {
+            let PluginEvent::LineMarkersChanged { plugin_id, root, path: Some(file), languages } = &m.event else {
+                return false;
+            };
+            m.window.is_none()
+                && plugin_id == "timers"
+                && root == &project
+                && file == &path
+                && languages == &["plaintext"]
+        })
+    })
+    .await;
+    let second = invoke(&peer, "plugin_line_markers", args).await.unwrap();
+    assert_eq!(second["markers"][0]["tooltip"], "Index ready", "{second}");
+    peer.kill();
+    peer.exited().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
     let _providers = common::editor_providers_guard();
