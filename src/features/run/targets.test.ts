@@ -532,6 +532,110 @@ describe("php (Pest)", () => {
     expect(run(18)?.command).toBe("vendor/bin/pest");
   });
 
+  it("runs a named architecture test under its describe block", () => {
+    const file = "tests/ArchTest.php";
+    const source = [
+      "<?php",
+      "describe('shipping', function () {",
+      "    arch('objects [final]')",
+      "        ->expect([Parcel::class, Tariff::class])",
+      "        ->toBeFinal();",
+      "});",
+    ].join("\r\n");
+    const targets = detectRunTargets(source, file);
+    expect(pick(targets)).toEqual([
+      [1, "suite", "shipping"],
+      [2, "test", "shipping/objects [final]"],
+    ]);
+    expect(targetConfig(targets[1]!, file, [pest], source)?.args).toEqual([
+      "--filter",
+      "/::`shipping` → objects \\[final\\]( with data set .*)?$/",
+      file,
+    ]);
+  });
+
+  it("keeps a split arch call on its first line and skips comments and computed names", () => {
+    const source = [
+      "<?php",
+      "/*",
+      "arch('disabled');",
+      "*/",
+      "arch()->expect(Parcel::class)->toBeFinal();",
+      "arch($description);",
+      "arch('objects ' . $suffix);",
+      'arch("rules for $model");',
+      "$policy->arch('method');",
+      "// arch('disabled');",
+      "arch",
+      "(",
+      '    "objects are final",',
+      "    function () { expect(Parcel::class)->toBeFinal(); },",
+      ");",
+    ].join("\r\n");
+    expect(pick(detectRunTargets(source, "tests/ArchTest.php"))).toEqual([[10, "test", "objects are final"]]);
+    expect(detectRunTargets(source, "src/Rules.php")).toEqual([]);
+  });
+
+  it("ignores a commented describe and comments around the arch description", () => {
+    const source = [
+      "<?php",
+      "/*",
+      "describe('inactive', function () {",
+      "*/",
+      "    arch /* rule */ (",
+      "        # Description",
+      "        'active /* rule */' /* note */",
+      "    )->expect(Parcel::class)->toBeFinal();",
+    ].join("\r\n");
+    const file = "tests/ArchTest.php";
+    const targets = detectRunTargets(source, file);
+    expect(pick(targets)).toEqual([[4, "test", "active /* rule */"]]);
+    expect(targetConfig(targets[0]!, file, [pest], source)?.args[1]).toBe(
+      "/::active \\/\\* rule \\*\\/( with data set .*)?$/",
+    );
+  });
+
+  it("skips PHP document strings without losing the tests that follow them", () => {
+    const source = [
+      "<?php",
+      "$example = <<<'EXAMPLE'",
+      "    EXAMPLE_more",
+      "    describe('inactive', function () {",
+      "    arch('example');",
+      "    EXAMPLE;",
+      "arch('after nowdoc');",
+      '$help = <<<"TEXT"',
+      "Don't remove the object",
+      "TEXT;",
+      "arch('after heredoc');",
+      "$body = <<<RULE",
+      '    "',
+      "    arch('sample');",
+      "    RULE;",
+      "arch('visible');",
+    ].join("\r\n");
+    expect(pick(detectRunTargets(source, "tests/ArchTest.php"))).toEqual([
+      [6, "test", "after nowdoc"],
+      [10, "test", "after heredoc"],
+      [15, "test", "visible"],
+    ]);
+  });
+
+  it("uses literal escapes but skips names that need PHP string evaluation", () => {
+    const source = [
+      "<?php",
+      'arch("a\\tb");',
+      'arch("hex\\x20escape");',
+      'arch("unicode\\u{20}escape");',
+      'arch("keeps \\"quotes\\", \\$ and \\\\t");',
+      "arch('a\\tb');",
+    ].join("\n");
+    expect(pick(detectRunTargets(source, "tests/ArchTest.php"))).toEqual([
+      [4, "test", 'keeps "quotes", $ and \\t'],
+      [5, "test", "a\\tb"],
+    ]);
+  });
+
   it("runs every test of a describe block", () => {
     expect(run(8)?.args[1]).toBe("/::`division` → /");
     expect(run(13)?.args[1]).toBe("/::`division` → `by zero` → /");

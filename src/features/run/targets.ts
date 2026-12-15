@@ -200,13 +200,43 @@ function phpTargets(lines: string[]): RunTarget[] {
 }
 
 const PEST_RE = /^(\s*)(describe|test|it)\s*\(\s*(['"])((?:\\.|(?!\3).)*)\3/;
+const ARCH_RE = /^([ \t]*)(arch)\s*\(\s*(['"])((?:\\.|(?!\3)[^\\\r\n])*)\3\s*[,)]/;
 
-function pestTargets(lines: string[]): RunTarget[] {
+const PHP_DYNAMIC_NAME = /(^|[^\\])(?:\\\\)*(?:\$[a-zA-Z_{\u0080-\uffff]|\\(?:[nrtvef0-7]|[xX][\da-fA-F]|u\{))/;
+
+/** Keep line numbers and single-line literals, skipping comments and document strings. */
+function pestSource(text: string): string {
+  const tokens =
+    /'[^'\\]*(?:\\[\s\S][^'\\]*)*'?|"[^"\\]*(?:\\[\s\S][^"\\]*)*"?|\/\/.*|#(?!\[).*|\/\*[\s\S]*?(?:\*\/|$)|<<<[ \t]*['"]?([\w\u0080-\uffff]+)['"]?\r?\n/g;
+  const label = /^[ \t]*([\w\u0080-\uffff]+)/gm;
+  let source = "";
+  let start = 0;
+  let token;
+  while ((token = tokens.exec(text))) {
+    if (/^['"]/.test(token[0]) && !token[0].includes("\n")) continue;
+    if (token[1]) {
+      label.lastIndex = tokens.lastIndex;
+      let word;
+      while ((word = label.exec(text)) && word[1] !== token[1]) continue;
+      tokens.lastIndex = word ? label.lastIndex : text.length;
+    }
+    source += text.slice(start, token.index) + " " + text.slice(token.index, tokens.lastIndex).replace(/[^\n]+/g, "");
+    start = tokens.lastIndex;
+  }
+  return source + text.slice(start);
+}
+
+function pestTargets(text: string): RunTarget[] {
   const out: RunTarget[] = [];
   const stack: Array<{ indent: number; name: string }> = [];
+  const source = pestSource(text);
+  const lines = source.split("\n");
+  let offset = 0;
   for (let i = 0; i < lines.length; i++) {
-    const m = PEST_RE.exec(lines[i]!);
+    const m = PEST_RE.exec(lines[i]!) ?? ARCH_RE.exec(source.slice(offset));
+    offset += lines[i]!.length + 1;
     if (!m) continue;
+    if (m[2] === "arch" && m[3] === '"' && PHP_DYNAMIC_NAME.test(m[4]!)) continue;
     const indent = indentOf(m[1]!);
     while (stack.length && stack[stack.length - 1]!.indent >= indent) stack.pop();
     const text = m[4]!.replace(m[3] === "'" ? /\\(['\\])/g : /\\(["\\$])/g, "$1");
@@ -576,7 +606,7 @@ export function detectRunTargets(
     }
     case "php":
       return /Test\.php$|(^|\/)tests?\//.test(relPath)
-        ? [...phpTargets(lines), ...pestTargets(lines)].sort((a, b) => a.line - b.line)
+        ? [...phpTargets(lines), ...pestTargets(text)].sort((a, b) => a.line - b.line)
         : [];
     case "go":
       return goTargets(text).filter((t) => t.kind === "main" || t.kind === "generate" || /_test\.go$/.test(relPath));
