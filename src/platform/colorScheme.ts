@@ -472,7 +472,7 @@ const SCHEME_LANGUAGES = {
 const SCHEME_LANGUAGE_SCOPES = { ...SCHEME_LANGUAGES, python: "Python" } as const;
 /** `data-language` of the editors a page styles, where they are not the page's own name. */
 const SCHEME_EDITORS: Record<string, readonly string[]> = {
-  [JS]: ["JavaScript", "JSX", "TypeScript", "TSX", "Angular TypeScript"],
+  [JS]: ["JavaScript", "JSX", "TypeScript", "TSX", "Angular TypeScript", "Svelte"],
   "C/C++": ["C", "C++"],
 };
 
@@ -614,6 +614,21 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     ["staticField", "Static field", "static-property"],
   ].map(([id, name, token]) => ({
     ...syn(`php.${id}`, name!, ["PHP"], token!, id === "staticField" ? { defaultItalic: true } : {}),
+    language: "PHP",
+  })),
+  // PHP-specific roles inherit the broader role until the scheme distinguishes them.
+  ...(
+    [
+      ["namedArgument", "Identifiers › Named argument", "php-named-argument", "param"],
+      ["this", "Identifiers › $this", "php-this", "param"],
+      ["promotedProperty", "Identifiers › Promoted property", "php-promoted-property", "param"],
+      ["enumCase", "Classes › Enum case", "php-enum-case", "constant"],
+      ["classConstant", "Identifiers › Class constant", "php-class-constant", "constant"],
+      ["cast", "Braces and Operators › Cast", "php-cast", "builtin-type"],
+      ["attributeBracket", "Attributes › Attribute brackets", "php-attribute-bracket", "decorator"],
+    ] as const
+  ).map(([id, name, token, inherit]) => ({
+    ...syn(`php.${id}`, name, ["PHP"], token, { inherit, defaultItalic: inherit === "constant" }),
     language: "PHP",
   })),
 ];
@@ -1125,8 +1140,21 @@ export function resolvedAttribute(
       : undefined;
   const vars = resolvedSchemeTokens(id, customs, redGreen, inherited, themeTokens);
   if (attr.language) {
+    // Match the PHP editor's language-scoped aliases before applying its own overrides.
+    if (attr.language === "PHP") {
+      for (const role of ["variable", "function-call"]) {
+        const color = vars.get(`--syn-php-${role}`);
+        if (color) vars.set(`--syn-${role}`, color);
+      }
+    }
     const scoped = overrideDeclarations(custom?.attributes, attr.language);
     for (const [key, value] of scoped) vars.set(key, value);
+    // Pending edits of the page's other attributes, so an inheriting attribute shows the parent
+    // colour the page shows; the attribute's own edit stays its value, not its base.
+    if (attr.inherit && baseOverrides) {
+      for (const [key, value] of overrideDeclarations(baseOverrides, attr.language))
+        if (key !== attr.fg && !key.startsWith(`${attr.fg}-`)) vars.set(key, value);
+    }
     if (attr.language === "Python")
       for (const [key, fallback] of pythonFallbacks(
         id,

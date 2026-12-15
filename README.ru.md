@@ -10,13 +10,15 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · Русский
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · Русский · <a href="README.ja.md">日本語</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Скачать</b></a>
   &nbsp;·&nbsp;
-  <a href="https://openidea.sh">Документация</a>
+  <a href="https://openidea.sh">Сайт</a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh/en/introduction">Документация</a>
   &nbsp;·&nbsp;
   <a href="#сравнение-производительности">Производительность</a>
   &nbsp;·&nbsp;

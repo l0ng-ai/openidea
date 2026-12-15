@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import { PhoneLinkStatus } from "@/phone/PhoneLinkStatus";
+import { useFormFactor } from "@/platform/formFactor";
 import { groupProjects } from "@/platform/projectList";
 import { phoneServes } from "@/phone/route";
 import { onPhoneProjectsChanged } from "@/phone/project";
 import { executeAction, useActions } from "@/platform/actions";
 import { call, commands, isTauri, type OpenProject } from "@/platform/ipc";
-import { HighlightedText, Icon, IconButton, Popup, showContextMenu, type IconName, T } from "@/ui";
+import { HighlightedText, Icon, IconButton, PickerPopup, SearchField, showContextMenu, type IconName, T } from "@/ui";
 import type { ProjectPopupProps } from "@/workbench/contributions";
 import { askRemoveRecent, ProjectBadge, projectAppearanceMenu, recentMenu, unavailableTitle } from "./RecentList";
+import { RemoteKindTag } from "@/workbench/ProjectBadge";
 import { filterRecent, loadRecent, openRecent, useRecent, type RecentMatch } from "./recent";
 import styles from "./ProjectPopup.module.css";
 import { tx } from "@/platform/i18n";
@@ -62,7 +64,8 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
-  const phone = !!import.meta.env.VITE_OPENIDEA_PHONE && phoneServes("mobile_close_project");
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const canClose = !!import.meta.env.VITE_OPENIDEA_PHONE && phoneServes("mobile_close_project");
 
   const entries = useMemo<Entry[]>(() => {
     const groups = groupProjects(recent, openProjects);
@@ -94,12 +97,13 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.target !== e.currentTarget) return;
+    if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
+    const editing = e.target instanceof HTMLInputElement;
     const n = entries.length;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (n) setActive((current + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
-    } else if (e.key === "Home" || e.key === "End") {
+    } else if (!editing && (e.key === "Home" || e.key === "End")) {
       e.preventDefault();
       setActive(e.key === "Home" ? 0 : n - 1);
     } else if (e.key === "Enter") {
@@ -110,7 +114,8 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
       e.stopPropagation();
       setQuery("");
       setActive(0);
-    } else if (e.key === "Backspace" && query) {
+    } else if (editing) return;
+    else if (e.key === "Backspace" && query) {
       e.preventDefault();
       setQuery((q) => (e.metaKey ? "" : q.slice(0, -1)));
       setActive(0);
@@ -132,17 +137,30 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
   const firstRecent = entries.findIndex((e) => e.kind === "project" && !e.open);
 
   return (
-    <Popup open anchor={anchor} onClose={onClose} role="dialog" aria-label="Projects" className={styles.popup}>
+    <PickerPopup open anchor={anchor} onClose={onClose} role="dialog" aria-label="Projects" className={styles.popup}>
+      {phone && (
+        <SearchField
+          className={styles.phoneSearch}
+          value={query}
+          placeholder="Search projects"
+          aria-label="Search projects"
+          onChange={(value) => {
+            setQuery(value);
+            setActive(0);
+          }}
+          onKeyDown={onKeyDown}
+        />
+      )}
       <div
         ref={listRef}
-        tabIndex={phone ? 0 : -1}
+        tabIndex={canClose || phone ? 0 : -1}
         data-autofocus
         onKeyDown={onKeyDown}
         className={styles.inner}
         role="listbox"
         aria-label={tx("Projects")}
       >
-        {query && (
+        {!phone && query && (
           <div className={styles.search} aria-live="polite">
             <Icon name="search" size={14} />
             <span>{query}</span>
@@ -186,8 +204,8 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
                 </>
               ) : (
                 <>
-                  <ProjectRow m={e.m} active={i === current} closed={phone && !e.open} />
-                  {phone && e.open && (
+                  <ProjectRow m={e.m} active={i === current} closed={canClose && !e.open} />
+                  {canClose && e.open && (
                     <IconButton
                       icon="close"
                       className={styles.close}
@@ -211,7 +229,7 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
         )}
       </div>
       {import.meta.env.VITE_OPENIDEA_PHONE && <PhoneLinkStatus />}
-    </Popup>
+    </PickerPopup>
   );
 }
 
@@ -233,13 +251,19 @@ function ProjectRow({ m, active, closed = false }: { m: RecentMatch; active: boo
         className={styles.badge}
         missing={!!m.project.missing}
       />
-      <span className={styles.text} title={unavailableTitle(m.project)}>
-        <HighlightedText
-          className={clsx(styles.name, (m.project.missing || closed) && styles.unavailable)}
-          text={m.project.name}
-          indices={m.nameMatch}
-          tone={active ? "accent" : "strong"}
-        />
+      <span
+        className={styles.text}
+        title={unavailableTitle(m.project) ?? (m.remote ? `${m.remote.kindLabel}: ${m.displayPath}` : undefined)}
+      >
+        <span className={styles.top}>
+          <HighlightedText
+            className={clsx(styles.name, (m.project.missing || closed) && styles.unavailable)}
+            text={m.project.name}
+            indices={m.nameMatch}
+            tone={active ? "accent" : "strong"}
+          />
+          {m.remote && <RemoteKindTag kind={m.remote.kind} label={m.remote.kindLabel} />}
+        </span>
         <HighlightedText className={styles.path} text={m.displayPath} indices={m.pathMatch} />
         {m.project.branch && (
           <span className={styles.metadata}>

@@ -14,13 +14,13 @@ tauri-build = { version = "2.8", features = [] }
 dunce.workspace = true
 
 [dependencies]
-tauri = { version = "2.13", features = [] }
+tauri = { version = "2.13", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"] }
 tauri-plugin-mcp-bridge = "0.13"
 tauri-plugin-window-state = "2"
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = "2"
 tracing-appender = "0.2"
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
@@ -74,10 +74,14 @@ ide-android = { path = "../crates/ide-android" }
 
 # The RPM update package is written to a private temporary folder before `pkexec rpm` installs it.
 tempfile.workspace = true
+# Unpacks the embedded (Brotli-compressed) frontend for the web IDE server.
+brotli-decompressor = "6"
 
 [dev-dependencies]
 # The updater's version order (tauri-plugin-updater compares with semver).
 semver = "1"
+ide-pair = { workspace = true, features = ["testing"] }
+brotli = "9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
@@ -91,8 +95,9 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Wayland detection and the client size without GTK's CSD shadow (linux_window_state.rs).
 gtk = "0.19"
-# WebKit settings of the web views (linux_webkit.rs).
+# WebKit settings and release of the web views (linux_webkit.rs).
 webkit2gtk = "3"
+webkit2gtk-sys = "3"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
@@ -102,6 +107,8 @@ windows = { version = "0.62", features = [
     "Win32_Storage_EnhancedStorage",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Environment",
+    "Win32_System_Ole",
     "Win32_System_Variant",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

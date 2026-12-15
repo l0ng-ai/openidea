@@ -21,6 +21,7 @@ import {
   Input,
   List,
   MenuList,
+  PickerPopup,
   Popup,
   Radio,
   Select,
@@ -198,9 +199,9 @@ function previewLayout(
     side: stacked ? ("stacked" as const) : right ? ("right" as const) : ("left" as const),
     listMaxHeight,
     previewWidth: stacked ? list.width : Math.min(PREVIEW_WIDTH, right ? roomRight : roomLeft),
-    previewMaxHeight: Math.min(
-      previewHeight,
-      stacked ? room - PREVIEW_GAP - Math.min(list.height, listMaxHeight) : room,
+    // Whole pixels: a fractional list height must not push a stacked preview past the window edge.
+    previewMaxHeight: Math.floor(
+      Math.min(previewHeight, stacked ? room - PREVIEW_GAP - Math.ceil(Math.min(list.height, listMaxHeight)) : room),
     ),
   };
 }
@@ -516,8 +517,10 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
         />
       )}
       {sub?.item.submenu && (
-        <Popup
+        <PickerPopup
+          phoneView="actions"
           open
+          aria-label={sub.item.label}
           anchor={sub.anchor}
           placement="right-start"
           offset={2}
@@ -527,7 +530,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
           className={styles.subMenu}
         >
           <MenuList items={sub.item.submenu} aria-label={sub.item.label} onDone={closePopup} onCloseLevel={closeSub} />
-        </Popup>
+        </PickerPopup>
       )}
     </Popup>
   );

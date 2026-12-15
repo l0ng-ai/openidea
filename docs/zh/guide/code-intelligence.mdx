@@ -127,6 +127,17 @@ description: "代码补全、导航、查找用法、文档、层次结构与文
 
 除了语法高亮，还会应用语言服务器语义令牌（semantic tokens）提供的颜色。**语义高亮**（每个局部变量和参数名在整个文件中使用各自固定的颜色）和 **彩虹括号** 是可以在查找操作中运行的开关命令，也可以在 **设置 › 编辑器 › 配色方案** 中设置。
 
+## 嵌入语言
+
+部分字符串会按其中的语言高亮：Spring Data `@Query` 中的 JPQL 或 SQL、MyBatis `@Select` 等语句注解中的 SQL、Spring 注解中的 SpEL，以及带标签模板字符串中的 CSS、GraphQL、SQL 或 HTML。
+
+与 IntelliJ IDEA 相同，在 Java、JavaScript 或 TypeScript 中，紧挨在声明、赋值、`return` 或参数前的 `// language=<id>` 或 `/* language=<id> */` 注释会让其后的字符串按该语言高亮。用 `+` 连接的字面量视为同一个字符串。id 可以是 IDEA 的 id（`SQL`、`PostgreSQL`、`JSON`、`HTML`、`JPAQL`、`SpEL`…），也可以是编辑器认识的任何语言名；在 `language=` 之后会补全。
+
+```java
+// language=SQL
+static final String FIND = "SELECT id, total FROM orders WHERE customer_id = ?";
+```
+
 ## 不工作时怎么排查
 
 - 先看状态栏的 **语言服务** 微件：服务器可能还在启动、启动失败，或者没有安装。

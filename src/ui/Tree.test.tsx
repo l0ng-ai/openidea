@@ -1,7 +1,10 @@
-import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
+import type { ComponentProps } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { scrollFocusedTreeToCenter, Tree, type TreeHandle } from "./Tree";
+import { scrollFocusedTreeToCenter, Tree, type TreeHandle, type TreeRowState } from "./Tree";
+import { setTreeStickyScroll } from "./treeStickyScroll";
+import { computeStickyRows, stickyScrollTarget, type StickyRowInfo } from "./treeSticky";
 import { getContext } from "@/platform/context";
 import { registerAction } from "@/platform/actions";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
@@ -235,6 +238,23 @@ describe("Tree keyboard navigation", () => {
     key("ArrowDown", { metaKey: true });
     expect(onActivate).toHaveBeenCalledTimes(2);
     expect(onActivate).toHaveBeenLastCalledWith(expect.objectContaining({ id: "README.md" }), expect.anything());
+  });
+
+  it("does not reactivate a cleared or inherited Jump to Source shortcut", () => {
+    const initial = useKeymap.getState();
+    try {
+      const { key, onActivate } = setup({ jumpToSourceAction: "project.open" });
+      key("End");
+      useKeymap.setState({ overrides: { "view.jumpToSource": ["Ctrl+F8"] } });
+      key("F4");
+      useKeymap.setState({ overrides: { "project.open": [] } });
+      key("ArrowDown", { metaKey: true });
+      expect(onActivate).not.toHaveBeenCalled();
+      key("Enter");
+      expect(onActivate).toHaveBeenCalledOnce();
+    } finally {
+      useKeymap.setState(initial);
+    }
   });
 
   it("F4 and ⌘↓ go to onJumpToSource instead of activating when the tree has one", () => {
@@ -794,5 +814,574 @@ describe("Tree autoFocus", () => {
     expect(tree.hasAttribute("data-autofocus")).toBe(true);
     unmount();
     expect(setup().tree.hasAttribute("data-autofocus")).toBe(false);
+  });
+});
+
+/**
+ * A parent that owns `expanded` and never applies the changes the tree asks for.
+ */
+function IgnoringExpandParent({ roots }: { roots: N[] }) {
+  return (
+    <Tree<N>
+      stickyScroll
+      aria-label="Files"
+      roots={roots}
+      getKey={(node) => node.id}
+      getLabel={(node) => node.id}
+      getChildren={(node) => node.children}
+      isExpandable={(node) => !!node.children}
+      expanded={STICKY_EXPANDED}
+      rowHeight={24}
+    />
+  );
+}
+
+const STICKY_EXPANDED: ReadonlySet<string> = new Set(["root", "src"]);
+
+describe("Tree sticky scroll", () => {
+  const stickyData: N[] = [
+    {
+      id: "root",
+      children: [{ id: "src", children: Array.from({ length: 40 }, (_, index) => ({ id: `f${index}` })) }],
+    },
+  ];
+  let scrollTo: ReturnType<typeof vi.fn>;
+  let original: PropertyDescriptor | undefined;
+
+  beforeAll(() => {
+    // jsdom has no Element.scrollTo; virtual-core calls it to write scrollTop.
+    scrollTo = vi.fn();
+    original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTo");
+    Object.defineProperty(Element.prototype, "scrollTo", { value: scrollTo, configurable: true, writable: true });
+  });
+
+  afterAll(() => {
+    if (original) {
+      Object.defineProperty(Element.prototype, "scrollTo", original);
+    } else {
+      delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
+    }
+  });
+
+  afterEach(() => {
+    setTreeStickyScroll({ enabled: false, maxRows: 5 });
+    scrollTo.mockReset();
+  });
+
+  const mount = (props: Partial<ComponentProps<typeof Tree<N>>> = {}) =>
+    setup({ roots: stickyData, defaultExpanded: ["root", "src"], rowHeight: 24, ...props });
+  const scrollTree = (tree: HTMLElement, offset: number) =>
+    act(async () => {
+      tree.scrollTop = offset;
+      fireEvent.scroll(tree);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+  const stickyRows = (tree: HTMLElement) => [...tree.querySelectorAll<HTMLElement>("[data-sticky]")];
+  /**
+   * Makes `scrollTo` write `scrollTop` and send the scroll event, as a browser does, so a scroll can settle.
+   * Unlike a browser it sends the event synchronously, so a scroll from a layout effect logs React's
+   * "flushSync was called from inside a lifecycle method" here only (the e2e fixture logs nothing).
+   */
+  const writeScrolls = () =>
+    scrollTo.mockImplementation(function (this: HTMLElement, options: ScrollToOptions) {
+      if (options.top !== undefined) {
+        this.scrollTop = options.top;
+        fireEvent.scroll(this);
+      }
+    });
+  /**
+   * The tree's `scrollTop` after each of the next `count` frames.
+   */
+  const scrollTopPerFrame = async (tree: HTMLElement, count: number): Promise<number[]> => {
+    if (count === 0) {
+      return [];
+    }
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    const sample = tree.scrollTop;
+    return [sample, ...(await scrollTopPerFrame(tree, count - 1))];
+  };
+
+  it("renders no sticky rows without the prop or with the setting off", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const withoutProp = mount();
+    await scrollTree(withoutProp.tree, 300);
+    expect(withoutProp.tree.querySelector("[data-tree-sticky]")).toBeNull();
+    withoutProp.unmount();
+
+    setTreeStickyScroll({ enabled: false, maxRows: 5 });
+    const settingOff = mount({ stickyScroll: true });
+    await scrollTree(settingOff.tree, 300);
+    expect(settingOff.tree.querySelector("[data-tree-sticky]")).toBeNull();
+  });
+
+  it("pins the ancestors of the top row", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const { tree } = mount({ stickyScroll: true });
+    await scrollTree(tree, 300);
+    const pinned = stickyRows(tree);
+    expect(pinned.map((row) => row.textContent)).toEqual(["root", "src"]);
+    expect(pinned.map((row) => row.dataset.row)).toEqual(["0", "1"]);
+    expect(tree.querySelector("[data-tree-sticky]")).toHaveAttribute("aria-hidden", "true");
+    expect(tree.firstElementChild).toHaveAttribute("data-tree-sticky");
+    // The host has no height; the stack inside it carries the pinned height.
+    expect(tree.querySelector<HTMLElement>("[data-tree-sticky] > [data-tree-sticky-stack]")?.style.height).toBe("48px");
+    expect(pinned.some((row) => row.hasAttribute("id") || row.hasAttribute("role"))).toBe(false);
+    expect(
+      within(tree)
+        .queryAllByRole("treeitem")
+        .some((row) => row.hasAttribute("data-sticky")),
+    ).toBe(false);
+  });
+
+  it("passes sticky to renderNode", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const renderNode = vi.fn((node: N) => node.id);
+    const { tree } = mount({ stickyScroll: true, renderNode, defaultSelected: ["src"] });
+    await scrollTree(tree, 300);
+    expect(stickyRows(tree).map((row) => row.textContent)).toEqual(["root", "src"]);
+    const calls = renderNode.mock.calls as unknown as [N, TreeRowState][];
+    const pinned = calls.filter(([, state]) => state.sticky);
+    expect(new Set(pinned.map(([node]) => node.id))).toEqual(new Set(["root", "src"]));
+    expect(pinned.every(([, state]) => !state.selected && !state.lead)).toBe(true);
+    expect(calls.filter(([, state]) => !state.sticky).every(([, state]) => state.sticky === false)).toBe(true);
+    expect(calls.some(([node, state]) => node.id === "src" && state.sticky === false && state.selected)).toBe(true);
+  });
+
+  it("hides the stack while the tree has no height", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(0);
+    try {
+      const { tree } = mount({ stickyScroll: true });
+      await scrollTree(tree, 300);
+      expect(stickyRows(tree)).toEqual([]);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it("does not measure sticky rows for the content width", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    let stickyReads = 0;
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.hasAttribute("data-sticky")) {
+        stickyReads++;
+        return 900;
+      }
+      return 640;
+    });
+    try {
+      const { tree } = mount({ stickyScroll: true, horizontalScroll: true });
+      await scrollTree(tree, 300);
+      await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+      expect(stickyRows(tree)).toHaveLength(2);
+      expect(tree.querySelector<HTMLElement>("[data-content-width]")?.style.width).toBe("640px");
+      expect(stickyReads).toBe(0);
+    } finally {
+      width.mockRestore();
+    }
+  });
+
+  const stickySrc = stickyData[0]!.children![0]!;
+  const geometry = { rowHeight: 24, padY: 4, viewportHeight: 600, maxRows: 5 };
+  /**
+   * The rendered rows of `roots` with `expanded` open, as the sticky computation reads them.
+   */
+  const flatten = (roots: N[], expanded: ReadonlySet<string>) => {
+    const rows: StickyRowInfo[] = [];
+    const walk = (nodes: N[], depth: number, parentKey: string | null) => {
+      for (const node of nodes) {
+        rows.push({ key: node.id, depth, parentKey });
+        if (node.children && expanded.has(node.id)) {
+          walk(node.children, depth + 1, node.id);
+        }
+      }
+    };
+    walk(roots, 0, null);
+    return { rows, indexOfKey: new Map(rows.map((row, index) => [row.key, index])) };
+  };
+  const stickyRow = (tree: HTMLElement, label: string) => {
+    const row = stickyRows(tree).find((candidate) => candidate.textContent === label);
+    if (!row) {
+      throw new Error(`no sticky row ${label}`);
+    }
+    return row;
+  };
+
+  it("selects a sticky row without toggling it and scrolls it to its slot", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const onSelectionChange = vi.fn();
+    const { tree, onActivate } = mount({ stickyScroll: true, onSelectionChange });
+    await scrollTree(tree, 300);
+    fireEvent.mouseDown(stickyRow(tree, "src"), { button: 0, detail: 1 });
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set(["src"]), stickySrc);
+    expect(within(tree).getByRole("treeitem", { name: "src" })).toHaveAttribute("aria-expanded", "true");
+    const { rows, indexOfKey } = flatten(stickyData, new Set(["root", "src"]));
+    expect(tree.scrollTop).toBe(stickyScrollTarget(rows, indexOfKey, geometry, 1, 1));
+    expect(tree.scrollTop).toBe(4);
+    expect(document.activeElement).toBe(tree);
+    expect(onActivate).not.toHaveBeenCalled();
+  });
+
+  it("extends and toggles the selection through sticky rows as on real rows", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const onSelectionChange = vi.fn();
+    const { tree } = mount({ stickyScroll: true, onSelectionChange, defaultSelected: ["f12"] });
+    await scrollTree(tree, 300);
+    fireEvent.mouseDown(stickyRow(tree, "src"), { button: 0, detail: 1, shiftKey: true });
+    const range = new Set(["src", ...Array.from({ length: 13 }, (_, index) => `f${index}`)]);
+    expect(onSelectionChange).toHaveBeenLastCalledWith(range, stickySrc);
+    fireEvent.mouseDown(stickyRow(tree, "root"), { button: 0, detail: 1, metaKey: true });
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set([...range, "root"]), stickyData[0]);
+    fireEvent.mouseDown(stickyRow(tree, "root"), { button: 0, detail: 1, metaKey: true });
+    expect(onSelectionChange).toHaveBeenLastCalledWith(range, stickyData[0]);
+  });
+
+  it("ignores the second press of a double-click on a sticky row", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const onSelectionChange = vi.fn();
+    const { tree } = mount({ stickyScroll: true, onSelectionChange });
+    await scrollTree(tree, 300);
+    const notPrevented = fireEvent.mouseDown(stickyRow(tree, "src"), { button: 0, detail: 2 });
+    expect(notPrevented).toBe(false);
+    expect(onSelectionChange).not.toHaveBeenCalled();
+    expect(tree.scrollTop).toBe(300);
+  });
+
+  it("selects for the context menu without scrolling", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const onSelectionChange = vi.fn();
+    const onContextMenu = vi.fn();
+    const { tree } = mount({ stickyScroll: true, onSelectionChange, onContextMenu });
+    await scrollTree(tree, 300);
+    scrollTo.mockClear();
+    const src = stickyRow(tree, "src");
+    fireEvent.mouseDown(src, { button: 2 });
+    fireEvent.contextMenu(src, { button: 2 });
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set(["src"]), stickySrc, "contextMenu");
+    expect(onContextMenu).toHaveBeenCalledWith(stickySrc, new Set(["src"]), expect.anything());
+    expect(tree.scrollTop).toBe(300);
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "reserves macOS Control-click on the chevron for the context menu (sticky=%s)",
+    async (sticky) => {
+      const previousOs = usePlatform.getState().os;
+      usePlatform.setState({ os: "macos" });
+      setTreeStickyScroll({ enabled: sticky, maxRows: 5 });
+      try {
+        const onContextMenu = vi.fn();
+        const onExpandedChange = vi.fn();
+        const { tree } = mount({ stickyScroll: true, onContextMenu, onExpandedChange });
+        if (sticky) await scrollTree(tree, 300);
+        const row = sticky ? stickyRow(tree, "src") : within(tree).getByRole("treeitem", { name: "src" });
+        const chevron = row.querySelector("[data-tree-toggle]")!;
+        const offset = tree.scrollTop;
+        fireEvent.mouseDown(chevron, { button: 0, ctrlKey: true });
+        fireEvent.contextMenu(chevron, { ctrlKey: true });
+        expect(onExpandedChange).not.toHaveBeenCalled();
+        expect(onContextMenu).toHaveBeenCalledWith(stickySrc, new Set(["src"]), expect.anything());
+        expect(tree.scrollTop).toBe(offset);
+      } finally {
+        usePlatform.setState({ os: previousOs });
+      }
+    },
+  );
+
+  it("collapses through the sticky chevron and keeps the folder under the pointer", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const onSelectionChange = vi.fn();
+    const { tree, lead } = mount({ stickyScroll: true, onSelectionChange, defaultSelected: ["f20"] });
+    await scrollTree(tree, 300);
+    const chevron = stickyRow(tree, "src").querySelector("[data-tree-toggle]");
+    expect(chevron).not.toBeNull();
+    fireEvent.mouseDown(chevron!, { button: 0 });
+    expect(within(tree).getByRole("treeitem", { name: "src" })).toHaveAttribute("aria-expanded", "false");
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set(["src"]), stickySrc);
+    expect(lead()).toBe("src");
+    const { rows, indexOfKey } = flatten(stickyData, new Set(["root"]));
+    expect(tree.scrollTop).toBe(stickyScrollTarget(rows, indexOfKey, geometry, 1, 1));
+  });
+
+  it("puts a sticky row pressed during a filter under the pointer of the unfiltered rows", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const roots: N[] = [
+      {
+        id: "root",
+        children: [
+          { id: "a", children: Array.from({ length: 20 }, (_, index) => ({ id: `a${index}` })) },
+          { id: "src", children: Array.from({ length: 40 }, (_, index) => ({ id: `f${index}` })) },
+        ],
+      },
+    ];
+    const expanded = ["root", "a", "src"];
+    const { tree, key, lead } = mount({
+      stickyScroll: true,
+      roots,
+      defaultExpanded: expanded,
+      speedSearchMode: "filter",
+    });
+    key("f");
+    key("3");
+    expect(labels(tree)).not.toContain("a");
+    await scrollTree(tree, 100);
+    fireEvent.mouseDown(stickyRow(tree, "src"), { button: 0 });
+    expect(labels(tree)).toContain("a");
+    expect(lead()).toBe("src");
+    const { rows, indexOfKey } = flatten(roots, new Set(expanded));
+    expect(tree.scrollTop).toBe(stickyScrollTarget(rows, indexOfKey, geometry, indexOfKey.get("src")!, 1));
+    expect(tree.scrollTop).toBe(508);
+  });
+
+  it("keeps PageDown and reveal clear of the stack", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const handle = createRef<TreeHandle>();
+    const { tree, key, lead } = mount({ stickyScroll: true, handleRef: handle, defaultSelected: ["f5"] });
+    Object.defineProperty(tree, "scrollHeight", { configurable: true, value: 42 * 24 + 8 });
+    await scrollTree(tree, 300);
+    expect(tree.querySelector<HTMLElement>("[data-tree-sticky] > div")?.style.height).toBe("48px");
+    expect(lead()).toBe("f5");
+    key("PageDown");
+    // f5 is row 7; a page is floor((600 - 48) / 24) - 1 = 22 rows.
+    expect(lead()).toBe("f27");
+    await scrollTree(tree, 300);
+    writeScrolls();
+    // f11 starts at 316, under the stack (300..348). Centred at 28, it is clear of the stack there.
+    act(() => {
+      handle.current!.reveal("f11");
+    });
+    expect(await scrollTopPerFrame(tree, 10)).toEqual(Array(10).fill(28));
+  });
+
+  it("settles a revealed row centred when the stack leaves it clear", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    // A 72px pane holds a one-row stack.
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(72);
+    const viewport = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(72);
+    try {
+      const handle = createRef<TreeHandle>();
+      const { tree } = mount({ stickyScroll: true, handleRef: handle });
+      Object.defineProperty(tree, "scrollHeight", { configurable: true, value: 42 * 24 + 8 });
+      await scrollTree(tree, 42 * 24 + 8 - 72);
+      writeScrolls();
+      // f0 starts at 52; centred at 28, it sits right below a stack of `root` alone (28..52).
+      act(() => {
+        handle.current!.reveal("f0");
+      });
+      expect(await scrollTopPerFrame(tree, 10)).toEqual(Array(10).fill(28));
+    } finally {
+      height.mockRestore();
+      viewport.mockRestore();
+    }
+  });
+
+  it("puts a revealed row the stack would cover once centred right below the stack", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    // A 60px pane holds a one-row stack, taller than the space above a centred row.
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(60);
+    const viewport = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(60);
+    try {
+      const handle = createRef<TreeHandle>();
+      // f11 is already the lead: only the reveal scrolls.
+      const { tree } = mount({ stickyScroll: true, handleRef: handle, defaultSelected: ["f11"] });
+      Object.defineProperty(tree, "scrollHeight", { configurable: true, value: 42 * 24 + 8 });
+      await scrollTree(tree, 0);
+      writeScrolls();
+      // f11 starts at 316; centred at 298, `src` covers it (298..322). At 292 it sits right below `src`.
+      act(() => {
+        handle.current!.reveal("f11");
+      });
+      expect(await scrollTopPerFrame(tree, 10)).toEqual(Array(10).fill(292));
+    } finally {
+      height.mockRestore();
+      viewport.mockRestore();
+    }
+  });
+
+  it("slides the last sticky row up under the next sibling", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const siblings: N[] = [
+      {
+        id: "root",
+        children: ["a", "b"].map((folder) => ({
+          id: folder,
+          children: Array.from({ length: 20 }, (_, index) => ({ id: `${folder}${index}` })),
+        })),
+      },
+    ];
+    const { tree } = mount({ stickyScroll: true, roots: siblings, defaultExpanded: ["root", "a", "b"] });
+    await scrollTree(tree, 494);
+    const { rows, indexOfKey } = flatten(siblings, new Set(["root", "a", "b"]));
+    const state = computeStickyRows(rows, indexOfKey, { ...geometry, scrollOffset: 494 });
+    const last = state.rows[1]!;
+    const push = 24 - last.top;
+    expect(push).toBeGreaterThan(0);
+    const pinned = stickyRows(tree);
+    expect(pinned.map((row) => row.textContent)).toEqual(["root", "a"]);
+    expect(pinned[1]!.parentElement!.style.height).toBe(`${24 - push}px`);
+    expect(pinned[1]!.style.transform).toBe(`translateY(${-push}px)`);
+    expect(pinned[0]!.style.transform).toBe("");
+  });
+
+  it("recomputes the cap when the viewport resizes", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 20 });
+    const observed: Array<() => void> = [];
+    class CapturingObserver {
+      callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe() {
+        observed.push(() => this.callback([], this as unknown as ResizeObserver));
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    const previous = window.ResizeObserver;
+    window.ResizeObserver = CapturingObserver as unknown as typeof ResizeObserver;
+    globalThis.ResizeObserver = window.ResizeObserver;
+    let height: { mockRestore(): void } | undefined;
+    try {
+      // d0 > d1 > ... > d11 > l0..l39: deep enough for the 40% cap to bind.
+      let deep: N = { id: "d11", children: Array.from({ length: 40 }, (_, index) => ({ id: `l${index}` })) };
+      for (let depth = 10; depth >= 0; depth--) {
+        deep = { id: `d${depth}`, children: [deep] };
+      }
+      const expanded = Array.from({ length: 12 }, (_, depth) => `d${depth}`);
+      const { tree } = mount({ stickyScroll: true, roots: [deep], defaultExpanded: expanded });
+      await scrollTree(tree, 300);
+      // 40% of 600 holds 10 rows.
+      expect(stickyRows(tree).map((row) => row.textContent)).toEqual(expanded.slice(2));
+      // 40% of 595 holds 9; the visible range is unchanged, so the tree itself does not render.
+      height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(595);
+      await act(async () => {
+        for (const notify of observed) {
+          notify();
+        }
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+      expect(stickyRows(tree).map((row) => row.textContent)).toEqual(expanded.slice(3));
+    } finally {
+      height?.mockRestore();
+      window.ResizeObserver = previous;
+      globalThis.ResizeObserver = previous;
+    }
+  });
+
+  it("drops a chevron collapse the parent never applied", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const { rerender } = render(<IgnoringExpandParent roots={stickyData} />);
+    const tree = screen.getByRole("tree");
+    await scrollTree(tree, 300);
+    fireEvent.mouseDown(stickyRow(tree, "src").querySelector("[data-tree-toggle]")!, { button: 0 });
+    expect(tree.scrollTop).toBe(300);
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    // A later, unrelated change of the rows, like a file watcher adding a file.
+    rerender(<IgnoringExpandParent roots={[...stickyData, { id: "other" }]} />);
+    expect(tree.scrollTop).toBe(300);
+  });
+
+  it("follows a keyboard lead change after a press on the sticky lead", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const onSelectionChange = vi.fn();
+    const { tree, key } = mount({ stickyScroll: true, defaultSelected: ["src"], onSelectionChange });
+    await scrollTree(tree, 300);
+    fireEvent.mouseDown(stickyRow(tree, "src"), { button: 0, detail: 1 });
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set(["src"]), stickySrc);
+    await scrollTree(tree, 300);
+    scrollTo.mockClear();
+    key("ArrowDown");
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set(["f0"]), stickySrc.children![0]);
+    // f0 starts at 52, above the viewport: the lead is followed.
+    expect(scrollTo).toHaveBeenCalled();
+  });
+
+  it("scrolls a row the stack covers to just below the stack", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const onSelectionChange = vi.fn();
+    const { tree, key } = mount({ stickyScroll: true, defaultSelected: ["f13"], onSelectionChange });
+    // jsdom has no layout; virtual-core clamps scroll targets to scrollHeight - clientHeight.
+    Object.defineProperty(tree, "scrollHeight", { configurable: true, value: 42 * 24 + 8 });
+    await scrollTree(tree, 300);
+    writeScrolls();
+    key("ArrowUp");
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set(["f12"]), stickySrc.children![12]);
+    // f12 starts at 340, under the 48px stack (300..348): it ends up right below the stack.
+    expect(await scrollTopPerFrame(tree, 10)).toEqual(Array(10).fill(340 - 48));
+  });
+
+  it("settles the first child of a pinned folder below the stack", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const { tree, key, lead } = mount({ stickyScroll: true, defaultSelected: ["f1"] });
+    Object.defineProperty(tree, "scrollHeight", { configurable: true, value: 42 * 24 + 8 });
+    await scrollTree(tree, 50);
+    writeScrolls();
+    key("ArrowUp");
+    expect(lead()).toBe("f0");
+    // f0 starts at 52, under `root` and `src` (50..98). Only at 4 does the stack, then empty, leave it clear.
+    expect(await scrollTopPerFrame(tree, 10)).toEqual(Array(10).fill(4));
+  });
+
+  const realRow = (tree: HTMLElement, label: string) => within(tree).getByRole("treeitem", { name: label });
+
+  it("activates the sticky-pressed row when the double-click ends on another real row", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const onSelectionChange = vi.fn();
+    const { tree } = mount({ stickyScroll: true, onSelectionChange });
+    await scrollTree(tree, 300);
+    fireEvent.mouseDown(stickyRow(tree, "src"), { button: 0, detail: 1 });
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set(["src"]), stickySrc);
+    // `src` landed below the pointer: the second press hits its parent's real row.
+    const root = realRow(tree, "root");
+    expect(fireEvent.mouseDown(root, { button: 0, detail: 2 })).toBe(false);
+    fireEvent.doubleClick(root);
+    expect(realRow(tree, "root")).toHaveAttribute("aria-expanded", "true");
+    expect(realRow(tree, "src")).toHaveAttribute("aria-expanded", "false");
+    expect(onSelectionChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("activates the sticky-pressed row when the double-click ends on a sticky ancestor", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const onSelectionChange = vi.fn();
+    const { tree } = mount({ stickyScroll: true, onSelectionChange });
+    await scrollTree(tree, 300);
+    fireEvent.mouseDown(stickyRow(tree, "src"), { button: 0, detail: 1 });
+    // The row landed where the stack still covers the pointer with an ancestor.
+    await scrollTree(tree, 300);
+    const root = stickyRow(tree, "root");
+    expect(fireEvent.mouseDown(root, { button: 0, detail: 2 })).toBe(false);
+    expect(tree.scrollTop).toBe(300);
+    fireEvent.doubleClick(root);
+    expect(realRow(tree, "root")).toHaveAttribute("aria-expanded", "true");
+    expect(realRow(tree, "src")).toHaveAttribute("aria-expanded", "false");
+    expect(onSelectionChange).toHaveBeenCalledTimes(1);
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set(["src"]), stickySrc);
+  });
+
+  it("forgets the sticky press once a real row is pressed", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const { tree } = mount({ stickyScroll: true });
+    await scrollTree(tree, 300);
+    fireEvent.mouseDown(stickyRow(tree, "src"), { button: 0, detail: 1 });
+    const root = realRow(tree, "root");
+    fireEvent.mouseDown(root, { button: 0, detail: 1 });
+    fireEvent.mouseDown(root, { button: 0, detail: 2 });
+    fireEvent.doubleClick(root);
+    expect(realRow(tree, "root")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("activates the real row under a plain double-click", async () => {
+    setTreeStickyScroll({ enabled: true, maxRows: 5 });
+    const { tree, onActivate } = mount({ stickyScroll: true });
+    await scrollTree(tree, 300);
+    const file = realRow(tree, "f15");
+    fireEvent.mouseDown(file, { button: 0, detail: 1 });
+    fireEvent.mouseDown(file, { button: 0, detail: 2 });
+    fireEvent.doubleClick(file);
+    expect(onActivate).toHaveBeenCalledTimes(1);
+    expect(onActivate).toHaveBeenCalledWith(stickySrc.children![15], expect.anything());
+    expect(realRow(tree, "src")).toHaveAttribute("aria-expanded", "true");
   });
 });

@@ -166,17 +166,24 @@ describe("decideClose", () => {
     expect(confirmExitEnabled(null)).toBe(false);
   });
 
-  it("returns to Welcome unless the user chooses to close the last window", () => {
+  it("returns to Welcome on macOS unless the user chooses to close the last window", () => {
     const on = { general: { closeWithoutWelcome: true } };
     expect(closeWithoutWelcomeEnabled(null)).toBe(false);
     expect(closeWithoutWelcomeEnabled({ general: {} })).toBe(false);
     expect(closeWithoutWelcomeEnabled(on)).toBe(true);
-    expect(returnsToWelcome(false, 1, true, null)).toBe(true);
-    expect(returnsToWelcome(false, 1, true, { general: {} })).toBe(true);
-    expect(returnsToWelcome(false, 1, true, on)).toBe(false);
-    expect(returnsToWelcome(true, 1, true, null)).toBe(false);
-    expect(returnsToWelcome(false, 2, true, null)).toBe(false);
-    expect(returnsToWelcome(false, 1, false, null)).toBe(false);
+    expect(returnsToWelcome(false, 1, true, null, true)).toBe(true);
+    expect(returnsToWelcome(false, 1, true, { general: {} }, true)).toBe(true);
+    expect(returnsToWelcome(false, 1, true, on, true)).toBe(false);
+    expect(returnsToWelcome(true, 1, true, null, true)).toBe(false);
+    expect(returnsToWelcome(false, 2, true, null, true)).toBe(false);
+    expect(returnsToWelcome(false, 1, false, null, true)).toBe(false);
+  });
+
+  it("closes the last window instead of returning to Welcome on Windows and Linux", () => {
+    const on = { general: { closeWithoutWelcome: true } };
+    expect(returnsToWelcome(false, 1, true, null, false)).toBe(false);
+    expect(returnsToWelcome(false, 1, true, { general: {} }, false)).toBe(false);
+    expect(returnsToWelcome(false, 1, true, on, false)).toBe(false);
   });
 
   it("keeps editor tabs across a close unless the user chooses to drop them", () => {
@@ -389,6 +396,29 @@ it("Close Project of a remote window does not ask whether the project is shared"
     expect(d.projectShared).not.toHaveBeenCalled();
   } finally {
     spy.mockRestore();
+  }
+});
+
+it("a phone leaving a retained project checks unsaved changes without a round trip for other views", async () => {
+  const { usePairedHost } = await import("@/platform/hostCommands");
+  const { confirmLeave } = await import("../closeGuard");
+  const { d } = deps([{ button: "cancel", checked: false }]);
+  d.projectShared = vi.fn(async () => true);
+  d.runningProcesses = vi.fn(async () => ["app"]);
+  d.prepareClose = async () => ({ dirty: 1, cancel: vi.fn(), discard: vi.fn(), commit: vi.fn() });
+  usePairedHost.setState({ host: false, commands: ["mobile_close_project"] }, true);
+  try {
+    await expect(confirmLeave(d, "openidea", false)).resolves.toBe(false);
+    expect(d.projectShared).not.toHaveBeenCalled();
+    expect(d.ask).toHaveBeenCalledOnce();
+    usePairedHost.setState({ host: true, commands: ["project_shared"] }, true);
+    await expect(confirmLeave(d, "openidea", false)).resolves.toBe(false);
+    expect(d.projectShared).toHaveBeenCalledOnce();
+    d.runningProcesses = vi.fn(async () => []);
+    await expect(confirmLeave(d, "openidea", false)).resolves.toBe(false);
+    expect(d.projectShared).toHaveBeenCalledOnce();
+  } finally {
+    usePairedHost.setState(null, true);
   }
 });
 

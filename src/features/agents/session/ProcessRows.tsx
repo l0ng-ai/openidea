@@ -1,7 +1,9 @@
-import { useTx } from "@/platform/i18n";
-import { Icon } from "@/ui";
+import { executeAction } from "@/platform/actions";
+import { formatMessage, useTx } from "@/platform/i18n";
+import { Icon, tooltipAttrs } from "@/ui";
 import clsx from "clsx";
 import { memo } from "react";
+import { formatLatencyMs, summarizeProcessEntries, type TurnUsageTarget } from "../observabilityModel";
 import styles from "../Session.module.css";
 import { formatDuration } from "../conversation";
 import { runDuration, summarizeWork, workParts, type WorkSummary } from "../timeline";
@@ -29,6 +31,12 @@ function workSummaryText(
   return top;
 }
 
+function memoryLabel(calls: ToolEntryData[], tx: ReturnType<typeof useTx>) {
+  const reads = calls.every((call) => (call.attribution?.memoryOp ?? call.kind) === "read");
+  if (!reads) return formatMessage(tx("Memory ×{count}"), { count: calls.length });
+  return calls.length === 1 ? tx("1 memory read") : formatMessage(tx("{count} memory reads"), { count: calls.length });
+}
+
 interface ProcessRunProps {
   row: ProcessRow;
   task: RowTask;
@@ -40,6 +48,9 @@ interface ProcessRunProps {
   thinking: ReadonlyMap<number, number> | null;
   /** Latest plan step progress within this turn, when a plan exists. */
   planSteps?: { done: number; total: number } | null;
+  /** 1-based turn index owning this process run. */
+  turnIndex?: number;
+  offset?: number;
   onDiagramDrawn: () => void;
 }
 
@@ -53,6 +64,7 @@ const sameRun = samePropsExcept<ProcessRunProps>({
   busy: () => true,
   lastIndex: (a, b) => holdsLive(a) === holdsLive(b),
   planSteps: (a, b) => a.planSteps?.done === b.planSteps?.done && a.planSteps?.total === b.planSteps?.total,
+  turnIndex: (a, b) => a.turnIndex === b.turnIndex,
   thinking: (a, b) =>
     a.row.entries.every(
       ({ index, entry }) => entry.type !== "thought" || a.thinking?.get(index) === b.thinking?.get(index),
@@ -68,6 +80,8 @@ export const ProcessRun = memo(function ProcessRun({
   busy,
   thinking,
   planSteps,
+  turnIndex,
+  offset = 0,
   onDiagramDrawn,
 }: ProcessRunProps) {
   const tx = useTx();
@@ -76,6 +90,7 @@ export const ProcessRun = memo(function ProcessRun({
   );
   const rawEntries = row.entries.map(({ entry }) => entry);
   const work = summarizeWork(rawEntries);
+  const usage = summarizeProcessEntries(rawEntries);
   const elapsed = runDuration(rawEntries);
   const { added, removed } = work;
   const working = busy && row.entries.some(({ index }) => index === lastIndex);
@@ -96,6 +111,48 @@ export const ProcessRun = memo(function ProcessRun({
       ? tx("Worked {duration}").replace("{duration}", formatDuration(elapsed))
       : null;
   const summaryLabel = durationLabel ? `${durationLabel} · ${parts.join(" · ")}` : parts.join(" · ");
+  const stat = (facet: TurnUsageTarget["facet"], calls: ToolEntryData[], label: string) => {
+    if (!calls.length) return null;
+    const failed = facet === "trace";
+    const details = calls.slice(0, 5).map((call) => {
+      const duration =
+        call.startedMs != null && call.endedMs != null
+          ? formatLatencyMs(Math.max(0, call.endedMs - call.startedMs))
+          : null;
+      const reason = call.status === "failed" ? call.output?.trim().slice(0, 160).split("\n")[0] : null;
+      return [call.title || call.kind, duration, reason].filter(Boolean).join(" · ");
+    });
+    if (calls.length > details.length) details.push(`+${calls.length - details.length}`);
+    const target: TurnUsageTarget | undefined =
+      turnIndex == null
+        ? undefined
+        : {
+            task: task.id,
+            turn: turnIndex,
+            facet,
+            focusEntry: failed ? offset + tools.find((t) => t.entry === calls[0])!.index : undefined,
+          };
+    return (
+      <span className={clsx(styles.processStat, failed && styles.processFailed)}>
+        <span aria-hidden>·</span>
+        {target ? (
+          <button
+            type="button"
+            {...tooltipAttrs(details.join("\n"), undefined, true)}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              void executeAction("agents.showUsage", target);
+            }}
+          >
+            {label}
+          </button>
+        ) : (
+          <span {...tooltipAttrs(details.join("\n"), undefined, true)}>{label}</span>
+        )}
+      </span>
+    );
+  };
   return (
     <Fold
       id={`run:${row.index}`}
@@ -114,6 +171,25 @@ export const ProcessRun = memo(function ProcessRun({
                 .replace("{total}", String(planSteps.total))}
             </span>
           )}
+          {usage.mcp.length > 0 &&
+            stat(
+              "mcp",
+              usage.mcp,
+              usage.servers.length > 1
+                ? formatMessage(tx("{count} MCP servers"), { count: usage.servers.length })
+                : `${usage.servers[0] ?? tx("MCP")} ×${usage.mcp.length}`,
+            )}
+          {usage.skills.length > 0 &&
+            stat(
+              "skills",
+              usage.skills,
+              usage.skillNames.length === 1
+                ? formatMessage(tx("Skill: {name}"), { name: usage.skillNames[0]! })
+                : formatMessage(tx("{count} skills"), { count: usage.skillNames.length }),
+            )}
+          {usage.memory.length > 0 && stat("memory", usage.memory, memoryLabel(usage.memory, tx))}
+          {usage.failed.length > 0 &&
+            stat("trace", usage.failed, formatMessage(tx("{name} failed"), { name: usage.failed.length }))}
           {added > 0 && <span className={styles.added}>+{added}</span>}
           {removed > 0 && <span className={styles.removed}>−{removed}</span>}
           {current && <span className={clsx(styles.processCurrent, styles.shimmer)}>{current}</span>}
@@ -123,7 +199,7 @@ export const ProcessRun = memo(function ProcessRun({
       <div className={styles.processBody}>
         {row.entries.map(({ index, entry }) =>
           entry.type === "tool" ? (
-            <ToolEntry key={index} task={task} entry={entry} />
+            <ToolEntry key={index} task={task} entry={entry} entryIndex={index} />
           ) : entry.type === "thought" ? (
             <ThoughtEntry
               key={index}

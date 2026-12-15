@@ -26,7 +26,7 @@ import {
 } from "@/editor/api";
 import { restoresVcsText, useDocMeta, type DocAttachmentTarget, type DocumentManager } from "./document";
 import { saveOnBlur } from "../saveOnBlur";
-import { editorHistoryKeymap } from "../cm/baseKeymap";
+import { editorHistoryBindings } from "../cm/baseKeymap";
 import { contributionExtensions, indentExtension } from "../cm/setup";
 
 class AttachedView implements DocAttachmentTarget {
@@ -186,11 +186,10 @@ export async function attachDocument(
       options.sharedHistory
         ? [
             keymap.of(
-              editorHistoryKeymap.map((binding) => {
-                if (binding.run === undo) return { ...binding, run: () => historyCommand(undo) };
-                if (binding.run === redo) return { ...binding, run: () => historyCommand(redo) };
-                return binding;
-              }),
+              editorHistoryBindings(
+                () => historyCommand(undo),
+                () => historyCommand(redo),
+              ),
             ),
             EditorView.domEventHandlers({
               beforeinput: (event) => {

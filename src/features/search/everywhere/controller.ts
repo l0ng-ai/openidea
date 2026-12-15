@@ -16,7 +16,12 @@ import type {
   SymbolMatch,
   WorkspaceSymbol,
 } from "@/platform/ipc";
-import type { SearchCategory, EndpointEntry, SettingsSearchEntry } from "@/workbench/contributions";
+import type {
+  DatabaseSearchObject,
+  SearchCategory,
+  EndpointEntry,
+  SettingsSearchEntry,
+} from "@/workbench/contributions";
 import { parseLocationQuery } from "../common/query";
 import { matchRoutes } from "./routes";
 import { passesFilter, type ResolvedFilter } from "./filters";
@@ -29,6 +34,7 @@ import {
   fileItem,
   folderItem,
   matchActions,
+  matchDatabaseObjects,
   matchOutsideFiles,
   matchSettings,
   mergeActionResults,
@@ -51,6 +57,7 @@ export interface SeDeps {
   findDirs?(query: string, limit: number): Promise<FileMatch[]>;
   /** Files outside the project index listed with its matches (Scratches). */
   outsideFiles?(): Promise<OutsideFile[]>;
+  databaseObjects?(): Promise<DatabaseSearchObject[]>;
   findSymbols(query: string, filter: SymbolFilter, limit: number): Promise<SymbolMatch[]>;
   /** Optional language-server symbols; rejects with `unavailable` when no server. */
   workspaceSymbols?(request: RequestId, query: string): Promise<WorkspaceSymbol[]>;
@@ -185,6 +192,7 @@ export class SeController {
       this.cancelSection(id);
       const prev = directoriesOnly || isCustomTab(id) ? undefined : this.sections.get(id);
       this.sections.set(id, {
+        stale: !!prev?.items.length,
         items: prev?.items ?? [],
         hasMore: prev?.hasMore ?? false,
         loading: true,
@@ -384,6 +392,14 @@ export class SeController {
         case "symbols":
           await this.startSymbols(id, gen, text, limit, req);
           break;
+        case "database": {
+          const skip = this.scopeFilter(req) || req.filter?.excludedLanguages?.includes("sql");
+          const objects = skip ? [] : await this.deps.databaseObjects?.();
+          if (!this.isLive(id, gen)) return;
+          const hits = matchDatabaseObjects(objects ?? [], text);
+          this.set(id, gen, hits.slice(0, limit), hits.length > limit, false);
+          break;
+        }
         case "endpoints":
           await this.startEndpoints(id, gen, text, limit, req);
           break;

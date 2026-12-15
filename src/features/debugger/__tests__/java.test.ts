@@ -7,6 +7,7 @@ let shortenCommandLine: string | null = null;
 let launchProjectRoot: string | undefined = "/p";
 let kotlinFiles = false;
 let debugAdapter = "java-debug";
+let serverProject: string | null = null;
 const files: Record<string, string> = {};
 let missingTools: string[] = [];
 vi.mock("@tauri-apps/api/core", async (original) => ({
@@ -67,6 +68,10 @@ vi.mock("@/platform/ipc", async (orig) => {
         invoked.push(["javaDebugServer", a]);
         return ok(41234);
       },
+      javaProjectName: (...a: unknown[]) => {
+        invoked.push(["javaProjectName", a]);
+        return ok(serverProject);
+      },
     },
   };
 });
@@ -95,6 +100,7 @@ describe("Java debugging (java-debug through jdtls)", () => {
     launchProjectRoot = "/p";
     kotlinFiles = false;
     debugAdapter = "java-debug";
+    serverProject = null;
   });
 
   it("launches Application configs with the resolved classpath on jdtls' debug server", async () => {
@@ -102,9 +108,10 @@ describe("Java debugging (java-debug through jdtls)", () => {
     expect(isJavaDebuggable({ ...app, kind: "maven" })).toBe(false);
     const l = await javaLaunchConfig(app, "/p");
     expect(invoked).toEqual([
-      ["javaResolveLaunch", ["api", false, true, "automatic", expect.any(Number), expect.anything()]],
+      ["javaResolveLaunch", ["api", false, true, "automatic", expect.any(Number), false, expect.anything()]],
       ["javaDebugAdapter", ["api"]],
       ["javaDebugServer", ["api"]],
+      ["javaProjectName", ["/p", "a.Main"]],
     ]);
     expect(l).toMatchObject({ adapter: "java-debug", request: "launch", cwd: "/p/api", args: [], env: { A: "1" } });
     expect(JSON.parse(l.extraJson!)).toMatchObject({
@@ -264,7 +271,7 @@ it.each(["sibling", "/outside/modules"])("debugs from %s with the main class mod
     const launch = await javaLaunchConfig({ ...app, module, cwd }, "/p");
     expect(invoked).toContainEqual([
       "javaResolveLaunch",
-      ["api", false, true, "automatic", expect.any(Number), expect.anything()],
+      ["api", false, true, "automatic", expect.any(Number), false, expect.anything()],
     ]);
     expect(invoked).toContainEqual(["javaDebugServer", ["api"]]);
     expect(launch.cwd).toBe(cwd.startsWith("/") ? cwd : `/p/${cwd}`);
@@ -274,6 +281,7 @@ it.each(["sibling", "/outside/modules"])("debugs from %s with the main class mod
 describe("naming the Java project jdtls imported", () => {
   beforeEach(() => {
     invoked.length = 0;
+    serverProject = null;
     for (const key of Object.keys(files)) delete files[key];
   });
 
@@ -314,6 +322,18 @@ describe("naming the Java project jdtls imported", () => {
     expect(JSON.parse(launch.extraJson!).projectName).toBe("api-module");
   });
 
+  it("names the project jdtls reports for the main class, whatever its POM says", async () => {
+    serverProject = "com.example-corona";
+    launchProjectRoot = "/p";
+    files["/p/pom.xml"] = "<project><groupId>com.example</groupId><artifactId>corona</artifactId></project>";
+    const launch = await javaLaunchConfig(app, "/p");
+    expect(invoked).toContainEqual(["javaProjectName", ["/p", "a.Main"]]);
+    expect(JSON.parse(launch.extraJson!).projectName).toBe("com.example-corona");
+    const attach = await javaAttachConfig({ name: "remote", module: "api", hostName: "remote", port: 5005 }, "/p");
+    expect(invoked).toContainEqual(["javaProjectName", ["/p/api", null]]);
+    expect(JSON.parse(attach.extraJson!).projectName).toBe("com.example-corona");
+  });
+
   it("falls back to the folder name when the project says nothing, including unresolved properties", async () => {
     expect(await javaProjectName("/p/api")).toBe("api");
     files["/p/pom.xml"] = "<project><artifactId>${revision}</artifactId></project>";
@@ -348,6 +368,8 @@ describe("the debugger for a build tool's JVMs", () => {
       expect(await jvmAttachDebuggerReady("app", "/p", retry)).toBe(false);
       kotlinFiles = false;
       expect(await jvmAttachDebuggerReady("app", "/p", retry)).toBe(true);
+      // An Android app needs it without Kotlin sources too.
+      expect(await jvmAttachDebuggerReady("", "/p", retry, "Android needs it")).toBe(false);
       expect(retry).not.toHaveBeenCalled();
     } finally {
       kotlinFiles = false;

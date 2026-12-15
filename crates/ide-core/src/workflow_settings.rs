@@ -205,6 +205,8 @@ pub struct GitSettings {
     /// label is plain text and a click on it places the caret as past the line end.
     pub inline_blame_clickable: bool,
     pub show_branch_in_project_view: bool,
+    /// Also show incoming/outgoing commit counts and the working-tree marker beside the branch.
+    pub show_sync_details_in_project_view: bool,
     /// Branch operations from the branches popup act on every repository of the project.
     pub sync_branch_operations: bool,
     /// Path to the git executable; empty = auto-detect.
@@ -261,6 +263,7 @@ impl Default for GitSettings {
             inline_blame: false,
             inline_blame_clickable: true,
             show_branch_in_project_view: true,
+            show_sync_details_in_project_view: false,
             sync_branch_operations: true,
             executable: String::new(),
             clone_submodules: true,
@@ -534,8 +537,7 @@ pub struct BuildSettings {
 
 impl Default for BuildSettings {
     fn default() -> Self {
-        // Builds open the tool window without taking focus.
-        Self { open_tool_window: "always".into(), focus_tool_window: "never".into(), xcode_index_build: true }
+        Self { open_tool_window: "onError".into(), focus_tool_window: "never".into(), xcode_index_build: true }
     }
 }
 
@@ -854,6 +856,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn build_window_defaults_to_errors_and_keeps_saved_preferences() {
+        let old: BuildSettings = serde_json::from_str(r#"{"xcodeIndexBuild":false}"#).unwrap();
+        assert_eq!(old.open_tool_window, "onError");
+        assert_eq!(old.focus_tool_window, "never");
+        assert!(!old.xcode_index_build);
+        for when in ["always", "never", "onError"] {
+            let saved: BuildSettings = serde_json::from_value(serde_json::json!({"openToolWindow": when})).unwrap();
+            assert_eq!(saved.open_tool_window, when);
+        }
+    }
+
+    #[test]
     fn keep_ssh_tab_name_defaults_off_and_round_trips() {
         let old: TerminalSettings = serde_json::from_str(r#"{"appTitleAsTabName":"always"}"#).unwrap();
         let on: TerminalSettings = serde_json::from_str(r#"{"keepSshTabName":true}"#).unwrap();
@@ -893,6 +907,14 @@ mod tests {
         let off: GitSettings = serde_json::from_str(r#"{"showBranchInProjectView":false}"#).unwrap();
         assert!(missing.show_branch_in_project_view);
         assert!(!off.show_branch_in_project_view);
+    }
+
+    #[test]
+    fn project_view_sync_details_default_off_and_can_be_enabled() {
+        let missing: GitSettings = serde_json::from_str("{}").unwrap();
+        let on: GitSettings = serde_json::from_str(r#"{"showSyncDetailsInProjectView":true}"#).unwrap();
+        assert!(!missing.show_sync_details_in_project_view);
+        assert!(on.show_sync_details_in_project_view);
     }
 
     #[test]

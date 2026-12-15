@@ -9,6 +9,7 @@ pub use crate::editor_settings::*;
 pub use crate::inspection_settings::*;
 pub use crate::proxy_settings::{ProxyKind, ProxyMode, ProxySettings};
 pub use crate::remote_settings::*;
+pub use crate::web_server_settings::*;
 pub use crate::workflow_settings::*;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -84,6 +85,10 @@ pub struct Settings {
     pub database: DatabaseSettings,
     /// Settings › Settings Sync (global only, never synced itself).
     pub settings_sync: SettingsSyncSettings,
+    /// Tools › Mobile Pairing: the relay servers phones pair through.
+    pub mobile: MobileSettings,
+    /// Settings › Tools › Web Server (global only): the web IDE server's sign-in and listener.
+    pub web_server: WebServerSettings,
     /// Plugin settings (`[contributes.settings]`): plugin id → its values by key.
     #[specta(type = BTreeMap<String, BTreeMap<String, specta_typescript::Unknown>>)]
     pub plugins: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
@@ -196,6 +201,10 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentSwarmSettings)]
     pub swarm: AgentSwarmSettings,
+    /// Agent execution observability, dead-weight thresholds, and opt-in OTLP export (`[agents.observability]`).
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentObservabilitySettings)]
+    pub observability: AgentObservabilitySettings,
 }
 
 impl Default for AgentSettings {
@@ -236,7 +245,60 @@ impl Default for AgentSettings {
             plugins: AgentPluginSettings::default(),
             automations: AgentAutomationSettings::default(),
             swarm: AgentSwarmSettings::default(),
+            observability: AgentObservabilitySettings::default(),
         }
+    }
+}
+
+/// Returns `true` when an HTTP header name looks like it carries credentials or secrets and must
+/// not be persisted in plaintext settings files.
+/// Keep in sync with `isSensitiveOtlpHeader` in `src/features/settings/model/schema.ts`.
+pub fn is_sensitive_otlp_header(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "authorization" | "proxy-authorization" | "cookie" | "set-cookie")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("api-key")
+        || lower.contains("apikey")
+        || lower.contains("credential")
+}
+
+fn non_secret_otlp_headers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    let raw = Option::<BTreeMap<String, String>>::deserialize(d)?.unwrap_or_default();
+    Ok(raw
+        .into_iter()
+        .filter(|(k, _)| {
+            let trimmed = k.trim();
+            !trimmed.is_empty() && !is_sensitive_otlp_header(trimmed)
+        })
+        .collect())
+}
+
+/// Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
+/// and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
+/// Always read from user/global settings (`~/.config/openidea/settings.toml`); project-scoped
+/// `.openidea/settings.toml` overrides are ignored so repositories cannot redirect trace export.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentObservabilitySettings {
+    /// Persist compact local per-task summaries for cross-task workspace analytics.
+    pub enabled: bool,
+    /// Minimum attached sessions with 0 invocations before an asset appears in the Dead-Weight Report.
+    pub dead_weight_min_sessions: u32,
+    /// Opt-in OTLP/HTTP JSON traces endpoint (e.g. `http://127.0.0.1:4318/v1/traces`); empty = local only.
+    pub otlp_endpoint: String,
+    /// Optional non-secret HTTP headers sent with OTLP trace export requests. Secret-bearing header
+    /// names (`Authorization`, `Cookie`, `*token*`, `*secret*`, `*api-key*`, etc.) are stripped on
+    /// load and refused if passed to `push_otlp_traces`.
+    #[serde(deserialize_with = "non_secret_otlp_headers")]
+    #[specta(type = BTreeMap<String, String>)]
+    pub otlp_headers: BTreeMap<String, String>,
+}
+
+impl Default for AgentObservabilitySettings {
+    fn default() -> Self {
+        Self { enabled: true, dead_weight_min_sessions: 3, otlp_endpoint: String::new(), otlp_headers: BTreeMap::new() }
     }
 }
 
@@ -780,6 +842,23 @@ pub struct ToolDownloadSettings {
     pub vue_language_server_version: String,
 }
 
+/// Tools › Mobile Pairing: how phones pair with this machine (`[mobile]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MobileSettings {
+    /// The relay URLs pairing tries, separated by commas or whitespace
+    /// (`https://relay.example:3340`); defaults to the built-in relay. For a self-hosted
+    /// relay, to cut latency or when the built-in one is unreachable. Takes effect on restart.
+    pub relay_urls: String,
+}
+
+impl Default for MobileSettings {
+    fn default() -> Self {
+        // Must match ide_pair::OPENIDEA_RELAY: ide-core does not depend on ide-pair.
+        Self { relay_urls: "https://122.51.164.233".to_string() }
+    }
+}
+
 /// The store Settings Sync keeps the settings repository in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -967,6 +1046,9 @@ pub struct Toolchain {
     pub c_compiler: String,
     pub cxx_compiler: String,
     pub debugger: String,
+    /// A script (`.sh`, or `.bat` / `.cmd` on Windows) run before the toolchain's tools; the
+    /// variables it sets reach CMake, the build, and the programs it runs. Empty = none.
+    pub environment_file: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1089,6 +1171,8 @@ impl Default for Settings {
             file_colors: FileColorSettings::default(),
             database: DatabaseSettings::default(),
             settings_sync: SettingsSyncSettings::default(),
+            mobile: MobileSettings::default(),
+            web_server: WebServerSettings::default(),
             plugins: BTreeMap::new(),
         }
     }
@@ -1349,6 +1433,10 @@ pub struct AppearanceSettings {
     pub compact_mode: bool,
     /// IDEA "Use smaller indents in trees": tool window trees indent less per level.
     pub small_tree_indents: bool,
+    /// Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling.
+    pub tree_sticky_scroll: bool,
+    /// Most folders the sticky stack holds (1-20).
+    pub tree_sticky_scroll_max_rows: u8,
     /// Linux: WebKit animates each mouse wheel step
     pub smooth_scrolling: bool,
     pub full_path_in_title: bool,
@@ -1508,6 +1596,8 @@ impl Default for AppearanceSettings {
             different_tool_window_background: false,
             compact_mode: false,
             small_tree_indents: false,
+            tree_sticky_scroll: false,
+            tree_sticky_scroll_max_rows: 5,
             smooth_scrolling: true,
             full_path_in_title: false,
             project_tabs_fit_names: false,
@@ -1610,6 +1700,8 @@ pub struct EditorSettings {
     pub inline_completion: InlineCompletionSettings,
     /// Gutter icon groups turned off (`run`, `breakpoints`, `bookmarks`, `vcs`, `blame`).
     pub gutter_icons_disabled: Vec<String>,
+    /// Opt-in gutter icon groups (off by default, `lambda`) turned on.
+    pub gutter_icons_enabled: Vec<String>,
     pub show_gutter_icons: bool,
     pub code_style: CodeStyleSettings,
     pub encodings: EncodingSettings,
@@ -1666,6 +1758,7 @@ impl Default for EditorSettings {
             inlay: InlayHintsSettings::default(),
             inline_completion: InlineCompletionSettings::default(),
             gutter_icons_disabled: Vec::new(),
+            gutter_icons_enabled: Vec::new(),
             show_gutter_icons: true,
             code_style: CodeStyleSettings::default(),
             encodings: EncodingSettings::default(),
@@ -1790,6 +1883,8 @@ pub struct LanguagesSettings {
     pub swift: SwiftSettings,
     pub android: AndroidSettings,
     pub unity: UnitySettings,
+    /// Build Tools › sbt.
+    pub sbt: SbtSettings,
 }
 
 impl Default for LanguagesSettings {
@@ -1826,6 +1921,7 @@ impl Default for LanguagesSettings {
             swift: SwiftSettings::default(),
             android: AndroidSettings::default(),
             unity: UnitySettings::default(),
+            sbt: SbtSettings::default(),
         }
     }
 }
@@ -1845,6 +1941,8 @@ pub struct ArduinoSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MarkdownSettings {
+    /// Initial layout mode when opening or restoring a Markdown tab (`remember` uses the last chosen mode).
+    pub default_view_mode: MarkdownDefaultViewMode,
     pub preview_layout: MarkdownPreviewLayout,
     /// Preview (and notebook Markdown cell) font size in px; unset follows the editor font size.
     pub preview_font_size: Option<u32>,
@@ -1863,6 +1961,7 @@ pub struct MarkdownSettings {
 impl Default for MarkdownSettings {
     fn default() -> Self {
         Self {
+            default_view_mode: MarkdownDefaultViewMode::default(),
             preview_layout: MarkdownPreviewLayout::default(),
             preview_font_size: None,
             soft_line_breaks: MarkdownSoftLineBreaks::default(),
@@ -1871,6 +1970,22 @@ impl Default for MarkdownSettings {
             command_directory: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkdownDefaultViewMode {
+    /// Remember the last layout mode chosen in a Markdown tab.
+    #[default]
+    Remember,
+    /// Always open Markdown tabs in Editor Only mode.
+    Editor,
+    /// Always open Markdown tabs in Live Preview mode (MDX falls back to Editor and Preview).
+    Live,
+    /// Always open Markdown tabs in Editor and Preview mode.
+    Split,
+    /// Always open Markdown tabs in Preview Only mode.
+    Preview,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -2080,6 +2195,25 @@ pub struct PhpSettings {
     /// `phpstan.neon.dist` or `phpstan.dist.neon` PHPStan finds in the project root. Absolute,
     /// `~/`, or relative to the project.
     pub phpstan_config: String,
+    /// Laravel Pint configuration file for Reformat Code; empty = the `pint.json` beside the
+    /// `vendor` folder of `vendor/bin/pint`. Absolute, `~/`, or relative to the project.
+    pub pint_config: String,
+    /// What Reformat Code formats PHP files with.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = PhpFormatterChoice)]
+    pub formatter: PhpFormatterChoice,
+}
+
+/// The formatter of PHP files. `Auto`: PHP-CS-Fixer when the project has its configuration, else
+/// Laravel Pint when it has `pint.json`, else the language server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PhpFormatterChoice {
+    #[default]
+    Auto,
+    PhpCsFixer,
+    Pint,
+    LanguageServer,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -2296,6 +2430,18 @@ pub enum GradleDistribution {
     #[default]
     Wrapper,
     Local,
+}
+
+/// Build Tools › sbt.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SbtSettings {
+    /// Linked build directories; absent preserves automatic discovery, empty unlinks all builds.
+    /// Inside the opened project a folder is project-relative with forward slashes; outside it,
+    /// the canonical absolute path.
+    pub linked_projects: Option<Vec<String>>,
+    /// sbt home (or its `sbt` executable); empty = the build's `sbt` script, else `sbt` on `PATH`.
+    pub home: String,
 }
 
 /// Build Tools › Maven.
@@ -2703,6 +2849,36 @@ mod tests {
     }
 
     #[test]
+    fn php_formatter_choice_defaults_to_auto_and_an_unknown_one_keeps_the_other_php_settings() {
+        let old: Settings =
+            serde_json::from_str(r#"{"languages":{"php":{"phpstanConfig":"build/phpstan.neon"}}}"#).unwrap();
+        assert_eq!(old.languages.php.formatter, PhpFormatterChoice::Auto);
+        assert_eq!(old.languages.php.pint_config, "");
+        let pint: Settings =
+            serde_json::from_str(r#"{"languages":{"php":{"formatter":"pint","pintConfig":"build/pint.json"}}}"#)
+                .unwrap();
+        assert_eq!(pint.languages.php.formatter, PhpFormatterChoice::Pint);
+        assert_eq!(pint.languages.php.pint_config, "build/pint.json");
+        assert_eq!(serde_json::to_value(&pint).unwrap()["languages"]["php"]["pintConfig"], "build/pint.json");
+        let unknown: Settings = serde_json::from_str(
+            r#"{"languages":{"php":{"formatter":"tidy","pintConfig":"pint.json","phpstanConfig":"phpstan.neon"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(unknown.languages.php.formatter, PhpFormatterChoice::Auto);
+        assert_eq!(unknown.languages.php.pint_config, "pint.json");
+        assert_eq!(unknown.languages.php.phpstan_config, "phpstan.neon");
+        for (choice, name) in [
+            (PhpFormatterChoice::Auto, "auto"),
+            (PhpFormatterChoice::PhpCsFixer, "phpCsFixer"),
+            (PhpFormatterChoice::Pint, "pint"),
+            (PhpFormatterChoice::LanguageServer, "languageServer"),
+        ] {
+            assert_eq!(serde_json::to_value(choice).unwrap(), name);
+            assert_eq!(serde_json::from_value::<PhpFormatterChoice>(name.into()).unwrap(), choice);
+        }
+    }
+
+    #[test]
     fn ruff_safe_fixes_on_save_default_off_and_round_trip() {
         let old: Settings = serde_json::from_str(r#"{"languages":{"ruff":{"runOnSave":true}}}"#).unwrap();
         assert!(old.languages.ruff.run_on_save);
@@ -2795,16 +2971,20 @@ mod tests {
     #[test]
     fn markdown_preview_layout_defaults_and_round_trips() {
         let old: Settings = serde_json::from_str(r#"{"languages":{"markdown":{"previewFontSize":16}}}"#).unwrap();
+        assert_eq!(old.languages.markdown.default_view_mode, MarkdownDefaultViewMode::Remember);
         assert_eq!(old.languages.markdown.preview_layout, MarkdownPreviewLayout::SideBySide);
         assert_eq!(old.languages.markdown.preview_font_size, Some(16));
         assert_eq!(old.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Standard);
 
-        let stacked: Settings =
-            serde_json::from_str(r#"{"languages":{"markdown":{"previewLayout":"stacked","softLineBreaks":"break"}}}"#)
-                .unwrap();
+        let stacked: Settings = serde_json::from_str(
+            r#"{"languages":{"markdown":{"defaultViewMode":"preview","previewLayout":"stacked","softLineBreaks":"break"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(stacked.languages.markdown.default_view_mode, MarkdownDefaultViewMode::Preview);
         assert_eq!(stacked.languages.markdown.preview_layout, MarkdownPreviewLayout::Stacked);
         assert_eq!(stacked.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Break);
         let saved = serde_json::to_value(&stacked).unwrap();
+        assert_eq!(saved["languages"]["markdown"]["defaultViewMode"], "preview");
         assert_eq!(saved["languages"]["markdown"]["previewLayout"], "stacked");
         assert_eq!(saved["languages"]["markdown"]["softLineBreaks"], "break");
         assert_eq!(serde_json::from_value::<Settings>(saved).unwrap().languages.markdown, stacked.languages.markdown);
@@ -3012,6 +3192,19 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
         assert_eq!(old.appearance.ide_antialiasing, expected);
         assert_eq!(old.appearance.editor_antialiasing, expected);
+    }
+
+    #[test]
+    fn tree_sticky_scroll_defaults_off_and_loads_from_old_settings() {
+        let defaults = AppearanceSettings::default();
+        assert!(!defaults.tree_sticky_scroll);
+        assert_eq!(defaults.tree_sticky_scroll_max_rows, 5);
+        let old: Settings = serde_json::from_str(r#"{"appearance":{"smallTreeIndents":true}}"#).unwrap();
+        assert!(!old.appearance.tree_sticky_scroll);
+        assert_eq!(old.appearance.tree_sticky_scroll_max_rows, 5);
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["appearance"]["treeStickyScroll"], false);
+        assert_eq!(json["appearance"]["treeStickyScrollMaxRows"], 5);
     }
 
     #[test]
@@ -3438,6 +3631,32 @@ mod gradle_settings_tests {
 }
 
 #[cfg(test)]
+mod sbt_settings_tests {
+    use super::*;
+
+    #[test]
+    fn absent_and_explicitly_empty_sbt_links_remain_distinct() {
+        let automatic: SbtSettings = serde_json::from_str("{}").unwrap();
+        let unlinked: SbtSettings = serde_json::from_str(r#"{"linkedProjects":[]}"#).unwrap();
+        assert_eq!(automatic.linked_projects, None);
+        assert_eq!(unlinked.linked_projects, Some(vec![]));
+        let restored: SbtSettings = serde_json::from_str(&serde_json::to_string(&unlinked).unwrap()).unwrap();
+        assert_eq!(restored.linked_projects, Some(vec![]));
+    }
+
+    #[test]
+    fn sbt_links_survive_a_settings_round_trip() {
+        let mut settings = Settings::default();
+        settings.languages.sbt.linked_projects = Some(vec!["backend".into(), "../shared".into()]);
+        let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.languages.sbt.linked_projects, Some(vec!["backend".into(), "../shared".into()]));
+        assert!(serde_json::to_string(&Settings::default()).unwrap().contains("\"sbt\""));
+        let home: SbtSettings = serde_json::from_str(r#"{"home":"/opt/sbt"}"#).unwrap();
+        assert_eq!(home.home, "/opt/sbt");
+    }
+}
+
+#[cfg(test)]
 mod go_module_tests {
     use super::*;
     #[test]
@@ -3450,5 +3669,23 @@ mod go_module_tests {
                 .unwrap();
         assert!(!configured.modules.auto_vendor);
         assert_eq!(configured.modules.env["GOPRIVATE"], "example.com/private");
+    }
+}
+
+#[cfg(test)]
+mod observability_settings_tests {
+    use super::*;
+
+    #[test]
+    fn otlp_headers_strip_secret_bearing_header_names() {
+        let parsed: AgentObservabilitySettings = serde_json::from_str(
+            r#"{"otlpHeaders":{"Authorization":"Bearer secret","X-Api-Key":"k","Cookie":"c","X-Tenant":"acme"}}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.otlp_headers.len(), 1);
+        assert_eq!(parsed.otlp_headers.get("X-Tenant").map(String::as_str), Some("acme"));
+        assert!(is_sensitive_otlp_header("Authorization"));
+        assert!(is_sensitive_otlp_header("x-auth-token"));
+        assert!(!is_sensitive_otlp_header("X-Tenant"));
     }
 }

@@ -127,6 +127,10 @@ pub struct GradleProject {
     #[serde(default)]
     #[specta(optional)]
     pub test_tasks: Option<Vec<GradleTestTask>>,
+    /// Whether the last sync reported an Android plugin in the project.
+    #[serde(default)]
+    #[specta(optional)]
+    pub android: bool,
 }
 
 /// A `Test` task and the source folders of the source sets whose test classes it runs.
@@ -327,7 +331,7 @@ static BUILD_DIRS: Mutex<Option<BuildDirsCache>> = Mutex::new(None);
 /// Walks for builds now; the result also refreshes [`cached_build_dirs`].
 fn build_dirs(root: &Path) -> Vec<PathBuf> {
     let markers: Vec<_> = SETTINGS_FILES.iter().chain(BUILD_FILES).copied().collect();
-    let dirs = ide_core::project_roots::discover(root, &markers);
+    let dirs = ide_core::project_roots::discover_jvm(root, &markers, |_| false);
     let now = Instant::now();
     let mut guard = BUILD_DIRS.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
@@ -360,7 +364,7 @@ fn wrapper(dir: &Path) -> String {
     if cfg!(windows) { "gradle.bat".into() } else { "gradle".into() }
 }
 
-fn rel(root: &Path, p: &Path) -> String {
+pub(crate) fn rel(root: &Path, p: &Path) -> String {
     p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/")
 }
 
@@ -428,6 +432,7 @@ fn project_at(root: &Path, path: String, name: String, pdir: &Path) -> GradlePro
         resolvable_configurations: None,
         build: None,
         test_tasks: None,
+        android: false,
     }
 }
 
@@ -550,6 +555,29 @@ pub enum ReportedRoot {
     Hidden,
 }
 
+fn reported_project(root: &Path, p: &ReportedProject, name: String) -> GradleProject {
+    let mut project = project_at(root, p.path.clone(), name, Path::new(&p.dir));
+    // buildSrc is built before the build, never addressable as `:buildSrc:<task>`.
+    if p.build.as_deref().is_some_and(|b| b.ends_with(":buildSrc")) {
+        project.tasks.clear();
+    }
+    project.resolvable_configurations = p.resolvable_configurations.clone();
+    project.build = p.build.clone();
+    project.test_tasks = Some(test_tasks(root, p));
+    project
+}
+
+/// Adds the projects of `kept`, from before a failed sync, that the build scripts do not show
+/// (a computed `include`).
+pub(crate) fn restore_projects(root: &Path, model: &mut GradleModel, kept: &[ReportedProject]) {
+    for p in kept {
+        if !model.projects.iter().any(|project| project.path == p.path) {
+            let name = p.path.rsplit(':').next().unwrap_or_default().to_owned();
+            model.projects.push(reported_project(root, p, name));
+        }
+    }
+}
+
 /// Replaces the statically read projects with the ones Gradle reported (root first):
 /// settings scripts may compute their projects, which no static reading sees.
 pub fn merge_reported_projects(root: &Path, model: &mut GradleModel, reported: &[ReportedProject]) {
@@ -564,15 +592,7 @@ pub fn merge_reported_projects(root: &Path, model: &mut GradleModel, reported: &
                 ":" => root_name.clone().unwrap_or_default(),
                 path => path.rsplit(':').next().unwrap_or_default().to_owned(),
             };
-            let mut project = project_at(root, p.path.clone(), name, Path::new(&p.dir));
-            // buildSrc is built before the build, never addressable as `:buildSrc:<task>`.
-            if p.build.as_deref().is_some_and(|b| b.ends_with(":buildSrc")) {
-                project.tasks.clear();
-            }
-            project.resolvable_configurations = p.resolvable_configurations.clone();
-            project.build = p.build.clone();
-            project.test_tasks = Some(test_tasks(root, p));
-            project
+            reported_project(root, p, name)
         })
         .collect();
     // Each build reports its projects when it is evaluated (nested builds first).
@@ -713,7 +733,21 @@ fn linked_dirs_from(
 }
 
 pub fn load_linked(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<GradleModel> {
-    linked_dirs(root, settings).iter().filter_map(|dir| load_build(root, Path::new(dir))).collect()
+    load_linked_skipping(root, settings, |_| false)
+}
+
+/// Keep the directory cache independent of settings. Check discovered paths
+/// before reading scripts, leaving explicit links alone.
+pub fn load_linked_skipping(
+    root: &Path,
+    settings: &ide_core::settings::GradleSettings,
+    skip_dir: impl Fn(&Path) -> bool,
+) -> Vec<GradleModel> {
+    linked_dirs(root, settings)
+        .iter()
+        .filter(|dir| settings.linked_projects.is_some() || dir.is_empty() || !skip_dir(&root.join(dir)))
+        .filter_map(|dir| load_build(root, Path::new(dir)))
+        .collect()
 }
 
 /// A build's task paths are local to it, so sync caches must be local to its identity too.

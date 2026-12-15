@@ -1074,14 +1074,35 @@ export function compareNearest(a: Completion, b: Completion): number {
  * `sortText` ranks a function's keyword arguments and excludes library names to their own buckets,
  * so that rank stays the first key: a name the server pushed back never overtakes a declared one.
  */
+/**
+ * How closely `label` matches `typed` (lower is better): exact matches and prefixes come before
+ * middle-of-identifier fuzzy matches, so typing `if` ranks keyword `if` above `baseUserInfoService`.
+ */
+function matchTier(label: string, typed: string, ranges: readonly number[]): number {
+  if (!typed) return 0;
+  if (label === typed) return 0;
+  const lowerLabel = label.toLowerCase();
+  const lowerTyped = typed.toLowerCase();
+  if (lowerLabel === lowerTyped) return 1;
+  if (label.startsWith(typed)) return 2;
+  if (lowerLabel.startsWith(lowerTyped)) return 3;
+  if (ranges[0] === 0) return 4;
+  if (ranges.length === 2 && ranges[1]! - ranges[0]! === typed.length) return 5;
+  return 6;
+}
+
 export function sortByNearest(result: CompletionResult, typed: string): CompletionResult {
   if (result.filter === false) return result;
   const matched = new Map<Completion, readonly number[]>();
+  const tiers = new Map<Completion, number>();
   for (const o of result.options) {
     const m = matchRanges(o.label, typed);
-    if (m) matched.set(o, o.displayLabel ? [] : m);
+    if (m) {
+      matched.set(o, o.displayLabel ? [] : m);
+      tiers.set(o, matchTier(o.label, typed, m));
+    }
   }
-  const options = [...matched.keys()].sort(compareNearest);
+  const options = [...matched.keys()].sort((a, b) => tiers.get(a)! - tiers.get(b)! || compareNearest(a, b));
   const { validFor } = result;
   return {
     from: result.from,

@@ -3,6 +3,10 @@
  * `<Action>()`, and imported IDEA keymaps.
  */
 export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
+  EditSource: "view.jumpToSource",
+  ProjectViewEditSource: "project.open",
+  "XDebugger.JumpToSource": "debug.jumpToSource",
+  "Diff.OpenInEditor": "diff.jumpToSource",
   PopupHector: "editor.highlightingLevel",
   GotoDeclaration: "navigate.declaration",
   GotoImplementation: "navigate.implementation",
@@ -29,6 +33,8 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   MethodUp: "navigate.previousMethod",
   CallHierarchy: "navigate.callHierarchy",
   TypeHierarchy: "navigate.typeHierarchy",
+  MethodHierarchy: "navigate.methodHierarchy",
+  ByteCodeViewer: "view.showBytecode",
   ToggleBookmark: "navigate.toggleBookmark",
   ShowBookmarks: "navigate.showBookmarks",
   SelectIn: "navigate.selectIn",
@@ -237,6 +243,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   "ChangesView.UnshelveSilently": "vcs.unshelveSilently",
   ShowUmlDiagram: "db.showDiagram",
   ShowUmlDiagramPopup: "db.showDiagramPopup",
+  "Vcs.CopyRevisionNumberAction": "vcs.log.copyRevision",
   "Vcs.CopyCommitSubjectAction": "vcs.log.copyCommitSubject",
   "Vcs.Log.MaximizeCommitMessage": "vcs.log.maximizeCommitMessage",
   "Vcs.Log.Refresh": "vcs.log.refresh",

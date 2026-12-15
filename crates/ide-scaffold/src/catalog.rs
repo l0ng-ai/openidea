@@ -1,8 +1,9 @@
 //! The built-in generators: `generators/<id>.toml`, embedded at build time.
 
 use crate::model::{ChoiceOption, Def, Field, FieldDef, FieldKind, FieldKindDef, GeneratorInfo, OptionDef, When};
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 macro_rules! generators {
     ($($id:literal),* $(,)?) => {
@@ -80,20 +81,256 @@ pub(crate) fn parse(id: &str, source: &str) -> Result<Def, String> {
     Ok(def)
 }
 
-pub(crate) fn defs() -> &'static [Def] {
-    static DEFS: OnceLock<Vec<Def>> = OnceLock::new();
+pub(crate) fn defs() -> &'static [Arc<Def>] {
+    static DEFS: OnceLock<Vec<Arc<Def>>> = OnceLock::new();
     DEFS.get_or_init(|| {
         SOURCES
             .iter()
             .filter_map(|(id, source)| {
-                parse(id, source).inspect_err(|e| tracing::error!("skipping generator: {e}")).ok()
+                parse(id, source).inspect_err(|e| tracing::error!("skipping generator: {e}")).ok().map(Arc::new)
             })
             .collect()
     })
 }
 
-pub(crate) fn def(id: &str) -> Option<&'static Def> {
-    defs().iter().find(|d| d.id == id)
+struct PluginEntry {
+    seq: u64,
+    plugin_id: String,
+    def: Arc<Def>,
+}
+
+fn plugin_entries() -> &'static RwLock<Vec<PluginEntry>> {
+    static ENTRIES: OnceLock<RwLock<Vec<PluginEntry>>> = OnceLock::new();
+    ENTRIES.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+/// Authorization policy enforced before running plugin-contributed project generators
+/// or fetching their `[[remote-fields]]`. Without a policy installed by the plugin host,
+/// plugin generators cannot execute programs or perform network requests.
+pub trait PluginPolicy: Send + Sync {
+    /// Verifies `process:<program>` for `plugin_id` and returns the pinned executable path.
+    fn resolve_program(&self, plugin_id: &str, program: &str) -> Result<std::path::PathBuf, String>;
+    /// Returns whether `plugin_id` holds a `net:<host>` grant covering `host`.
+    fn allow_net(&self, plugin_id: &str, host: &str) -> bool;
+}
+
+fn policy_slot() -> &'static RwLock<Option<Arc<dyn PluginPolicy>>> {
+    static POLICY: OnceLock<RwLock<Option<Arc<dyn PluginPolicy>>>> = OnceLock::new();
+    POLICY.get_or_init(|| RwLock::new(None))
+}
+
+/// Installs the host's authorization policy for plugin project generators.
+///
+/// Stored in a process-global slot intended to be set once by the IDE host;
+/// calling it again replaces the previous policy.
+pub fn set_plugin_policy(policy: Arc<dyn PluginPolicy>) {
+    if let Ok(mut guard) = policy_slot().write() {
+        *guard = Some(policy);
+    }
+}
+
+pub(crate) fn plugin_policy() -> Option<Arc<dyn PluginPolicy>> {
+    policy_slot().read().ok()?.clone()
+}
+
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// A validated project generator contributed by a plugin (`[[contributes.projectGenerators]]`).
+#[derive(Debug)]
+pub struct ParsedGenerator {
+    def: Def,
+    programs: Vec<String>,
+    remote_hosts: Vec<String>,
+}
+
+impl ParsedGenerator {
+    pub fn id(&self) -> &str {
+        &self.def.id
+    }
+
+    pub fn icon(&self) -> &str {
+        &self.def.icon
+    }
+
+    /// Attaches a sanitized inline SVG icon read from the plugin package.
+    pub fn set_icon_svg(&mut self, svg: String) {
+        self.def.icon_svg = Some(svg);
+    }
+
+    /// Literal program names referenced by `requires`, `steps`, and `after`
+    /// (used by the plugin host to derive `process:<program>` capabilities).
+    pub fn programs(&self) -> &[String] {
+        &self.programs
+    }
+
+    /// Validated HTTPS hosts referenced by `[[remote-fields]]` (used to derive `net:<host>` capabilities).
+    pub fn remote_hosts(&self) -> &[String] {
+        &self.remote_hosts
+    }
+}
+
+pub(crate) fn is_safe_rel_path(rel: &str) -> bool {
+    if rel.is_empty() || rel.contains('\\') {
+        return false;
+    }
+    // Reject Windows drive prefixes (e.g. `C:foo`, `D:/bar`) even on Unix.
+    if rel.as_bytes().get(1) == Some(&b':') && rel.as_bytes()[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let mut has_component = false;
+    for c in std::path::Path::new(rel).components() {
+        match c {
+            std::path::Component::Normal(_) => has_component = true,
+            _ => return false,
+        }
+    }
+    has_component
+}
+
+fn validate_remote_host(host: &str) -> Option<String> {
+    let valid = !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    valid.then(|| host.to_ascii_lowercase())
+}
+
+fn validate_plugin_program(gen_id: &str, section: &str, raw: &str) -> Result<String, String> {
+    let p = raw.trim();
+    if p.is_empty() {
+        return Err(format!("generator {gen_id:?}: empty program in `{section}`"));
+    }
+    if p.contains("{{") || p.contains("}}") {
+        return Err(format!(
+            "generator {gen_id:?}: templated program {p:?} in `{section}` is not allowed for plugin generators"
+        ));
+    }
+    if p.contains(char::is_whitespace) {
+        return Err(format!("generator {gen_id:?}: program {p:?} in `{section}` must be a single executable name"));
+    }
+    Ok(p.to_owned())
+}
+
+/// Parses and validates a plugin-contributed generator TOML (same schema as `generators/<id>.toml`).
+pub fn parse_plugin_generator(source: &str) -> Result<ParsedGenerator, String> {
+    let def: Def = toml::from_str(source).map_err(|e| format!("invalid project generator TOML: {e}"))?;
+    if def.id.trim().is_empty()
+        || def.id == "xcode"
+        || !def.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(format!(
+            "invalid generator id {:?}: expected lowercase ASCII, digits, `-` or `_` (not `xcode`)",
+            def.id
+        ));
+    }
+    if SOURCES.iter().any(|(builtin_id, _)| *builtin_id == def.id) {
+        return Err(format!("generator id {:?} conflicts with a built-in project generator", def.id));
+    }
+    if def.name.trim().is_empty() {
+        return Err(format!("generator {:?} has an empty name", def.id));
+    }
+    if def.group.trim().is_empty() {
+        return Err(format!("generator {:?} has an empty group", def.id));
+    }
+    if def.service.is_some() {
+        return Err(format!(
+            "generator {:?}: `[service]` is not supported for plugin generators; use `[[remote-fields]]` and `[[steps]]`",
+            def.id
+        ));
+    }
+    for f in &def.files {
+        if !is_safe_rel_path(&f.path) {
+            return Err(format!("generator {:?}: invalid file path {:?}", def.id, f.path));
+        }
+    }
+
+    let mut programs = BTreeSet::new();
+    for r in &def.requires {
+        programs.insert(validate_plugin_program(&def.id, "requires", &r.program)?);
+    }
+    for (section, steps) in [("steps", &def.steps), ("after", &def.after)] {
+        for s in steps {
+            if s.package.is_some() {
+                for runner in ["npx", "pnpm", "bunx"] {
+                    programs.insert(runner.to_owned());
+                }
+            } else {
+                programs.insert(validate_plugin_program(&def.id, section, &s.program)?);
+            }
+        }
+    }
+
+    let mut remote_hosts = BTreeSet::new();
+    for rf in &def.remote_fields {
+        if rf.id.trim().is_empty() || rf.value_key.trim().is_empty() {
+            return Err(format!("generator {:?}: remote-field needs non-empty `id` and `value-key`", def.id));
+        }
+        let parsed = url::Url::parse(&rf.url)
+            .map_err(|e| format!("generator {:?}: remote-field {:?} has invalid url: {e}", def.id, rf.id))?;
+        if parsed.scheme() != "https" {
+            return Err(format!("generator {:?}: remote-field {:?} url must use https://", def.id, rf.id));
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(format!("generator {:?}: remote-field {:?} url must not contain user info", def.id, rf.id));
+        }
+        let Some(host) = parsed.host_str().and_then(validate_remote_host) else {
+            return Err(format!("generator {:?}: remote-field {:?} url has an invalid host", def.id, rf.id));
+        };
+        remote_hosts.insert(host);
+    }
+
+    Ok(ParsedGenerator {
+        def,
+        programs: programs.into_iter().collect(),
+        remote_hosts: remote_hosts.into_iter().collect(),
+    })
+}
+
+/// Registers a validated plugin generator in the global New Project catalog.
+/// Returns a handle passed to [`unregister_plugin_generator`] on plugin unload.
+pub fn register_plugin_generator(plugin_id: &str, generator: ParsedGenerator) -> u64 {
+    let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut guard) = plugin_entries().write() {
+        if let Some(existing) = guard.iter().find(|e| e.def.id == generator.def.id) {
+            tracing::warn!(
+                generator_id = %generator.def.id,
+                plugin = %plugin_id,
+                existing_plugin = %existing.plugin_id,
+                "duplicate plugin project generator id; first registration takes precedence"
+            );
+        }
+        guard.push(PluginEntry { seq, plugin_id: plugin_id.to_owned(), def: Arc::new(generator.def) });
+    }
+    seq
+}
+
+/// Removes a previously registered plugin generator from the catalog.
+pub fn unregister_plugin_generator(seq: u64) {
+    if let Ok(mut guard) = plugin_entries().write() {
+        guard.retain(|e| e.seq != seq);
+    }
+}
+
+pub(crate) fn def_entry(id: &str) -> Option<(Option<String>, Arc<Def>)> {
+    if let Some(d) = defs().iter().find(|d| d.id == id) {
+        return Some((None, Arc::clone(d)));
+    }
+    plugin_entries()
+        .read()
+        .ok()?
+        .iter()
+        .find(|e| e.def.id == id)
+        .map(|e| (Some(e.plugin_id.clone()), Arc::clone(&e.def)))
+}
+
+#[cfg(test)]
+pub(crate) fn def(id: &str) -> Option<Arc<Def>> {
+    def_entry(id).map(|(_, d)| d)
 }
 
 pub(crate) fn when_map(when: &When) -> BTreeMap<String, Vec<String>> {
@@ -137,6 +374,7 @@ pub(crate) fn info(def: &Def) -> GeneratorInfo {
         name: def.name.clone(),
         group: def.group.clone(),
         icon: def.icon.clone(),
+        icon_svg: def.icon_svg.clone(),
         order: def.order,
         description: def.description.clone(),
         platforms: def.platforms.clone(),
@@ -145,16 +383,33 @@ pub(crate) fn info(def: &Def) -> GeneratorInfo {
         git: def.git,
         fields: def.fields.iter().map(field).collect(),
         directory: def.directory.clone(),
-        dynamic: def.service.is_some(),
+        dynamic: def.service.is_some() || !def.remote_fields.is_empty(),
     }
 }
 
-/// Every generator, in list order: by group as first listed, then `order`.
+/// Every generator (built-in + active plugins), in list order: by group as first listed, then `order`.
 pub fn catalog() -> Vec<GeneratorInfo> {
-    let defs = defs();
-    let group_rank = |g: &str| defs.iter().position(|d| d.group == g).unwrap_or(usize::MAX);
-    let mut out: Vec<GeneratorInfo> = defs.iter().map(info).collect();
-    out.sort_by(|a, b| group_rank(&a.group).cmp(&group_rank(&b.group)).then(a.order.cmp(&b.order)));
+    let builtins = defs();
+    let mut seen: BTreeSet<String> = builtins.iter().map(|d| d.id.clone()).collect();
+    let mut all: Vec<Arc<Def>> = builtins.to_vec();
+
+    if let Ok(plugins) = plugin_entries().read() {
+        for entry in plugins.iter() {
+            if seen.insert(entry.def.id.clone()) {
+                all.push(Arc::clone(&entry.def));
+            }
+        }
+    }
+
+    let group_rank = |g: &str| builtins.iter().position(|d| d.group == g).unwrap_or(usize::MAX);
+    let mut out: Vec<GeneratorInfo> = all.iter().map(|d| info(d)).collect();
+    out.sort_by(|a, b| {
+        group_rank(&a.group)
+            .cmp(&group_rank(&b.group))
+            .then_with(|| a.group.cmp(&b.group))
+            .then(a.order.cmp(&b.order))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     out
 }
 
@@ -370,5 +625,94 @@ mod tests {
             }
             assert!(missing.is_empty(), "{locale}.json lacks {missing:#?}");
         }
+    }
+
+    #[test]
+    fn plugin_generator_registers_and_unregisters() {
+        let toml = r#"
+id = "test-plugin-gen"
+name = "Test Plugin Generator"
+group = "Java"
+icon = "project-java"
+order = 99
+
+[[requires]]
+program = "blade"
+
+[[steps]]
+label = "Init"
+program = "blade"
+cwd = "parent"
+args = ["init", "{{name}}"]
+"#;
+        let parsed = parse_plugin_generator(toml).expect("valid generator");
+        assert_eq!(parsed.id(), "test-plugin-gen");
+        assert_eq!(parsed.programs(), &["blade".to_owned()]);
+
+        let seq = register_plugin_generator("community.test", parsed);
+        assert!(catalog().iter().any(|g| g.id == "test-plugin-gen"));
+        assert!(def("test-plugin-gen").is_some());
+
+        unregister_plugin_generator(seq);
+        assert!(!catalog().iter().any(|g| g.id == "test-plugin-gen"));
+        assert!(def("test-plugin-gen").is_none());
+    }
+
+    #[test]
+    fn plugin_generator_rejects_templated_programs_and_invalid_remote_urls() {
+        let base = "id = \"bad-gen\"\nname = \"Bad\"\ngroup = \"Java\"\nicon = \"folder\"\n";
+
+        let in_requires = format!("{base}\n[[requires]]\nprogram = \"{{{{pm}}}}\"\n");
+        assert!(parse_plugin_generator(&in_requires).is_err());
+
+        let in_steps = format!("{base}\n[[steps]]\nlabel = \"Run\"\nprogram = \"{{{{tool}}}}\"\n");
+        assert!(parse_plugin_generator(&in_steps).is_err());
+
+        let in_after = format!("{base}\n[[after]]\nlabel = \"After\"\nprogram = \"{{{{tool}}}}\"\n");
+        assert!(parse_plugin_generator(&in_after).is_err());
+
+        let with_userinfo = format!(
+            "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://user@example.com/a.json\"\nvalue-key = \"id\"\n"
+        );
+        assert!(parse_plugin_generator(&with_userinfo).is_err());
+
+        let with_password = format!(
+            "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://user:pass@example.com/a.json\"\nvalue-key = \"id\"\n"
+        );
+        assert!(parse_plugin_generator(&with_password).is_err());
+
+        let with_trailing_dot = format!(
+            "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://example.com./a.json\"\nvalue-key = \"id\"\n"
+        );
+        assert!(parse_plugin_generator(&with_trailing_dot).is_err());
+
+        let with_ipv6 = format!(
+            "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://[::1]/a.json\"\nvalue-key = \"id\"\n"
+        );
+        assert!(parse_plugin_generator(&with_ipv6).is_err());
+
+        for bad_host in ["-example.com", "example-.com", "sub.-bad.example.com"] {
+            let with_bad_host = format!(
+                "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://{bad_host}/a.json\"\nvalue-key = \"id\"\n"
+            );
+            assert!(parse_plugin_generator(&with_bad_host).is_err(), "expected {bad_host:?} to be rejected");
+        }
+
+        let builtin_conflict = "id = \"java\"\nname = \"Shadow\"\ngroup = \"Java\"\nicon = \"folder\"\n";
+        assert!(parse_plugin_generator(builtin_conflict).is_err());
+
+        let with_service = format!("{base}\n[service]\nprovider = \"dotnet-new\"\n");
+        assert!(parse_plugin_generator(&with_service).is_err());
+
+        for bad_path in ["../escape.txt", "/etc/passwd", "\\Users\\Alice\\x.txt", "D:x.txt", ""] {
+            let with_bad_file = format!("{base}\n[[files]]\npath = {bad_path:?}\ncontent = \"x\"\n");
+            assert!(parse_plugin_generator(&with_bad_file).is_err(), "expected {bad_path:?} to be rejected");
+        }
+
+        let valid_remote = format!(
+            "{base}\n[[remote-fields]]\nid = \"p\"\nlabel = \"P:\"\nurl = \"https://releases-cdn.liferay.com/releases.json\"\nvalue-key = \"releaseKey\"\n"
+        );
+        let parsed = parse_plugin_generator(&valid_remote).expect("valid remote url");
+        assert_eq!(parsed.remote_hosts(), &["releases-cdn.liferay.com".to_owned()]);
     }
 }

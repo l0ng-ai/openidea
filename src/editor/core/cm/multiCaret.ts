@@ -7,10 +7,17 @@ import { blockMouseSelection } from "./columnMode";
 /** The selection after a caret click / drag from `anchor` to `head` on top of `start`. */
 export function toggleCaret(start: EditorSelection, anchor: number, head: number): EditorSelection {
   if (anchor === head) {
-    const hit = start.ranges.findIndex((r) => r.empty && r.head === head);
-    if (hit >= 0 && start.ranges.length > 1) {
-      const ranges = start.ranges.filter((_, i) => i !== hit);
-      return EditorSelection.create(ranges, Math.min(start.mainIndex, ranges.length - 1));
+    const hit = start.ranges.findIndex((r) => r.head === head);
+    if (hit >= 0) {
+      // Clicking an existing caret removes that range — selection and caret
+      // together — while other carets remain; with a single range left, the
+      // selection collapses to its caret instead of vanishing.
+      if (start.ranges.length > 1) {
+        const ranges = start.ranges.filter((_, i) => i !== hit);
+        const main = hit < start.mainIndex ? start.mainIndex - 1 : Math.min(start.mainIndex, ranges.length - 1);
+        return EditorSelection.create(ranges, main);
+      }
+      return EditorSelection.single(head);
     }
   }
   return start.addRange(EditorSelection.range(anchor, head));
@@ -37,6 +44,22 @@ const addCaretStyle = EditorView.mouseSelectionStyle.of((view, event): MouseSele
   if (!isAddCaretGesture(event)) return null;
   let start = view.state.selection;
   const anchor = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+  // The second click of a double-click selects the word under the click with a new
+  // caret, the way a plain double-click selects the word for the single caret, and
+  // drops the empty caret the first click added at the same position.
+  if (event.detail === 2) {
+    const word = view.state.wordAt(anchor);
+    const range = word ? EditorSelection.range(word.from, word.to) : EditorSelection.cursor(anchor);
+    return {
+      get() {
+        const kept = start.ranges.filter((r) => !(r.empty && r.head === anchor));
+        return EditorSelection.create(kept.concat(range), Math.min(start.mainIndex, kept.length));
+      },
+      update(update) {
+        if (update.docChanged) start = start.map(update.changes);
+      },
+    };
+  }
   return {
     get(cur) {
       const head = view.posAtCoords({ x: cur.clientX, y: cur.clientY }, false);

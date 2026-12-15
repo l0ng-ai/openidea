@@ -293,6 +293,21 @@ fn managed_tools_win_over_path_and_report_manifest_versions() {
     assert!(!env.root.join("marksman").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_located_debug_adapter_off_the_path_is_available() {
+    let env = Env::new();
+    let xcode = env.sys.parent().unwrap().join("Xcode/usr/bin");
+    env.script(&xcode, "lldb-dap", "exit 0");
+    let located = xcode.join("lldb-dap");
+    assert_eq!(find(&env.tools().list(&langs()), "lldb-dap").status, ToolStatus::Missing);
+    let tools = env.tools().with_locator(move |command| (command == "lldb-dap").then(|| located.clone()));
+    let list = tools.list(&langs());
+    let info = find(&list, "lldb-dap");
+    assert_eq!(info.status, ToolStatus::OnPath);
+    assert_eq!(info.path.as_deref().map(Path::new), Some(xcode.join("lldb-dap").as_path()));
+}
+
 #[test]
 fn bin_dirs_cover_every_managed_layout() {
     let root = Path::new("/data/tools");

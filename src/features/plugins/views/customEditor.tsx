@@ -45,8 +45,8 @@ export interface CustomEditorDecl {
   title: string;
   patterns: string[];
   priority: "default" | "option";
-  /** `tab`: its own tab; `split` / `preview`: beside the text editor, starting in that layout. */
-  layout?: "tab" | "split" | "preview";
+  /** `tab`: its own tab; `split` / `preview`: beside the text editor; `tabs`: bottom Text / editor tabs. */
+  layout?: "tab" | "split" | "preview" | "tabs";
   web?: string;
   binary?: boolean;
 }

@@ -9,6 +9,12 @@
   padding: 24px;
   background: transparent;
 }
+.modeless {
+  pointer-events: none;
+}
+.modeless > .dialog {
+  pointer-events: auto;
+}
 .top {
   align-items: flex-start;
   padding-top: 10vh;
@@ -449,6 +455,8 @@
 }
 
 .sheetBackdrop.bottomBackdrop {
+  /* A submenu sheet can sit over an anchored popup. */
+  z-index: var(--z-popup);
   align-items: flex-end;
   background: var(--bg-scrim);
 }

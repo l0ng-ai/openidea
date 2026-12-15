@@ -127,6 +127,17 @@ These list what the language server can generate at the caret (constructors, get
 
 Besides syntax highlighting, colours from the language server's semantic tokens are applied. **Semantic Highlighting** (each local variable and parameter name gets its own colour throughout the file) and **Rainbow Brackets** are toggle actions you can run from Find Action; both are also in **Settings › Editor › Color Scheme**.
 
+## Embedded languages
+
+Some strings are highlighted as the language they hold: JPQL or SQL in Spring Data's `@Query`, SQL in MyBatis's `@Select` and the other statement annotations, SpEL in Spring annotations, and CSS, GraphQL, SQL or HTML in tagged template literals.
+
+As in IntelliJ IDEA, a `// language=<id>` or `/* language=<id> */` comment right before a declaration, assignment, `return` or argument in Java, JavaScript or TypeScript highlights the string after it as that language. Literals joined with `+` count as one string. The id is IDEA's (`SQL`, `PostgreSQL`, `JSON`, `HTML`, `JPAQL`, `SpEL`…) or any language name the editor knows; it is completed after `language=`.
+
+```java
+// language=SQL
+static final String FIND = "SELECT id, total FROM orders WHERE customer_id = ?";
+```
+
 ## When something doesn't work
 
 - Check the **Language Services** status bar widget: the server may still be starting, may have failed, or may not be installed.

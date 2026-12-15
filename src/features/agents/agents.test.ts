@@ -526,11 +526,12 @@ describe("agent composer", () => {
         "bypassPermissions",
         "auto_edit",
         "read-only",
+        "auto-review",
         "x",
         "https://agentclientprotocol.com/protocol/session-modes#agent",
         "https://agentclientprotocol.com/protocol/session-modes#autopilot",
       ].map(modeIcon),
-    ).toEqual(["lock", "edit", "todo", "run", "unlock", "edit", "eye", "lock", "run", "run"]);
+    ).toEqual(["lock", "edit", "todo", "run", "unlock", "edit", "eye", "toolwindow-inspection", "lock", "run", "run"]);
     expect(bypassDefaults([...config, permissions])).toEqual({
       allow_all: "on",
     });

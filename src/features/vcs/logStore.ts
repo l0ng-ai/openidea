@@ -24,9 +24,9 @@ import { chooseLogCommit } from "./CommitChooser";
 import { presentLogGraph } from "./logPresentation";
 import { toggleBookmark, updateBookmarks, useBookmarks } from "@/features/search/bookmarks/store";
 import { commitBookmarkPath, parseCommitBookmark } from "./logBookmarks";
-import { stripSlash } from "./model";
+import { authorLabel, stripSlash } from "./model";
 import { chooseRepositoryRevision } from "./RevisionChooser";
-import { forgetLogUsers } from "./log/logUsers";
+import { expandLogAuthors, fetchLogUsers, forgetLogUsers } from "./log/logUsers";
 
 /** Date filter: commits made (committer time) after / before the given times (epoch ms). */
 export interface LogDateFilter {
@@ -125,6 +125,11 @@ export interface LogTab {
   target: string;
   repo?: string | null;
   repositories?: string[];
+  /**
+   * The repository a branch tab was opened for, when the tab covers every repository with the
+   * Paths filter preset to it: opening that branch again selects the tab.
+   */
+  branchRepo?: string;
   location?: "toolWindow" | "editor";
   readOnly?: boolean;
   comparison?: { from: string; to: string };
@@ -356,7 +361,9 @@ export function renameBranchInLogFilters(repo: string, from: string, to: string)
     if (next) setViewState(id, { filters: next });
   }
   const follows = (t: LogTab) =>
-    t.kind === "branch" && t.target === from && !(tabRoots(t).length && tabRoots(t).every(other));
+    t.kind === "branch" &&
+    t.target === from &&
+    !(t.branchRepo ? other(t.branchRepo) : tabRoots(t).length && tabRoots(t).every(other));
   if (s.logTabs.some(follows))
     useGitLog.setState((l) => ({ logTabs: l.logTabs.map((t) => (follows(t) ? { ...t, target: to } : t)) }));
   if (shown) void reloadLog();
@@ -554,6 +561,12 @@ export function openLogTab(
           active?.repositories?.find((repo) => target === repo || target.startsWith(`${repo}/`)) ??
           (active?.repo && target.startsWith(`${active.repo}/`) ? active.repo : null))
         : (active?.repo ?? (kind === "log" ? null : currentRepoRoot()));
+  // In a project of several repositories a branch tab keeps all of them in the Paths filter,
+  // preset to the branch's repository, so clearing filters shows the others.
+  const branchRepo =
+    kind === "branch" && !repositories?.length && !active?.readOnly && repo && useVcs.getState().roots.length > 1
+      ? repo
+      : undefined;
   const existing =
     kind !== "log" &&
     kind !== "update" &&
@@ -565,7 +578,7 @@ export function openLogTab(
           (kind === "external" && repositories?.length
             ? JSON.stringify([...(t.repositories ?? (t.repo ? [t.repo] : []))].sort()) ===
               JSON.stringify([...repositories].sort())
-            : t.target === target && t.repo === repo),
+            : t.target === target && (branchRepo ? t.branchRepo === branchRepo : !t.branchRepo && t.repo === repo)),
       );
   if (existing) {
     selectGitTab(existing.id);
@@ -577,10 +590,16 @@ export function openLogTab(
       ? { ...useGitLog.getState().filters, ...initialFilters }
       : {
           ...emptyFilters(),
-          ...(kind === "history" ? { path: target } : kind === "branch" ? { branches: [target] } : {}),
+          ...(kind === "history"
+            ? { path: target }
+            : kind === "branch"
+              ? { branches: [target], ...(branchRepo ? { repositories: [branchRepo] } : {}) }
+              : {}),
           ...initialFilters,
         };
-  parked.set(id, freshView(filters));
+  const view = freshView(filters);
+  if (kind === "history") view.options = { ...view.options, showOnlyAffected: true };
+  parked.set(id, view);
   useGitLog.setState((s) => ({
     logTabs: [
       ...s.logTabs,
@@ -588,8 +607,9 @@ export function openLogTab(
         id,
         kind,
         target,
-        repo: repositories?.length ? null : repo,
+        repo: repositories?.length || branchRepo ? null : repo,
         repositories,
+        ...(branchRepo ? { branchRepo } : {}),
         location,
         readOnly: kind === "external" || active?.readOnly === true,
       },
@@ -1167,9 +1187,22 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
           const config = (key: string) => call(commands.vcsConfigGet(repo, key)).catch(() => null);
           const [userEmail, userName] = await Promise.all([config("user.email"), config("user.name")]);
           const user = userEmail || userName;
-          const ownAuthors = [
-            ...new Set([...resolveAuthors(f.authors, user), ...(f.authors.includes(ME) && userName ? [userName] : [])]),
-          ];
+          // A person's older spellings and addresses: their commits show under the entry picked.
+          const identities = f.authors.length
+            ? [
+                ...s.commits.filter((c) => commitRepo(c) === repo).map((c) => authorLabel(c.author, c.email)),
+                ...(await fetchLogUsers(repo)),
+              ]
+            : [];
+          const ownAuthors = expandLogAuthors(
+            [
+              ...new Set([
+                ...resolveAuthors(f.authors, user),
+                ...(f.authors.includes(ME) && userName ? [userName] : []),
+              ]),
+            ],
+            identities,
+          );
           if (f.authors.length && !ownAuthors.length) return [];
           if (logState(id).generation !== gen) return [];
           const previous = s.commits.filter((c) => commitRepo(c) === repo);

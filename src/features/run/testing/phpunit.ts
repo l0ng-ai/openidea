@@ -16,8 +16,11 @@ function hintFile(hint: string | undefined): string | null {
 /** First stack frame inside the project (not `vendor/`): `/app/tests/FooTest.php:12`. */
 function failureLocation(details: string): { path: string; line: number } | null {
   for (const line of details.split("\n")) {
-    const m = /(?:^|\s)((?:[A-Za-z]:)?[^\s:]+\.php):(\d+)\s*$/.exec(line.trim());
-    if (m && !/[/\\]vendor[/\\]/.test(m[1]!)) return { path: m[1]!, line: Number(m[2]) };
+    const frame = line.trim();
+    // Pest's "at " permits spaces even in the first directory. Exclude prose before a path.
+    if (!frame.startsWith("at ") && (/^[^/\\\s]+\s/.test(frame) || /\s[/\\]/.test(frame))) continue;
+    const m = /^(?:at )?((?:[A-Za-z]:)?[^:]+\.php):(\d+)$/.exec(frame);
+    if (m && !/(?:^|[/\\])vendor[/\\]/.test(m[1]!)) return { path: m[1]!, line: Number(m[2]) };
   }
   return null;
 }
@@ -112,6 +115,8 @@ const VALUE_OPTIONS = new Set([
   "-c",
   "--configuration",
   "--bootstrap",
+  "--coverage-filter",
+  "--coverage-cobertura",
   "--filter",
   "--testsuite",
   "--group",

@@ -145,6 +145,20 @@ describe("Diff toolbar", () => {
     }
   });
 
+  it("keeps options another viewer saved after this one opened when changing its own", async () => {
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split" }));
+    const mounted = render(<DiffEditor input={input} />);
+    await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(2));
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", imageMode: "swipe" }));
+    fireEvent.click(screen.getByRole("button", { name: "Unified Viewer" }));
+    expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!)).toMatchObject({
+      mode: "unified",
+      imageMode: "swipe",
+    });
+    mounted.unmount();
+    localStorage.removeItem("openidea.vcs.diffOptions");
+  });
+
   it("can start an embedded comparison side by side without overwriting saved viewer preferences", async () => {
     localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "unified" }));
     const mounted = render(<DiffEditor input={{ ...input, data: { ...(input.data as object), mode: "split" } }} />);

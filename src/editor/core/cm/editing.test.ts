@@ -32,6 +32,7 @@ import { restructuredtextLanguage } from "./restructuredtext";
 import { commentBlock, enterInLineComment, lineCommentStyle } from "./comments";
 import { languages } from "@codemirror/language-data";
 import { java } from "@codemirror/lang-java";
+import { javascript as javascriptLanguage } from "@codemirror/lang-javascript";
 
 /** Brace languages in miniature: one unit deeper after a line ending in `{`. */
 const javascript = () =>
@@ -261,6 +262,18 @@ describe("toggle case", () => {
     expect(v.state.doc.toString()).toBe("foobar");
     toggleCase(v);
     expect(v.state.doc.toString()).toBe("FOOBAR");
+  });
+
+  it("ignores the hex digits of escapes when choosing the direction (#10293)", () => {
+    for (const escape of ["\\u00AF", "\\xFF"]) {
+      const v = make(`"abc${escape}"`, javascriptLanguage());
+      v.dispatch({ selection: EditorSelection.range(0, v.state.doc.length) });
+      ensureSyntaxTree(v.state, v.state.doc.length);
+      toggleCase(v);
+      expect(v.state.doc.toString()).toBe(`"ABC${escape}"`);
+      toggleCase(v);
+      expect(v.state.doc.toString()).toBe(`"abc${escape}"`);
+    }
   });
 
   it("keeps the full selection when case conversion changes its length", () => {
@@ -679,6 +692,15 @@ describe("multiple carets", () => {
     expect(v.state.selection.main.head).toBe(0);
   });
 
+  it("keeps the main caret when removing a caret before or after it", () => {
+    const start = EditorSelection.create(
+      [EditorSelection.cursor(1), EditorSelection.cursor(5), EditorSelection.cursor(9)],
+      1,
+    );
+    expect(toggleCaret(start, 1, 1).main.head).toBe(5);
+    expect(toggleCaret(start, 9, 9).main.head).toBe(5);
+  });
+
   it("⌥⇧click toggles a caret", () => {
     const start = EditorSelection.create([EditorSelection.cursor(1), EditorSelection.cursor(5)]);
     expect(toggleCaret(start, 3, 3).ranges.map((r) => r.head)).toEqual([1, 3, 5]);
@@ -687,6 +709,21 @@ describe("multiple carets", () => {
     expect(toggleCaret(EditorSelection.single(0), 2, 4).ranges.map((r) => [r.from, r.to])).toEqual([
       [0, 0],
       [2, 4],
+    ]);
+  });
+
+  it("⌥⇧click on an existing caret removes it", () => {
+    const start = EditorSelection.create([EditorSelection.cursor(0), EditorSelection.range(4, 9)], 1);
+    // The selection and its caret disappear together; other carets remain.
+    expect(toggleCaret(start, 9, 9).ranges.map((r) => [r.anchor, r.head])).toEqual([[0, 0]]);
+    expect(toggleCaret(start, 0, 0).ranges.map((r) => [r.anchor, r.head])).toEqual([[4, 9]]);
+    // With a single range, clicking its caret collapses the selection instead.
+    expect(toggleCaret(EditorSelection.single(4, 9), 9, 9).ranges.map((r) => [r.anchor, r.head])).toEqual([[9, 9]]);
+    // A caret added strictly inside the selection is dropped by CodeMirror's
+    // selection normalization, so that click leaves the selection untouched.
+    expect(toggleCaret(start, 6, 6).ranges.map((r) => [r.anchor, r.head])).toEqual([
+      [0, 0],
+      [4, 9],
     ]);
   });
 });

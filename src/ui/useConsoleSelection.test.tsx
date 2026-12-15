@@ -182,6 +182,14 @@ describe("console selection retention", () => {
     expect(pause).toHaveBeenCalled();
   });
 
+  it("pins the anchor of a keyboard jump before selectionchange reaches the console", () => {
+    const { result } = setup();
+    act(() => result.current.markKeyboardSelection({ anchor: 205, focus: 0 }));
+    const indices = result.current.rangeExtractor({ ...viewport, startIndex: 0, endIndex: 10 });
+    expect(indices).toContain(205);
+    expect(indices).not.toContain(204);
+  });
+
   it("keeps only the ends of a keyboard selection mounted", () => {
     const { result, select } = setup();
     result.current.markKeyboardSelection();

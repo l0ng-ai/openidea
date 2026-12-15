@@ -12,7 +12,7 @@ import { useEffect, useState, type RefObject } from "react";
 import { createStore } from "zustand/vanilla";
 import type { StagedText } from "@/bindings";
 import { remoteChange, isExternalChange } from "@/editor/api";
-import { editorHistoryKeymap } from "@/editor/core/cm/baseKeymap";
+import { editorHistoryBindings } from "@/editor/core/cm/baseKeymap";
 import { executeAction } from "@/platform/actions";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { tx } from "@/platform/i18n";
@@ -180,11 +180,10 @@ export class StagedDocument {
       }),
       EditorView.updateListener.of((update) => this.change(update)),
       keymap.of([
-        ...editorHistoryKeymap.map((key) => {
-          if (key.run === undo) return { ...key, run: () => this.history(undo) };
-          if (key.run === redo) return { ...key, run: () => this.history(redo) };
-          return key;
-        }),
+        ...editorHistoryBindings(
+          () => this.history(undo),
+          () => this.history(redo),
+        ),
         indentWithTab,
       ]),
     ];

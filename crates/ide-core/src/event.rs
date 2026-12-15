@@ -117,6 +117,8 @@ pub enum IdeEvent {
     McpBackgroundProjectsChanged,
     /// A phone paired with this desktop, connected, disconnected or was removed.
     MobileDevicesChanged,
+    /// The embedded web server started or stopped (any window may show its state).
+    WebServerStatusChanged,
     /// Agent automations, run history, or session schedules changed on the host.
     AutomationsChanged,
     /// A window entered or left full screen, itself or as a member of a full-screen window group.
@@ -520,6 +522,8 @@ pub enum LspRefreshKind {
     CodeLens,
     /// An import or classpath update may have changed inheritance search results.
     Inheritance,
+    /// A Java import completed. The resolved libraries may have changed.
+    JavaClasspath,
     /// The Dart server published a document's Flutter outline.
     FlutterOutline,
     /// Spring bean markers of open documents may have changed.

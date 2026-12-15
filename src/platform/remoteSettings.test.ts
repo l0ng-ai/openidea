@@ -9,6 +9,7 @@ import {
   enableRemote,
   isRemoteWindow,
   localGlobalSettings,
+  provideRemoteRetryPrompt,
   remoteLocation,
   remoteRouting,
   useRemote,
@@ -374,6 +375,34 @@ describe("remote client settings", () => {
     expect(invoke.mock.calls.filter(([cmd]) => cmd === "remote_disconnect")).toHaveLength(1);
     expect(useRemote.getState()).toMatchObject({ session: { root: "/remote", host: "test" }, lost: "test" });
     expect(useProject.getState().project?.root).toBe("/remote");
+  });
+  it.each(["remote_connect", "project_current"])("retries the same project after %s times out", async (stage) => {
+    disableRemote();
+    const target = { kind: "ssh" as const, config: "box" };
+    const root = "/srv/demo";
+    const project = { root, name: "demo", settings: remote };
+    let timeout = true;
+    invoke.mockImplementation(async (cmd: string, args?: { cmd?: string }) => {
+      if (timeout && (cmd === stage || (cmd === "remote_invoke" && args?.cmd === stage))) {
+        timeout = false;
+        throw { kind: "timedOut", message: "The host did not respond" };
+      }
+      if (cmd === "remote_connect") return { target, root, host: "box", os: "linux", commands: [...served], project };
+      return cmd === "remote_invoke" ? "null" : local;
+    });
+    const prompt = vi.fn(async () => {
+      expect(useRemote.getState().session).toBeNull();
+      return true;
+    });
+    const dispose = provideRemoteRetryPrompt(prompt);
+    try {
+      await expect(connectRemote(target, root)).resolves.toMatchObject({ root });
+      expect(prompt).toHaveBeenCalledOnce();
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "remote_connect")).toHaveLength(2);
+      expect(useProject.getState()).toMatchObject({ project: { root }, opening: false });
+    } finally {
+      dispose();
+    }
   });
   it("does not attach a remote project if cancelled while attachRemote is awaiting", async () => {
     disableRemote();

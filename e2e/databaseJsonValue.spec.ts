@@ -147,3 +147,39 @@ test("validates a large JSON value in a worker and applies the exact edited text
     )
     .toBe(true);
 });
+
+test("a read-only grid opens a JSON cell in a view-only window and returns focus to the grid", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async (compact) => {
+    const reactPath = "/node_modules/.vite/deps/react.js";
+    const domPath = "/node_modules/.vite/deps/react-dom_client.js";
+    const viewPath = "/src/features/database/DataView.tsx";
+    const react = await import(reactPath);
+    const dom = await import(domPath);
+    const { createElement } = react.default ?? react;
+    const { createRoot } = dom.default ?? dom;
+    const { DataView } = await import(viewPath);
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;inset:100px;z-index:100;display:flex;background:var(--bg-main)";
+    document.body.append(host);
+    createRoot(host).render(
+      createElement(DataView, {
+        columns: [{ name: "payload", type: "jsonb" }],
+        rowCount: 1,
+        value: () => compact,
+        editable: false,
+      }),
+    );
+  }, compact);
+  const cell = page.getByRole("gridcell", { name: compact, exact: true });
+  const dialog = page.getByRole("dialog", { name: "Value of payload" });
+  await cell.dblclick();
+  await expect(dialog.locator(".cm-content")).toContainText("9007199254740993");
+  await expect(dialog.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("grid", { name: "Results" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+});

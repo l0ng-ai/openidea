@@ -84,13 +84,15 @@ async fn linked_editor_files_use_target_history_and_unsaved_text() {
     let base = dunce::canonicalize(temp.path()).unwrap();
     let target = base.join("target");
     let root = base.join("workspace");
-    std::fs::create_dir(&target).unwrap();
+    std::fs::create_dir_all(target.join("sub")).unwrap();
     std::fs::create_dir(&root).unwrap();
     let target_file = target.join("notes.txt");
+    let target_sub_file = target.join("sub/nested.txt");
     let original = "first\nsecond\n";
     std::fs::write(&target_file, original).unwrap();
+    std::fs::write(&target_sub_file, original).unwrap();
     git(&target, &["init", "-b", "main"]);
-    git(&target, &["add", "notes.txt"]);
+    git(&target, &["add", "notes.txt", "sub/nested.txt"]);
     git(
         &target,
         &[
@@ -105,8 +107,10 @@ async fn linked_editor_files_use_target_history_and_unsaved_text() {
             "Add notes",
         ],
     );
-    symlink("../target", root.join("linked")).unwrap();
-    let directory_link_file = root.join("linked/notes.txt");
+    // A symlink to a repository root is discovered as a project repository, while a file symlink
+    // and a symlink to a repository subdirectory stay unregistered and use the read-only fallback.
+    let sub_link_file = root.join("linked-sub/nested.txt");
+    symlink("../target/sub", root.join("linked-sub")).unwrap();
     let file_link = root.join("notes.txt");
     symlink("../target/notes.txt", &file_link).unwrap();
     let new_file = target.join("new.txt");
@@ -120,7 +124,7 @@ async fn linked_editor_files_use_target_history_and_unsaved_text() {
     for path in [root.join("plain.txt"), root.join("new.txt"), new_file] {
         assert!(!vcs::vcs_linked_file_has_history(&host, "main", path).await.unwrap());
     }
-    for path in [&directory_link_file, &file_link] {
+    for path in [&sub_link_file, &file_link] {
         assert!(vcs::vcs_linked_file_has_history(&host, "main", path.clone()).await.unwrap());
         let blame = vcs::vcs_blame(&host, "main", path.clone(), None, None).await.unwrap();
         assert_eq!(blame.len(), 2);
@@ -139,11 +143,27 @@ async fn linked_editor_files_use_target_history_and_unsaved_text() {
     }
     assert_eq!(std::fs::read_to_string(&target_file).unwrap(), original);
     assert!(project.repos().is_empty());
-    assert!(vcs::vcs_line_hunks(&host, "main", target_file).await.is_err());
+    assert!(vcs::vcs_line_hunks(&host, "main", target_file.clone()).await.is_err());
 
-    // The workspace's Git history can contain the link itself, but the editor reads its target.
+    // Symlinking the repository root itself registers it so Commit, status and diff see its changes.
+    symlink("../target", root.join("linked")).unwrap();
+    let directory_link_file = root.join("linked/notes.txt");
+    project.refresh_repositories();
+    assert_eq!(project.repos().roots(), vec![root.join("linked")]);
+    std::fs::write(&target_file, "first\nmodified\n").unwrap();
+    let status = ide_host::ops::vcs::vcs_status(&host, "main").await.unwrap();
+    assert!(status.iter().any(|entry| entry.path.0 == directory_link_file && entry.unstaged.is_some()), "{status:?}");
+    assert_eq!(
+        vcs::vcs_file_at(&host, "main", directory_link_file.clone(), Some("HEAD".into())).await.unwrap().as_deref(),
+        Some(original)
+    );
+    assert!(vcs::vcs_staging_line_hunks(&host, "main", directory_link_file.clone(), None).await.unwrap().is_some());
+    std::fs::write(&target_file, original).unwrap();
+
+    // The workspace's Git history can contain the links themselves; the file symlink still reads
+    // its target's history while the symlinked repository stays registered alongside `root`.
     git(&root, &["init", "-b", "main"]);
-    git(&root, &["add", "linked", "notes.txt"]);
+    git(&root, &["add", "linked", "linked-sub", "notes.txt"]);
     git(
         &root,
         &[
@@ -159,19 +179,22 @@ async fn linked_editor_files_use_target_history_and_unsaved_text() {
         ],
     );
     project.refresh_repositories();
-    assert_eq!(project.repos().roots(), vec![root.clone()]);
+    assert_eq!(project.repos().roots(), vec![root.clone(), root.join("linked")]);
     let blame = vcs::vcs_blame(&host, "main", file_link.clone(), None, None).await.unwrap();
     assert_eq!(blame[0].author, "Target");
     assert!(vcs::vcs_staging_line_hunks(&host, "main", file_link, None).await.unwrap().is_none());
 
     for excluded in ["linked".to_owned(), target.to_string_lossy().into_owned()] {
         project.settings.set(SettingsScope::Project, "vcs.mappings.excluded", serde_json::json!([excluded])).unwrap();
+        project.refresh_repositories();
+        assert_eq!(project.repos().roots(), vec![root.clone()]);
         assert!(vcs::vcs_linked_file_has_history(&host, "main", directory_link_file.clone()).await.is_err());
         assert!(vcs::vcs_line_hunks(&host, "main", directory_link_file.clone()).await.is_err());
         assert!(vcs::vcs_blame(&host, "main", directory_link_file.clone(), None, None).await.is_err());
     }
     project.settings.set(SettingsScope::Project, "vcs.mappings.excluded", serde_json::json!([])).unwrap();
     project.settings.set(SettingsScope::Project, "vcs.git.enabled", serde_json::json!(false)).unwrap();
+    project.refresh_repositories();
     assert!(!vcs::vcs_linked_file_has_history(&host, "main", directory_link_file.clone()).await.unwrap());
     assert!(vcs::vcs_line_hunks(&host, "main", directory_link_file.clone()).await.is_err());
     assert!(vcs::vcs_blame(&host, "main", directory_link_file, None, None).await.is_err());

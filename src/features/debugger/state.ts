@@ -586,6 +586,8 @@ export function publishContext() {
   setContext("debugHasVmService", !!s && isLive(s) && !!rootOf(s).vmServiceUri);
   // Refresh Memory View acts on the selected session only.
   setContext("debugHasJvmMemory", !!s && isLive(s) && sessionSupports("jvmMemory", s));
+  // .NET Counters and heap snapshots of the program netcoredbg debugs.
+  setContext("debugSessionDotnet", !!s && isLive(s) && rootOf(s).adapter === "netcoredbg");
   setContext("debugHasJsPage", !!s && isLive(s) && sessionSupports("jsPage", s));
   setContext("debugStreamTracing", !!s && isTracing(s.id));
   setContext(
@@ -958,7 +960,11 @@ const preparations = new Map<DebugSessionId, AbortController>();
 export async function startPreparedSession(
   config: RunConfig,
   prepare: (signal: AbortSignal, report: (text: string, kind?: "system" | "stderr") => void) => Promise<LaunchConfig>,
-  options: { show?: boolean } = {},
+  options: {
+    show?: boolean;
+    /** What "Install and Debug" repeats instead of the prepared launch alone. */
+    retry?: () => void;
+  } = {},
 ): Promise<DebugSessionId | null> {
   const id = --preparationSeq as DebugSessionId;
   const controller = new AbortController();
@@ -998,6 +1004,7 @@ export async function startPreparedSession(
       runConfig: config,
       preparation: { id, signal: controller.signal },
       show: options.show,
+      retry: options.retry,
     });
   } catch (e) {
     if (controller.signal.aborted || isCancelled(e)) return null;
@@ -1418,7 +1425,7 @@ async function openFrameSource(
   if (useDebug.getState().sessions[id]?.sourceError) patch(id, { sourceError: null });
   if (!frame.path || frame.missingSource) return;
   const selection = { line: frame.line, col: frame.column };
-  if (frame.decompiled) {
+  if (frame.decompiled || frame.adapterSource) {
     await openCodeLocation(frame.path, selection, { focus, scroll });
     return;
   }

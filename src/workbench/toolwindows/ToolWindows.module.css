@@ -611,8 +611,11 @@
   display: contents;
 }
 .detached {
+  composes: surface from "../../styles/BackgroundImage.module.css";
+  --workbench-background-image: var(--background-image);
+  --background-image-surface: var(--bg-island);
   display: flex;
   height: 100vh;
   min-width: 0;
-  background: var(--bg-island);
+  background-color: var(--bg-island);
 }

@@ -326,13 +326,11 @@ function SearchEverywhereDialog() {
   );
   const active = stableIndex(rows, sel.key, sel.lead, sel.moved);
   const activeRow = active >= 0 ? rows[active] : undefined;
-  // Rows still answer an older query (debounce / in-flight search): Enter must wait.
-  const settled =
-    !!snap &&
-    query === debounced &&
-    snap.query === debounced &&
-    snap.tab === tab &&
-    topResultSettled(snap.sections, mix);
+  const current = snap && query === debounced && snap.query === debounced && snap.tab === tab;
+  // Enter on a visible match needn't wait for slower providers. A section can
+  // still be showing the previous query until its first batch arrives.
+  const fresh = current && activeRow && "section" in activeRow && !snap.sections.get(activeRow.section)?.stale;
+  const settled = current && topResultSettled(snap.sections, mix);
   const pendingEnter = useRef<{ side: boolean } | null>(null);
   const opening = useRef(false);
 
@@ -541,7 +539,7 @@ function SearchEverywhereDialog() {
       else if (hasPrimaryModifier(e) && tab === "text")
         closeThen(() => void executeAction("find.inPath", { query: searchQuery.trim() }));
       else if (listing) activate(activeRow);
-      else if (!settled && !sel.moved) pendingEnter.current = { side: e.shiftKey };
+      else if (!fresh && !settled && !sel.moved) pendingEnter.current = { side: e.shiftKey };
       else activateSelection(e.shiftKey);
       return;
     }
@@ -901,7 +899,7 @@ function describe(row: SeRow | undefined): string {
     case "command":
       return "";
     case "action": {
-      if (isCustomTab(row.section)) return row.description ?? row.title;
+      if (row.run || isCustomTab(row.section)) return row.description ?? row.title;
       const a = getAction(row.id);
       const text = a?.description ?? (row.category ? `${row.category} | ${row.title}` : row.title);
       return `${text}  ·  ${translate`${formatBinding("Alt+Enter")} to assign a shortcut`}`;

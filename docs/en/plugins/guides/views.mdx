@@ -186,7 +186,7 @@ id = "table"
 title = "Table"
 patterns = ["*.csv", "*.tsv"]   # 1–16 file name globs, no directories
 priority = "default"            # or "option": only through Open With
-layout = "tab"                  # or "split" / "preview": beside the text editor
+layout = "tab"                  # "tab", "split", "preview", or "tabs" (API 1.24 bottom Text/view tabs)
 # web = "web/index.html"        # a web page instead of rendered content
 ```
 
@@ -198,7 +198,10 @@ layout = "tab"                  # or "split" / "preview": beside the text editor
 - `layout = "split"` or `"preview"` opens the file in the text editor with the plugin's
   editor beside it and the **Editor Only** / **Editor and Preview** / **Preview Only**
   switch in the tab strip, as for Markdown; the value is the layout files start in.
-  `"tab"` (default) is a tab of its own.
+  `"tabs"` (API 1.24) wraps the text editor with a bottom tab strip (`Text` | `<title>`)
+  that starts on **Text** and switches to the plugin view when clicked (or revealed with
+  `host::reveal_view`), keeping the text document open underneath; `openLocation` switches
+  the tab back to **Text**. `"tab"` (default) is a tab of its own.
 - In `render` and `handle`, `ctx.editor()` is the editor's document. Read it with
   `document()` and change it with `apply_edits(version, edits)`. The text editor of the
   same file follows, Undo/Redo is one history with it, and Save, the dirty mark and the
@@ -296,6 +299,75 @@ web = "web/index.html"   # the page; its directory is what it can load
 IDE shortcuts the page doesn't handle (Save, Close, Find Action…) still work while it has
 focus; editing keys stay with the page. With the `clipboard` capability the page may use
 `navigator.clipboard`.
+
+### Keep transient view state across moves
+
+A web view's page reloads when the view moves to another window or document (for example
+detach or re-dock), and an `HTML` body reloads whenever its view renders again. The IDE does
+not snapshot the frame, and detach, re-dock, hide, Hide All and native close never wait for
+a page or plugin reply. If a page has transient UI state that should survive a move, cache
+it in the plugin's instance memory while the user interacts and restore it when the page
+starts.
+
+Keep the snapshot small and non-sensitive, and key it by project and view (for example
+`ctx.project()?.root()?` when the plugin has `project.read`, plus the view id). Store only
+the latest one, validate its schema and version on restore, and fall back to defaults when it
+is missing, malformed or no longer applies. Do not call `host::storage`, files or the
+network for this state, and never include secrets, credentials or unsaved draft text.
+Instance memory is not durable: idle reclaim, reloads, crashes and restarts lose it, so
+restoration must always be best-effort.
+
+Send updates during normal interaction rather than from `pagehide` or a move callback, and
+ask for the snapshot on `ready` after drawing defaults:
+
+```js
+openidea.onMessage((text) => {
+  try {
+    const message = JSON.parse(text);
+    if (message.op === "restore" && message.state?.version === 1) applyState(message.state);
+  } catch {
+    // Keep the defaults.
+  }
+});
+
+openidea.postMessage(JSON.stringify({ op: "ready" }));
+
+function remember(state) {
+  openidea.postMessage(JSON.stringify({ op: "state", state }));
+}
+```
+
+The plugin handles `ViewEvent::Message` in `Views::handle` and replies with
+`host::post_view_message(view, …)`:
+
+```rust
+// snapshots: HashMap<(String, String), serde_json::Value>, kept in instance memory only.
+fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+    let ViewEvent::Message(text) = event else { return Ok(()) };
+    let Ok(message) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(()) };
+    let Some(project) = ctx.project() else { return Ok(()) };
+    let key = (project.root()?, view.to_owned()); // needs project.read
+    match message["op"].as_str() {
+        Some("ready") => {
+            if let Some(state) = self.snapshots.get(&key) {
+                let reply = serde_json::json!({ "op": "restore", "state": state });
+                host::post_view_message(view, &reply.to_string())?;
+            }
+        }
+        Some("state") => {
+            if let Some(state) = message.get("state").filter(|state| state.is_object()) {
+                self.snapshots.insert(key, state.clone());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+```
+
+`host::post_view_message` is best-effort too: if the view is hidden or not mounted yet, the
+message is buffered only briefly. The page starts with defaults and must tolerate no reply;
+a page that never answers or a plugin that fails must never block a move.
 
 **Custom header** (API 1.3). An ungrouped tool-window web view can declare
 `header = "none"`: once the page is ready, the IDE replaces the tool-window header with

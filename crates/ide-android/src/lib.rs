@@ -7,10 +7,16 @@
 //!
 //! Every function blocks; callers run them off the UI / command threads.
 
+mod avd;
+mod debug;
 mod ios;
 mod model;
 mod process;
+mod processes;
+pub mod run;
 
+pub use avd::{Avd, avd_home, parse_avd_names, read_avd};
+pub use debug::AndroidDebugTarget;
 pub use ios::{BootedSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};
 pub use model::*;
 
@@ -25,6 +31,8 @@ use std::time::{Duration, Instant};
 const DEVICES: Duration = Duration::from_secs(20);
 /// `adb logcat -c` only truncates the buffers.
 const CLEAR: Duration = Duration::from_secs(15);
+/// `adb shell ps` lists a few hundred processes.
+const PS: Duration = Duration::from_secs(10);
 /// How much of the buffer to show before following, so opening the window is not empty.
 const TAIL_LINES: u32 = 200;
 /// Logcat can print thousands of lines a second: batches keep the IPC channel sane,
@@ -283,48 +291,180 @@ pub fn emulator_executable() -> Option<PathBuf> {
     sdk_roots().into_iter().map(|root| root.join("emulator").join(&name)).find(|p| p.is_file())
 }
 
+/// `sdk`'s adb (the project's SDK, which may be set only in settings), else [`adb_executable`].
+fn adb_in(sdk: Option<&Path>) -> IdeResult<PathBuf> {
+    match sdk.map(|s| s.join("platform-tools").join(exe("adb"))).filter(|p| p.is_file()) {
+        Some(adb) => Ok(adb),
+        None => executable(),
+    }
+}
+
+/// `sdk`'s emulator, else [`emulator_executable`].
+fn emulator_in(sdk: Option<&Path>) -> IdeResult<PathBuf> {
+    match sdk.map(|s| s.join("emulator").join(exe("emulator"))).filter(|p| p.is_file()) {
+        Some(emulator) => Ok(emulator),
+        None => emulator(),
+    }
+}
+
+fn emulator() -> IdeResult<PathBuf> {
+    emulator_executable().ok_or_else(|| {
+        IdeError::unavailable(
+            "the Android emulator was not found: install it with the Android SDK Manager, or set ANDROID_HOME",
+        )
+    })
+}
+
 /// Starts AVD `avd` in its own process group, so it
 /// outlives whoever asked: a restarted `flutter daemon`, a closed project, the IDE. Fails when
 /// the emulator exits within its first seconds, with what it printed.
 pub fn launch_emulator(avd: &str) -> IdeResult<()> {
-    let emulator = emulator_executable().ok_or_else(|| {
-        IdeError::unavailable(
-            "the Android emulator was not found: install it with the Android SDK Manager, or set ANDROID_HOME",
-        )
-    })?;
-    start_emulator(&emulator, avd)
+    start_emulator(&emulator()?, avd, false)
 }
 
-fn start_emulator(emulator: &Path, avd: &str) -> IdeResult<()> {
+/// [`launch_emulator`] with `sdk`'s emulator; with `cold_boot`, ignoring the saved snapshot
+/// (`-no-snapshot-load`).
+pub fn launch_avd(sdk: Option<&Path>, avd: &str, cold_boot: bool) -> IdeResult<()> {
+    start_emulator(&emulator_in(sdk)?, avd, cold_boot)
+}
+
+/// What the run device chooser lists: the devices adb knows and the AVDs, each running
+/// AVD carrying its emulator's serial. `avd_error` says why there are no AVDs when the
+/// emulator is missing or fails, which leaves the devices usable.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidRunTargets {
+    pub devices: Vec<AndroidDevice>,
+    pub avds: Vec<Avd>,
+    pub avd_error: Option<String>,
+}
+
+/// Devices and AVDs for the run device chooser, with `sdk`'s tools when it has them.
+pub fn run_targets(sdk: Option<&Path>) -> IdeResult<AndroidRunTargets> {
+    let adb = adb_in(sdk)?;
+    let devices = devices_with(&adb)?;
+    let running: Vec<(String, String)> = devices
+        .iter()
+        // The console answers while the device is still booting (offline to adb).
+        .filter(|d| d.serial.starts_with("emulator-"))
+        .filter_map(|d| avd::emulator_avd_name(&adb, &d.serial).map(|name| (d.serial.clone(), name)))
+        .collect();
+    let home = avd_home(|k| std::env::var_os(k));
+    let (avds, avd_error) = match emulator_in(sdk).and_then(|e| avd::list_avds(&e, home.as_deref(), &running)) {
+        Ok(avds) => (avds, None),
+        Err(e) => (Vec::new(), Some(e.message)),
+    };
+    Ok(AndroidRunTargets { devices, avds, avd_error })
+}
+
+/// Asks emulator `serial` (`emulator-5554`) to quit.
+pub fn stop_emulator(sdk: Option<&Path>, serial: &str) -> IdeResult<()> {
+    avd::stop_emulator(&adb_in(sdk)?, serial)
+}
+
+/// Wi-Fi debugging: pairs with the code (skipped when `code` is empty), then connects to `address`
+/// (skipped when empty); returns what adb answered. A device that was paired but not connected
+/// fails with both answers: its code is used up, so only the connection is left to retry.
+pub fn pair_wifi(sdk: Option<&Path>, pairing_address: &str, code: &str, address: &str) -> IdeResult<Vec<String>> {
+    let adb = adb_in(sdk)?;
+    let mut answers = Vec::new();
+    if !code.trim().is_empty() {
+        answers.push(avd::pair(&adb, pairing_address, code)?);
+    }
+    if !address.trim().is_empty() {
+        match avd::connect(&adb, address) {
+            Ok(answer) => answers.push(answer),
+            Err(mut e) => {
+                answers.push(e.message);
+                e.message = answers.join("\n");
+                return Err(e);
+            }
+        }
+    }
+    Ok(answers)
+}
+
+/// Gets app `app` on `serial` ready for a JDWP debugger: started waiting for one when `activity`
+/// is given, else a running process of the app (`pid`, or one found); see [`debug`].
+pub fn debug_start(
+    sdk: Option<&Path>,
+    serial: &str,
+    app: &str,
+    activity: Option<&str>,
+    pid: Option<u32>,
+    stop_app: bool,
+    cancel: &CancellationToken,
+) -> IdeResult<AndroidDebugTarget> {
+    debug::start_with(&adb_in(sdk)?, serial, app, activity, pid, stop_app, debug::WAIT, cancel)
+}
+
+/// Ends what [`debug_start`] set up for `app` on `serial` at `port`: the port forward, and the app
+/// when it was started for the session. Does nothing for a session it didn't set up.
+pub fn debug_stop(sdk: Option<&Path>, serial: &str, app: &str, port: u16) -> IdeResult<()> {
+    debug::stop_with(&adb_in(sdk)?, serial, app, port);
+    Ok(())
+}
+
+fn start_emulator(emulator: &Path, avd: &str, cold_boot: bool) -> IdeResult<()> {
+    if avd.is_empty() || avd.starts_with('-') {
+        return Err(IdeError::invalid(format!("'{avd}' is not an AVD name")));
+    }
     let name: String = avd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     let log_path = ide_core::private_temp::dir("android")?.join(format!("emulator-{name}.log"));
     let log = std::fs::File::create(&log_path)?;
     let mut cmd = Command::new(emulator);
     cmd.arg("-avd").arg(avd);
+    if cold_boot {
+        cmd.arg("-no-snapshot-load");
+    }
     cmd.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     let mut child = prepare(own_group(&mut cmd)).spawn()?;
     let deadline = Instant::now() + EMULATOR_STARTUP;
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait()? {
-            let output = std::fs::read_to_string(&log_path).unwrap_or_default();
-            let tail: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
-            let tail = tail[tail.len().saturating_sub(8)..].join("\n");
-            return Err(IdeError::unavailable(if tail.is_empty() {
-                format!("the emulator exited ({status})")
-            } else {
-                tail
-            }));
+            return Err(IdeError::unavailable(exit_message(&log_path, status)));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    // Reaps it whenever it ends.
-    std::thread::spawn(move || child.wait());
+    exited().lock().unwrap_or_else(|e| e.into_inner()).remove(avd);
+    // Reaps it whenever it ends, noting why for `emulator_exit`.
+    let avd = avd.to_owned();
+    std::thread::spawn(move || {
+        let message = match child.wait() {
+            Ok(status) => exit_message(&log_path, status),
+            Err(e) => e.to_string(),
+        };
+        exited().lock().unwrap_or_else(|e| e.into_inner()).insert(avd, message);
+    });
     Ok(())
+}
+
+/// Why each emulator this process started has ended, by AVD name.
+fn exited() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static EXITED: OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
+    EXITED.get_or_init(Default::default)
+}
+
+/// The last lines the emulator printed, else its exit status.
+fn exit_message(log_path: &Path, status: std::process::ExitStatus) -> String {
+    let output = std::fs::read_to_string(log_path).unwrap_or_default();
+    let tail: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = tail[tail.len().saturating_sub(8)..].join("\n");
+    if tail.is_empty() { format!("the emulator exited ({status})") } else { tail }
+}
+
+/// Why the emulator last started for AVD `avd` has ended; `None` while it runs (or when this
+/// process never started it). Lets a wait for it to come online stop early.
+pub fn emulator_exit(avd: &str) -> Option<String> {
+    exited().lock().unwrap_or_else(|e| e.into_inner()).get(avd).cloned()
 }
 
 /// Connected devices, online ones first; starting the adb daemon when needed.
 pub fn devices() -> IdeResult<Vec<AndroidDevice>> {
-    let adb = executable()?;
+    devices_with(&executable()?)
+}
+
+fn devices_with(adb: &Path) -> IdeResult<Vec<AndroidDevice>> {
     let mut cmd = Command::new(adb);
     cmd.args(["devices", "-l"]);
     let out = process::run(cmd, DEVICES, None)?;
@@ -374,7 +514,23 @@ pub fn logcat(
     if clear {
         clear_log(serial, cancel)?;
     }
-    let mut parse = |line: &str| Some(parse_line(line));
+    // Per stream, so a switched device starts with its own processes. `ps` runs on the
+    // poller's thread: the reader only looks names up, and asks for a read when it misses.
+    let names = processes::SharedNames::default();
+    let poller = {
+        let (adb, serial, cancel) = (adb.clone(), serial.to_owned(), cancel.clone());
+        processes::spawn_poller(names.clone(), move || process_list(&adb, &serial, &cancel))
+    };
+    let mut parse = |text: &str| {
+        let mut line = parse_line(text);
+        let mut map = processes::lock(&names);
+        map.observe(&line);
+        line.process_name = map.get(line.pid);
+        if line.process_name.is_none() && line.pid > 0 {
+            processes::request(&poller);
+        }
+        Some(line)
+    };
     let (ok, stderr) = match process::stream_batched(
         command(&adb, serial, Some(TAIL_LINES)),
         cancel,
@@ -415,6 +571,26 @@ pub fn logcat(
         return Err(failure(serial, &stderr));
     }
     Err(failure(serial, &stderr))
+}
+
+/// The device's running processes by PID; `None` when `ps` could not be read.
+fn process_list(
+    adb: &Path,
+    serial: &str,
+    cancel: &CancellationToken,
+) -> Option<std::collections::HashMap<i32, String>> {
+    // Toybox `ps` (Android 8+) lists only the shell's own processes without `-A`;
+    // the older toolbox `ps` lists everything and takes no such options.
+    for args in [&["ps", "-A", "-o", "PID,NAME"][..], &["ps"][..]] {
+        let mut cmd = Command::new(adb);
+        cmd.args(["-s", serial, "shell"]).args(args);
+        let out = process::run(cmd, PS, Some(cancel)).ok()?;
+        let names = processes::parse_ps(&out.stdout);
+        if names.len() > 1 {
+            return Some(names);
+        }
+    }
+    None
 }
 
 fn failure(serial: &str, stderr: &[String]) -> IdeError {
@@ -573,6 +749,38 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn device_operations_use_the_given_sdks_tools() {
+        use std::os::unix::fs::PermissionsExt;
+        let sdk = tempfile::tempdir().unwrap();
+        let tool = |rel: &str, body: &str| {
+            let path = sdk.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Found nowhere else: an SDK that exists only in settings.
+        tool(
+            "platform-tools/adb",
+            "case \"$*\" in\ndevices*) printf 'List of devices attached\\nSDKONLY1 device model:Only_Here\\n';;\npair*) echo 'Successfully paired to 10.0.0.2:4000';;\n*:5000) echo \"connected to $2\";;\n*) echo \"failed to connect to $2\";;\nesac\n",
+        );
+        tool("emulator/emulator", "echo Settings_AVD\n");
+        let targets = run_targets(Some(sdk.path())).unwrap();
+        assert_eq!(targets.devices.iter().map(|d| d.serial.as_str()).collect::<Vec<_>>(), ["SDKONLY1"]);
+        assert_eq!(targets.avds.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Settings_AVD"]);
+
+        let wifi = |pairing, code, address| pair_wifi(Some(sdk.path()), pairing, code, address);
+        let (paired, connected) = ("Successfully paired to 10.0.0.2:4000", "connected to 10.0.0.2:5000");
+        assert_eq!(wifi("10.0.0.2:4000", "123456", "").unwrap(), [paired]);
+        assert_eq!(wifi("", "", "10.0.0.2:5000").unwrap(), [connected]);
+        assert_eq!(wifi("10.0.0.2:4000", "123456", "10.0.0.2:5000").unwrap(), [paired, connected]);
+        let half = wifi("10.0.0.2:4000", "123456", "10.0.0.2:6000").unwrap_err();
+        assert_eq!(half.message, format!("{paired}\nfailed to connect to 10.0.0.2:6000"));
+        let refused = wifi("", "", "10.0.0.2:6000").unwrap_err();
+        assert_eq!(refused.message, "failed to connect to 10.0.0.2:6000");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn an_emulator_that_fails_at_once_says_why_and_one_that_runs_is_left_running() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -583,16 +791,25 @@ mod tests {
             path
         };
         let broken = script("broken", "echo \"PANIC: Missing emulator engine for $2\" >&2\nexit 1\n");
-        let e = start_emulator(&broken, "Pixel_9").unwrap_err();
+        let e = start_emulator(&broken, "Pixel_9", false).unwrap_err();
         assert_eq!(e.message, "PANIC: Missing emulator engine for Pixel_9");
 
         let args = dir.path().join("args");
         let running =
             script("running", &format!("echo $$ > '{0}.pid'\necho \"$@\" > '{0}'\nexec sleep 30\n", args.display()));
-        start_emulator(&running, "Pixel_9").unwrap();
-        assert_eq!(std::fs::read_to_string(&args).unwrap().trim(), "-avd Pixel_9");
-        let pid = std::fs::read_to_string(dir.path().join("args.pid")).unwrap();
-        assert!(Command::new("kill").arg(pid.trim()).status().unwrap().success(), "still running");
+        for (cold, expected) in [(false, "-avd Pixel_9"), (true, "-avd Pixel_9 -no-snapshot-load")] {
+            start_emulator(&running, "Pixel_9", cold).unwrap();
+            assert_eq!(std::fs::read_to_string(&args).unwrap().trim(), expected);
+            assert_eq!(emulator_exit("Pixel_9"), None, "running");
+            let pid = std::fs::read_to_string(dir.path().join("args.pid")).unwrap();
+            assert!(Command::new("kill").arg(pid.trim()).status().unwrap().success(), "still running");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while emulator_exit("Pixel_9").is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(emulator_exit("Pixel_9").is_some(), "its end is noted");
+        }
+        assert!(start_emulator(&running, "-help", false).is_err(), "not an option");
     }
 
     #[test]

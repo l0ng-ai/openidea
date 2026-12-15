@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { useKeymap } from "@/platform/keymap";
 import { usePlatform } from "@/platform/platformInfo";
 import {
   ToolWindowShownProvider,
@@ -235,6 +236,36 @@ it("disables dialog entries for a multi-selection", () => {
   )[0] as { disabled?: boolean };
   expect(one.disabled).toBeFalsy();
   expect(many.disabled).toBe(true);
+});
+
+it("keeps F4 and ⌘↓ local to Docker until a parent or child override replaces them", () => {
+  const initial = useKeymap.getState();
+  const jump = vi.fn();
+  const provider = useServiceProviders.getState().providers.get("test")!;
+  useServiceProviders.setState({ providers: new Map([["docker", { ...provider, id: "docker", jumpToSource: jump }]]) });
+  try {
+    useKeymap.setState({ preset: "eclipse-macos", overrides: {} });
+    const { tree, row } = setup();
+    fireEvent.mouseDown(row("two"));
+    const pressBoth = () => {
+      fireEvent.keyDown(tree, { key: "F4" });
+      fireEvent.keyDown(tree, { key: "ArrowDown", metaKey: true });
+    };
+    pressBoth();
+    expect(jump).toHaveBeenCalledTimes(2);
+    for (const id of ["view.jumpToSource", "docker.jumpToSource"]) {
+      for (const keys of [[], ["F9"]]) {
+        useKeymap.setState({ overrides: { [id]: keys } });
+        pressBoth();
+        expect(jump).toHaveBeenCalledTimes(2);
+      }
+    }
+    useKeymap.setState({ overrides: {} });
+    pressBoth();
+    expect(jump).toHaveBeenCalledTimes(4);
+  } finally {
+    useKeymap.setState(initial);
+  }
 });
 
 it("F4 jumps to the source of a provider's node instead of activating it", () => {

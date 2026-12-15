@@ -44,6 +44,24 @@ function file(path: string, covered: number, total: number, branches: [number, n
 const suite = (files: FileCoverage[]): CoverageSuite => ({ runner: "t", hasBranches: true, files });
 
 describe("coverageSupports", () => {
+  it("recognizes PHPUnit and Pest commands in PHP test configurations", () => {
+    const php = { kind: "phpunit", isTest: true };
+    expect(coverageSupports(cfg("phpunit", [], php))).toBe(true);
+    expect(coverageSupports(cfg("vendor/bin/pest", ["tests/Shipping"], php))).toBe(true);
+    expect(coverageSupports(cfg("C:\\My Project\\vendor\\bin\\phpunit.bat", [], php))).toBe(true);
+    expect(coverageSupports(cfg("tools/pest.phar", [], php))).toBe(true);
+    expect(coverageSupports(cfg("php", ["vendor/bin/phpunit", "--filter", "testDuty"], php))).toBe(true);
+    expect(coverageSupports(cfg("C:\\PHP\\php.exe", ["my tools\\pest.phar"], php))).toBe(true);
+    expect(coverageSupports(cfg("phpunit", []))).toBe(false);
+    expect(coverageSupports(cfg("php", ["vendor/bin/pest"], { kind: "php" }))).toBe(false);
+    expect(coverageSupports(cfg("php", ["-d", "xdebug.mode=coverage", "vendor/bin/phpunit"], php))).toBe(false);
+    expect(coverageSupports(cfg("php", ["test.php"], php))).toBe(false);
+    expect(coverageSupports(cfg("php.cmd", ["vendor/bin/pest"], php))).toBe(false);
+    expect(coverageSupports(cfg("tools\\php.bat", ["phpunit.phar"], php))).toBe(false);
+    expect(coverageSupports(cfg("composer", ["test"], php))).toBe(false);
+    expect(coverageSupports(cfg("my-pest", [], php))).toBe(false);
+  });
+
   it("knows the coverage runners", () => {
     expect(coverageSupports(cfg("cargo", ["test"]))).toBe(true);
     expect(coverageSupports(cfg("dotnet", ["test", "T.csproj"]))).toBe(true);

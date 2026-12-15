@@ -35,6 +35,8 @@ export interface GitSettingsValid {
   inlineBlame: boolean;
   inlineBlameClickable: boolean;
   showBranchInProjectView: boolean;
+  /** Also show incoming/outgoing commit counts and the working-tree marker beside the branch. */
+  showSyncDetailsInProjectView: boolean;
   syncBranchOperations: boolean;
   executable: string;
   cloneSubmodules: boolean;
@@ -339,6 +341,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       inlineBlame: false,
       inlineBlameClickable: true,
       showBranchInProjectView: true,
+      showSyncDetailsInProjectView: false,
       syncBranchOperations: true,
       executable: "",
       cloneSubmodules: true,
@@ -404,7 +407,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     svn: { executable: "", interactive: true, useCustomConfigDir: false, configDir: "", branchConfigurations: {} },
   },
   build: {
-    openToolWindow: "always",
+    openToolWindow: "onError",
     focusToolWindow: "never",
     xcodeIndexBuild: true,
   },
@@ -539,6 +542,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       inlineBlame: bool(g.inlineBlame, d.git.inlineBlame),
       inlineBlameClickable: bool(g.inlineBlameClickable, d.git.inlineBlameClickable),
       showBranchInProjectView: bool(g.showBranchInProjectView, d.git.showBranchInProjectView),
+      showSyncDetailsInProjectView: bool(g.showSyncDetailsInProjectView, d.git.showSyncDetailsInProjectView),
       syncBranchOperations: bool(g.syncBranchOperations, d.git.syncBranchOperations),
       executable: text(g.executable, d.git.executable).trim(),
       cloneSubmodules: bool(g.cloneSubmodules, d.git.cloneSubmodules),

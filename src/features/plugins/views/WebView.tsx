@@ -20,6 +20,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { tx } from "@/platform/i18n";
 import { dispatchForwardedKey } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
+import { bindFrameMessages, postToFrame } from "@/platform/popupFrame";
 import { EmptyState, Spinner } from "@/ui";
 import { editorService, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { notifyFocusElement } from "@/workbench/focus";
@@ -181,6 +182,7 @@ export const WEB_TAB_QUERY = "openidea=web-tab";
 /** A plugin dialog's frame: its page can close the dialog (`openidea.dialog.close()`). */
 export interface FrameDialog {
   close(): void;
+  takesFocus?: boolean;
 }
 
 /** Snapshot exposed via `openidea.tab.get()` and `openidea.tab.onChange(fn)` (API 1.23). */
@@ -382,7 +384,7 @@ export function WebView({
   }, [onText]);
 
   const post = useCallback((message: object, transfer: Transferable[] = []) => {
-    frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, ...message }, "*", transfer);
+    postToFrame(frame.current, { tag: FRAME_TAG, ...message }, transfer);
   }, []);
   useEffect(() => {
     const host = frame.current;
@@ -703,14 +705,14 @@ export function WebView({
         }
       }
     };
-    window.addEventListener("message", onMessage);
+    const stopMessages = bindFrameMessages(() => frame.current, onMessage);
     const off = currentFrame
       ? webTab
         ? webTab.onMessage(deliverText)
         : onViewMessage(pluginId, view, deliverText, { frame: true })
       : () => {};
     return () => {
-      window.removeEventListener("message", onMessage);
+      stopMessages();
       off();
       offContentSender();
       ptys.close();
@@ -748,7 +750,7 @@ export function WebView({
   const framed = page !== null && "url" in page;
   useEffect(() => {
     const f = frame.current;
-    if (!pluginDialog || !framed || !f) return;
+    if (!pluginDialog || pluginDialog.takesFocus === false || !framed || !f) return;
     const body = f.closest<HTMLElement>("[data-dialog-body]");
     if (body && !body.contains(f.ownerDocument.activeElement)) f.focus({ preventScroll: true });
   }, [pluginDialog, framed]);

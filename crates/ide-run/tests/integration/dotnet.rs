@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 const CONSOLE: &str = r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFrameworks>net10.0; net9.0</TargetFrameworks></PropertyGroup></Project>"#;
 const PROFILES: &str = r#"{
-  // Only Project profiles can be run with dotnet.
+  // Project profiles use `dotnet run`; Executable profiles launch their configured host directly.
   "profiles": {
     "http": {"commandName":"Project", "applicationUrl":"http://localhost:5165", "commandLineArgs":"--message \"hello world\"", "workingDirectory":"work", "environmentVariables":{"DEMO":"profile"}},
     "https": {"commandName":"Project", "environmentVariables":{"DEMO":"https"}},
@@ -166,6 +166,131 @@ fn detection_deduplicates_projects_and_generates_commands() {
     let resolved = resolve(root, edited).unwrap();
     assert!(!resolved.env.contains_key("ASPNETCORE_URLS"));
     assert!(resolved.cwd.unwrap().ends_with("src/App"));
+}
+
+#[tokio::test]
+async fn executable_profile_runs_and_debugs_a_library_through_its_host() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    write(&root, "Game.slnx", r#"<Solution><Project Path="src/Game/Game.csproj"/></Solution>"#);
+    write(
+        &root,
+        "src/Game/Game.csproj",
+        r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"#,
+    );
+    write(
+        &root,
+        "src/Game/Properties/launchSettings.json",
+        r#"{"profiles":{
+            "host":{"commandName":"Executable","executablePath":"$(MSBuildProjectDirectory)/tools/Editor.exe","workingDirectory":"$(MSBuildProjectDirectory)/work","commandLineArgs":"-project \"$(MSBuildProjectFullPath)\"","environmentVariables":{"GAME_DIR":"$(MSBuildProjectDirectory)","MODE":"profile"}},
+            "project":{"commandName":"Project"},
+            "missing":{"commandName":"Executable"}
+        }}"#,
+    );
+    let mut configs = detect(&root);
+    assert_eq!(configs.len(), 1);
+    let mut config = configs.pop().unwrap();
+    assert_eq!(config.extras.params["launchProfile"], "host");
+    assert_eq!(config.extras.before_launch[0].kind, "dotnetBuild");
+    assert_eq!(config.debug_adapter.as_deref(), Some("netcoredbg"));
+    config.env.insert("MODE".into(), "override".into());
+
+    let resolved = resolve(&root, config).unwrap();
+    let project_dir = root.join("src/Game");
+    let host = project_dir.join("tools/Editor.exe");
+    assert_eq!(resolved.cwd.as_deref().map(PathBuf::from), Some(project_dir.join("work")));
+    assert_eq!(PathBuf::from(&resolved.env["GAME_DIR"]), project_dir);
+    assert_eq!(resolved.env["MODE"], "override");
+    assert_eq!(resolved.env["DOTNET_LAUNCH_PROFILE"], "host");
+    let project_arg = resolved.extras.params["profileArgs"]
+        .strip_prefix("-project \"")
+        .and_then(|arg| arg.strip_suffix('"'))
+        .unwrap();
+    assert_eq!(PathBuf::from(project_arg), project_dir.join("Game.csproj"));
+    assert_eq!(PathBuf::from(&resolved.extras.params["profileExecutable"]), host);
+    assert_eq!(PathBuf::from(ide_run::dotnet::target_path(&root, &resolved).await.unwrap()), host);
+}
+
+#[tokio::test]
+async fn executable_profile_resolves_a_host_with_spaces_on_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    write(&root, "Game.csproj", r#"<Project Sdk="Microsoft.NET.Sdk"/>"#);
+    write(
+        &root,
+        "Properties/launchSettings.json",
+        r#"{"profiles":{"Editor":{"commandName":"Executable","executablePath":"Host App.exe","workingDirectory":"work"}}}"#,
+    );
+    fs::create_dir(root.join("work")).unwrap();
+    write(&root, "tools/Host App.exe", "");
+    write(&root, "profile.env", "PATH=../tools\n");
+    let host = root.join("tools/Host App.exe");
+    let mut config = detect(&root).pop().unwrap();
+    config.extras.include_system_env = false;
+    config.extras.env_files.push("profile.env".into());
+    let resolved = resolve(&root, config.clone()).unwrap();
+    let program = PathBuf::from(&resolved.extras.params["profileExecutable"]);
+    assert!(program.is_absolute());
+    assert_eq!(dunce::canonicalize(&program).unwrap(), host);
+    assert_eq!(PathBuf::from(ide_run::dotnet::target_path(&root, &resolved).await.unwrap()), program);
+    fs::remove_file(host).unwrap();
+    assert!(resolve(&root, config).unwrap_err().to_string().contains("command not found: Host App.exe"));
+}
+
+#[test]
+fn executable_profile_rebases_the_host_on_its_working_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(root, "engine/Game/Game.csproj", r#"<Project Sdk="Microsoft.NET.Sdk"/>"#);
+    write(root, "game/Editor.exe", "");
+    write(
+        root,
+        "engine/Game/Properties/launchSettings.json",
+        r#"{"profiles":{"Editor":{"commandName":"Executable","executablePath":"../game/Editor.exe","workingDirectory":"../../game"}}}"#,
+    );
+    let config = detect(root).pop().unwrap();
+    let resolved = resolve(root, config).unwrap();
+    assert_eq!(
+        dunce::canonicalize(&resolved.extras.params["profileExecutable"]).unwrap(),
+        dunce::canonicalize(root.join("game/Editor.exe")).unwrap(),
+    );
+}
+
+#[test]
+fn executable_profile_expands_environment_variables_in_its_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    write(&root, "Game.csproj", r#"<Project Sdk="Microsoft.NET.Sdk"/>"#);
+    write(
+        &root,
+        "Properties/launchSettings.json",
+        r#"{"profiles":{"Editor":{
+            "commandName":"Executable",
+            "executablePath":"%GAME_TOOLS%/Editor.exe",
+            "workingDirectory":"%GAME_ROOT%/work",
+            "commandLineArgs":"--project \"%GAME_ROOT%/Game.sbproj\"",
+            "environmentVariables":{"EDITOR_ROOT":"%GAME_ROOT%/editor","UNRESOLVED":"%MISSING%"}
+        }}}"#,
+    );
+    fs::create_dir(root.join("tools")).unwrap();
+    fs::create_dir(root.join("work")).unwrap();
+    write(&root, "tools/Editor.exe", "");
+
+    let mut config = detect(&root).pop().unwrap();
+    config.extras.include_system_env = false;
+    config.env.insert("GAME_ROOT".into(), root.to_string_lossy().into_owned());
+    config.env.insert("GAME_TOOLS".into(), root.join("tools").to_string_lossy().into_owned());
+
+    let resolved = resolve(&root, config).unwrap();
+    assert_eq!(PathBuf::from(&resolved.extras.params["profileExecutable"]), root.join("tools/Editor.exe"));
+    assert_eq!(PathBuf::from(resolved.cwd.unwrap()), root.join("work"));
+    let project_arg = resolved.extras.params["profileArgs"]
+        .strip_prefix("--project \"")
+        .and_then(|arg| arg.strip_suffix('"'))
+        .unwrap();
+    assert_eq!(PathBuf::from(project_arg), root.join("Game.sbproj"));
+    assert_eq!(PathBuf::from(resolved.env["EDITOR_ROOT"].as_str()), root.join("editor"));
+    assert_eq!(resolved.env["UNRESOLVED"], "%MISSING%");
 }
 
 #[test]

@@ -42,7 +42,7 @@ describe("detectRunTargets", () => {
     expect(pick(detectRunTargets("#[test]\nfn x() {}", "crates/a/src/foo/bar.rs"))).toEqual([[1, "test", "foo/bar/x"]]);
     expect(detectRunTargets("fn main() {}", "src/lib.rs")).toEqual([]);
     // Cargo's multi-file binaries and examples at a package root (`""`); their other files are modules.
-    const at = (path: string, roots = [""]) => pick(detectRunTargets("fn main() {}", path, false, false, false, roots));
+    const at = (path: string, roots = [""]) => pick(detectRunTargets("fn main() {}", path, false, false, roots));
     expect(at("src/bin/tool/main.rs")).toEqual([[0, "main", ""]]);
     expect(at("examples/demo/main.rs")).toEqual([[0, "main", ""]]);
     expect(at("examples/demo/main.rs", [])).toEqual([]);
@@ -106,13 +106,52 @@ describe("detectRunTargets", () => {
       "class Helper(Mixin):",
       "    def test_no(self): pass",
     ].join("\n");
-    expect(pick(detectRunTargets(src, "polls/tests.py", true))).toEqual([
+    expect(pick(detectRunTargets(src, "polls/tests.py"))).toEqual([
       [1, "suite", "QuestionTests"],
       [2, "test", "QuestionTests/test_recent"],
     ]);
-    expect(pick(detectRunTargets(src, "polls/models.py", true))).toEqual([]);
-    // Outside Django projects `tests.py` is a script: no test targets.
-    expect(pick(detectRunTargets(src, "polls/tests.py"))).toEqual([]);
+    expect(pick(detectRunTargets(src, "polls/models.py"))).toEqual([
+      [1, "suite", "QuestionTests"],
+      [2, "test", "QuestionTests/test_recent"],
+    ]);
+  });
+
+  it("python: keeps methods in a multiline TestCase declaration", () => {
+    const src = "class MathChecks(\n    unittest.TestCase,\n):\n    def test_add(self): pass";
+    const targets = detectRunTargets(src, "checks.py");
+    expect(pick(targets)).toEqual([
+      [0, "suite", "MathChecks"],
+      [3, "test", "MathChecks/test_add"],
+    ]);
+    expect(targets.every((t) => t.unittest)).toBe(true);
+  });
+
+  it("python: ignores local tests inside a multiline function declaration", () => {
+    const src = "def main(\n    number=1,\n):\n    def test_local(): return number";
+    expect(detectRunTargets(src, "test_script.py")).toEqual([]);
+  });
+
+  it("python: triple quotes in a comment do not hide tests", () => {
+    const src = '# """Example\ndef test_add(): pass';
+    expect(pick(detectRunTargets(src, "test_real.py"))).toEqual([[1, "test", "test_add"]]);
+  });
+
+  it("python: ignores examples in strings, local functions and classes without tests", () => {
+    const src = [
+      '"""',
+      "def test_example(): pass",
+      '"""',
+      "import pytest",
+      "# def test_commented(): pass",
+      "def main():",
+      "    def test_local(): pass",
+      "class TestData:",
+      "    pass",
+      "class TestClient:",
+      "    def test_connection(self): pass",
+      "    def __init__(self, url): pass",
+    ].join("\n");
+    expect(detectRunTargets(src, "test_script.py")).toEqual([]);
   });
 
   it("go and jvm", () => {
@@ -190,14 +229,14 @@ describe("targetConfig", () => {
       "app/test_q.py::QTests::test_a",
     ]);
     const django = [cfg({ id: "django:test", kind: "django-test", command: "python3", args: ["manage.py", "test"] })];
-    const test = detectRunTargets("class QTests(TestCase):\n    def test_a(self): pass", "polls/tests.py", true)[1]!;
+    const test = detectRunTargets("class QTests(TestCase):\n    def test_a(self): pass", "polls/tests.py")[1]!;
     expect(targetConfig(test, "polls/tests.py", django)!.args).toEqual([
       "manage.py",
       "test",
       "polls.tests.QTests.test_a",
     ]);
     // A module-level function or a plain class: unittest's loader would call it, so no Django run.
-    const fn = detectRunTargets("def test_top():\n    pass", "polls/tests.py", true)[0]!;
+    const fn = detectRunTargets("def test_top():\n    pass", "polls/tests.py")[0]!;
     expect(targetConfig(fn, "polls/tests.py", django)).toBeNull();
     // Relative to the working directory, where manage.py is.
     const nested = [{ ...django[0]!, cwd: "backend" }];
@@ -422,6 +461,48 @@ describe("php (PHPUnit)", () => {
     expect(detectRunTargets(src, "src/Calc.php")).toEqual([]);
   });
 
+  it("keeps test markers on final public methods and off the following helpers", () => {
+    const source = [
+      "<?php",
+      "class CalcTest {",
+      "    #[Test]",
+      "    final public function adds() {}",
+      "    public function helper() {}",
+      "    /** @test */",
+      "    public final function subtracts() {}",
+      "    static final public function testMultiply()",
+      "    {",
+      "    }",
+      "    #[\\PHPUnit\\Framework\\Attributes\\Test]",
+      "    public static final function divides() {}",
+      "    #[Test]",
+      "    final protected function hidden() {}",
+      "    public function other() {}",
+      "    /** @test */",
+      "    static private function testPrivate() {}",
+      "    public function another() {}",
+      "    #[Test]",
+      "    final function implicit() {}",
+      "    public function afterImplicit() {}",
+      "    /** @test */",
+      "    final const RATE = 1;",
+      "    public function afterConstant() {}",
+      "}",
+    ].join("\r\n");
+    const rel = "tests/CalcTest.php";
+    const targets = detectRunTargets(source, rel);
+    expect(pick(targets)).toEqual([
+      [1, "suite", "CalcTest"],
+      [3, "test", "CalcTest/adds"],
+      [6, "test", "CalcTest/subtracts"],
+      [7, "test", "CalcTest/testMultiply"],
+      [11, "test", "CalcTest/divides"],
+    ]);
+    const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
+    const run = targetConfig(targets[1]!, rel, [phpunit], source);
+    expect(run?.args).toEqual(["--filter", "/(CalcTest::adds( with data set .*)?)$/", rel]);
+  });
+
   it("runs a method with --filter ahead of the file", () => {
     const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
     const target = detectRunTargets(src, "tests/CalcTest.php")[1]!;
@@ -491,6 +572,110 @@ describe("php (Pest)", () => {
     ]);
     expect(run(18)?.args[1]).toBe("/::it doubles( with data set .*)?$/");
     expect(run(18)?.command).toBe("vendor/bin/pest");
+  });
+
+  it("runs a named architecture test under its describe block", () => {
+    const file = "tests/ArchTest.php";
+    const source = [
+      "<?php",
+      "describe('shipping', function () {",
+      "    arch('objects [final]')",
+      "        ->expect([Parcel::class, Tariff::class])",
+      "        ->toBeFinal();",
+      "});",
+    ].join("\r\n");
+    const targets = detectRunTargets(source, file);
+    expect(pick(targets)).toEqual([
+      [1, "suite", "shipping"],
+      [2, "test", "shipping/objects [final]"],
+    ]);
+    expect(targetConfig(targets[1]!, file, [pest], source)?.args).toEqual([
+      "--filter",
+      "/::`shipping` → objects \\[final\\]( with data set .*)?$/",
+      file,
+    ]);
+  });
+
+  it("keeps a split arch call on its first line and skips comments and computed names", () => {
+    const source = [
+      "<?php",
+      "/*",
+      "arch('disabled');",
+      "*/",
+      "arch()->expect(Parcel::class)->toBeFinal();",
+      "arch($description);",
+      "arch('objects ' . $suffix);",
+      'arch("rules for $model");',
+      "$policy->arch('method');",
+      "// arch('disabled');",
+      "arch",
+      "(",
+      '    "objects are final",',
+      "    function () { expect(Parcel::class)->toBeFinal(); },",
+      ");",
+    ].join("\r\n");
+    expect(pick(detectRunTargets(source, "tests/ArchTest.php"))).toEqual([[10, "test", "objects are final"]]);
+    expect(detectRunTargets(source, "src/Rules.php")).toEqual([]);
+  });
+
+  it("ignores a commented describe and comments around the arch description", () => {
+    const source = [
+      "<?php",
+      "/*",
+      "describe('inactive', function () {",
+      "*/",
+      "    arch /* rule */ (",
+      "        # Description",
+      "        'active /* rule */' /* note */",
+      "    )->expect(Parcel::class)->toBeFinal();",
+    ].join("\r\n");
+    const file = "tests/ArchTest.php";
+    const targets = detectRunTargets(source, file);
+    expect(pick(targets)).toEqual([[4, "test", "active /* rule */"]]);
+    expect(targetConfig(targets[0]!, file, [pest], source)?.args[1]).toBe(
+      "/::active \\/\\* rule \\*\\/( with data set .*)?$/",
+    );
+  });
+
+  it("skips PHP document strings without losing the tests that follow them", () => {
+    const source = [
+      "<?php",
+      "$example = <<<'EXAMPLE'",
+      "    EXAMPLE_more",
+      "    describe('inactive', function () {",
+      "    arch('example');",
+      "    EXAMPLE;",
+      "arch('after nowdoc');",
+      '$help = <<<"TEXT"',
+      "Don't remove the object",
+      "TEXT;",
+      "arch('after heredoc');",
+      "$body = <<<RULE",
+      '    "',
+      "    arch('sample');",
+      "    RULE;",
+      "arch('visible');",
+    ].join("\r\n");
+    expect(pick(detectRunTargets(source, "tests/ArchTest.php"))).toEqual([
+      [6, "test", "after nowdoc"],
+      [10, "test", "after heredoc"],
+      [15, "test", "visible"],
+    ]);
+  });
+
+  it("uses literal escapes but skips names that need PHP string evaluation", () => {
+    const source = [
+      "<?php",
+      'arch("a\\tb");',
+      'arch("hex\\x20escape");',
+      'arch("unicode\\u{20}escape");',
+      'arch("keeps \\"quotes\\", \\$ and \\\\t");',
+      "arch('a\\tb');",
+    ].join("\n");
+    expect(pick(detectRunTargets(source, "tests/ArchTest.php"))).toEqual([
+      [4, "test", 'keeps "quotes", $ and \\t'],
+      [5, "test", "a\\tb"],
+    ]);
   });
 
   it("runs every test of a describe block", () => {

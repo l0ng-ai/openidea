@@ -74,6 +74,22 @@ fn syntax_is_send_and_sync() {
 }
 
 #[test]
+fn builtin_outline_covers_shaderlab_and_hlsl() {
+    check_outline(
+        "shaderlab",
+        "Shader \"Game/Lit\" {\n  SubShader {\n    Pass { }\n  }\n}\n",
+        "Module Game/Lit\n  Namespace SubShader\n    Namespace Pass\n",
+    );
+    check_outline("hlsl", "float4 vert(float3 p : POSITION) : SV_POSITION {\n  return 0;\n}\n", "Function vert\n");
+}
+
+#[test]
+fn builtin_outline_covers_ui_toolkit() {
+    check_outline("uss", ".button {\n  color: red;\n}\n#panel {\n}\n", "Class .button\nClass #panel\n");
+    check_outline("uxml", "<ui:UXML>\n  <ui:Button name=\"go\" />\n</ui:UXML>\n", "Field ui:UXML\n  Field ui:Button\n");
+}
+
+#[test]
 fn supports_resolves_language_ids_and_grammar_names() {
     let s = syntax();
     for id in ["rust", "typescriptreact", "javascriptreact", "shellscript", "jsonc", "terraform", "makefile", "tsx"] {

@@ -1,5 +1,8 @@
 use super::*;
 
+/// A plugin event and the window it was sent to.
+type WindowEvent = (Option<String>, PluginEvent);
+
 #[test]
 fn terminal_directories_stay_inside_the_project() {
     let tmp = tempfile::tempdir().unwrap();
@@ -38,6 +41,7 @@ fn api_with_version(dir: &Path, pins: Arc<RwLock<HashMap<(String, String), Progr
         dir.join(".data"),
         pins,
         ide_extension::UiStore::new(),
+        Arc::default(),
         Arc::default(),
         Arc::new(ide_extension::ExtensionRegistry::new()),
     );
@@ -1282,6 +1286,7 @@ mod workbench_tests {
             Arc::default(),
             ide_extension::UiStore::new(),
             Arc::default(),
+            Arc::default(),
             Arc::new(ide_extension::ExtensionRegistry::new()),
         );
         *shared.workspace.write() =
@@ -1816,4 +1821,153 @@ fn plugin_vcs_remotes_child() {
     assert_eq!(api.vcs_remotes(&root).unwrap(), [("origin".into(), "https://example.com/repo.git".into())]);
     assert_eq!(project_marker.exists(), trust == "true", "the project's Git ran");
     assert_eq!(global_marker.exists(), trust == "global", "the global Git ran");
+}
+
+#[test]
+fn refresh_run_configurations_enforces_api_trust_dev_root_markers_and_throttling() {
+    use parking_lot::Mutex;
+
+    struct Workspace {
+        projects: Vec<(PathBuf, bool)>,
+        windows: HashMap<PathBuf, Vec<String>>,
+        invalidated: Mutex<Vec<PathBuf>>,
+    }
+    impl PluginWorkspace for Workspace {
+        fn projects(&self) -> Vec<PathBuf> {
+            self.projects.iter().map(|(root, _)| root.clone()).collect()
+        }
+        fn buffer_text(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn document(&self, _: &Path) -> Option<(u64, String)> {
+            None
+        }
+        fn apply_edits(&self, _: &Path, _: u64, _: &[TextEdit], _: bool) -> Result<u64, HostError> {
+            Err(HostError::Stale)
+        }
+        fn trusted(&self, root: &Path) -> bool {
+            self.projects.iter().any(|(r, t)| r == root && *t)
+        }
+        fn open_project_roots(&self) -> Vec<PathBuf> {
+            self.projects.iter().filter(|(_, t)| *t).map(|(r, _)| r.clone()).collect()
+        }
+        fn invalidate_run_configs(&self, root: &Path) {
+            self.invalidated.lock().push(root.to_path_buf());
+        }
+        fn project_of(&self, client: &str) -> Option<PathBuf> {
+            match client {
+                "trusted" => Some(self.projects[0].0.clone()),
+                "untrusted" => Some(self.projects[1].0.clone()),
+                "other" => Some(self.projects[2].0.clone()),
+                _ => None,
+            }
+        }
+        fn project_windows(&self, root: &Path) -> Vec<String> {
+            self.windows.get(root).cloned().unwrap_or_default()
+        }
+        fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+            Ok(())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let trusted_matching = tmp.path().join("trusted-matching");
+    let untrusted = tmp.path().join("untrusted");
+    let trusted_other = tmp.path().join("trusted-other");
+    std::fs::create_dir_all(&trusted_matching).unwrap();
+    std::fs::create_dir_all(&untrusted).unwrap();
+    std::fs::create_dir_all(&trusted_other).unwrap();
+    std::fs::write(trusted_matching.join("Taskfile.yml"), "version: '3'\n").unwrap();
+    std::fs::write(untrusted.join("Taskfile.yml"), "version: '3'\n").unwrap();
+
+    let events: Arc<Mutex<Vec<WindowEvent>>> = Arc::default();
+    let sink: Arc<dyn PluginEventSink> = {
+        let events = events.clone();
+        Arc::new(move |window: Option<&str>, event: PluginEvent| {
+            events.lock().push((window.map(str::to_owned), event));
+        })
+    };
+
+    // API < 1.24 is rejected.
+    let mut old_api = api_with_version(tmp.path(), Arc::default(), "1.23");
+    Arc::get_mut(&mut old_api.shared).unwrap().sink = sink.clone();
+    assert!(matches!(old_api.refresh_run_configurations(Some("trusted"), None, None), Err(HostError::Invalid(_))));
+
+    let mut api = api_with_version(tmp.path(), Arc::default(), "1.24");
+    Arc::get_mut(&mut api.shared).unwrap().sink = sink;
+    let ws = Arc::new(Workspace {
+        projects: vec![(trusted_matching.clone(), true), (untrusted.clone(), false), (trusted_other.clone(), true)],
+        windows: HashMap::from([
+            (trusted_matching.clone(), vec!["trusted".into()]),
+            (trusted_other.clone(), vec!["other".into()]),
+        ]),
+        invalidated: Mutex::default(),
+    });
+    *api.shared.workspace.write() = Some(ws.clone());
+
+    // Missing [[contributes.runConfigurations]] declaration.
+    assert!(matches!(api.refresh_run_configurations(Some("trusted"), None, None), Err(HostError::Invalid(_))));
+    assert!(events.lock().is_empty());
+
+    let _disposable = api.shared.ui.insert(ide_extension::UiContribution {
+        plugin_id: api.id().into(),
+        point: "runConfigurations".into(),
+        key: "task".into(),
+        decl: serde_json::json!({ "code": true, "files": ["Taskfile.yml"] }),
+    });
+
+    // No project in invoking window -> Invalid.
+    assert!(matches!(api.refresh_run_configurations(Some("missing"), None, None), Err(HostError::Invalid(_))));
+
+    // Untrusted checks across windowed, explicit project, and invocation_root.
+    assert!(matches!(api.refresh_run_configurations(Some("untrusted"), None, None), Err(HostError::Denied(_))));
+    assert!(matches!(api.refresh_run_configurations(None, Some(&untrusted), None), Err(HostError::Denied(_))));
+    assert!(matches!(api.refresh_run_configurations(None, None, Some(&untrusted)), Err(HostError::Denied(_))));
+    assert!(events.lock().is_empty());
+    assert!(ws.invalidated.lock().is_empty());
+
+    // Window in unrelated project without marker or cached entries does not rescan.
+    api.refresh_run_configurations(Some("other"), None, None).unwrap();
+    assert!(events.lock().is_empty());
+    assert!(ws.invalidated.lock().is_empty());
+
+    // Matching project invalidates once and emits window-scoped event; rapid repeats coalesce.
+    api.refresh_run_configurations(Some("trusted"), None, None).unwrap();
+    api.refresh_run_configurations(Some("trusted"), None, None).unwrap();
+    assert_eq!(*ws.invalidated.lock(), vec![trusted_matching.clone()]);
+    assert!(matches!(
+        events.lock().as_slice(),
+        [(Some(win), PluginEvent::RunConfigurationsChanged { plugin_id, root })]
+            if win == "trusted" && plugin_id == api.id() && root.0 == to_ipc(&trusted_matching)
+    ));
+
+    // Clear cooldown and test windowless broadcast + explicit project + marker deletion while cached.
+    api.shared.clear_plugin(api.id(), false);
+    ws.invalidated.lock().clear();
+    events.lock().clear();
+    api.refresh_run_configurations(None, None, None).unwrap();
+    assert_eq!(*ws.invalidated.lock(), vec![trusted_matching.clone()]);
+    assert_eq!(events.lock().len(), 1);
+
+    // Marker deleted while cached entries still exist -> STILL refreshes so stale entries are evicted.
+    api.shared.clear_plugin(api.id(), false);
+    ws.invalidated.lock().clear();
+    events.lock().clear();
+    std::fs::remove_file(trusted_matching.join("Taskfile.yml")).unwrap();
+    api.shared.run_configurations.write().insert((api.id().to_owned(), trusted_matching.clone()), vec![]);
+    api.refresh_run_configurations(None, Some(&trusted_matching), None).unwrap();
+    assert_eq!(*ws.invalidated.lock(), vec![trusted_matching.clone()]);
+    assert_eq!(events.lock().len(), 1);
+
+    // Project-local dev_root cannot refresh another project.
+    api.shared.clear_plugin(api.id(), false);
+    ws.invalidated.lock().clear();
+    events.lock().clear();
+    std::fs::write(trusted_matching.join("Taskfile.yml"), "version: '3'\n").unwrap();
+    std::fs::write(trusted_other.join("Taskfile.yml"), "version: '3'\n").unwrap();
+    api.shared.dev_roots.write().insert(api.id().to_owned(), trusted_matching.clone());
+    assert!(matches!(api.refresh_run_configurations(Some("other"), None, None), Err(HostError::Denied(_))));
+    assert!(matches!(api.refresh_run_configurations(None, Some(&trusted_other), None), Err(HostError::Denied(_))));
+    api.refresh_run_configurations(None, None, None).unwrap();
+    assert_eq!(*ws.invalidated.lock(), vec![trusted_matching.clone()]);
 }

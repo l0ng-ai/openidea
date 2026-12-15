@@ -157,7 +157,11 @@ pub fn run_npm_with_public_fallback(
 /// Like [`run_streamed`] but returns `(success, output, status text)` instead of failing on a non-zero exit.
 pub fn run_collect(mut cmd: Command, cancel: &CancellationToken, emit: Emit) -> IdeResult<(bool, String, String)> {
     emit(InstallEvent::Line { text: format!("$ {}", describe(&cmd)) });
-    own_group(ide_core::process::prepare(&mut cmd)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    ide_core::process::prepare_tool(&mut cmd, Some(cancel));
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    own_group(&mut cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run {}: {e}", describe(&cmd))))?;
     let (tx, rx) = mpsc::channel::<String>();
     let pipes: [Option<Box<dyn Read + Send>>; 2] = [
@@ -204,7 +208,7 @@ pub fn run_collect(mut cmd: Command, cancel: &CancellationToken, emit: Emit) -> 
 
 /// Runs `cmd` to completion within `timeout`; returns (success, stdout + stderr).
 pub fn run_quiet(mut cmd: Command, timeout: Duration) -> Option<(bool, String)> {
-    ide_core::process::prepare(&mut cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    ide_core::process::prepare_tool(&mut cmd, None).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let mut stderr = child.stderr.take()?;
@@ -527,6 +531,7 @@ pub struct Http {
     gh: Option<std::path::PathBuf>,
     explicit_github_token: Option<String>,
     https_only: bool,
+    follow_redirects: bool,
     revoke_best_effort: bool,
     accept: Option<&'static str>,
     compressed: bool,
@@ -544,6 +549,7 @@ impl Http {
             gh,
             explicit_github_token,
             https_only: false,
+            follow_redirects: true,
             revoke_best_effort,
             accept: None,
             compressed: false,
@@ -553,6 +559,12 @@ impl Http {
     /// Refuses every protocol but HTTPS, redirects included.
     pub fn https_only(mut self) -> Self {
         self.https_only = true;
+        self
+    }
+
+    /// Disables following HTTP redirects so requests only contact the initial host.
+    pub fn no_redirects(mut self) -> Self {
+        self.follow_redirects = false;
         self
     }
 
@@ -612,7 +624,19 @@ impl Http {
             cmd.arg("-q");
         }
         own_group(ide_core::process::prepare(&mut cmd));
-        cmd.args(["-fsSL", "--retry", "2", "--connect-timeout", "20", "-A", "openidea"]);
+        cmd.args([
+            if self.follow_redirects { "-fsSL" } else { "-fsS" },
+            "--retry",
+            "2",
+            "--connect-timeout",
+            "20",
+            "-A",
+            "openidea",
+        ]);
+        if !self.follow_redirects {
+            // Overrides `location` if set in a user's curlrc while keeping proxy/TLS settings.
+            cmd.args(["--max-redirs", "0"]);
+        }
         // A connection that stops delivering (a stalled proxy or mirror) fails and is retried
         // instead of leaving the request waiting forever.
         cmd.args(["--speed-limit", "1", "--speed-time", "30"]);
@@ -931,7 +955,37 @@ pub(crate) fn run_input(
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> IdeResult<String> {
+    let run = collect_input(cmd, input, timeout, cancel)?;
+    if !run.status.success() {
+        let diagnostics = decode_console_tool_output(&run.stderr);
+        return Err(IdeError::invalid(if diagnostics.trim().is_empty() {
+            format!("Formatter exited with {}", run.status)
+        } else {
+            diagnostics
+        }));
+    }
+    run.written?;
+    String::from_utf8(run.stdout).map_err(|e| IdeError::invalid(e.to_string()))
+}
+
+/// What a [`collect_input`] run left: its exit status, its output, and whether all the input
+/// reached it (a tool that fails may exit before reading it).
+pub(crate) struct InputRun {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub written: std::io::Result<()>,
+}
+
+/// Runs `cmd` with `input` on stdin to its end within `timeout`, whatever its exit status.
+pub(crate) fn collect_input(
+    cmd: &mut Command,
+    input: &str,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> IdeResult<InputRun> {
     use std::io::Write;
+    ide_core::process::prepare_tool(cmd, Some(cancel));
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
@@ -992,19 +1046,9 @@ pub(crate) fn run_input(
         kill_tree(&mut child);
     }
     result?;
-    let output = output.unwrap()?;
-    let errors = errors.unwrap()?;
-    let status = status.unwrap();
-    if !status.success() {
-        let diagnostics = decode_console_tool_output(&errors);
-        return Err(IdeError::invalid(if diagnostics.trim().is_empty() {
-            format!("Formatter exited with {status}")
-        } else {
-            diagnostics
-        }));
-    }
-    written.unwrap()?;
-    String::from_utf8(output).map_err(|e| IdeError::invalid(e.to_string()))
+    let stdout = output.unwrap()?;
+    let stderr = errors.unwrap()?;
+    Ok(InputRun { status: status.unwrap(), stdout, stderr, written: written.unwrap() })
 }
 
 #[cfg(test)]
@@ -1159,6 +1203,7 @@ mod tests {
             gh: None,
             explicit_github_token: None,
             https_only: false,
+            follow_redirects: true,
             revoke_best_effort: false,
             accept: None,
             compressed: false,
@@ -1313,6 +1358,7 @@ mod github_auth_tests {
                         gh: Some(gh),
                         explicit_github_token: None,
                         https_only: false,
+                        follow_redirects: true,
                         revoke_best_effort: false,
                         accept: None,
                         compressed: false,

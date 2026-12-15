@@ -36,6 +36,7 @@ import {
   renameKeymap,
   validateKeymapName,
   withCustomOverrides,
+  withBindings,
   type KeymapDraft,
 } from "../keymap/model";
 import { buildKeymapTree, keymapJson, keymapSearchLabels } from "../keymap/KeymapPage";
@@ -120,6 +121,91 @@ describe("shortcut recording + normalization", () => {
     expect(isValidBinding("A B C")).toBe(false);
     expect(isValidBinding("")).toBe(false);
     expect(isValidBinding(42)).toBe(false);
+  });
+});
+
+describe("action shortcut inheritance", () => {
+  const parent = "view.jumpToSource";
+  const child = "diff.jumpToSource";
+  const draft = { preset: "intellij-windows", overrides: { [parent]: ["Ctrl+F8", "Alt+Button2"] } };
+
+  it("keeps the Services tree fallback out of Keymap and Eclipse F4 conflicts", () => {
+    const docker = "docker.jumpToSource";
+    const actions = [
+      { id: docker, title: "Docker", when: "projectOpen", sharedKeyWhen: "servicesViewFocus" },
+      { id: "navigate.typeHierarchy", title: "Type Hierarchy" },
+      { id: "db.editData", title: "Edit Data" },
+    ];
+    for (const preset of ["eclipse-macos", "eclipse-windows"]) {
+      const defaults = { preset, overrides: {} };
+      expect(resolveBindings(defaults, docker)).toEqual([]);
+      expect(findConflicts(defaults, "F4", "navigate.typeHierarchy", actions).map((c) => c.actionId)).toEqual([
+        "db.editData",
+      ]);
+    }
+    const detached = withBindings(draft, docker, resolveBindings(draft, docker));
+    expect(detached[docker]).toEqual(draft.overrides[parent]);
+  });
+
+  it("follows edits in a draft and a saved custom keymap, keeping older child overrides", () => {
+    const overrides = { ...draft.overrides, "project.open": [], "debug.jumpToSource": ["F4"] };
+    const original = useKeymap.getState();
+    try {
+      applyKeymapSettings("custom.mine", {}, { "custom.mine": { parent: draft.preset, overrides } });
+      for (const id of [child, "debug.memory.jumpToSource", "docker.jumpToSource", "find.popup.openResult"]) {
+        expect(resolveBindings({ ...draft, overrides }, id)).toEqual(draft.overrides[parent]);
+        expect(bindingsFor(id)).toEqual(draft.overrides[parent]);
+      }
+      expect(bindingsFor("project.open")).toEqual([]);
+      expect(bindingsFor("debug.jumpToSource")).toEqual(["F4"]);
+    } finally {
+      useKeymap.setState(original);
+    }
+  });
+
+  it("checks active child scopes and removes a shared conflict once without detaching children", () => {
+    const actions = [
+      { id: parent, title: "Jump to Source" },
+      { id: child, title: "Diff", when: "diffEditorFocus" },
+      { id: "project.open", title: "Project", when: "projectViewFocus" },
+      { id: "other", title: "Other", when: "projectOpen", keyWhen: "projectViewFocus" },
+      { id: "global", title: "Global" },
+    ];
+    const d = { ...draft, overrides: { ...draft.overrides, other: ["Ctrl+F8 F9"] } };
+    // A chord on a child must never offer to strip its prefix from the whole family.
+    expect(
+      findConflicts(draft, "Ctrl+F8 F9", child, [...actions, { id: "find.popup.openResult", title: "Open Result" }]),
+    ).toEqual([]);
+    expect(findConflicts(d, "Ctrl+F8", parent, actions).map((c) => c.actionId)).toEqual(["other"]);
+    const detached = { ...d, overrides: { ...d.overrides, "project.open": [] } };
+    expect(findConflicts(detached, "Ctrl+F8", parent, actions)).toEqual([]);
+    const conflicts = findConflicts(draft, "Ctrl+F8", "global", actions);
+    expect(conflicts.map((c) => c.actionId)).toEqual([parent]);
+    expect(removeConflicts(draft, conflicts)).toEqual({ [parent]: ["Alt+Button2"] });
+  });
+
+  it("checks an independent shortcut outside the view but keeps a copy of a shared key local", () => {
+    const docker = "docker.jumpToSource";
+    const actions = [
+      { id: docker, title: "Docker", when: "projectOpen", sharedKeyWhen: "servicesViewFocus" },
+      { id: "other", title: "Other", when: "projectViewFocus" },
+    ];
+    const own = { preset: draft.preset, overrides: { [docker]: ["F4", "F13"] } };
+    expect(findConflicts(own, "F4", "other", actions)).toEqual([]);
+    expect(findConflicts(own, "F13", "other", actions).map((c) => c.actionId)).toEqual([docker]);
+  });
+
+  it("detaches on edit even when empty or equal to a preset, and resets to the current parent", () => {
+    const edited = addBinding(draft, child, "F4");
+    expect(edited[child]).toEqual(["Ctrl+F8", "Alt+Button2", "F4"]);
+    const removed = removeBinding({ ...draft, overrides: edited }, child, "Alt+Button2");
+    const own = removeBinding({ ...draft, overrides: removed }, child, "Ctrl+F8");
+    expect(own[child]).toEqual(["F4"]);
+    const cleared = removeBinding({ ...draft, overrides: own }, child, "F4");
+    const next = switchPreset({ ...draft, overrides: cleared }, "vscode-windows");
+    expect(next.overrides[child]).toEqual([]);
+    expect(resolveBindings({ ...next, overrides: resetBindings(next, child) }, child)).toEqual(draft.overrides[parent]);
+    expect(resolveBindings({ ...draft, overrides: { [parent]: [] } }, child)).toEqual([]);
   });
 });
 

@@ -52,7 +52,12 @@ pub(super) fn call_fields(name: &str, input: &Value, cwd: &Path) -> Value {
         "Skill" => (s("skill").map_or_else(|| "Load skill".into(), |k| format!("Load skill: {k}")), "other"),
         _ => (mcp_title(name), "other"),
     };
-    let mut out = json!({ "title": title, "kind": kind, "rawInput": input });
+    let mut out = json!({
+        "title": title,
+        "kind": kind,
+        "rawInput": input,
+        "_meta": { "openidea": { "attribution": tool_attribution(name, input) } },
+    });
     if let Some(p) = path
         && matches!(kind, "read" | "edit" | "search")
     {
@@ -67,6 +72,56 @@ pub(super) fn call_fields(name: &str, input: &Value, cwd: &Path) -> Value {
         out["content"] = Value::Array(content);
     }
     out
+}
+
+fn tool_attribution(name: &str, input: &Value) -> Value {
+    if let Some((server, tool)) = name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
+        return json!({
+            "rawName": name,
+            "category": "mcp",
+            "mcpServer": server,
+            "mcpTool": tool,
+            "confidence": "observed",
+        });
+    }
+    if name == "Skill" {
+        let mut attr = json!({
+            "rawName": name,
+            "category": "skill",
+            "confidence": "observed",
+        });
+        if let Some(skill) = input.get("skill").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+            attr["skillName"] = json!(skill);
+        }
+        return attr;
+    }
+    let category = if is_agent(name) {
+        "subagent"
+    } else if matches!(
+        name,
+        "Bash"
+            | "PowerShell"
+            | "Read"
+            | "Write"
+            | "Edit"
+            | "MultiEdit"
+            | "NotebookEdit"
+            | "Glob"
+            | "Grep"
+            | "WebFetch"
+            | "WebSearch"
+            | "ExitPlanMode"
+            | "EnterPlanMode"
+    ) {
+        "builtin"
+    } else {
+        "other"
+    };
+    json!({
+        "rawName": name,
+        "category": category,
+        "confidence": "observed",
+    })
 }
 
 /// What the input itself shows: an edit's change, a fetch prompt, a plan.
@@ -98,6 +153,19 @@ fn input_content(name: &str, input: &Value) -> Vec<Value> {
     }
 }
 
+fn structured_patch(result: &Value) -> Option<String> {
+    use std::fmt::Write;
+    let mut patch = String::new();
+    for h in result.get("structuredPatch")?.as_array()? {
+        let n = |key: &str| h.get(key)?.as_u64();
+        writeln!(patch, "@@ -{},{} +{},{} @@", n("oldStart")?, n("oldLines")?, n("newStart")?, n("newLines")?).ok()?;
+        for line in h.get("lines")?.as_array()? {
+            writeln!(patch, "{}", line.as_str()?).ok()?;
+        }
+    }
+    (!patch.is_empty()).then_some(patch)
+}
+
 /// The `tool_call_update` fields that finish a call: status and what it produced.
 /// `structured` is the message's `tool_use_result`.
 pub(super) fn result_fields(name: &str, input: &Value, block: &Value, structured: Option<&Value>) -> Value {
@@ -112,6 +180,15 @@ pub(super) fn result_fields(name: &str, input: &Value, block: &Value, structured
                     (structured.and_then(|s| s.get("originalFile")).and_then(Value::as_str), content.first_mut())
             {
                 c["oldText"] = json!(old);
+            }
+            if let Some(first) = content.first_mut() {
+                if name == "Write" {
+                    first["wholeFile"] = json!(true);
+                }
+                if let Some(patch) = structured.and_then(structured_patch) {
+                    first["unifiedDiff"] = json!(patch);
+                    content.truncate(1);
+                }
             }
         }
         "Bash" | "PowerShell" => {
@@ -286,6 +363,14 @@ mod tests {
     }
 
     #[test]
+    fn edit_result_keeps_file_offsets() {
+        let input = json!({"file_path": "/a", "old_string": "one", "new_string": "two"});
+        let result = json!({"structuredPatch":[{"oldStart":40,"newStart":42,"oldLines":1,"newLines":1,"lines":["-one","+two"]}]});
+        let update = result_fields("Edit", &input, &json!({}), Some(&result));
+        assert_eq!(update["content"][0]["unifiedDiff"], "@@ -40,1 +42,1 @@\n-one\n+two\n");
+    }
+
+    #[test]
     fn results() {
         let input = json!({"file_path": "/w/n.txt", "content": "two"});
         let r = result_fields(
@@ -296,7 +381,7 @@ mod tests {
         );
         assert_eq!(
             r,
-            json!({"status": "completed", "content": [{"type": "diff", "path": "/w/n.txt", "oldText": "one", "newText": "two"}]})
+            json!({"status": "completed", "content": [{"type": "diff", "path": "/w/n.txt", "oldText": "one", "newText": "two", "wholeFile": true}]})
         );
         let denied = result_fields("Edit", &json!({}), &json!({"content": "User denied", "is_error": true}), None);
         assert_eq!(denied, json!({"status": "failed", "content": [text("User denied")]}));

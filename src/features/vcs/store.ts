@@ -183,6 +183,11 @@ function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): Vc
   return (root && s.kinds[root]) || "git";
 }
 
+/** Hook: the selected repository is a Perforce workspace. */
+export function usePerforce(): boolean {
+  return useVcsKind() === "perforce";
+}
+
 /** Root of the selected repository, which its log's and diffs' repository-relative paths are relative to. */
 export function currentRepoRoot(): string | null {
   const s = useVcs.getState();
@@ -444,6 +449,12 @@ async function runScheduled(): Promise<void> {
  * that await it read the state their operation produced.
  */
 export function refreshNow(): Promise<void> {
+  // A file confirmation can request status immediately after an operation queued a refresh.
+  // Consume that timer and its watcher paths in the same full read.
+  if (timer !== undefined && frozen === 0) {
+    pendingFull = pendingRefs = true;
+    return runScheduled();
+  }
   return refreshStatus(true);
 }
 

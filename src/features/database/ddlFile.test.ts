@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
-import { setInvokeRoute } from "@/platform/tauriCore";
+import { setInvokeRoute, setMachineRoute } from "@/platform/tauriCore";
 import { provideEditorService } from "@/workbench/contributions";
 import { detailsKey, disconnect, openDdl, prefetchDdl, reloadDdl, useDatabase } from "./store";
 
@@ -71,6 +71,22 @@ describe("DDL prefetch cache", () => {
   afterEach(() => {
     unregister();
     provideEditorService(undefined);
+  });
+
+  it("previews the definition on the phone without writing a desktop file", async () => {
+    setMachineRoute(() => null);
+    try {
+      await openDdl("s1", "main", "goods");
+      expect(useDatabase.getState().dialog).toMatchObject({
+        kind: "ddlPreview",
+        text: expect.stringContaining("goods"),
+      });
+      expect(written).toEqual([]);
+      expect(opened).toEqual([]);
+    } finally {
+      setMachineRoute(null);
+      useDatabase.setState({ dialog: null });
+    }
   });
 
   it("opens a prefetched DDL without querying the database again", async () => {

@@ -32,6 +32,7 @@ export {
 export * from "./Tree";
 export * from "./List";
 export * from "./Popup";
+export * from "./PickerPopup";
 export * from "./Menu";
 export * from "./Dialog";
 export * from "./Splitter";

@@ -102,6 +102,7 @@ const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  iroh: "P2P",
 };
 
 function remoteDetails(
@@ -309,6 +310,8 @@ export function filterRecent(projects: readonly RecentProject[], query: string, 
   if (!q) return all;
   const byName: RecentMatch[] = [];
   const byPath: RecentMatch[] = [];
+  const byKind: RecentMatch[] = [];
+  const qLower = q.toLowerCase();
   for (const m of all) {
     const name = fuzzyMatch(m.project.name, q);
     if (name) {
@@ -316,9 +319,15 @@ export function filterRecent(projects: readonly RecentProject[], query: string, 
       continue;
     }
     const path = fuzzyMatch(m.displayPath, q);
-    if (path && isCompactMatch(path)) byPath.push({ ...m, pathMatch: path });
+    if (path && isCompactMatch(path)) {
+      byPath.push({ ...m, pathMatch: path });
+      continue;
+    }
+    if (m.remote && m.remote.kindLabel.toLowerCase().includes(qLower)) {
+      byKind.push(m);
+    }
   }
-  return [...byName, ...byPath];
+  return [...byName, ...byPath, ...byKind];
 }
 
 /** Rejects very scattered subsequence matches over long paths (noise). */

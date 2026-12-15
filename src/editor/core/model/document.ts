@@ -1287,7 +1287,17 @@ export class DocumentManager {
       // open without a tab: reopening shows the changes, and Save All and the exit check still
       // cover them. An untitled buffer was asked about when its tab closed.
       // Handoff to an aux editor: the sibling window already references the same document.
-      if (!handoff && model.getMeta().dirty && !isUntitledUri(model.path)) return;
+      if (!handoff && model.getMeta().dirty && !isUntitledUri(model.path)) {
+        // Kept without a tab, it keeps only the path it was first opened under (the host's key):
+        // another spelling (a symlink) can lead to another file by the time it is opened again,
+        // so it is looked up again then.
+        if (canRelease()) {
+          const aliases = [...model.paths].filter((path) => path !== model.path);
+          for (const path of aliases) model.paths.delete(path);
+          this.dropPaths(model, aliases);
+        }
+        return;
+      }
       if (!canRelease()) return;
       await model.sync.whenIdle();
       if (!canRelease()) return;
@@ -1313,19 +1323,21 @@ export class DocumentManager {
 
   private forget(model: DocModel) {
     model.dispose();
-    for (const path of model.paths) if (this.byPath.get(path) === model) this.byPath.delete(path);
+    this.dropPaths(model, [...model.paths]);
     if (this.byId.get(model.doc) === model) this.byId.delete(model.doc);
-    useDocMeta.setState((s) => {
-      const next = { ...s };
-      for (const path of model.paths) delete next[path];
-      return next;
-    }, true);
-    useOutline.setState((s) => {
-      const next = { ...s };
-      for (const path of model.paths) delete next[path];
-      return next;
-    }, true);
     _emitEditorEvent({ type: "docClosed", doc: model.doc, path: model.path });
+  }
+
+  /** Unregisters `paths` of `model`, with their per-path state. */
+  private dropPaths(model: DocModel, paths: string[]) {
+    for (const path of paths) if (this.byPath.get(path) === model) this.byPath.delete(path);
+    const without = <T>(s: Record<string, T>) => {
+      const next = { ...s };
+      for (const path of paths) delete next[path];
+      return next;
+    };
+    useDocMeta.setState(without, true);
+    useOutline.setState(without, true);
   }
 
   applySettings() {

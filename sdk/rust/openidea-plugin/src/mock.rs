@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+mod ipc;
+pub use ipc::MockIpcConnection;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
     pub level: NotificationLevel,
@@ -147,8 +150,7 @@ struct State {
     status_menus: BTreeMap<String, Vec<StatusMenuEntry>>,
     console_rules: Vec<ConsoleRule>,
     console_links: Vec<ConsoleLinkRule>,
-    ipc: BTreeMap<u64, VecDeque<u8>>,
-    next_ipc: u64,
+    ipc: ipc::Ipc,
     /// Open `fetch_stream` bodies, read in pieces of at most the asked size.
     streams: BTreeMap<u64, VecDeque<u8>>,
     next_stream: u64,
@@ -199,6 +201,7 @@ struct State {
     maven_dependencies: BTreeMap<String, Vec<MavenDependencyNode>>,
     maven_reloads: u32,
     maven_runs: Vec<MavenRunRequest>,
+    project_structure: Option<ProjectStructure>,
     sdks: Vec<SdkInfo>,
     artifacts: Vec<ArtifactInfo>,
     blame: BTreeMap<String, Vec<BlameLine>>,
@@ -223,6 +226,7 @@ struct State {
     children: BTreeMap<u64, ChildState>,
     next_child: u64,
     refreshed: Vec<String>,
+    line_marker_refreshes: Vec<(String, Option<String>)>,
     project_view_refreshes: Vec<(String, Option<String>)>,
     project_view_selections: Vec<(String, String, bool)>,
     view_messages: Vec<(String, String)>,
@@ -235,6 +239,7 @@ struct State {
     content_replies: Vec<(String, crate::ContentTabReply)>,
     web_tabs: BTreeMap<(String, String), crate::views::WebTab>,
     web_tab_updates: Vec<(String, String, crate::views::WebTabPatch)>,
+    web_tab_badge_texts: BTreeMap<(String, String), String>,
     closed_web_tabs: Vec<(String, String)>,
     tab_messages: Vec<(String, String, String)>,
     diffs: Vec<(crate::FileDiff, Option<String>)>,
@@ -271,10 +276,13 @@ struct State {
     stopped_runs: Vec<String>,
     saved_run_configs: BTreeMap<String, crate::RunConfigDraft>,
     opened_edit_configs: Vec<Option<String>>,
+    refreshed_run_configurations: Vec<Option<String>>,
     /// `(agent, session_id, cwd)` of each `fork_agent_session` call.
     agent_forks: Vec<(String, String, String)>,
     /// Each `start_agent_task` call's task (API 1.21).
     agent_tasks: Vec<NewTask>,
+    /// Cached usage limits by provider id (API 1.24).
+    agent_limits: BTreeMap<String, Vec<AgentUsageLimit>>,
     log_tabs: Vec<MockLogTab>,
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
@@ -334,6 +342,7 @@ const ALL: &[&str] = &[
     "vcs.write",
     "build.read",
     "build.run",
+    "project.structure",
     "storage",
     "secrets",
     "events",
@@ -342,6 +351,7 @@ const ALL: &[&str] = &[
     "clipboard.read",
     "java.agent",
     "agents",
+    "agents.limits",
     "run.output",
     "code.semantics",
 ];
@@ -461,6 +471,11 @@ impl MockHost {
     /// [`crate::host::run_maven`] requests recorded.
     pub fn maven_runs(&self) -> Vec<MavenRunRequest> {
         self.state.borrow().maven_runs.clone()
+    }
+    /// The Project Structure last set with [`crate::Project::set_structure`]; `None` before the
+    /// first call or after an empty one.
+    pub fn project_structure(&self) -> Option<ProjectStructure> {
+        self.state.borrow().project_structure.clone()
     }
     /// Simulates Restricted Mode for new VCS read APIs.
     pub fn set_restricted(&self, restricted: bool) {
@@ -813,6 +828,11 @@ impl MockHost {
         self.state.borrow().view_badges.clone()
     }
 
+    /// Project roots and optional paths passed to [`crate::Project::refresh_line_markers`], in order.
+    pub fn line_marker_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().line_marker_refreshes.clone()
+    }
+
     pub fn project_view_refreshes(&self) -> Vec<(String, Option<String>)> {
         self.state.borrow().project_view_refreshes.clone()
     }
@@ -967,6 +987,11 @@ impl MockHost {
         self.state.borrow().web_tab_updates.clone()
     }
 
+    /// Active pill badge text per `(tab_id, key)` set by `host::set_web_tab_badge` (API 1.24).
+    pub fn web_tab_badge_texts(&self) -> BTreeMap<(String, String), String> {
+        self.state.borrow().web_tab_badge_texts.clone()
+    }
+
     /// `(tab_id, key)` calls recorded by `host::close_web_tab` (API 1.23).
     pub fn closed_web_tabs(&self) -> Vec<(String, String)> {
         self.state.borrow().closed_web_tabs.clone()
@@ -1028,6 +1053,10 @@ impl MockHost {
     pub fn opened_edit_configurations(&self) -> Vec<Option<String>> {
         self.state.borrow().opened_edit_configs.clone()
     }
+    /// Calls recorded to `host::refresh_run_configurations` as target project root or `None` (API 1.24).
+    pub fn refreshed_run_configurations(&self) -> Vec<Option<String>> {
+        self.state.borrow().refreshed_run_configurations.clone()
+    }
     /// Recorded `fork_agent_session` calls as `(agent, session_id, cwd)` (API 1.18).
     pub fn agent_forks(&self) -> Vec<(String, String, String)> {
         self.state.borrow().agent_forks.clone()
@@ -1035,6 +1064,20 @@ impl MockHost {
     /// Recorded `start_agent_task` calls (API 1.21).
     pub fn agent_tasks(&self) -> Vec<NewTask> {
         self.state.borrow().agent_tasks.clone()
+    }
+    /// Sets the cached usage-limit windows returned by `agent_usage_limits(provider)` (API 1.24).
+    /// Passing an empty list clears the provider's cached limits.
+    pub fn set_agent_usage_limits(&self, provider: &str, limits: Vec<AgentUsageLimit>) {
+        let mut s = self.state.borrow_mut();
+        if limits.is_empty() {
+            s.agent_limits.remove(provider);
+        } else {
+            s.agent_limits.insert(provider.into(), limits);
+        }
+    }
+    /// Clears cached usage-limit windows for `provider` (API 1.24).
+    pub fn clear_agent_usage_limits(&self, provider: &str) {
+        self.state.borrow_mut().agent_limits.remove(provider);
     }
     /// Makes the language server `server` run and answer `method` with `result` (JSON).
     /// A server with no answer set is not running: requests to it are not-found.
@@ -1253,6 +1296,7 @@ impl Drop for MockTaskRes {
 #[doc(hidden)]
 pub mod current {
     //! The host functions, backed by the installed mock.
+    pub use super::ipc::{ConnectionRes, ipc_close, ipc_connect, ipc_read, ipc_write};
     use super::*;
     use crate::host::{WebSocketBatch, WebSocketRequest};
 
@@ -1548,57 +1592,6 @@ pub mod current {
         let result = handler(arg);
         with(|s| s.command_depth -= 1);
         result
-    }
-    pub struct ConnectionRes {
-        id: u64,
-        owner: Rc<RefCell<State>>,
-    }
-    impl Drop for ConnectionRes {
-        fn drop(&mut self) {
-            self.owner.borrow_mut().ipc.remove(&self.id);
-        }
-    }
-    pub fn ipc_connect(name: &str) -> Result<ConnectionRes, Error> {
-        with(|s| {
-            let cap = format!("ipc:{name}");
-            let granted = s.capabilities.iter().any(|g| {
-                g == &cap
-                    || g.strip_prefix("ipc:").is_some_and(|pattern| {
-                        let Some((base, tail)) = pattern.rsplit_once('/') else { return false };
-                        let Some((parent, file)) = name.rsplit_once('/') else { return false };
-                        base == parent && tail.strip_suffix('*').is_some_and(|prefix| file.starts_with(prefix))
-                    })
-            });
-            if !granted {
-                return Err(Error::Denied(cap));
-            }
-            if s.ipc.len() >= 8 {
-                return Err(Error::Invalid("at most eight IPC connections".into()));
-            }
-            s.next_ipc += 1;
-            s.ipc.insert(s.next_ipc, VecDeque::new());
-            let owner = CURRENT.with(|c| c.borrow().as_ref().unwrap().clone());
-            Ok(ConnectionRes { id: s.next_ipc, owner })
-        })
-    }
-    pub fn ipc_write(c: &ConnectionRes, bytes: &[u8]) -> Result<(), Error> {
-        if bytes.len() > 1 << 20 {
-            return Err(Error::Invalid("at most 1 MiB".into()));
-        }
-        let mut s = c.owner.borrow_mut();
-        let data = s.ipc.get_mut(&c.id).ok_or_else(|| Error::NotFound("connection".into()))?;
-        data.extend(bytes);
-        Ok(())
-    }
-    pub fn ipc_read(c: &ConnectionRes, max: u32, _timeout: u32) -> Result<Vec<u8>, Error> {
-        let mut s = c.owner.borrow_mut();
-        let data = s.ipc.get_mut(&c.id).ok_or_else(|| Error::NotFound("connection".into()))?;
-        let count = data.len().min(max as usize).min(1 << 20);
-        Ok(data.drain(..count).collect())
-    }
-    pub fn ipc_close(c: &ConnectionRes) -> Result<(), Error> {
-        c.owner.borrow_mut().ipc.remove(&c.id);
-        Ok(())
     }
     pub fn remove_status_item(id: &str) {
         with(|s| s.status.remove(id));
@@ -2170,6 +2163,11 @@ pub mod current {
             }
             Ok(Document { version: e.version, text: e.text.clone() })
         })
+    }
+
+    pub fn project_refresh_line_markers(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.line_marker_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
     }
 
     pub fn project_apply_document_edits(
@@ -2804,6 +2802,7 @@ pub mod current {
             let cap = match kind {
                 EventKind::ActionPerformed | EventKind::InputModeChanged => Some("events.input"),
                 EventKind::RunOutput => Some("run.output"),
+                EventKind::AgentLimitsChanged => Some("agents.limits"),
                 EventKind::Scheduled
                 | EventKind::RunStarted
                 | EventKind::RunExited
@@ -3672,6 +3671,16 @@ pub mod current {
             Ok(s.sdks.iter().filter(|sdk| kind.is_none_or(|k| sdk.kind == k)).cloned().collect())
         })
     }
+    pub fn set_project_structure(_project: &ProjectRes, structure: &ProjectStructure) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.structure")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.project_structure = (*structure != ProjectStructure::default()).then(|| structure.clone());
+            Ok(())
+        })
+    }
     pub fn build_artifacts(_project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
         with(|s| {
             require(s, "build.read")?;
@@ -3757,6 +3766,16 @@ pub mod current {
             let id = format!("mock-agent-task-{}", s.agent_tasks.len());
             s.agent_tasks.push(task.clone());
             Ok(id)
+        })
+    }
+    pub fn agent_usage_limits(provider: &str) -> Result<Vec<AgentUsageLimit>, Error> {
+        with(|s| {
+            require(s, "agents.limits")?;
+            let provider = provider.trim();
+            if provider.is_empty() {
+                return Err(Error::Invalid("provider must not be empty".into()));
+            }
+            Ok(s.agent_limits.get(provider).cloned().unwrap_or_default())
         })
     }
 
@@ -3876,6 +3895,21 @@ pub mod current {
     pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
         with(|s| {
             s.opened_edit_configs.push(config_id.map(str::to_owned));
+            Ok(())
+        })
+    }
+    pub fn refresh_run_configurations(project: Option<&ProjectRes>) -> Result<(), Error> {
+        with(|s| {
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            if let Some(p) = project {
+                let cur_gen = s.project_generations.get(&p.root).copied().unwrap_or(1);
+                if p.generation < cur_gen {
+                    return Err(Error::Stale);
+                }
+            }
+            s.refreshed_run_configurations.push(project.map(|p| p.root.clone()));
             Ok(())
         })
     }
@@ -4082,10 +4116,75 @@ pub mod current {
                 }
                 if let Some(badge) = patch.badge {
                     tab.badge = Some(badge);
+                    if badge == crate::views::TabBadge::None {
+                        s.web_tab_badge_texts.remove(&(tab_id.to_owned(), key.to_owned()));
+                    }
                 }
                 if let Some(tooltip) = &patch.badge_tooltip {
                     tab.badge_tooltip = if tooltip.is_empty() { None } else { Some(tooltip.clone()) };
                 }
+            }
+        });
+        Ok(())
+    }
+
+    pub fn set_web_tab_badge(
+        tab_id: &str,
+        key: &str,
+        mut tone: crate::views::TabBadge,
+        text: Option<&str>,
+        tooltip: Option<&str>,
+    ) -> Result<(), Error> {
+        if tab_id.trim().is_empty()
+            || tab_id.len() > 64
+            || tab_id.chars().any(char::is_control)
+            || key.trim().is_empty()
+            || key.len() > 128
+            || key.chars().any(char::is_control)
+            || tooltip.is_some_and(|t| t.len() > 128 || t.chars().any(char::is_control))
+        {
+            return Err(Error::Invalid("invalid web tab badge".into()));
+        }
+        let mut normalized_text: Option<String> = None;
+        if tone != crate::views::TabBadge::None
+            && let Some(raw) = text
+            && !raw.is_empty()
+        {
+            if raw.chars().count() > 4 || raw.chars().any(char::is_control) {
+                return Err(Error::Invalid("view badge is limited to 4 non-control characters".into()));
+            }
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                    let count: u32 = trimmed.parse().unwrap_or(u32::MAX);
+                    if count == 0 {
+                        tone = crate::views::TabBadge::None;
+                    } else {
+                        normalized_text = Some(if count > 99 { "99+".into() } else { count.to_string() });
+                    }
+                } else {
+                    normalized_text = Some(trimmed.to_owned());
+                }
+            }
+        }
+        let eff_tooltip =
+            if tone == crate::views::TabBadge::None { String::new() } else { tooltip.unwrap_or_default().to_owned() };
+        with(|s| {
+            let k = (tab_id.to_owned(), key.to_owned());
+            if let Some(label) = normalized_text {
+                s.web_tab_badge_texts.insert(k.clone(), label);
+            } else {
+                s.web_tab_badge_texts.remove(&k);
+            }
+            let patch = crate::views::WebTabPatch {
+                badge: Some(tone),
+                badge_tooltip: Some(eff_tooltip.clone()),
+                ..Default::default()
+            };
+            s.web_tab_updates.push((tab_id.to_owned(), key.to_owned(), patch));
+            if let Some(tab) = s.web_tabs.get_mut(&k) {
+                tab.badge = Some(tone);
+                tab.badge_tooltip = if eff_tooltip.is_empty() { None } else { Some(eff_tooltip) };
             }
         });
         Ok(())
@@ -4096,8 +4195,10 @@ pub mod current {
             return Err(Error::Invalid("invalid web tab key".into()));
         }
         with(|s| {
-            s.web_tabs.remove(&(tab_id.to_owned(), key.to_owned()));
-            s.closed_web_tabs.push((tab_id.to_owned(), key.to_owned()));
+            let k = (tab_id.to_owned(), key.to_owned());
+            s.web_tabs.remove(&k);
+            s.web_tab_badge_texts.remove(&k);
+            s.closed_web_tabs.push(k);
         });
         Ok(())
     }
@@ -5102,6 +5203,20 @@ mod project_ui_tests {
         for path in ["relative", "C:relative", "/bad\npath", ""] {
             assert!(host::open_project(path, false).is_err());
         }
+    }
+
+    #[test]
+    fn project_structure_is_recorded_and_needs_its_capability() {
+        let mock = MockHost::install().with_capabilities(&["project.read"]);
+        let proj = mock.invocation().project().unwrap();
+        let structure = crate::ProjectStructure { excluded: vec!["bazel-out".into()], ..Default::default() };
+        assert!(matches!(proj.set_structure(&structure), Err(Error::Denied(c)) if c == "project.structure"));
+        let mock = MockHost::install().with_capabilities(&["project.structure"]);
+        let proj = mock.invocation().project().unwrap();
+        proj.set_structure(&structure).unwrap();
+        assert_eq!(mock.project_structure(), Some(structure));
+        proj.set_structure(&Default::default()).unwrap();
+        assert_eq!(mock.project_structure(), None);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LogcatLine } from "@/platform/ipc";
 import { LEVEL_CLASS, LEVELS, filterLines, shortTime } from "./model";
-import { compileQuery } from "./query";
+import { compileQuery, mineUse, withMine } from "./query";
 
 const line = (level: LogcatLine["level"], tag: string, message: string, pid = 100): LogcatLine => ({
   time: "11-04 12:52:39.123",
@@ -10,6 +10,7 @@ const line = (level: LogcatLine["level"], tag: string, message: string, pid = 10
   level,
   tag,
   message,
+  processName: null,
 });
 
 const lines = [
@@ -85,7 +86,7 @@ describe("filter expressions", () => {
   });
 
   it("treats an unknown key as plain text", () => {
-    expect(tags("package:com.example")).toEqual([]);
+    expect(tags("color:red")).toEqual([]);
   });
 
   it("ignores an invalid query and says why", () => {
@@ -93,6 +94,96 @@ describe("filter expressions", () => {
     expect(compileQuery("message~:(").error).toBeTruthy();
     expect(compileQuery("").error).toBeNull();
     expect(tags("tag:((")).toHaveLength(5);
+  });
+});
+
+describe("package filters", () => {
+  const app = (pid: number, processName: string | null, message: string): LogcatLine => ({
+    ...line("info", "App", message, pid),
+    processName,
+  });
+  const log = [
+    app(4242, "com.example.app", "first run"),
+    app(4300, "com.example.app:remote", "sync service"),
+    app(4242, "com.example.app", "FATAL EXCEPTION"),
+    // The crash's restart: a new PID, the same app.
+    app(4350, "com.example.app", "restarted"),
+    // PID 4242 reused by another app after the crash.
+    app(4242, "com.other.app", "other app"),
+    app(1500, "system_server", "Start proc 4350:com.example.app/u0a123"),
+    app(900, null, "a process ps could not name"),
+    // A debug variant's applicationIdSuffix: another package, not a process of com.example.app.
+    app(5000, "com.example.app.debug", "debug build"),
+  ];
+  const messages = (query: string, mine: string[] = []) =>
+    filterLines(log, "verbose", query, mine).map((l) => l.message);
+
+  it("follows every process of a package, whatever its PID", () => {
+    expect(messages("package:com.example.app")).toEqual([
+      "first run",
+      "sync service",
+      "FATAL EXCEPTION",
+      "restarted",
+      "debug build",
+    ]);
+    expect(messages("package:com.other.app")).toEqual(["other app"]);
+    expect(messages("package~:^com\\.example\\.app$")).toEqual([
+      "first run",
+      "sync service",
+      "FATAL EXCEPTION",
+      "restarted",
+    ]);
+  });
+
+  it("takes package:mine from the project's applicationIds, exactly", () => {
+    const mine = ["com.example.app"];
+    expect(messages("package:mine", mine)).toEqual(["first run", "sync service", "FATAL EXCEPTION", "restarted"]);
+    expect(messages("package:mine", ["com.example.app.debug"])).toEqual(["debug build"]);
+    expect(messages("package:mine", ["com.example.app", "com.other.app"])).toHaveLength(5);
+    expect(messages("-package:mine level:info", mine)).toEqual([
+      "other app",
+      "Start proc 4350:com.example.app/u0a123",
+      "a process ps could not name",
+      "debug build",
+    ]);
+    // No synced Android module: nothing is "mine".
+    expect(messages("package:mine")).toEqual([]);
+    expect(messages("package:mine | tag:App")).toHaveLength(log.length);
+  });
+
+  it("matches the process name with process: and bare words", () => {
+    expect(messages("process::remote")).toEqual(["sync service"]);
+    expect(messages("system_server")).toEqual(["Start proc 4350:com.example.app/u0a123"]);
+    // iOS Simulator lines carry no process name: process: still reads their tag.
+    expect(filterLines([line("info", "MyApp (com.example:net)", "x")], "verbose", "process:myapp")).toHaveLength(1);
+  });
+
+  it("knows how a query uses package:mine", () => {
+    expect(mineUse("package:mine")).toBe("filter");
+    expect(mineUse("package:'mine' level:error")).toBe("filter");
+    expect(mineUse("tag:x -package:mine")).toBe("other");
+    expect(mineUse("(package:mine|tag:x)")).toBe("other");
+    expect(mineUse("package:minecraft")).toBe("none");
+    expect(mineUse("package~:mine")).toBe("none");
+    expect(mineUse('message:"see package:mine"')).toBe("none");
+    expect(mineUse("tag:(")).toBe("none");
+    // Reached through ANDs only.
+    expect(mineUse("(package:mine tag:A) level:error")).toBe("filter");
+    expect(mineUse("(package:mine | tag:A) level:error")).toBe("other");
+  });
+
+  it("restricts a query to the project's app", () => {
+    expect(withMine("")).toBe("package:mine");
+    expect(withMine("tag:A | tag:B")).toBe("package:mine (tag:A | tag:B)");
+    expect(withMine("(package:mine tag:A) level:error")).toBe("(package:mine tag:A) level:error");
+    expect(withMine("-package:mine")).toBe("package:mine");
+    // An unfinished quote is closed before the parenthesis, so the query still parses.
+    expect(withMine('message:"boom')).toBe('package:mine (message:"boom")');
+    expect(compileQuery(withMine('message:"boom'), ["com.example.app"]).error).toBeNull();
+    // A query that does not compile passes every line: the app filter replaces it.
+    expect(mineUse("(package:mine tag:A) level:eror")).toBe("other");
+    expect(withMine("(package:mine tag:A) level:eror")).toBe("package:mine");
+    expect(withMine("tag:A level:eror")).toBe("package:mine");
   });
 });
 
@@ -108,7 +199,15 @@ it("shortens a logcat timestamp to the time of day", () => {
 });
 
 describe("iOS Simulator filters", () => {
-  const line = (tag: string): LogcatLine => ({ time: "", pid: 1, tid: 1, level: "info", tag, message: "m" });
+  const line = (tag: string): LogcatLine => ({
+    time: "",
+    pid: 1,
+    tid: 1,
+    level: "info",
+    tag,
+    message: "m",
+    processName: null,
+  });
   const lines = [
     line("MobileSafari (com.apple.defaults:User Defaults)"),
     line("WebContent (com.apple.mobilesafari:net)"),

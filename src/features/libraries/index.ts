@@ -404,6 +404,11 @@ export function activate(): () => void {
     clearTimeout(timer);
     timer = setTimeout(refresh, MANIFEST_REFRESH_DELAY);
   });
+  const unsubClasspath = onIdeEvent("lspRefresh", (e) => {
+    if (e.kind !== "javaClasspath") return;
+    clearTimeout(timer);
+    timer = setTimeout(refresh, MANIFEST_REFRESH_DELAY);
+  });
   // A restored materialized library tab may open before java-analyzer becomes ready.
   const unsubLsp = onIdeEvent("languageServer", (e) => {
     if (e.status !== "ready") return;
@@ -418,6 +423,7 @@ export function activate(): () => void {
     unsubEditor();
     unsubFs();
     unsubRoots();
+    unsubClasspath();
     unsubLsp();
     disposeActions();
     disposeGoMod();

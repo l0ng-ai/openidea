@@ -76,6 +76,7 @@ import {
   registerDropTarget,
   useSelectionVisibility,
   FILES_DRAG,
+  type MenuItem,
   type TabItem,
   type TabsDnd,
 } from "@/ui";
@@ -861,11 +862,36 @@ function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
   const phone = useFormFactor((s) => s.formFactor === "phone");
   const touch = useFormFactor((s) => s.touch);
   const editing = useTouchEditing((s) => s.editing);
+  const text = isTextInput(tab.input);
+  const items: MenuItem[] = [];
+  if (open) {
+    if (phone && text) {
+      if (editing) {
+        const history = (action: string) => {
+          ctrl.focus();
+          void executeAction(action);
+        };
+        items.push(
+          { label: "Undo", run: () => history("edit.undo") },
+          { label: "Redo", run: () => history("edit.redo") },
+        );
+      }
+      items.push(
+        { kind: "action", action: "find.inFile" },
+        { kind: "action", action: "find.replaceInFile" },
+        { kind: "action", action: "find.inPath" },
+        { kind: "action", action: "find.replaceInPath" },
+        { kind: "separator" },
+      );
+    }
+    items.push(...ctrl.tabMenu(paneId, tab));
+  }
   return (
     <div className={styles.tabActions}>
       <ContributedToolbar slot="editor.title" />
       {LayoutActions && <LayoutActions path={tab.input.path!} tabId={tab.id} />}
-      {touch && (
+      {phone && text && !LayoutActions && <IconButton icon="search" action="find.inFile" title="Find" size="small" />}
+      {touch && (!phone || text) && (
         // A touch screen's editors open for reading (`touchReadMode`).
         <IconButton
           icon={editing ? "check" : "edit"}
@@ -908,8 +934,7 @@ function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
         anchor={moreRef}
         placement="bottom-end"
         aria-label="Tab actions"
-        // Built when shown: every tab render (each open and switch) would otherwise assemble the whole menu.
-        items={open ? ctrl.tabMenu(paneId, tab) : []}
+        items={items}
       />
     </div>
   );

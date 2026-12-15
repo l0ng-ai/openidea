@@ -18,6 +18,10 @@
   },
   "bundle": {
     "windows": {
+      "wix": {
+        "fragmentPaths": ["windows/update-relaunch.wxs"],
+        "componentGroupRefs": ["OpenIdeaUpdateRelaunch"]
+      },
       "nsis": {
         "installMode": "both",
         "template": "windows/installer.nsi",

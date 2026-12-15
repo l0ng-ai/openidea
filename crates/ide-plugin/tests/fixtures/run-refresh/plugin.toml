@@ -1,0 +1,23 @@
+id = "test.run-refresh"
+name = "Run configurations refresh fixture"
+version = "0.1.0"
+engines.openidea = "^1.24"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+optional = ["process:refresh-tool"]
+
+[[contributes.runConfigurations]]
+files = ["run-refresh.marker"]
+
+[[contributes.commands]]
+id = "set-targets"
+title = "Update targets and refresh run configurations"
+
+[[contributes.commands]]
+id = "refresh-none"
+title = "Refresh run configurations without explicit project"
+
+[[contributes.commands]]
+id = "reentrant-status"
+title = "Report whether re-entrant refresh was rejected"

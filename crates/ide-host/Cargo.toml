@@ -33,6 +33,7 @@ ide-lsp.workspace = true
 ide-vcs.workspace = true
 ide-svn.workspace = true
 ide-github.workspace = true
+ide-p4.workspace = true
 ide-dap.workspace = true
 ide-heap.workspace = true
 ide-jvm-attach.workspace = true
@@ -57,6 +58,7 @@ ide-ssh.workspace = true
 ide-remote.workspace = true
 ide-web.workspace = true
 ide-jsonrpc.workspace = true
+ide-ai.workspace = true
 ide-agent.workspace = true
 ide-notebook.workspace = true
 ide-extension.workspace = true
@@ -89,6 +91,7 @@ uuid.workspace = true
 tempfile.workspace = true
 zip.workspace = true
 quick-xml = "0.42"
+qrcode = { version = "0.14", default-features = false }
 
 [dev-dependencies]
 ide-pair = { workspace = true, features = ["testing"] }
@@ -99,7 +102,7 @@ criterion = { version = "0.5", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 ide-pair.workspace = true
-rustix = { version = "1.1", features = ["fs", "process", "system"] }
+rustix = { version = "1.1", features = ["event", "fs", "process", "system"] }
 rustls.workspace = true
 
 [target.'cfg(windows)'.dependencies]

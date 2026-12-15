@@ -111,6 +111,9 @@ struct Phone {
     legacy_desktop_file: PathBuf,
     desktops_file: PathBuf,
     hosts_file: PathBuf,
+    /// Relay URLs pairing tries, as a JSON array of strings (`relays.json`); for a
+    /// self-hosted relay, to cut latency or when the built-in one is unreachable.
+    relays_file: PathBuf,
     endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
     connection: Mutex<Option<Arc<Connection>>>,
     /// One connection attempt at a time.
@@ -119,6 +122,14 @@ struct Phone {
 }
 
 impl Phone {
+    /// The relay URLs the user configured, parsed; invalid ones are skipped. With no
+    /// `relays.json` (or nothing usable in it), pairs through the built-in relay.
+    fn relays(&self) -> Vec<iroh::RelayUrl> {
+        let urls: Vec<String> =
+            std::fs::read(&self.relays_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        ide_pair::configured_relays(&urls.join(","))
+    }
+
     async fn endpoint(&self) -> Reply<&iroh::Endpoint> {
         self.endpoint
             .get_or_try_init(|| async {
@@ -128,7 +139,7 @@ impl Phone {
                 let transport = iroh::endpoint::QuicTransportConfig::builder()
                     .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(10_000).into()))
                     .build();
-                ide_pair::endpoint_builder(key)
+                ide_pair::endpoint_builder(key, &self.relays())
                     .transport_config(transport)
                     .bind()
                     .await
@@ -637,6 +648,7 @@ pub fn run() {
                 legacy_desktop_file: data.join("desktop.json"),
                 desktops_file: data.join("desktops.json"),
                 hosts_file: data.join("hosts.json"),
+                relays_file: data.join("relays.json"),
                 endpoint: tokio::sync::OnceCell::new(),
                 connection: Mutex::default(),
                 connecting: tokio::sync::Mutex::new(()),
@@ -672,6 +684,7 @@ mod tests {
             legacy_desktop_file: dir.join("desktop.json"),
             desktops_file: dir.join("desktops.json"),
             hosts_file: dir.join("hosts.json"),
+            relays_file: dir.join("relays.json"),
             endpoint: tokio::sync::OnceCell::new(),
             connection: Mutex::default(),
             connecting: tokio::sync::Mutex::new(()),
@@ -681,6 +694,18 @@ mod tests {
 
     fn desktop(name: &str) -> PairedDesktop {
         PairedDesktop { name: name.into(), addr: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()) }
+    }
+
+    #[test]
+    fn the_configured_relays_are_parsed_and_invalid_ones_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = phone(dir.path());
+        // Without relays.json, pairing falls back to the built-in relay.
+        assert_eq!(phone.relays(), vec![ide_pair::OPENIDEA_RELAY.parse().unwrap()]);
+        std::fs::write(&phone.relays_file, r#"["https://relay.example.net", "not-a-url"]"#).unwrap();
+        let relays = phone.relays();
+        assert_eq!(relays.len(), 1);
+        assert_eq!(relays[0].to_string(), "https://relay.example.net/");
     }
 
     #[test]

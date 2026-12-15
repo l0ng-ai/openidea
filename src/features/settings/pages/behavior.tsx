@@ -9,7 +9,7 @@ import { FontPicker } from "../components/FontPicker";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { shortcutLabel } from "@/platform/keymap";
-import { usePlatform } from "@/platform/platformInfo";
+import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
 import type { LocalDataInfo } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
@@ -18,11 +18,21 @@ import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
 import { NOTIFICATION_GROUPS } from "@/workbench/notificationStore";
-import { ColorSwatches, FormGroup, NumberInput, Row, SearchLabel, Select, Toggle } from "../components/Form";
+import {
+  ColorSwatches,
+  FormGroup,
+  NumberInput,
+  Row,
+  SearchLabel,
+  Select,
+  SettingToggle,
+  Toggle,
+} from "../components/Form";
 import { useLabelMatch, useSearchQuery, useSetting } from "../components/context";
 import {
   IDLE_LIMITS,
   PROJECT_COLOR_STRENGTH,
+  TREE_STICKY_MAX_ROWS,
   type Antialiasing,
   type BackgroundImageAnchor,
   type BackgroundImageFill,
@@ -387,12 +397,58 @@ function ProjectColorsOption() {
   );
 }
 
+/**
+ * The sticky folders switch and the most folders the stack holds.
+ */
+function TreeStickyOption() {
+  const [on, setOn] = useSetting<boolean>("appearance.treeStickyScroll");
+  const [maxRows, setMaxRows] = useSetting<number>("appearance.treeStickyScrollMaxRows");
+  const id = useId();
+  return (
+    <>
+      <Toggle
+        label="Show sticky folders while scrolling"
+        hint="Folders that contain the top row stay pinned in the Project view"
+        checked={on}
+        onChange={setOn}
+      />
+      <Indented>
+        <Row label="Maximum number of folders" htmlFor={id} disabled={!on}>
+          <NumberInput
+            id={id}
+            value={maxRows}
+            min={TREE_STICKY_MAX_ROWS.min}
+            max={TREE_STICKY_MAX_ROWS.max}
+            integer
+            disabled={!on}
+            aria-label="Maximum number of folders"
+            onChange={setMaxRows}
+          />
+        </Row>
+      </Indented>
+    </>
+  );
+}
+
 /** The project window switchers side by side: the top tab row and the left sidebar rail. */
 function ProjectWindowToggles() {
   return (
     <Grid
       left={<BoundToggle k="appearance.showProjectTabs" label="Show project window tabs" />}
       right={<BoundToggle k="appearance.showProjectWindowRail" label="Show open project windows in the sidebar" />}
+    />
+  );
+}
+
+/** Only macOS returns the last window to Welcome; on Windows and Linux closing it exits the app. */
+function CloseWithoutWelcomeOption() {
+  const mac = usePlatform((s) => s.os === "macos");
+  if (!mac) return null;
+  return (
+    <SettingToggle
+      k="general.closeWithoutWelcome"
+      label="Close the window instead of showing the Welcome screen"
+      hint="When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock."
     />
   );
 }
@@ -425,6 +481,7 @@ function UiOptionsGrid() {
             label="Use smaller indents in trees"
             hint="Project, Structure, Commit and other tool window trees indent less per level"
           />
+          <TreeStickyOption />
           <BoundToggle k="appearance.menuIcons" label="Display icons in menu items" />
           {supportsMnemonics && <BoundToggle k="appearance.menuMnemonics" label="Enable mnemonics in menu" />}
           <BoundToggle
@@ -438,15 +495,24 @@ function UiOptionsGrid() {
   );
 }
 
+/** Smooth scrolling's hint; on Wayland WebKitGTK 2.54+ animates wheel scrolling itself and ignores the setting. */
+export function smoothScrollingHint(wayland: boolean, webkitVersion: string | null): string {
+  if (wayland && webkitGtkAtLeast(webkitVersion, 2, 54))
+    return "Animates each mouse wheel step. On Wayland with WebKitGTK 2.54 and newer, WebKit animates wheel scrolling itself and ignores this setting.";
+  return "Animates each mouse wheel step. Turn it off if scrolling stutters";
+}
+
 /** Linux (with desktop) only: WebKitGTK's wheel animation */
 function SmoothScrollingRow() {
   const linux = usePlatform((s) => s.os === "linux");
+  const wayland = usePlatform((s) => s.wayland);
+  const webkitVersion = usePlatform((s) => s.webkitVersion);
   if (!isTauri() || !linux) return null;
   return (
     <BoundToggle
       k="appearance.smoothScrolling"
       label="Smooth scrolling"
-      hint="Animates each mouse wheel step. Turn it off if scrolling stutters"
+      hint={smoothScrollingHint(wayland, webkitVersion)}
     />
   );
 }
@@ -506,6 +572,11 @@ const ANCHOR_OPTIONS: SelectOption<BackgroundImageAnchor>[] = [
   { value: "bottom-left", label: "Bottom left" },
   { value: "bottom", label: "Bottom" },
   { value: "bottom-right", label: "Bottom right" },
+];
+
+const SCOPE_OPTIONS: readonly { value: BackgroundImageValid["scope"]; label: string }[] = [
+  { value: "surfaces", label: "Editor and tool windows" },
+  { value: "window", label: "Entire window" },
 ];
 
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
@@ -590,6 +661,15 @@ function BackgroundImageRows() {
             disabled={off}
             onChange={(anchor) => set({ anchor })}
             aria-label="Anchor"
+          />
+        </Row>
+        <Row label="Apply to">
+          <Select
+            value={bg.scope}
+            options={SCOPE_OPTIONS}
+            disabled={off}
+            onChange={(scope) => set({ scope })}
+            aria-label="Apply to"
           />
         </Row>
       </Indented>
@@ -1078,6 +1158,8 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Enable mnemonics in menu",
               "Use smaller indents in trees",
               "tree indent",
+              "Show sticky folders while scrolling",
+              "Maximum number of folders",
             ],
             component: UiOptionsGrid,
           },
@@ -1249,10 +1331,9 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
         title: "Exit",
         options: [
           {
-            kind: "toggle",
-            key: "general.closeWithoutWelcome",
+            kind: "custom",
             label: "Close the window instead of showing the Welcome screen",
-            hint: "When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock.",
+            component: CloseWithoutWelcomeOption,
           },
           {
             kind: "toggle",

@@ -95,10 +95,11 @@ import {
   replaceViewBadges,
   setViewBadge,
 } from "./views/viewStore";
+import { revealCustomEditorTab, selectTextBottomTabForPath } from "./views/editorLayout";
 import { revealWindowView } from "./views/viewWindows";
-import { openPluginDialog } from "./views/dialog";
+import { deferPluginDialog, openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
-import { runPluginCommand, usePlugins } from "./store";
+import { isLive, runPluginCommand, usePlugins } from "./store";
 
 // --- status bar items ---------------------------------------------------------
 
@@ -255,10 +256,20 @@ function statusItemTitle(key: ItemKey, declared: Declared | undefined): string {
 /** One status bar contribution per plugin item (declared or set by code), registered while it exists. */
 function projectStatusItems(): () => void {
   const registered = new Map<ItemKey, { dispose: () => void; sig: string }>();
+  const isDisabledHere = (pluginId: string) => {
+    const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+    return !!plugin && !isLive(plugin.status);
+  };
   const sync = () => {
     const running = usePluginStatusItems.getState().items;
     const declared = useDeclaredStatusItems.getState().items;
-    const live = new Set<ItemKey>([...running.keys(), ...declared.keys()]);
+    const live = new Set<ItemKey>();
+    for (const [key, entry] of running) {
+      if (!isDisabledHere(entry.pluginId)) live.add(key);
+    }
+    for (const [key, entry] of declared) {
+      if (!isDisabledHere(entry.pluginId)) live.add(key);
+    }
     for (const [key, r] of registered) {
       const d = declared.get(key);
       const sig = d ? `${d.align}/${d.priority}` : "";
@@ -286,6 +297,12 @@ function projectStatusItems(): () => void {
   const unsubscribe = [
     usePluginStatusItems.subscribe((s, prev) => s.items !== prev.items && sync()),
     useDeclaredStatusItems.subscribe((s, prev) => s.items !== prev.items && sync()),
+    usePlugins.subscribe((s, prev) => {
+      if (s.plugins === prev.plugins) return;
+      sync();
+      refreshViewBadges();
+      refreshContextKeys();
+    }),
   ];
   refreshStatusItems();
   refreshViewBadges();
@@ -494,7 +511,8 @@ function post(event: WorkbenchEvent) {
   }
   // Project-tree expand notes must appear with the folder, not after the 500ms
   // workbench batch — flush this event (and anything already queued) immediately.
-  if (event.kind === "projectTreeExpanded") {
+  // Vim mode consumers (e.g. IMEs) also need to react before the next keystroke.
+  if (event.kind === "projectTreeExpanded" || event.kind === "inputModeChanged") {
     queue.push(event);
     if (postTimer) {
       clearTimeout(postTimer);
@@ -872,6 +890,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "editorOpen": {
       const r = e.selection;
+      if (e.asText || r) selectTextBottomTabForPath(e.path);
       void maybeEditorService()?.openFile(e.path, {
         focus: true,
         selection: r ? { line: r.start.line, col: r.start.col, endLine: r.end.line, endCol: r.end.col } : undefined,
@@ -1040,6 +1059,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       deliverWebTabMessage(e.pluginId, e.tabId, e.key, e.message);
       return true;
     case "openLocation":
+      selectTextBottomTabForPath(e.path);
       void maybeEditorService()?.openFile(e.path, { selection: { line: e.line, col: e.column }, focus: true });
       return true;
     case "copyToClipboard":
@@ -1070,9 +1090,12 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       void answerClipboard(e.requestId, e.pluginId);
       return true;
     case "revealView":
-      if (!openPluginDialog(e.pluginId, e.view)) {
-        revealWindowView(e.pluginId, e.view);
-      }
+      if (
+        !openPluginDialog(e.pluginId, e.view) &&
+        !revealCustomEditorTab(e.pluginId, e.view) &&
+        !revealWindowView(e.pluginId, e.view)
+      )
+        deferPluginDialog(e.pluginId, e.view);
       return true;
     case "viewBadgeChanged":
       viewBadgesRevision++;
