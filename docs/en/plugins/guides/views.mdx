@@ -244,6 +244,23 @@ the plugin only through `openidea.postMessage(text)` and `openidea.onMessage(fn)
 arrive as `ViewEvent::Message` and are answered with `host::post_view_message(view, text)`.
 Rendering again reloads the frame, so let the page keep its own state.
 
+### Transient view state
+
+When a tool window moves to another document — floating, re-docking, hiding and showing, or **Hide All** — the IDE
+reloads the view's frame, and page-local state such as selection, filters, scroll position or zoom is lost with it.
+For HTML bodies and web view pages, keep that state in the plugin rather than in the page:
+
+1. While the user interacts, send the state to the plugin with `openidea.postMessage(...)`, debounced where it
+   changes often, and cache the latest snapshot in memory keyed by project and view. Keep it transient: do not write
+   it to settings or files, and leave out secrets or draft text.
+2. When a fresh frame starts — for example after the page sends its own `ready` message — answer with the cached
+   snapshot through `host::post_view_message(view, text)` and let the page restore it.
+3. Drop the snapshot when the project closes or the view is removed. With no snapshot for the current project and
+   view, the page starts from its defaults.
+
+Never make a move wait for the plugin: detaching, re-docking, hiding and closing proceed immediately, and a page
+whose plugin does not answer simply starts fresh.
+
 The frame follows the IDE theme without reloading. Its root carries
 `data-theme="light|dark"` and these CSS variables with concrete colour values:
 
