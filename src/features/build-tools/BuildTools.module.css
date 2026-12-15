@@ -47,6 +47,29 @@
   font-family: var(--font-mono);
   color: var(--fg-subtle);
 }
+.syncLog {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  height: 40%;
+  min-height: 96px;
+  border-bottom: 1px solid var(--border);
+}
+.syncLog > .banner {
+  border-bottom: none;
+}
+.syncLogText {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 4px 10px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+  white-space: pre;
+  user-select: text;
+}
 .body {
   flex: 1;
   min-height: 0;
