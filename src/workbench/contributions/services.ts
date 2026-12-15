@@ -158,7 +158,21 @@ export function showServiceView(id: string, focus = false) {
   toolWindowService().show(SERVICES_WINDOW, focus);
 }
 
+export interface DatabaseSearchObject {
+  key: string;
+  name: string;
+  container: string;
+  icon: string;
+  open(): void;
+}
+
+export interface DatabaseSearchIndex {
+  objects: DatabaseSearchObject[];
+  consoleFolderLabel(folder: string): string | undefined;
+}
+
 export interface DatabaseService {
+  searchIndex(): Promise<DatabaseSearchIndex | undefined>;
   parseJetBrainsDataSources(
     xml: string | undefined,
     localXml?: string,
