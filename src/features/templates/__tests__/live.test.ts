@@ -73,6 +73,35 @@ describe("expressions", () => {
 });
 
 describe("expansion", () => {
+  it("ships Unity JSON assembly templates for assembly files only", () => {
+    const templates = BUILTIN_TEMPLATES.filter((t) => t.group === "Unity JSON");
+    expect(templates.map((t) => t.abbrev)).toEqual(["asmdef", "asmref"]);
+    expect(templates.every((t) => t.id.startsWith("unity."))).toBe(true);
+    expect(templates.every((t) => t.contexts.length === 1 && t.contexts[0] === `unity-${t.abbrev}`)).toBe(true);
+    for (const lang of ["jsonc", "json", "csharp", "typescript", "rust", "plaintext"])
+      expect(applicableTemplates(BUILTIN_TEMPLATES, lang).some((t) => t.group === "Unity JSON")).toBe(false);
+    for (const t of templates) {
+      expect(t.description).toBeTruthy();
+      expect(t.body).toContain("$END$");
+      for (const name of bodyVariables(t.body)) expect(t.variables?.some((v) => v.name === name)).toBe(true);
+    }
+  });
+
+  it.each([
+    ["asmdef", { name: "Game.Core", references: [] }],
+    ["asmref", { reference: "Game.Core" }],
+  ] as const)("expands Unity %s as valid JSON named after the file", (abbrev, expected) => {
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "jsonc", { contexts: [`unity-${abbrev}`] }).find(
+      (t) => t.abbrev === abbrev,
+    )!;
+    expect(template).toBeDefined();
+    const expanded = expandTemplate(template, { fns: { fileNameWithoutExtension: () => "Game.Core" } });
+    expect(expanded.fields).toEqual(["NAME"]);
+    expect(expanded.preview).toContain('"Game.Core"');
+    const result = apply(abbrev, expanded.snippet, 0, abbrev.length);
+    expect(JSON.parse(result.text)).toMatchObject(expected);
+  });
+
   it("numbers stops, links repeats and ends at $END$", () => {
     const e = expandTemplate({
       body: "for (let $I$ = 0; $I$ < $N$; $I$++) {\n\t$END$\n}",

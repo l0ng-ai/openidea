@@ -139,6 +139,11 @@ function commit(custom: Customizations, scheme = useFileTemplates.getState().sch
 
 const custom = () => useFileTemplates.getState().custom;
 
+/** Settings keeps every template. Creation commands and the chooser follow the open project. */
+export function availableFileTemplates(templates: FileTemplate[], unity = !!useProject.getState().project?.unity) {
+  return templates.filter((t) => t.enabled !== false && (unity || (t.id !== "asmdef" && t.id !== "asmref")));
+}
+
 export const fileTemplates = () => useFileTemplates.getState().templates;
 export const isBuiltinFileTemplate = (id: string) => isBase(id);
 
@@ -239,6 +244,6 @@ export function reloadFileTemplates() {
 /** Follows the open project (its scheme and Project templates). */
 export function watchTemplateProject(): () => void {
   return useProject.subscribe((s, prev) => {
-    if (s.project?.root !== prev.project?.root) reloadFileTemplates();
+    if (s.project?.root !== prev.project?.root || !!s.project?.unity !== !!prev.project?.unity) reloadFileTemplates();
   });
 }

@@ -137,6 +137,57 @@ describe("file naming", () => {
     expect(planFile(tpl("jupyter"), "/p/notebooks", "analysis")?.path).toBe("/p/notebooks/analysis.ipynb");
     expect(planFile(tpl("jupyter"), "/p", "analysis.ipynb")?.path).toBe("/p/analysis.ipynb");
   });
+
+  it("renders Unity assembly definitions with the standard fields and the file name", () => {
+    const asmdef = tpl("asmdef");
+    expect(asmdef).toMatchObject({ extension: "asmdef", icon: "file-json", nameStyle: "asis" });
+    expect(planFile(asmdef, "/p/Assets/Core", "Game.Core")).toMatchObject({
+      path: "/p/Assets/Core/Game.Core.asmdef",
+      name: "Game.Core",
+      fileName: "Game.Core.asmdef",
+    });
+    expect(planFile(asmdef, "/p/Assets/Core", "Game.Core.asmdef")?.path).toBe("/p/Assets/Core/Game.Core.asmdef");
+    const kind = asmdef.kinds.find((k) => k.id === "assembly-definition")!;
+    const plan = planFile(asmdef, "/p/Assets/Core", "Game.Core")!;
+    const { text, caret } = renderFileTemplate(kind.body, { name: plan.name, fileName: plan.fileName });
+    expect(text).toContain('  "name": "Game.Core",\n');
+    expect(text).toContain('  "references": [],\n');
+    expect(text.endsWith("\n")).toBe(true);
+    expect(text.slice(caret)).toBe(
+      '],\n  "includePlatforms": [],\n  "excludePlatforms": [],\n  "allowUnsafeCode": false,\n  "overrideReferences": false,\n  "precompiledReferences": [],\n  "autoReferenced": true,\n  "defineConstraints": [],\n  "versionDefines": [],\n  "noEngineReferences": false\n}\n',
+    );
+    expect(JSON.parse(text)).toEqual({
+      name: "Game.Core",
+      rootNamespace: "",
+      references: [],
+      includePlatforms: [],
+      excludePlatforms: [],
+      allowUnsafeCode: false,
+      overrideReferences: false,
+      precompiledReferences: [],
+      autoReferenced: true,
+      defineConstraints: [],
+      versionDefines: [],
+      noEngineReferences: false,
+    });
+  });
+
+  it("renders Unity assembly references with the file name as the default reference", () => {
+    const asmref = tpl("asmref");
+    expect(asmref).toMatchObject({ extension: "asmref", icon: "file-json", nameStyle: "asis" });
+    expect(planFile(asmref, "/p/Assets/Core", "Game.Core")).toMatchObject({
+      path: "/p/Assets/Core/Game.Core.asmref",
+      name: "Game.Core",
+      fileName: "Game.Core.asmref",
+    });
+    expect(planFile(asmref, "/p/Assets/Core", "Game.Core.asmref")?.path).toBe("/p/Assets/Core/Game.Core.asmref");
+    const kind = asmref.kinds.find((k) => k.id === "assembly-reference")!;
+    const plan = planFile(asmref, "/p/Assets/Core", "Game.Core")!;
+    const { text, caret } = renderFileTemplate(kind.body, { name: plan.name, fileName: plan.fileName });
+    expect(text).toBe('{\n  "reference": "Game.Core"\n}\n');
+    expect(caret).toBe(text.indexOf("\n}\n"));
+    expect(JSON.parse(text)).toEqual({ reference: "Game.Core" });
+  });
 });
 
 describe("PHP namespaces", () => {

@@ -1,4 +1,5 @@
 /** Built-in live templates (IDEA-style sets for the major languages). */
+import { ASMDEF_BODY, ASMREF_BODY } from "../assemblyTemplates";
 import type { LiveTemplate, TemplateVariable } from "./model";
 
 export const TS_LANGS = ["typescript", "typescriptreact", "javascript", "javascriptreact", "vue", "svelte"];
@@ -15,6 +16,22 @@ const v = (name: string, expression?: string, defaultValue?: string, skipIfDefin
 function group(name: string, key: string, contexts: string[], defs: Def[]): LiveTemplate[] {
   return defs.map((d) => ({ ...d, id: `${key}.${d.id ?? d.abbrev}`, group: name, contexts }));
 }
+
+const unityJson = Object.entries({ asmdef: ASMDEF_BODY, asmref: ASMREF_BODY }).flatMap(([abbrev, body]) =>
+  group(
+    "Unity JSON",
+    "unity.json",
+    [`unity-${abbrev}`],
+    [
+      {
+        abbrev,
+        description: `.${abbrev}`,
+        body: body.trimEnd(),
+        variables: [v("NAME", "fileNameWithoutExtension()", '"Assembly"')],
+      },
+    ],
+  ),
+);
 
 const rust = group(
   "Rust",
@@ -858,6 +875,7 @@ const sqlCode = group(
 );
 
 export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
+  ...unityJson,
   ...rust,
   ...ts,
   ...reactComponents(false),

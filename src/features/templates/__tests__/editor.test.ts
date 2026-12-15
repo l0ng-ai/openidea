@@ -847,3 +847,33 @@ describe("Save as Live Template", () => {
     expect(save(v)).toEqual({ added: [], opened: [] });
   });
 });
+
+it("offers only the matching Unity assembly snippet in JSONC files", () => {
+  const previous = useProject.getState().project;
+  const snippets = (ext: string) => {
+    const state = EditorState.create({
+      extensions: [
+        templateEditorExtension({
+          doc: 1,
+          path: "/p/Assets/Game.Core." + ext,
+          language: "jsonc",
+          uiMode: "JSON",
+          readOnly: false,
+        }),
+      ],
+    });
+    return templatesAt(state, 0)
+      .filter((t) => t.group === "Unity JSON")
+      .map((t) => t.abbrev);
+  };
+  try {
+    useProject.setState({ project: { root: "/p" } as never });
+    expect(snippets("asmdef")).toEqual([]);
+    useProject.setState({ project: { root: "/p", unity: {} } as never });
+    expect(snippets("jsonc")).toEqual([]);
+    expect(snippets("asmdef")).toEqual(["asmdef"]);
+    expect(snippets("asmref")).toEqual(["asmref"]);
+  } finally {
+    useProject.setState({ project: previous });
+  }
+});

@@ -1,4 +1,5 @@
 /** Built-in file templates for the "New ▸" menu, with the includes and code templates they `#parse`. */
+import { ASMDEF_BODY, ASMREF_BODY } from "../assemblyTemplates";
 import type { FileTemplate, TemplateFragment } from "./model";
 
 /** Includes tab: fragments file templates pull in with `#parse("…")`. */
@@ -516,6 +517,22 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     extension: "json",
     nameStyle: "asis",
     kinds: [{ id: "json", label: "JSON file", body: "{\n  $END$\n}\n" }],
+  },
+  {
+    id: "asmdef",
+    name: "Unity Assembly Definition",
+    icon: "file-json",
+    extension: "asmdef",
+    nameStyle: "asis",
+    kinds: [{ id: "assembly-definition", label: "Assembly Definition", body: ASMDEF_BODY }],
+  },
+  {
+    id: "asmref",
+    name: "Unity Assembly Reference",
+    icon: "file-json",
+    extension: "asmref",
+    nameStyle: "asis",
+    kinds: [{ id: "assembly-reference", label: "Assembly Reference", body: ASMREF_BODY }],
   },
   {
     id: "yaml",

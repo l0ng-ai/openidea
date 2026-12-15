@@ -671,6 +671,7 @@ export const templateCompletionSource: CompletionSource = (ctx: CompletionContex
 // Extension
 
 export function templateEditorExtension(ctx: EditorDocContext): Extension {
+  const assembly = ctx.language === "jsonc" && /\.(asmdef|asmref)$/i.exec(ctx.path)?.[1]?.toLowerCase();
   if (hasEmmet(ctx.language)) void loadEmmet().catch(() => {});
   return [
     templateDoc.of({ path: ctx.path, language: ctx.language }),
@@ -682,6 +683,7 @@ export function templateEditorExtension(ctx: EditorDocContext): Extension {
     endTemplateLookup,
     EditorState.languageData.of(() => [
       {
+        [TEMPLATE_CONTEXT_KEY]: () => (assembly && useProject.getState().project?.unity ? [`unity-${assembly}`] : []),
         [EXTRA_COMPLETION_KEY]: templateCompletionSource,
         [EXCLUSIVE_COMPLETION_KEY]: (state: EditorState) =>
           state.field(templateLookup, false) ? templateLookupSource : null,
