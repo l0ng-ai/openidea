@@ -1,3 +1,5 @@
+export const PREVIEW_SOURCE_EDIT_DELAY = 500;
+
 /** Yield to browser tasks without the nested setTimeout minimum delay. */
 export async function yieldPreviewWork(signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
