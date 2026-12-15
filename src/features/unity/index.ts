@@ -2,7 +2,8 @@
 import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
-import { registerTitleItem } from "@/workbench/contributions";
+import { registerTitleItem, registerToolWindow, toolWindowService } from "@/workbench/contributions";
+import { UnityProjectModelView } from "./UnityProjectModelView";
 import { UnityTitleItem } from "./UnityTitleItem";
 import {
   CAN_PLAY,
@@ -36,6 +37,14 @@ function trackProject(): () => void {
     dispose = next
       ? [
           watchUnityEditor(),
+          registerToolWindow({
+            id: "unityProject",
+            title: "Unity Project",
+            icon: "unity-connected",
+            anchor: "right",
+            order: 32,
+            component: UnityProjectModelView,
+          }),
           registerTitleItem({
             id: "unity.controls",
             title: "Unity Editor",
@@ -59,6 +68,17 @@ function trackProject(): () => void {
 export function activate(): () => void {
   const disposers = [
     registerActions([
+      {
+        id: "unity.showProjectModel",
+        title: "Show Unity Project Model",
+        description: "Show the Unity project's editor version, installed packages and assembly definition graph",
+        category: "Unity",
+        icon: "unity-connected",
+        when: PROJECT,
+        visibleWhen: PROJECT,
+        keywords: ["unity", "asmdef", "assembly", "packages", "project model"],
+        run: () => toolWindowService().show("unityProject", true),
+      },
       {
         id: "unity.play",
         title: "Play or Stop in Unity",

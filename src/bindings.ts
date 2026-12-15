@@ -3134,6 +3134,11 @@ export const commands = {
 	unityEditorCommand: (command: UnityCommand) => typedError<null, IdeError>(__TAURI_INVOKE("unity_editor_command", { command })),
 	/**  Follows the Unity Editor while the project is open and trusted. Changes arrive as `IdeEvent::UnityEditor`. */
 	unityEditorState: () => typedError<UnityEditorState, IdeError>(__TAURI_INVOKE("unity_editor_state")),
+	/**
+	 *  The read-only Unity project model: editor version, installed packages, assembly definitions
+	 *  and `.asmref` files with resolved GUID references, and diagnostics about the assembly graph.
+	 */
+	unityProjectModel: (request: RequestId) => typedError<UnityProjectModel, IdeError>(__TAURI_INVOKE("unity_project_model", { request })),
 	vcsAcceptConflictSide: (paths: string[], side: ConflictSide) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_accept_conflict_side", { paths, side })),
 	vcsAddToIgnore: (paths: string[], destination: IgnoreDestination) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_add_to_ignore", { paths, destination })),
 	vcsAddWorktree: (repo: string | null, path: string, commitish: string, newBranch: string | null, copyConfig: boolean | null, setup: {
@@ -21953,9 +21958,43 @@ export type UnfetchedBranch = {
 	advertisedCommit: string,
 };
 
+export type UnityAssembly = {
+	name: string,
+	rootNamespace: string | null,
+	path: string,
+	guid: string | null,
+	references: UnityAssemblyReference[],
+	includePlatforms: string[],
+	excludePlatforms: string[],
+	autoReferenced: boolean,
+};
+
+/**  A `.asmref` file, which places its folder's scripts in the assembly it references. */
+export type UnityAssemblyRef = {
+	path: string,
+	guid: string | null,
+	reference: UnityAssemblyReference,
+};
+
+export type UnityAssemblyReference = {
+	/**  The value as written in the `.asmdef` or `.asmref`: a name or `GUID:<32 hex>`. */
+	reference: string,
+	kind: UnityReferenceKind,
+	/**  Whether a matching `.asmdef` or `.asmref` was found in the project. */
+	resolved: boolean,
+	/**  Root-relative path of the resolved file, with `/` separators. */
+	path: string | null,
+	/**  Assembly name of the resolved target (through a `.asmref`, its referenced assembly). */
+	assembly: string | null,
+	/**  GUID from the resolved file's `.meta`, when it has one. */
+	guid: string | null,
+};
+
 export type UnityCommand = 
 /**  Imports changed files, whatever Unity's Auto Refresh preference says. */
 "refresh" | "play" | "stop" | "pause" | "unpause" | "step";
+
+export type UnityDiagnostic = { kind: "missingMeta"; path: string } | { kind: "invalidMeta"; path: string; message: string } | { kind: "invalidDefinition"; path: string; message: string } | { kind: "unresolvedReference"; path: string; reference: string } | { kind: "duplicateAssemblyName"; name: string; paths: string[] };
 
 /**  The connection to the Unity Editor that has the project open (its OpenIDEA package answers). */
 export type UnityEditorState = 
@@ -21976,12 +22015,38 @@ export type UnityPackage =
 /**  The manifest is missing or invalid. */
 "unreadable";
 
+export type UnityPackageSource = 
+/**  `Packages/packages-lock.json`, the resolved dependency graph Unity wrote. */
+"lockfile" | 
+/**  `Packages/manifest.json`, used when the lock file is absent or unreadable. */
+"manifest";
+
 export type UnityProjectInfo = {
 	editorVersion: string | null,
 	/**  File names relative to the Unity root, in stable order. */
 	solutions: string[],
 	projects: string[],
 	package: UnityPackage,
+};
+
+export type UnityProjectModel = {
+	editorVersion: string | null,
+	packageSource: UnityPackageSource | null,
+	packages: UnityResolvedPackage[],
+	assemblies: UnityAssembly[],
+	asmrefs: UnityAssemblyRef[],
+	diagnostics: UnityDiagnostic[],
+};
+
+export type UnityReferenceKind = "guid" | "name";
+
+export type UnityResolvedPackage = {
+	name: string,
+	version: string,
+	/**  Lock-file source (`registry`, `git`, `embedded`, `builtin`, ...), when known. */
+	source: string | null,
+	/**  Lock-file dependency depth, when known. */
+	depth: number | null,
 };
 
 export type UnitySettings = {

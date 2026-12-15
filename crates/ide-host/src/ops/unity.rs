@@ -2,10 +2,11 @@
 use crate::Host;
 use ide_command::command;
 use ide_core::event::UnityEditorState;
-use ide_core::{FileEdit, IdeError, IdeResult, WorkspaceEdit};
+use ide_core::{FileEdit, IdeError, IdeResult, RequestId, WorkspaceEdit};
 use ide_workspace::unity::{
     self,
     editor::UnityCommand,
+    model::{self, UnityProjectModel},
     package::{self, UnityPackage},
 };
 
@@ -57,4 +58,15 @@ pub async fn unity_add_package(host: &Host, window: &str) -> IdeResult<UnityPack
     .await
 }
 
-ide_command::domain!(unity: unity_editor_state, unity_editor_command, unity_add_package);
+/// The read-only Unity project model: editor version, installed packages, assembly definitions
+/// and `.asmref` files with resolved GUID references, and diagnostics about the assembly graph.
+#[command(trust = always)]
+pub async fn unity_project_model(host: &Host, window: &str, request: RequestId) -> IdeResult<UnityProjectModel> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = super::blocking(move || model::load(&project.root, &project.exclude_globs(), &cancel)).await;
+    host.end_request(request);
+    result
+}
+
+ide_command::domain!(unity: unity_editor_state, unity_editor_command, unity_add_package, unity_project_model);

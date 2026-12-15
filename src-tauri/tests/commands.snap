@@ -982,6 +982,7 @@ undo_workspace_edit                          always             project_host bin
 unity_add_package                            trusted            project_host bindings async
 unity_editor_command                         trusted            project_host bindings async
 unity_editor_state                           trusted            project_host bindings async
+unity_project_model                          always             project_host bindings async
 user_font_data                               always             desktop      -        async
 vcs_accept_conflict_side                     trusted            project_host bindings async
 vcs_add_to_ignore                            trusted            project_host bindings async

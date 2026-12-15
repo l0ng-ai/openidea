@@ -11,6 +11,7 @@ const MENU: MenuItem[] = [
   { kind: "action", action: "unity.refresh" },
   { kind: "action", action: "debug.attachUnity" },
   { kind: "action", action: "unity.addPackage" },
+  { kind: "action", action: "unity.showProjectModel" },
   { kind: "separator" },
   { label: "Unity Settings…", run: () => void executeAction("file.settings", "languages.unity") },
 ];

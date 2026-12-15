@@ -2,6 +2,7 @@
 
 pub(crate) mod assets;
 pub mod editor;
+pub mod model;
 pub mod package;
 
 use serde::{Deserialize, Serialize};
@@ -47,19 +48,26 @@ pub fn is_project(root: &Path) -> bool {
     root.join("Assets").is_dir() && root.join(VERSION_FILE).is_file()
 }
 
+pub(crate) fn editor_version(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (key, value) = line.trim_start_matches('\u{feff}').split_once(':')?;
+        let value = value.trim();
+        (key.trim() == "m_EditorVersion" && !value.is_empty() && value.len() <= 128).then(|| value.to_owned())
+    })
+}
+
+pub(crate) fn read_editor_version(root: &Path) -> Option<String> {
+    let mut text = String::new();
+    let _ = std::fs::File::open(root.join(VERSION_FILE)).and_then(|f| f.take(64 * 1024).read_to_string(&mut text));
+    editor_version(&text)
+}
+
 pub fn detect(root: &Path) -> Option<UnityProjectInfo> {
     if !is_project(root) {
         return None;
     }
-    let mut text = String::new();
-    let _ = std::fs::File::open(root.join(VERSION_FILE)).and_then(|f| f.take(64 * 1024).read_to_string(&mut text));
-    let editor_version = text.lines().find_map(|line| {
-        let (key, value) = line.trim_start_matches('\u{feff}').split_once(':')?;
-        let value = value.trim();
-        (key.trim() == "m_EditorVersion" && !value.is_empty() && value.len() <= 128).then(|| value.to_owned())
-    });
     let mut info = UnityProjectInfo {
-        editor_version,
+        editor_version: read_editor_version(root),
         solutions: Vec::new(),
         projects: Vec::new(),
         package: package::status(root),

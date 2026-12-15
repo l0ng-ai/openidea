@@ -309,3 +309,84 @@ async fn adds_the_package_only_after_saving_the_manifest() {
     docs.close(doc);
     host.close_project("main");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exposes_the_project_model_and_assembly_graph() {
+    use ide_workspace::unity::model::{UnityDiagnostic, UnityPackageSource, UnityReferenceKind};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets/Core", "Assets/UI", "Packages", "ProjectSettings"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.0.62f1\n").unwrap();
+    std::fs::write(
+        root.join("Packages/packages-lock.json"),
+        r#"{"dependencies":{"com.unity.ugui":{"version":"2.0.0","depth":0,"source":"builtin"}}}"#,
+    )
+    .unwrap();
+    let ui_guid = "22222222222222222222222222222222";
+    std::fs::write(
+        root.join("Assets/Core/Game.asmdef"),
+        r#"{"name":"Game","rootNamespace":"Game.Core","references":["GUID:22222222222222222222222222222222","Missing"],"includePlatforms":["Editor"],"autoReferenced":false}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Assets/Core/Game.asmdef.meta"),
+        "fileFormatVersion: 2\nguid: 11111111111111111111111111111111\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("Assets/UI/UI.asmdef"), r#"{"name":"UI"}"#).unwrap();
+    std::fs::write(root.join("Assets/UI/UI.asmdef.meta"), format!("fileFormatVersion: 2\nguid: {ui_guid}\n")).unwrap();
+    std::fs::write(root.join("Assets/UI/Shared.asmref"), r#"{"reference":"UI"}"#).unwrap();
+    std::fs::write(
+        root.join("Assets/UI/Shared.asmref.meta"),
+        "fileFormatVersion: 2\nguid: 33333333333333333333333333333333\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("Assets/UI/NoMeta.asmdef"), r#"{"name":"NoMeta"}"#).unwrap();
+
+    let host = Host::new(common::host_config(&base));
+    host.open_project("main", &root).unwrap();
+    let cancelled = ide_core::RequestId(2);
+    host.cancel_request(cancelled);
+    let error = ops::unity::unity_project_model(&host, "main", cancelled).await.unwrap_err();
+    assert_eq!(error.kind, ide_core::IdeError::cancelled().kind);
+    let model = ops::unity::unity_project_model(&host, "main", ide_core::RequestId(1)).await.unwrap();
+    assert_eq!(model.editor_version.as_deref(), Some("6000.0.62f1"));
+    assert_eq!(model.package_source, Some(UnityPackageSource::Lockfile));
+    assert_eq!(model.packages.len(), 1);
+    assert_eq!(model.packages[0].name, "com.unity.ugui");
+    assert_eq!(model.packages[0].version, "2.0.0");
+
+    let game = model.assemblies.iter().find(|a| a.name == "Game").unwrap();
+    assert_eq!(game.root_namespace.as_deref(), Some("Game.Core"));
+    assert_eq!(game.include_platforms, ["Editor"]);
+    assert!(!game.auto_referenced);
+    assert_eq!(game.references[0].kind, UnityReferenceKind::Guid);
+    assert!(game.references[0].resolved);
+    assert_eq!(game.references[0].path.as_deref(), Some("Assets/UI/UI.asmdef"));
+    assert_eq!(game.references[0].guid.as_deref(), Some(ui_guid));
+    assert_eq!(game.references[0].assembly.as_deref(), Some("UI"));
+    assert!(!game.references[1].resolved);
+    assert_eq!(model.asmrefs.len(), 1);
+    assert_eq!(model.asmrefs[0].reference.assembly.as_deref(), Some("UI"));
+    assert!(model.diagnostics.contains(&UnityDiagnostic::MissingMeta { path: "Assets/UI/NoMeta.asmdef".into() }));
+    assert!(model.diagnostics.contains(&UnityDiagnostic::UnresolvedReference {
+        path: "Assets/Core/Game.asmdef".into(),
+        reference: "Missing".into(),
+    }));
+
+    // The existing Unity identity still reports the same project.
+    let project = host.project("main").unwrap();
+    let info = ops::project::info(&project);
+    assert_eq!(info.unity.unwrap().editor_version.as_deref(), Some("6000.0.62f1"));
+    host.close_project("main");
+
+    let ordinary = base.join("ConsoleApp");
+    std::fs::create_dir_all(ordinary.join("Assets")).unwrap();
+    host.open_project("main", &ordinary).unwrap();
+    assert!(ops::unity::unity_project_model(&host, "main", ide_core::RequestId(1)).await.is_err());
+    host.close_project("main");
+}
