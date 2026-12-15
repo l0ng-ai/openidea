@@ -178,11 +178,21 @@ function CommitRowView({
         anchor={subjectRef}
         role="tooltip"
         autoFocus={false}
-        restoreFocus={false}
         onClose={() => setTooltip(false)}
         className={styles.commitTooltip}
       >
-        <div ref={tooltipBody} onPointerEnter={() => clearTimeout(tooltipTimer.current)} onPointerLeave={leaveTooltip}>
+        <div
+          ref={tooltipBody}
+          onPointerEnter={() => clearTimeout(tooltipTimer.current)}
+          onPointerLeave={leaveTooltip}
+          // The card's links and buttons sit in the row: clicks would select it, keys would search the log.
+          onMouseDown={(e) => {
+            if (e.button === 0) e.stopPropagation();
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape" && e.key !== "Tab") e.stopPropagation();
+          }}
+        >
           <CommitMessage commit={c} />
         </div>
       </Popup>

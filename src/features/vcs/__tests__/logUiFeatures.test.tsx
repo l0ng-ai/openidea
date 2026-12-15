@@ -46,6 +46,7 @@ vi.mock("@/platform/ipc", async (original) => {
 import { LogView } from "../GitLog";
 import { LogScope } from "../LogScope";
 import { CommitDetails } from "../log/CommitDetails";
+import { CommitMessage } from "../log/CommitMessage";
 import { viewOptionsMenu } from "../log/FilterBar";
 import { DEFAULT_LOG_OPTIONS, useLogOptions } from "../logOptions";
 import { emptyFilters, openLogTab, reloadLog, selectGitTab, useGitLog } from "../logStore";
@@ -682,6 +683,64 @@ describe("commit details", () => {
     });
     expect(await screen.findByText("Full body loaded on demand")).toBeInTheDocument();
     expect(screen.getByText(/Signature.*Verified/)).toBeInTheDocument();
+  });
+
+  it("lists each containing branch on its own line and folds a long list", async () => {
+    const branches = ["main", "release/1.0", "release/1.1", "release/1.2", "feature/a", "feature/b", "hotfix/c"];
+    api.details.mockResolvedValue({
+      status: "ok",
+      data: { message: "tip", containingBranches: branches, signature: "N", signer: "", key: "", fingerprint: "" },
+    });
+    const tip = { ...c("many-branches"), repo: "/repo" };
+    render(<CommitMessage commit={tip} />);
+    const first = await screen.findByRole("button", { name: "main" });
+    const shown = branches.slice(0, 5).map((name) => screen.getByRole("button", { name }));
+    expect(new Set(shown.map((button) => button.parentElement)).size).toBe(5);
+    for (const button of [first, ...shown]) {
+      expect(button.parentElement?.textContent).toBe(button.textContent);
+      expect(getComputedStyle(button.parentElement!).display).toBe("block");
+    }
+    expect(screen.queryByRole("button", { name: "hotfix/c" })).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Show all" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle.parentElement).toHaveTextContent("Containing branches (7)");
+    toggle.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "hotfix/c" })).toBeInTheDocument();
+    expect(toggle).toHaveFocus();
+    expect(toggle).toHaveAccessibleName("Show less");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await userEvent.tab();
+    expect(first).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    expect(toggle).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("button", { name: "hotfix/c" })).toBeNull();
+  });
+
+  it("keeps the selection when the row tooltip's controls are clicked or typed into", async () => {
+    const branches = ["main", "b1", "b2", "b3", "b4", "b5", "b6"];
+    api.details.mockImplementation(async () => ({
+      status: "ok",
+      data: { message: "m", containingBranches: branches, signature: "N", signer: "", key: "", fingerprint: "" },
+    }));
+    api.commits = [c("tooltip-tip", ["tooltip-middle"]), c("tooltip-middle")];
+    useGitLog.setState({ selected: "/repo\0tooltip-tip", selection: ["/repo\0tooltip-tip"] });
+    render(<LogView />);
+    const list = await screen.findByRole("listbox", { name: "Commits" });
+    list.focus();
+    fireEvent.pointerMove(within(list).getByText("tooltip-middle").parentElement!);
+    const tooltip = await screen.findByRole("tooltip", {}, { timeout: 3000 });
+    const toggle = await within(tooltip).findByRole("button", { name: "Show all" });
+    fireEvent.mouseDown(toggle, { button: 0 });
+    fireEvent.mouseDown(within(tooltip).getByRole("button", { name: "tooltip-middle" }), { button: 0 });
+    toggle.focus();
+    await userEvent.keyboard("a ");
+    expect(useGitLog.getState().selection).toEqual(["/repo\0tooltip-tip"]);
+    expect(toggle).toHaveAccessibleName("Show less");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    expect(list).toHaveFocus();
   });
 
   it("keeps the file when both selected history commits predate its rename", async () => {

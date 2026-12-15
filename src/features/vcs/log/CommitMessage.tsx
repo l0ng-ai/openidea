@@ -4,13 +4,14 @@ import { tx } from "@/platform/i18n";
 import { Dialog, Icon, selectableText } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import clsx from "clsx";
+import { useState } from "react";
 import { CommitMessageContent } from "../CommitMessageContent";
 import styles from "../GitLog.module.css";
 import { IssueText } from "../issueLinks";
 import { useCommitDetails } from "../logDetails";
 import { refLabels, type RefLabel } from "../logOptions";
 import { goToRef } from "../logStore";
-import { commitRepo } from "../multiRoot";
+import { commitKey, commitRepo } from "../multiRoot";
 import { currentRepo, useVcsKind } from "../store";
 import { openDialog } from "../dialogs";
 
@@ -63,6 +64,32 @@ function CommitReferences({ refs }: { refs: string[] }) {
     <div className={styles.meta}>
       <RefGroup labels={labels.filter((label) => label.kind !== "tag")} className={styles.detailRefGroup} />
       <RefGroup labels={labels.filter((label) => label.kind === "tag")} className={styles.detailRefGroup} />
+    </div>
+  );
+}
+
+// One branch per line; a long list stays folded until asked.
+const FOLDED_BRANCHES = 5;
+
+function ContainingBranches({ branches, goTo }: { branches: string[]; goTo: (rev: string) => void }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? branches : branches.slice(0, FOLDED_BRANCHES);
+  return (
+    <div className={styles.meta}>
+      {tx("Containing branches")}
+      {branches.length > 0 && ` (${branches.length})`}: {!branches.length && tx("None")}
+      {branches.length > FOLDED_BRANCHES && (
+        <button type="button" className={styles.linkButton} aria-expanded={all} onClick={() => setAll((v) => !v)}>
+          {all ? tx("Show less") : tx("Show all")}
+        </button>
+      )}
+      {shown.map((branch) => (
+        <div key={branch}>
+          <button type="button" className={clsx(styles.linkButton, styles.branchLink)} onClick={() => goTo(branch)}>
+            {branch}
+          </button>
+        </div>
+      ))}
     </div>
   );
 }
@@ -131,19 +158,7 @@ export function CommitMessage({
       {/* Branches containing a commit and its signature are Git's. */}
       {details && git && (
         <>
-          <div className={styles.meta}>
-            {tx("Containing branches")}:{" "}
-            {details.containingBranches.length
-              ? details.containingBranches.map((branch, i) => (
-                  <span key={branch}>
-                    {i > 0 ? ", " : ""}
-                    <button type="button" className={styles.linkButton} onClick={() => goTo(branch)}>
-                      {branch}
-                    </button>
-                  </span>
-                ))
-              : tx("None")}
-          </div>
+          <ContainingBranches key={commitKey(commit)} branches={details.containingBranches} goTo={goTo} />
           <div className={styles.meta} title={signatureDescription(details)}>
             {tx("Signature")}: {signatureLabel(details.signature)}
             {details.signer ? ` · ${details.signer}` : ""}
