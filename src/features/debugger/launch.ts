@@ -423,8 +423,9 @@ function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig
     // (the default Rust mode would shape `Evaluate Expression` as Rust).
     out.extraJson = JSON.stringify({ sourceLanguages: [] });
   }
-  // A CMake target: the backend adds its toolchain's environment (environment file, Visual Studio).
-  const toolchain = rc.params?.cmakeToolchain;
+  // A CMake target: the backend adds its toolchain's environment (environment file, Visual Studio);
+  // `null` for a build directory found without profiles, which gets the default toolchain's file.
+  const toolchain = rc.params?.cmakeToolchain ?? (rc.id.startsWith("cmake:") ? null : undefined);
   if (toolchain !== undefined) {
     out.extraJson = JSON.stringify({
       ...(out.extraJson ? JSON.parse(out.extraJson) : {}),

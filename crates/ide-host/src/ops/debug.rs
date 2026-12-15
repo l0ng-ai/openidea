@@ -99,7 +99,7 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         let settings = settings.clone();
         config = host
             .blocking(move || {
-                apply_cmake_toolchain_env(&mut config, &settings, &name)?;
+                apply_cmake_toolchain_env(&mut config, &settings, name.as_deref())?;
                 Ok(config)
             })
             .await?;
@@ -234,10 +234,13 @@ struct PluginRun {
     program: String,
 }
 
-/// The key a native launch of a CMake target names its profile's toolchain with (empty = the default).
+/// The key a native launch of a CMake target names its profile's toolchain with (empty = the
+/// default; `null` for a build directory found without profiles).
 const CMAKE_TOOLCHAIN: &str = "__cmakeToolchain";
 
-fn take_cmake_toolchain(config: &mut LaunchConfig) -> IdeResult<Option<String>> {
+/// The toolchain a native launch of a CMake target names (`null`: a build directory found
+/// without profiles), for [`super::build::apply_cmake_toolchain_env`].
+fn take_cmake_toolchain(config: &mut LaunchConfig) -> IdeResult<Option<Option<String>>> {
     let Some(raw) = &config.extra_json else { return Ok(None) };
     if !raw.contains(CMAKE_TOOLCHAIN) {
         return Ok(None);
@@ -246,19 +249,15 @@ fn take_cmake_toolchain(config: &mut LaunchConfig) -> IdeResult<Option<String>> 
         serde_json::from_str(raw).map_err(|e| ide_core::IdeError::invalid(e.to_string()))?;
     let Some(name) = extra.remove(CMAKE_TOOLCHAIN) else { return Ok(None) };
     config.extra_json = Some(serde_json::Value::Object(extra).to_string());
-    Ok(Some(name.as_str().unwrap_or_default().to_owned()))
+    Ok(Some(name.as_str().map(str::to_owned)))
 }
 
-/// The program debugged gets its CMake toolchain's environment, as when it runs: the
-/// environment file's variables and Visual Studio's, under the configuration's own. lldb-dap
-/// takes the environment as `KEY=VALUE` strings in the launch request, so those get it too.
-fn apply_cmake_toolchain_env(config: &mut LaunchConfig, settings: &Settings, name: &str) -> IdeResult<()> {
-    let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, name) else { return Ok(()) };
+/// The program debugged gets its CMake toolchain's environment, as when it runs, under the
+/// configuration's own variables. lldb-dap takes the environment as `KEY=VALUE` strings in the
+/// launch request, so those get it too.
+fn apply_cmake_toolchain_env(config: &mut LaunchConfig, settings: &Settings, name: Option<&str>) -> IdeResult<()> {
     let mut vars = BTreeMap::new();
-    ide_sdk::env_script::apply_toolchain(&mut vars, toolchain)?;
-    if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
-        ide_sdk::msvc::apply_toolchain(&mut vars, toolchain)?;
-    }
+    super::build::apply_cmake_toolchain_env(&mut vars, settings, name)?;
     if vars.is_empty() {
         return Ok(());
     }
@@ -1215,7 +1214,7 @@ mod tests {
         );
         config.env = [("OPENIDEA_DEBUG_OWN".to_owned(), "config".to_owned())].into();
         let name = take_cmake_toolchain(&mut config).unwrap().unwrap();
-        apply_cmake_toolchain_env(&mut config, &settings, &name).unwrap();
+        apply_cmake_toolchain_env(&mut config, &settings, name.as_deref()).unwrap();
         let extra: serde_json::Value = serde_json::from_str(config.extra_json.as_deref().unwrap()).unwrap();
         assert!(extra.get(CMAKE_TOOLCHAIN).is_none());
         assert_eq!(extra["env"], serde_json::json!(["OPENIDEA_DEBUG_ENV=toolchain", "OPENIDEA_DEBUG_OWN=config"]));

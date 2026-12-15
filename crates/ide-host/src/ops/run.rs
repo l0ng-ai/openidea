@@ -635,7 +635,7 @@ async fn start_inner(
     let mut config = config;
     let (root, settings, fallback) = settings_for(host, &project, &mut config)?;
     // A CMake profile's toolchain environment: its script or vcvarsall can take seconds the first time.
-    if config.extras.params.contains_key("cmakeToolchain") {
+    if super::build::cmake_toolchain_of(&config).is_some() {
         let mut applied = config.clone();
         let tool_settings = settings.clone();
         config = host

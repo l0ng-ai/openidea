@@ -630,6 +630,14 @@ describe("run config → launch config", () => {
     expect(target("lldb-dap", "Cross")).toEqual({ env: ["K=v"], __cmakeToolchain: "Cross" });
     // The default toolchain is named by an empty name.
     expect(target("codelldb", "")).toEqual({ __cmakeToolchain: "" });
+    // A target of a build directory found without profiles.
+    const found = rc({
+      id: "cmake:build:Debug:app",
+      kind: "cmake-application",
+      command: "/p/build/app",
+      debugAdapter: "codelldb",
+    });
+    expect(extra(launchConfigFor(found, "/p")!)).toEqual({ __cmakeToolchain: null });
   });
 
   it("Zig under CodeLLDB: no source-language mode, so evaluation stays LLDB's own", () => {
