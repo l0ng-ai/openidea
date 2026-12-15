@@ -17,8 +17,10 @@
   flex: 1;
   min-width: 0;
 }
+/* As wide as the page's plain text options. */
 .field {
-  width: 100%;
+  width: 240px;
+  max-width: 100%;
 }
 .port {
   width: 96px;

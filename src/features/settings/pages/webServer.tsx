@@ -4,7 +4,7 @@
  */
 import { useEffect, useId, useState } from "react";
 import { executeActionOrThrow } from "@/platform/actions";
-import { useTx } from "@/platform/i18n";
+import { useTx, VerbatimTextContext } from "@/platform/i18n";
 import { call, commands, isTauri, onIdeEvent, type WebServerStatus } from "@/platform/ipc";
 import { Button, Input, T } from "@/ui";
 import { Row } from "../components/Form";
@@ -87,6 +87,26 @@ function ServerControl() {
         </p>
       )}
     </>
+  );
+}
+
+function UsernameRow() {
+  const id = useId();
+  const [username, setUsername] = useSetting<string>("webServer.username", "global");
+  // The placeholder is the literal default username, not UI text: never translated.
+  return (
+    <Row label="Username" htmlFor={id}>
+      <VerbatimTextContext.Provider value={true}>
+        <Input
+          id={id}
+          autoComplete="off"
+          placeholder="user"
+          className={styles.field}
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+        />
+      </VerbatimTextContext.Provider>
+    </Row>
   );
 }
 
@@ -179,7 +199,7 @@ export const WEB_SERVER_PAGE: PageSpec = {
     {
       title: "Sign In",
       options: [
-        { kind: "text", key: "webServer.username", label: "Username", placeholder: "user" },
+        { kind: "custom", label: "Username", component: UsernameRow },
         { kind: "custom", label: "Password", component: PasswordRow },
         {
           kind: "text",
