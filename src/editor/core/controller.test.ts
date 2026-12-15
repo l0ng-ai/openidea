@@ -360,7 +360,7 @@ describe("EditorController", () => {
     expect(save).toHaveBeenCalledWith("auto");
   });
 
-  it("keeps a dirty file closed with autosave off under its own path, and a link that still leads to it rejoins it", async () => {
+  it("keeps a dirty file closed with autosave off under the path it was first opened under, and a link that still leads to it rejoins it", async () => {
     useProject.setState({ project: null, settings: { files: { autoSave: false } } as never });
     onTestFinished(() => useProject.setState({ project: null, settings: null }));
     const backend = createMemoryBackend({ "/p/lib/a.ts": "one\n" });
