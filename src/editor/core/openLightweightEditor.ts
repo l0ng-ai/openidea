@@ -19,8 +19,9 @@ export async function openLightweightEditor(
       timer = setTimeout(() => reject(new Error(tx("Timed out opening the editor window"))), READY_MS);
       void parent
         .listen<EditorReadyResult>(EDITOR_READY, ({ payload }) => {
-          // A window of an earlier request that timed out can still report.
-          if (payload.request !== request) return;
+          // A window of an earlier request that timed out can still report. A window that failed
+          // before reading its launch has no request to echo.
+          if (payload.request && payload.request !== request) return;
           if (payload.ok) resolve(payload);
           else reject(new Error(payload.error || tx("Could not open the editor window")));
         })
