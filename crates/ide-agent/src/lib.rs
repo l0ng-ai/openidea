@@ -7621,11 +7621,32 @@ impl Task {
         } else {
             Vec::new()
         };
+        // Tasks saved before per-task roots have none: they ran in the backend's project.
         let (cwd, root) = {
             let s = self.state.lock();
-            (s.task.cwd.0.clone(), s.task.project_root.as_ref().map(|r| r.0.clone()))
+            (
+                s.task.cwd.0.clone(),
+                s.task
+                    .project_root
+                    .as_ref()
+                    .map(|r| r.0.clone())
+                    .unwrap_or_else(|| self.shared.paths.project_root.clone()),
+            )
         };
-        let editor = editor_context_note(prompt, &cwd, root.as_deref());
+        // A file outside the projects of the task is none of the agent's business.
+        let others = self.shared.workspace_roots.read().clone().map(|hook| hook()).unwrap_or_default();
+        let known = prompt.editor.as_ref().is_some_and(|e| {
+            [cwd.as_path(), root.as_path()]
+                .into_iter()
+                .chain(others.iter().map(PathBuf::as_path))
+                .any(|r| e.path.0.starts_with(r))
+        });
+        let editor = if known {
+            let prompt = prompt.clone();
+            tokio::task::spawn_blocking(move || editor_context_note(&prompt, &cwd, Some(&root))).await.ok().flatten()
+        } else {
+            None
+        };
         blocks(prompt, &contents, editor)
     }
 
@@ -9495,9 +9516,15 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<Stri
 }
 
 /// The `<ide-context>` text for `prompt`, if it has an open file to tell about. A slash
-/// command goes through as typed, alone, for the agent to run, so it gets none.
+/// command goes through as typed, alone, for the agent to run, so it gets none; a message
+/// that merely starts with a path (`/tmp/x.rs fails`) is not one, as in the composer.
 fn editor_context_note(prompt: &AgentPrompt, cwd: &Path, project_root: Option<&Path>) -> Option<String> {
-    let editor = prompt.editor.as_ref().filter(|_| !prompt.text.starts_with('/'))?;
+    let first = prompt.text.split_whitespace().next().unwrap_or_default();
+    let command = first.strip_prefix('/').is_some_and(|word| {
+        word.starts_with(|c: char| c.is_ascii_alphabetic())
+            && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'))
+    });
+    let editor = prompt.editor.as_ref().filter(|_| !command)?;
     Some(editor_context_text(editor, cwd, project_root))
 }
 
@@ -9506,15 +9533,26 @@ fn editor_context_note(prompt: &AgentPrompt, cwd: &Path, project_root: Option<&P
 /// the file is named by its place in that copy, and when the copy lacks it the project's
 /// file is named with a note, so the agent doesn't look for it in the worktree.
 fn editor_context_text(editor: &EditorContext, cwd: &Path, project_root: Option<&Path>) -> String {
-    let shown = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let shown = |p: &Path| ide_core::ipc_path::to_ipc(p);
     let path = &editor.path.0;
     let place = if let Ok(rel) = path.strip_prefix(cwd) {
         shown(rel)
     } else if let Some(rel) = project_root.and_then(|root| path.strip_prefix(root).ok()) {
-        if cwd.join(rel).exists() { shown(rel) } else { format!("{} (in the main checkout)", shown(rel)) }
+        if cwd.join(rel).is_file() { shown(rel) } else { format!("{} (in the main checkout)", shown(rel)) }
     } else {
         shown(path)
     };
+    // The path is text a repository's author chose: it must not end the block or start a line.
+    let place: String = place
+        .chars()
+        .flat_map(|c| match c {
+            '<' => "&lt;".chars().collect::<Vec<_>>(),
+            '>' => "&gt;".chars().collect(),
+            '&' => "&amp;".chars().collect(),
+            c if c.is_control() => vec!['\u{FFFD}'],
+            c => vec![c],
+        })
+        .collect();
     let dirty = if editor.dirty { " (unsaved changes)" } else { "" };
     if editor.visible {
         format!("The user has {place} open in the editor{dirty}.")
