@@ -44,7 +44,6 @@ import { useLogOptions } from "./logOptions";
 import { LogScope } from "./LogScope";
 import {
   closeLogTab,
-  dropRemovedRepositories,
   initLogBranchFilter,
   isLogTab,
   logState,
@@ -394,7 +393,8 @@ export function LogView() {
                     disabled={vcsLoading}
                     onClick={() => {
                       void refreshNow();
-                      dropRemovedRepositories();
+                      // Drops worktrees Git removed; the backend's VcsChanged refreshes again when it does.
+                      void call(commands.vcsRefreshRoots()).catch(() => undefined);
                       void executeAction("project.refresh");
                     }}
                   >

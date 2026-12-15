@@ -8,7 +8,6 @@ const api = vi.hoisted(() => ({
   choose: vi.fn(),
   compare: vi.fn(),
   chooseSource: vi.fn(),
-  refreshRoots: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
@@ -25,7 +24,6 @@ vi.mock("@/platform/ipc", async (original) => {
       vcsBranchInfo: () => Promise.resolve({ status: "ok", data: { upstream: null } }),
       vcsConfigGet: () => Promise.resolve({ status: "ok", data: null }),
       vcsOpenExternalLog: (repo: string) => Promise.resolve({ status: "ok", data: repo }),
-      vcsRefreshRoots: () => api.refreshRoots(),
     },
   };
 });
@@ -41,7 +39,6 @@ import { DEFAULT_LOG_OPTIONS, useLogOptions } from "../logOptions";
 import * as logPresentation from "../logPresentation";
 import {
   displayedLogGraph,
-  dropRemovedRepositories,
   emptyFilters,
   ensureEditorLog,
   focusLogView,
@@ -107,25 +104,6 @@ afterEach(async () => {
   api.log.mockResolvedValue(ok([]));
   useGitLog.setState({ cherryHighlight: null });
   await reloadLog();
-});
-
-describe("Repositories filter", () => {
-  it("still queries a selected repository the backend knows under another path", async () => {
-    useGitLog.setState({ filters: { ...emptyFilters(), repositories: ["/alias"] } });
-    await reloadLog();
-    expect(api.log.mock.calls.map(([repo]) => repo)).toContain("/alias");
-  });
-
-  it("stops filtering by the repositories Retry dropped", async () => {
-    useVcs.setState({ roots: ["/repo"] });
-    useGitLog.setState({ filters: { ...emptyFilters(), repositories: ["/external/wt", "/repo"] } });
-    api.refreshRoots.mockResolvedValue(ok(["/external/wt"]));
-    api.log.mockClear();
-    dropRemovedRepositories();
-    await vi.waitFor(() => expect(logState().filters.repositories).toEqual(["/repo"]));
-    await reloadLog();
-    expect(api.log.mock.calls.map(([repo]) => repo)).not.toContain("/external/wt");
-  });
 });
 
 describe("Not Cherry-Picked Commits", () => {

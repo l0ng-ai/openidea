@@ -668,16 +668,16 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
 }
 
 /// Retry for unavailable repositories: drops the linked worktrees Git removed while the project
-/// knew them; a repository that is only unreachable stays and comes back by itself. The roots dropped.
+/// knew them; a repository that is only unreachable stays and comes back by itself.
 #[command(trust = always)]
-pub async fn vcs_refresh_roots(host: &Host, window: &str) -> IdeResult<Vec<IpcPath>> {
+pub async fn vcs_refresh_roots(host: &Host, window: &str) -> IdeResult<()> {
     let project = host.project(window)?;
     blocking(move || {
         let dropped = project.retry_repositories();
         if !dropped.is_empty() {
             project.refresh_detected_roots();
         }
-        Ok(dropped.into_iter().map(IpcPath::from).collect())
+        Ok(())
     })
     .await
 }
