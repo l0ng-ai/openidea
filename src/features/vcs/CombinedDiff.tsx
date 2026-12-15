@@ -79,6 +79,7 @@ const Block = memo(function Block({
   onToggle,
   mode,
   tabKey,
+  onClose,
   heights,
   viewStates,
   entriesCache,
@@ -92,6 +93,7 @@ const Block = memo(function Block({
   onToggle: (key: string) => void;
   mode: "split" | "unified";
   tabKey: string;
+  onClose?: () => void;
   /** Height of each block's loaded diff, by layout and diff, kept while blocks are unmounted. */
   heights: Map<string, number>;
   /** Each block's selection and expanded unchanged lines, by layout and diff, kept the same way. */
@@ -194,6 +196,7 @@ const Block = memo(function Block({
             diff={diff}
             input={input}
             documentOwner={combinedDiffDocumentOwner(tabKey, input.key)}
+            onClose={onClose}
             viewState={viewState}
             sidesCache={sidesCache}
             onFirstChangeShown={onFirstChangeShown}
@@ -207,6 +210,7 @@ const Block = memo(function Block({
 
 export function CombinedDiffTab({ input }: { input: EditorInput }) {
   const data = input.data as CombinedDiffData;
+  const close = useCallback(() => void editorService().closeInput?.(input.key), [input.key]);
   // A partially staged file is listed twice (staged and unstaged), so blocks go by diff, not path.
   const entries = useMemo(() => data.items.map((item) => ({ key: diffInput(item).key, data: item })), [data.items]);
   // The diff opened (`revealKey`) picks the staged or the unstaged block of a partially staged file.
@@ -218,10 +222,11 @@ export function CombinedDiffTab({ input }: { input: EditorInput }) {
       items={entries}
       tabKey={input.key}
       reveal={reveal}
+      onClose={close}
       onSeparateTabs={(at) => {
         // Back to one diff per file, at the file in view.
         setAllInOneDiff(false);
-        void openDiff(withChain(data.items, at)).then(() => editorService().closeInput?.(input.key));
+        void openDiff(withChain(data.items, at)).then(close);
       }}
     />
   );
@@ -239,6 +244,7 @@ export function CombinedDiffView({
   reveal,
   handle,
   empty = NO_CHANGES,
+  onClose,
   onSeparateTabs,
   toolbarStart,
   toolbarEnd,
@@ -251,6 +257,8 @@ export function CombinedDiffView({
   handle?: Ref<CombinedDiffHandle>;
   /** Shown instead of the diffs when there are none. */
   empty?: ReactNode;
+  /** Only a standalone diff tab closes on an unhandled Esc in a block. */
+  onClose?: () => void;
   onSeparateTabs?: (index: number) => void;
   toolbarStart?: ReactNode;
   toolbarEnd?: ReactNode;
@@ -387,6 +395,7 @@ export function CombinedDiffView({
                 onToggle={toggle}
                 mode={mode}
                 tabKey={tabKey}
+                onClose={onClose}
                 heights={heights}
                 viewStates={viewStates}
                 entriesCache={entriesCache}
