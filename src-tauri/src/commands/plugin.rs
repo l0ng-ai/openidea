@@ -15,7 +15,7 @@ use ide_host::plugins::{
 use ide_plugin::Limits;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -36,8 +36,68 @@ const TICKS_PER_SUPERVISION: u32 = 20;
 /// Plugin changes (install, enable, grants) reach remote servers after this quiet time.
 const REMOTE_SYNC_DELAY: Duration = Duration::from_millis(800);
 
-/// Window label → its event channel.
-static SUBSCRIBERS: LazyLock<Mutex<HashMap<String, Channel<PluginEvent>>>> = LazyLock::new(Default::default);
+const MAX_PENDING_DIALOGS: usize = 32;
+
+#[derive(Default)]
+struct Subscribers {
+    channels: BTreeMap<String, Channel<PluginEvent>>,
+    pending_dialogs: Vec<PluginEvent>,
+}
+
+impl Subscribers {
+    fn subscribe(&mut self, label: &str, channel: Channel<PluginEvent>) {
+        self.pending_dialogs.retain(|event| channel.send(event.clone()).is_err());
+        self.channels.insert(label.to_owned(), channel);
+    }
+
+    /// Sends `event` to `client`, or without one to every window `allowed` accepts. A modeless
+    /// dialog revealed from a background event opens in one window: `preferred` (the last
+    /// focused) when it can take it, else the first that can; with none subscribed yet it
+    /// waits for the next window.
+    fn deliver(
+        &mut self,
+        client: Option<&str>,
+        event: PluginEvent,
+        allowed: &dyn Fn(&str) -> bool,
+        preferred: Option<&str>,
+    ) {
+        match client {
+            Some(label) => {
+                if !allowed(label) {
+                    return;
+                }
+                if let Some(channel) = self.channels.get(label)
+                    && channel.send(event).is_err()
+                {
+                    self.channels.remove(label);
+                }
+            }
+            // The host only allows a declared modeless dialog to be revealed without a window.
+            None if matches!(event, PluginEvent::RevealView { .. }) => {
+                let mut labels: Vec<String> = self.channels.keys().filter(|l| allowed(l)).cloned().collect();
+                if let Some(first) = preferred.and_then(|p| labels.iter().position(|l| l == p)) {
+                    labels[..=first].rotate_right(1);
+                }
+                let delivered = labels.into_iter().any(|label| {
+                    let sent = self.channels.get(&label).is_some_and(|ch| ch.send(event.clone()).is_ok());
+                    if !sent {
+                        self.channels.remove(&label);
+                    }
+                    sent
+                });
+                if !delivered
+                    && self.pending_dialogs.len() < MAX_PENDING_DIALOGS
+                    && !self.pending_dialogs.contains(&event)
+                {
+                    self.pending_dialogs.push(event);
+                }
+            }
+            None => self.channels.retain(|label, ch| !allowed(label) || ch.send(event.clone()).is_ok()),
+        }
+    }
+}
+
+static SUBSCRIBERS: LazyLock<Mutex<Subscribers>> = LazyLock::new(Default::default);
 
 fn window_project_scope(state: &AppState, window: &str) -> (Option<PathBuf>, Option<String>) {
     let owner = AppState::owner_window(window);
@@ -65,20 +125,8 @@ fn deliver_filtered(app: Option<&AppHandle>, client: Option<&str>, event: Plugin
         let (_, project_key) = window_project_scope(state, label);
         state.plugins.is_enabled_for_key(pid, project_key.as_deref())
     };
-    let mut subs = SUBSCRIBERS.lock();
-    match client {
-        Some(label) => {
-            if !allowed(label) {
-                return;
-            }
-            if let Some(ch) = subs.get(label)
-                && ch.send(event).is_err()
-            {
-                subs.remove(label);
-            }
-        }
-        None => subs.retain(|label, ch| !allowed(label) || ch.send(event.clone()).is_ok()),
-    }
+    let preferred = app.and_then(|a| a.try_state::<crate::windows::WindowsState>()).and_then(|w| w.last_focused());
+    SUBSCRIBERS.lock().deliver(client, event, &allowed, preferred.as_deref());
 }
 
 /// Delivers a plugin event to one window (remote windows: from their server).
@@ -225,7 +273,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + '
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_subscribe(window: Window, on_event: Channel<PluginEvent>) {
-    SUBSCRIBERS.lock().insert(window.label().to_owned(), on_event);
+    SUBSCRIBERS.lock().subscribe(window.label(), on_event);
 }
 
 /// Installed and linked plugins plus the project plugins of this window's
@@ -819,3 +867,81 @@ ide_command::desktop_domain!(
     plugin_web_read_file,
     plugin_web_save_file,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, channel};
+
+    fn recording_channel() -> (Channel<PluginEvent>, Receiver<PluginEvent>) {
+        let (sender, receiver) = channel();
+        let ipc_channel = Channel::new(move |message| {
+            sender.send(message.deserialize().unwrap()).unwrap();
+            Ok(())
+        });
+        (ipc_channel, receiver)
+    }
+
+    fn reveal_dialog() -> PluginEvent {
+        PluginEvent::RevealView { plugin_id: "test.backup".to_owned(), view: "backup-results".to_owned() }
+    }
+
+    #[test]
+    fn queues_one_reveal_until_a_window_subscribes() {
+        let mut subscribers = Subscribers::default();
+        let event = reveal_dialog();
+        subscribers.deliver(None, event.clone(), &|_| true, None);
+        subscribers.deliver(None, event.clone(), &|_| true, None);
+
+        let (first_channel, first) = recording_channel();
+        subscribers.subscribe("main", first_channel);
+        let (second_channel, second) = recording_channel();
+        subscribers.subscribe("second", second_channel);
+
+        assert_eq!(first.try_iter().collect::<Vec<_>>(), std::slice::from_ref(&event));
+        assert_eq!(second.try_iter().count(), 0);
+
+        subscribers.deliver(Some("second"), event.clone(), &|_| true, None);
+        assert_eq!(second.try_iter().collect::<Vec<_>>(), [event]);
+        assert_eq!(first.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn background_reveal_reaches_one_live_window() {
+        let mut subscribers = Subscribers::default();
+        subscribers.subscribe("closed", Channel::new(|_| Err(tauri::Error::WebviewNotFound)));
+        let (first_channel, first) = recording_channel();
+        subscribers.subscribe("main", first_channel);
+        let (second_channel, second) = recording_channel();
+        subscribers.subscribe("second", second_channel);
+
+        let event = reveal_dialog();
+        subscribers.deliver(None, event.clone(), &|_| true, None);
+
+        assert_eq!(first.try_iter().collect::<Vec<_>>(), [event]);
+        assert_eq!(second.try_iter().count(), 0);
+        assert!(!subscribers.channels.contains_key("closed"));
+        assert!(subscribers.pending_dialogs.is_empty());
+    }
+
+    #[test]
+    fn background_reveal_prefers_the_last_focused_window_that_has_the_plugin() {
+        let mut subscribers = Subscribers::default();
+        let (main_channel, main) = recording_channel();
+        subscribers.subscribe("main", main_channel);
+        let (second_channel, second) = recording_channel();
+        subscribers.subscribe("second", second_channel);
+        let (third_channel, third) = recording_channel();
+        subscribers.subscribe("third", third_channel);
+
+        let event = reveal_dialog();
+        subscribers.deliver(None, event.clone(), &|_| true, Some("second"));
+        assert_eq!(second.try_iter().collect::<Vec<_>>(), std::slice::from_ref(&event));
+        assert_eq!(main.try_iter().count() + third.try_iter().count(), 0);
+
+        // The last focused window's project has the plugin disabled: the next window takes it.
+        subscribers.deliver(None, event.clone(), &|label| label != "second", Some("second"));
+        assert_eq!(main.try_iter().collect::<Vec<_>>(), [event]);
+        assert_eq!(second.try_iter().count() + third.try_iter().count(), 0);
+    }
+}

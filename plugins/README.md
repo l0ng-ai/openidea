@@ -446,6 +446,11 @@ built-in `generators/<id>.toml`, with an optional package SVG `icon` and
 options). A program a generator runs derives a `process:<program>` capability and a
 remote field's host a `net:<host>` capability.
 
+Declare `modeless = true` on a `[[contributes.dialogs]]` entry to keep the
+workbench interactive while the dialog is open, and to reveal it from a
+background event: the desktop opens it in the last focused window whose project
+has the plugin enabled, waiting for a window when none is open yet.
+
 With `agents.limits`, call `host::agent_usage_limits(provider)` to read the last
 usage windows reported by that agent. Each window has a name, a percentage used
 and an optional reset time. Subscribe to `agent-limits-changed` to read them
@@ -3393,8 +3398,12 @@ it or switching to another window closes it as well (with the same `closed`
 event). Leave it off for a dialog that holds input the user shouldn't lose to a
 stray click.
 
-For something that stays open beside the editor without taking the keyboard,
-use an [overlay](#overlays) or a tool window.
+With API 1.24, `modeless = true` declares a persistent dialog that keeps the
+workbench interactive and does not take keyboard focus when it opens. A background
+command or event may reveal it without a window. The desktop delivers that request
+to the last focused window that has the plugin enabled (including the welcome
+screen), or retains it until a window
+subscribes. `modeless` and `popup` are mutually exclusive.
 
 #### Web tabs
 

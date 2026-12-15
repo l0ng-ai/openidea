@@ -239,6 +239,8 @@ export interface DialogProps {
   position?: "center" | "top";
   /** Use lightweight popup chrome even when the dialog is centered. */
   popup?: boolean;
+  /** A dialog that stays open while the workbench remains interactive. */
+  modeless?: boolean;
   className?: string;
   "aria-label"?: string;
   /** Close when clicking outside (default: only for `top` popups). */
@@ -343,6 +345,7 @@ function DialogInner({
   onResized,
   position = "center",
   popup: asPopup = false,
+  modeless = false,
   className,
   dismissOnBackdrop,
   closeOnDeactivate,
@@ -431,19 +434,24 @@ function DialogInner({
   }, []);
 
   useEffect(() => {
-    if (!popup || !resizable) return;
-    const fitPopup = () => {
-      const rect = ref.current?.getBoundingClientRect();
-      if (!rect) return;
+    if ((!popup && !modeless) || !resizable) return;
+    const fitDialog = () => {
+      const el = ref.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const minTop =
+        modeless && overlayTitleBar && el.parentElement
+          ? parseFloat(getComputedStyle(el.parentElement).paddingTop) || 0
+          : 0;
       const left = Math.max(0, Math.min(rect.left, window.innerWidth - rect.width));
-      const top = Math.max(0, Math.min(rect.top, window.innerHeight - rect.height));
+      const top = Math.max(minTop, Math.min(rect.top, window.innerHeight - rect.height));
       if (left !== rect.left || top !== rect.top) {
         setOffset({ x: offset.x + left - rect.left, y: offset.y + top - rect.top });
       }
     };
-    window.addEventListener("resize", fitPopup);
-    return () => window.removeEventListener("resize", fitPopup);
-  }, [popup, resizable, offset]);
+    window.addEventListener("resize", fitDialog);
+    return () => window.removeEventListener("resize", fitDialog);
+  }, [popup, modeless, resizable, offset, overlayTitleBar]);
 
   const cancelOnDeactivate = closeOnDeactivate ?? popup;
   useEffect(() => {
@@ -477,6 +485,7 @@ function DialogInner({
   }, [sheet, phoneBottomSheet]);
   const takesFocusRef = useRef(takesFocus);
   useEffect(() => {
+    if (modeless) return;
     // Opened by `engage`: on mount, or for a dialog that takes no focus, once focus enters it.
     let layer: LayerHandle | null = null;
     const engage = () => {
@@ -583,7 +592,7 @@ function DialogInner({
       layer.release();
       if (previous?.isConnected && restoreFocusRef.current?.() !== false) previous.focus({ preventScroll: true });
     };
-  }, []);
+  }, [modeless]);
 
   const drag = (e: PointerEvent<HTMLDivElement>) => {
     if (
@@ -716,6 +725,7 @@ function DialogInner({
     <div
       className={clsx(
         styles.backdrop,
+        modeless && styles.modeless,
         position === "top" && styles.top,
         overlayTitleBar && styles.belowTitleBar,
         sheet && styles.sheetBackdrop,
@@ -729,7 +739,7 @@ function DialogInner({
       <div
         ref={ref}
         role="dialog"
-        aria-modal="true"
+        aria-modal={modeless ? undefined : true}
         aria-label={label}
         tabIndex={-1}
         data-platform={platform}
@@ -745,6 +755,16 @@ function DialogInner({
           className,
         )}
         onPointerDown={sheet ? undefined : drag}
+        onKeyDown={
+          modeless
+            ? (event) => {
+                if (event.key === "Escape") {
+                  event.stopPropagation();
+                  onClose();
+                }
+              }
+            : undefined
+        }
         style={
           sheet
             ? undefined
