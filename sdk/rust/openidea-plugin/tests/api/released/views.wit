@@ -1,4 +1,4 @@
-package openidea:plugin@1.23.0;
+package openidea:plugin@1.24.0;
 
 /// Declarative views: tool windows declared
 /// under `[[contributes.views]]` and custom editors under
@@ -191,6 +191,8 @@ interface views {
     refresh: func(view: string);
     /// Brings one of the plugin's own views to the front in the window the
     /// current command or event came from; `invalid` outside one.
+    /// A dialog declared `modeless = true` can also be revealed from a background
+    /// event. The desktop delivers it to one window when available (API 1.24).
     reveal: func(view: string) -> result<_, error>;
     /// Sets or clears the stripe badge of this plugin's view `view` in the invoking window (API 1.21).
     set-badge: func(view: string, badge: option<string>) -> result<_, error>;
@@ -287,6 +289,19 @@ interface views {
     /// Updates an open web tab's title, icon, params, or trailing badge (API 1.23).
     /// From a window call it updates that window; without a window it updates every window showing `key`.
     update-web-tab: func(tab-id: string, key: string, patch: web-tab-patch) -> result<_, error>;
+    /// Sets or clears a web tab's trailing badge with optional short label/count text (API 1.24).
+    /// `tab-badge::none` clears the badge. When `text` is `some(s)` (at most 4 characters, no
+    /// control characters, matching `set-badge`), numeric strings above 99 render as `"99+"`,
+    /// `"0"` clears the badge, and any non-empty text renders a pill in `tone`; `none` or
+    /// `some("")` renders a status dot in `tone`.
+    /// From a window call it updates that window; without a window it updates every window showing `key`.
+    set-web-tab-badge: func(
+        tab-id: string,
+        key: string,
+        tone: tab-badge,
+        text: option<string>,
+        tooltip: option<string>,
+    ) -> result<_, error>;
     /// Closes an open web tab by key in the invoking window (API 1.23).
     close-web-tab: func(tab-id: string, key: string) -> result<_, error>;
     /// Sends a message to the specific web tab `(tab-id, key)` (API 1.23).
