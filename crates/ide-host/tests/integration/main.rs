@@ -62,6 +62,7 @@ mod plugin_refactoring;
 mod plugin_rename;
 mod plugin_run_anything;
 mod plugin_run_output;
+mod plugin_run_refresh;
 mod plugin_semantic_tokens;
 mod plugin_server_commands;
 mod plugin_symbols;
