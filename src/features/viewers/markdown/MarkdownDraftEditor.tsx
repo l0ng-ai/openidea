@@ -3,6 +3,8 @@ import { history } from "@codemirror/commands";
 import { EditorView, keymap } from "@codemirror/view";
 import { codePreviewExtensions, embeddedEditorExtensions } from "@/editor/api";
 import { editorBaseKeymap } from "@/editor/core/cm/baseKeymap";
+import { codeSoftWraps } from "@/editor/core/cm/prefs";
+import { editorPrefs } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
 import { Spinner } from "@/ui";
 import { useEditorTabId, type MarkdownDraftEditorProps } from "@/workbench/contributions";
@@ -29,7 +31,7 @@ export function MarkdownDraftEditor({ initialValue, onChange, ariaLabel, childre
         view = new EditorView({
           doc: initialValue,
           extensions: [
-            EditorView.lineWrapping,
+            codeSoftWraps(true, editorPrefs().general.softWrapIndent),
             history(),
             extensions,
             embeddedEditorExtensions(path),
