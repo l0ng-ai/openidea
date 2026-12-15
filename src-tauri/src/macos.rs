@@ -308,9 +308,8 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
                 .selectedWindow()
                 .is_none_or(|current| !std::ptr::eq(Retained::as_ptr(&current), std::ptr::from_ref(shown)))
         {
-            SELECTING_TAB.set(true);
+            let _selection = TabSelection::begin();
             group.setSelectedWindow(Some(shown));
-            SELECTING_TAB.set(false);
         }
         // Hide AppKit's tab bar before ordering front so it cannot flash over our tab strip.
         hide_tab_bar(shown);
@@ -327,6 +326,20 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
         }
     });
     true
+}
+
+struct TabSelection(bool);
+
+impl TabSelection {
+    fn begin() -> Self {
+        Self(SELECTING_TAB.replace(true))
+    }
+}
+
+impl Drop for TabSelection {
+    fn drop(&mut self) {
+        SELECTING_TAB.set(self.0);
+    }
 }
 
 /// Whether `switch_tab_group_now` is selecting a tab right now. Main thread only.
@@ -775,6 +788,23 @@ mod tests {
     use objc2::runtime::AnyClass;
     use objc2_app_kit::NSEventModifierFlags;
     use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    #[test]
+    fn tab_selection_restores_the_previous_state_on_return_and_unwind() {
+        assert!(!super::selecting_tab());
+        {
+            let _outer = super::TabSelection::begin();
+            drop(super::TabSelection::begin());
+            assert!(super::selecting_tab());
+        }
+        assert!(!super::selecting_tab());
+        let result = std::panic::catch_unwind(|| {
+            let _selection = super::TabSelection::begin();
+            panic!("selection interrupted");
+        });
+        assert!(result.is_err());
+        assert!(!super::selecting_tab());
+    }
 
     #[test]
     fn deferred_join_waits_for_every_transition_and_follows_the_latest_selection() {
