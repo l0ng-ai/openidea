@@ -58,7 +58,7 @@ export interface GlassSettingsValid {
 
 export const DEFAULT_GLASS: GlassSettingsValid = {
   enabled: false,
-  uiSolidity: 0,
+  uiSolidity: 30,
   popupSolidity: 50,
   blur: 24,
   saturation: 180,

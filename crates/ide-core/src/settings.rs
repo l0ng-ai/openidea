@@ -1508,7 +1508,7 @@ pub struct GlassSettings {
 
 impl Default for GlassSettings {
     fn default() -> Self {
-        Self { enabled: false, ui_solidity: 0, popup_solidity: 50, blur: 24, saturation: 180 }
+        Self { enabled: false, ui_solidity: 30, popup_solidity: 50, blur: 24, saturation: 180 }
     }
 }
 

@@ -163,11 +163,7 @@
     linear-gradient(var(--background-image-tint), var(--background-image-tint)), var(--background-image, none),
     var(--bg-frame);
   --background-image-surface: var(--glass-frame-tint);
-  --background-image-tint: color-mix(
-    in srgb,
-    var(--glass-frame-tint) calc((1 - var(--background-image-opacity, 0)) * 100%),
-    transparent
-  );
+  --background-image-tint: var(--glass-frame-tint);
   background-size: auto, auto, var(--background-image-size, cover), auto;
   background-repeat: no-repeat, no-repeat, var(--background-image-repeat, no-repeat), no-repeat;
   background-position: center, center, var(--background-image-position, center), center;
