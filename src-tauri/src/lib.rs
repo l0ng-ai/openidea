@@ -340,6 +340,13 @@ pub fn run() {
                 page_swipe::forget(window.label());
                 titlebar::forget(window);
             }
+            if let Some((windows::AuxKind::RunConfigs, parent)) = windows::auxiliary(window.label()) {
+                let _ = window.app_handle().emit_to(
+                    parent,
+                    "openidea://run-configs/closed",
+                    serde_json::json!({ "saved": false }),
+                );
+            }
             if windows::auxiliary_parent(window.label()).is_none() {
                 tracing::info!(window = window.label(), "project window closed");
                 window_groups::destroyed(window.app_handle(), window.label());

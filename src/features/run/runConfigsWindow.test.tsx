@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   buildModel: vi.fn(async () => ({ status: "ok" as const, data: null })),
   windowTakeLaunch: vi.fn(async () => null),
   runSelect: vi.fn(async () => ({ status: "ok" as const, data: null })),
+  logFrontend: vi.fn(async () => undefined),
   emitTo: vi.fn(async () => {}),
   destroy: vi.fn(async () => {}),
   setTitle: vi.fn(async () => {}),
@@ -269,5 +270,42 @@ describe("Run/Debug Configurations standalone window", () => {
     modifyTemporary({ ...first, id: "context:file:c.ts", name: "c.ts" });
     settlePendingModify(true);
     expect(useRun.getState().configs.find((c) => c.id === "context:file:c.ts")?.detected).toBe(false);
+  });
+
+  it("retries RUN_CONFIGS_CLOSED once when the first emit rejects, then destroys", async () => {
+    let resolveRetry!: () => void;
+    mocks.emitTo.mockRejectedValueOnce(new Error("transient ipc failure")).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRetry = resolve;
+        }),
+    );
+
+    const dispose = activateRunConfigsWindow("main");
+    render(<RunConfigsWindow />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(mocks.emitTo).toHaveBeenCalledTimes(2));
+    expect(mocks.destroy).not.toHaveBeenCalled();
+
+    resolveRetry();
+    await waitFor(() => expect(mocks.destroy).toHaveBeenCalledTimes(1));
+    dispose();
+  });
+
+  it("still destroys the window if both RUN_CONFIGS_CLOSED emit attempts fail", async () => {
+    mocks.emitTo.mockRejectedValue(new Error("parent already gone"));
+
+    const dispose = activateRunConfigsWindow("main");
+    render(<RunConfigsWindow />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(mocks.emitTo).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.destroy).toHaveBeenCalledTimes(1));
+    dispose();
   });
 });
