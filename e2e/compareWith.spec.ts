@@ -40,6 +40,30 @@ test("Compare With… compares against a file picked in the browser", async ({ w
   await expect(tabs.getByRole("tab", { name: /other\.md/ })).toBeVisible({ timeout: 15_000 });
 });
 
+test("Compare Files keeps the tab title in pane order when swapping sides", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backend = "/src/editor/core/backend.ts";
+    const { files } = (await import(/* @vite-ignore */ backend)).docBackend();
+    const paths = ["/dev/acme-api/first.txt", "/dev/acme-api/second.txt"];
+    files.set(paths[0], "first file\n");
+    files.set(paths[1], "second file\n");
+    const actions = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ actions)).executeAction("diff.compareFiles", paths);
+  });
+  const tab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { selected: true });
+  const toolbar = page.getByRole("toolbar", { name: "Diff", exact: true });
+  const swap = toolbar.getByRole("button", { name: "Swap Sides", exact: true });
+  const left = toolbar.locator("..").locator(".cm-content").first();
+  await expect(tab).toHaveAccessibleName("first.txt ↔ second.txt");
+  await expect(left).toContainText("first file");
+  await swap.click();
+  await expect(left).toContainText("second file");
+  await expect(tab).toHaveAccessibleName("second.txt ↔ first.txt");
+  await swap.click();
+  await expect(left).toContainText("first file");
+  await expect(tab).toHaveAccessibleName("first.txt ↔ second.txt");
+});
+
 for (const fragment of [false, true]) {
   test(`clipboard comparison labels the ${fragment ? "selection" : "file"} and its origin`, async ({
     workbench: page,

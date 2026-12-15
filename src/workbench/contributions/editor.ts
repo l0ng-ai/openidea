@@ -168,6 +168,26 @@ export const EditorTabIdProvider = EditorTabId.Provider;
 /** Unique `Tab.id` of the enclosing custom editor tab, or `null` outside an editor pane. */
 export const useEditorTabId = () => useContext(EditorTabId);
 
+// Split panes can share the same input, while each tab has its own view state.
+const viewTitles = new Map<string, { input: EditorInput; title: string }>();
+
+export function editorTabViewTitle(tabId: string, input: EditorInput): string | undefined {
+  const entry = viewTitles.get(tabId);
+  return entry?.input === input ? entry.title : undefined;
+}
+
+/** Override this tab's label while its current view supplies a title. */
+export function registerEditorTabViewTitle(tabId: string, input: EditorInput, title: string) {
+  const entry = { input, title };
+  viewTitles.set(tabId, entry);
+  notifyTabTitlesChanged();
+  return () => {
+    if (viewTitles.get(tabId) !== entry) return;
+    viewTitles.delete(tabId);
+    notifyTabTitlesChanged();
+  };
+}
+
 // ---------------------------------------------------------------------------
 // File editors: `openFile` asks providers whether a path opens in another
 // editor kind (images, hex view) before the text editor. A provider may probe

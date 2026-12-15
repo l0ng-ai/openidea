@@ -604,6 +604,9 @@ describe("compare entry points", () => {
     expect(sideFile(data.left, data.path)).toBe("/p/a.ts");
     expect(sideFile(data.right, data.path)).toBe("/p/b.ts");
     expect(diffTitle(data)).toBe("a.ts ↔ b.ts");
+    const swapped = { ...data, left: data.right, right: data.left };
+    expect(diffTitle(swapped)).toBe("b.ts ↔ a.ts");
+    expect(diffTitle({ ...swapped, title: "Custom" })).toBe("Custom");
   });
 
   it("Compare with Clipboard: the file, or the selection", () => {
