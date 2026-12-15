@@ -7677,6 +7677,8 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "block2 0.6.2",
+ "brotli",
+ "brotli-decompressor",
  "dirs 6.0.0",
  "dunce",
  "gtk",
