@@ -284,8 +284,12 @@ fn executable_profile_expands_environment_variables_in_its_values() {
     let resolved = resolve(&root, config).unwrap();
     assert_eq!(PathBuf::from(&resolved.extras.params["profileExecutable"]), root.join("tools/Editor.exe"));
     assert_eq!(PathBuf::from(resolved.cwd.unwrap()), root.join("work"));
-    assert_eq!(resolved.extras.params["profileArgs"], format!("--project \"{}\"", root.join("Game.sbproj").display()),);
-    assert_eq!(resolved.env["EDITOR_ROOT"], root.join("editor").to_string_lossy());
+    let project_arg = resolved.extras.params["profileArgs"]
+        .strip_prefix("--project \"")
+        .and_then(|arg| arg.strip_suffix('"'))
+        .unwrap();
+    assert_eq!(PathBuf::from(project_arg), root.join("Game.sbproj"));
+    assert_eq!(PathBuf::from(resolved.env["EDITOR_ROOT"].as_str()), root.join("editor"));
     assert_eq!(resolved.env["UNRESOLVED"], "%MISSING%");
 }
 
