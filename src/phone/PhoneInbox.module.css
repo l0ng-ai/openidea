@@ -1,0 +1,241 @@
+.inbox,
+.banner {
+  --h-button: var(--phone-hit, 44px);
+  --h-field: var(--h-button);
+  --toolbar-icon-button-size: var(--h-button);
+  display: flex;
+  min-width: 0;
+  color: var(--fg);
+}
+.inbox {
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-island);
+  border-radius: var(--island-radius);
+}
+.inbox[data-standalone] {
+  margin: var(--island-gap);
+}
+.header,
+.filters,
+.line,
+.facts,
+.status,
+.times,
+.rule {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+.header,
+.filters {
+  flex: none;
+  padding: var(--space-1) var(--space-1-5);
+  border-bottom: 1px solid var(--border);
+}
+.inbox h2,
+.inbox h3 {
+  margin: 0;
+  font-size: var(--fs-input-large);
+  font-weight: 550;
+  color: var(--fg-strong);
+  overflow-wrap: anywhere;
+}
+.header h2 {
+  flex: 1;
+  padding-left: var(--space-2);
+}
+.filters .segments {
+  gap: var(--space-0-5);
+  box-shadow: none;
+}
+.segments button {
+  justify-content: center;
+  min-width: var(--h-button);
+  padding-inline: var(--space-2);
+}
+.filters > button,
+.rule > button {
+  margin-left: auto;
+  min-width: var(--h-button);
+  flex-shrink: 1;
+}
+.list,
+.settings {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1) var(--space-1-5);
+}
+.inbox h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding-inline: var(--space-2);
+  min-height: 36px;
+}
+.list h3 {
+  font-size: var(--fs-ui);
+}
+.list h3 span,
+.text,
+.status,
+.settings p,
+.settings small {
+  color: var(--fg-secondary);
+  font-size: var(--fs-ui);
+  font-weight: 400;
+}
+.row,
+.review {
+  min-width: 0;
+  min-height: var(--h-button);
+  display: flex;
+  align-items: center;
+  padding: var(--space-2);
+  gap: var(--space-3);
+  text-align: start;
+  border-radius: var(--radius-selection);
+}
+.row {
+  width: 100%;
+}
+.row:active,
+.row:hover,
+.review:active {
+  background: var(--bg-toolbar-hover);
+}
+.row > :first-child {
+  align-self: start;
+}
+.text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  overflow-wrap: anywhere;
+}
+.text strong {
+  color: var(--fg-strong);
+  font-size: var(--fs-input-large);
+  font-weight: 550;
+}
+.text strong.read {
+  font-weight: 400;
+}
+.line small,
+.facts,
+.status,
+.settings small,
+.banner .text {
+  font-size: var(--fs-small);
+}
+.line small {
+  max-width: 40%;
+  margin-left: auto;
+  text-align: end;
+}
+.facts {
+  align-items: baseline;
+}
+.facts > :first-child {
+  align-self: center;
+  flex: none;
+}
+.status {
+  border-top: 1px solid var(--border);
+  min-height: 36px;
+  padding: var(--space-2) var(--space-3);
+}
+.settings {
+  padding: var(--space-3);
+}
+.settings > section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.settings > section + section {
+  border-top: 1px solid var(--border);
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+}
+.settings label,
+.rule {
+  padding: var(--space-1) var(--space-2);
+  min-height: var(--h-button);
+  font-size: var(--fs-input-large);
+  overflow-wrap: anywhere;
+}
+.settings p {
+  margin: 0;
+  padding: var(--space-1-5) var(--space-2);
+}
+.times {
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-2);
+}
+.times input {
+  min-width: 0;
+  max-width: 42%;
+  font-size: var(--fs-input-large);
+}
+.settings .line {
+  justify-content: space-between;
+}
+.rule > span {
+  flex: 1;
+}
+.rule > button {
+  max-width: 48%;
+}
+.rule small {
+  display: block;
+}
+.review .link,
+.settings .link {
+  color: var(--link);
+  align-self: center;
+}
+.settings .link {
+  align-self: flex-start;
+}
+.banner {
+  flex: none;
+  align-items: center;
+  margin: var(--space-1) var(--island-gap);
+  border: 1px solid var(--border-feedback-warning);
+  background: var(--bg-feedback-warning);
+  border-radius: var(--radius-control);
+}
+.banner[data-kind="failed"] {
+  background: var(--bg-feedback-error);
+  border-color: var(--border-feedback-error);
+}
+.banner[data-kind="finished"] {
+  background: var(--bg-feedback-success);
+  border-color: var(--border-feedback-success);
+}
+.review {
+  flex: 1;
+  gap: var(--space-2);
+  padding-block: var(--space-1);
+}
+.review .text > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review strong {
+  font-size: var(--fs-ui);
+}
+.inbox button:focus-visible,
+.banner button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}

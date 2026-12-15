@@ -359,6 +359,13 @@
 .alert .buttons {
   gap: 18px;
 }
+:global(:root[data-form-factor="phone"]) .alert .messageFooter button {
+  min-height: var(--phone-hit, 44px);
+  font-size: var(--fs-ui);
+}
+:global(:root[data-form-factor="phone"]) .alert .messageExtra label {
+  min-height: var(--phone-hit, 44px);
+}
 /* AlertDialog.RootLayout: a 22px close button inset by 2px, with no title bar. */
 .messageClose {
   position: absolute;

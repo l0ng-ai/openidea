@@ -6,6 +6,8 @@
 import { createElement } from "react";
 import { onPhoneReconnect } from "@/phone/session";
 import { phoneServes } from "@/phone/route";
+import { useActiveWorkspace } from "@/platform/phoneWorkspace";
+import { pendingCount, usePhoneInbox } from "@/phone/inbox";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { projectLocation, useRemote } from "@/platform/remote";
@@ -223,8 +225,11 @@ export function activate(): () => void {
       plainTitle: true,
       headerActions: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsHeaderActions)),
       useBadge: () => {
+        const workspace = useActiveWorkspace((s) => s.current?.key);
+        const decisions = usePhoneInbox((s) => (workspace ? pendingCount(s.items, workspace) : null));
         const n = useAgents(
           (s) =>
+            decisions ??
             [...s.tasks.values()].filter((t) => t.status === "needsInput" || isInterrupted(t) || s.unread.has(t.id))
               .length,
         );

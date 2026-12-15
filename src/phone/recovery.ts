@@ -1,13 +1,6 @@
 import { useProject } from "@/platform/project";
 import { lastPhoneProject } from "./project";
-import {
-  phoneConnect,
-  phoneDisconnect,
-  phoneHostConnect,
-  reopenOnPhone,
-  routeToDesktop,
-  type PhoneSession,
-} from "./route";
+import { phoneConnect, phoneDisconnect, reopenOnPhone, routeToDesktop, type PhoneSession } from "./route";
 import { phoneParticipants, usePhoneRecovery } from "./session";
 
 /** Own one outage. A new route may serve ordinary commands only once its project matches. */
@@ -23,6 +16,7 @@ export function recoverPhone(
   let failed = false;
   let delay = 1000;
   let attempt: AbortController | undefined;
+  let reconnecting = previous;
   let timer: number | undefined;
   let deadlines: number[] = [];
 
@@ -35,7 +29,7 @@ export function recoverPhone(
     attempt?.abort();
     attempt = undefined;
     for (const p of phoneParticipants) p.pause?.();
-    void phoneDisconnect();
+    void phoneDisconnect(reconnecting);
   }
   function stop() {
     if (stopped) return;
@@ -91,8 +85,9 @@ export function recoverPhone(
     attempt = new AbortController();
     const { signal } = attempt;
     try {
-      const session = await (previous.host ? phoneHostConnect(previous.desktop) : phoneConnect(previous.id));
+      const session = { ...(await phoneConnect(previous.id)), view: previous.view };
       if (signal.aborted) return;
+      reconnecting = session;
       if (session.id !== previous.id || session.host !== previous.host) return fail();
       const info = await reopenOnPhone(session, path);
       if (signal.aborted) return;

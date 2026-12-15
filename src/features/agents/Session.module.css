@@ -3407,8 +3407,37 @@
     min-width: 4.5em;
   }
   .messageActions {
-    --size-icon-button-small: var(--h-list-row);
+    --size-icon-button-small: var(--phone-hit, 44px);
     align-items: center;
     gap: var(--space-0-5);
+  }
+  .activityBar button,
+  .question .questionOption,
+  .questionCard button,
+  .permissionAnswers button {
+    min-height: var(--phone-hit, 44px);
+    min-width: var(--phone-hit, 44px);
+  }
+  .question .questionOption {
+    align-items: center;
+  }
+  .questionKey {
+    display: none;
+  }
+  .permissionAnswers .permissionOption {
+    flex: 1 1 auto;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .queued {
+    padding-block: 0;
+  }
+  .composerArea {
+    max-height: 54%;
+    overflow-y: auto;
+  }
+  .composerArea > * {
+    flex-shrink: 0;
   }
 }

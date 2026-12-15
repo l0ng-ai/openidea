@@ -1,0 +1,458 @@
+import type { Page, TestInfo } from "@playwright/test";
+import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
+
+test.use({
+  hasTouch: true,
+  isMobile: true,
+  viewport: { width: 393, height: 852 },
+  screen: { width: 393, height: 852 },
+  userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+});
+
+/** Use the actual phone entry and scoped invoke bridge, not the browser's sample Workbench. */
+async function boot(page: Page, mode: "new" | "empty" | "saved" = "saved") {
+  await page.route("**/src/main.tsx*", (route) => route.fulfill({ contentType: "text/javascript", body: "" }));
+  await page.goto("/");
+  await stubDesktop(page);
+  await page.evaluate(async (mode) => {
+    const windowBoot = "/src/windowBoot.tsx";
+    const app = "/src/phone/boot.tsx";
+    const { handlers: h } = window.__ipc;
+    const connected = new Set<number>();
+    const names = ["Studio Mac", "Home PC", "Orbit VM", "Lab VM"];
+    const commands = [
+      "open_project",
+      "close_project",
+      "project_current",
+      "recent_projects",
+      "host_list_dir",
+      "agent_subscribe",
+      "agent_unsubscribe",
+      "agent_entries",
+      "agent_mark_read",
+      "agent_providers",
+      "agent_changes",
+      "fs_read_dir",
+    ];
+    const projects = new Map<number, string>();
+    const host = (id: number) => ({
+      id: `peer-${id}`,
+      name: names[id - 1],
+      transport: id % 2 === 0 ? "ssh" : "iroh",
+      connection: connected.has(id) ? id : null,
+      link: id % 2 !== 0 && connected.has(id) ? { peer: names[id - 1], relayed: id === 3, rttMs: 12 } : null,
+    });
+    const saved = new Set(mode === "new" ? [] : mode === "empty" ? [3] : [1, 2, 3, 4]);
+    const connect = (id: number) => {
+      connected.add(id);
+      const peer = host(id);
+      return {
+        id: peer.id,
+        desktop: peer.name,
+        transport: peer.transport,
+        host: id >= 3,
+        connection: id,
+        os: "linux",
+        home: "/work",
+        commands: [
+          ...commands,
+          ...(id < 3
+            ? ["mobile_close_project", "mobile_host_allow", "mobile_host_names", "mobile_workspace_identity"]
+            : ["host_instance"]),
+        ],
+      };
+    };
+    h.phone_status = () => ({
+      connected: !!connected.size,
+      desktops: [...saved].filter((id) => id < 3).map(host),
+      hosts: [...saved].filter((id) => id >= 3).map(host),
+    });
+    h.phone_connect = ({ desktop }) => connect(Number(String(desktop).slice(5)));
+    h.phone_pair_preview = ({ code }) => {
+      if (code === "bad") throw { kind: "invalidInput" };
+      return host(3);
+    };
+    h.phone_pair = ({ code }) => {
+      if (code === "expired") throw { kind: "permissionDenied" };
+      saved.add(3);
+      return connect(3);
+    };
+    h.phone_ssh_info = () => ({ publicKey: "test public key", algorithm: "Ed25519" });
+    h.phone_ssh_probe = ({ address, ticket }) => {
+      const { host } = address as { host: string };
+      return {
+        fingerprint: "SHA256:example-received",
+        saved: host === "changed.example.com" ? "SHA256:example-saved" : null,
+        desktop: ticket ? names[1] : null,
+      };
+    };
+    h.phone_ssh_pair = ({ request }) => {
+      const { server } = request as { server: boolean };
+      const n = server ? 4 : 2;
+      saved.add(n);
+      return connect(n);
+    };
+    h.phone_forget = ({ desktop }) => {
+      const id = Number(String(desktop).slice(5));
+      saved.delete(id);
+      connected.delete(id);
+      return false;
+    };
+    h.phone_release_channels = h.phone_cancel_connect = () => null;
+    h["plugin:barcode-scanner|check_permissions"] = () => "denied";
+    h.phone_host_save = ({ addr }) => (addr as { id: string }).id;
+    h.remote_invoke = ({ cmd, connection, view, args }) => {
+      const id = Number(connection);
+      const window = Number(view);
+      const { path } = JSON.parse(String(args)) as { path: string };
+      const answer = (data: unknown) => JSON.stringify(data);
+      const info = (root: string) => ({
+        root,
+        name: root.split("/").pop(),
+        displayName: root.split("/").pop(),
+        settings: { appearance: { theme: "system" } },
+        trusted: true,
+        isGit: false,
+      });
+      switch (cmd) {
+        case "recent_projects": {
+          if (mode !== "saved") return answer([]);
+          const list =
+            id === 1
+              ? [
+                  "/work/checkout-api",
+                  "/work/storefront",
+                  "ssh://lab/work/render-worker",
+                  "iroh://orbit/work/release-kit",
+                ]
+              : id === 3
+                ? ["/work/checkout-api", "/work/release-kit"]
+                : ["/work/docs-site"];
+          return answer(
+            list.map((path, index) => ({ path, name: path.split("/").pop(), branch: "main", openedAtMs: 10 - index })),
+          );
+        }
+        case "host_list_dir":
+          return answer(
+            path === "/work"
+              ? [
+                  { path: "/work/checkout-api", name: "checkout-api", isDir: true },
+                  { path: "/work/file", name: "file", isDir: false },
+                ]
+              : [],
+          );
+        case "host_instance":
+          return answer(`instance-${id}`);
+        case "mobile_workspace_identity":
+          return answer({
+            instance: projects.get(window)?.startsWith("iroh://orbit/") ? "instance-3" : `instance-${id}`,
+            home: "/work",
+          });
+        case "mobile_host_names":
+          return answer({ ssh: { lab: "Lab VM" }, iroh: { orbit: "Orbit VM" } });
+        case "open_project":
+          projects.set(window, path);
+          return answer(info(path.replace(/^iroh:\/\/orbit/, "")));
+        case "project_current":
+          return answer(info(projects.get(window)!.replace(/^iroh:\/\/orbit/, "")));
+        case "close_project":
+          projects.delete(window);
+          return answer(null);
+        case "mobile_host_allow":
+          return answer({ name: "orbit", addr: { id: "peer-3" } });
+        case "agent_subscribe":
+          return answer([
+            {
+              id: "a",
+              title: id === 3 ? "Fix retry handling" : "Review checkout copy",
+              status: "needsInput",
+              provider: "codex",
+              branch: "fix/retries",
+              isolation: "worktree",
+              cwd: "/work/retries",
+              config: [],
+              commands: [],
+              queue: [],
+              updatedMs: Date.now() - 60000 * id,
+              createdMs: Date.now() - 3600000,
+            },
+          ]);
+        case "agent_entries":
+          return answer([
+            {
+              type: "permission",
+              id: 7,
+              title: "Run tests",
+              command: "pnpm test checkout",
+              options: [
+                { id: "once", name: "Allow once", kind: "allow_once" },
+                { id: "no", name: "Decline", kind: "reject_once" },
+              ],
+              chosen: null,
+            },
+          ]);
+        case "agent_changes":
+        case "agent_providers":
+        case "fs_read_dir":
+          return answer([]);
+        case "agent_unsubscribe":
+        case "agent_mark_read":
+          return answer(null);
+        default:
+          throw Error(`Unexpected RPC: ${cmd}`);
+      }
+    };
+    await (await import(windowBoot)).installCommonWindowBoot();
+    (await import(app)).bootPhone();
+  }, mode);
+  await expect(page.locator("#splash")).toHaveCount(0);
+}
+const button = (p: Page, name: string | RegExp) => p.getByRole("button", { name, exact: typeof name === "string" });
+const widget = (p: Page, name: RegExp) =>
+  p.getByRole("banner").getByRole("button", { name, description: "Switch Project…" });
+async function photo(page: Page, info: TestInfo, name: string, minimum = 44) {
+  await page.evaluate(() => document.fonts.ready);
+  const small = await page.locator("[data-phone-bar-surface] :is(button,input,[role=tab])").evaluateAll(
+    (controls, minimum) =>
+      controls.flatMap((el) => {
+        const target = el.matches("input[type=checkbox]") ? (el.closest("label") ?? el) : el;
+        const { width, height } = target.getBoundingClientRect();
+        if (!width || !height || (width >= minimum && height >= minimum)) return [];
+        return [{ name: el.getAttribute("aria-label") || el.textContent, width, height }];
+      }),
+    minimum,
+  );
+  expect(small, name).toEqual([]);
+  await page.screenshot({ path: info.outputPath(`${name}.png`), animations: "disabled" });
+}
+async function connect(page: Page, name: RegExp) {
+  await page.getByRole("button", { name: "Connect", description: name }).tap();
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`first launch, rejected and expired code, review, and the first server folder (${scheme})`, async ({
+    page,
+  }, info) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await boot(page, "new");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
+    await expect(page.getByText("Where is your work?")).toBeVisible();
+    await photo(page, info, `01-add-${scheme}`);
+    await button(page, /Remote Server/).tap();
+    await expect(page.getByText("openidea-server --serve")).toBeVisible();
+    await photo(page, info, `02-server-${scheme}`);
+    const input = page.getByLabel("Pairing code", { exact: true });
+    await button(page, "Scan QR Code").tap();
+    await expect(page.getByRole("alert")).toContainText("camera");
+    await input.fill("bad");
+    await button(page, "Review").tap();
+    await expect(page.getByRole("alert")).toContainText("isn’t an OpenIDEA");
+    await input.fill("expired");
+    await button(page, "Review").tap();
+    await expect(page.getByText("Orbit VM", { exact: true })).toBeVisible();
+    expect(await ipcCalls(page, "phone_pair")).toEqual([]);
+    await button(page, "Pair").tap();
+    await expect(page.getByRole("alert")).toContainText("expired");
+    await input.fill("fresh");
+    await button(page, "Review").tap();
+    await button(page, "Pair").tap();
+    await expect(page.getByText("No recent projects on Orbit VM")).toBeVisible();
+    await button(page, "Open Folder").tap();
+    await expect(page.getByText("file", { exact: true })).toHaveCount(0);
+    await button(page, "checkout-api").tap();
+    await expect(page.getByLabel("Folder path")).toHaveValue("/work/checkout-api");
+    await photo(page, info, `03-folder-${scheme}`);
+    await button(page, "Open Folder").tap();
+    await expect(widget(page, /checkout-api.*Orbit VM/)).toBeVisible();
+    const opened = (await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "open_project");
+    expect(opened).toMatchObject([{ connection: 3, args: JSON.stringify({ path: "/work/checkout-api" }) }]);
+  });
+}
+
+test("a changed host key blocks SSH; joining a desktop requires a separate pairing code", async ({ page }, info) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await boot(page, "new");
+  await button(page, /Remote Server/).tap();
+  await page.getByRole("tab", { name: "SSH" }).tap();
+  await page.getByLabel("Host", { exact: true }).fill("changed.example.com");
+  await page.getByLabel("User", { exact: true }).fill("dev");
+  await button(page, "Verify Host Key").tap();
+  await expect(page.getByRole("alert")).toContainText("Host key changed");
+  await expect(button(page, "Trust and Connect")).toHaveCount(0);
+  expect(await ipcCalls(page, "phone_ssh_pair")).toEqual([]);
+  await photo(page, info, "04-changed-key");
+  await button(page, "Close").tap();
+  await button(page, /Join a Desktop/).tap();
+  await page.getByRole("tab", { name: "SSH" }).tap();
+  await page.getByLabel("Host", { exact: true }).fill("studio.example.com");
+  await page.getByLabel("User", { exact: true }).fill("dev");
+  await expect(button(page, "Verify Host Key")).toBeDisabled();
+  await page.getByLabel("Pairing code", { exact: true }).fill("desktop-ticket");
+  await button(page, "Verify Host Key").tap();
+  await expect(page.getByText(/Compare this fingerprint/)).toBeVisible();
+  await photo(page, info, "05-desktop-ssh");
+  await button(page, "Trust and Join").tap();
+  await expect(page.getByText("No recent projects on Home PC")).toBeVisible();
+  expect(await ipcCalls(page, "phone_ssh_pair")).toMatchObject([
+    { request: { server: false, start: false, ticket: "desktop-ticket", fingerprint: "SHA256:example-received" } },
+  ]);
+});
+
+test.describe("narrow Android phone", () => {
+  test.use({
+    screen: { width: 360, height: 760 },
+    viewport: { width: 360, height: 760 },
+    userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
+  });
+
+  test("keeps hosts and the SSH form touch sized", async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await boot(page);
+    await connect(page, /Studio Mac/);
+    await button(page, "Back").tap();
+    await expect(button(page, /Host details for Studio Mac/)).toBeVisible();
+    await photo(page, info, "android-hosts", 48);
+    await button(page, "Add Connection").tap();
+    await button(page, /Remote Server/).tap();
+    await page.getByRole("tab", { name: "SSH" }).tap();
+    await expect(button(page, "Share Public Key")).toBeVisible();
+    await photo(page, info, "android-ssh", 48);
+  });
+});
+
+test("choose a desktop as the intermediary and keep the second hop explicit", async ({ page }, info) => {
+  await boot(page);
+  await button(page, "Add Connection").tap();
+  await button(page, /Through a Desktop/).tap();
+  await button(page, /Studio Mac/).tap();
+  await button(page, /Lab VM/).tap();
+  await expect(page.getByText("Connection path")).toBeVisible();
+  await expect(page.getByText(/Studio Mac must stay online/)).toBeVisible();
+  await photo(page, info, "06-via-desktop");
+  await button(page, "Show Projects").tap();
+  await expect(page.getByText("render-worker", { exact: true })).toBeVisible();
+  await expect(page.getByText("release-kit", { exact: true })).toHaveCount(0);
+  await button(page, /Open render-worker on Lab VM via Studio Mac/).tap();
+  await expect(widget(page, /render-worker.*Lab VM.*SSH/)).toBeVisible();
+  expect((await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "open_project")).toMatchObject([
+    { connection: 1, args: JSON.stringify({ path: "ssh://lab/work/render-worker", keepOpen: true }) },
+  ]);
+  expect(await ipcCalls(page, "phone_ssh_pair")).toHaveLength(0);
+});
+
+test("a desktop grant and a direct route to the same verified checkout share a project and a request", async ({
+  page,
+}) => {
+  await boot(page);
+  await connect(page, /Studio Mac/);
+  await button(page, /Open release-kit on Orbit VM via Studio Mac/).tap();
+  await expect(button(page, "Inbox, 1 needs input")).toBeVisible();
+  await widget(page, /release-kit.*via Studio Mac/).tap();
+  await button(page, "Workspaces and Hosts").tap();
+  await button(page, /Actions for release-kit on Orbit VM via Studio Mac/).tap();
+  await page.getByRole("menuitem", { name: "Connect without Studio Mac" }).tap();
+  await button(page, /Open release-kit on Orbit VM/).tap();
+  await expect(widget(page, /release-kit.*Orbit VM/)).not.toContainText("via");
+  expect(await ipcCalls(page, "phone_host_save")).toMatchObject([{ addr: { id: "peer-3" } }]);
+  await expect(button(page, "Inbox, 1 needs input")).toBeVisible();
+  await widget(page, /release-kit/).tap();
+  const sheet = page.getByRole("dialog", { name: "Switch Project" });
+  await expect(sheet.getByRole("button", { name: /Open release-kit/ })).toHaveCount(1);
+  await sheet.getByRole("button", { name: "Close", exact: true }).tap();
+  await button(page, /Agents/).tap();
+  await page
+    .getByRole("listitem")
+    .getByRole("button", { name: /Fix retry handling/ })
+    .tap();
+  await expect(button(page, "Allow Once")).toBeVisible();
+  await widget(page, /release-kit.*Orbit VM/).tap();
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole("button", { name: "Close", exact: true }).tap();
+  await button(page, "Back").tap();
+  await button(page, "More").tap();
+  await expect(page.getByText("Could not check or update ssh-passwords.json")).toHaveCount(0);
+  await button(page, "Settings").tap();
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("resume and switch same-named projects in two taps without disconnecting on failure", async ({ page }, info) => {
+  await boot(page);
+  await connect(page, /Studio Mac/);
+  await button(page, "Back").tap();
+  await connect(page, /Orbit VM/);
+  await button(page, "Back").tap();
+  await button(page, "Workspaces").tap();
+  await page.getByRole("textbox", { name: "Search projects or hosts" }).fill("Studio Mac checkout-api");
+  await button(page, /Actions for checkout-api on Studio Mac/).tap();
+  await page.getByRole("menuitem", { name: "Pin", exact: true }).tap();
+  await button(page, /Open checkout-api on Studio Mac/).tap();
+  await expect(widget(page, /checkout-api.*Studio Mac/)).toBeVisible();
+  await boot(page);
+  await expect(button(page, "Resume")).toBeVisible();
+  expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);
+  await photo(page, info, "07-home");
+  await button(page, "Resume").tap();
+  const project = widget(page, /checkout-api.*Studio Mac/);
+  await project.tap();
+  await expect(page.getByRole("dialog", { name: "Switch Project" })).toBeVisible();
+  await photo(page, info, "08-switch-project");
+  await page.evaluate(() => {
+    const { handlers } = window.__ipc;
+    const connect = handlers.phone_connect!;
+    handlers.phone_connect = () => {
+      handlers.phone_connect = connect;
+      throw new Error("Orbit VM is offline");
+    };
+  });
+  await button(page, /Open checkout-api on Orbit VM/).tap();
+  await expect(page.getByRole("alert")).toContainText("Orbit VM is offline");
+  await expect(project).toBeVisible();
+  await photo(page, info, "08-keep-working");
+  await button(page, "Keep Working").tap();
+  await project.tap();
+  await button(page, /Open checkout-api on Orbit VM/).tap();
+  await expect(widget(page, /checkout-api.*Orbit VM/)).toBeVisible();
+  await button(page, /Inbox, 2 need input/).tap();
+  await expect(page.getByText("Review checkout copy")).toBeVisible();
+  await expect(page.getByText("Fix retry handling")).toBeVisible();
+  await photo(page, info, "09-inbox");
+  await button(page, "Notification Settings").tap();
+  await page.getByText("Silence banners during quiet hours").tap();
+  await button(page, "Snooze for 1 Hour").tap();
+  await expect(button(page, "Resume Banners")).toBeVisible();
+  await photo(page, info, "09-quiet-hours");
+  await button(page, "Done").tap();
+  await expect(button(page, "Inbox, 2 need input")).toBeVisible();
+  await button(page, "Back to Project").tap();
+  await widget(page, /checkout-api.*Orbit VM/).tap();
+  await button(page, /Open checkout-api on Studio Mac.*Previous Project/).tap();
+  await expect(project).toBeVisible();
+  const calls = await ipcCalls(page, "remote_invoke");
+  expect(calls.filter((c) => c.cmd === "close_project")).toHaveLength(0);
+  expect(calls.filter((c) => c.cmd === "open_project").map((c) => c.connection)).toEqual([1, 3]);
+  await page.evaluate(() => window.__ipc.dispatch("phone://disconnected", 3));
+  await expect(project).toBeVisible();
+  await button(page, "Inbox, 2 need input").tap();
+  await expect(button(page, /Review, Fix retry handling,.*Offline/)).toBeVisible();
+  expect(await ipcCalls(page, "phone_disconnect")).toEqual([]);
+});
+
+test("forgetting an offline server is a cancellable local operation", async ({ page }, info) => {
+  await boot(page, "empty");
+  await page.context().setOffline(true);
+  const forget = async () => {
+    await button(page, "Host details for Orbit VM").tap();
+    await button(page, "Forget on This Phone…").tap();
+    await expect(page.getByText(/To revoke access separately/)).toBeVisible();
+  };
+  await forget();
+  await photo(page, info, "10-offline-forget");
+  await button(page, "Cancel").tap();
+  expect(await ipcCalls(page, "phone_forget")).toHaveLength(0);
+  await button(page, "Forget on This Phone…").tap();
+  await button(page, "Forget").tap();
+  await expect(page.getByText("Where is your work?")).toBeVisible();
+  expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-3", revoke: false }]);
+  expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);
+});

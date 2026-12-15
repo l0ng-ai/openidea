@@ -1,20 +1,36 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useContext } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { executeAction } from "@/platform/actions";
-import { commands } from "@/platform/ipc";
 import { usePairedHost } from "@/platform/hostCommands";
 import { provideLeaveProjectGuard, useProject } from "@/platform/project";
+import { projectLocation } from "@/platform/remote";
 import { bootPhone } from "./boot";
+import {
+  emptyCatalog,
+  loadCatalog,
+  projectAt,
+  rememberOpen,
+  routeEntry,
+  saveCatalog,
+  visibleProjects,
+} from "./catalog";
 import { lastPhoneProject } from "./project";
-import { phoneConnect, phoneStatus } from "./route";
+import { invokeOn, phoneConnect, phoneStatus, reopenOnPhone, type PhoneSession } from "./route";
+import { useActiveWorkspace } from "@/platform/phoneWorkspace";
+import { PhoneControls } from "@/workbench/mobile/store";
 import { mountWindowRoot } from "../windowBoot";
 
 vi.mock("../windowBoot", () => ({ mountWindowRoot: vi.fn() }));
-vi.mock("../workbenchBoot", () => ({ initializeWorkbenchWindow: () => () => <div>Workbench</div> }));
+vi.mock("../workbenchBoot", () => ({ initializeWorkbenchWindow: vi.fn(async () => Workbench) }));
 vi.mock("./route", async (original) => ({
   ...(await original<typeof import("./route")>()),
   phoneStatus: vi.fn(),
   phoneConnect: vi.fn(),
+  reopenOnPhone: vi.fn(),
+  invokeOn: vi.fn(),
+  releaseChannels: vi.fn(async () => null),
+  cancelPhoneConnect: vi.fn(async () => null),
   routeToDesktop: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/event", async (original) => ({
@@ -22,68 +38,151 @@ vi.mock("@tauri-apps/api/event", async (original) => ({
   listen: async () => () => {},
 }));
 
+function Workbench() {
+  const controls = useContext(PhoneControls)!;
+  return (
+    <>
+      {controls.project}
+      {controls.notices}
+      <input aria-label="Draft" />
+    </>
+  );
+}
+
+const studio = { id: "one", name: "Studio", host: false, transport: "iroh" as const, link: null, connection: null };
+const orbit = { ...studio, id: "two", name: "Orbit", host: true };
+const path = "/work/app";
+const data = { name: "app", root: path, displayName: "app", trusted: true, isGit: false, settings: {} as never };
+const session = (id: string): PhoneSession => ({
+  id,
+  desktop: id === "one" ? "Studio" : "Orbit",
+  connection: id === "one" ? 1 : 2,
+  transport: "iroh",
+  host: id === "two",
+  commands: ["recent_projects", "open_project", "project_current"],
+  home: "/",
+  os: "linux",
+});
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.clearAllMocks();
+  localStorage.clear();
   sessionStorage.clear();
   useProject.setState({ project: null, settings: null });
+  useActiveWorkspace.setState(useActiveWorkspace.getInitialState(), true);
   usePairedHost.setState(null, true);
 });
 
-it("shows cached projects before the phone's detach or list refresh completes", async () => {
-  const desktop = { id: "one", name: "Laptop" };
-  vi.mocked(phoneStatus).mockResolvedValue({ desktops: [desktop], hosts: [], connected: true });
-  const session = {
-    id: desktop.id,
-    desktop: desktop.name,
-    host: false,
-    commands: ["mobile_close_project"],
-    home: "/",
-    os: "macos",
-  };
-  vi.mocked(phoneConnect).mockResolvedValue(session);
-  usePairedHost.setState(session, true);
-  const list = vi
-    .spyOn(commands, "recentProjects")
-    .mockResolvedValueOnce([{ name: "app", path: "/app", branch: null, openedAtMs: 1 }])
-    .mockReturnValue(new Promise(() => {}));
-  const data = { name: "app", root: "/app", displayName: "app", trusted: true, isGit: false, settings: {} as never };
-  vi.spyOn(commands, "openProject").mockResolvedValue({ status: "ok", data });
-  let finish!: () => void;
-  const close = vi.spyOn(commands, "closeProject").mockReturnValue(
-    new Promise<void>((resolve) => {
-      finish = resolve;
-    }),
+async function launch() {
+  const catalog = rememberOpen(emptyCatalog(), projectAt(studio, path));
+  catalog.entries.push(projectAt(orbit, path));
+  saveCatalog(catalog);
+  vi.mocked(phoneStatus).mockResolvedValue({ desktops: [studio], hosts: [orbit], connected: false });
+  vi.mocked(phoneConnect).mockImplementation(async (id) => session(id));
+  vi.mocked(reopenOnPhone).mockResolvedValue(data);
+  vi.mocked(invokeOn).mockImplementation((_session, cmd) =>
+    cmd === "recent_projects" ? new Promise(() => {}) : Promise.resolve(data),
   );
   bootPhone();
-  const App = vi.mocked(mountWindowRoot).mock.calls[0]![0];
-  const view = render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-  fireEvent.click(await screen.findByText("app"));
-  await screen.findByText("Workbench");
-  const guard = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const App = vi.mocked(mountWindowRoot).mock.lastCall![0];
+  render(<App />);
+  const resume = await screen.findByRole("button", { name: "Resume" });
+  expect(phoneConnect).not.toHaveBeenCalled();
+  fireEvent.click(resume);
+  const draft = await screen.findByLabelText("Draft");
+  fireEvent.change(draft, { target: { value: "Not sent" } });
+  return draft;
+}
+
+async function switchToOrbit() {
+  await act(async () => {
+    await executeAction("phone.projectsAndConnections");
+  });
+  const destination = await screen.findByRole("button", { name: /Open app on Orbit/ });
+  expect(lastPhoneProject()).toBe(path);
+  fireEvent.click(destination);
+}
+
+it("keeps the current project on failure, cancellation, late success and a declined leave guard", async () => {
+  const draft = await launch();
+  const guard = vi.fn().mockResolvedValue(false);
   const dispose = provideLeaveProjectGuard(guard);
   try {
-    await act(async () => {
-      await executeAction("phone.projectsAndConnections");
-    });
-    expect(close).not.toHaveBeenCalled();
-    expect(lastPhoneProject()).toBe("/app");
-    expect(screen.getByText("Workbench")).toBeVisible();
-
-    await act(async () => {
-      await executeAction("phone.projectsAndConnections");
-    });
-    expect(close).toHaveBeenCalledOnce();
-    expect(screen.getByText("app")).toBeVisible();
-    expect(lastPhoneProject()).toBeNull();
-    expect(list).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByText("app"));
-    await screen.findByText("Workbench");
+    vi.mocked(reopenOnPhone).mockRejectedValueOnce(new Error("Orbit offline"));
+    await switchToOrbit();
+    await screen.findByText("Orbit offline");
+    expect(guard).not.toHaveBeenCalled();
+    expect(draft).toHaveValue("Not sent");
+    let finish!: () => void;
+    vi.mocked(reopenOnPhone).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve(data);
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(reopenOnPhone).toHaveBeenCalledTimes(3));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await act(async () => finish());
-    expect(lastPhoneProject()).toBe("/app");
-    expect(screen.getByText("Workbench")).toBeVisible();
+    expect(invokeOn).toHaveBeenCalledWith(expect.objectContaining({ connection: 2 }), "close_project");
+    expect(guard).not.toHaveBeenCalled();
+    await switchToOrbit();
+    await waitFor(() => expect(guard).toHaveBeenCalledOnce());
+    expect(useActiveWorkspace.getState().current?.hostName).toBe("Studio");
+    expect(screen.getByLabelText("Draft")).toBe(draft);
+    expect(draft).toHaveValue("Not sent");
+    expect(lastPhoneProject()).toBe(path);
   } finally {
     dispose();
-    view.unmount();
   }
+});
+
+it("shows cached destinations during refresh and separates identical paths before switching back", async () => {
+  await launch();
+  const original = projectLocation(path);
+  await switchToOrbit();
+  await waitFor(() => expect(useActiveWorkspace.getState().current?.hostId).toBe("two"));
+  expect(projectLocation(path)).not.toBe(original);
+  expect(useActiveWorkspace.getState().previous?.hostId).toBe("one");
+  await act(async () => {
+    await executeAction("phone.previousWorkspace");
+  });
+  await waitFor(() => expect(useActiveWorkspace.getState().current?.hostId).toBe("one"));
+  expect(projectLocation(path)).toBe(original);
+  expect(reopenOnPhone).toHaveBeenCalledTimes(2);
+  expect(invokeOn).toHaveBeenCalledWith(expect.objectContaining({ connection: 1 }), "project_current");
+});
+
+it("allows retry after workbench startup fails without treating a partially opened view as the current one", async () => {
+  const { initializeWorkbenchWindow } = await import("../workbenchBoot");
+  vi.mocked(initializeWorkbenchWindow).mockRejectedValueOnce(new Error("Workbench load failed"));
+  saveCatalog(rememberOpen(emptyCatalog(), projectAt(studio, path)));
+  vi.mocked(phoneStatus).mockResolvedValue({ desktops: [studio], hosts: [], connected: false });
+  vi.mocked(phoneConnect).mockResolvedValue(session("one"));
+  vi.mocked(reopenOnPhone).mockResolvedValue(data);
+  vi.mocked(invokeOn).mockResolvedValue(null);
+  bootPhone();
+  const App = vi.mocked(mountWindowRoot).mock.lastCall![0];
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+  await screen.findByText("Workbench load failed");
+  expect(useActiveWorkspace.getState().current).toBeNull();
+  expect(useProject.getState().project).toBeNull();
+  expect(invokeOn).toHaveBeenCalledWith(expect.objectContaining({ connection: 1 }), "close_project");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByLabelText("Draft")).toBeVisible();
+  expect(reopenOnPhone).toHaveBeenCalledTimes(2);
+});
+
+it("groups only verified alternate routes, including after reopening a folder and after the host changes", () => {
+  const direct = { ...projectAt(orbit, path), pinned: true };
+  const via = projectAt(studio, `ssh://vm${path}`);
+  const first = rememberOpen(emptyCatalog(), routeEntry(emptyCatalog(), direct, "original"));
+  const both = rememberOpen(first, routeEntry(first, via, "original"));
+  saveCatalog(both);
+  const saved = loadCatalog();
+  expect(visibleProjects(saved)).toMatchObject([{ hostId: studio.id, pinned: true }]);
+  expect(routeEntry(saved, projectAt(studio, via.path), "original").key).toBe(direct.key);
+  const moved = rememberOpen(saved, routeEntry(saved, via, "different"));
+  expect(visibleProjects(moved)).toHaveLength(2);
+  expect(visibleProjects(moved).find((w) => w.hostId === orbit.id)?.key).toBe(direct.key);
 });

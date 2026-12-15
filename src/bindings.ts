@@ -129,6 +129,10 @@ export const commands = {
 	agentHermesProfiles: () => typedError<HermesProfile[], IdeError>(__TAURI_INVOKE("agent_hermes_profiles")),
 	/**  Imports an external session as a task: its first turn loads and replays it. */
 	agentImportSession: (provider: string, sessionId: string) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_import_session", { provider, sessionId })),
+	/**  Absolute entry indices let the phone reconcile changes that overtake this read. */
+	agentInboxRequests: (task: string) => typedError<([number, AgentInboxRequest])[], IdeError>(__TAURI_INVOKE("agent_inbox_requests", { task })),
+	/**  Follow decisions and status without streaming conversations from every parked project. */
+	agentInboxSubscribe: (onEvent: Channel<AgentInboxEvent>, subscriber: string) => typedError<AgentInboxTask[], IdeError>(__TAURI_INVOKE("agent_inbox_subscribe", { onEvent, subscriber })),
 	/**  Evaluates finished parallel attempts in `batch_id` using `target` (or the batch's pre-configured judge). */
 	agentJudgeBatch: (batchId: string, target: {
 	provider: string,
@@ -4610,6 +4614,27 @@ export type AgentImage = {
 	name: string | null,
 	/**  The `[Image #n]` label in the prompt text for an inline attachment. */
 	inlineNumber?: number | null,
+};
+
+export type AgentInboxEvent = { type: "task"; task: AgentInboxTask } | { type: "removed"; id: string } | { type: "truncated"; task: string; length: number } | { type: "entry"; task: string; index: number; decision: AgentInboxRequest | null } | { type: "attention"; task: string; eventId: string; reason: AgentAttentionReason };
+
+export type AgentInboxId = { type: "permission"; id: number } | { type: "question"; id: string };
+
+export type AgentInboxRequest = {
+	request: AgentInboxId,
+	question: boolean,
+	open: boolean,
+};
+
+export type AgentInboxTask = {
+	id: string,
+	title: string,
+	provider: string,
+	remote: string | null,
+	status: AgentStatus,
+	updatedMs: number | null,
+	unread: boolean,
+	interrupted: boolean,
 };
 
 /**  Recovery metadata recorded when an active turn was interrupted before finishing. */

@@ -7,6 +7,26 @@
   padding: env(safe-area-inset-top) var(--safe-area-right) 0 var(--safe-area-left);
 }
 
+.paired {
+  background: transparent;
+  --h-button: var(--phone-hit);
+  --h-tab: var(--phone-hit);
+}
+.paired .appBar {
+  min-height: calc(var(--phone-hit) + var(--space-2));
+}
+.paired .navBar {
+  grid-template-columns: var(--phone-hit) minmax(0, 1fr) minmax(var(--phone-hit), auto);
+  --toolbar-icon-button-size: var(--phone-hit);
+}
+.paired .navBar > .iconButton {
+  width: var(--phone-hit);
+  height: var(--phone-hit);
+}
+.paired .tab {
+  min-height: var(--phone-hit);
+}
+
 .appBar {
   flex: none;
   height: var(--h-header);
@@ -259,6 +279,13 @@
 .navActions {
   display: flex;
   justify-content: flex-end;
+}
+.paired .navActions > button:has([data-phone-project-text]) {
+  min-width: var(--phone-hit);
+  justify-content: center;
+}
+.navActions [data-phone-project-text] {
+  display: none;
 }
 
 .moreHead {

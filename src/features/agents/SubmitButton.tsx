@@ -12,10 +12,11 @@ export type SubmitButtonLabel =
   | "Steer"
   | "Send now"
   | "Stop"
+  | "Stop This Turn"
   | "Stopping…";
 
 function iconFor(label: SubmitButtonLabel): { name: IconName; size: number } {
-  if (label === "Stop" || label === "Stopping…") return { name: "stop", size: 16 };
+  if (label === "Stop" || label === "Stop This Turn" || label === "Stopping…") return { name: "stop", size: 16 };
   if (label === "Queue") return { name: "queue", size: 16 };
   if (label === "Steer" || label === "Send now") return { name: "new-line", size: 14 };
   return { name: "arrow-up", size: 14 };
@@ -35,7 +36,7 @@ export function SubmitButton({
   const tx = useTx();
   const name = tx(label);
   const tip = tooltip ?? name;
-  const stop = label === "Stop" || label === "Stopping…";
+  const stop = label === "Stop" || label === "Stop This Turn" || label === "Stopping…";
   const icon = iconFor(label);
   return (
     <Button

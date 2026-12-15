@@ -762,11 +762,18 @@
   font-size: var(--fs-tiny, 11px);
 }
 
+.draft {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+}
 .phoneModel {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  min-height: 44px;
+  min-height: var(--phone-hit, 44px);
   padding-inline: var(--space-1);
   color: var(--fg-strong);
   border-radius: var(--radius-control);
@@ -802,7 +809,7 @@
 }
 .phoneRow button {
   width: 100%;
-  min-height: 44px;
+  min-height: var(--phone-hit, 44px);
   justify-content: flex-end;
   gap: var(--space-2);
   padding-inline: 0;
@@ -828,8 +835,31 @@
 :global(:root[data-form-factor="phone"]) .leadingDivider {
   display: none;
 }
-:global(:root[data-form-factor="phone"]) .composerButton,
-:global(:root[data-form-factor="phone"]) .actions > button {
-  min-width: 44px;
-  min-height: 44px;
+:global(:root[data-form-factor="phone"]) {
+  .composerButton,
+  .actions > button,
+  .attachment .removeChip,
+  .image .removeImage,
+  .previewImage,
+  .expandButton {
+    min-width: var(--phone-hit, 44px);
+    min-height: var(--phone-hit, 44px);
+  }
+  .attachment,
+  .image {
+    height: var(--phone-hit, 44px);
+  }
+  .image {
+    display: flex;
+    width: calc(var(--phone-hit, 44px) * 2);
+  }
+  .image .removeImage {
+    position: static;
+    opacity: 1;
+  }
+  .context {
+    padding-top: var(--space-1);
+    max-height: calc(var(--phone-hit, 44px) * 2.5);
+    overflow-y: auto;
+  }
 }

@@ -121,6 +121,80 @@ fn attach_client(home: &Path, server_home: &Path, attach_arg: &str, idle_seconds
     (peer, client)
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mobile_ssh_starts_only_with_consent_and_cannot_take_over_a_desktop() {
+    use ide_pair::ssh;
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let tmp = tempfile::tempdir_in("../..").unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.as_path();
+    let base = home.join("s");
+    let main = ide_host::daemon::host_paths(&base).unwrap().socket;
+    let _guard = DaemonGuard(main.clone());
+    let request = async |action, expected| {
+        let mut bridge = tokio::process::Command::new(SERVER)
+            .arg("--mobile-stdio")
+            .envs(server_env(home, &base, 60))
+            .env("OPENIDEA_PAIR_LOOPBACK", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut send = bridge.stdin.take().unwrap();
+        let mut recv = bridge.stdout.take().unwrap();
+        let banner = ssh::server_banner(rpc::PROTOCOL_VERSION);
+        let mut received = vec![0; banner.len()];
+        recv.read_exact(&mut received).await.unwrap();
+        assert_eq!(received, banner.as_bytes());
+        send.write_u8(action).await.unwrap();
+        assert_eq!(recv.read_u8().await.unwrap(), expected);
+        (bridge, recv, send)
+    };
+    tokio::time::timeout(Duration::from_secs(45), async {
+        request(ssh::ATTACH, ssh::STOPPED).await;
+        assert!(!main.exists());
+
+        // Even with startup consent, a running older daemon must not receive a build
+        // handshake (that would retire it), be replaced or be opened as a desktop.
+        let old = tokio::net::UnixListener::bind(&main).unwrap();
+        request(ssh::START, ssh::INCOMPATIBLE).await;
+        let (mut existing, _) = old.accept().await.unwrap();
+        assert_eq!(existing.read(&mut [0; 16]).await.unwrap(), 0);
+        drop(old);
+        std::fs::remove_file(&main).unwrap();
+
+        let (_bridge, mut recv, send) = request(ssh::START, ssh::READY).await;
+        let mut session = [0; 16];
+        recv.read_exact(&mut session).await.unwrap();
+        let phone = Peer::connect(recv, send, Arc::new(Client::default()));
+        let (desktop, observer) = attach_client(home, &base, "~", 60);
+        let init = json!({ "client": "desktop", "version": rpc::PROTOCOL_VERSION });
+        desktop.request::<_, ServerInfo>("initialize", init.clone(), None).await.unwrap();
+        phone.request::<_, ServerInfo>("initialize", init, None).await.unwrap();
+        assert!(invoke(&phone, "host_instance", json!({})).await.is_err());
+        let window = format!("{}main", ssh::scope(session));
+        let call = |cmd: &str| Invoke { window: window.clone(), cmd: cmd.into(), args: json!({}) };
+        let instance: Value = phone.request("invoke", call("host_instance"), None).await.unwrap();
+        assert_eq!(instance, invoke(&desktop, "host_instance", json!({})).await.unwrap());
+        assert!(phone.request::<_, Value>("invoke", call("pair_start"), None).await.is_err());
+        let _: Value = phone.request("invoke", call("host_list_dir"), None).await.unwrap();
+        phone.request::<_, ()>("shutdown", Value::Null, None).await.unwrap();
+        assert_eq!(instance, invoke(&desktop, "host_instance", json!({})).await.unwrap());
+        assert!(!observer.taken_over.load(Ordering::Acquire));
+        let (_second, mut recv, _send) = request(ssh::ATTACH, ssh::READY).await;
+        let mut next = [0; 16];
+        recv.read_exact(&mut next).await.unwrap();
+        assert_ne!(session, next);
+        phone.kill();
+        desktop.kill();
+    })
+    .await
+    .expect("mobile SSH bridge timed out");
+}
+
 #[tokio::test]
 async fn a_client_that_stops_reading_cannot_block_another_open_or_stay_after_stdin_eof() {
     use std::process::Stdio;

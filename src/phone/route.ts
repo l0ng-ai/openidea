@@ -6,6 +6,7 @@
 import { Channel, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import { invokeRuntime, setInvokeRoute, setMachineRoute, type InvokeRoute } from "@/platform/tauriCore";
 import type { ChannelFrame, ProjectInfo } from "@/platform/ipc";
+import type { PhoneHost } from "@/platform/phoneWorkspace";
 import { resetPairedProject, usePairedHost } from "@/platform/hostCommands";
 import { encodeArgs } from "@/platform/remote";
 import { setRemoteUserFonts, uiIconFaces } from "@/platform/fonts";
@@ -14,6 +15,10 @@ import { tx } from "@/platform/i18n";
 
 /** A connection to the desktop, or to a host directly (`PhoneSession` of `mobile/src/lib.rs`). */
 export interface PhoneSession {
+  /** Native connection generation and the backend window within it. Zero is the host picker. */
+  connection: number;
+  view?: number;
+  transport: PhoneHost["transport"];
   /** The desktop's (or host's) endpoint id. */
   id: string;
   desktop: string;
@@ -28,13 +33,15 @@ export interface PhoneSession {
 export interface PairedDesktop {
   id: string;
   name: string;
+  transport: PhoneHost["transport"];
+  connection: number | null;
+  link: PhoneLink | null;
 }
 
 export interface PhoneStatus {
   /** The paired desktops, the one used last first. */
   desktops: PairedDesktop[];
-  /** The hosts this phone reaches directly, by name. */
-  hosts: string[];
+  hosts: PairedDesktop[];
   connected: boolean;
 }
 
@@ -48,8 +55,10 @@ function runsOnPhone(cmd: string): boolean {
 }
 
 let served = new Set<string>();
+let foreground: PhoneSession | null = null;
 let lastFontSession: { id: string; userFonts: boolean } | undefined;
 let closing = new Set<Promise<unknown>>();
+const workbenchFeeds = new WeakMap<PhoneSession, { subscriber: string; ready: Promise<void> }>();
 
 async function trackClose(request: Promise<unknown>) {
   const pending = closing;
@@ -61,34 +70,56 @@ async function trackClose(request: Promise<unknown>) {
   }
 }
 
-/** Stop routing immediately. Never wait for a round trip to leave an offline project. */
-export function phoneDisconnect() {
+export function detachPhoneRoute() {
+  foreground = null;
   served.clear();
   usePairedHost.setState(null, true);
   setRemoteUserFonts(false);
-  return invokeRuntime<null>("phone_disconnect");
+}
+
+/** Never tear down a different host's Inbox channel when one session goes offline. */
+export function phoneDisconnect(session: PhoneSession | null = foreground) {
+  if (foreground === session) detachPhoneRoute();
+  if (!session) return cancelPhoneConnect();
+  return invokeRuntime<null>("phone_disconnect", { connection: session.connection });
 }
 
 /** Open on the new connection before installing it as the workbench route. */
-export async function reopenOnPhone(session: PhoneSession, path: string) {
-  const args = session.commands.includes("mobile_close_project") ? { path, keepOpen: true } : { path };
-  return (await desktopInvoke("open_project", args)) as ProjectInfo;
+export function reopenOnPhone(session: PhoneSession, path: string) {
+  const keep = session.commands.includes("mobile_close_project") && !session.commands.includes("mobile_retain_project");
+  return invokeOn<ProjectInfo>(session, "open_project", keep ? { path, keepOpen: true } : { path });
 }
 
 export function phoneServes(command: string): boolean {
   return served.has(command);
 }
 
-async function desktopInvoke(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<unknown> {
-  const session = usePairedHost.getState();
+/** Background monitors and staged opens use a captured destination, never the global route. */
+export async function invokeOn<T>(
+  session: PhoneSession,
+  cmd: string,
+  args?: InvokeArgs,
+  observer = false,
+  options?: InvokeOptions,
+): Promise<T> {
   const { json, channels } = encodeArgs(args);
   const onChannel = new Channel<ChannelFrame>();
   onChannel.onmessage = (frame) => {
-    if (session === usePairedHost.getState()) channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
+    if (observer || session === usePairedHost.getState()) channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
   };
-  const result = await invokeRuntime<string>("remote_invoke", { cmd, args: json, onChannel }, options);
-  if (session !== usePairedHost.getState()) throw { kind: "cancelled", message: tx("Server disconnected"), data: null };
+  const result = await invokeRuntime<string>(
+    "remote_invoke",
+    { connection: session.connection, view: session.view ?? 0, cmd, args: json, onChannel, observer },
+    options,
+  );
   return JSON.parse(result);
+}
+
+async function desktopInvoke(session: PhoneSession, cmd: string, args?: InvokeArgs, options?: InvokeOptions) {
+  if (session !== usePairedHost.getState()) throw { kind: "cancelled", message: tx("Server disconnected"), data: null };
+  const result = await invokeOn(session, cmd, args, false, options);
+  if (session !== usePairedHost.getState()) throw { kind: "cancelled", message: tx("Server disconnected"), data: null };
+  return result;
 }
 
 // Discovery can return megabytes on the same connection as the visible task list.
@@ -96,6 +127,7 @@ const discoveryCommands = new Set(["find_files", "find_files_named", "run_config
 
 /** Sends this window's commands to the desktop of `session` from now on. */
 export function routeToDesktop(session: PhoneSession) {
+  foreground = session;
   closing = new Set();
   served = new Set(session.commands);
   const userFonts = served.has("user_font_data");
@@ -103,6 +135,8 @@ export function routeToDesktop(session: PhoneSession) {
   const switched = lastFontSession && (lastFontSession.id !== session.id || lastFontSession.userFonts !== userFonts);
   lastFontSession = { id: session.id, userFonts };
   let subscription: Promise<void> | undefined;
+  // A fast A -> B -> A switch may overtake the first registration or its unsubscribe.
+  const subscriber = session.view && served.has("agent_unsubscribe") ? `phone-view:${crypto.randomUUID()}` : null;
   let projectVersion = 0;
   const route: InvokeRoute = (cmd, args, options) => {
     if (runsOnPhone(cmd)) return null;
@@ -121,13 +155,13 @@ export function routeToDesktop(session: PhoneSession) {
         await subscription;
         if (version !== projectVersion || usePairedHost.getState() !== session)
           throw { kind: "cancelled", message: "Project changed", data: null };
-        return desktopInvoke(cmd, args, options);
+        return desktopInvoke(session, cmd, args, options);
       });
     }
     if (cmd === "open_project") {
       // A tap in the picker can race a phone detach or an explicit desktop close.
       const input = served.has("mobile_close_project") ? { ...args, keepOpen: true } : args;
-      const open = () => desktopInvoke(cmd, input, options);
+      const open = () => desktopInvoke(session, cmd, input, options);
       if (!closing.size) return open();
       const version = projectVersion;
       return Promise.allSettled(closing).then(() => {
@@ -136,14 +170,17 @@ export function routeToDesktop(session: PhoneSession) {
         return open();
       });
     }
-    const request = desktopInvoke(cmd, args, options);
-    if (cmd === "close_project") return trackClose(request);
-    if (cmd === "agent_subscribe" || cmd === "agent_subscribe_mobile")
+    if (cmd === "agent_subscribe" || cmd === "agent_subscribe_mobile") {
+      const request = desktopInvoke(session, cmd, subscriber ? { ...args, subscriber } : args, options);
       subscription = request.then(
         () => {},
         () => {},
       );
-    return request;
+      if (subscriber) workbenchFeeds.set(session, { subscriber, ready: subscription });
+      return request;
+    }
+    const request = desktopInvoke(session, cmd, args, options);
+    return cmd === "close_project" ? trackClose(request) : request;
   };
   // The phone's own backend only pairs and forwards: "this machine" is the desktop too.
   setInvokeRoute(route);
@@ -169,25 +206,44 @@ export interface PhoneLink {
   rttMs: number;
 }
 
-export const phoneLink = () => invokeRuntime<PhoneLink | null>("phone_link");
+export const phoneLink = () =>
+  foreground
+    ? invokeRuntime<PhoneLink | null>("phone_link", { connection: foreground.connection })
+    : Promise.resolve(null);
 export const phoneStatus = () => invokeRuntime<PhoneStatus>("phone_status");
+export const previewPairing = (code: string) =>
+  invokeRuntime<{ name: string; id: string }>("phone_pair_preview", { code });
 export const phonePair = (code: string) => invokeRuntime<PhoneSession>("phone_pair", { code });
 export const phoneConnect = (desktop: string) => invokeRuntime<PhoneSession>("phone_connect", { desktop });
-export const phoneForget = (desktop: string) => invokeRuntime<null>("phone_forget", { desktop });
-export const phoneHostConnect = (name: string) => invokeRuntime<PhoneSession>("phone_host_connect", { name });
-export const phoneHostForget = (name: string) => invokeRuntime<null>("phone_host_forget", { name });
+export const cancelPhoneConnect = () => invokeRuntime<null>("phone_cancel_connect");
+export const phoneForget = (desktop: string, revoke: boolean) =>
+  invokeRuntime<boolean>("phone_forget", { desktop, revoke });
+export function releaseChannels(session: PhoneSession, observer: boolean) {
+  const feed = !observer && workbenchFeeds.get(session);
+  if (feed) {
+    workbenchFeeds.delete(session);
+    void feed.ready
+      .then(() => invokeOn(session, "agent_unsubscribe", { subscriber: feed.subscriber }))
+      .catch((error: unknown) => console.warn("Cannot detach phone task stream", error));
+  }
+  return invokeRuntime<null>("phone_release_channels", {
+    connection: session.connection,
+    view: session.view ?? 0,
+    observer,
+  });
+}
 
 /**
  * Asks the desktop to let this phone reach the host of remote project `location` directly, and
- * saves the host. Gives the host's name.
+ * saves the host. Grants from identically named desktop configurations stay separate.
  */
-export async function allowHost(location: string): Promise<string> {
-  const host = (await desktopInvoke("mobile_host_allow", { location })) as { name: string; addr: unknown };
-  await invokeRuntime<null>("phone_host_save", { name: host.name, addr: host.addr });
-  return host.name;
+export async function allowHost(session: PhoneSession, location: string, label: string): Promise<string> {
+  const host = await invokeOn<{ name: string; addr: unknown }>(session, "mobile_host_allow", { location });
+  return invokeRuntime<string>("phone_host_save", { name: label || host.name, addr: host.addr });
 }
 
 /** Closes project `location` in every desktop window that shows it, once the phone has confirmed. */
-export async function closeOnDesktop(location: string): Promise<void> {
-  await trackClose(desktopInvoke("mobile_close_project", { location }));
+export async function closeOnDesktop(location: string, session = foreground): Promise<void> {
+  if (!session) throw new Error(tx("Server disconnected"));
+  await trackClose(invokeOn(session, "mobile_close_project", { location }));
 }

@@ -6,6 +6,7 @@ import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { Button, Checkbox, Icon, Input, Radio, T } from "@/ui";
 import type { PermissionEntry } from "./permission";
 import type { RowTask } from "./session/shared";
+import type { SubmitDecision } from "./session/QuestionForm";
 import { respond } from "./store";
 import styles from "./Session.module.css";
 
@@ -34,7 +35,17 @@ function isValid(field: AgentFormField, value: string[]) {
 }
 
 /** An agent's open form (ACP elicitation), answered above the composer like a question. */
-export function FormCard({ task, entry, form }: { task: RowTask; entry: PermissionEntry; form: AgentForm }) {
+export function FormCard({
+  task,
+  entry,
+  form,
+  onReply,
+}: {
+  task: RowTask;
+  entry: PermissionEntry;
+  form: AgentForm;
+  onReply?: SubmitDecision;
+}) {
   const [values, setValues] = useState<Values>(() =>
     Object.fromEntries(
       form.fields.map((field) => [
@@ -48,18 +59,18 @@ export function FormCard({ task, entry, form }: { task: RowTask; entry: Permissi
   // `decline` declines the form, nothing cancels it, and the values accept it.
   const send = (reply: string | null) => {
     setBusy(true);
-    void respond(task.id, entry.id, reply).finally(() => setBusy(false));
+    void (onReply ? onReply(reply) : respond(task.id, entry.id, reply)).finally(() => setBusy(false));
   };
   return (
     <form
-      className={clsx(styles.questionCard, styles.questionCardPinned)}
+      className={clsx(styles.questionCard, !onReply && styles.questionCardPinned)}
       aria-label={entry.title}
       onSubmit={(event) => {
         event.preventDefault();
         if (complete) send(JSON.stringify(values));
       }}
       onKeyDown={(event) => {
-        if (event.key === "Escape") send(null);
+        if (event.key === "Escape" && !onReply) send(null);
       }}
     >
       {/* A one-question form often titles its field with the message; it is shown once, as the field's. */}

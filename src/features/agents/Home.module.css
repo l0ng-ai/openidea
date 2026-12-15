@@ -159,6 +159,63 @@
   display: none;
 }
 
-:global(:root[data-form-factor="phone"]) .where button {
-  min-height: var(--h-button);
+.workingFolder,
+.checkout,
+.shared {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  border: none;
+  overflow-wrap: anywhere;
+}
+.checkout legend,
+.workingFolder strong {
+  font-weight: 600;
+  margin-bottom: var(--space-2);
+}
+.workingFolder span,
+.create {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.workingFolder small,
+.shared span {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+.checkout label {
+  padding: var(--space-2);
+  border-radius: var(--radius-selection);
+  min-height: var(--phone-hit, 44px);
+}
+.checkout label:has(input:checked) {
+  background: var(--bg-tree-selected);
+}
+.shared {
+  border: 1px solid var(--border-feedback-info);
+  border-radius: var(--radius-small);
+  padding: var(--space-3);
+  background: var(--bg-feedback-info);
+}
+.create {
+  justify-content: flex-end;
+  margin-top: auto;
+}
+:global(:root[data-form-factor="phone"]) {
+  .home.docked {
+    justify-content: flex-start;
+  }
+  .inner:has(.workingFolder) {
+    flex: 1;
+    --composer-min-height: 4em;
+  }
+  .where button,
+  .inner > button,
+  .create button,
+  .shared button {
+    min-height: var(--phone-hit, 44px);
+  }
 }

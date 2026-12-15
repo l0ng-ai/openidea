@@ -1,4 +1,4 @@
-//! Phones paired with this desktop over iroh (`ide_pair`).
+//! Phones paired with this desktop over iroh or SSH (`ide_pair`).
 //!
 //! A connected phone is a remote development client of this desktop's backend: its
 //! windows (`mobile-<device>-…`) open projects on the shared [`ide_host::Host`], their
@@ -29,7 +29,7 @@ use ide_host::catalogue::TrustClass;
 use ide_host::rpc::{self, BoxFuture, Call, Dispatcher};
 use ide_jsonrpc::Peer;
 use ide_language::LanguageInfo;
-use ide_pair::{DeviceStore, Listener, Session, SessionHandler, scope_for, scope_of};
+use ide_pair::{Device, DeviceStore, Listener, SessionHandler, scope_for, scope_of};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::Value;
@@ -121,13 +121,31 @@ impl Mobile {
                     .map_err(|e| IdeError::internal(e.to_string()))?;
                 let store = DeviceStore::load(&self.devices_file);
                 let serving = app.clone();
-                let handler: SessionHandler = Arc::new(move |session| Box::pin(serve(serving.clone(), session)));
+                let handler: SessionHandler = Arc::new(move |session| {
+                    let scope = scope_for(&session.device.id);
+                    Box::pin(serve(serving.clone(), session.device, scope, session.recv, session.send))
+                });
                 let notifying = app.clone();
                 let on_change = Arc::new(move || {
                     notifying.state::<AppState>().sink.emit(IdeEvent::MobileDevicesChanged);
                 });
                 tracing::info!(id = %endpoint.id(), "accepting paired phones");
-                Ok(Listener::start(endpoint, store, desktop_name(), handler, on_change))
+                let listener = Listener::start(endpoint, store, desktop_name(), handler, on_change);
+                #[cfg(unix)]
+                let listener = {
+                    let mut listener = listener;
+                    let serving = app.clone();
+                    if let Some(dir) = self.key_file.parent()
+                        && let Err(e) = listener.listen_ssh(dir, move |device, scope, stream| {
+                            let (reader, writer) = stream.into_split();
+                            serve(serving.clone(), device, scope, reader, writer)
+                        })
+                    {
+                        tracing::warn!("mobile SSH unavailable: {e}");
+                    }
+                    listener
+                };
+                Ok(listener)
             })
             .await
     }
@@ -151,18 +169,24 @@ fn desktop_name() -> String {
 }
 
 /// Serves one connected phone until it disconnects, then detaches its live views.
-async fn serve(app: AppHandle, session: Session) {
+async fn serve(
+    app: AppHandle,
+    device: Device,
+    scope: String,
+    reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    writer: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
+) {
     let state = app.state::<AppState>();
-    let scope = scope_for(&session.device.id);
     let peer = Arc::new(OnceLock::new());
     state.mobile.peers.lock().insert(scope.clone(), peer.clone());
-    state.mobile.devices.lock().insert(scope.clone(), (session.device.id.clone(), session.device.name.clone()));
+    state.mobile.devices.lock().insert(scope.clone(), (device.id, device.name.clone()));
     let mut dispatcher = Dispatcher::standard();
     let allowing = app.clone();
     dispatcher.add(HOST_ALLOW_COMMAND, TrustClass::Always, move |c| {
         let app = allowing.clone();
         async move { allow_on_host(&app, &c.window, &c.arg::<String>("location")?).await }
     });
+    add_workspace_commands(&mut dispatcher, &app);
     dispatcher.add("languages", TrustClass::Always, |c| async move {
         Ok(c.host.languages.all().iter().map(LanguageInfo::from).collect::<Vec<_>>())
     });
@@ -231,10 +255,9 @@ async fn serve(app: AppHandle, session: Session) {
     let routing = app.clone();
     let routed: Arc<HashSet<&'static str>> = Arc::new(crate::commands::routed().into_iter().collect());
     dispatcher.intercept(Arc::new(move |call, cmd| route(&routing, &routed, call, cmd)));
-    tracing::info!(device = %session.device.name, "phone connected");
-    rpc::serve_scoped(state.host.clone(), dispatcher, peer.clone(), session.recv, session.send, Some(scope.clone()))
-        .await;
-    tracing::info!(device = %session.device.name, "phone disconnected");
+    tracing::info!(device = %device.name, "phone connected");
+    rpc::serve_scoped(state.host.clone(), dispatcher, peer.clone(), reader, writer, Some(scope.clone())).await;
+    tracing::info!(device = %device.name, "phone disconnected");
     {
         let mut peers = state.mobile.peers.lock();
         if peers.get(&scope).is_none_or(|p| !Arc::ptr_eq(p, &peer)) {
@@ -253,6 +276,60 @@ async fn serve(app: AppHandle, session: Session) {
         }
     }
     state.mobile.projects_changed();
+}
+
+fn add_workspace_commands(dispatcher: &mut Dispatcher, app: &AppHandle) {
+    let naming = app.clone();
+    dispatcher.add("mobile_host_names", TrustClass::Always, move |_| {
+        let app = naming.clone();
+        async move {
+            let state = app.state::<AppState>();
+            let ssh: HashMap<_, _> = state
+                .ssh
+                .configs()
+                .into_iter()
+                .map(|c| {
+                    let name = if c.name.trim().is_empty() { c.host } else { c.name };
+                    (c.id, name)
+                })
+                .collect();
+            let iroh: HashMap<_, _> = state.iroh.hosts().into_iter().map(|h| (h.id, h.name)).collect();
+            Ok(serde_json::json!({ "ssh": ssh, "iroh": iroh }))
+        }
+    });
+    #[cfg(unix)]
+    dispatcher.add("host_list_dir", TrustClass::Always, |c| async move {
+        let path: String = c.arg("path")?;
+        let home = dirs::home_dir().ok_or_else(|| IdeError::unavailable("cannot locate the home folder"))?;
+        tokio::task::spawn_blocking(move || ide_host::phones::list_host_dir(&path, &home))
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?
+    });
+    let identifying = app.clone();
+    dispatcher.add("mobile_workspace_identity", TrustClass::Always, move |c| {
+        let app = identifying.clone();
+        async move {
+            let state = app.state::<AppState>();
+            let remote = state.mobile.remote.lock().get(&c.window).map(|r| r.connection.clone());
+            if let Some(remote) = remote {
+                let peer = remote.host_peer().ok_or_else(|| IdeError::unavailable("remote disconnected"))?;
+                let instance = crate::remote_dev::host_instance(&peer).await?;
+                return Ok(serde_json::json!({ "instance": instance, "home": remote.home }));
+            }
+            c.host.project(&c.window)?;
+            let instance = state
+                .mobile
+                .listener
+                .get()
+                .map(|listener| format!("desktop:{}:{}", listener.endpoint().id(), std::process::id()));
+            Ok(serde_json::json!({ "instance": instance, "home": dirs::home_dir() }))
+        }
+    });
+    dispatcher.add("mobile_retain_project", TrustClass::Always, |c| async move {
+        let project = c.host.project(&c.window)?;
+        c.host.retain_project(&project);
+        Ok(())
+    });
 }
 
 /// Exposes the desktop's installed font catalog and user font bytes to a paired phone.

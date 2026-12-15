@@ -21,14 +21,14 @@ use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
 use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::signal::unix::{SignalKind, signal};
 
 /// Keep socket paths well below macOS (104) and Linux (108) `sun_path` limits.
@@ -167,6 +167,52 @@ pub fn connect_or_spawn_host(base: &Path, replace: bool) -> Result<UnixStream, S
     connect_or_spawn(&exe, &paths, &build_str, replace)
 }
 
+/// A phone must never negotiate an upgrade (even an idle daemon of an older build would
+/// retire). Use a separate, phone-only socket and never send a build ID to the main socket.
+pub fn connect_mobile_host(base: &Path, start: bool) -> Result<Option<UnixStream>, String> {
+    let paths = host_paths(base).map_err(|e| e.to_string())?;
+    let _lock = lock(&paths)?;
+    let mobile = || {
+        let Some(mut stream) = connect_socket(&paths.socket.with_extension("m"))? else { return Ok(None) };
+        let mut version = [0; 4];
+        stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).map_err(|e| e.to_string())?;
+        stream.read_exact(&mut version).map_err(|e| e.to_string())?;
+        if u32::from_be_bytes(version) != rpc::PROTOCOL_VERSION {
+            return Err("incompatible mobile backend".to_owned());
+        }
+        stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+        Ok(Some(stream))
+    };
+    if let Some(stream) = mobile()? {
+        return Ok(Some(stream));
+    }
+    if connect_socket(&paths.socket)?.is_some() {
+        return Err("the running backend does not support mobile SSH".to_owned());
+    }
+    if !start {
+        return Ok(None);
+    }
+    remove_stale_socket(&paths.socket).map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (_, build) = current_build_id()?;
+    spawn_daemon(&exe, &paths, &build, mobile).map(Some)
+}
+
+/// Unlike a regular desktop attach, a phone has no authority to replace a listener.
+fn remove_stale_socket(path: &Path) -> io::Result<()> {
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if metadata.file_type().is_socket()
+        && UnixStream::connect(path).is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
+    {
+        return std::fs::remove_file(path);
+    }
+    Err(io::ErrorKind::AddrInUse.into())
+}
+
 /// Prepares the host socket for foreground `--serve` mode, removing any stale socket and refusing
 /// to clobber an already-active same-build daemon.
 pub fn prepare_foreground_socket(base: &Path, replace: bool) -> Result<(PathBuf, BuildId), String> {
@@ -244,12 +290,20 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool)
         Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => stop_daemon(&paths.socket)?,
         Err(e) => return Err(e),
     }
-
     match std::fs::remove_file(&paths.socket) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot remove stale socket {}: {e}", paths.socket.display())),
     }
+    spawn_daemon(exe, paths, build, || existing_daemon(paths, build))
+}
+
+fn spawn_daemon(
+    exe: &Path,
+    paths: &DaemonPaths,
+    build: &str,
+    connect: impl Fn() -> Result<Option<UnixStream>, String>,
+) -> Result<UnixStream, String> {
     let mut log_file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -279,7 +333,7 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool)
 
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     loop {
-        if let Some(stream) = existing_daemon(paths, build)? {
+        if let Some(stream) = connect()? {
             return Ok(stream);
         }
         if let Ok(Some(status)) = child.try_wait() {
@@ -295,6 +349,14 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool)
             return Err(format!("openidea-server daemon did not start: {detail}"));
         }
         std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn connect_socket(socket: &Path) -> Result<Option<UnixStream>, String> {
+    match UnixStream::connect(socket) {
+        Ok(stream) => Ok(Some(stream)),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Ok(None),
+        Err(e) => Err(format!("cannot connect to remote backend at {}: {e}", socket.display())),
     }
 }
 
@@ -316,11 +378,7 @@ fn existing_daemon(paths: &DaemonPaths, build: &str) -> Result<Option<UnixStream
             _ => Err(io::Error::other("unrecognized remote backend response")),
         }
     };
-    let stream = match UnixStream::connect(&paths.socket) {
-        Ok(stream) => stream,
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Ok(None),
-        Err(e) => return Err(format!("cannot connect to remote backend at {}: {e}", paths.socket.display())),
-    };
+    let Some(stream) = connect_socket(&paths.socket)? else { return Ok(None) };
     exchange(stream).map_err(|e| format!("cannot attach to {}: {e}", paths.socket.display()))
 }
 
@@ -493,6 +551,20 @@ pub async fn serve(
         }
     };
 
+    // Owning the primary socket excludes another daemon. A crash can leave its sibling behind.
+    let mobile_path = socket_path.with_extension("m");
+    let bind_mobile = || -> io::Result<_> {
+        remove_stale_socket(&mobile_path)?;
+        let listener = tokio::net::UnixListener::bind(&mobile_path)?;
+        std::fs::set_permissions(&mobile_path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(listener)
+    };
+    let mut mobile = bind_mobile().map_err(|e| tracing::warn!("mobile SSH unavailable: {e}")).ok();
+
+    enum Hello {
+        Desktop(BuildId),
+        Phone(String),
+    }
     host.automations.start(&host);
     let idle_policy = idle_policy();
     let mut check = tokio::time::interval(Duration::from_secs(idle_policy.override_seconds.unwrap_or(5).min(5)));
@@ -521,17 +593,35 @@ pub async fn serve(
                         let mut requested_build = [0; 16];
                         stream.read_exact(&mut requested_build).await.ok()?;
                         stream.writable().await.ok()?;
-                        Some((stream, requested_build))
+                        Some((stream, Hello::Desktop(requested_build)))
+                    };
+                    tokio::time::timeout(HANDSHAKE_TIMEOUT, ready).await.ok().flatten()
+                });
+            }
+            accepted = async { mobile.as_ref()?.accept().await.ok() }, if mobile.is_some() => {
+                let Some((mut stream, _)) = accepted else {
+                    tracing::warn!("mobile SSH socket stopped accepting connections");
+                    mobile = None;
+                    let _ = std::fs::remove_file(&mobile_path);
+                    continue;
+                };
+                handshakes.spawn(async move {
+                    let nonce = *uuid::Uuid::new_v4().as_bytes();
+                    let ready = async {
+                        stream.write_u32(rpc::PROTOCOL_VERSION).await.ok()?;
+                        stream.write_u8(ide_pair::ssh::READY).await.ok()?;
+                        stream.write_all(&nonce).await.ok()?;
+                        Some((stream, Hello::Phone(ide_pair::ssh::scope(nonce))))
                     };
                     tokio::time::timeout(HANDSHAKE_TIMEOUT, ready).await.ok().flatten()
                 });
             }
             ready = handshakes.join_next(), if !handshakes.is_empty() => {
-                let Some(Ok(Some((stream, requested_build)))) = ready else { continue };
+                let Some(Ok(Some((stream, hello)))) = ready else { continue };
                 if shutdown.is_cancelled() {
                     break Ok(());
                 }
-                if requested_build != build {
+                if matches!(&hello, Hello::Desktop(requested_build) if requested_build != &build) {
                     let busy = !clients.is_empty() || has_live_work(&host);
                     if busy {
                         let _ = stream.try_write(&[BUSY]);
@@ -542,13 +632,15 @@ pub async fn serve(
                     }
                     continue;
                 }
-                if !matches!(stream.try_write(&[ATTACHED]), Ok(1)) {
-                    continue;
-                }
+                let kind = match hello {
+                    Hello::Desktop(_) if matches!(stream.try_write(&[ATTACHED]), Ok(1)) => ClientKind::Pending,
+                    Hello::Desktop(_) => continue,
+                    Hello::Phone(scope) => ClientKind::Phone(scope),
+                };
                 let (reader, writer) = stream.into_split();
                 let (peer, generation) = rpc::connect_persistent(
                     host.clone(), dispatcher.clone(), clients.clone(), shutdown.clone(), idle_policy,
-                    ClientKind::Pending, reader, writer,
+                    kind, reader, writer,
                 );
                 tokio::spawn(watch_client(host.clone(), clients.clone(), peer, generation));
                 idle = None;
@@ -581,6 +673,9 @@ pub async fn serve(
         let _ = tokio::time::timeout(HANDSHAKE_TIMEOUT, peer.flush()).await;
     }
     cleanup.await;
+    if mobile.is_some() {
+        let _ = std::fs::remove_file(mobile_path);
+    }
     if let Err(e) = std::fs::remove_file(socket_path) {
         tracing::warn!("cannot remove remote backend socket {}: {e}", socket_path.display());
     }

@@ -29,6 +29,7 @@ import {
 import { t, tx } from "@/platform/i18n";
 import { usePairedHost } from "@/platform/hostCommands";
 import { isMacHost, suspendKeyboardDispatch } from "@/platform/keymap";
+import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { closeProject, provideLeaveProjectGuard, useProject } from "@/platform/project";
 import {
   cancelRemoteConnect,
@@ -610,7 +611,9 @@ export async function confirmLeave(
 ): Promise<boolean> {
   if (!(await closeDocumentWindows())) return false;
   // The phone opens with keepOpen on desktops with an explicit Close Project action.
-  const retained = usePairedHost.getState()?.commands.includes("mobile_close_project");
+  const retained =
+    usePairedHost.getState()?.commands.includes("mobile_close_project") ||
+    useActiveWorkspace.getState().current !== null;
   const local = !saveConfirmed && !isRemoteWindow() && !retained;
   const processes = local && workflowSettings().run.confirmTerminate ? await processNames(deps) : [];
   const agentTasks =

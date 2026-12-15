@@ -3,7 +3,7 @@ import { commandSession, hostSupports } from "@/platform/hostCommands";
 import type { InvokeRoute } from "@/platform/tauriCore";
 import * as systemFonts from "@/platform/systemFonts";
 import { bundledFonts, useSystemFontStore } from "@/platform/systemFonts";
-import { closeOnDesktop, phoneDisconnect, phoneServes, routeToDesktop } from "./route";
+import { closeOnDesktop, phoneDisconnect, phoneServes, releaseChannels, routeToDesktop } from "./route";
 
 const backend = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -23,6 +23,8 @@ vi.mock("@/platform/tauriCore", async (original) => ({
 }));
 function connect(retained = true) {
   routeToDesktop({
+    transport: "iroh",
+    connection: 1,
     id: "test",
     desktop: "test",
     host: false,
@@ -97,6 +99,8 @@ it("discards a queued search when its project closes", async () => {
 
 it.each([true, false])("only requests retention on desktops supporting explicit close (%s)", async (supported) => {
   routeToDesktop({
+    transport: "iroh",
+    connection: 2,
     id: "test",
     desktop: "test",
     host: false,
@@ -174,7 +178,7 @@ it("drops queued work on disconnect and routes only after a new connection", asy
   expect(phoneServes("open_project")).toBe(false);
   await expect(discovery).rejects.toMatchObject({ kind: "cancelled" });
   await expect(route("open_project")).rejects.toMatchObject({ kind: "unavailable" });
-  expect(backend.invoke).toHaveBeenCalledExactlyOnceWith("phone_disconnect");
+  expect(backend.invoke).toHaveBeenCalledExactlyOnceWith("phone_disconnect", { connection: 1 });
   await expect(connect()("open_project")).resolves.toEqual([]);
 });
 
@@ -194,8 +198,37 @@ it("rejects a late response even after reconnecting to the same machine", async 
   expect(backend.invoke).toHaveBeenCalledTimes(2);
 });
 
+it("unsubscribes a parked conversation after registration without detaching its reopened view or Inbox", async () => {
+  const first = {
+    id: "one",
+    desktop: "Studio",
+    transport: "ssh" as const,
+    connection: 1,
+    view: 8,
+    host: true,
+    os: "linux",
+    home: "/home/dev",
+    commands: ["agent_subscribe", "agent_unsubscribe"],
+  };
+  routeToDesktop(first);
+  let finish!: (value: string) => void;
+  backend.invoke.mockReturnValueOnce(new Promise<string>((resolve) => (finish = resolve)));
+  const old = backend.install.mock.lastCall![0]("agent_subscribe", { subscriber: "main" });
+  await releaseChannels(first, false);
+  routeToDesktop({ ...first });
+  await backend.install.mock.lastCall![0]("agent_subscribe", { subscriber: "main" });
+  expect(backend.invoke).toHaveBeenCalledTimes(3);
+  finish("[]");
+  await expect(old).rejects.toMatchObject({ kind: "cancelled" });
+  const calls = backend.invoke.mock.calls.filter(([cmd]) => cmd === "remote_invoke").map(([, data]) => data);
+  expect(calls[2]).toMatchObject({ cmd: "agent_unsubscribe", connection: 1, view: 8, args: calls[0].args });
+  expect(calls[2].args).not.toBe(calls[1].args);
+});
+
 it("enables remote user fonts only when served and resets system fonts on desktop switch", async () => {
   routeToDesktop({
+    transport: "iroh",
+    connection: 10,
     id: "desktop-a",
     desktop: "Mac",
     host: false,
@@ -215,6 +248,8 @@ it("enables remote user fonts only when served and resets system fonts on deskto
   await phoneDisconnect();
   expect(backend.setRemoteUserFonts).toHaveBeenLastCalledWith(false);
   routeToDesktop({
+    transport: "iroh",
+    connection: 11,
     id: "desktop-a",
     desktop: "Mac",
     host: false,
@@ -226,6 +261,8 @@ it("enables remote user fonts only when served and resets system fonts on deskto
 
   // Switching to another desktop or host without user_font_data disables it and resets the catalog.
   routeToDesktop({
+    transport: "iroh",
+    connection: 12,
     id: "host-b",
     desktop: "Linux",
     host: true,
@@ -239,6 +276,8 @@ it("enables remote user fonts only when served and resets system fonts on deskto
 
 it("loads the next desktop's catalog without restarting the phone workbench", () => {
   const session = {
+    transport: "iroh" as const,
+    connection: 14,
     id: "first",
     desktop: "Mac",
     host: false,

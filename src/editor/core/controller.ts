@@ -2765,14 +2765,18 @@ export class EditorController implements SlotHost {
     return tab?.input ?? null;
   }
 
-  onActiveInputChange(fn: (input: EditorInput | null) => void, options?: { includeReselect?: boolean }): () => void {
+  onActiveInputChange(
+    fn: (input: EditorInput | null, source?: "restore") => void,
+    options?: { includeReselect?: boolean },
+  ): () => void {
     if (options?.includeReselect) this.reselectListeners.add(fn);
     let prev = this.activeInput()?.key;
     const unsubscribe = useTabs.subscribe(() => {
       const input = this.activeInput();
       if (input?.key === prev) return;
       prev = input?.key;
-      fn(input);
+      if (this.restoring) fn(input, "restore");
+      else fn(input);
     });
     return () => {
       unsubscribe();

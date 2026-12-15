@@ -8,7 +8,17 @@ import { basename, useProject } from "@/platform/project";
 import { Button, copyText, fileIconName, Icon, IconButton, T } from "@/ui";
 import { notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
-import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import {
+  memo,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from "react";
+import { PhoneSession } from "../phoneTasks";
 import { AgentReply, MessageActions, ReplyActions } from "../AgentReply";
 import { CliSignInDialog } from "@/workbench/CliSignInDialog";
 import { Composer } from "../Composer";
@@ -177,6 +187,7 @@ function EntryView({
   onOpenSubagent,
   onDiagramDrawn,
 }: EntryProps) {
+  const phone = useContext(PhoneSession);
   switch (entry.type) {
     case "user":
       return <UserMessage task={task} entry={entry} turn={turn} turnCount={turnCount} />;
@@ -250,7 +261,7 @@ function EntryView({
       // An open AskUserQuestion is the card itself, scrolling with the conversation; answered,
       // the record stays. Permission forms and plain approvals wait above the composer.
       if (entry.chosen) return <PermissionLine task={task} entry={entry} onDiagramDrawn={onDiagramDrawn} />;
-      if (!entry.questions?.length) return null;
+      if (phone || !entry.questions?.length) return null;
       return (
         <QuestionForm
           key={entry.id}
@@ -263,6 +274,7 @@ function EntryView({
       );
     case "question":
       if (entry.chosen) return <QuestionRecord task={task} entry={entry} onDiagramDrawn={onDiagramDrawn} />;
+      if (phone) return null;
       return (
         <div className={clsx(styles.permissionLine, styles.permissionAsking)}>
           <Icon name="warning" size={14} />

@@ -1,10 +1,14 @@
 # OpenIDEA Mobile
 
-The phone runs the shared workbench against the paired desktop's backend. A project open on both is one project: the phone and the desktop show the same unsaved edits, agent conversations and terminals.
+The phone runs the shared workbench against a running desktop or a standalone `openidea-server`. Files, agent processes and terminals stay on the chosen machine. No OpenIDEA account is required. See [Connect from a phone](../docs/en/guide/remote/mobile.mdx) ([中文](../docs/zh/guide/remote/mobile.mdx)) for setup, switching, the agent Inbox and revocation.
 
-To pair directly with a remote host instead, open its SSH or P2P project on the desktop. Click the host in the status bar, choose **Pair Mobile Device with ‹host›…**, then scan the QR code or paste the pairing code on the phone. The host appears under **Direct Connections**. No desktop pairing is required, and the desktop can be off while `openidea-server` is running. Use the same host menu to revoke a phone's access. The settings menu's **Pair Mobile Device…** always pairs with the desktop.
+**Add Connection** offers P2P (iroh) or SSH for a desktop or server. An SSH server connection requires a compatible `openidea-server --mobile-stdio` on the account's `PATH`. A desktop SSH connection instead uses Unix socket forwarding and requires a **Pair Mobile Device…** code from the running desktop. A QR code authorizes OpenIDEA pairing; it doesn't install an SSH key. **Share Public Key** exports only the public half of the phone's key (iOS Keychain or Android Keystore).
 
-Under **Direct Connections**, tap **Allow** next to an SSH host from the desktop’s recent projects. The paired desktop must be online for this step. It reuses an open connection or starts `openidea-server` over SSH in the background without opening a project window. The phone then connects directly and can reconnect while the desktop is off. If the host restarts, start the server again by opening a remote project from the desktop.
+To pair directly with a remote host, open its SSH or P2P project on the desktop. Click the host in the status bar, choose **Pair Mobile Device with ‹host›…**, then scan the QR code or paste the pairing code on the phone. The host appears under **Direct Connections**. No desktop pairing is required, and the desktop can be off while `openidea-server` is running. Use the same host menu to revoke a phone's access. The settings menu's **Pair Mobile Device…** always pairs with the desktop.
+
+**Through a Desktop** keeps both hops explicit and the computer's keys on the computer. **Connect without** that computer requests a separate direct P2P grant for the phone. Keep the server running to reconnect independently.
+
+Cold launch loads cached workspaces, not network connections. Each opened project has a scoped backend window. Switching parks the previous window and releases its foreground streams while a separate subscription follows agent decisions. The Inbox uses compact task and request metadata on current hosts, with the original agent APIs for older hosts. It does not provide push delivery while the OS suspends the app.
 
 ## Android
 

@@ -1,0 +1,59 @@
+---
+title: "Connect from a phone"
+description: "Join a desktop, connect directly to a server, switch projects and review agent requests on iOS or Android."
+---
+
+OpenIDEA Mobile is a client for your machines. Files, terminals and agents run there, not on your phone. You don't need an OpenIDEA account.
+
+## Choose where the work runs
+
+In **Add Connection**, choose the destination before the connection method.
+
+| Destination           | When to use it                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| **Join a Desktop**    | Continue in a running OpenIDEA session. Keep the desktop app open.                                                                   |
+| **Remote Server**     | Go straight to `openidea-server` on a VM or devbox. No desktop is needed.                                                            |
+| **Through a Desktop** | Choose a paired computer, one of its SSH or P2P remotes, then **Show Projects**. The computer must stay online. Its keys stay there. |
+
+For the third option, first open the remote project on the computer. To connect independently later, choose **Connect without** that computer in the project's actions. This asks the desktop to authorize the phone for a separate P2P connection to the server. It doesn't copy SSH credentials.
+
+## Pair over P2P (iroh)
+
+- **Desktop:** In OpenIDEA on the computer, choose **Tools › Pair Mobile Device…**.
+- **Server:** If the desktop has an SSH or P2P project open, click its host in the status bar and choose **Pair Mobile Device with ‹host›…**. This pairs the phone directly with the host, not the desktop. You can also start `openidea-server --serve` and leave it running. In a second terminal on the same machine, run `openidea-server pair` as the same user. Start the server again after a reboot.
+
+Scan the QR code or paste the one-time code into **Pairing code**. Review the destination before tapping **Pair**. If the code expires, request a new one. Treat the code as private: pairing grants access to projects, terminals and agents.
+
+[P2P](/en/guide/remote/p2p) is encrypted end to end. **Direct** and **Relay** describe how iroh reaches the endpoint. A network relay is different from **via** a desktop, which names a computer that must stay online.
+
+## Connect over SSH
+
+1. Choose **SSH**, enter the host, port and user, and choose a phone key. Use **Share Public Key** to authorize its public key for the intended SSH account. The private key stays on the device, in iOS Keychain or Android Keystore. Scanning an OpenIDEA code doesn't authorize an SSH login.
+2. For a **desktop**, also scan or paste the running app's pairing code. This requires a compatible macOS or Linux desktop and SSH Unix socket forwarding. Shell access alone doesn't authorize joining the app. For a **server**, the SSH account needs a compatible `openidea-server` on its `PATH` on Linux or macOS. Nothing is installed automatically.
+3. Tap **Verify Host Key**. Compare the SHA256 fingerprint with the host owner or a trusted console. Only if it matches, tap **Trust and Join** or **Trust and Connect**. A changed fingerprint stops the connection. Verify the change independently before replacing the saved connection.
+
+If a compatible server is stopped, **Start Server and Connect** starts it for this user only after confirmation. This doesn't install a startup service. If SSH isn't available, use **P2P** instead.
+
+## Open and switch projects
+
+On a new server, tap **Open Folder**, browse to a directory, and tap **Open Folder** again. A project can open in Restricted Mode. Only trust a project if you trust its contents.
+
+**Workspaces** shows saved projects across hosts. Search by project, host or path, or pin a frequent checkout. **Resume** connects to the last workspace in one tap. Launching the app doesn't automatically connect to saved machines. **Hosts** shows routes, connection status and when saved information was last updated. Changing a display name affects only this phone.
+
+Tap the project name in the workbench, then the next project. Cancelling or choosing **Keep Working** after a failed switch leaves the first project open. **Previous Project** takes you back. Two routes are grouped only after the backend and project root match. **Close Project** is different from switching: on a desktop it can close the project on the computer too.
+
+## Review agent requests
+
+Open **Agents** for this project's tasks. Tap the conversation title to switch tasks without sending the draft or stopping the current turn. A separate worktree keeps a new task's edits out of the shared checkout.
+
+**Inbox** follows projects opened on this phone. The badge counts unanswered questions and approvals, not completed turns. Open a request to check the task, execution host, branch and folder, especially for a team member. The phone checks the live request before replying. If confirmation is missing, use **Check Status** rather than sending again.
+
+Use **Inbox › Notification Settings** for quiet hours, snooze and host or project exceptions. **Mute Banners** silences one task without removing its requests. Banners are in-app only. When a host is disconnected or the OS suspends the app, saved information may be stale. Reopen the project to reconcile it.
+
+## Remove access
+
+**Hosts › Host details › Forget on This Phone…** removes the local connection after confirmation, even offline. It doesn't delete host files. A connected direct P2P server can also be asked to revoke access. If revocation isn't confirmed, or the phone is lost:
+
+- On the desktop, remove the phone in **Settings › Tools › Mobile Pairing**.
+- On a server, use **Revoke Access** in the same remote host pairing dialog, or run `openidea-server devices list`, then `openidea-server devices revoke <id>`.
+- For SSH, also remove the authorized public key from the SSH account. Check whether other connections use that key first.

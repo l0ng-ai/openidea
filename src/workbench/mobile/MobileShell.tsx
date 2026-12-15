@@ -6,6 +6,7 @@
  */
 import {
   useCallback,
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -15,7 +16,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import clsx from "clsx";
-import { PhoneRecoveryBanner } from "@/phone/PhoneRecoveryBanner";
 import { T } from "@/ui/T";
 import { Icon } from "@/ui";
 import { backFromPopup, isPopupOpen, topPopupElement } from "@/ui/popupState";
@@ -35,6 +35,7 @@ import {
   GIT_VIEWS,
   installMobileShellFollow,
   PAGE_OF_TOOL_WINDOW,
+  PhoneControls,
   popEditor,
   setMobilePage,
   toolWindowOfPage,
@@ -225,6 +226,7 @@ function openDestination(slot: TabSlot) {
 }
 
 function MorePage({ destinations }: { destinations: Destination[] }) {
+  const phone = useContext(PhoneControls);
   const tabs = useMobileTabs((s) => s.tabs);
   const editing = useMobileTabs((s) => s.editing);
   const [full, setFull] = useState(false);
@@ -247,6 +249,16 @@ function MorePage({ destinations }: { destinations: Destination[] }) {
         </div>
       )}
       <div className={styles.grid}>
+        {phone && !editing && (
+          <button type="button" className={styles.tile} onClick={() => void executeAction("file.settings")}>
+            <span className={styles.tileIcon}>
+              <Icon name="settings" size={22} />
+            </span>
+            <span className={styles.tileLabel}>
+              <T>Settings</T>
+            </span>
+          </button>
+        )}
         {shown.map((d) => {
           const pinned = tabs.includes(d.slot);
           return (
@@ -313,6 +325,8 @@ function GitSwitcher({ windows, view }: { windows: Map<string, ToolWindowContrib
 }
 
 export function MobileShell() {
+  const phone = useContext(PhoneControls);
+  const banners = useContributions((s) => s.workbenchBanners);
   const { page, gitView, returnTo } = useMobileShell();
   const windows = useContributions((s) => s.toolWindows);
   const branchWidget = useContributions((s) => s.titleItems.get("vcs.branch"));
@@ -378,6 +392,7 @@ export function MobileShell() {
   const back = nav?.back ?? (returnTo ? popEditor : offBar ? goToMore : undefined);
   // Android's Back and iOS's swipe from the left edge: the top popup, then editing the bar, then the page.
   const goBack = useEffectEvent((): boolean => {
+    if (phone?.covered) return false;
     if (backFromPopup()) return true;
     if (editing) {
       setEditingTabs(false);
@@ -387,7 +402,7 @@ export function MobileShell() {
     back();
     return true;
   });
-  const canGoBack = useEffectEvent(() => isPopupOpen() || (!editing && !!back));
+  const canGoBack = useEffectEvent(() => !phone?.covered && (isPopupOpen() || (!editing && !!back)));
   useEffect(() => {
     const onAndroidBack = (event: Event) => {
       if (goBack()) event.preventDefault();
@@ -443,7 +458,7 @@ export function MobileShell() {
   }, []);
 
   return (
-    <div className={clsx(styles.shell, nav && styles.detail)} data-mobile-shell="">
+    <div className={clsx(styles.shell, nav && styles.detail, phone && styles.paired)} data-mobile-shell="">
       {nav ? (
         // A tool window at a sub-page: the top bar is its navigation bar.
         <header className={clsx(styles.appBar, styles.navBar)}>
@@ -454,7 +469,10 @@ export function MobileShell() {
             <span className={styles.navTitleText}>{nav.title}</span>
             {nav.detail && <span className={styles.navDetail}>{nav.detail}</span>}
           </div>
-          <div className={styles.navActions}>{nav.actions}</div>
+          <div className={styles.navActions}>
+            {current === "agents" && phone?.project}
+            {nav.actions}
+          </div>
         </header>
       ) : (
         <header className={styles.appBar}>
@@ -464,7 +482,7 @@ export function MobileShell() {
             </button>
           ) : null}
           <div ref={setSwitchers} className={styles.switchers}>
-            <ProjectButton />
+            {phone?.project ?? <ProjectButton />}
             {branchWidget ? <TitleItem item={branchWidget} /> : <VcsFallback />}
           </div>
           <button
@@ -475,17 +493,20 @@ export function MobileShell() {
           >
             <Icon name="search" size={20} />
           </button>
-          <button
-            type="button"
-            className={styles.iconButton}
-            aria-label={tx("Settings")}
-            onClick={() => void executeAction("file.settings")}
-          >
-            <Icon name="settings" size={20} />
-          </button>
+          {phone?.inbox ?? (
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label={tx("Settings")}
+              onClick={() => void executeAction("file.settings")}
+            >
+              <Icon name="settings" size={20} />
+            </button>
+          )}
         </header>
       )}
-      {import.meta.env.VITE_OPENIDEA_PHONE && <PhoneRecoveryBanner />}
+      {phone && [...banners.values()].map(({ id, component: Banner }) => <Banner key={id} />)}
+      {phone?.notices}
       {page === "git" && <GitSwitcher windows={windows} view={gitView} />}
       <ToolWindowAsPage.Provider value={true}>
         <main className={styles.pages}>
