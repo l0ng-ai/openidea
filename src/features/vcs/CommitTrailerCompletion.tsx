@@ -43,7 +43,7 @@ function gitRootsOf(): Array<string | null> {
   return [null];
 }
 
-function makeCaretAnchor(
+export function makeCaretAnchor(
   field: RefObject<TextFieldHandle | null>,
   pos: number,
   fallback: RefObject<HTMLDivElement | null>,

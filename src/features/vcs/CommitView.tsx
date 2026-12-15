@@ -30,6 +30,7 @@ import clsx from "clsx";
 import { useFormFactor } from "@/platform/formFactor";
 import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
+import { useCommitFilePathCompletion } from "./CommitFilePathCompletion";
 import { useCommitTrailerCompletion } from "./CommitTrailerCompletion";
 import {
   reformatActiveCommitMessage,
@@ -1796,6 +1797,17 @@ export function CommitMessageField({
       runner.clearEmptyError();
     },
   });
+  const fileCompletion = useCommitFilePathCompletion({
+    enabled: true,
+    message,
+    paths: useIncludedFiles().map((f) => f.relPath),
+    field,
+    fieldAnchor,
+    onApplied: (nextMessage) => {
+      useCommit.setState({ message: nextMessage });
+      runner.clearEmptyError();
+    },
+  });
 
   return (
     <>
@@ -1880,13 +1892,14 @@ export function CommitMessageField({
         value={message}
         placeholder={tx("Commit Message")}
         ariaLabel={tx("Commit message")}
-        ariaControls={trailerCompletion.listboxId}
-        ariaActiveDescendant={trailerCompletion.activeOptionId}
+        ariaControls={fileCompletion.listboxId ?? trailerCompletion.listboxId}
+        ariaActiveDescendant={fileCompletion.activeOptionId ?? trailerCompletion.activeOptionId}
         spellCheck
         autoFocus={!focusOnRequest || messageFocus || false}
         onFocus={() => setCommitMessageFocus(getFieldView, true)}
         onBlur={() => {
           trailerCompletion.onBlur();
+          fileCompletion.onBlur();
           setCommitMessageFocus(getFieldView, false);
           if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
         }}
@@ -1906,9 +1919,15 @@ export function CommitMessageField({
               annotations: fieldEcho.of(true),
             });
           trailerCompletion.onChange(wrapped?.text ?? text, view);
+          fileCompletion.onChange(wrapped?.text ?? text, view);
         }}
-        onSelectionChange={trailerCompletion.onSelectionChange}
-        onKeyDownFirst={trailerCompletion.onKeyDownFirst}
+        onSelectionChange={(head, view) => {
+          trailerCompletion.onSelectionChange(head, view);
+          fileCompletion.onSelectionChange(head, view);
+        }}
+        onKeyDownFirst={(event, view) =>
+          trailerCompletion.onKeyDownFirst(event, view) || fileCompletion.onKeyDownFirst(event, view)
+        }
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -1919,6 +1938,7 @@ export function CommitMessageField({
         }}
       />
       {trailerCompletion.popup}
+      {fileCompletion.popup}
       {emptyError && (
         <div className={clsx(styles.inspections, styles.inspectionError)} role="alert">
           <T>Specify commit message</T>
