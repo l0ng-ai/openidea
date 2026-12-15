@@ -590,7 +590,7 @@ impl ProcessManager {
             let mut command = Command::new(&inv.program);
             command.current_dir(&cwd).envs(&env.vars);
             if let Some((program, expanded)) = ide_core::process::resolve_mise_shim(&command, None) {
-                inv.program = program;
+                inv.program = program.prepend_to(&mut inv.args);
                 for (key, value) in expanded {
                     env.vars.retain(|k, _| !k.eq_ignore_ascii_case(&key));
                     env.vars.insert(key, value);
