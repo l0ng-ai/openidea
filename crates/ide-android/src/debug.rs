@@ -645,14 +645,23 @@ esac"#;
             );
             let cancel = CancellationToken::new();
             let c = cancel.clone();
+            // Stop once the app was started and Debug waits for it: a Stop before that leaves no
+            // app of this run to stop.
+            let log = f.dir.path().join("log");
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(500));
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while Instant::now() < deadline
+                    && !std::fs::read_to_string(&log).unwrap_or_default().lines().any(|l| l.contains(" jdwp"))
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                std::thread::sleep(Duration::from_millis(200));
                 c.cancel();
             });
             let started = Instant::now();
             let e = f.start(Some(".MainActivity"), None, &cancel).unwrap_err();
             assert_eq!(e.kind, ide_core::error::ErrorKind::Cancelled);
-            assert!(started.elapsed() < Duration::from_secs(10), "not the 30 s of adb jdwp: {:?}", started.elapsed());
+            assert!(started.elapsed() < Duration::from_secs(20), "not the 30 s of adb jdwp: {:?}", started.elapsed());
             assert!(f.calls().contains(&format!("-s {SERIAL} shell am force-stop {APP}")));
         }
 
