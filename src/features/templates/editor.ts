@@ -608,7 +608,7 @@ function postfixAt(state: EditorState, pos: number): { target: PostfixTarget; te
   const settings = usePostfixSettings.getState();
   if (!settings.enabled || state.selection.ranges.length > 1) return null;
   const { language } = state.facet(templateDoc);
-  const templates = postfixTemplatesFor(language, new Set(settings.disabled));
+  const templates = postfixTemplatesFor(language, new Set(settings.disabled), settings.custom);
   if (!templates.length || inCommentOrString(state, pos)) return null;
   const target = findPostfixTarget(state, pos, language);
   if (!target) return null;

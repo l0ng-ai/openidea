@@ -153,6 +153,22 @@
     var(--background-image-position, center);
   background-attachment: scroll, scroll, fixed;
 }
+:global(:root[data-glass]) .framed {
+  background:
+    radial-gradient(
+      600px 300px at var(--project-gradient-x, 0) 0,
+      color-mix(in srgb, var(--project-color, transparent) var(--project-gradient-strength, 22%), transparent),
+      transparent
+    ),
+    linear-gradient(var(--background-image-tint), var(--background-image-tint)), var(--background-image, none),
+    var(--bg-frame);
+  --background-image-surface: var(--glass-frame-tint);
+  --background-image-tint: var(--glass-frame-tint);
+  background-size: auto, auto, var(--background-image-size, cover), auto;
+  background-repeat: no-repeat, no-repeat, var(--background-image-repeat, no-repeat), no-repeat;
+  background-position: center, center, var(--background-image-position, center), center;
+  background-attachment: scroll, scroll, fixed, scroll;
+}
 
 /* LightEdit: the editor as the only island, inset like the project frame's. */
 .lightEditFrame {

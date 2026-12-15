@@ -18,7 +18,16 @@ import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
 import { NOTIFICATION_GROUPS } from "@/workbench/notificationStore";
-import { ColorSwatches, FormGroup, NumberInput, Row, SearchLabel, Select, Toggle } from "../components/Form";
+import {
+  ColorSwatches,
+  FormGroup,
+  NumberInput,
+  Row,
+  SearchLabel,
+  Select,
+  SettingToggle,
+  Toggle,
+} from "../components/Form";
 import { useLabelMatch, useSearchQuery, useSetting } from "../components/context";
 import {
   IDLE_LIMITS,
@@ -56,6 +65,7 @@ import {
 } from "@/workbench/theme";
 import { themePreview } from "@/workbench/quickSwitch";
 import { selectPage } from "../model/staging";
+import type { GlassSettingsValid } from "../model/behaviorSchema";
 
 const BUILTIN_THEME_LABELS = BUILTIN_THEMES.map((t) => t.label);
 
@@ -431,6 +441,19 @@ function ProjectWindowToggles() {
   );
 }
 
+/** Only macOS returns the last window to Welcome; on Windows and Linux closing it exits the app. */
+function CloseWithoutWelcomeOption() {
+  const mac = usePlatform((s) => s.os === "macos");
+  if (!mac) return null;
+  return (
+    <SettingToggle
+      k="general.closeWithoutWelcome"
+      label="Close the window instead of showing the Welcome screen"
+      hint="When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock."
+    />
+  );
+}
+
 function UiOptionsGrid() {
   const supportsMnemonics = usePlatform((s) => s.os === "windows" || s.os === "linux");
   return (
@@ -650,6 +673,56 @@ function BackgroundImageRows() {
             aria-label="Apply to"
           />
         </Row>
+      </Indented>
+      <GlassRows disabled={off} />
+    </>
+  );
+}
+
+/** Appearance › Background Image › Glass: translucent, blurred surfaces over the image. */
+function GlassRows({ disabled }: { disabled: boolean }) {
+  const [glass, setGlass] = useSetting<GlassSettingsValid>("appearance.glass");
+  const set = (patch: Partial<GlassSettingsValid>) => setGlass({ ...glass, ...patch });
+  const off = disabled || !glass.enabled;
+  const percent = (label: string, value: number, min: number, max: number, apply: (v: number) => void) => (
+    <Row label={label}>
+      <NumberInput
+        value={value}
+        min={min}
+        max={max}
+        integer
+        unit="%"
+        disabled={off}
+        aria-label={label}
+        onChange={apply}
+      />
+    </Row>
+  );
+  return (
+    <>
+      <Toggle
+        label="Glass surfaces"
+        hint="Tool windows, the editor, menus and dialogs let the image show through, blurred"
+        checked={glass.enabled}
+        disabled={disabled}
+        onChange={(enabled) => set({ enabled })}
+      />
+      <Indented>
+        {percent("Surface opacity", glass.uiSolidity, 0, 100, (uiSolidity) => set({ uiSolidity }))}
+        {percent("Popup opacity", glass.popupSolidity, 0, 100, (popupSolidity) => set({ popupSolidity }))}
+        <Row label="Blur">
+          <NumberInput
+            value={glass.blur}
+            min={0}
+            max={40}
+            integer
+            unit="px"
+            disabled={off}
+            aria-label="Blur"
+            onChange={(blur) => set({ blur })}
+          />
+        </Row>
+        {percent("Saturation", glass.saturation, 100, 300, (saturation) => set({ saturation }))}
       </Indented>
     </>
   );
@@ -1082,7 +1155,19 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
           {
             kind: "custom",
             label: "Image",
-            keywords: ["Background image", "wallpaper", "Opacity", "Fill", "Anchor", "Scale", "Tile"],
+            keywords: [
+              "Background image",
+              "wallpaper",
+              "Opacity",
+              "Fill",
+              "Anchor",
+              "Scale",
+              "Tile",
+              "Glass surfaces",
+              "translucent",
+              "blur",
+              "Saturation",
+            ],
             component: BackgroundImageRows,
           },
         ],
@@ -1309,10 +1394,9 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
         title: "Exit",
         options: [
           {
-            kind: "toggle",
-            key: "general.closeWithoutWelcome",
+            kind: "custom",
             label: "Close the window instead of showing the Welcome screen",
-            hint: "When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock.",
+            component: CloseWithoutWelcomeOption,
           },
           {
             kind: "toggle",

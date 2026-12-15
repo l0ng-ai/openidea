@@ -8,10 +8,11 @@
  */
 import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
-import { whenSynced } from "@/editor/api";
+import { isLibrarySource, onLibraryRootsChanged, whenSynced } from "@/editor/api";
 import { call, commands, isCancelled, isTauri, nextRequestId, type RequestId } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 import {
   inspectionOption,
   inspectionProfile,
@@ -182,15 +183,14 @@ async function changeTo(view: EditorView, typo: PlacedTypo) {
 
 /**
  * Typo quick fixes at the caret (⌥↵), or none. Dictionary saves write
- * settings, so they are offered in read-only documents too (library sources,
- * stubs); only the in-place correction needs a writable file.
+ * settings, so they are offered in read-only project files too.
  */
 export function spellingIntentions(view: EditorView): ListPopupItem[] {
   const doc = docOf(view);
   const sel = view.state.selection.main;
   if (!doc || !sel.empty || !spellingEnabled()) return [];
   const typo = typoAt(view.state, sel.head);
-  if (!typo) return [];
+  if (!typo || isLibrarySource(doc)) return [];
   const hasProject = !!useProject.getState().project;
   const dictionaries = hasProject ? customDictionaries() : [];
   // The submenu offers each available dictionary and the inspection controls.
@@ -269,7 +269,7 @@ export function spellingExtension(): Extension {
     const run = async () => {
       const mine = ++seq;
       cancel();
-      if (!spellingEnabled()) {
+      if (!spellingEnabled() || isLibrarySource(doc)) {
         clear();
         return;
       }
@@ -305,15 +305,25 @@ export function spellingExtension(): Extension {
       timer = setTimeout(() => void run(), delay);
     };
     schedule(200);
-    const config = (s: Settings | null) => JSON.stringify([spellingOf(s), spellingEnabled(), spellScope()]);
-    let lastConfig = config(useProject.getState().settings);
-    const offSettings = useProject.subscribe((s, prev) => {
-      if (s.settings === prev.settings && s.project === prev.project) return;
-      const next = config(s.settings);
+    // Project and SDK roots can arrive after the editor, even during a check.
+    const config = () =>
+      isLibrarySource(doc) || !spellingEnabled()
+        ? null
+        : JSON.stringify([spellingOf(useProject.getState().settings), spellScope()]);
+    let lastConfig = config();
+    const refresh = () => {
+      const next = config();
       if (next === lastConfig) return;
       lastConfig = next;
+      seq++;
+      cancel();
       schedule(0);
+    };
+    const offSettings = useProject.subscribe((s, prev) => {
+      if (s.settings !== prev.settings || s.project !== prev.project) refresh();
     });
+    const offRoots = useProjectRoots.subscribe(refresh);
+    const offLibraries = onLibraryRootsChanged(refresh);
     return {
       update: (u) => {
         if (u.docChanged || u.transactions.some((tr) => tr.effects.some((e) => e.is(dictionariesChanged)))) schedule();
@@ -321,6 +331,8 @@ export function spellingExtension(): Extension {
       destroy: () => {
         clearTimeout(timer);
         offSettings();
+        offRoots();
+        offLibraries();
         seq++;
         cancel();
         setFileDiagnostics(doc.path, SPELLING_PRODUCER, []);

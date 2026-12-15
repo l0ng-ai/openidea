@@ -42,6 +42,8 @@ Postfix templates are available for JavaScript / TypeScript, Rust, Python, Go, J
 
 Enable or disable postfix completion, individual templates, `Tab` expansion and whether postfix templates appear in the completion list in **Settings › Editor › General › Postfix Completion**.
 
+To add your own, select a language there and click **+**: give the key, a description and the template text, where `$EXPR$` is the expression before the dot and `$END$` the caret. Other variables (`$NAME$`) become fields to fill in; give one an expression such as `suggestVariableName()` to fill it in for you. For example, the Java template `new` with the text `$EXPR$ $NAME$ = new $EXPR$();$END$` and `suggestVariableName()` for `NAME` turns `Customer.new` into `Customer customer = new Customer();`. A template of yours with the key of a built-in one is used instead of it.
+
 ## Emmet
 
 In HTML, Vue, Svelte, JSX and TSX files, and in CSS, SCSS, Less and Sass, `⇥` / `Tab` expands Emmet abbreviations, for example `ul>li*3` or `m10`. In markup files, the editor context menu also has **Update Tag with Emmet**, which rewrites the tag at the caret from an abbreviation.

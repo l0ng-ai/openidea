@@ -5,6 +5,7 @@
 //! Regular agent nouns of known words (`checkpointer`) pass everywhere; in
 //! identifiers so do closed compounds of known words (`codebase`).
 
+mod generated;
 mod words;
 
 use ide_core::{Pos, Range};
@@ -16,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
+pub use generated::generated_header;
 pub use words::{MIN_WORD_CHARS, WordSpan, words};
 
 /// Where a region's words come from; strings understand escapes, comments and
@@ -100,6 +102,9 @@ impl SpellScope {
 
 /// At most this many typos are reported per text.
 pub const MAX_TYPOS: usize = 2000;
+
+/// Grazie's limit applies to a word after splitting an identifier.
+const MAX_WORD_CHARS: usize = 32;
 
 /// The en_GB entries en_US lacks (`colour`, `behaviour`, `normalise`) and the
 /// -ize verbs it lists only as `-ization` / `-ized` (`parallelize`), in the
@@ -289,6 +294,9 @@ impl Speller {
     /// (`checkpointer`, `serializers`) and `-ed` / `-ing` / `-able` forms of
     /// programming terms (`stringified`) pass too.
     pub fn is_correct(&self, word: &str) -> bool {
+        if word.chars().nth(MAX_WORD_CHARS).is_some() {
+            return true;
+        }
         let lower = word.to_lowercase();
         if let Some(base) = word.strip_suffix("'s") {
             return self.user_word(&lower) || self.is_correct(base);
@@ -388,6 +396,9 @@ impl Speller {
     /// Replacements for `word`, best first, in the word's case style: from the
     /// English dictionary and the custom Hunspell dictionaries, the closest first.
     pub fn suggest(&self, word: &str, limit: usize) -> Vec<String> {
+        if word.chars().nth(MAX_WORD_CHARS).is_some() {
+            return Vec::new();
+        }
         let hunspell = self.custom.iter().filter_map(|d| match d.as_ref() {
             CustomDictionary::Hunspell(dict) => Some(dict.as_ref()),
             CustomDictionary::Words(_) => None,
@@ -572,6 +583,16 @@ mod tests {
     }
 
     #[test]
+    fn long_opaque_tokens_do_not_hide_neighboring_mistakes() {
+        let s = Speller::default();
+        let token = "z".repeat(MAX_WORD_CHARS + 1);
+        let text = format!("{token}Mesage");
+        let typos = s.check(&text, &whole(&text, RegionKind::Name), &|| false).unwrap();
+        assert_eq!(typos.iter().map(|t| t.word.as_str()).collect::<Vec<_>>(), ["Mesage"]);
+        assert!(s.suggest(&token, 5).is_empty());
+    }
+
+    #[test]
     fn flags_misspellings_only() {
         let s = Speller::default();
         let text = "// Recieve the mesage from the server's backend";
@@ -596,6 +617,13 @@ mod tests {
             assert!(s.is_correct(ok), "{ok}");
         }
         assert!(!s.is_correct("lenght"));
+    }
+
+    #[test]
+    fn programming_terms_in_documentation() {
+        let text = "Destructor bivariance cheatsheet superset durations programmatically signatur";
+        let typos = Speller::default().check(text, &whole(text, RegionKind::Comment), &|| false).unwrap();
+        assert_eq!(typos.iter().map(|t| t.word.as_str()).collect::<Vec<_>>(), ["signatur"]);
     }
 
     #[test]

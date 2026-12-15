@@ -57,6 +57,7 @@ mod plugin_hover;
 mod plugin_indexing;
 mod plugin_inlay_hints;
 mod plugin_language_features;
+mod plugin_project_structure;
 mod plugin_project_view;
 mod plugin_refactoring;
 mod plugin_rename;

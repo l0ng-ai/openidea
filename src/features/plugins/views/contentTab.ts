@@ -1,3 +1,4 @@
+import type { FileDiff } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { ICON_NAMES, type IconName } from "@/ui";
@@ -200,16 +201,20 @@ export function pluginDiffPath(name: string): string {
   return `plugin-diff:/${base}`;
 }
 
-export function openPluginDiff(diff: ContentTabDiff, name: string, title: string) {
+export function pluginDiffData(diff: ContentTabDiff | FileDiff, name: string, title: string) {
   // A missing side is the IDE's own added / deleted file side: the diff viewer shows the other one alone.
   const side = (text: string | null, label: string) =>
     text === null ? { type: "text", text: "", label, absent: true } : { type: "text", text, label };
-  void executeAction("vcs.openDiff", {
+  return {
     path: pluginDiffPath(name),
     title: diff.title ?? title,
     left: side(diff.left, diff.leftLabel ?? tx("Before")),
     right: side(diff.right, diff.rightLabel ?? tx("After")),
-  });
+  };
+}
+
+export function openPluginDiff(diff: ContentTabDiff, name: string, title: string) {
+  void executeAction("vcs.openDiff", pluginDiffData(diff, name, title));
 }
 
 /** `open-diff` from a plugin web view, or the `views.open-diff` host call. */

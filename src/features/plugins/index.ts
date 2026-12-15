@@ -24,6 +24,7 @@ import { editorService, registerOverlay } from "@/workbench/contributions";
 import { providePluginThemePreviews, startPluginBridge } from "./bridge";
 import { ConsentDialogHost, provideConsentDialog } from "./consent";
 import { pluginLineMarkerGutter } from "./lineMarkerGutter";
+import { reviewActions } from "./views/reviewActions";
 import { startViewUi } from "./uiPoints";
 import { syncPluginExecutors } from "./executors";
 import { showInstalledIntellijThemes } from "./intellijThemesDialogStore";
@@ -53,6 +54,7 @@ export function activate(): () => void {
     provideConsentDialog(),
     providePluginThemePreviews(),
     registerActions([
+      ...reviewActions,
       {
         id: "plugins.settings",
         title: "Plugins…",

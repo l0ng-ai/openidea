@@ -17,7 +17,7 @@ import { setCompactMode } from "@/ui/density";
 import { setTreeStickyScroll } from "@/ui/treeStickyScroll";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { DEFAULT_SETTINGS, validateSettings, type ValidSettings } from "./model/schema";
-import type { BackgroundImageValid } from "./model/behaviorSchema";
+import type { BackgroundImageValid, GlassSettingsValid } from "./model/behaviorSchema";
 
 const FONT_VARS = [
   ["--fs-ui", 0],
@@ -32,6 +32,23 @@ function flag(root: HTMLElement, name: string, on: boolean, value = "") {
 
 /** The per-level indent `ui/Tree` reads when "Use smaller indents in trees" is on (IDEA parity). */
 export const SMALL_TREE_INDENT = "12px";
+
+const GLASS_VARS = ["--glass-ui-solidity", "--glass-popup-solidity", "--glass-blur", "--glass-saturation"] as const;
+
+/** Appearance › Glass: sets the glass variables, or clears them when glass is off. Never touches
+ *  the background image variables. */
+export function applyGlassAppearance(glass: GlassSettingsValid, root: HTMLElement = document.documentElement): void {
+  if (!glass.enabled) {
+    delete root.dataset.glass;
+    for (const name of GLASS_VARS) root.style.removeProperty(name);
+    return;
+  }
+  root.dataset.glass = "";
+  root.style.setProperty("--glass-ui-solidity", String(glass.uiSolidity / 100));
+  root.style.setProperty("--glass-popup-solidity", String(glass.popupSolidity / 100));
+  root.style.setProperty("--glass-blur", `${glass.blur}px`);
+  root.style.setProperty("--glass-saturation", `${glass.saturation}%`);
+}
 
 /** Root attributes and CSS variables for the Appearance options. */
 export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = document.documentElement): void {
@@ -72,6 +89,8 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
   applyZoom(a.zoom, root);
   applySmoothScrolling(a.smoothScrolling);
   applyBackgroundImage(a.backgroundImage, root);
+  // Glass shows the background image through the surfaces; without one it stays off.
+  applyGlassAppearance({ ...a.glass, enabled: a.glass.enabled && !!a.backgroundImage.path }, root);
 }
 
 // ---------------------------------------------------------------------------

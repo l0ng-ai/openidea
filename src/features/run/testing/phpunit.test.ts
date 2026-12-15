@@ -63,6 +63,53 @@ describe("phpunitParser", () => {
     expect(events.filter((e) => e.type === "result" && e.path.join() === sub.join())).toHaveLength(1);
   });
 
+  it.each([
+    ["/workspace/Shipping App/tests/OrderTest.php:24|n", "/workspace/Shipping App/tests/OrderTest.php"],
+    [" C:\\Shipping App\\tests\\OrderTest.php:24|r|n", "C:\\Shipping App\\tests\\OrderTest.php"],
+    ["at tests/Shipping Rates/OrderTest.php:24", "tests/Shipping Rates/OrderTest.php"],
+    ["tests/Shipping Rates/OrderTest.php:24", "tests/Shipping Rates/OrderTest.php"],
+  ])("keeps the complete failure path in %s", (details, file) => {
+    const events = run([
+      "##teamcity[testStarted name='testRates']",
+      `##teamcity[testFailed name='testRates' details='${details}']`,
+    ]);
+    expect(events).toContainEqual({
+      type: "location",
+      path: ["testRates"],
+      location: { path: file, line: 24, resolve: "path" },
+    });
+  });
+
+  it.each([
+    "at vendor/pestphp/Assert.php:10",
+    "C:\\app\\vendor\\Shipping Rates\\Assert.php:10",
+    "Could not load tests/OrderTest.php:10",
+    "I/O error while including /app/tests/OrderTest.php:10",
+    "Shipping Rates/OrderTest.php:10",
+  ])("falls back to the test hint when details contain only %s", (details) => {
+    const events = run([
+      "##teamcity[testStarted name='rates' locationHint='pest_qn://tests/Shipping Rates/OrderTest.php::rates']",
+      `##teamcity[testFailed name='rates' details='${details}']`,
+    ]);
+    expect(events).toContainEqual({
+      type: "location",
+      path: ["rates"],
+      location: { path: "tests/Shipping Rates/OrderTest.php", resolve: "path" },
+    });
+  });
+
+  it("locates an ignored Pest test after a vendor frame when the first directory contains spaces", () => {
+    const events = run([
+      "##teamcity[testStarted name='rates']",
+      "##teamcity[testIgnored name='rates' details='at vendor/Shipping Rates/Assert.php:10|r|nat Shipping Rates/OrderTest.php:24']",
+    ]);
+    expect(events).toContainEqual({
+      type: "location",
+      path: ["rates"],
+      location: { path: "Shipping Rates/OrderTest.php", line: 24, resolve: "path" },
+    });
+  });
+
   it("nests data sets under their method", () => {
     const events = run([
       `##teamcity[testSuiteStarted name='${SUITE}']`,

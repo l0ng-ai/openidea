@@ -1,9 +1,8 @@
 /**
  * Gutter icons from plugins' `line-markers` providers. Asked once per document version
- * (debounced) and after a save of a file one of its plugins covers; markers follow their
- * lines in between; a click opens the
- * marker's target. They sit in the shared icon area, which takes no width
- * while no source has icons.
+ * (debounced), after a related save and when a plugin requests a refresh. Markers follow
+ * their lines in between. A click opens the marker's target. They sit in the shared icon
+ * area, which takes no width while no source has icons.
  */
 import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
@@ -156,7 +155,7 @@ function watchSaves(plugin: MarkersPlugin): () => void {
       .pluginLineMarkerLanguages(e.path)
       .then((languages) => {
         if (languages.status !== "ok" || !languages.data.length) return;
-        for (const each of live) each.saved(root, languages.data);
+        for (const each of live) each.refreshFor(root, languages.data);
       })
       .catch((err) => console.debug("[plugin line markers]", err));
   });
@@ -178,6 +177,11 @@ class MarkersPlugin {
     private ctx: EditorDocContext,
   ) {
     const offBackend = pluginsBackend().onEvent((event) => {
+      if (event.type === "lineMarkersChanged") {
+        if (event.path != null && event.path !== this.ctx.path) return;
+        if (useProject.getState().project?.trusted) this.refreshFor(event.root, event.languages);
+        return;
+      }
       if (event.type !== "documentIndexesChanged") return;
       // The shown markers stay (mapped through edits) until the new ones arrive: clearing them
       // collapsed the icon area after every edit and shifted the code sideways (#7422).
@@ -193,8 +197,11 @@ class MarkersPlugin {
     this.refresh.schedule();
   }
 
-  saved(root: string, languages: readonly string[]) {
-    if (rootOf(this.ctx.path) !== root) return;
+  refreshFor(root: string, languages: readonly string[]) {
+    const folder = rootOf(this.ctx.path);
+    const project = useProject.getState().project;
+    const group = project?.root === root && !project.workspace?.projects.includes(root);
+    if (!folder || (folder !== root && !group)) return;
     if (!languages.includes("*") && !languages.includes(this.ctx.language)) return;
     // A hidden tab asks once shown again.
     if (this.view.dom.isConnected) this.refresh.schedule();

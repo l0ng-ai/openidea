@@ -58,6 +58,7 @@ fn tool_groups(local_desktop: bool) -> Vec<(&'static str, Vec<tool::Tool>)> {
                 symbols::find_references(),
                 symbols::find_implementations(),
                 symbols::get_call_hierarchy(),
+                symbols::get_type_hierarchy(),
             ],
         ),
         ("Code Editing", edit::tools()),
