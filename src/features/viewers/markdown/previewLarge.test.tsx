@@ -168,8 +168,15 @@ describe("large Markdown preview lifecycle", () => {
     expect(workers[0]!.request().source).toBe(source);
     expectNoLargeSyncRender();
 
+    const publish = preview.replaceChildren.bind(preview);
+    let copyButtonsAtPublish = 0;
+    vi.spyOn(preview, "replaceChildren").mockImplementation((...nodes) => {
+      publish(...nodes);
+      copyButtonsAtPublish = preview.querySelectorAll('button[aria-label="Copy Code"]').length;
+    });
     act(() => workers[0]!.reply());
     await waitFor(() => expect(preview).toHaveAttribute("aria-busy", "false"));
+    expect(copyButtonsAtPublish).toBe(sections);
     expect(screen.queryByRole("status", { name: "Loading" })).not.toBeInTheDocument();
     expect(asyncRender).toHaveBeenCalledOnce();
     expect(previewBlocks.preparePreviewBlocks).toHaveBeenCalledOnce();

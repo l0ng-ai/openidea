@@ -839,6 +839,12 @@ function MarkdownPreview({
         if (patch && !ready) patchPreviewBlocks(content, markup);
         if (hasMath && content.querySelector("table")) markTableMath(content);
         previewGraphics.set(root, reusePreviewGraphics(content, previous));
+        // Wrap fences before publishing a new tree. Adding each copy button
+        // to the live preview makes WebKit invalidate styles across the document.
+        content.querySelectorAll<HTMLElement>("pre > code").forEach((code) => {
+          const pre = code.parentElement!;
+          if (isRenderedFence(pre)) attachCodeCopy(pre, (code.textContent ?? "").replace(/\n+$/, ""));
+        });
         if (content.parentElement !== root) root.replaceChildren(content);
       }
     }
@@ -1077,11 +1083,6 @@ function MarkdownPreview({
           if (live) video.poster = url;
         });
       }
-    });
-    root.querySelectorAll<HTMLElement>("pre > code").forEach((code) => {
-      const pre = code.parentElement!;
-      const src = (code.textContent ?? "").replace(/\n+$/, "");
-      if (isRenderedFence(pre)) attachCodeCopy(pre, src);
     });
     const highlighting = startPreviewHighlight(root, highlightedCode);
     return () => {
