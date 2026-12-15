@@ -49,11 +49,13 @@ export function matchCounter(r: TerminalSearchResult | null, query: string): str
 
 /** The last open request the find bar took focus for. */
 let focusedSeq = 0;
+const SEARCH_DELAY_MS = 150;
 
 export function TerminalFindBar({ sessionKey }: { sessionKey: string | null }) {
   const { open, seq, query, options } = useTerminalFind();
   const bar = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const pending = useRef<number | null>(null);
   const [result, setResult] = useState<TerminalSearchResult | null>(null);
 
   // Only an open request focuses the field: the bar also re-mounts when another
@@ -65,18 +67,28 @@ export function TerminalFindBar({ sessionKey }: { sessionKey: string | null }) {
     input.current?.select();
   }, [open, seq]);
 
-  // Re-run the search on query / option / session changes.
+  // Each decorated search scans the scrollback and rebuilds up to 2,000 highlights.
   useEffect(() => {
     if (!open) return;
     const session = activeSession();
     if (!session) return;
     const off = session.onSearchResults(setResult);
-    // Results arrive through the listener (clearing reports 0 results).
-    if (query) session.find(query, options, "next", true);
-    else session.clearSearch();
+    if (query) {
+      pending.current = window.setTimeout(() => {
+        pending.current = null;
+        session.find(query, options, "next", true);
+      }, SEARCH_DELAY_MS);
+    } else {
+      session.clearSearch();
+    }
     return () => {
       off();
-      session.clearSearch();
+      if (pending.current !== null) {
+        window.clearTimeout(pending.current);
+        pending.current = null;
+      } else if (query) {
+        session.clearSearch();
+      }
     };
   }, [open, query, options, sessionKey]);
 
@@ -122,7 +134,11 @@ export function TerminalFindBar({ sessionKey }: { sessionKey: string | null }) {
 
   if (!open) return null;
 
-  const find = (direction: "next" | "previous") => activeSession()?.find(query, options, direction);
+  const find = (direction: "next" | "previous") => {
+    if (pending.current !== null) window.clearTimeout(pending.current);
+    pending.current = null;
+    activeSession()?.find(query, options, direction);
+  };
   const toggle = (k: keyof TerminalSearchOptions) =>
     useTerminalFind.setState((s) => ({ options: { ...s.options, [k]: !s.options[k] } }));
   const onKeyDown = (e: KeyboardEvent) => {
@@ -162,7 +178,10 @@ export function TerminalFindBar({ sessionKey }: { sessionKey: string | null }) {
         ref={input}
         className={styles.findField}
         value={query}
-        onChange={(q) => useTerminalFind.setState({ query: q })}
+        onChange={(q) => {
+          setResult(null);
+          useTerminalFind.setState({ query: q });
+        }}
         placeholder="Find in terminal"
         aria-label="Find in terminal"
         invalid={none}
