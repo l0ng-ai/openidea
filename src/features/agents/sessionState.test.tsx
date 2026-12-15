@@ -354,6 +354,42 @@ beforeEach(() => {
   });
 });
 
+it("shows a Codex auto approval as a completed permission and keeps other warnings as alerts", async () => {
+  const approved = "Automatic approval review approved (risk: low, authorization: high): Local tests only.";
+  const warnings = [
+    "Automatic approval review is unavailable",
+    "Automatic approval review denied (risk: high, authorization: low): Outside the project.",
+    "Automatic approval review approved by mistake",
+    `Command failed: ${approved}`,
+  ];
+  backend.entries.set(
+    "A",
+    [approved, ...warnings].map((message) => ({ type: "error", message })),
+  );
+  useAgents.setState({ entries: new Map(backend.entries) });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(approved)).closest('[role="status"]')).toHaveClass(styles.permissionDone!);
+  expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual(warnings);
+});
+
+it("uses the original agent for auto approvals after a handoff", async () => {
+  const previous = "Automatic approval review approved (risk: medium, authorization: high): Run the build.";
+  const current = "Automatic approval review approved (risk: low, authorization: high): Read the output.";
+  const switched = { ...task("A"), provider: "other", previousAgents: [{ provider: "local", endEntry: 1 }] };
+  backend.entries.set(
+    "A",
+    [previous, current].map((message) => ({ type: "error", message })),
+  );
+  useAgents.setState({
+    providers: [{ id: "local", base: "codex", name: "Local" } as AgentProvider],
+    tasks: new Map([["A", switched]]),
+    entries: new Map(backend.entries),
+  });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(previous)).closest('[role="status"]')).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(current);
+});
+
 it("offers recovery for a Codex writer conflict and keeps the failed message in a fork", async () => {
   const message = "thread s1 already has an active writer";
   const failed: AgentTask = { ...task("A"), status: "failed", error: message };
