@@ -863,9 +863,11 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
 
     // The servers hold the working copy. A click flips them only when the
     // clicked line differs from the other side's — that difference is what the
-    // working copy cannot answer, and the flip re-analyses the whole file.
-    let shared = working.as_deref().is_some_and(|w| shared_line(&head, w, pos.line));
-    if exact && !shared {
+    // working copy cannot answer, and the flip re-analyses the whole file. A
+    // line both texts share is asked where it already is: in the working copy,
+    // at the position the diff maps it to.
+    let shared = working.as_deref().and_then(|w| shared_position(&head, w, pos));
+    if exact && shared.is_none() {
         let mut targets = project.lsp.revision_definition(working_doc, &head, pos).await?;
         reconcile_targets(&project, &mut targets);
         // The flip exists only to answer this click. With targets in hand the
@@ -881,7 +883,7 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
     // A hover asks only where both sides share the line: on a differing line
     // the position has no faithful counterpart in the text the servers hold,
     // so the answer could not be used — it asks nothing.
-    if !exact && !shared {
+    if !exact && shared.is_none() {
         return Ok(Vec::new());
     }
 
@@ -889,8 +891,10 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
     // copy the servers already hold, without flipping anything.
     let Some(working) = working else { return Ok(Vec::new()) };
     if exact {
-        // Byte-identical lines: the same column is the same place.
-        let Some(mapped) = shared_position(&head, &working, pos) else { return Ok(Vec::new()) };
+        // Byte-identical lines: the same column is the same place. Computed
+        // above from this same `working`, so the two branches above are the
+        // only ways a click reaches here without one.
+        let Some(mapped) = shared else { return Ok(Vec::new()) };
         let mut targets = project.lsp.goto_with(working_doc, mapped, GotoKind::Definition, false).await?;
         reconcile_targets(&project, &mut targets);
         return Ok(targets);
