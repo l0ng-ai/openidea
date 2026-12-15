@@ -24,6 +24,60 @@ const tool = (id: string, kind = "read", added = 0): Extract<AgentEntry, { type:
 });
 
 describe("conversationRows", () => {
+  it("interleaves older file lists with the replies describing each command", () => {
+    const turnDiffs = ["Dockerfile.dev", "Dockerfile.prod", "compose.yml"].map((path) => ({
+      path,
+      added: 1,
+      removed: 1,
+    }));
+    const entries = [
+      { ...user("simplify"), turnDiffs },
+      tool("cat compose.yml Dockerfile.dev Dockerfile.prod", "execute"),
+      tool("update compose.yml && cat Dockerfile.prod", "execute"),
+      agent("Updated compose.yml. Next Dockerfile.dev."),
+      tool("cat > Dockerfile.dev", "execute"),
+      agent("Updated Dockerfile.dev."),
+      tool("sed Dockerfile.dev > Dockerfile.prod", "execute"),
+      agent("Updated Dockerfile.prod."),
+    ];
+    expect(conversationRows(entries, 0).map((row) => row.previews?.map((diff) => diff.path))).toEqual([
+      undefined,
+      ["compose.yml"],
+      undefined,
+      ["Dockerfile.dev"],
+      undefined,
+      ["Dockerfile.prod"],
+      undefined,
+    ]);
+  });
+
+  it("keeps each file after its original command as a grouped run grows", () => {
+    const diff = { path: "song.txt", added: 2, removed: 0, afterToolId: "write" };
+    const later = { ...diff, path: "notes.txt", afterToolId: "later" };
+    const prompt = { ...user("save"), turnDiffs: [later, diff] };
+    const entries = [
+      prompt,
+      tool("start"),
+      tool("write", "execute"),
+      tool("read"),
+      tool("later", "execute"),
+      agent("done"),
+    ];
+    const rows = conversationRows(entries, 0);
+    expect(rows.map((row) => row.index)).toEqual([0, 1, 3, 5]);
+    expect(rows[1]?.previews).toEqual([diff]);
+    expect(rows[2]?.previews).toEqual([later]);
+    expect(conversationRows(entries, 2, false)[0]?.previews).toEqual([diff]);
+    expect(conversationRows([...entries, user("next"), tool("write")], 0).at(-1)?.previews).toBeUndefined();
+  });
+
+  it("keeps edit previews visible between grouped tool runs", () => {
+    const edit = tool("e", "edit", 1);
+    edit.diffs[0]!.preview = { patch: "@@ -0,0 +1 @@\n+first\n", numbered: true, truncated: false };
+    const rows = conversationRows([tool("a"), tool("b"), edit, tool("c"), tool("d")], 0);
+    expect(rows.map((r) => r.kind)).toEqual(["process", "entry", "process"]);
+  });
+
   it("groups consecutive reasoning, exploration, edits and commands into one run", () => {
     const entries: AgentEntry[] = [
       user("a"),

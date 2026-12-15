@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { useProject } from "./project";
 import { projectModules } from "./projectRoots";
 import {
+  clearSearchHistory,
   contextAccepts,
   customScopes,
   findCustomScope,
@@ -50,6 +51,24 @@ describe("shared search pieces", () => {
     openProject("/work/a");
     expect(searchHistory("find")).toEqual(["FooService"]);
     expect(searchHistory("replace")).toEqual(["BarService"]);
+  });
+
+  it("clears one kind of history for the open project only", () => {
+    openProject("/work/a");
+    rememberSearch("find", "FooService");
+    rememberSearch("replace", "BarService");
+    openProject("/work/b");
+    rememberSearch("find", "parse_args");
+    rememberSearch("replace", "snake_case");
+    clearSearchHistory("find");
+    expect(searchHistory("find")).toEqual([]);
+    expect(searchHistory("replace")).toEqual(["snake_case"]);
+    openProject("/work/a");
+    expect(searchHistory("find")).toEqual(["FooService"]);
+    expect(searchHistory("replace")).toEqual(["BarService"]);
+    clearSearchHistory("replace");
+    expect(searchHistory("replace")).toEqual([]);
+    expect(searchHistory("find")).toEqual(["FooService"]);
   });
 
   it("custom scopes are saved per project", () => {

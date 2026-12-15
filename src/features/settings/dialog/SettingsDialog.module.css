@@ -269,6 +269,16 @@
   background: var(--bg-dialog, var(--bg-elev));
   color: var(--fg);
 }
+/* Glass: the window frame stays the most transparent layer, like the workbench frame, and the
+   page body keeps a denser tint so text stays readable over the wallpaper. */
+:global(:root[data-glass]) .window {
+  background: var(--glass-frame-tint);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
+:global(:root[data-glass]) .windowBody {
+  background: transparent;
+}
 /* Linux: on Wayland GTK draws the frameless window's shadow (`decorate_csd` in
    windows.rs), but frameless X11 windows have none, so mark the edge in CSS. */
 .windowEdge {

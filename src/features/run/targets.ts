@@ -191,10 +191,10 @@ function phpTargets(lines: string[]): RunTarget[] {
       marked = true;
       continue;
     }
-    const m = /^\s*public\s+(?:static\s+)?function\s+(\w+)\s*\(/.exec(line);
+    const m = /^\s*(?:(?:final|static)\s+)*public\s+(?:(?:final|static)\s+)*function\s+(\w+)\s*\(/.exec(line);
     if (m && (marked || /^test/.test(m[1]!)))
       out.push({ line: i, kind: "test", name: `${cls}::${m[1]}`, path: [cls, m[1]!] });
-    if (m || /^\s*(?:public|private|protected)\b/.test(line)) marked = false;
+    if (m || /^\s*(?:(?:final|static)\s+)*(?:public|private|protected|function|const)\b/.test(line)) marked = false;
   }
   return out;
 }
@@ -750,9 +750,8 @@ export function targetConfig(
     case "python":
       return named(withLast(file.args, (f) => `${f}::${target.path.join("::")}`));
     case "phpunit": {
-      const [cls, method] = [target.path[0]!, target.path[1]];
       const filter = !target.pest
-        ? phpunitFilter([method ? [cls, method] : [cls]])
+        ? phpunitFilter([target.path], target.kind === "test" ? "test" : "suite")
         : target.kind === "suite"
           ? pestFilter(target.path)
           : pestFilter(target.path.slice(0, -1), target.path[target.path.length - 1]);

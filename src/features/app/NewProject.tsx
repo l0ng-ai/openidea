@@ -634,7 +634,19 @@ export function NewProjectDialog({
                     : setSelected(g.id)
                 }
               >
-                {g.id === XCODE_ENTRY ? <XcodeIcon /> : <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />}
+                {g.id === XCODE_ENTRY ? (
+                  <XcodeIcon />
+                ) : g.iconSvg ? (
+                  <img
+                    src={`data:image/svg+xml;utf8,${encodeURIComponent(g.iconSvg)}`}
+                    width={16}
+                    height={16}
+                    alt=""
+                    className={styles.appIcon}
+                  />
+                ) : (
+                  <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />
+                )}
                 <span>{tx(g.name)}</span>
               </button>
             ))}

@@ -473,7 +473,16 @@ ios_simulator_log                            trusted            desktop      bin
 ios_simulator_open_app                       trusted            project_host bindings async
 ios_simulator_shutdown                       trusted            project_host bindings async
 ios_simulators                               trusted            project_host bindings async
+iroh_bootstrap_list                          always             desktop      bindings async
+iroh_forget_host                             always             desktop      bindings async
+iroh_hosts                                   always             desktop      bindings sync
+iroh_link_ssh                                always             desktop      bindings sync
+iroh_link_status                             always             desktop      bindings sync
+iroh_pair_current_ssh                        trusted            desktop      bindings async
+iroh_pair_host                               always             desktop      bindings async
+iroh_probe_host                              always             desktop      bindings async
 java_build_workspace                         trusted            project_host bindings async
+java_class_file                              trusted            project_host bindings async
 java_debug_adapter                           trusted            project_host bindings async
 java_debug_server                            trusted            project_host bindings async
 java_junit_runner                            trusted            project_host bindings async
@@ -523,6 +532,7 @@ lsp_gotos                                    trusted            project_host bin
 lsp_hierarchy_members                        trusted            project_host bindings async
 lsp_hierarchy_refactor                       trusted            project_host bindings async
 lsp_hover                                    trusted            project_host bindings async
+lsp_hover_append                             trusted            project_host bindings async
 lsp_implementation_locations                 trusted            project_host bindings async
 lsp_implementations                          trusted            project_host bindings async
 lsp_inlay_hints                              trusted            project_host bindings async
@@ -533,6 +543,7 @@ lsp_java_source_types                        trusted            project_host bin
 lsp_library_source_origin                    trusted            project_host bindings async
 lsp_library_sources                          trusted            project_host bindings async
 lsp_message_request_answer                   trusted            project_host bindings sync
+lsp_mouse_hover                              trusted            project_host bindings async
 lsp_move_edit                                trusted            project_host bindings async
 lsp_move_info                                trusted            project_host bindings async
 lsp_move_to_file_targets                     trusted            project_host bindings async
@@ -694,6 +705,7 @@ plugin_project_view_modify                   trusted            project_host bin
 plugin_read_intellij_theme                   always             desktop      bindings async
 plugin_release_package_preview               always             desktop      bindings async
 plugin_reload                                outside_restricted desktop      bindings async
+plugin_review                                trusted            project_host bindings async
 plugin_revoke_net_host                       outside_restricted desktop      bindings async
 plugin_roll_back                             outside_restricted desktop      bindings async
 plugin_run_anything_run                      trusted            project_host bindings async
@@ -712,6 +724,7 @@ plugin_set_active_file                       always             project_host bin
 plugin_set_capability                        outside_restricted desktop      bindings async
 plugin_set_enabled                           outside_restricted desktop      bindings async
 plugin_set_market_url                        always             desktop      bindings sync
+plugin_set_project_enabled                   outside_restricted desktop      bindings async
 plugin_set_secret                            outside_restricted desktop      bindings async
 plugin_set_theme                             always             desktop      bindings sync
 plugin_set_theme_frame                       always             desktop      bindings sync
@@ -1127,6 +1140,10 @@ web_css_variables                            always             project_host bin
 web_file_api_confirm                         always             desktop      bindings sync
 web_goto                                     always             project_host bindings async
 web_open                                     always             desktop      bindings async
+web_server_open                              outside_restricted desktop      bindings async
+web_server_start                             outside_restricted desktop      bindings async
+web_server_status                            always             desktop      bindings sync
+web_server_stop                              outside_restricted desktop      bindings async
 web_serves_page                              trusted            desktop      bindings async
 web_unresolved_references                    always             project_host bindings async
 web_url                                      always             project_host bindings async

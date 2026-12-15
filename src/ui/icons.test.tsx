@@ -330,6 +330,8 @@ describe("fileIconName", () => {
     ["Model.tt", "file-t4"],
     ["Shared.ttinclude", "file-t4"],
     ["styles.scss", "file-scss"],
+    ["Theme.uss", "file-uss"],
+    ["Window.uxml", "file-uxml"],
     ["styles.sass", "file-sass"],
     ["styles.less", "file-less"],
     ["Dockerfile", "file-docker"],

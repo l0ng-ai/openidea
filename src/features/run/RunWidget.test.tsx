@@ -56,7 +56,7 @@ beforeEach(() => {
   useProject.setState({ project: null });
   resetRuns();
   useRun.setState({ configs: [app, npm], selectedId: app.id, loaded: true });
-  useDebugRunSessions.setState({ sessions: [] });
+  useDebugRunSessions.setState({ sessions: [], serviceSessions: [] });
   setContext("projectOpen", true);
   dispose = activate();
 });
@@ -64,7 +64,7 @@ afterEach(() => {
   cleanup();
   dispose();
   useProject.setState({ project: null });
-  useDebugRunSessions.setState({ sessions: [] });
+  useDebugRunSessions.setState({ sessions: [], serviceSessions: [] });
 });
 
 function openUnity() {
@@ -157,6 +157,28 @@ it("offers Stop while a build runs in the Build window, as CLion", () => {
     setContext("build.running", false);
     unregister();
   }
+});
+
+it("counts a process with an attached debugger once (#10381)", () => {
+  useRun.setState({ sessions: [{ ...run(app), runId: 7 }] });
+  useDebugRunSessions.setState({
+    sessions: [debug(app)],
+    serviceSessions: [
+      {
+        id: 1,
+        config: app,
+        startedAt: 2,
+        status: "running",
+        processId: 7,
+        rerun: null,
+        stop: async () => {},
+        show: () => {},
+      },
+    ],
+  });
+  render(<RunWidget />);
+  expect(screen.getByRole("button", { name: `Stop '${app.name}'` })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Stop \(/ })).toBeNull();
 });
 
 it("offers a stop list when the selection is idle and several other sessions run", () => {

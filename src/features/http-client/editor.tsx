@@ -7,14 +7,14 @@ import { EditorState, RangeSet, StateEffect, StateField, type Extension } from "
 import { EditorView, GutterMarker, ViewPlugin, gutter, showPanel, type Panel, type ViewUpdate } from "@codemirror/view";
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { CONTRIBUTED_FORMAT, mapLineStart, type EditorDocContext } from "@/editor/api";
+import { activeEditor, CONTRIBUTED_FORMAT, mapLineStart, type EditorDocContext } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { HttpRequestBlock } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
-import { notifications } from "@/workbench/contributions";
-import { IconButton, Select, gutterIconMarkup, showContextMenu, T } from "@/ui";
+import { notifications, type MenuGroupContext } from "@/workbench/contributions";
+import { IconButton, Select, gutterIconMarkup, showContextMenu, T, type MenuItem } from "@/ui";
 import {
   cancelRunning,
   copyAsCurl,
@@ -36,6 +36,9 @@ export const HTTP_LANGUAGE = "http";
 interface Placed extends HttpRequestBlock {
   /** Line start offset in the current state. */
   pos: number;
+  /** Block extent offsets in the current state, mapped across edits until re-parsed. */
+  startPos: number;
+  endPos: number;
   /** Edits can move gutter markers without preserving request indices. */
   stale?: boolean;
 }
@@ -49,18 +52,64 @@ export const requestsField = StateField.define<Placed[]>({
     if (!tr.docChanged || !value.length) return value;
     return value.map((r) => {
       const pos = mapLineStart(tr, r.pos);
-      return { ...r, stale: true, pos, line: tr.state.doc.lineAt(pos).number - 1 };
+      const startPos = mapLineStart(tr, r.startPos);
+      const endPos = tr.changes.mapPos(r.endPos, 1);
+      return {
+        ...r,
+        stale: true,
+        pos,
+        startPos,
+        endPos,
+        line: tr.state.doc.lineAt(pos).number - 1,
+        startLine: tr.state.doc.lineAt(startPos).number - 1,
+        endLine: tr.state.doc.lineAt(endPos).number - 1,
+      };
     });
   },
 });
 
 function place(state: EditorState, blocks: HttpRequestBlock[]): Placed[] {
-  return blocks.filter((b) => b.line < state.doc.lines).map((b) => ({ ...b, pos: state.doc.line(b.line + 1).from }));
+  return blocks
+    .filter((b) => b.line < state.doc.lines)
+    .map((b) => {
+      const startLine = Math.min(b.startLine, state.doc.lines - 1);
+      const endLine = Math.min(Math.max(b.endLine, b.line), state.doc.lines - 1);
+      return {
+        ...b,
+        pos: state.doc.line(b.line + 1).from,
+        startPos: state.doc.line(startLine + 1).from,
+        endPos: state.doc.line(endLine + 1).to,
+      };
+    });
 }
 
 function currentRequests(state: EditorState): Placed[] {
   const blocks = state.field(requestsField, false) ?? [];
   return blocks[0]?.stale ? [] : blocks;
+}
+
+/** The parsed block (request or run) whose extent contains 0-based `line`, else null. */
+export function requestBlockAtLine(state: EditorState, line: number): Placed | null {
+  if (line < 0 || line >= state.doc.lines) return null;
+  const lineObj = state.doc.line(line + 1);
+  if (isImportDirectiveLine(lineObj.text) && isDirectivePosition(state.doc.iterLines(), lineObj.number)) return null;
+  const all = state.field(requestsField, false) ?? [];
+  for (const r of all) {
+    if (r.stale && r.startPos >= r.endPos && !lineObj.text.trim()) continue;
+    if (r.startLine <= line && line <= Math.max(r.endLine, r.line)) return r;
+  }
+  return null;
+}
+
+/** Copy / Paste Special items when right-clicking inside a single HTTP request block. */
+export function copyAsCurlMenuItems(ctx: MenuGroupContext): MenuItem[] {
+  const path = ctx.paths[0];
+  if (!path || ctx.line === undefined) return [];
+  const e = activeEditor();
+  if (!e || e.ctx.path !== path || e.ctx.language !== HTTP_LANGUAGE) return [];
+  const block = requestBlockAtLine(e.view.state, ctx.line);
+  if (!block || block.kind !== "request") return [];
+  return [{ kind: "action", action: "http.copyAsCurl" }];
 }
 
 /** The request whose block contains the caret (else the nearest one above it). */
@@ -331,6 +380,8 @@ export function httpEditorExtension(ctx: EditorDocContext): Extension {
           endLine: 0,
           kind: "request",
           pos: 0,
+          startPos: 0,
+          endPos: 0,
         }),
       domEventHandlers: {
         mousedown: (view, block, event) => {

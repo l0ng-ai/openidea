@@ -354,6 +354,42 @@ beforeEach(() => {
   });
 });
 
+it("shows a Codex auto approval as a completed permission and keeps other warnings as alerts", async () => {
+  const approved = "Automatic approval review approved (risk: low, authorization: high): Local tests only.";
+  const warnings = [
+    "Automatic approval review is unavailable",
+    "Automatic approval review denied (risk: high, authorization: low): Outside the project.",
+    "Automatic approval review approved by mistake",
+    `Command failed: ${approved}`,
+  ];
+  backend.entries.set(
+    "A",
+    [approved, ...warnings].map((message) => ({ type: "error", message })),
+  );
+  useAgents.setState({ entries: new Map(backend.entries) });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(approved)).closest('[role="status"]')).toHaveClass(styles.permissionDone!);
+  expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual(warnings);
+});
+
+it("uses the original agent for auto approvals after a handoff", async () => {
+  const previous = "Automatic approval review approved (risk: medium, authorization: high): Run the build.";
+  const current = "Automatic approval review approved (risk: low, authorization: high): Read the output.";
+  const switched = { ...task("A"), provider: "other", previousAgents: [{ provider: "local", endEntry: 1 }] };
+  backend.entries.set(
+    "A",
+    [previous, current].map((message) => ({ type: "error", message })),
+  );
+  useAgents.setState({
+    providers: [{ id: "local", base: "codex", name: "Local" } as AgentProvider],
+    tasks: new Map([["A", switched]]),
+    entries: new Map(backend.entries),
+  });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(previous)).closest('[role="status"]')).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(current);
+});
+
 it("offers recovery for a Codex writer conflict and keeps the failed message in a fork", async () => {
   const message = "thread s1 already has an active writer";
   const failed: AgentTask = { ...task("A"), status: "failed", error: message };
@@ -1403,29 +1439,51 @@ describe("scrolling", () => {
     expect(await screen.findByRole("button", { name: "Jump to Latest" })).toBeInTheDocument();
   });
 
-  it("offers one click back to the latest message after scrolling up", async () => {
+  async function scrollAway(top: number) {
     render(<SessionEditor input={input("A")} />);
-    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    await screen.findByText("Answer A");
     const el = stream();
-    Object.defineProperty(el, "scrollHeight", {
-      configurable: true,
-      value: 1000,
+    Object.defineProperties(el, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 400 },
+      scrollTo: { configurable: true, value: vi.fn() },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = Math.min(value, 600);
+        },
+      },
     });
-    Object.defineProperty(el, "clientHeight", {
-      configurable: true,
-      value: 400,
-    });
-    fireEvent.wheel(el);
-    el.scrollTop = 100;
+    fireEvent.wheel(el, { deltaY: -1 });
     fireEvent.scroll(el);
-    const jump = await screen.findByRole("button", { name: "Jump to Latest" });
-    Object.defineProperty(el, "scrollTo", {
-      configurable: true,
-      value: vi.fn(),
-    });
+    return { el, jump: await screen.findByRole("button", { name: "Jump to Latest" }) };
+  }
+
+  it("scrolls smoothly back to the latest message within one viewport", async () => {
+    const { el, jump } = await scrollAway(300);
     fireEvent.click(jump);
     expect(el.scrollTo).toHaveBeenCalledWith({ top: 1000, behavior: "smooth" });
     expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
+  });
+
+  it.each([false, true])("refreshes a far jump only while still following (wheel up: %s)", async (wheelUp) => {
+    const { el, jump } = await scrollAway(100);
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      fireEvent.click(jump);
+      expect(el.scrollTo).not.toHaveBeenCalled();
+      expect(el.scrollTop).toBe(600);
+      expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
+      if (wheelUp) fireEvent.wheel(el, { deltaY: -1 });
+      const writes = vi.spyOn(el, "scrollTop", "set");
+      act(() => vi.advanceTimersToNextFrame());
+      if (wheelUp) expect(writes).not.toHaveBeenCalled();
+      else expect(writes).toHaveBeenCalledWith(599);
+      expect(el.scrollTop).toBe(600);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

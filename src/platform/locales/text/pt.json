@@ -5568,7 +5568,7 @@
   ".NET Project requires the local machine": "O Projeto .NET requer a máquina local",
   "Select a .NET project": "Selecione um projeto .NET",
   "Invalid .NET project path": "Caminho de projeto .NET inválido",
-  ".NET launch profile '{profile_name}' is missing or is not a Project profile": "O perfil de inicialização .NET '{profile_name}' está ausente ou não é um perfil de Projeto",
+  ".NET launch profile '{profile_name}' is missing or not runnable": "O perfil de inicialização .NET '{profile_name}' não existe ou não pode ser executado",
   ".NET output resolution timed out": "A resolução de saída do .NET atingiu o tempo limite",
   "Cannot paste clipboard media": "Não é possível colar mídia da área de transferência",
   "Cannot paste this path safely in cmd.exe. Use PowerShell or a POSIX shell.": "Não é possível colar este caminho com segurança no cmd.exe. Use o PowerShell ou um shell POSIX.",
@@ -6101,5 +6101,9 @@
   "Script finished: {ran} statement on {databases} databases.": "Script concluído: {ran} consulta em {databases} bases de dados.",
   "Script finished: {ran} statements on {databases} databases.": "Script concluído: {ran} consultas em {databases} bases de dados.",
   "{failedQueries} statement failed.": "{failedQueries} consulta falhou.",
-  "{failedQueries} statements failed.": "{failedQueries} consultas falharam."
+  "{failedQueries} statements failed.": "{failedQueries} consultas falharam.",
+  "Show Bytecode": "Mostrar bytecode",
+  "Shows the javap output of the compiled class at the caret": "Mostra a saída do javap da classe compilada no cursor",
+  "{name} is not compiled yet": "{name} ainda não foi compilada",
+  "{name} changed since it was compiled": "{name} mudou desde que foi compilada"
 }

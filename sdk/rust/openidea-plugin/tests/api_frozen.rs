@@ -129,6 +129,12 @@ fn version(dir: &Path) -> Vec<u64> {
 }
 
 #[test]
+fn sdk_version_matches_the_wit_package() {
+    let current = version(&root().join("wit"));
+    assert_eq!(openidea_plugin::API_VERSION, format!("{}.{}", current[0], current[1]));
+}
+
+#[test]
 fn the_surface_covers_the_whole_api() {
     for dir in [root().join("wit"), released()] {
         let items = surface(&dir);

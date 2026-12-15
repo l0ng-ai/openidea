@@ -111,6 +111,8 @@ const templateProjectTypes: Partial<Record<string, readonly ProjectType[]>> = {
   go: ["go"],
   "go-mod": ["go"],
   zig: ["zig"],
+  "cpp-source": ["cmake", "make", "unreal"],
+  "cpp-header": ["cmake", "make", "unreal"],
   php: ["php"],
   "php-class": ["php"],
   java: ["maven", "gradle", "android"],

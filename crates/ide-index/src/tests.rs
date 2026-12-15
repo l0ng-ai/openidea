@@ -327,6 +327,54 @@ fn symbol_ranking_is_idea_like() {
 }
 
 #[test]
+fn camel_hump_abbreviations_rank_their_word_starts_first() {
+    // IDEA's matcher: each query letter group starts a word of the name, in order.
+    let fx = Fixture::new(&[
+        ("boot/SpringBootApplication.java", "public @interface SpringBootApplication {}\n"),
+        ("batch/SampleBatchApplication.java", "public class SampleBatchApplication {}\n"),
+        ("web/WebEndpointResponse.java", "class WebEndpointResponse { static final int STATUS_BAD_REQUEST = 400; }\n"),
+        ("bind/Beans.java", "class Foo { void setBar(int v) {} void setBaz(int v) {} void setBanner(String b) {} }\n"),
+        ("bind/SettableBase.java", "class SettableBase {}\n"),
+        ("docs/sbom.adoc", ""),
+        ("bin/spring.bat", ""),
+        (
+            "auto/AutoConfigurationImportSelector.java",
+            "class AutoConfigurationImportSelector { Object getAutoConfigurationEntry() { return null; } }\n",
+        ),
+        (
+            "docker/DockerRegistryConfigAuthentication.java",
+            "class DockerRegistryConfigAuthentication { Object getAuthConfigEntry() { return null; } Object getAsyncExecutor() { return null; } Object getAllSources() { return null; } }\n",
+        ),
+        (
+            "jdbc/JdbcTemplate.java",
+            "class JdbcTemplate { int queryForInt() { return 0; } Object queryForObject() { return null; } }\n",
+        ),
+    ]);
+    let idx = fx.open();
+    let mut sba = symbols(&idx, "SBA", SymbolFilter::Types);
+    sba.truncate(2);
+    sba.sort();
+    assert_eq!(sba, ["SampleBatchApplication", "SpringBootApplication"]);
+    let sba = symbols(&idx, "SBA", SymbolFilter::All);
+    assert!(sba[..2].contains(&"SpringBootApplication".to_owned()), "{sba:?}");
+    // `getAuthConfigEntry` abbreviates to `gACE` too.
+    let mut ace = symbols(&idx, "gACE", SymbolFilter::All);
+    ace.truncate(2);
+    ace.sort();
+    assert_eq!(ace, ["getAuthConfigEntry", "getAutoConfigurationEntry"]);
+    assert_eq!(symbols(&idx, "qFO", SymbolFilter::All)[0], "queryForObject");
+    // Highlighted where the abbreviation matched: `O` of `Object`, not `o` of `For`.
+    let qfo = idx.find_symbols("qFO", SymbolFilter::All, 5);
+    assert_eq!(qfo[0].indices, [0, 5, 8]);
+    let sba = files(&idx, "SBA");
+    assert!(sba[..2].contains(&"boot/SpringBootApplication.java".to_owned()), "{sba:?}");
+    // A typed prefix still ranks above an abbreviation of the same letters.
+    let set = symbols(&idx, "setBa", SymbolFilter::All);
+    let base = set.iter().position(|s| s == "SettableBase").unwrap();
+    assert!(set[..base].contains(&"setBanner".to_owned()), "{set:?}");
+}
+
+#[test]
 fn recent_files_skip_deleted_files_but_keep_virtual_documents() {
     let fx = sample();
     let idx = fx.open();
@@ -732,13 +780,27 @@ fn css_selectors_are_found_by_exact_name() {
     ]);
     let idx = f.open();
     let found: Vec<(String, u32)> = idx
-        .symbols_named(".card", Some(SymbolKind::Class), 10)
+        .symbols_named(".card", Some(ide_language::CSS_CLASS), 10)
         .into_iter()
         .map(|m| (m.rel_path, m.range.start.line))
         .collect();
     assert_eq!(found, vec![("web/a.css".into(), 0), ("web/b.scss".into(), 0), ("web/index.html".into(), 0)]);
     assert_eq!(idx.symbols_named("--gap", None, 10).len(), 1);
     assert!(idx.symbols_named(".card", Some(SymbolKind::Field), 10).is_empty());
+}
+
+#[test]
+fn css_selectors_are_symbols_not_classes() {
+    let f = Fixture::new(&[
+        ("web/a.css", ".card {}\n"),
+        ("web/b.scss", ".list { .card { } }\n"),
+        ("web/index.html", "<style>.card{}</style>\n"),
+        ("src/Card.java", "class Card {}\n"),
+    ]);
+    let idx = f.open();
+    assert_eq!(symbols(&idx, "card", SymbolFilter::Types), ["Card"]);
+    assert_eq!(symbols(&idx, "card", SymbolFilter::All).iter().filter(|n| *n == ".card").count(), 3);
+    assert_eq!(idx.inheritance().into_iter().map(|c| c.name).collect::<Vec<_>>(), ["Card"]);
 }
 
 #[test]

@@ -472,7 +472,7 @@ const SCHEME_LANGUAGES = {
 const SCHEME_LANGUAGE_SCOPES = { ...SCHEME_LANGUAGES, python: "Python" } as const;
 /** `data-language` of the editors a page styles, where they are not the page's own name. */
 const SCHEME_EDITORS: Record<string, readonly string[]> = {
-  [JS]: ["JavaScript", "JSX", "TypeScript", "TSX", "Angular TypeScript"],
+  [JS]: ["JavaScript", "JSX", "TypeScript", "TSX", "Angular TypeScript", "Svelte"],
   "C/C++": ["C", "C++"],
 };
 

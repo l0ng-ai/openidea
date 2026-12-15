@@ -400,6 +400,7 @@
   "menu.toolbar.customize": "Dostosuj główny pasek narzędzi…",
   "menu.code.quickDefinition": "Szybka definicja",
   "menu.code.quickTypeDefinition": "Szybka definicja typu",
+  "menu.view.showBytecode": "Pokaż kod bajtowy",
   "menu.localHistory.recentChanges": "Ostatnie zmiany",
   "menu.diff.compareWithClipboard": "Porównaj ze schowkiem",
   "menu.view.quickSwitchScheme": "Szybka zmiana schematu…",

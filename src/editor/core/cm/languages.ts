@@ -249,10 +249,10 @@ const OWN_MODES = [
       load: () => import("./templateLanguages").then((m) => m.javascriptWithTemplates(config, templateLanguage)),
     }),
   ),
-  // JPQL / SQL in `@Query`, SpEL and property placeholders in Spring annotation strings.
+  // JPQL / SQL in `@Query`, SpEL and property placeholders in Spring annotation strings; `// language=` comments.
   LanguageDescription.of({
     name: "Java",
-    load: () => import("./javaInjections").then((m) => m.javaWithInjections()),
+    load: () => import("./javaInjections").then((m) => m.javaWithInjections(templateLanguage)),
   }),
   // Only for template literals: `.graphql` files keep the backend's tree-sitter highlighting.
   LanguageDescription.of({
@@ -326,6 +326,11 @@ const OWN_MODES = [
     name: "Astro",
     extensions: ["astro"],
     load: () => import("./astro").then((m) => m.astro()),
+  }),
+  LanguageDescription.of({
+    name: "Svelte",
+    extensions: ["svelte"],
+    load: () => import("./svelte").then((m) => m.svelte()),
   }),
   // Overrides the language-data HTML mode so versioned `<script>` types highlight as JavaScript.
   LanguageDescription.of({

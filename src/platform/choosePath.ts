@@ -10,7 +10,12 @@ export interface ChoosePathOptions {
   filters?: DialogFilter[];
 }
 
-export interface HostPathOptions extends ChoosePathOptions {
+interface SinglePathOptions extends ChoosePathOptions {
+  /** The native dialog can select files or directories, but not both at once. */
+  allowDirectory?: boolean;
+}
+
+export interface HostPathOptions extends SinglePathOptions {
   multiple?: boolean;
   save?: boolean;
   signal?: AbortSignal;
@@ -45,9 +50,9 @@ export const commandsRunElsewhere = () => otherMachine;
  * File / folder chooser for a path on the host this window's commands run on: the desktop's dialog
  * locally, the in-app chooser in a remote or web-server window. Null when cancelled or outside Tauri.
  */
-export async function choosePath(opts: ChoosePathOptions, signal?: AbortSignal): Promise<string | null> {
+export async function choosePath(opts: SinglePathOptions, signal?: AbortSignal): Promise<string | null> {
   if (!isTauri() || signal?.aborted) return null;
-  if (shouldUseHostChooser()) return (await hostChooser?.({ ...opts, signal }))?.[0] ?? null;
+  if (opts.allowDirectory || shouldUseHostChooser()) return (await hostChooser?.({ ...opts, signal }))?.[0] ?? null;
   // Lazy on purpose: loading platform/dialog starts its GTK capability probe at module load.
   const { open } = await import("@/platform/dialog");
   if (signal?.aborted) return null;

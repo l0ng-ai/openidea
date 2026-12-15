@@ -45,7 +45,7 @@ import { markdownImages } from "./markdownImages";
 import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
-import { editorPrefs, type EditorExtras } from "@/platform/editorSettings";
+import { editorPrefs, gutterIconGroupOn, type EditorExtras } from "@/platform/editorSettings";
 import { openideaHighlightStyle } from "./highlight";
 import {
   cursorHumpLeft,
@@ -949,9 +949,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (prefs.appearance.methodSeparators)
     out.push(EditorView.editorAttributes.of({ class: "cm-openidea-methodSeparators" }));
   if (o.renderedDocsOverride ?? prefs.appearance.renderDocComments) out.push(renderDocComments.of(true));
-  const hidden = GUTTER_ICON_GROUPS.filter(
-    (grp) => !appearance.gutterIcons || prefs.gutterIconsDisabled.includes(grp.id),
-  );
+  const hidden = GUTTER_ICON_GROUPS.filter((grp) => !appearance.gutterIcons || !gutterIconGroupOn(prefs, grp.id));
   if (hidden.length)
     out.push(
       EditorView.editorAttributes.of({ class: hidden.map((grp) => `cm-openidea-hideGutter-${grp.id}`).join(" ") }),

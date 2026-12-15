@@ -74,7 +74,13 @@ OpenIDEA 按 AGP 的规则计算每个模块的构建变体：把产品风味（
 
 ### 代码智能
 
-Kotlin 文件默认使用 `kotlin-lsp`，Java 文件使用 `java-analyzer` 或 `jdtls`；安装、备选方案和内存设置见 [Java 与 Kotlin](/zh/languages/java)。`AndroidManifest.xml`、布局文件和 `.gradle` 脚本有语法高亮。资源跳转（`R.string.*` 到 XML）、XML 补全和 Android Lint 目前还不在 OpenIDEA 中。
+Kotlin 文件默认使用 `kotlin-lsp`，Java 文件使用 `java-analyzer` 或 `jdtls`；安装、备选方案和内存设置见 [Java 与 Kotlin](/zh/languages/java)。`AndroidManifest.xml`、布局文件和 `.gradle` 脚本有语法高亮。Android Lint 目前还不在 OpenIDEA 中。
+
+### 资源
+
+在 Gradle 同步识别为 Android 的模块中，Kotlin、Java 里的 `R.string.title`、`R.layout.main`、`R.id.name` 可用 <kbd>⌘B</kbd> 跳到 `res/` 下的声明，资源 XML 和 `AndroidManifest.xml` 里的 `@string/title` 同样可以。在声明处（`name="…"` 的值或 `@+id/…`）按 <kbd>⌘B</kbd> 显示用法，也可以用“查找用法”。在资源 XML 里输入 `@` 后，补全会列出项目资源。
+
+包含所有 source set 和带限定符的目录（`values-zh`、`layout-land`）。`android:` 命名空间的属性、框架资源（`@android:…`、`android.R`）和 ViewBinding 类暂不解析。
 
 ## 运行与调试
 
@@ -148,7 +154,7 @@ Android 应用配置只能在本机运行：远程开发中不可用，也不支
 Android 开发中的以下部分目前还没有，顺序不代表承诺。
 
 - 从菜单把调试器 **附加到** 已经在运行的应用。
-- **XML 资源跳转与补全**、Android Lint 和 Android 项目模板。
+- **`android:` 属性补全**、资源引用处的色块与字符串预览、ViewBinding 跳转、Android Lint 和 Android 项目模板。
 
 [插件市场](/zh/plugins/index)里有提供更多 Android 工具的社区插件。它们由各自的作者编写和维护，不属于 OpenIDEA；安装前请先看它们申请的权限：
 

@@ -53,6 +53,21 @@ describe("markdown rendering", () => {
     expect(el.querySelector("img")?.getAttribute("onerror")).toBeNull();
   });
 
+  it("keeps deferred plugin Markdown passive before and after the parser loads", async () => {
+    const md = await freshMarkdown();
+    const el = md.renderMarkup(
+      { kind: "markdown", value: "**Translated** ![image](https://example.com/i.png)" },
+      null,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(el.querySelector("img")).toBeNull();
+    await md.loadMarkdown();
+    await vi.waitFor(() => expect(el.querySelector("strong")?.textContent).toBe("Translated"));
+    expect(el.querySelector("img, [src], [srcset]")).toBeNull();
+  });
+
   it("puts the names a grammar can't parse in spans too (signature links find them)", async () => {
     const md = await freshMarkdown();
     await md.loadMarkdown();

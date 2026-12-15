@@ -5489,7 +5489,7 @@
   ".NET Project requires the local machine": "Un projet .NET nécessite la machine locale",
   "Select a .NET project": "Sélectionnez un projet .NET",
   "Invalid .NET project path": "Chemin de projet .NET non valide",
-  ".NET launch profile '{profile_name}' is missing or is not a Project profile": "Le profil de lancement .NET '{profile_name}' est manquant ou n'est pas un profil Project",
+  ".NET launch profile '{profile_name}' is missing or not runnable": "Le profil de lancement .NET '{profile_name}' est introuvable ou ne peut pas être exécuté",
   ".NET output resolution timed out": "La résolution de la sortie .NET a expiré",
   "Remote server does not support image paste.": "Le serveur distant ne prend pas en charge le collage d'images.",
   "Clipboard image reading is unavailable.": "La lecture d'image depuis le presse-papiers n'est pas disponible.",
@@ -6002,5 +6002,9 @@
   "Remove {count} Data Sources…": "Supprimer {count} sources de données…",
   "Failed to refresh {failed} of {total} data sources": "Échec de l'actualisation de {failed} sources de données sur {total}",
   "Failed to deactivate {failed} of {total} data sources": "Échec de la désactivation de {failed} sources de données sur {total}",
-  "Showing the first {limit} of {total} tables in the diagram": "Affichage des {limit} premières tables sur {total} dans le diagramme"
+  "Showing the first {limit} of {total} tables in the diagram": "Affichage des {limit} premières tables sur {total} dans le diagramme",
+  "Show Bytecode": "Afficher le bytecode",
+  "Shows the javap output of the compiled class at the caret": "Affiche la sortie javap de la classe compilée sous le curseur",
+  "{name} is not compiled yet": "{name} n'est pas encore compilée",
+  "{name} changed since it was compiled": "{name} a changé depuis sa compilation"
 }

@@ -8,9 +8,10 @@
  * when documents have unsaved changes. Quit confirms once, then the backend
  * closes every window, each of which runs its own checks.
  *
- * The last project or LightEdit window returns to the Welcome screen unless
- * `general.closeWithoutWelcome` is on, in which case it closes. When
- * `general.closeTabsWithWindow` is on, that close drops the saved editor tabs.
+ * On macOS the last project or LightEdit window returns to the Welcome screen unless
+ * `general.closeWithoutWelcome` is on, in which case it closes. On Windows and Linux that close
+ * closes the window (the last one exits the app). When `general.closeTabsWithWindow` is on, that
+ * close drops the saved editor tabs.
  */
 import { createElement } from "react";
 import {
@@ -25,9 +26,15 @@ import {
 } from "@/platform/ipc";
 import { t, tx } from "@/platform/i18n";
 import { usePairedHost } from "@/platform/hostCommands";
-import { suspendKeyboardDispatch } from "@/platform/keymap";
+import { isMacHost, suspendKeyboardDispatch } from "@/platform/keymap";
 import { closeProject, provideLeaveProjectGuard, useProject } from "@/platform/project";
-import { isRemoteWindow, shutdownRemoteBackend, useRemote } from "@/platform/remote";
+import {
+  cancelRemoteConnect,
+  isRemoteWindow,
+  shutdownRemoteBackend,
+  useRemote,
+  useRemoteProgress,
+} from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,
@@ -91,14 +98,19 @@ export function closeTabsWithWindowEnabled(settings: Settings | null | undefined
   return settings?.general?.closeTabsWithWindow === true;
 }
 
-/** The last project or LightEdit window shows Welcome instead of closing. */
+/**
+ * The last project or LightEdit window shows Welcome instead of closing on macOS (the app stays in
+ * the Dock unless `general.closeWithoutWelcome` is on). On Windows and Linux the window closes and
+ * the app exits, like IntelliJ IDEA; Welcome stays reachable there through File → Close Project.
+ */
 export function returnsToWelcome(
   quitting: boolean,
   windows: number,
   hasSession: boolean,
   settings: Settings | null | undefined,
+  macHost = isMacHost(),
 ): boolean {
-  return !quitting && windows <= 1 && hasSession && !closeWithoutWelcomeEnabled(settings);
+  return macHost && !quitting && windows <= 1 && hasSession && !closeWithoutWelcomeEnabled(settings);
 }
 
 export interface CloseInput {
@@ -383,7 +395,7 @@ function freezeInput(): () => void {
   };
 }
 
-async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
+async function onCloseRequested(deps: CloseDeps): Promise<boolean | "quit"> {
   if (closing) return false;
   closing = true;
   let forgot = false;
@@ -412,6 +424,13 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   try {
     const ctx = await commands.windowCloseContext();
     quitting = ctx.quitting;
+    // A paired phone can share the last desktop project. Only Quit knows that
+    // its processes and agent tasks will stop even though another viewer exists.
+    if (!quitting && !ctx.batch && ctx.windows === 1 && !isMacHost() && hasSession(useProject.getState())) {
+      const quit = await confirmQuit(deps);
+      await cancel();
+      return quit ? "quit" : false;
+    }
     // In a quit or multi-tab close, windows check in parallel; only a window that needs to ask
     // acquires the prompt turn and comes forward so prompts still run one at a time.
     if (quitting || ctx.batch) {
@@ -426,6 +445,12 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       };
     }
     if (ctx.hasDocumentWindows !== false && !(await closeDocumentWindows())) return await cancel();
+    if (useRemoteProgress.getState().location) {
+      cancelRemoteConnect();
+      // A new window has no project to save or stop. The connection may
+      // already be routed to a host that will never answer projectShared.
+      if (!hasSession(useProject.getState())) return await commands.windowReadyToClose();
+    }
     const s = useProject.getState();
     const welcome = returnsToWelcome(quitting, ctx.windows, hasSession(s), s.settings);
     const remote = useRemote.getState();
@@ -577,13 +602,11 @@ async function guardsSession(): Promise<boolean> {
   return !ctx || ctx.windows > 1;
 }
 
-/** Quit: confirm once (if enabled), then let the backend close every window. */
-export async function quitApp(deps: CloseDeps = defaultDeps): Promise<void> {
-  if (!isTauri()) return;
+async function confirmQuit(deps: CloseDeps): Promise<boolean> {
   // The prompt guards losing a project or LightEdit session; on the Welcome screen there is none.
   if (confirmExitEnabled(useProject.getState().settings) && (await guardsSession())) {
     // Each window asks about its own processes as the backend closes it.
-    const ok = await decideClose(
+    return decideClose(
       {
         quitting: false,
         windows: 1,
@@ -595,9 +618,13 @@ export async function quitApp(deps: CloseDeps = defaultDeps): Promise<void> {
       },
       { ...raisingBeforeAsk(deps), prepareClose: undefined },
     );
-    if (!ok) return;
   }
-  await commands.appQuit();
+  return true;
+}
+
+/** Quit: confirm once (if enabled), then let the backend close every window. */
+export async function quitApp(deps: CloseDeps = defaultDeps): Promise<void> {
+  if (isTauri() && (await confirmQuit(deps))) await commands.appQuit();
 }
 
 export function installCloseGuard(deps: CloseDeps = defaultDeps): () => void {
@@ -629,7 +656,10 @@ export function installCloseGuard(deps: CloseDeps = defaultDeps): () => void {
         for (const doc of payload.documents) if (!own.has(doc)) dirtyDocs.delete(doc);
       });
       const off = await getCurrentWindow().onCloseRequested(async (event) => {
-        if (!(await onCloseRequested(deps))) event.preventDefault();
+        const result = await onCloseRequested(deps);
+        if (result !== true) event.preventDefault();
+        // Let the first guard relinquish `closing` before Quit requests the close again.
+        if (result === "quit") await commands.appQuit().catch(deps.onSaveFailed);
       });
       const stop = () => {
         off();

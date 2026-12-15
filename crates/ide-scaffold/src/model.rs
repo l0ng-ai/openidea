@@ -17,8 +17,11 @@ pub(crate) struct Def {
     pub name: String,
     /// Section of the generator list, e.g. `Java` or `JavaScript`.
     pub group: String,
-    /// Icon name of the UI icon registry.
+    /// Icon name of the UI icon registry, or a plugin-relative `.svg` path.
     pub icon: String,
+    /// Sanitized inline SVG for plugin-contributed generators whose `icon` is a `.svg` file.
+    #[serde(skip)]
+    pub icon_svg: Option<String>,
     #[serde(default)]
     pub order: i32,
     #[serde(default)]
@@ -48,6 +51,9 @@ pub(crate) struct Def {
     pub directory: Option<String>,
     #[serde(default)]
     pub service: Option<ServiceDef>,
+    /// Dynamic choice fields populated from remote HTTPS JSON endpoints (e.g. Liferay `releases.json`).
+    #[serde(default)]
+    pub remote_fields: Vec<RemoteFieldDef>,
     /// Generation runs: the service's zip, `steps`, `files`, then `after`.
     #[serde(default)]
     pub files: Vec<FileDef>,
@@ -296,6 +302,30 @@ pub(crate) enum Cwd {
     Parent,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) struct RemoteFieldDef {
+    pub id: String,
+    pub label: String,
+    /// HTTPS JSON array endpoint (e.g. `https://releases-cdn.liferay.com/releases.json`).
+    pub url: String,
+    /// JSON object key used as each option's `value`.
+    pub value_key: String,
+    /// JSON object key used as each option's display `label` (defaults to `value_key`).
+    #[serde(default)]
+    pub label_key: Option<String>,
+    /// Optional boolean/string JSON key whose truthy items are sorted first and preferred as default.
+    #[serde(default)]
+    pub promoted_key: Option<String>,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default)]
+    pub remember: bool,
+    /// Offline fallback options when `url` is unreachable.
+    #[serde(default)]
+    pub fallback: Vec<OptionDef>,
+}
+
 // ---- IPC ----
 
 /// One entry of File › New Project.
@@ -306,6 +336,9 @@ pub struct GeneratorInfo {
     pub name: String,
     pub group: String,
     pub icon: String,
+    /// Sanitized SVG markup when the generator provides a custom plugin icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
     pub order: i32,
     pub description: String,
     /// Apple platforms whose tab of the Xcode Project chooser lists it; empty for other generators.

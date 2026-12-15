@@ -127,6 +127,15 @@ export function ReplyActions({
           actionArg={{ task: task.id, turn: reply.turn }}
         />
       )}
+      {task && reply && (
+        <IconButton
+          icon="toolwindow-profiler"
+          title="View Trace"
+          size="small"
+          action="agents.showUsage"
+          actionArg={{ task: task.id, turn: reply.turn + 1, facet: "trace" }}
+        />
+      )}
     </MessageActions>
   );
 }

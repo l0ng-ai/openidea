@@ -385,7 +385,7 @@ pub fn pair_wifi(sdk: Option<&Path>, pairing_address: &str, code: &str, address:
 }
 
 /// Gets app `app` on `serial` ready for a JDWP debugger: started waiting for one when `activity`
-/// is given, else the running process (`pid`, or the one named `app`); see [`debug`].
+/// is given, else a running process of the app (`pid`, or one found); see [`debug`].
 pub fn debug_start(
     sdk: Option<&Path>,
     serial: &str,

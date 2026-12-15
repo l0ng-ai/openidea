@@ -14,7 +14,7 @@
 
 use crate::runtime::{CallCancel, CallError, Runtime};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -78,6 +78,8 @@ impl<R> Pending<R> {
 }
 
 pub struct Actor {
+    pending: Arc<AtomicUsize>,
+    has_reviews: Arc<AtomicBool>,
     tx: Mutex<Option<mpsc::Sender<Job>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
     cancel: Arc<CallCancel>,
@@ -100,7 +102,11 @@ impl Actor {
         let crash = Arc::new(Mutex::new(None));
         let last_used = Arc::new(AtomicU64::new(0));
         let epoch = Instant::now();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let has_reviews = Arc::new(AtomicBool::new(false));
         let thread = {
+            let pending = pending.clone();
+            let has_reviews = has_reviews.clone();
             let (alive, busy, last_used, crash) = (alive.clone(), busy.clone(), last_used.clone(), crash.clone());
             std::thread::Builder::new().name(format!("plugin:{name}")).spawn(move || {
                 let mut slot = Some(runtime);
@@ -115,8 +121,10 @@ impl Actor {
                         alive.store(false, Ordering::Release);
                         slot = None;
                     }
+                    has_reviews.store(slot.as_ref().is_some_and(Runtime::has_reviews), Ordering::Release);
                     last_used.store(epoch.elapsed().as_millis() as u64, Ordering::Release);
                     busy.store(false, Ordering::Release);
+                    pending.fetch_sub(1, Ordering::Release);
                     if slot.is_none() {
                         break;
                     }
@@ -130,6 +138,8 @@ impl Actor {
             })?
         };
         Ok(Self {
+            pending,
+            has_reviews,
             tx: Mutex::new(Some(tx)),
             thread: Mutex::new(Some(thread)),
             cancel,
@@ -178,11 +188,7 @@ impl Actor {
             }
             let _ = reply.send((outcome, Instant::now()));
         });
-        {
-            let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(tx) = tx.as_ref() else { return Err(ActorError::Stopped) };
-            tx.send(job).map_err(|_| ActorError::Stopped)?;
-        }
+        self.enqueue(job)?;
         Ok(Pending { result, give_up, alive: self.alive.clone() })
     }
 
@@ -262,11 +268,7 @@ impl Actor {
             };
             let _ = reply.send(outcome);
         });
-        {
-            let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(tx) = tx.as_ref() else { return Err(ActorError::Stopped) };
-            tx.send(job).map_err(|_| ActorError::Stopped)?;
-        }
+        self.enqueue(job)?;
         let mut cancelled_at: Option<Instant> = None;
         loop {
             match result.recv_timeout(Duration::from_millis(5)) {
@@ -329,12 +331,17 @@ impl Actor {
             }
             done(outcome.map_err(ActorError::Call));
         });
+        let _ = self.enqueue(job);
+    }
+
+    fn enqueue(&self, job: Job) -> Result<(), ActorError> {
         let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
-        // A job that can't be queued is dropped, and with it `done` (unrun):
-        // the caller sees the actor dead on its next look.
-        if let Some(tx) = tx.as_ref() {
-            let _ = tx.send(job);
-        }
+        let Some(tx) = tx.as_ref() else { return Err(ActorError::Stopped) };
+        self.pending.fetch_add(1, Ordering::Relaxed);
+        tx.send(job).map_err(|_| {
+            self.pending.fetch_sub(1, Ordering::Release);
+            ActorError::Stopped
+        })
     }
 
     /// Cooperatively cancels the running call (see [`call_cancellable`](Self::call_cancellable)).
@@ -364,6 +371,16 @@ impl Actor {
 
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::Acquire)
+    }
+
+    /// Admission and idle shutdown share the sender lock. A queued open counts
+    /// until the worker has published whether it created a live review.
+    pub fn try_stop_idle(&self) -> bool {
+        let mut tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        if self.pending.load(Ordering::Acquire) != 0 || self.has_reviews.load(Ordering::Acquire) {
+            return false;
+        }
+        tx.take().is_some()
     }
 
     /// Time since the last call ended (or since start).

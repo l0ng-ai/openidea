@@ -145,7 +145,7 @@ describe("color schemes", () => {
     const css = schemeCss("dark", {
       dark: { "javascript.decorator": { foreground: "#224466" }, "javascript.globalFunction": { italic: true } },
     });
-    for (const editor of ["JavaScript", "JSX", "TypeScript", "TSX", "Angular TypeScript"])
+    for (const editor of ["JavaScript", "JSX", "TypeScript", "TSX", "Angular TypeScript", "Svelte"])
       expect(css).toContain(`.cm-editor[data-language="${editor}"]`);
     expect(css).not.toContain('data-language="Kotlin"');
     expect(css).toContain("--syn-decorator: #224466 !important");

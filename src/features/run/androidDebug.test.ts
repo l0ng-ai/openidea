@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { useAndroidModules } from "@/platform/android";
 import type { AndroidModule, RunConfig } from "@/platform/ipc";
 import { provideNotificationService } from "@/workbench/contributions";
+import { BUILTIN, selectDevice, setBuiltinProvider, type BuiltinDeviceProvider } from "./devices";
 import { androidDebugRefused, debugAndroidRun, debugSourceRoots, installedApplicationId } from "./androidDebug";
 
 const mocks = vi.hoisted(() => ({ startRun: vi.fn(), executeAction: vi.fn() }));
@@ -42,6 +43,8 @@ const config = {
   id: "android:app::app",
   name: "app",
   kind: "android",
+  command: "adb",
+  args: [],
   params: { module: ":app", launch: "default" },
   env: { ANDROID_SERIAL: "R5GL72BXTLY" },
 } as unknown as RunConfig;
@@ -63,6 +66,7 @@ function runPrints(lines: string[], runId: number | null = 7, exit = false) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.executeAction.mockResolvedValue(false);
   provideNotificationService({ notify });
   useAndroidModules.setState({ modules: [app, core, wear] });
 });
@@ -82,6 +86,7 @@ it("starts the run waiting for the debugger, then attaches to the installed app 
   await debugAndroidRun(config, false);
   expect(mocks.startRun.mock.calls[0]![3]).toMatchObject({
     launch: { params: { module: ":app", launch: "default", waitForDebugger: "1" } },
+    prepareDevice: true,
     show: false,
   });
   expect(mocks.executeAction).toHaveBeenCalledWith("debug.androidApp", {
@@ -94,7 +99,33 @@ it("starts the run waiting for the debugger, then attaches to the installed app 
       sourceRoots: [...app.sourceRoots, ...core.sourceRoots],
     },
     config,
+    show: false,
+    retry: expect.any(Function),
   });
+  // Installing a missing debugger starts the app again: the failed session stopped it.
+  mocks.executeAction.mock.calls[0]![1].retry();
+  expect(mocks.executeAction).toHaveBeenLastCalledWith("run.debugConfig", { config, show: false });
+});
+
+it("attaches on the device the run started, which booted the chosen emulator", async () => {
+  const provider: BuiltinDeviceProvider = {
+    pluginId: BUILTIN,
+    id: "android-devices",
+    name: "Android",
+    appliesTo: "^adb",
+    runArgs: [],
+    env: { ANDROID_SERIAL: "${device.id}" },
+    list: async () => [],
+  };
+  setBuiltinProvider(provider.id, provider);
+  selectDevice(provider, { id: "avd:Pixel_9", name: "Pixel 9" });
+  try {
+    runPrints(["Launching on emulator-5554: adb shell am start -D -n com.example.notes.free.debug/.MainActivity"]);
+    await debugAndroidRun({ ...config, env: {} });
+  } finally {
+    setBuiltinProvider(provider.id, null);
+  }
+  expect(mocks.executeAction.mock.calls[0]![1].request.serial).toBe("emulator-5554");
 });
 
 it("only takes the app's and the library modules' sources", () => {
@@ -141,4 +172,13 @@ it("refuses Debug in remote development before the device is prepared", async ()
   expect(notify.mock.calls[0]![0].body).toContain("don't run in remote development");
   remote.value = false;
   expect(await androidDebugRefused(config)).toBe(false);
+});
+
+it("refuses Debug without a debugger before anything starts, and debugs again once it is installed", async () => {
+  mocks.executeAction.mockImplementation(async (_id, arg) => (arg?.done?.(false), true));
+  expect(await androidDebugRefused(config, false)).toBe(true);
+  const [id, arg] = mocks.executeAction.mock.calls[0]!;
+  expect([id, arg.android]).toEqual(["debug.jvmAttachReady", true]);
+  arg.retry();
+  expect(mocks.executeAction).toHaveBeenLastCalledWith("run.debugConfig", { config, show: false });
 });

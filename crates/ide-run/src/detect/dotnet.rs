@@ -82,9 +82,11 @@ pub(crate) fn detect(root: &Path, out: &mut Vec<RunConfig>) {
         ]);
         if project.executable && !project.test {
             out.push(detected(&rel, &name, "", params.clone(), false));
-            for profile in profiles.keys() {
-                params.insert("launchProfile".into(), profile.clone());
-                out.push(detected(&rel, &name, profile, params.clone(), false));
+        }
+        for (name_of_profile, profile) in &profiles {
+            if (project.executable && !project.test) || profile.is_executable() {
+                params.insert("launchProfile".into(), name_of_profile.clone());
+                out.push(detected(&rel, &name, name_of_profile, params.clone(), false));
             }
         }
         if project.test {

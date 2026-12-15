@@ -10,12 +10,13 @@ import { tx } from "@/platform/i18n";
 import type { AndroidModule, RunConfig } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { androidType } from "./androidType";
+import { chosenDevice } from "./devices";
 import { startRun } from "./store";
 
 /** The run's `Installing <applicationId> on <serial>: adb install …` line. */
 const INSTALLING = /^Installing (\S+) on \S+: adb install /;
-/** The run's `Launching on <serial>: adb shell am start …` line: the app was started. */
-const LAUNCHING = /^Launching on \S+: adb shell am start /;
+/** The run's `Launching on <serial>: adb shell am start …` line: the app was started on that device. */
+const LAUNCHING = /^Launching on (\S+): adb shell am start /;
 /**
  * How long the `Launching on …` line gets once the run's process started: the console hands its
  * lines over in batches (each animation frame, or 100 ms in a background window), after `startRun`.
@@ -37,14 +38,36 @@ export function installedApplicationId(line: string): string | null {
   return INSTALLING.exec(line.trim())?.[1] ?? null;
 }
 
+/** Debugs `config` from the start, as the Debug button does. */
+const debugAgain = (config: RunConfig, show?: boolean) =>
+  void executeAction("run.debugConfig", show === false ? { config, show: false } : config);
+
+/** Whether the debugger is installed; when not, the debugger offers the install, then debugs again. */
+function debuggerReady(config: RunConfig, show?: boolean): Promise<boolean> {
+  return new Promise((resolve) => {
+    executeAction("debug.jvmAttachReady", {
+      module: "",
+      android: true,
+      retry: () => debugAgain(config, show),
+      done: resolve,
+    }).then(
+      (ran) => {
+        if (!ran) resolve(true);
+      },
+      () => resolve(true),
+    );
+  });
+}
+
 /**
- * Whether Debug of Android App `config` is refused (in remote development), told to the user;
- * checked before the device chooser prepares the device, as the run checks it.
+ * Whether Debug of Android App `config` is refused (in remote development, or without a debugger),
+ * told to the user; checked before the run prepares the device and starts the app, which would
+ * wait for a debugger that never comes.
  */
-export async function androidDebugRefused(config: RunConfig): Promise<boolean> {
+export async function androidDebugRefused(config: RunConfig, show?: boolean): Promise<boolean> {
   try {
     await androidType.prepareLaunch?.(config, { mode: "debug" });
-    return false;
+    return !(await debuggerReady(config, show));
   } catch (e) {
     notifications().notify({
       group: "run",
@@ -60,8 +83,7 @@ export async function debugAndroidRun(config: RunConfig, show?: boolean): Promis
   const modules = useAndroidModules.getState().modules;
   const path = config.params?.module?.trim() || ":app";
   const module = modules.find((m) => m.path === path);
-  const serial = config.env?.ANDROID_SERIAL;
-  if (!module || !serial) {
+  if (!module || !(chosenDevice(config) || config.env?.ANDROID_SERIAL)) {
     notifications().notify({
       group: "run",
       level: "warning",
@@ -71,25 +93,27 @@ export async function debugAndroidRun(config: RunConfig, show?: boolean): Promis
     return;
   }
   let applicationId = module.applicationId;
-  // Settles once the run printed its launch (true), or ended or launched nothing (false).
-  let settle: (launched: boolean) => void = () => undefined;
-  const launch = new Promise<boolean>((resolve) => (settle = resolve));
+  // Settles once the run printed its launch (the device's serial), or ended or launched nothing (null).
+  let settle: (serial: string | null) => void = () => undefined;
+  const launch = new Promise<string | null>((resolve) => (settle = resolve));
   const session = await startRun(config, undefined, undefined, {
     launch: { ...config, params: { ...config.params, waitForDebugger: "1" } },
     show,
     typePrepared: true,
+    prepareDevice: true,
     onSystemLine: (line) => {
       applicationId = installedApplicationId(line) ?? applicationId;
-      if (LAUNCHING.test(line.trim())) settle(true);
-      else if (line.includes("the configuration launches nothing")) settle(false);
+      const launching = LAUNCHING.exec(line.trim());
+      if (launching) settle(launching[1]!);
+      else if (line.includes("the configuration launches nothing")) settle(null);
     },
-    onExit: () => settle(false),
+    onExit: () => settle(null),
   });
   if (session?.runId == null) return;
-  const timer = setTimeout(() => settle(false), LAUNCH_LINE_MS);
-  const launched = await launch;
+  const timer = setTimeout(() => settle(null), LAUNCH_LINE_MS);
+  const serial = await launch;
   clearTimeout(timer);
-  if (!launched || !applicationId) {
+  if (!serial || !applicationId) {
     notifications().notify({
       group: "run",
       level: "info",
@@ -112,5 +136,7 @@ export async function debugAndroidRun(config: RunConfig, show?: boolean): Promis
       sourceRoots: debugSourceRoots(module, modules),
     },
     config,
+    show,
+    retry: () => debugAgain(config, show),
   });
 }

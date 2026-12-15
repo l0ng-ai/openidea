@@ -144,13 +144,13 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
     model
 }
 
-fn skip_maven_dir<'a>(root: &'a Path, settings: &'a Settings) -> impl Fn(&Path) -> bool + 'a {
+pub(crate) fn skip_build_dir<'a>(root: &'a Path, settings: &'a Settings) -> impl Fn(&Path) -> bool + 'a {
     let excludes = std::cell::LazyCell::new(|| ide_vfs::ExcludeMatcher::new(&settings.exclude_globs()));
-    move |dir| dir.strip_prefix(root).is_ok_and(|rel| excludes.is_match(rel))
+    move |dir| dir.strip_prefix(root).is_ok_and(|rel| excludes.is_excluded(rel))
 }
 
 pub(super) fn has_maven_projects(root: &Path, settings: &Settings) -> bool {
-    ide_build::maven::has_projects_skipping(root, &settings.languages.java.maven, skip_maven_dir(root, settings))
+    ide_build::maven::has_projects_skipping(root, &settings.languages.java.maven, skip_build_dir(root, settings))
 }
 
 /// The workspace model a reload publishes. Without its reply (`skip_model`), the members the
@@ -186,7 +186,7 @@ fn load_declared(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
             ide_sdk::apply::maven_local_repository(root, settings),
             &settings.languages.java.maven,
             maven_jdk_version(root, settings),
-            skip_maven_dir(root, settings),
+            skip_build_dir(root, settings),
         ),
         ..BuildModel::default()
     }
@@ -204,7 +204,7 @@ pub(super) fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> Bui
         &settings.languages.sbt,
         maven_jdk_version(root, settings),
         &settings.languages.android.build_variants,
-        skip_maven_dir(root, settings),
+        skip_build_dir(root, settings),
     )
 }
 
@@ -281,36 +281,57 @@ fn pom_navigation_options(project: &Project, settings: &Settings) -> PomNavigati
     }
 }
 
-/// Applies a CMake configuration's Visual Studio toolchain, when the toolchain it names
-/// (empty = the default) is one. vcvarsall runs here, at launch time, not during detection.
-pub(super) fn apply_cmake_toolchain(config: &mut ide_run::RunConfig, settings: &Settings) -> IdeResult<()> {
-    let Some(name) = config.extras.params.get("cmakeToolchain") else { return Ok(()) };
-    let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, name) else { return Ok(()) };
-    if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
-        ide_sdk::msvc::apply_toolchain(&mut config.env, toolchain)?;
+/// Adds a CMake toolchain's environment under `env`: its environment file's variables, and
+/// vcvarsall's when it is a Visual Studio toolchain. `Some(name)` is the toolchain of a profile
+/// (empty = the default); `None` is a configuration of a build directory the IDE found itself
+/// (no profiles), which gets only the default toolchain's environment file.
+pub(super) fn apply_cmake_toolchain_env(
+    env: &mut std::collections::BTreeMap<String, String>,
+    settings: &Settings,
+    name: Option<&str>,
+) -> IdeResult<()> {
+    let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, name.unwrap_or_default()) else {
+        return Ok(());
+    };
+    // The environment file first: what it sets wins over vcvarsall's.
+    ide_sdk::env_script::apply_toolchain(env, toolchain)?;
+    if name.is_some() && toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
+        ide_sdk::msvc::apply_toolchain(env, toolchain)?;
     }
     Ok(())
 }
 
+/// The toolchain a CMake configuration names, for [`apply_cmake_toolchain_env`]: `None` inside
+/// for one of a build directory found without profiles; `None` for a configuration of no CMake build.
+pub(super) fn cmake_toolchain_of(config: &ide_run::RunConfig) -> Option<Option<&str>> {
+    match config.extras.params.get("cmakeToolchain") {
+        Some(name) => Some(Some(name.as_str())),
+        None if config.id.starts_with("cmake:") => Some(None),
+        None => None,
+    }
+}
+
+/// Applies a CMake configuration's toolchain environment. It runs here, at launch time, not
+/// during detection.
+pub(super) fn apply_cmake_toolchain(config: &mut ide_run::RunConfig, settings: &Settings) -> IdeResult<()> {
+    let Some(name) = cmake_toolchain_of(config).map(|n| n.map(str::to_owned)) else { return Ok(()) };
+    apply_cmake_toolchain_env(&mut config.env, settings, name.as_deref())
+}
+
 /// Build Project of a CMake project builds with its active profile, so with that profile's
-/// Visual Studio environment when its toolchain is one.
+/// toolchain environment; without profiles, with the default toolchain's environment file.
 fn apply_cmake_profile_toolchain(plan: &mut compile::BuildPlan, root: &Path, settings: &Settings) -> IdeResult<()> {
     if plan.system != compile::BuildSystem::CMake {
         return Ok(());
     }
-    let Some(profile) =
-        ide_run::cmake_profiles(root, &settings.cmake, &settings.toolchains).and_then(|p| p.into_iter().next())
-    else {
-        return Ok(());
+    let profile = ide_run::cmake_profiles(root, &settings.cmake, &settings.toolchains).map(|p| p.into_iter().next());
+    let name = match &profile {
+        Some(Some(profile)) => Some(profile.toolchain.as_str()),
+        Some(None) => return Ok(()),
+        None => None,
     };
-    let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, &profile.toolchain) else {
-        return Ok(());
-    };
-    if toolchain.kind != ide_core::settings::ToolchainKind::VisualStudio {
-        return Ok(());
-    }
     for step in &mut plan.steps {
-        ide_sdk::msvc::apply_toolchain(&mut step.env, toolchain)?;
+        apply_cmake_toolchain_env(&mut step.env, settings, name)?;
     }
     Ok(())
 }
@@ -634,19 +655,23 @@ pub async fn toolchain_check(toolchain: ide_core::settings::Toolchain) -> IdeRes
         }
     };
     let system_path = ide_core::tool_path::search_path();
-    let visual_studio_path = if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
+    // The tools are looked up on the PATH the toolchain's environment file and vcvarsall set up.
+    let visual_studio = toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio;
+    let toolchain_path = if visual_studio || !toolchain.environment_file.trim().is_empty() {
         let tc = toolchain.clone();
         blocking(move || {
             let mut env = std::collections::BTreeMap::new();
-            Ok(ide_sdk::msvc::apply_toolchain(&mut env, &tc)
-                .ok()
-                .and_then(|()| env.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("path")).map(|(_, v)| v)))
+            let _ = ide_sdk::env_script::apply_toolchain(&mut env, &tc);
+            if visual_studio {
+                let _ = ide_sdk::msvc::apply_toolchain(&mut env, &tc);
+            }
+            Ok(env.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("path")).map(|(_, v)| v))
         })
         .await?
     } else {
         None
     };
-    let search = match (&tools.path, visual_studio_path) {
+    let search = match (&tools.path, toolchain_path) {
         (Some(bin), _) => std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&system_path)))
             .unwrap_or_else(|_| system_path.clone()),
         (None, Some(path)) => std::ffi::OsString::from(path),
@@ -702,16 +727,14 @@ pub async fn toolchains_detect() -> IdeResult<Vec<ide_core::settings::Toolchain>
     .await
 }
 
-fn linked_gradle_paths(
-    root: &Path,
-    settings: &ide_core::settings::GradleSettings,
-    paths: &[String],
-    link: bool,
-) -> IdeResult<Vec<String>> {
-    let existing = settings
-        .linked_projects
-        .clone()
-        .unwrap_or_else(|| ide_build::gradle::load_linked(root, settings).into_iter().map(|g| g.dir).collect());
+fn linked_gradle_paths(root: &Path, settings: &Settings, paths: &[String], link: bool) -> IdeResult<Vec<String>> {
+    let gradle = &settings.languages.java.gradle;
+    let existing = gradle.linked_projects.clone().unwrap_or_else(|| {
+        ide_build::gradle::load_linked_skipping(root, gradle, skip_build_dir(root, settings))
+            .into_iter()
+            .map(|g| g.dir)
+            .collect()
+    });
     let mut linked = Vec::new();
     for path in existing {
         let normalized = ide_build::gradle::normalize_linked_projects(root, std::slice::from_ref(&path))
@@ -759,8 +782,7 @@ async fn set_gradle_projects(host: &Host, window: &str, paths: Vec<String>, link
         if ide_workspace::workspace::Workspace::load(&project.root)?.is_some() {
             return Err(IdeError::invalid("Open a workspace member as a project to link Gradle builds"));
         }
-        let linked =
-            linked_gradle_paths(&project.root, &project.settings.effective().languages.java.gradle, &paths, link)?;
+        let linked = linked_gradle_paths(&project.root, &project.settings.effective(), &paths, link)?;
         let key = "languages.java.gradle.linkedProjects";
         let settings =
             project.settings.set(ide_workspace::settings::SettingsScope::Project, key, serde_json::json!(linked))?;
@@ -991,7 +1013,7 @@ pub async fn build_sync(
                     &options,
                     &token,
                     &progress,
-                    skip_maven_dir(root, settings),
+                    skip_build_dir(root, settings),
                 )?,
                 BuildTool::Maven => {}
                 BuildTool::Gradle => {
@@ -2506,6 +2528,51 @@ mod junit_report_module_tests {
 mod build_tool_settings_tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn cmake_configurations_get_their_toolchains_environment_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("env.sh");
+        std::fs::write(&script, "export OPENIDEA_CMAKE_ENV=cross\nexport PROFILE=toolchain\n").unwrap();
+        let mut settings = Settings::default();
+        settings.toolchains = vec![
+            ide_core::settings::Toolchain { name: "Default".into(), ..Default::default() },
+            ide_core::settings::Toolchain {
+                name: "Cross".into(),
+                environment_file: script.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+        ];
+        let config = |toolchain: &str| -> ide_run::RunConfig {
+            serde_json::from_value(serde_json::json!({
+                "id":"app","name":"app","kind":"cmake-application","command":"build/app","args":[],
+                "env":{"PROFILE":"release"},"detected":true,"isTest":false,"debugAdapter":null,
+                "params":{"cmakeToolchain":toolchain}
+            }))
+            .unwrap()
+        };
+        let mut cross = config("Cross");
+        apply_cmake_toolchain(&mut cross, &settings).unwrap();
+        assert_eq!(cross.env["OPENIDEA_CMAKE_ENV"], "cross");
+        assert_eq!(cross.env["PROFILE"], "release");
+        let mut default = config("");
+        apply_cmake_toolchain(&mut default, &settings).unwrap();
+        assert!(!default.env.contains_key("OPENIDEA_CMAKE_ENV"));
+        // Without profiles, a found build directory's configurations get the default
+        // toolchain's environment file.
+        settings.toolchains.swap(0, 1);
+        let mut found = config("");
+        found.extras.params.remove("cmakeToolchain");
+        found.id = "cmake:build:Debug:app".into();
+        apply_cmake_toolchain(&mut found, &settings).unwrap();
+        assert_eq!(found.env["OPENIDEA_CMAKE_ENV"], "cross");
+        let mut other = config("");
+        other.extras.params.remove("cmakeToolchain");
+        other.id = "make:app".into();
+        apply_cmake_toolchain(&mut other, &settings).unwrap();
+        assert!(!other.env.contains_key("OPENIDEA_CMAKE_ENV"));
+    }
+
     #[test]
     fn cmake_builds_keep_target_configuration_environment_and_directory() {
         let root = tempfile::tempdir().unwrap();
@@ -2600,21 +2667,25 @@ mod build_tool_settings_tests {
     fn linking_retains_the_implicit_build_and_unlinking_all_stays_empty() {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
-        for name in ["a", "b"] {
+        for name in ["a", "b", "excluded"] {
             std::fs::create_dir(root.join(name)).unwrap();
             std::fs::write(root.join(name).join("settings.gradle"), format!("rootProject.name = '{name}'")).unwrap();
         }
-        let mut settings = ide_core::settings::GradleSettings::default();
+        let mut settings = Settings::default();
+        settings.project_structure.excluded.push("excluded".into());
         let linked = linked_gradle_paths(&root, &settings, &["b/settings.gradle".into()], true).unwrap();
         assert_eq!(linked, ["a", "b"]);
-        settings.linked_projects = Some(linked);
+        settings.languages.java.gradle.linked_projects = Some(linked);
         assert_eq!(linked_gradle_paths(&root, &settings, &["b".into()], true).unwrap(), ["a", "b"]);
         assert!(linked_gradle_paths(&root, &settings, &["missing".into()], true).is_err());
-        settings.linked_projects = Some(vec!["./a".into(), root.join("b").to_string_lossy().into_owned()]);
-        settings.linked_projects = Some(linked_gradle_paths(&root, &settings, &["a".into()], false).unwrap());
-        assert_eq!(settings.linked_projects.as_ref().unwrap(), &["b"]);
-        settings.linked_projects = Some(linked_gradle_paths(&root, &settings, &["b".into()], false).unwrap());
-        assert!(ide_build::gradle::load_linked(&root, &settings).is_empty());
+        settings.languages.java.gradle.linked_projects =
+            Some(vec!["./a".into(), root.join("b").to_string_lossy().into_owned()]);
+        settings.languages.java.gradle.linked_projects =
+            Some(linked_gradle_paths(&root, &settings, &["a".into()], false).unwrap());
+        assert_eq!(settings.languages.java.gradle.linked_projects.as_ref().unwrap(), &["b"]);
+        settings.languages.java.gradle.linked_projects =
+            Some(linked_gradle_paths(&root, &settings, &["b".into()], false).unwrap());
+        assert!(ide_build::gradle::load_linked(&root, &settings.languages.java.gradle).is_empty());
         assert!(root.join("a/settings.gradle").is_file());
         assert!(root.join("b/settings.gradle").is_file());
     }

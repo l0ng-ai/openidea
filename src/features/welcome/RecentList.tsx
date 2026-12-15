@@ -28,7 +28,7 @@ import { promptInput } from "@/workbench/inputDialogs";
 import { confirm, showError } from "@/workbench/messages";
 import { describeError } from "@/platform/errorLog";
 import { projectWindowOverride, type ModifierKeys } from "@/workbench/projectWindow";
-import { ProjectAvatar, RemoteProjectCorner } from "@/workbench/ProjectBadge";
+import { ProjectAvatar, RemoteKindTag, RemoteProjectCorner } from "@/workbench/ProjectBadge";
 import { hasCustomProjectIcon, setProjectIcon } from "@/workbench/projectIcon";
 import { openProjectColorPicker } from "@/workbench/TabColorPicker";
 import { open as openDialog } from "@/platform/dialog";
@@ -78,16 +78,17 @@ export function ProjectBadge({
   missing?: boolean;
 }) {
   useSyncExternalStore(subscribeTabColors, tabColorsVersion);
-  const remote = Boolean(parseRemoteLocation(path));
+  const remote = parseRemoteLocation(path);
   return (
     <span
       className={clsx(styles.tile, remote && styles.tileRemote, missing && styles.tileMissing, className)}
       style={tabColorVars(name, tabColorOverride(path))}
       data-remote-badge={remote ? "" : undefined}
+      data-remote-kind={remote?.target.kind}
       aria-hidden
     >
       <ProjectAvatar name={name} root={path} />
-      {remote && <RemoteProjectCorner className={styles.remoteCorner} />}
+      {remote && <RemoteProjectCorner kind={remote.target.kind} className={styles.remoteCorner} />}
     </span>
   );
 }
@@ -269,6 +270,7 @@ function RecentRow({
             indices={m.nameMatch}
             tone={active ? "accent" : "strong"}
           />
+          {m.remote && <RemoteKindTag kind={m.remote.kind} label={m.remote.kindLabel} />}
           {m.project.branch && (
             <span className={styles.branch}>
               <Icon name="branch" size={11} />

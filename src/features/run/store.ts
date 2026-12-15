@@ -5,6 +5,7 @@
  */
 import { withMavenRunnerToggles } from "@/platform/buildModel";
 import { withRunTarget } from "@/platform/runTargetSelection";
+import { sameRunInstance } from "@/workbench/flutterDevices";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { chosenDevice, onDevice } from "./devices";
 import { ANDROID_KIND, androidRecovery, offerLogcat } from "./androidType";
@@ -284,8 +285,11 @@ function writeSelected(root: string, id: string | null) {
   }
 }
 
+let loadConfigsSeq = 0;
+
 export async function loadConfigs(): Promise<void> {
   if (useProject.getState().project?.trusted === false) return;
+  const seq = ++loadConfigsSeq;
   const root = useProject.getState().project?.root;
   if (!root) {
     useRun.setState({ configs: [], loaded: false, selectedId: null });
@@ -297,12 +301,12 @@ export async function loadConfigs(): Promise<void> {
   }
   try {
     const [saved] = await Promise.all([call(commands.runConfigs()), loadRunTemplates()]);
-    if (useProject.getState().project?.root !== root) return;
+    if (seq !== loadConfigsSeq || useProject.getState().project?.root !== root) return;
     // Temporary configs survive reloads (and restarts) until saved or evicted; a saved one wins.
     // They are kept without what settings derived: today's toolchains apply to them, as to the others.
     const kept = readTemporary(root).filter((t) => !saved.some((c) => c.id === t.id));
     const temps = kept.length ? await call(commands.runApplySettings(kept)).catch(() => kept) : kept;
-    if (useProject.getState().project?.root !== root) return;
+    if (seq !== loadConfigsSeq || useProject.getState().project?.root !== root) return;
     const configs = [...saved, ...temps];
     if (useProject.getState().project?.unity && !configs.some((config) => config.kind === UNITY_CONFIG_KIND)) {
       let id = "unity-editor";
@@ -358,6 +362,7 @@ export async function loadConfigs(): Promise<void> {
     });
     if (isRemoteWindow()) void reattachRemoteRuns(root, configs);
   } catch (e) {
+    if (seq !== loadConfigsSeq) return;
     useRun.setState({ loaded: true, loadError: e instanceof Error ? e.message : String(e) });
   }
 }
@@ -1074,6 +1079,8 @@ interface StartRunOptions {
   check?: { signal: AbortSignal; own: (sessionId: string) => void };
   /** The debugger of this run has started already and waits for the program: not another instance of it. */
   debuggerWaiting?: boolean;
+  /** Gets the chosen device ready for `launch` too, which otherwise names its device itself. */
+  prepareDevice?: boolean;
   /** A helper run (before launch build): not on the device chosen in the title bar. */
   noDevice?: boolean;
 }
@@ -1153,8 +1160,8 @@ async function startRunIn(
   // runs asks before stopping its running instances; rerunning a tab restarts it without asking.
   const others = config.allowParallel
     ? []
-    : state.sessions.filter((s) => s.config.id === config.id && busy(s) && s.id !== session?.id);
-  const debugging = config.allowParallel || options.debuggerWaiting ? [] : liveDebugSessions(config.id);
+    : state.sessions.filter((s) => sameRunInstance(s.config, config) && busy(s) && s.id !== session?.id);
+  const debugging = config.allowParallel || options.debuggerWaiting ? [] : liveDebugSessions(config.id, config);
   if (others.length || debugging.length) {
     if (check || options.unattended) return null;
     const instances = others.length + debugging.length + (session && busy(session) ? 1 : 0);
@@ -1188,8 +1195,8 @@ async function startRunIn(
   if (
     check &&
     !config.allowParallel &&
-    (useRun.getState().sessions.some((s) => s.config.id === config.id && isLive(s)) ||
-      liveDebugSessions(config.id).length)
+    (useRun.getState().sessions.some((s) => sameRunInstance(s.config, config) && isLive(s)) ||
+      liveDebugSessions(config.id, config).length)
   )
     return null;
   const startedAt = Date.now();
@@ -1347,7 +1354,8 @@ async function startRunIn(
       if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     }
     // On the device chosen in the title bar: after `prepareLaunch`, which rebuilds the arguments.
-    const device = options.launch || options.noDevice ? undefined : chosenDevice(launch);
+    const ownDevice = options.noDevice || (options.launch && !options.prepareDevice);
+    const device = ownDevice ? undefined : chosenDevice(launch);
     if (device) {
       enqueue(sessionId, { kind: "system", text: tx`Preparing ${device.device.name}…\n` });
       flush(sessionId);
@@ -1850,10 +1858,13 @@ export async function stopSession(sessionId: string): Promise<void> {
 }
 
 /** The debugger's live sessions of the configuration `configId`. */
-export function liveDebugSessions(configId: string) {
+export function liveDebugSessions(configId: string, instance?: RunConfig) {
   return useDebugRunSessions
     .getState()
-    .serviceSessions.filter((d) => d.config.id === configId && d.status !== "terminated");
+    .serviceSessions.filter(
+      (d) =>
+        d.config.id === configId && d.status !== "terminated" && (!instance || sameRunInstance(d.config, instance)),
+    );
 }
 
 /**
@@ -1863,8 +1874,8 @@ export function liveDebugSessions(configId: string) {
  */
 export async function stopRunningInstances(config: RunConfig): Promise<boolean> {
   if (config.allowParallel) return true;
-  const runs = useRun.getState().sessions.filter((s) => s.config.id === config.id && isLive(s));
-  const debugging = liveDebugSessions(config.id);
+  const runs = useRun.getState().sessions.filter((s) => sameRunInstance(s.config, config) && isLive(s));
+  const debugging = liveDebugSessions(config.id, config);
   if (!runs.length && !debugging.length) return true;
   if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, runs.length + debugging.length)))
     return false;

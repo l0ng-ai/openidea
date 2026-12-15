@@ -5,6 +5,7 @@ import { Webview } from "@tauri-apps/api/webview";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { ToolWindowSurface } from "./DetachedToolWindow";
+import { useToolWindowLayout } from "./store";
 
 vi.mock("@/platform/auxWindow", () => ({ windowLabel: () => "main" }));
 
@@ -168,4 +169,30 @@ it("asks for no full-screen state off macOS", async () => {
   expect(native.onResized).not.toHaveBeenCalled();
   view.unmount();
   frame.remove();
+});
+
+it("docks back when the opened window shows an unreadable page", async () => {
+  useToolWindowLayout.setState({ viewModes: { project: "float" }, detached: ["project"] });
+  const child = {
+    closed: false,
+    close: vi.fn(),
+    get document(): Document {
+      throw new DOMException("Blocked a frame with origin from accessing a cross-origin frame.", "SecurityError");
+    },
+  } as unknown as Window;
+  vi.spyOn(window, "open").mockReturnValue(child);
+  vi.spyOn(NativeWindow, "getByLabel").mockResolvedValue(null as unknown as NativeWindow);
+
+  function Harness() {
+    const mode = useToolWindowLayout((s) => s.viewModes.project);
+    return (
+      <ToolWindowSurface id="project" title="Project" mode={mode === "float" ? "float" : undefined}>
+        Project
+      </ToolWindowSurface>
+    );
+  }
+  const view = render(<Harness />);
+  await waitFor(() => expect(useToolWindowLayout.getState().viewModes.project).toBeUndefined());
+  expect(child.close).toHaveBeenCalled();
+  view.unmount();
 });

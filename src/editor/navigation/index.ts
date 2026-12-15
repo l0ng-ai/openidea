@@ -366,5 +366,6 @@ export { implementationGutter } from "./implementationGutter";
 export { springAopGutter } from "./springAopGutter";
 export { springEventGutter } from "./springEventGutter";
 export { recursionGutter } from "./recursionGutter";
+export { lambdaGutter } from "./lambdaGutter";
 export { springBeanGutter } from "./springBeanGutter";
 export { pythonStubGutter } from "./pythonStubs";

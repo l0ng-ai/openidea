@@ -1968,22 +1968,41 @@ impl DbManager {
                 .and_then(|r| r.into_iter().next().flatten())
                 .unwrap_or_default(),
         };
-        let rows = match &*pool {
-            Pool::Snowflake(p) => {
-                tables = snowflake::meta::completion(p).await?;
-                Vec::new()
+        // Resolve wildcard patterns against schema names before reading any columns.
+        let mut selected = None;
+        if driver == DbDriver::Mysql {
+            let rules = self.source(id)?.introspection;
+            if !rules.all_databases || !rules.all_schemas {
+                let mut names = Self::schemas_on(&pool, false).await?;
+                names.retain(|name| rules.shows_mysql_schema(name));
+                if names.is_empty() {
+                    return Ok(CompletionModel { default_schema, tables, foreign_keys: Vec::new() });
+                }
+                selected = Some(names);
             }
-            // The default schema is read in full: under a shared row cap, a schema with many
-            // tables lost the columns of the tables sorting last (#6118). Other schemas share the cap.
-            _ if !default_schema.is_empty() => {
+        }
+        let mut rows = Vec::new();
+        if let Pool::Snowflake(p) = &*pool {
+            tables = snowflake::meta::completion(p).await?;
+        } else {
+            // Read the default schema in full when visible (#6118). Other schemas share the cap.
+            if !default_schema.is_empty() && selected.as_ref().is_none_or(|names| names.contains(&default_schema)) {
                 let only = sql::completion_columns(driver, sql::CompletionScope::Only(&default_schema));
-                let mut rows = pool.rows(&only, MAX_SCHEMA_COMPLETION_ROWS).await?;
-                let rest = sql::completion_columns(driver, sql::CompletionScope::Except(&default_schema));
-                rows.extend(pool.rows(&rest, MAX_META_ROWS).await?);
-                rows
+                rows = pool.rows(&only, MAX_SCHEMA_COMPLETION_ROWS).await?;
             }
-            _ => pool.rows(&sql::completion_columns(driver, sql::CompletionScope::All), MAX_META_ROWS).await?,
-        };
+            let others: Vec<_>;
+            let rest = match &selected {
+                Some(names) => {
+                    others = names.iter().map(String::as_str).filter(|name| *name != default_schema).collect();
+                    (!others.is_empty()).then_some(sql::CompletionScope::Selected(&others))
+                }
+                None if default_schema.is_empty() => Some(sql::CompletionScope::All),
+                None => Some(sql::CompletionScope::Except(&default_schema)),
+            };
+            if let Some(scope) = rest {
+                rows.extend(pool.rows(&sql::completion_columns(driver, scope), MAX_META_ROWS).await?);
+            }
+        }
         for r in rows {
             let mut it = r.into_iter().map(Option::unwrap_or_default);
             let mut next = || it.next().unwrap_or_default();
@@ -2013,7 +2032,13 @@ impl DbManager {
         let fk_rows = if matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake) {
             Vec::new()
         } else {
-            pool.rows(sql::foreign_keys(driver), MAX_META_ROWS).await.unwrap_or_else(|e| {
+            let query = match &selected {
+                Some(names) => {
+                    sql::mysql_completion_foreign_keys(&names.iter().map(String::as_str).collect::<Vec<_>>())
+                }
+                None => sql::foreign_keys(driver).to_owned(),
+            };
+            pool.rows(&query, MAX_META_ROWS).await.unwrap_or_else(|e| {
                 tracing::warn!("foreign keys: {}", e.message);
                 Vec::new()
             })

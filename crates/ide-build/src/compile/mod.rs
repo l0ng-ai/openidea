@@ -556,7 +556,8 @@ fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> V
     // configure again so the targets, and their run configurations, become known.
     let fresh = !build_path.join("CMakeCache.txt").is_file();
     if fresh || !build_path.join(ide_core::cmake_file_api::REPLY).is_dir() {
-        // Best effort: without the queries the build still runs, only the targets stay unknown.
+        // Best effort: without the queries the build still runs. Ninja targets can already be
+        // listed; the reply is what fills sources, cache variables and the other generators.
         let _ = ide_core::cmake_file_api::write_queries(&build_path);
         let mut configure = match preset {
             // The preset sets the generator and cache variables.
