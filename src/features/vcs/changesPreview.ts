@@ -38,12 +38,10 @@ export function previewDiffData(
   files: readonly string[] | undefined,
   moved: DiffData | null,
   status: readonly FileStatus[],
-): DiffData | null {
-  // The shared selection can outlive a file removed from this tree by a commit.
-  const index = files ? files.indexOf(path) : -1;
-  if (files && index < 0) return null;
+): DiffData {
   const byPath = new Map(status.map((st) => [st.path, st]));
   const diff = (p: string) => workingDiffData(p, undefined, null, byPath.get(p));
-  const data = !files || files.length < 2 ? diff(path) : withChain(files.map(diff), index);
+  const index = files ? files.indexOf(path) : -1;
+  const data = !files || index < 0 || files.length < 2 ? diff(path) : withChain(files.map(diff), index);
   return moved?.path === path && moved.reveal ? { ...data, reveal: moved.reveal } : data;
 }

@@ -186,6 +186,14 @@ describe("Commit tool window Preview Diff (#1599)", () => {
   });
 });
 
+it("keeps a Local Changes selection outside the published chain as a standalone preview", () => {
+  useVcs.setState({ root: "/p", repo: "/p", roots: ["/p"], status: [modified("/p/a.ts"), modified("/p/b.ts")] });
+  useCommit.setState({ diffPreview: true, selection: ["/p/c.ts"] });
+  render(<LocalChangesView />);
+  expect(screen.getByTestId("diff-preview")).toHaveAttribute("data-path", "/p/c.ts");
+  expect(preview.props!.input.data.chain).toBeUndefined();
+});
+
 it("follows the active working diff without following other revisions or taking focus", () => {
   useCommit.setState({ commitDiffPreview: false, selection: [] });
   useVcs.setState({
