@@ -303,7 +303,8 @@ async fn refreshing_roots_drops_a_worktree_removed_unseen() {
 
     vcs::vcs_refresh_roots(&f.host, "main").await.unwrap();
     let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
-    assert_eq!(roots.iter().map(|r| r.root.0.clone()).collect::<Vec<_>>(), [f.root.clone()]);
+    let roots: Vec<_> = roots.iter().map(|r| r.root.0.as_path()).collect();
+    assert_eq!(roots, [f.root.as_path()]);
 }
 
 /// `git worktree add` writes the worktree's gitfile before its gitdir's `commondir` and `HEAD`; a

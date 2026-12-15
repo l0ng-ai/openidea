@@ -174,6 +174,7 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
         call!("vcs_ignored_files", "", ops::vcs::vcs_ignored_files(host, w)),
         call!("vcs_status_paths", "", ops::vcs::vcs_status_paths(host, w, vec![file.clone()])),
         call!("vcs_roots", "", vcs::vcs_roots(host, w)),
+        call!("vcs_refresh_roots", "", vcs::vcs_refresh_roots(host, w)),
         call!("vcs_project_update_plan", "", vcs::vcs_project_update_plan(host, w, vec![root()])),
         call!("vcs_detected_roots", "", vcs::vcs_detected_roots(host, w)),
         call!("vcs_branch_info", "", vcs::vcs_branch_info(host, w, root())),
