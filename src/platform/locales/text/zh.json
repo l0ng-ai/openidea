@@ -2680,6 +2680,8 @@
   "Copilot Instruction (*.instructions.md)": "Copilot 指令（*.instructions.md）",
   "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot 仅能为单个仓库启用来自插件市场的插件。",
   "Copy": "复制",
+  "Copy TODO Location": "复制 TODO 位置",
+  "Copy TODO Text": "复制 TODO 文本",
   "Copy (make the target identical)": "复制（使目标与源完全一致）",
   "Copy / Paste Special": "复制/选择性粘贴",
   "Copy Absolute Path": "复制绝对路径",

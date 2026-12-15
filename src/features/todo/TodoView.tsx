@@ -205,6 +205,7 @@ useTodoViewOptions.subscribe((s) => {
 export function useTodoHeaderMenu(): MenuItem[] {
   const o = useTodoViewOptions();
   const review = useTodoView((state) => state.activeReview !== null);
+  const lead = useTodoLead((state) => state.lead);
   const items: MenuItem[] = [
     {
       id: "preview",
@@ -220,10 +221,24 @@ export function useTodoHeaderMenu(): MenuItem[] {
       checked: o.autoscroll,
       run: () => useTodoViewOptions.setState({ autoscroll: !o.autoscroll }),
     });
-  return items;
+  return [...copyTodoActions(lead), ...items];
 }
 
 type Node = { kind: "file"; key: string; group: TodoGroup } | { kind: "item"; key: string; item: TodoItem };
+
+/** The selected TODO node, shared with the tool window's header menu. */
+export const useTodoLead = create<{ lead: Node | null }>(() => ({ lead: null }));
+
+/** Copy actions for the lead item when a TODO row is selected. */
+function copyTodoActions(lead: Node | null): MenuItem[] {
+  const item = lead?.kind === "item" ? lead.item : null;
+  return item
+    ? [
+        { kind: "action", action: "todo.copyText", arg: item },
+        { kind: "action", action: "todo.copyLocation", arg: item },
+      ]
+    : [];
+}
 
 function keywordFilter(hidden: readonly string[], all: readonly string[]): Set<string> | null {
   return hidden.length ? new Set(all.filter((k) => !hidden.includes(k))) : null;
@@ -669,6 +684,7 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
   const [lead, setLead] = useState<Node | null>(() =>
     first ? { kind: "item", key: itemKey(first), item: first } : null,
   );
+  useEffect(() => useTodoLead.setState({ lead }), [lead]);
 
   const activate = (item: TodoItem, focus: boolean) => {
     if (review) {
@@ -757,6 +773,7 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
             if (item) activate(item, true);
           }}
           onSelectionChange={(_selection, node) => {
+            useTodoLead.setState({ lead: node });
             setLead(node);
             if (!review && node?.kind === "item" && useTodoViewOptions.getState().autoscroll) open(node.item, false);
           }}

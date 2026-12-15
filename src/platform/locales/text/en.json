@@ -1452,6 +1452,8 @@
   "Copilot Instruction (*.instructions.md)": "Copilot Instruction (*.instructions.md)",
   "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot enables plugins for one repository only when they come from a marketplace.",
   "Copy": "Copy",
+  "Copy TODO Location": "Copy TODO Location",
+  "Copy TODO Text": "Copy TODO Text",
   "Copy (make the target identical)": "Copy (make the target identical)",
   "Copy Absolute Path with Line Number": "Copy Absolute Path with Line Number",
   "Copy Action ID": "Copy Action ID",

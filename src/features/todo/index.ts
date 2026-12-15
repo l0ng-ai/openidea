@@ -1,11 +1,12 @@
 /** TODO tool window, project TODO index and in-editor TODO highlighting. */
 import { registerActions } from "@/platform/actions";
+import { writeClipboardText } from "@/platform/clipboard";
 import { registerEditorContribution } from "@/editor/api";
 import { registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import { hasIcon } from "@/ui";
 import { installTodoReviews, TodoTabs, TodoView, useTodoBadge, useTodoHeaderMenu, useTodoView } from "./TodoView";
 import { todoEditorExtension } from "./highlight";
-import { syncTodoSettingsFromStorage } from "@/platform/todo";
+import { syncTodoSettingsFromStorage, type TodoItem } from "@/platform/todo";
 import { installTodoIndex, scanProject } from "./store";
 
 export function activate(): () => void {
@@ -34,6 +35,26 @@ export function activate(): () => void {
         icon: "refresh",
         when: "projectOpen",
         run: () => void scanProject(),
+      },
+      {
+        id: "todo.copyText",
+        title: "Copy TODO Text",
+        category: "Tools",
+        when: "projectOpen",
+        run: ({ arg }) => {
+          const item = Array.isArray(arg) ? arg[0] : (arg as TodoItem | undefined);
+          if (item?.text) void writeClipboardText(item.text);
+        },
+      },
+      {
+        id: "todo.copyLocation",
+        title: "Copy TODO Location",
+        category: "Tools",
+        when: "projectOpen",
+        run: ({ arg }) => {
+          const item = Array.isArray(arg) ? arg[0] : (arg as TodoItem | undefined);
+          if (item) void writeClipboardText(item.path + ":" + String(item.line + 1));
+        },
       },
       {
         id: "todo.showCurrentFile",
