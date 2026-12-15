@@ -4,6 +4,7 @@ import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { registerTitleItem } from "@/workbench/contributions";
 import { UnityTitleItem } from "./UnityTitleItem";
+import { watchUnityTreeDecorations } from "./treeDecorations";
 import {
   CAN_PLAY,
   CONNECTED,
@@ -117,6 +118,7 @@ export function activate(): () => void {
       },
     ]),
     trackProject(),
+    watchUnityTreeDecorations(),
   ];
   return () => disposers.forEach((d) => d());
 }
