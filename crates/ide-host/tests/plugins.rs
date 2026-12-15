@@ -9214,3 +9214,67 @@ fn per_project_plugin_enablement_scopes_ui_commands_remote_sync_and_persistence(
     let hello_b = find_hello(&f.host.list(Some(&proj_b)));
     assert!(hello_b.enabled && hello_b.project_override.is_none());
 }
+
+#[test]
+fn project_overrides_filter_mcp_tools_and_separate_remote_targets() {
+    let f = fixture(Limits::default());
+    let a = &f.project;
+    let b = f._tmp.path().join("second");
+    std::fs::create_dir_all(&b).unwrap();
+    f.workspace.other_roots.lock().push(b.clone());
+    f.host.sync_project(a);
+    f.host.sync_project(&b);
+    let id = "test.data-tools";
+    f.host.install_from_dir(&sample("data-tools"), &Consent::default()).unwrap();
+    let has_echo = |root: &Path| f.host.mcp_tools(root).iter().any(|(p, name, _)| p == id && name == "echo");
+    assert!(has_echo(a) && has_echo(&b));
+    f.host.set_enabled_for_project(id, &local_project_key(a), Some(false), false).unwrap();
+    assert!(!has_echo(a) && has_echo(&b));
+    let first = ide_host::trust::remote_key(r#""first""#, "/app");
+    let second = ide_host::trust::remote_key(r#""second""#, "/app");
+    f.host.set_enabled_for_project(id, &first, Some(false), false).unwrap();
+    let enabled = |key: &str| f.host.remote_packages_for(Some(key)).iter().any(|p| p.id == id && p.enabled);
+    assert!(!enabled(&first) && enabled(&second));
+}
+
+#[cfg(unix)]
+#[test]
+fn disabled_project_loses_plugin_language_and_server_while_other_project_keeps_both() {
+    use ide_core::LanguageId;
+    use ide_language::LanguageRegistry;
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture(Limits::default());
+    let a = &f.project;
+    let b = f._tmp.path().join("second");
+    std::fs::create_dir_all(&b).unwrap();
+    f.workspace.other_roots.lock().push(b.clone());
+    let host = Arc::new(f.host);
+    host.sync_project(a);
+    host.sync_project(&b);
+    let bin = f._tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("toylsp"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(bin.join("toylsp"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    host.set_program_path(Arc::new(move || Some(bin.clone().into_os_string())));
+    let pkg = f._tmp.path().join("pkg");
+    copy_dir(&sample("language-toy"), &pkg);
+    let lang = pkg.join("languages/toy.toml");
+    let text = std::fs::read_to_string(&lang).unwrap();
+    std::fs::write(&lang, format!("{text}\n[[language-servers]]\nname = \"toylsp\"\ncommand = \"toylsp\"\n")).unwrap();
+    host.install_from_dir(&pkg, &Consent::default()).unwrap();
+    host.set_capability("language-toy", "process:toylsp", true).unwrap();
+    let registry = LanguageRegistry::load(None).unwrap();
+    registry.attach_plugins(host.language_store().clone());
+    let first = host.project_languages(&registry, a);
+    let second = host.project_languages(&registry, &b);
+    let toy = LanguageId::new("toy");
+    let has_server = |reg: &LanguageRegistry| reg.get(&toy).is_some_and(|lang| !lang.language_servers.is_empty());
+    assert!(has_server(&first) && has_server(&second));
+    let key = local_project_key(a);
+    host.set_enabled_for_project("language-toy", &key, Some(false), false).unwrap();
+    assert!(!has_server(&first), "disabled project still has toylsp");
+    assert_eq!(first.detect(&a.join("a.toy"), None), LanguageId::plain_text());
+    assert!(has_server(&second));
+    host.set_enabled_for_project("language-toy", &key, None, false).unwrap();
+    assert!(has_server(&first));
+}

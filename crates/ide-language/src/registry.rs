@@ -123,9 +123,12 @@ pub struct LanguageRegistry {
     base: Vec<LanguageConfig>,
     /// Languages of enabled plugins, shared by every fork; `base` wins on id clashes.
     plugins: OnceLock<Arc<PluginLanguages>>,
+    plugin_filter: Option<Arc<PluginFilter>>,
     state: RwLock<Arc<State>>,
     file_types: RwLock<FileTypes>,
 }
+
+type PluginFilter = dyn Fn(&str) -> bool + Send + Sync;
 
 /// The effective definitions and their lookup tables (the user's file types applied).
 struct State {
@@ -295,6 +298,7 @@ impl LanguageRegistry {
         Self {
             base: languages,
             plugins: OnceLock::new(),
+            plugin_filter: None,
             state: RwLock::new(Arc::new(state)),
             file_types: RwLock::default(),
         }
@@ -311,10 +315,18 @@ impl LanguageRegistry {
 
     /// A registry with the same definitions and no user file types (one per project).
     pub fn fork(&self) -> Self {
-        let fork = Self::from_configs(self.base.clone());
+        let mut fork = Self::from_configs(self.base.clone());
+        fork.plugin_filter = self.plugin_filter.clone();
         if let Some(p) = self.plugins.get() {
             let _ = fork.plugins.set(p.clone());
         }
+        fork
+    }
+
+    /// A project fork that excludes disabled plugins when rebuilding its language tables.
+    pub fn fork_for_plugins(&self, enabled: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        let mut fork = self.fork();
+        fork.plugin_filter = Some(Arc::new(enabled));
         fork
     }
 
@@ -347,7 +359,7 @@ impl LanguageRegistry {
                 self.base.iter().flat_map(|l| &l.extensions).map(|e| e.to_ascii_lowercase()).collect();
             let base_names: std::collections::HashSet<&str> =
                 self.base.iter().flat_map(|l| &l.filenames).map(String::as_str).collect();
-            for mut cfg in plugins.effective() {
+            for mut cfg in plugins.effective_for(|id| self.plugin_filter.as_ref().is_none_or(|enabled| enabled(id))) {
                 if languages.iter().any(|l| l.id == cfg.id) {
                     continue;
                 }

@@ -100,7 +100,7 @@ use ide_extension::{
     Package, UiContribution, UiStore,
 };
 use ide_language::plugin_point::PluginLanguages;
-use ide_language::{LanguageConfig, ProgramPin};
+use ide_language::{LanguageConfig, LanguageRegistry, ProgramPin};
 use ide_plugin::{
     Actor, ActorError, CANCELLED, CallError, HostApi, HostError, Invocation, Limits, PluginEngine, Runtime,
     RuntimeSetup,
@@ -1266,6 +1266,10 @@ impl PluginHost {
     }
 
     fn apply_enablement_change(&self, plugin: &Arc<LoadedPlugin>, restart_if_wanted: bool) {
+        // A project can lose its language server while the plugin stays live in another window.
+        if self.languages.with_owners().iter().any(|(owner, _)| owner == plugin.id()) {
+            self.languages.invalidate();
+        }
         let want = self.should_start_in_host(plugin);
         let id = plugin.id();
         if want {
@@ -3237,6 +3241,12 @@ impl PluginHost {
         let item = self.ui.items(theme::POINT_ID, Some(&sel.plugin)).into_iter().find(|t| t.key == sel.theme)?;
         let theme: ThemeDef = serde_json::from_value(item.decl).ok()?;
         Some(ActiveTheme { plugin_id: sel.plugin, theme })
+    }
+
+    pub fn project_languages(self: &Arc<Self>, base: &LanguageRegistry, root: &Path) -> LanguageRegistry {
+        let key = local_project_key(root);
+        let host = Arc::downgrade(self);
+        base.fork_for_plugins(move |id| host.upgrade().is_some_and(|h| h.is_enabled_for_key(id, Some(&key))))
     }
 
     /// Languages contributed by live plugins.
