@@ -1712,6 +1712,7 @@ export class EditorController implements SlotHost {
       if (
         o.selection &&
         this.selectionRequests.get(tabId) === generation.sequence &&
+        (!o.selectionDoc || o.selectionDoc.eq(slot.currentState().doc)) &&
         generation.activation === this.activationGeneration
       ) {
         const state = slot.currentState();
@@ -2655,7 +2656,9 @@ export class EditorController implements SlotHost {
 
   lastTextEditor() {
     const slot = this.lastTextTabId ? this.slots.get(this.lastTextTabId) : null;
-    return slot ? { path: slot.model.path, state: slot.currentState() } : null;
+    if (!slot) return null;
+    const path = this.locateTab(slot.tabId)?.tab.input.path ?? slot.model.path;
+    return { path, state: slot.currentState() };
   }
 
   activeCursor() {
