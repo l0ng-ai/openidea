@@ -2,6 +2,28 @@ use super::*;
 use std::time::Duration;
 use tokio::io::{AsyncWriteExt, duplex};
 
+#[tokio::test]
+async fn a_blocked_writer_disconnects_even_while_input_is_open() {
+    let (_client, server) = duplex(1);
+    let (reader, writer) = tokio::io::split(server);
+    let peer = Peer::connect_bounded(reader, writer, Arc::new(NoopHandler), Duration::from_millis(25));
+    peer.notify("event", ()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), peer.closed()).await.unwrap();
+    assert!(peer.flush().await.is_err());
+}
+
+#[tokio::test]
+async fn a_full_queue_disconnects_without_blocking_the_event_producer() {
+    let (_client, server) = duplex(1);
+    let (reader, writer) = tokio::io::split(server);
+    let peer = Peer::connect_bounded(reader, writer, Arc::new(NoopHandler), Duration::from_secs(60));
+    for _ in 0..WRITE_SLOTS {
+        peer.notify("event", ()).unwrap();
+    }
+    assert!(matches!(peer.notify("event", ()), Err(RpcError::Closed)));
+    tokio::time::timeout(Duration::from_secs(2), peer.closed()).await.unwrap();
+}
+
 mod framing_tests {
     use super::framing::*;
     use tokio::io::BufReader;

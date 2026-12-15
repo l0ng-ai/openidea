@@ -183,9 +183,10 @@ impl Clients {
             .filter(|c| matches!(c.kind, ClientKind::Desktop(Some(_))))
             .chain(inner.iter().filter(|c| matches!(c.kind, ClientKind::Phone(_))))
             .chain(inner.iter().filter(|c| c.kind == ClientKind::Desktop(None)))
-            .find_map(|c| Some((c, c.kind.own_window(window)?)));
-        if let Some((client, own)) = target {
-            let _ = client.peer.notify("event", EventMessage { window: Some(own.to_owned()), event });
+            .find_map(|c| Some((c.peer.clone(), c.kind.own_window(window)?)));
+        drop(inner);
+        if let Some((peer, own)) = target {
+            let _ = peer.notify("event", EventMessage { window: Some(own.to_owned()), event });
         }
     }
 }
