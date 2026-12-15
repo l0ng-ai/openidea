@@ -1,7 +1,8 @@
 /**
- * With `general.releaseIdleWindows` on, a project window left unfocused for `general.releaseIdleWindowMinutes` drops its
- * page to free the WebView's memory, unless something in it could not come back. The backend keeps
- * the project open and loads the page again when the window is focused or closed
+ * With `general.releaseIdleWindows` on, a project window out of sight and unfocused for
+ * `general.releaseIdleWindowMinutes` drops its page to free the WebView's memory, unless something
+ * in it could not come back. The backend keeps the project open and loads the page again when the
+ * window is shown, focused or closed
  * (`src-tauri/src/idle_release.rs`).
  */
 import { getCurrentWindow } from "@tauri-apps/api/window";

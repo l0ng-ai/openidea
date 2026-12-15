@@ -1263,8 +1263,9 @@ pub struct GeneralSettings {
     /// Save all files after `idle_seconds` without input.
     pub save_on_idle: bool,
     pub idle_seconds: u32,
-    /// A project window left unfocused for `release_idle_window_minutes` drops its page to free
-    /// the WebView's memory; it loads again when focused.
+    /// A project window out of sight (hidden, minimized, on macOS also fully covered) and unfocused
+    /// for `release_idle_window_minutes` drops its page to free the WebView's memory; it loads
+    /// again when shown or focused.
     pub release_idle_windows: bool,
     pub release_idle_window_minutes: u32,
     pub date_format: DateFormatSettings,

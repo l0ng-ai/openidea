@@ -330,6 +330,8 @@ pub fn run() {
         tauri::WindowEvent::Focused(false) => application_focus::changed(window.app_handle(), false),
         tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
             window_groups::frame_changed(window.app_handle(), window.label());
+            #[cfg(not(target_os = "macos"))]
+            idle_release::frame_changed(window);
             #[cfg(windows)]
             if matches!(event, tauri::WindowEvent::Moved(_)) {
                 window_display::remember(window);

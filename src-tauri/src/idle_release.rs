@@ -1,6 +1,7 @@
-//! A project window left unfocused for `general.releaseIdleWindowMinutes` drops its
-//! page to free the WebView's memory. The page decides when (it knows what would be lost) and calls
-//! [`window_release_webview`]; focusing or closing the window loads the app again, which reopens
+//! A project window out of sight (hidden, minimized, on macOS also fully covered) and unfocused for
+//! `general.releaseIdleWindowMinutes` drops its page to free the WebView's memory. The page decides
+//! when (it knows what would be lost) and calls [`window_release_webview`]; showing, focusing or
+//! closing the window loads the app again, which reopens
 //! the project the backend still holds. The last focused window never releases: menu commands, the
 //! Dock's Quit and the Windows jump list go to it while no window is focused.
 
@@ -292,6 +293,19 @@ fn restore(app: &AppHandle, label: &str, close: bool) {
 /// A released window that is focused loads its page again.
 pub fn focused(app: &AppHandle, label: &str) {
     restore(app, label, false);
+}
+
+/// Windows/Linux: a released window brought back without focus (Win+D twice restores minimized
+/// windows unfocused) loads its page once it is on screen.
+#[cfg(not(target_os = "macos"))]
+pub fn frame_changed(window: &tauri::Window) {
+    let app = window.app_handle();
+    if is_released(app, window.label())
+        && window.is_visible().unwrap_or(false)
+        && !window.is_minimized().unwrap_or(true)
+    {
+        restore(app, window.label(), false);
+    }
 }
 
 /// Close of a released window (`true`: handled here). Its blank page has no close handler, so the
