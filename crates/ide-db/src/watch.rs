@@ -16,6 +16,11 @@ use std::time::Duration;
 /// the files are read.
 const SETTLE: Duration = Duration::from_millis(200);
 
+// Reloading opens these files again on Linux. Only a close after writing matters among access events.
+fn should_reload(kind: EventKind) -> bool {
+    !kind.is_access() || kind == EventKind::Access(AccessKind::Close(AccessMode::Write))
+}
+
 /// Watches `<root>/.openidea/data-sources.toml`, `data-source-folders.toml` and
 /// `<global>/data-sources.toml`; stops when dropped.
 pub struct SourcesWatch {
@@ -34,8 +39,7 @@ impl SourcesWatch {
         };
         let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(e) = res
-                // Reloading opens these files again on Linux. Only a close after writing matters.
-                && (!e.kind.is_access() || e.kind == EventKind::Access(AccessKind::Close(AccessMode::Write)))
+                && should_reload(e.kind)
                 && e.paths.iter().any(|p| relevant(p))
             {
                 let _ = tx.send(());
@@ -99,6 +103,24 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
+
+    #[test]
+    fn ignores_access_except_close_after_write() {
+        use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
+
+        for access in [AccessKind::Open(AccessMode::Any), AccessKind::Read, AccessKind::Close(AccessMode::Read)] {
+            assert!(!should_reload(EventKind::Access(access)));
+        }
+        for kind in [
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+            EventKind::Create(CreateKind::File),
+            EventKind::Modify(ModifyKind::Any),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            EventKind::Remove(RemoveKind::File),
+        ] {
+            assert!(should_reload(kind), "{kind:?}");
+        }
+    }
 
     fn wait_for(count: &AtomicUsize, at_least: usize) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
