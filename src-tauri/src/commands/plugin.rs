@@ -898,7 +898,7 @@ mod tests {
         let (second_channel, second) = recording_channel();
         subscribers.subscribe("second", second_channel);
 
-        assert_eq!(first.try_iter().collect::<Vec<_>>(), [event.clone()]);
+        assert_eq!(first.try_iter().collect::<Vec<_>>(), std::slice::from_ref(&event));
         assert_eq!(second.try_iter().count(), 0);
 
         subscribers.deliver(Some("second"), event.clone(), &|_| true, None);
@@ -936,7 +936,7 @@ mod tests {
 
         let event = reveal_dialog();
         subscribers.deliver(None, event.clone(), &|_| true, Some("second"));
-        assert_eq!(second.try_iter().collect::<Vec<_>>(), [event.clone()]);
+        assert_eq!(second.try_iter().collect::<Vec<_>>(), std::slice::from_ref(&event));
         assert_eq!(main.try_iter().count() + third.try_iter().count(), 0);
 
         // The last focused window's project has the plugin disabled: the next window takes it.
