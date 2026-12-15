@@ -161,6 +161,7 @@ mod tests {
                 recovery: None,
                 retry_attempt: None,
                 turn_tokens: None,
+                turn_diffs: Vec::new(),
             },
             AgentEntry::Agent { text: "Old answer".into() },
         ];

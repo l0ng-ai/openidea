@@ -14258,5 +14258,10 @@
   "Changes below take effect the next time the server starts. While the server runs, OpenIDEA keeps running after its last window closes.": "以下更改在服务器下次启动时生效。服务器运行期间，关闭最后一个窗口后 OpenIDEA 仍会继续运行。",
   "Leave empty to sign in with the access token only.": "留空则只能使用访问令牌登录。",
   "Accepted in ?token= links and the Bearer header. When empty, each start makes a new one.": "可用于 ?token= 链接和 Bearer 请求头。留空时，每次启动都会生成新的令牌。",
-  "127.0.0.1 accepts connections from this computer only; 0.0.0.0 accepts them from other devices too.": "127.0.0.1 只接受本机的连接；0.0.0.0 也接受其他设备的连接。"
+  "127.0.0.1 accepts connections from this computer only; 0.0.0.0 accepts them from other devices too.": "127.0.0.1 只接受本机的连接；0.0.0.0 也接受其他设备的连接。",
+  "C/C++ Source File": "C/C++ 源文件",
+  "C/C++ Header File": "C/C++ 头文件",
+  "C++ source": "C++ 源文件",
+  "C source": "C 源文件",
+  "C++ header": "C++ 头文件"
 }

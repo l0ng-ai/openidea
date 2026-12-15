@@ -16,7 +16,7 @@ fun main() {
 name = "kotlin-lsp"
 command = "kotlin-lsp"
 args = ["--stdio"]
-root-markers = ["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle", "pom.xml"]
+root-markers = ["workspace.json", "settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle", "pom.xml"]
 install-hint = "Install JetBrains Kotlin LSP in Settings › Languages & Frameworks › Language Servers (https://github.com/Kotlin/kotlin-lsp), or with Homebrew: brew install JetBrains/utils/kotlin-lsp"
 
 [[language-servers]]

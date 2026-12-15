@@ -4250,7 +4250,9 @@ recovery?: InterruptionReason | null;
 /**  One-based automatic retry number for this continuation. */
 retryAttempt?: number | null; 
 /**  Token counts reported for the turn this message started, when available. */
-turnTokens?: AgentTokens | null } | { type: "agent"; text: string } | 
+turnTokens?: AgentTokens | null; 
+/**  Checkout changes without an edit event, relative to this prompt's checkpoint. */
+turnDiffs?: AgentToolDiff[] } | { type: "agent"; text: string } | 
 /**  A question that can be answered while the agent keeps working, or after the turn ends. */
 { type: "question"; id: string; title: string; questions: AgentQuestion[]; 
 /**  The submitted answers, or `Skipped`; `None` while unanswered. */
@@ -6194,6 +6196,8 @@ export type AgentToolDiff = {
 	added: number,
 	removed: number,
 	preview?: AgentDiffPreview | null,
+	/**  Display position for an observed workspace change, not attribution to a tool. */
+	afterToolId?: string | null,
 };
 
 export type AgentToolStatus = "pending" | "running" | "completed" | "failed";
@@ -15842,8 +15846,10 @@ export type NavigationFiles = {
 	paths: IpcPath[],
 	indexing: boolean,
 	extensions: string[],
+	/**  File names indexed whatever their extension, exact or with `*` / `?` (API 1.24). */
+	filenames: string[],
 	/**
-	 *  In-scope files matching `extensions`; `paths` holds the first
+	 *  In-scope files matching `extensions` or `filenames`; `paths` holds the first
 	 *  `MAX_NAVIGATION_FILES` of them by path.
 	 */
 	total: number,

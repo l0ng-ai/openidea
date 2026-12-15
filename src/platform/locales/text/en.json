@@ -7442,5 +7442,10 @@
   "Changes below take effect the next time the server starts. While the server runs, OpenIDEA keeps running after its last window closes.": "Changes below take effect the next time the server starts. While the server runs, OpenIDEA keeps running after its last window closes.",
   "Leave empty to sign in with the access token only.": "Leave empty to sign in with the access token only.",
   "Accepted in ?token= links and the Bearer header. When empty, each start makes a new one.": "Accepted in ?token= links and the Bearer header. When empty, each start makes a new one.",
-  "127.0.0.1 accepts connections from this computer only; 0.0.0.0 accepts them from other devices too.": "127.0.0.1 accepts connections from this computer only; 0.0.0.0 accepts them from other devices too."
+  "127.0.0.1 accepts connections from this computer only; 0.0.0.0 accepts them from other devices too.": "127.0.0.1 accepts connections from this computer only; 0.0.0.0 accepts them from other devices too.",
+  "C/C++ Source File": "C/C++ Source File",
+  "C/C++ Header File": "C/C++ Header File",
+  "C++ source": "C++ source",
+  "C source": "C source",
+  "C++ header": "C++ header"
 }

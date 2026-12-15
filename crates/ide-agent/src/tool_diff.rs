@@ -12,9 +12,17 @@ pub(super) struct PreviewBudget {
 impl PreviewBudget {
     pub fn diff(&mut self, item: &Value) -> AgentToolDiff {
         let field = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
-        let old = field("oldText");
-        let new = field("newText");
-        let mut diff = AgentToolDiff { path: IpcPath(field("path").into()), added: 0, removed: 0, preview: None };
+        self.preview(
+            IpcPath(field("path").into()),
+            field("oldText"),
+            field("newText"),
+            field("unifiedDiff"),
+            item.get("wholeFile").and_then(Value::as_bool).unwrap_or(false),
+        )
+    }
+
+    pub fn preview(&mut self, path: IpcPath, old: &str, new: &str, patch: &str, whole: bool) -> AgentToolDiff {
+        let mut diff = AgentToolDiff { path, added: 0, removed: 0, preview: None, after_tool_id: None };
         let mut preview = AgentDiffPreview { patch: String::new(), numbered: true, truncated: false };
         let mut push = |prefix: &str, text: &str| {
             let size = prefix.len() + text.len() + 1;
@@ -31,7 +39,6 @@ impl PreviewBudget {
         };
 
         // Codex, ACP v2 and Claude's structured result carry the original file offsets.
-        let patch = field("unifiedDiff");
         if let Some(start) = patch.lines().position(|l| l.starts_with("@@ ")) {
             for line in patch.lines().skip(start) {
                 match line.as_bytes().first() {
@@ -44,7 +51,7 @@ impl PreviewBudget {
             }
         } else {
             // Edit inputs are often just the replaced fragment. Never use their offsets as file positions.
-            preview.numbered = item.get("wholeFile").and_then(Value::as_bool).unwrap_or(false);
+            preview.numbered = whole;
             let hunks = ide_vcs::diff_hunks(old, new);
             for h in &hunks {
                 diff.added += h.lines;
