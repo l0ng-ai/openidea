@@ -348,6 +348,38 @@ async fn a_file_hidden_behind_a_chat_tab_is_still_the_current_file_and_not_visib
     assert_eq!((&open["activeFilePath"], &open["activeFileVisible"]), (&json!("src/a.txt"), &json!(false)));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn editor_tools_answer_for_the_window_of_the_project_used_last() {
+    let h = Harness::new();
+    h.host.open_project("twin", &h.root).unwrap();
+    let report = |window: &str, file: &str| {
+        let path = h.root.join(file);
+        h.host.mcp_reports.set_focused_editor(
+            window,
+            Some(FocusedEditor {
+                path: path.into(),
+                visible: true,
+                selection: Range::new(Pos::new(0, 0), Pos::new(0, 0)),
+                selected_text: String::new(),
+            }),
+            true,
+        );
+    };
+    report("main", "src/a.txt");
+    report("twin", "src/b.txt");
+    // The user moves on to another project's window; the project keeps its last window.
+    h.open_second();
+    h.focus("second");
+    assert_eq!(h.json("get_current_file", json!({})).await["filePath"], "src/b.txt");
+    report("main", "src/a.txt");
+    h.focus("second");
+    assert_eq!(h.json("get_current_file", json!({})).await["filePath"], "src/a.txt");
+    // Closing it hands over to the other window of the project.
+    h.host.close_project("main");
+    assert_eq!(h.json("get_current_file", json!({})).await["filePath"], "src/b.txt");
+    h.host.close_project("twin");
+}
+
 #[test]
 fn a_report_without_visible_means_a_shown_editor() {
     let editor: FocusedEditor = serde_json::from_value(json!({

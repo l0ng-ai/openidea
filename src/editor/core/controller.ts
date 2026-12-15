@@ -622,6 +622,7 @@ export class EditorController implements SlotHost {
     clearBreadcrumbOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
+    _setLastTextEditor(null);
     useTabs.setState(initialTabsState(), true);
     useStandaloneEditor.setState({ title: null });
     void this.releaseDocuments(documents.values()).catch((e) => this.documentError(e));
@@ -962,6 +963,9 @@ export class EditorController implements SlotHost {
 
   /** Called by the view host after mounting. */
   onMounted(slot: EditorSlot) {
+    // A tab that was hidden when the last text editor's tab closed has no editor to hand
+    // over until it mounts.
+    if (slot.handle && !useEditorRegistry.getState().lastText) _setLastTextEditor(slot.handle);
     const active = this.activeTabOf();
     if (active?.id === slot.tabId) this.setActiveSlot(slot);
     if (slot.wantsFocus) {

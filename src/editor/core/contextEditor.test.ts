@@ -75,4 +75,33 @@ describe("context editor", () => {
     useTabs.setState(closeTab(useTabs.getState(), s.activePane, slot.tabId), true);
     expect(contextEditor()).toBeNull();
   });
+
+  it("hands over to a neighbour that was hidden, once it mounts", async () => {
+    const b = await openMounted("/p/b.ts");
+    const a = await openMounted("/p/a.ts");
+    b.unmount();
+    const s = useTabs.getState();
+    const split = splitPane(s, s.activePane, "row");
+    useTabs.setState(openTab(setActivePane(split.state, split.paneId), split.paneId, chat).state, true);
+    ctrl.onMounted(a);
+    useTabs.setState(setActivePane(useTabs.getState(), s.activePane), true);
+    ctrl.onMounted(a);
+    useTabs.setState(setActivePane(useTabs.getState(), split.paneId), true);
+    const now = useTabs.getState();
+    useTabs.setState(closeTab(now, findTab(now, fileKey("/p/a.ts"))!.paneId, a.tabId), true);
+    expect(contextEditor()).toBeNull();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    hosts.push(host);
+    b.mount(host);
+    ctrl.onMounted(b);
+    expect(contextEditor()?.ctx.path).toBe("/p/b.ts");
+  });
+
+  it("forgets the editor when the controller stops", async () => {
+    const slot = await openMounted("/p/a.ts");
+    ctrl.onMounted(slot);
+    ctrl.stop();
+    expect(contextEditor()).toBeNull();
+  });
 });

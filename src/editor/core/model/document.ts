@@ -940,17 +940,20 @@ export class DocModel {
     }, true);
     // Save As keeps the views mounted. Publish their new paths together, including
     // the active handle that the native window title follows.
-    useEditorRegistry.setState(({ editors, active }) => {
+    useEditorRegistry.setState(({ editors, active, lastText }) => {
       const next = new Set(editors);
       for (const slot of this.slots) {
         const old = slot.handle;
+        // The last text editor may be a hidden tab's handle, which no slot holds any more.
+        if (!old && lastText?.tabId === slot.tabId) lastText = { ...lastText, ctx: this.ctx(), tabPath: undefined };
         if (!old) continue;
         slot.handle = { ...old, ctx: this.ctx(), tabPath: undefined };
         next.delete(old);
         next.add(slot.handle);
         if (active === old) active = slot.handle;
+        if (lastText === old) lastText = slot.handle;
       }
-      return { editors: next, active };
+      return { editors: next, active, lastText };
     });
     _emitEditorEvent({ type: "docSaved", doc: this.doc, path: this.path });
   }
