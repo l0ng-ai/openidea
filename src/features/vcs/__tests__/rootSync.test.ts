@@ -301,3 +301,123 @@ describe("installRootSync", () => {
     await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix).toBeUndefined());
   });
 });
+
+describe("detailed Project view suffix", () => {
+  const both = (on: boolean) =>
+    useProject.setState({
+      settings: { vcs: { git: { showBranchInProjectView: true, showSyncDetailsInProjectView: on } } },
+    } as never);
+  const file = (path: string, unstaged: string) =>
+    ({ path, relPath: path, staged: null, unstaged, renamedFrom: null }) as never;
+  let dispose: () => void;
+
+  beforeEach(() => {
+    ipc.branchInfo.mockReset().mockImplementation(async (root: string) => ({
+      status: "ok",
+      data: root === "/p" ? info("main", "origin/main", 1, 0) : info("dev", null),
+    }));
+    useVcs.setState({ available: true, roots: ["/p", "/p/lib"], kinds: {}, status: [] });
+  });
+
+  afterEach(() => {
+    dispose?.();
+    useProject.setState({ settings: null });
+  });
+
+  it("is off by default and keeps the branch-only suffix", async () => {
+    dispose = installRootSync();
+    await vi.waitFor(() =>
+      expect(getFileDecoration("/p")?.suffix).toEqual([
+        { text: "main", color: COLORS.withRemote, ...styleOf("master-with-remote") },
+      ]),
+    );
+  });
+
+  it("adds outgoing counts, the separator and the working-tree marker when enabled", async () => {
+    both(true);
+    dispose = installRootSync();
+    await vi.waitFor(() =>
+      expect(getFileDecoration("/p")?.suffix).toEqual([
+        { text: "main", color: COLORS.withRemote, ...styleOf("master-with-remote") },
+        {
+          text: "1",
+          icon: "vcs-outgoing",
+          label: "1 outgoing commits",
+          color: "var(--git-branch-changed, var(--accent))",
+          ...styleOf("branch-changed"),
+        },
+        {
+          text: "/",
+          label: "Up to date with origin/main",
+          color: "var(--git-head-tags, var(--accent))",
+          ...styleOf("head-tags"),
+        },
+        {
+          text: "∅",
+          label: "No local changes",
+          color: "var(--git-head-tags, var(--accent))",
+          ...styleOf("head-tags"),
+        },
+      ]),
+    );
+    expect(getFileDecoration("/p/lib")?.suffix?.map((s) => s.text)).toEqual(["dev", "/", "∅"]);
+  });
+
+  it("follows the working tree status without querying git again", async () => {
+    both(true);
+    dispose = installRootSync();
+    await vi.waitFor(() => expect(ipc.branchInfo).toHaveBeenCalledTimes(2));
+    useVcs.setState({
+      status: [
+        file("/p/a.ts", "modified"),
+        file("/p/b.ts", "untracked"),
+        file("/p/lib/c.ts", "added"),
+        file("/p/d.log", "ignored"),
+      ],
+    });
+    await vi.waitFor(() =>
+      expect(getFileDecoration("/p")?.suffix?.at(-1)).toEqual({
+        text: "2 Δ",
+        label: "2 changed files",
+        color: "var(--vcs-modified)",
+      }),
+    );
+    expect(getFileDecoration("/p/lib")?.suffix?.at(-1)?.text).toBe("1 Δ");
+    useVcs.setState({ status: [] });
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix?.at(-1)?.text).toBe("∅"));
+    expect(ipc.branchInfo).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows incoming commits and the fetch mark", async () => {
+    const tip = { tracking: { remote: "origin", branch: "dev" }, commit: "abc" };
+    ipc.branchInfo.mockImplementation(async (root: string) => ({
+      status: "ok",
+      data: root === "/p" ? info("main", "origin/main", 0, 2) : { ...info("dev", "origin/dev"), trackedTip: tip },
+    }));
+    useVcs.setState({
+      unfetched: new Map([["/p/lib", new Map([["dev", { branch: "dev", trackedTip: tip, advertisedCommit: "def" }]])]]),
+    });
+    both(true);
+    dispose = installRootSync();
+    await vi.waitFor(() => {
+      const p = getFileDecoration("/p")?.suffix;
+      expect(p?.[1]).toMatchObject({ text: "2", icon: "vcs-incoming", label: "2 incoming commits" });
+      expect(p?.[2]).toMatchObject({ text: "/" });
+      expect(p?.[2]?.label).toBeUndefined();
+      const lib = getFileDecoration("/p/lib")?.suffix;
+      expect(lib?.[1]).toMatchObject({ text: "", icon: "vcs-incoming", label: "Remote changes available to fetch" });
+    });
+  });
+
+  it("returns to the branch-only suffix when the second setting is turned off", async () => {
+    both(true);
+    dispose = installRootSync();
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix?.length).toBeGreaterThan(1));
+    both(false);
+    await vi.waitFor(() =>
+      expect(getFileDecoration("/p")?.suffix).toEqual([
+        { text: "main", color: COLORS.withRemote, ...styleOf("master-with-remote") },
+      ]),
+    );
+  });
+});
