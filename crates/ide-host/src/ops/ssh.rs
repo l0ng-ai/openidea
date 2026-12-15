@@ -57,17 +57,6 @@ pub async fn ssh_trust_host(host: &Host, id: String) -> IdeResult<()> {
     host.ssh.trust_host(&id).await
 }
 
-/// Ids of the configurations with an open connection.
-#[command(trust = always)]
-pub fn ssh_connected(host: &Host) -> Vec<String> {
-    host.ssh.connected()
-}
-
-#[command(trust = always)]
-pub fn ssh_disconnect(host: &Host, id: String) {
-    host.ssh.disconnect(&id);
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SshExecResult {
@@ -90,14 +79,29 @@ pub struct SshDiagnosticResult {
     pub error: Option<String>,
 }
 
+const MAX_SSH_EXEC_OUTPUT_BYTES: usize = 512 * 1024;
+
+fn truncate_output(bytes: &[u8], limit: usize) -> String {
+    if bytes.len() <= limit {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let mut end = limit;
+    while end > 0 && limit - end < 4 && (bytes[end] & 0xC0) == 0x80 {
+        end -= 1;
+    }
+    format!("{}\n... [output truncated]", String::from_utf8_lossy(&bytes[..end]))
+}
+
 /// Ensures an SSH session for configuration `id` is connected (reusing the cached session).
-#[command(trust = always)]
+#[command(trust = trusted)]
 pub async fn ssh_connect(host: &Host, id: String) -> IdeResult<String> {
     let session = host.ssh.session(&id).await?;
     Ok(session.label().to_owned())
 }
 
 /// Executes a one-off remote shell command on SSH configuration `id`.
+///
+/// Note: `command` is passed to the remote shell as-is (matching an interactive SSH console).
 #[command(trust = trusted)]
 pub async fn ssh_exec(host: &Host, id: String, command: String, request: RequestId) -> IdeResult<SshExecResult> {
     let token = host.begin_request(request);
@@ -107,8 +111,8 @@ pub async fn ssh_exec(host: &Host, id: String, command: String, request: Request
             let out = session.exec(&command, None).await?;
             Ok::<_, IdeError>(SshExecResult {
                 code: out.code,
-                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                stdout: truncate_output(&out.stdout, MAX_SSH_EXEC_OUTPUT_BYTES),
+                stderr: truncate_output(&out.stderr, MAX_SSH_EXEC_OUTPUT_BYTES),
             })
         } => r,
         () = token.cancelled() => Err(IdeError::cancelled()),
@@ -126,12 +130,12 @@ pub async fn ssh_diagnose(host: &Host, id: String, request: RequestId) -> IdeRes
         r = async {
             let session = host.ssh.session(&id).await?;
             let latency_ms = started.elapsed().as_millis() as u64;
-            let sftp_ok = match session.sftp().await {
+            let (sftp_ok, sftp_err) = match session.sftp().await {
                 Ok(sftp) => {
                     let _ = sftp.close().await;
-                    true
+                    (true, None)
                 }
-                Err(_) => false,
+                Err(e) => (false, Some(format!("SFTP: {e}"))),
             };
             let probe = "printf 'OS:%s\\nHOST:%s\\nUP:%s\\nDISK:%s\\nMEM:%s\\n' \
                 \"$(uname -srm 2>/dev/null || echo unknown)\" \
@@ -148,6 +152,15 @@ pub async fn ssh_diagnose(host: &Host, id: String, request: RequestId) -> IdeRes
                     .unwrap_or("")
                     .to_owned()
             };
+            let probe_err = (!out.success())
+                .then(|| String::from_utf8_lossy(&out.stderr).trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let error = match (sftp_err, probe_err) {
+                (Some(s), Some(p)) => Some(format!("{s}; {p}")),
+                (Some(s), None) => Some(s),
+                (None, Some(p)) => Some(p),
+                (None, None) => None,
+            };
             Ok::<_, IdeError>(SshDiagnosticResult {
                 ssh_ok: true,
                 sftp_ok,
@@ -157,7 +170,7 @@ pub async fn ssh_diagnose(host: &Host, id: String, request: RequestId) -> IdeRes
                 uptime: field("UP:"),
                 disk: field("DISK:"),
                 memory: field("MEM:"),
-                error: if out.success() { None } else { Some(String::from_utf8_lossy(&out.stderr).trim().to_owned()) },
+                error,
             })
         } => r,
         () = token.cancelled() => Err(IdeError::cancelled()),
@@ -169,9 +182,7 @@ pub async fn ssh_diagnose(host: &Host, id: String, request: RequestId) -> IdeRes
 ide_command::domain!(
     ssh:
     ssh_connect,
-    ssh_connected,
     ssh_diagnose,
-    ssh_disconnect,
     ssh_exec,
     ssh_legacy_passwords,
     ssh_needs_secret,

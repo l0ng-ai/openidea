@@ -187,6 +187,10 @@ impl SftpFs {
     }
 
     /// Streams `local` to `remote`, creating parent folders and reporting `(sent_bytes, total_bytes)`.
+    ///
+    /// Writes to a temporary `.part.<id>` file in the same directory first and replaces `remote`
+    /// only after the transfer finishes, so a failed or cancelled upload never deletes or corrupts
+    /// an existing remote file.
     pub async fn upload_stream<F>(
         &self,
         local: &Path,
@@ -206,7 +210,8 @@ impl SftpFs {
         }
         let mut input = tokio::fs::File::open(local).await?;
         let total = input.metadata().await?.len();
-        let mut output = self.sftp.create(remote).await.map_err(|e| err(remote, e))?;
+        let temp_remote = format!("{remote}.part.{}", uuid::Uuid::new_v4().simple());
+        let mut output = self.sftp.create(temp_remote.as_str()).await.map_err(|e| err(&temp_remote, e))?;
         let mut buf = vec![0u8; 64 * 1024];
         let mut sent = 0u64;
         let copy = async {
@@ -231,16 +236,35 @@ impl SftpFs {
         .await;
         drop(output);
         if let Err(e) = copy {
-            let _ = self.sftp.remove_file(remote).await;
+            let _ = self.sftp.remove_file(temp_remote.as_str()).await;
             return Err(e);
         }
         if preserve_time && let Some(t) = mtime_of(local) {
             let attrs = FileAttributes { atime: Some(t), mtime: Some(t), ..FileAttributes::empty() };
-            if let Err(e) = self.sftp.set_metadata(remote, attrs).await {
-                tracing::debug!("SFTP: cannot set the time of {remote}: {e}");
+            if let Err(e) = self.sftp.set_metadata(temp_remote.as_str(), attrs).await {
+                tracing::debug!("SFTP: cannot set the time of {temp_remote}: {e}");
             }
         }
+        if let Err(e) = self.replace_file(&temp_remote, remote).await {
+            let _ = self.sftp.remove_file(temp_remote.as_str()).await;
+            return Err(e);
+        }
         Ok(total)
+    }
+
+    async fn replace_file(&self, from: &str, to: &str) -> IdeResult<()> {
+        match self.sftp.rename(from, to).await {
+            Ok(()) => Ok(()),
+            Err(first_err) => {
+                // Strict SFTP v3 servers (and Windows hosts) reject rename when `to` already exists.
+                if self.sftp.metadata(to).await.is_ok() {
+                    self.sftp.remove_file(to).await.map_err(|e| err(to, e))?;
+                    self.sftp.rename(from, to).await.map_err(|e| err(from, e))
+                } else {
+                    Err(err(from, first_err))
+                }
+            }
+        }
     }
 
     /// Imports a local file without replacing an existing remote entry.

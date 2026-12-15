@@ -7432,5 +7432,7 @@
   "SSH host '{id}' was not found.": "SSH host '{id}' was not found.",
   "Deploy to Host…": "Deploy to Host…",
   "Manage Deploy Hosts…": "Manage Deploy Hosts…",
-  "Manage Deploy Commands…": "Manage Deploy Commands…"
+  "Manage Deploy Commands…": "Manage Deploy Commands…",
+  "Hosts are deployed sequentially and stop on the first failure without automatic rollback.": "Hosts are deployed sequentially and stop on the first failure without automatic rollback.",
+  "Saved in .openidea/run.toml — do not include passwords or secrets here.": "Saved in .openidea/run.toml — do not include passwords or secrets here."
 }

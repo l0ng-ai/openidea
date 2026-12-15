@@ -146,16 +146,19 @@ export interface SshSessionRequest {
 export async function startSshSession(
   arg: string | SshSessionRequest,
   cwdOrDeps: string | null | ConnectDeps = null,
-  depsOrWrite:
-    | ConnectDeps
-    | ((terminalId: number, data: string) => Promise<unknown>) = (terminalId, data) =>
+  depsOrWrite: ConnectDeps | ((terminalId: number, data: string) => Promise<unknown>) = (terminalId, data) =>
     call(commands.termWrite(terminalId, data)),
   maybeWrite: (terminalId: number, data: string) => Promise<unknown> = (terminalId, data) =>
     call(commands.termWrite(terminalId, data)),
 ) {
   const req: SshSessionRequest = typeof arg === "string" ? { id: arg } : arg;
   const cwd = typeof cwdOrDeps === "string" || cwdOrDeps === null ? cwdOrDeps : (req.cwd ?? null);
-  const deps = typeof cwdOrDeps === "object" && cwdOrDeps !== null ? cwdOrDeps : typeof depsOrWrite === "object" ? depsOrWrite : defaultDeps;
+  const deps =
+    typeof cwdOrDeps === "object" && cwdOrDeps !== null
+      ? cwdOrDeps
+      : typeof depsOrWrite === "object"
+        ? depsOrWrite
+        : defaultDeps;
   const write = typeof depsOrWrite === "function" ? depsOrWrite : maybeWrite;
   const config = (await sshSessionConfigs()).find((c) => c.id === req.id);
   if (!config) {

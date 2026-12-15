@@ -14257,5 +14257,7 @@
   "SSH host '{id}' was not found.": "未找到 SSH 主机“{id}”。",
   "Deploy to Host…": "部署到主机…",
   "Manage Deploy Hosts…": "管理部署主机…",
-  "Manage Deploy Commands…": "管理部署命令…"
+  "Manage Deploy Commands…": "管理部署命令…",
+  "Hosts are deployed sequentially and stop on the first failure without automatic rollback.": "多台主机按顺序部署，遇到首次失败即停止且不会自动回滚。",
+  "Saved in .openidea/run.toml — do not include passwords or secrets here.": "保存在 .openidea/run.toml 中，请勿在此处写入密码或密钥。"
 }

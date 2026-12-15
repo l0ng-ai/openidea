@@ -720,6 +720,29 @@ fn valid_user(user: &str) -> bool {
         && !user.contains(char::is_whitespace)
 }
 
+/// Validates a `ProxyJump` hop specification (`[user@]host[:port],...`) before passing to OpenSSH `-J`.
+fn validate_proxy_jump(raw: &str) -> IdeResult<()> {
+    let trimmed = raw.trim();
+    if trimmed.chars().any(char::is_control) {
+        return Err(IdeError::invalid("SSH ProxyJump contains control characters"));
+    }
+    let mut count = 0usize;
+    for seg in trimmed.split(',') {
+        let hop = seg.trim();
+        if hop.is_empty() {
+            continue;
+        }
+        count += 1;
+        if hop.starts_with('-') || hop.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(IdeError::invalid(format!("Invalid SSH ProxyJump hop: {hop}")));
+        }
+    }
+    if count == 0 {
+        return Err(IdeError::invalid("SSH ProxyJump has no valid hop"));
+    }
+    Ok(())
+}
+
 /// The SSH hosts to go through, the target last.
 pub(crate) fn resolve_hops(target: &SshTarget, config: Option<&Path>) -> IdeResult<Vec<Hop>> {
     let host = target.host.trim();
@@ -758,6 +781,9 @@ pub(crate) fn resolve_hops(target: &SshTarget, config: Option<&Path>) -> IdeResu
         )
     };
     let explicit_jump = (!target.proxy_jump.trim().is_empty()).then(|| target.proxy_jump.trim().to_owned());
+    if let Some(jump) = explicit_jump.as_deref() {
+        validate_proxy_jump(jump)?;
+    }
     let mut hops: Vec<Hop> = if explicit_jump.is_none() && hop.proxy_command.is_some() {
         Vec::new()
     } else {
@@ -783,8 +809,9 @@ pub fn openssh_args(target: &SshTarget) -> Vec<String> {
     if target.auth == SshAuth::Password {
         args.extend(["-o".into(), "PreferredAuthentications=password,keyboard-interactive".into()]);
     }
-    if !target.proxy_jump.trim().is_empty() {
-        args.extend(["-J".into(), target.proxy_jump.trim().to_owned()]);
+    let jump = target.proxy_jump.trim();
+    if !jump.is_empty() && validate_proxy_jump(jump).is_ok() {
+        args.extend(["-J".into(), jump.to_owned()]);
     }
     let host = target.host.trim();
     // A host starting with `-` must not be read as an option.
@@ -1141,5 +1168,33 @@ mod tests {
         let labels: Vec<String> = hops.iter().map(Hop::label).collect();
         assert_eq!(labels, ["bastion@gw.example.com:2222", "deploy@10.0.0.9:22"]);
         assert!(openssh_args(&target).windows(2).any(|w| w == ["-J", "bastion@gw.example.com:2222"]));
+    }
+
+    #[test]
+    fn explicit_proxy_jump_overrides_proxy_command_and_rejects_invalid_hops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        std::fs::write(&config, "Host app\n  HostName 10.0.0.10\n  User dev\n  ProxyCommand nc %h %p\n").unwrap();
+
+        let with_override = SshTarget {
+            host: "app".into(),
+            auth: SshAuth::OpenSsh,
+            proxy_jump: "gw@bastion:2200".into(),
+            ..Default::default()
+        };
+        let hops = resolve_hops(&with_override, Some(&config)).unwrap();
+        let labels: Vec<String> = hops.iter().map(Hop::label).collect();
+        assert_eq!(labels, ["gw@bastion:2200", "dev@10.0.0.10:22"]);
+
+        for bad in ["-oProxyCommand=evil", "bastion host", "bastion\nfoo", "a,-bad"] {
+            let invalid = SshTarget {
+                host: "10.0.0.10".into(),
+                auth: SshAuth::Password,
+                proxy_jump: bad.into(),
+                ..Default::default()
+            };
+            assert!(resolve_hops(&invalid, None).is_err(), "expected error for {bad:?}");
+            assert!(!openssh_args(&invalid).iter().any(|a| a == "-J"), "unexpected -J for {bad:?}");
+        }
     }
 }

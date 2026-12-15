@@ -68,6 +68,32 @@ describe("DeployToHostSettings", () => {
     expect(onFormErrors).toHaveBeenLastCalledWith({});
     expect(screen.getByText("Test Box (deploy@10.0.0.1)")).toBeInTheDocument();
     expect(screen.getByText("qa")).toBeInTheDocument();
+    expect(
+      screen.getByText("Saved in .openidea/run.toml — do not include passwords or secrets here."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Hosts are deployed sequentially and stop on the first failure without automatic rollback."),
+    ).not.toBeInTheDocument();
+
+    const multiHost: RunConfig = {
+      ...current,
+      params: serializeDeployParams({
+        ...parseDeployParams(current.params),
+        targetHosts: ["h1", "h2"],
+      }),
+    };
+    rerender(
+      <DeployToHostSettings
+        config={multiHost}
+        all={[multiHost]}
+        errors={{}}
+        onChange={onChange}
+        onFormErrors={onFormErrors}
+      />,
+    );
+    expect(
+      screen.getByText("Hosts are deployed sequentially and stop on the first failure without automatic rollback."),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("radio", { name: "Maven Build" }));
     expect(onChange).toHaveBeenCalled();

@@ -337,6 +337,11 @@ export function DeployToHostSettings({ config, all, errors, template, onChange, 
                   </table>
                 )}
               </div>
+              {parsed.targetHosts.length > 1 && (
+                <span className={styles.hintText}>
+                  <T>Hosts are deployed sequentially and stop on the first failure without automatic rollback.</T>
+                </span>
+              )}
               {mergedErrors.targetHosts && (
                 <span className={styles.errorText} role="alert">
                   {txTemplate(mergedErrors.targetHosts)}
@@ -383,6 +388,9 @@ export function DeployToHostSettings({ config, all, errors, template, onChange, 
                   <T>Learn Sample</T>
                 </Button>
               </div>
+              <span className={styles.hintText}>
+                <T>Saved in .openidea/run.toml — do not include passwords or secrets here.</T>
+              </span>
             </div>
           </div>
         ) : (

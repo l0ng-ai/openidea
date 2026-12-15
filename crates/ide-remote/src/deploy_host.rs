@@ -60,7 +60,7 @@ pub fn parse_deploy_spec(config: &RunConfig) -> IdeResult<DeployHostSpec> {
     let build_args = params.get("buildArgs").map(|s| s.trim().to_owned()).unwrap_or_default();
     let target_dir = params.get("targetDir").map(|s| s.trim().to_owned()).unwrap_or_default();
     let after_deploy = params.get("afterDeploy").map(|s| s.trim().to_owned()).unwrap_or_default();
-    let target_hosts = parse_host_list(params.get("targetHosts").map(String::as_str).unwrap_or(""));
+    let target_hosts = parse_host_list(params.get("targetHosts").map(String::as_str).unwrap_or(""))?;
 
     if mode == DeployMode::Upload && file.is_empty() {
         return Err(IdeError::invalid("Select a file to upload"));
@@ -75,13 +75,14 @@ pub fn parse_deploy_spec(config: &RunConfig) -> IdeResult<DeployHostSpec> {
     Ok(DeployHostSpec { mode, file, build_project_dir, build_args, target_hosts, target_dir, after_deploy })
 }
 
-fn parse_host_list(raw: &str) -> Vec<String> {
+fn parse_host_list(raw: &str) -> IdeResult<Vec<String>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let items: Vec<String> = if trimmed.starts_with('[') {
-        serde_json::from_str::<Vec<String>>(trimmed).unwrap_or_default()
+        serde_json::from_str::<Vec<String>>(trimmed)
+            .map_err(|e| IdeError::invalid(format!("Invalid targetHosts JSON: {e}")))?
     } else {
         trimmed.split(',').map(str::to_owned).collect()
     };
@@ -92,12 +93,20 @@ fn parse_host_list(raw: &str) -> Vec<String> {
             out.push(id.to_owned());
         }
     }
-    out
+    Ok(out)
 }
 
 /// Discovers the newest deployable `.war` or `.jar` artifact in `build_dir/target` (Maven)
 /// or `build_dir/build/libs` (Gradle).
-pub fn discover_build_artifact(build_dir: &Path, mode: DeployMode) -> IdeResult<PathBuf> {
+///
+/// When `min_mtime` is provided (from a build that just ran), artifacts older than `min_mtime`
+/// (with a 2-second filesystem timestamp slack) are ignored so a stale `.war` cannot outrank a
+/// freshly built `.jar`.
+pub fn discover_build_artifact(
+    build_dir: &Path,
+    mode: DeployMode,
+    min_mtime: Option<std::time::SystemTime>,
+) -> IdeResult<PathBuf> {
     let sub = match mode {
         DeployMode::Maven => build_dir.join("target"),
         DeployMode::Gradle => build_dir.join("build").join("libs"),
@@ -143,16 +152,33 @@ pub fn discover_build_artifact(build_dir: &Path, mode: DeployMode) -> IdeResult<
         candidates.push((priority, modified, path));
     }
 
+    let had_any = !candidates.is_empty();
+    if let Some(started) = min_mtime {
+        let cutoff = started.checked_sub(std::time::Duration::from_secs(2)).unwrap_or(std::time::UNIX_EPOCH);
+        candidates.retain(|(_, modified, _)| *modified >= cutoff);
+    }
+
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
     candidates.into_iter().next().map(|(_, _, p)| p).ok_or_else(|| {
-        IdeError::not_found(format!(
-            "No deployable .war or .jar artifact found in {}. Specify the artifact path manually.",
-            sub.display()
-        ))
+        if had_any && min_mtime.is_some() {
+            IdeError::not_found(format!(
+                "No newly built .war or .jar artifact found in {}. Specify the artifact path manually.",
+                sub.display()
+            ))
+        } else {
+            IdeError::not_found(format!(
+                "No deployable .war or .jar artifact found in {}. Specify the artifact path manually.",
+                sub.display()
+            ))
+        }
     })
 }
 
-fn resolve_artifact_path(root: &Path, spec: &DeployHostSpec) -> IdeResult<PathBuf> {
+fn resolve_artifact_path(
+    root: &Path,
+    spec: &DeployHostSpec,
+    build_started: Option<std::time::SystemTime>,
+) -> IdeResult<PathBuf> {
     let path = if !spec.file.is_empty() {
         let p = Path::new(&spec.file);
         if p.is_absolute() { p.to_path_buf() } else { root.join(p) }
@@ -163,7 +189,7 @@ fn resolve_artifact_path(root: &Path, spec: &DeployHostSpec) -> IdeResult<PathBu
             let p = Path::new(&spec.build_project_dir);
             if p.is_absolute() { p.to_path_buf() } else { root.join(p) }
         };
-        discover_build_artifact(&build_dir, spec.mode)?
+        discover_build_artifact(&build_dir, spec.mode, build_started)?
     };
     if !path.is_file() {
         return Err(IdeError::not_found(format!("Deployment file does not exist: {}", path.display())));
@@ -208,6 +234,7 @@ async fn run_local_build(
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
     ide_core::process::prepare(command.as_std_mut());
+    ide_core::process::own_group(command.as_std_mut());
 
     let mut child = command
         .spawn()
@@ -215,10 +242,10 @@ async fn run_local_build(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<OutputChunk>();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<OutputChunk>(256);
     let pump = |reader: Option<tokio::process::ChildStdout>,
                 err_reader: Option<tokio::process::ChildStderr>,
-                tx: tokio::sync::mpsc::UnboundedSender<OutputChunk>| {
+                tx: tokio::sync::mpsc::Sender<OutputChunk>| {
         tokio::spawn(async move {
             let mut buf = [0u8; 4096];
             if let Some(mut r) = reader {
@@ -226,7 +253,13 @@ async fn run_local_build(
                     if n == 0 {
                         break;
                     }
-                    let _ = tx.send(OutputChunk::Stdout { text: String::from_utf8_lossy(&buf[..n]).into_owned() });
+                    if tx
+                        .send(OutputChunk::Stdout { text: String::from_utf8_lossy(&buf[..n]).into_owned() })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
             }
             if let Some(mut r) = err_reader {
@@ -234,7 +267,13 @@ async fn run_local_build(
                     if n == 0 {
                         break;
                     }
-                    let _ = tx.send(OutputChunk::Stderr { text: String::from_utf8_lossy(&buf[..n]).into_owned() });
+                    if tx
+                        .send(OutputChunk::Stderr { text: String::from_utf8_lossy(&buf[..n]).into_owned() })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
             }
         })
@@ -257,6 +296,9 @@ async fn run_local_build(
             Ok::<_, std::io::Error>(status)
         } => res.map_err(|e| IdeError::internal(format!("Build process error: {e}")))?,
         _ = cancel.cancelled() => {
+            if let Some(pid) = child.id() {
+                ide_core::process::kill_tree_of(pid);
+            }
             let _ = child.kill().await;
             let _ = child.wait().await;
             return Err(IdeError::cancelled());
@@ -289,6 +331,7 @@ impl RemoteService {
         let root = root.to_path_buf();
         let task_sink = sink.clone();
         self.runs.start_managed(config, sink, on_output, move |handle, out| async move {
+            let build_started = build_cmd.as_ref().map(|_| std::time::SystemTime::now());
             if let Some(cmd) = build_cmd {
                 let code = run_local_build(&cmd, handle.cancel_token(), &*out).await?;
                 if code != 0 {
@@ -301,7 +344,7 @@ impl RemoteService {
                 return Err(IdeError::cancelled());
             }
 
-            let local_file = resolve_artifact_path(&root, &spec)?;
+            let local_file = resolve_artifact_path(&root, &spec, build_started)?;
             let file_name = local_file
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -309,136 +352,170 @@ impl RemoteService {
                 .to_owned();
             let file_size = std::fs::metadata(&local_file)?.len();
             let total_hosts = spec.target_hosts.len();
+            let mut updated_hosts: Vec<String> = Vec::new();
 
-            for (idx, ssh_id) in spec.target_hosts.iter().enumerate() {
-                if handle.cancel_token().is_cancelled() {
-                    return Err(IdeError::cancelled());
-                }
-                let cfg = ssh.config(ssh_id)?;
-                let label = if cfg.name.trim().is_empty() {
-                    cfg.label()
-                } else {
-                    format!("{} ({})", cfg.name.trim(), cfg.label())
-                };
-                out(OutputChunk::System {
-                    text: format!("[Deploy] [{}/{}] Connecting to {label}...\n", idx + 1, total_hosts),
-                });
-
-                let session = tokio::select! {
-                    res = ssh.session(ssh_id) => res?,
-                    _ = handle.cancel_token().cancelled() => return Err(IdeError::cancelled()),
-                };
-
-                let sftp = SftpFs::new(session.sftp().await?);
-                let remote_dir = sftp.resolve(&spec.target_dir).await?;
-                sftp.mkdir_all(&remote_dir).await?;
-                let remote_file = join(&remote_dir, &file_name);
-
-                out(OutputChunk::System {
-                    text: format!("[Deploy] Uploading {file_name} ({}) -> {remote_file}\n", format_bytes(file_size)),
-                });
-
-                let task_id = TaskId::next();
-                let cancel_for_task = handle.cancel_token().clone();
-                let cancel_handle = ide_core::task::on_cancel(task_id, move || cancel_for_task.cancel());
-                let task_title = format!("Deploying {file_name} to {label}");
-                let mut last_bucket = 0u8;
-                let upload_res = sftp
-                    .upload_stream(
-                        &local_file,
-                        &remote_file,
-                        preserve_timestamps,
-                        handle.cancel_token(),
-                        |sent, total| {
-                            let fraction = if total == 0 { 1.0 } else { (sent as f64 / total as f64).clamp(0.0, 1.0) };
-                            let pct = (fraction * 100.0).round() as u8;
-                            let bucket = pct / 20;
-                            if bucket > last_bucket && bucket <= 5 {
-                                last_bucket = bucket;
-                                out(OutputChunk::System {
-                                    text: format!(
-                                        "[Deploy] Upload progress: {}% ({}/{})\n",
-                                        bucket * 20,
-                                        format_bytes(sent),
-                                        format_bytes(total)
-                                    ),
-                                });
-                            }
-                            task_sink.emit(IdeEvent::Task {
-                                id: task_id,
-                                title: task_title.clone(),
-                                message: Some(remote_file.clone()),
-                                fraction: Some(fraction as f32),
-                                done: false,
-                                cancellable: true,
-                            });
-                        },
-                    )
-                    .await;
-                drop(cancel_handle);
-                task_sink.emit(IdeEvent::Task {
-                    id: task_id,
-                    title: task_title,
-                    message: None,
-                    fraction: Some(1.0),
-                    done: true,
-                    cancellable: false,
-                });
-                sftp.close().await;
-                upload_res?;
-
-                if !spec.after_deploy.is_empty() {
+            let outcome: IdeResult<i32> = async {
+                for (idx, ssh_id) in spec.target_hosts.iter().enumerate() {
                     if handle.cancel_token().is_cancelled() {
                         return Err(IdeError::cancelled());
                     }
-                    out(OutputChunk::System {
-                        text: format!("[Deploy] Running after-deploy command on {label}: {}\n", spec.after_deploy),
-                    });
-                    let cmd_out = out.clone();
-                    let process = session
-                        .spawn(
-                            &spec.after_deploy,
-                            None,
-                            Box::new(move |chunk| match chunk {
-                                Output::Stdout(b) => {
-                                    cmd_out(OutputChunk::Stdout { text: String::from_utf8_lossy(b).into_owned() })
-                                }
-                                Output::Stderr(b) => {
-                                    cmd_out(OutputChunk::Stderr { text: String::from_utf8_lossy(b).into_owned() })
-                                }
-                            }),
-                        )
-                        .await?;
-                    let process = Arc::new(process);
-                    handle.set_process(Some(process.clone()));
-                    let exit = tokio::select! {
-                        code = process.wait() => code,
-                        _ = handle.abandon_token().cancelled() => None,
+                    let cfg = ssh.config(ssh_id)?;
+                    let label = if cfg.name.trim().is_empty() {
+                        cfg.label()
+                    } else {
+                        format!("{} ({})", cfg.name.trim(), cfg.label())
                     };
-                    handle.set_process(None);
+                    out(OutputChunk::System {
+                        text: format!("[Deploy] [{}/{}] Connecting to {label}...\n", idx + 1, total_hosts),
+                    });
 
-                    if handle.cancel_token().is_cancelled() || handle.is_stopping() {
-                        return Err(IdeError::cancelled());
-                    }
-                    match exit {
-                        Some(0) => {}
-                        Some(c) => {
-                            out(OutputChunk::Stderr {
-                                text: format!("[Deploy] After-deploy command failed on {label} (exit code {c})\n"),
-                            });
-                            return Ok(c as i32);
+                    let session = tokio::select! {
+                        res = ssh.session(ssh_id) => res?,
+                        _ = handle.cancel_token().cancelled() => return Err(IdeError::cancelled()),
+                    };
+
+                    let sftp = SftpFs::new(session.sftp().await?);
+                    let remote_dir = sftp.resolve(&spec.target_dir).await?;
+                    sftp.mkdir_all(&remote_dir).await?;
+                    let remote_file = join(&remote_dir, &file_name);
+
+                    out(OutputChunk::System {
+                        text: format!(
+                            "[Deploy] Uploading {file_name} ({}) -> {remote_file}\n",
+                            format_bytes(file_size)
+                        ),
+                    });
+
+                    let task_id = TaskId::next();
+                    let cancel_for_task = handle.cancel_token().clone();
+                    let cancel_handle = ide_core::task::on_cancel(task_id, move || cancel_for_task.cancel());
+                    let task_title = format!("Deploying {file_name} to {label}");
+                    let mut last_bucket = 0u8;
+                    let mut last_task_pct: Option<u8> = None;
+                    let mut last_task_emit: Option<std::time::Instant> = None;
+                    let upload_res = sftp
+                        .upload_stream(
+                            &local_file,
+                            &remote_file,
+                            preserve_timestamps,
+                            handle.cancel_token(),
+                            |sent, total| {
+                                let fraction =
+                                    if total == 0 { 1.0 } else { (sent as f64 / total as f64).clamp(0.0, 1.0) };
+                                let pct = (fraction * 100.0).round() as u8;
+                                let bucket = pct / 20;
+                                if bucket > last_bucket && bucket <= 5 {
+                                    last_bucket = bucket;
+                                    out(OutputChunk::System {
+                                        text: format!(
+                                            "[Deploy] Upload progress: {}% ({}/{})\n",
+                                            bucket * 20,
+                                            format_bytes(sent),
+                                            format_bytes(total)
+                                        ),
+                                    });
+                                }
+                                let should_emit = sent == total
+                                    || last_task_pct.is_none_or(|prev| pct > prev)
+                                    || last_task_emit
+                                        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(100));
+                                if should_emit {
+                                    last_task_pct = Some(pct);
+                                    last_task_emit = Some(std::time::Instant::now());
+                                    task_sink.emit(IdeEvent::Task {
+                                        id: task_id,
+                                        title: task_title.clone(),
+                                        message: Some(remote_file.clone()),
+                                        fraction: Some(fraction as f32),
+                                        done: false,
+                                        cancellable: true,
+                                    });
+                                }
+                            },
+                        )
+                        .await;
+                    drop(cancel_handle);
+                    task_sink.emit(IdeEvent::Task {
+                        id: task_id,
+                        title: task_title,
+                        message: None,
+                        fraction: Some(1.0),
+                        done: true,
+                        cancellable: false,
+                    });
+                    sftp.close().await;
+                    upload_res?;
+
+                    if !spec.after_deploy.is_empty() {
+                        if handle.cancel_token().is_cancelled() {
+                            return Err(IdeError::cancelled());
                         }
-                        None => {
-                            out(OutputChunk::Stderr {
-                                text: format!(
-                                    "[Deploy] After-deploy command terminated without exit status on {label}\n"
-                                ),
-                            });
-                            return Ok(1);
+                        out(OutputChunk::System {
+                            text: format!("[Deploy] Running after-deploy command on {label}: {}\n", spec.after_deploy),
+                        });
+                        let cmd_out = out.clone();
+                        let process = session
+                            .spawn(
+                                &spec.after_deploy,
+                                None,
+                                Box::new(move |chunk| match chunk {
+                                    Output::Stdout(b) => {
+                                        cmd_out(OutputChunk::Stdout { text: String::from_utf8_lossy(b).into_owned() })
+                                    }
+                                    Output::Stderr(b) => {
+                                        cmd_out(OutputChunk::Stderr { text: String::from_utf8_lossy(b).into_owned() })
+                                    }
+                                }),
+                            )
+                            .await?;
+                        let process = Arc::new(process);
+                        handle.set_process(Some(process.clone()));
+                        let exit = tokio::select! {
+                            code = process.wait() => code,
+                            _ = handle.abandon_token().cancelled() => None,
+                        };
+                        handle.set_process(None);
+
+                        if handle.cancel_token().is_cancelled() || handle.is_stopping() {
+                            return Err(IdeError::cancelled());
+                        }
+                        match exit {
+                            Some(0) => {}
+                            Some(c) => {
+                                out(OutputChunk::Stderr {
+                                    text: format!("[Deploy] After-deploy command failed on {label} (exit code {c})\n"),
+                                });
+                                return Ok(c as i32);
+                            }
+                            None => {
+                                out(OutputChunk::Stderr {
+                                    text: format!(
+                                        "[Deploy] After-deploy command terminated without exit status on {label}\n"
+                                    ),
+                                });
+                                return Ok(1);
+                            }
                         }
                     }
+                    updated_hosts.push(label.clone());
+                    out(OutputChunk::System { text: format!("[Deploy] Finished {label}.\n") });
                 }
-                out(OutputChunk::System { text: format!("[Deploy] Finished {label}.\n") });
+                Ok(0)
+            }
+            .await;
+
+            if !updated_hosts.is_empty() && !matches!(outcome, Ok(0)) {
+                out(OutputChunk::System {
+                    text: format!(
+                        "[Deploy] Stopped before completing all hosts; already updated: {}\n",
+                        updated_hosts.join(", ")
+                    ),
+                });
+            }
+
+            let code = outcome?;
+            if code != 0 {
+                return Ok(code);
             }
 
             out(OutputChunk::System {
@@ -493,6 +570,15 @@ mod tests {
         assert_eq!(spec.mode, DeployMode::Maven);
         assert_eq!(spec.target_hosts, vec!["h1", "h2"]);
         assert_eq!(spec.target_dir, "/opt/app");
+
+        let malformed = base_config(BTreeMap::from([
+            ("mode".into(), "upload".into()),
+            ("file".into(), "target/app.war".into()),
+            ("targetHosts".into(), "[broken".into()),
+            ("targetDir".into(), "/opt/app".into()),
+        ]));
+        let err = parse_deploy_spec(&malformed).unwrap_err();
+        assert!(err.message.contains("targetHosts"), "unexpected error: {}", err.message);
     }
 
     #[test]
@@ -503,15 +589,35 @@ mod tests {
         std::fs::write(target.join("demo-sources.jar"), b"src").unwrap();
         std::fs::write(target.join("demo.jar"), b"jar").unwrap();
         std::fs::write(target.join("demo.war"), b"war").unwrap();
-        let found = discover_build_artifact(tmp.path(), DeployMode::Maven).unwrap();
+        let found = discover_build_artifact(tmp.path(), DeployMode::Maven, None).unwrap();
         assert_eq!(found.file_name().unwrap(), "demo.war");
 
         let libs = tmp.path().join("build/libs");
         std::fs::create_dir_all(&libs).unwrap();
         std::fs::write(libs.join("svc-plain.jar"), b"plain").unwrap();
         std::fs::write(libs.join("svc-1.0.jar"), b"fat").unwrap();
-        let found = discover_build_artifact(tmp.path(), DeployMode::Gradle).unwrap();
+        let found = discover_build_artifact(tmp.path(), DeployMode::Gradle, None).unwrap();
         assert_eq!(found.file_name().unwrap(), "svc-1.0.jar");
+    }
+
+    #[test]
+    fn discovers_fresh_artifact_over_stale_war_and_errors_when_all_stale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target");
+        std::fs::create_dir_all(&target).unwrap();
+
+        let now = std::time::SystemTime::now();
+        let old_time = now.checked_sub(std::time::Duration::from_secs(60)).unwrap();
+        let war = std::fs::File::create(target.join("old.war")).unwrap();
+        war.set_modified(old_time).unwrap();
+        std::fs::write(target.join("fresh.jar"), b"jar").unwrap();
+
+        let found = discover_build_artifact(tmp.path(), DeployMode::Maven, Some(now)).unwrap();
+        assert_eq!(found.file_name().unwrap(), "fresh.jar");
+
+        let future = now + std::time::Duration::from_secs(60);
+        let err = discover_build_artifact(tmp.path(), DeployMode::Maven, Some(future)).unwrap_err();
+        assert!(err.message.contains("No newly built"), "unexpected error: {}", err.message);
     }
 
     async fn setup_ssh(root: &Path, id: &str, exec: ide_ssh::testing::ExecFn, ssh: &SshManager) {
@@ -706,5 +812,154 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(code, None);
+    }
+
+    #[tokio::test]
+    async fn cancel_during_upload_preserves_existing_remote_artifact_and_cleans_part_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let local_file = tmp.path().join("demo.war");
+        std::fs::write(&local_file, vec![b'n'; 256 * 1024]).unwrap();
+
+        let host_root = tmp.path().join("host");
+        std::fs::create_dir_all(host_root.join("srv/app")).unwrap();
+        std::fs::write(host_root.join("srv/app/demo.war"), b"old-working-war").unwrap();
+
+        let ssh = Arc::new(SshManager::with_files(
+            tmp.path().join("secrets.json"),
+            SshFiles { known_hosts: tmp.path().join("known_hosts"), config: None },
+        ));
+        setup_ssh(&host_root, "h1", Arc::new(|_| (String::new(), 0)), &ssh).await;
+
+        let session = ssh.session("h1").await.unwrap();
+        let sftp = SftpFs::new(session.sftp().await.unwrap());
+        let cancel = CancellationToken::new();
+        let err = sftp
+            .upload_stream(&local_file, "/srv/app/demo.war", false, &cancel, |_, _| cancel.cancel())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled, "expected cancelled error, got: {err:?}");
+        sftp.close().await;
+
+        assert_eq!(std::fs::read(host_root.join("srv/app/demo.war")).unwrap(), b"old-working-war");
+        let entries: Vec<_> = std::fs::read_dir(host_root.join("srv/app"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["demo.war"]);
+    }
+
+    #[tokio::test]
+    async fn build_failure_stops_without_uploading_and_build_cancel_exits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join("target")).unwrap();
+        std::fs::write(project.join("target/demo.war"), b"stale").unwrap();
+
+        let host_root = tmp.path().join("host");
+        std::fs::create_dir_all(&host_root).unwrap();
+        let ssh = Arc::new(SshManager::with_files(
+            tmp.path().join("secrets.json"),
+            SshFiles { known_hosts: tmp.path().join("known_hosts"), config: None },
+        ));
+        setup_ssh(&host_root, "h1", Arc::new(|_| (String::new(), 0)), &ssh).await;
+        let service = RemoteService::new(ssh, tmp.path().join("cache"));
+
+        let config = base_config(BTreeMap::from([
+            ("mode".into(), "maven".into()),
+            ("targetHosts".into(), r#"["h1"]"#.into()),
+            ("targetDir".into(), "/srv/app".into()),
+        ]));
+        let spec = parse_deploy_spec(&config).unwrap();
+
+        #[cfg(unix)]
+        let fail_cmd = DeployBuildCommand {
+            program: "sh".into(),
+            args: vec!["-c".into(), "exit 3".into()],
+            cwd: project.clone(),
+            env: BTreeMap::new(),
+        };
+        #[cfg(windows)]
+        let fail_cmd = DeployBuildCommand {
+            program: "cmd".into(),
+            args: vec!["/C".into(), "exit 3".into()],
+            cwd: project.clone(),
+            env: BTreeMap::new(),
+        };
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink: SharedSink = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        let info = service.run_deploy_to_host(
+            &project,
+            &config,
+            DeployToHostRequest { spec: spec.clone(), build_cmd: Some(fail_cmd), preserve_timestamps: true },
+            sink,
+            Box::new(|_| {}),
+        );
+        let code = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match rx.recv().await.unwrap() {
+                    IdeEvent::RunExited { run, code } if run == info.id => break code,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(code, Some(3));
+        assert!(!host_root.join("srv/app/demo.war").exists());
+
+        #[cfg(unix)]
+        let sleep_cmd = DeployBuildCommand {
+            program: "sh".into(),
+            args: vec!["-c".into(), "sleep 30".into()],
+            cwd: project.clone(),
+            env: BTreeMap::new(),
+        };
+        #[cfg(windows)]
+        let sleep_cmd = DeployBuildCommand {
+            program: "powershell".into(),
+            args: vec!["-NoProfile".into(), "-Command".into(), "Start-Sleep -Seconds 30".into()],
+            cwd: project.clone(),
+            env: BTreeMap::new(),
+        };
+
+        let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel();
+        let sink2: SharedSink = Arc::new(move |ev| {
+            let _ = tx2.send(ev);
+        });
+        let output = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let out_copy = output.clone();
+        let info2 = service.run_deploy_to_host(
+            &project,
+            &config,
+            DeployToHostRequest { spec, build_cmd: Some(sleep_cmd), preserve_timestamps: true },
+            sink2,
+            Box::new(move |chunk| {
+                let text = match chunk {
+                    OutputChunk::System { text } | OutputChunk::Stdout { text } | OutputChunk::Stderr { text } => text,
+                };
+                out_copy.lock().unwrap().push(text);
+            }),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !output.lock().unwrap().iter().any(|l| l.contains("Building project")) {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for build start");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        service.runs.stop(info2.id, std::time::Duration::from_millis(50)).unwrap();
+        let code2 = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match rx2.recv().await.unwrap() {
+                    IdeEvent::RunExited { run, code } if run == info2.id => break code,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(code2, None);
     }
 }

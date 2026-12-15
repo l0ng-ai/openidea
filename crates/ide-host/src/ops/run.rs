@@ -537,6 +537,7 @@ async fn start_inner(
         sink = agent.wrap_sink(sink);
     }
     if config.kind == ide_remote::deploy_host::DEPLOY_TO_HOST_KIND {
+        project.require_trust()?;
         if config.extras.target.as_deref().is_some_and(|t| !t.is_empty()) {
             return Err(IdeError::invalid("Deploy to Host manages target hosts directly"));
         }
@@ -594,7 +595,6 @@ async fn start_inner(
         } else {
             None
         };
-        project.require_trust()?;
         let out = on_output.clone();
         return Ok(host.remote.run_deploy_to_host(
             &project.root,
