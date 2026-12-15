@@ -21022,6 +21022,8 @@ export type SyncProgress = {
 	message: string,
 	/**  0..1, or `None` when indeterminate. */
 	fraction: number | null,
+	/**  One line of the build tool's output; `message` and `fraction` then carry nothing. */
+	line: string | null,
 };
 
 export type SyncStatus = "localOnly" | "remoteOnly" | "localNewer" | "remoteNewer" | 

@@ -489,7 +489,7 @@ pub struct ProcessedResources {
     pub dir: String,
 }
 
-const MODEL_LINE: &str = "@openidea-model\t";
+pub(crate) const MODEL_LINE: &str = "@openidea-model\t";
 
 /// The projects printed by `gradle-model.gradle`; malformed lines are skipped.
 pub fn parse_reported_projects(output: &str) -> Vec<ReportedProject> {
