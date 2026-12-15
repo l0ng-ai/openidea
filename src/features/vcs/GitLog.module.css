@@ -748,6 +748,9 @@
   font-family: var(--font-mono);
 }
 .messageText .linkButton,
+.branchLink {
+  text-align: start;
+}
 .meta .linkButton {
   max-width: 100%;
 }

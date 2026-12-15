@@ -76,21 +76,20 @@ function ContainingBranches({ branches, goTo }: { branches: string[]; goTo: (rev
   const shown = all ? branches : branches.slice(0, FOLDED_BRANCHES);
   return (
     <div className={styles.meta}>
-      {tx("Containing branches")}:{branches.length ? "" : ` ${tx("None")}`}
+      {tx("Containing branches")}
+      {branches.length > 0 && ` (${branches.length})`}: {!branches.length && tx("None")}
+      {branches.length > FOLDED_BRANCHES && (
+        <button type="button" className={styles.linkButton} aria-expanded={all} onClick={() => setAll((v) => !v)}>
+          {all ? tx("Show less") : tx("Show all")}
+        </button>
+      )}
       {shown.map((branch) => (
         <div key={branch}>
-          <button type="button" className={styles.linkButton} onClick={() => goTo(branch)}>
+          <button type="button" className={clsx(styles.linkButton, styles.branchLink)} onClick={() => goTo(branch)}>
             {branch}
           </button>
         </div>
       ))}
-      {branches.length > FOLDED_BRANCHES && (
-        <div>
-          <button type="button" className={styles.linkButton} aria-expanded={all} onClick={() => setAll((v) => !v)}>
-            {all ? tx("Show less") : tx("Show more")}
-          </button>
-        </div>
-      )}
     </div>
   );
 }

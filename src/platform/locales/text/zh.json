@@ -10817,6 +10817,7 @@
   "Show a report collected elsewhere (CI): lcov, JaCoCo XML or a Go cover profile; argument: the file path": "显示在其他地方（CI）收集的报告：lcov、JaCoCo XML 或 Go cover profile；参数：文件路径",
   "Show action names and shortcuts": "显示操作名称和快捷键",
   "Show advanced": "显示高级",
+  "Show all": "显示全部",
   "Show all modules": "显示所有模块",
   "Show all output": "显示所有输出",
   "Show as List": "以列表显示",

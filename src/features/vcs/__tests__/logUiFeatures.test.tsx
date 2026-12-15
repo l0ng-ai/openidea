@@ -701,14 +701,19 @@ describe("commit details", () => {
       expect(getComputedStyle(button.parentElement!).display).toBe("block");
     }
     expect(screen.queryByRole("button", { name: "hotfix/c" })).toBeNull();
-    const toggle = screen.getByRole("button", { name: "Show more" });
+    const toggle = screen.getByRole("button", { name: "Show all" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle.parentElement).toHaveTextContent("Containing branches (7)");
     toggle.focus();
     await userEvent.keyboard("{Enter}");
     expect(screen.getByRole("button", { name: "hotfix/c" })).toBeInTheDocument();
     expect(toggle).toHaveFocus();
     expect(toggle).toHaveAccessibleName("Show less");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await userEvent.tab();
+    expect(first).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    expect(toggle).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     expect(screen.queryByRole("button", { name: "hotfix/c" })).toBeNull();
   });
@@ -726,7 +731,7 @@ describe("commit details", () => {
     list.focus();
     fireEvent.pointerMove(within(list).getByText("tooltip-middle").parentElement!);
     const tooltip = await screen.findByRole("tooltip", {}, { timeout: 3000 });
-    const toggle = await within(tooltip).findByRole("button", { name: "Show more" });
+    const toggle = await within(tooltip).findByRole("button", { name: "Show all" });
     fireEvent.mouseDown(toggle, { button: 0 });
     fireEvent.mouseDown(within(tooltip).getByRole("button", { name: "tooltip-middle" }), { button: 0 });
     toggle.focus();
