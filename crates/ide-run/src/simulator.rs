@@ -174,14 +174,39 @@ pub fn shutdown(udid: &str) -> IdeResult<()> {
     run_in(None, "xcrun", &["simctl", "shutdown", udid]).map(drop)
 }
 
-/// Brings Simulator.app to the front, which shows the booted simulators.
-pub fn open_app() -> IdeResult<()> {
-    run_in(None, "open", &["-a", "Simulator"]).map(drop)
+/// The app of the Xcode at `developer_dir` that shows the booted simulators: Simulator.app, or in
+/// Xcode 27 Device Hub (`Contents/Applications`).
+fn simulator_app(developer_dir: &Path) -> Option<std::path::PathBuf> {
+    [developer_dir.join("Applications/Simulator.app"), developer_dir.join("../Applications/DeviceHub.app")]
+        .into_iter()
+        .find(|app| app.exists())
+}
+
+/// Brings the app that shows the booted simulators to the front, from the Xcode the project at
+/// `root` uses; where that has none, whatever app is registered as Simulator.
+pub fn open_app(root: &Path) -> IdeResult<()> {
+    let developer_dir = run_in(Some(root), "xcode-select", &["-p"]).ok();
+    match developer_dir.and_then(|dir| simulator_app(Path::new(dir.trim()))) {
+        Some(app) => run_in(Some(root), "open", &[&app.to_string_lossy()]).map(drop),
+        None => run_in(Some(root), "open", &["-a", "Simulator"]).map(drop),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_simulator_or_device_hub_in_an_xcode() {
+        let xcode = tempfile::tempdir().unwrap();
+        let developer = xcode.path().join("Contents/Developer");
+        std::fs::create_dir_all(&developer).unwrap();
+        assert_eq!(simulator_app(&developer), None);
+        std::fs::create_dir_all(xcode.path().join("Contents/Applications/DeviceHub.app")).unwrap();
+        assert_eq!(simulator_app(&developer), Some(developer.join("../Applications/DeviceHub.app")));
+        std::fs::create_dir_all(developer.join("Applications/Simulator.app")).unwrap();
+        assert_eq!(simulator_app(&developer), Some(developer.join("Applications/Simulator.app")));
+    }
 
     const LIST: &str = r#"{"devices": {
         "com.apple.CoreSimulator.SimRuntime.iOS-26-4": [

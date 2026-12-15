@@ -1289,7 +1289,7 @@ export const commands = {
 	iosSimulatorBoot: (udid: string) => typedError<null, IdeError>(__TAURI_INVOKE("ios_simulator_boot", { udid })),
 	/**  Follows simulator `udid`'s unified log until the request is cancelled or it shuts down. */
 	iosSimulatorLog: (request: RequestId, udid: string, onLines: Channel<LogcatLine[]>) => typedError<null, IdeError>(__TAURI_INVOKE("ios_simulator_log", { request, udid, onLines })),
-	/**  Opens Simulator.app. */
+	/**  Opens Simulator.app (Device Hub in Xcode 27) of the project's Xcode. */
 	iosSimulatorOpenApp: () => typedError<null, IdeError>(__TAURI_INVOKE("ios_simulator_open_app")),
 	iosSimulatorShutdown: (udid: string) => typedError<null, IdeError>(__TAURI_INVOKE("ios_simulator_shutdown", { udid })),
 	/**
