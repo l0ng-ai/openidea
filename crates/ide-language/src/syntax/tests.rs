@@ -74,6 +74,16 @@ fn syntax_is_send_and_sync() {
 }
 
 #[test]
+fn builtin_outline_covers_shaderlab_and_hlsl() {
+    check_outline(
+        "shaderlab",
+        "Shader \"Game/Lit\" {\n  SubShader {\n    Pass { }\n  }\n}\n",
+        "Module Game/Lit\n  Namespace SubShader\n    Namespace Pass\n",
+    );
+    check_outline("hlsl", "float4 vert(float3 p : POSITION) : SV_POSITION {\n  return 0;\n}\n", "Function vert\n");
+}
+
+#[test]
 fn supports_resolves_language_ids_and_grammar_names() {
     let s = syntax();
     for id in ["rust", "typescriptreact", "javascriptreact", "shellscript", "jsonc", "terraform", "makefile", "tsx"] {
