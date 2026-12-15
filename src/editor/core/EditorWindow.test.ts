@@ -105,6 +105,22 @@ describe("lightweight window handoff", () => {
     expect(boot.openInput).toHaveBeenCalledWith(recovered, { focus: true });
   });
 
+  it("reports the document it opened a file in", async () => {
+    boot.takeLaunch.mockResolvedValueOnce({ editor: { path: "/project/a.ts" } });
+    boot.editorController.mockReturnValue({
+      manager: { get: (path: string) => (path === "/project/a.ts" ? { doc: 7 } : undefined) },
+    });
+    stop = activateEditorWindow("main");
+    await vi.waitFor(() =>
+      expect(boot.emit).toHaveBeenCalledWith("main", "openidea://editor/ready", {
+        label: "editor-main-3",
+        path: "/project/a.ts",
+        ok: true,
+        doc: 7,
+      }),
+    );
+  });
+
   it("reports failure without opening a broken conversation", async () => {
     boot.prepare.mockRejectedValueOnce(new Error("Cannot load conversation"));
     stop = activateEditorWindow("main");

@@ -156,7 +156,8 @@ export function activateEditorWindow(parent: string): () => void {
       requestAnimationFrame(() => {
         if (!disposed) editorService().focus?.();
       });
-      await reportReady(parent, { path, ok: true });
+      const doc = input ? undefined : editorController().manager.get(path)?.doc;
+      await reportReady(parent, { path, ok: true, ...(doc === undefined ? {} : { doc }) });
     } catch (error) {
       const message = String(error);
       useEditorWindow.setState({ error: message });

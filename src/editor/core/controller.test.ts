@@ -234,9 +234,14 @@ describe("EditorController disk conflict notification", () => {
     const { backend, editor, slot, doc, conflict } = await editedConflict();
     ipc.isTauri.mockReturnValue(true);
     onTestFinished(() => void ipc.isTauri.mockReturnValue(false));
-    vi.spyOn(light, "openLightweightEditor").mockResolvedValue("editor-main-1");
     const load = conflict();
     const id = doc();
+    vi.spyOn(light, "openLightweightEditor").mockResolvedValue({
+      label: "editor-main-1",
+      path: "/p/a.ts",
+      ok: true,
+      doc: id,
+    });
     // The lightweight editor window opens the same document before this window lets go of it.
     await backend.open("/p/a.ts");
     const state = useTabs.getState();

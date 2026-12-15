@@ -2383,7 +2383,7 @@ export class EditorController implements SlotHost {
           const from = state.doc.lineAt(main.from);
           const to = state.doc.lineAt(main.to);
           try {
-            await openLightweightEditor(
+            const shown = await openLightweightEditor(
               {
                 path,
                 line: from.number - 1,
@@ -2393,7 +2393,9 @@ export class EditorController implements SlotHost {
               },
               windowBackgroundHex(),
             );
-            slot.model.handoffRelease = true;
+            // The path can lead to another document by now (a symlink retargeted since this tab
+            // opened it): this one is then released like a closed tab, keeping its changes.
+            slot.model.handoffRelease = shown.doc === slot.model.doc;
             return true;
           } catch (e) {
             notifications().notify({
@@ -2428,7 +2430,9 @@ export class EditorController implements SlotHost {
   /** Shows `input` in a lightweight window of this project; resolves to the window's label once it is shown. */
   openInWindow(input: EditorInput): Promise<string> {
     if (!isTauri() || isRemoteWindow()) return Promise.reject(new Error(t("app.window.desktopOnly")));
-    return openLightweightEditor({ input: JSON.stringify(input) }, windowBackgroundHex(), input.key);
+    return openLightweightEditor({ input: JSON.stringify(input) }, windowBackgroundHex(), input.key).then(
+      (shown) => shown.label,
+    );
   }
   /** IDEA "Open in Opposite Group": the tab stays and a copy opens next door (or in a new split). */
   openInOpposite(paneId: string, tabId: string) {
