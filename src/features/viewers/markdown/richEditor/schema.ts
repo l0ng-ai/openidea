@@ -16,7 +16,7 @@ import {
 import StarterKit from "@tiptap/starter-kit";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
-import { CodeBlockNodeView, ImageNodeView, InlineMathNodeView, BlockMathNodeView, RawBlockNodeView } from "./NodeViews";
+import { CodeBlockNodeView, ImageNodeView, MathNodeView, RawBlockNodeView } from "./NodeViews";
 import type { TableAlign } from "./markdownCodec";
 
 const ALIGN_ATTR = {
@@ -200,7 +200,7 @@ const InlineMath = Node.create({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(InlineMathNodeView);
+    return ReactNodeViewRenderer(MathNodeView);
   },
 });
 
@@ -225,7 +225,7 @@ const BlockMath = Node.create({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(BlockMathNodeView);
+    return ReactNodeViewRenderer(MathNodeView);
   },
 });
 
