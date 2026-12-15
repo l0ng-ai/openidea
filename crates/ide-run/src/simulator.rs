@@ -47,10 +47,12 @@ pub fn is_xcode_project(root: &Path) -> bool {
     })
 }
 
-/// `com.apple.CoreSimulator.SimRuntime.iOS-27-0` → its version parts, for iOS runtimes only.
+/// `com.apple.CoreSimulator.SimRuntime.iOS-27-0` → its version parts, for iOS runtimes only. A
+/// device-specific runtime (`iOS-27-2-iPhone19-4`) counts by its leading numbers.
 fn ios_version(runtime: &str) -> Option<Vec<u32>> {
     let version = runtime.rsplit('.').next()?.strip_prefix("iOS-")?;
-    version.split('-').map(|p| p.parse().ok()).collect()
+    let parts: Vec<u32> = version.split('-').map_while(|p| p.parse().ok()).collect();
+    (!parts.is_empty()).then_some(parts)
 }
 
 /// The iOS simulators in `simctl list devices available --json` output: booted first, then
@@ -209,6 +211,21 @@ mod tests {
         );
         assert_eq!(devices[0].name, "iPhone 18");
         assert_eq!(devices[0].state, "Booted");
+    }
+
+    #[test]
+    fn lists_simulators_of_a_device_specific_runtime() {
+        let json = r#"{"devices": {
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4": [
+                {"udid": "D1", "name": "iPhone Duo", "state": "Booted"}
+            ],
+            "com.apple.CoreSimulator.SimRuntime.iOS-bogus": [
+                {"udid": "X1", "name": "Skipped", "state": "Shutdown"}
+            ]
+        }}"#;
+        let devices = parse_list(json).unwrap();
+        let listed: Vec<_> = devices.iter().map(|d| (d.name.as_str(), d.runtime.as_str())).collect();
+        assert_eq!(listed, [("iPhone Duo", "iOS 27.2")]);
     }
 
     #[test]
