@@ -472,6 +472,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             SEP,
             act("code.quickDefinition", "Quick Definition"),
             act("code.quickTypeDefinition", "Quick Type Definition"),
+            act("view.showBytecode", "Show Bytecode"),
             SEP,
             act("navigate.recentLocations", "Recent Locations"),
             act("navigate.recentFiles", "Recent Files"),

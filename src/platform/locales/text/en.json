@@ -7389,5 +7389,11 @@
   "Pair Host…": "Pair Host…",
   "Paired ({name})": "Paired ({name})",
   "Remote Development Settings…": "Remote Development Settings…",
-  "Pair This Host": "Pair This Host"
+  "Pair This Host": "Pair This Host",
+  "Show Bytecode": "Show Bytecode",
+  "Shows the javap output of the compiled class at the caret": "Shows the javap output of the compiled class at the caret",
+  "{name} is not compiled yet": "{name} is not compiled yet",
+  "{name} changed since it was compiled": "{name} changed since it was compiled",
+  "Show Bytecode works on a Java source file": "Show Bytecode works on a Java source file",
+  "No class at the caret to show the bytecode of": "No class at the caret to show the bytecode of"
 }

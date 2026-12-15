@@ -482,6 +482,7 @@ iroh_pair_current_ssh                        trusted            desktop      bin
 iroh_pair_host                               always             desktop      bindings async
 iroh_probe_host                              always             desktop      bindings async
 java_build_workspace                         trusted            project_host bindings async
+java_class_file                              trusted            project_host bindings async
 java_debug_adapter                           trusted            project_host bindings async
 java_debug_server                            trusted            project_host bindings async
 java_junit_runner                            trusted            project_host bindings async

@@ -6086,5 +6086,9 @@
   "Script finished: {ran} statement on {databases} databases.": "Skrypt zakończony: {ran} zapytanie na {databases} bazach danych.",
   "Script finished: {ran} statements on {databases} databases.": "Skrypt zakończony: {ran} zapytania na {databases} bazach danych.",
   "{failedQueries} statement failed.": "{failedQueries} zapytanie nie powiodło się.",
-  "{failedQueries} statements failed.": "{failedQueries} zapytań nie powiodło się."
+  "{failedQueries} statements failed.": "{failedQueries} zapytań nie powiodło się.",
+  "Show Bytecode": "Pokaż kod bajtowy",
+  "Shows the javap output of the compiled class at the caret": "Pokazuje wynik javap dla skompilowanej klasy przy kursorze",
+  "{name} is not compiled yet": "{name} nie jest jeszcze skompilowana",
+  "{name} changed since it was compiled": "{name} zmieniła się od kompilacji"
 }

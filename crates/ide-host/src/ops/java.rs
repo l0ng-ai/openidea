@@ -1,4 +1,5 @@
 //! Java launch support: classpath / JDK resolution and the java-debug server (jdtls).
+pub mod bytecode;
 pub(crate) mod cache;
 
 use crate::Host;

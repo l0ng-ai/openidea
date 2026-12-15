@@ -133,7 +133,7 @@ fn structure_module(root: &Path, settings: &Settings) -> Option<JavaFileModule> 
 
 /// The JDK the file runs on: the module's, the project's, else one that can compile the
 /// project's language level (JDK 6 is a full JDK and works here).
-fn java_jdk(root: &Path, module: Option<&Path>, settings: &Settings) -> Option<Jdk> {
+pub(crate) fn java_jdk(root: &Path, module: Option<&Path>, settings: &Settings) -> Option<Jdk> {
     let module = module.unwrap_or(root);
     ide_sdk::apply::module_jdk(root, module, settings).or_else(|| {
         let level = ide_sdk::apply::effective_java_language_level(root, module, settings)
@@ -143,7 +143,7 @@ fn java_jdk(root: &Path, module: Option<&Path>, settings: &Settings) -> Option<J
     })
 }
 
-fn jdk_bin(home: &Path, name: &str) -> PathBuf {
+pub(crate) fn jdk_bin(home: &Path, name: &str) -> PathBuf {
     let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
     home.join("bin").join(name)
 }

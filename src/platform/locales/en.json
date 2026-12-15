@@ -528,6 +528,7 @@
   "menu.statusBarWidgets": "Status Bar Widgets",
   "menu.code.quickDefinition": "Quick Definition",
   "menu.code.quickTypeDefinition": "Quick Type Definition",
+  "menu.view.showBytecode": "Show Bytecode",
   "menu.localHistory.recentChanges": "Recent Changes",
   "menu.diff.compareWithClipboard": "Compare with Clipboard",
   "menu.view.quickSwitchScheme": "Quick Switch Scheme…",
