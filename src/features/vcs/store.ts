@@ -294,8 +294,9 @@ const PATH_BATCH_LIMIT = 200;
 let inflight: Promise<void> | null = null;
 /** The refresh queued behind `inflight` (it may have started before the caller's change). */
 let followUp: Promise<void> | null = null;
-/** The repository rescan Retry started, until it returns. */
+/** The repository rescan Retry started, until it returns, and the one queued after it. */
 let rescan: Promise<void> | null = null;
+let rescanFollowUp: Promise<void> | null = null;
 let conflictListener: ((files: FileStatus[]) => void) | null = null;
 let conflictsClearedListener: ((files: FileStatus[]) => void) | null = null;
 
@@ -448,12 +449,17 @@ async function runScheduled(): Promise<void> {
 /**
  * Retry for unreachable repositories: looks for the project's repositories again, then reads the
  * status. A worktree removed while its watcher events were missed only leaves the cached set
- * through a rescan. Calls during a rescan share it; one that ends after a project switch reads
- * nothing.
+ * through a rescan. Calls during a rescan share one more after it, so the last click sees what Git
+ * did before it; one that ends after a project switch reads nothing.
  */
 export function rescanRepositories(): Promise<void> {
-  if (rescan) return rescan;
   const generation = projectGeneration;
+  if (rescan) {
+    return (rescanFollowUp ??= rescan.then(() => {
+      rescanFollowUp = null;
+      if (generation === projectGeneration) return rescanRepositories();
+    }));
+  }
   const current: Promise<void> = call(commands.vcsRefreshRoots())
     .catch(() => undefined)
     .then(() => {
@@ -967,7 +973,7 @@ export function installVcsStore(): () => void {
     const root = project?.root ?? null;
     if (useVcs.getState().root === root && useVcs.getState().available === available) return;
     projectGeneration++;
-    rescan = null;
+    rescan = rescanFollowUp = null;
     pendingRefs = false;
     pendingFull = false;
     clearTimeout(timer);

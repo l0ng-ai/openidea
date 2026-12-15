@@ -92,7 +92,7 @@ afterEach(() => {
 });
 
 describe("Retry for unavailable repositories", () => {
-  it("reads the status only once the repositories were looked for again, sharing one rescan", async () => {
+  it("reads the status only once the repositories were looked for again", async () => {
     useProject.setState({ project: git });
     await refreshNow();
     const rescan = deferred<Ok<null>>();
@@ -100,7 +100,6 @@ describe("Retry for unavailable repositories", () => {
     vi.mocked(commands.vcsRoots).mockClear();
     vi.mocked(commands.vcsStatus).mockClear();
     const retried = rescanRepositories();
-    expect(rescanRepositories()).toBe(retried);
     await Promise.resolve();
     expect(refresh).toHaveBeenCalledOnce();
     expect(commands.vcsRoots).not.toHaveBeenCalled();
@@ -109,6 +108,25 @@ describe("Retry for unavailable repositories", () => {
     await retried;
     expect(commands.vcsRoots).toHaveBeenCalled();
     expect(commands.vcsStatus).toHaveBeenCalled();
+  });
+
+  it("looks again once after a rescan for the Retries pressed during it", async () => {
+    useProject.setState({ project: git });
+    await refreshNow();
+    const first = deferred<Ok<null>>();
+    const refresh = vi
+      .spyOn(commands, "vcsRefreshRoots")
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue(ok(null));
+    const retried = rescanRepositories();
+    const again = rescanRepositories();
+    expect(rescanRepositories()).toBe(again);
+    await Promise.resolve();
+    expect(refresh).toHaveBeenCalledOnce();
+    first.resolve(ok(null));
+    await retried;
+    await again;
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it("reads nothing for a rescan that returns after the project changed", async () => {
