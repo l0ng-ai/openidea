@@ -171,7 +171,12 @@ describe("Solution pane", () => {
   it("leaves the Solution pane to an engine pane", () => {
     useProjectTree.setState({ dotnet: true });
     setViewMode("solution");
-    initProjectTree("/p", "shop", null, { editorVersion: "6000.0", solutions: ["Shop.sln"], projects: [] });
+    initProjectTree("/p", "shop", null, {
+      editorVersion: "6000.0",
+      solutions: ["Shop.sln"],
+      projects: [],
+      package: "installed",
+    });
     expect(useProjectTree.getState().mode).toBe("unity");
   });
 });

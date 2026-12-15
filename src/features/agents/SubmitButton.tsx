@@ -16,7 +16,7 @@ export type SubmitButtonLabel =
 
 function iconFor(label: SubmitButtonLabel): { name: IconName; size: number } {
   if (label === "Stop" || label === "Stopping…") return { name: "stop", size: 16 };
-  if (label === "Queue") return { name: "list", size: 14 };
+  if (label === "Queue") return { name: "queue", size: 16 };
   if (label === "Steer" || label === "Send now") return { name: "new-line", size: 14 };
   return { name: "arrow-up", size: 14 };
 }

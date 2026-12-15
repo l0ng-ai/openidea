@@ -513,3 +513,33 @@ describe("git's short ref names", () => {
           }
   });
 });
+
+describe("buildBranchTree groupByDirectory (#10022)", () => {
+  it("lists local and remote branches flat without directory folders when disabled", () => {
+    const branches = [
+      { name: "main", remote: false, current: false, upstream: null, ahead: 0, behind: 0, lastCommitMs: null },
+      { name: "feature/exam", remote: false, current: true, upstream: null, ahead: 0, behind: 0, lastCommitMs: null },
+      { name: "origin/main", remote: true, current: false, upstream: null, ahead: 0, behind: 0, lastCommitMs: null },
+      {
+        name: "origin/feature/exam",
+        remote: true,
+        current: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        lastCommitMs: null,
+      },
+    ];
+    const flat = buildBranchTree(branches, null, [], false);
+    const local = flat.find((n) => n.key === "g:local")!;
+    const remote = flat.find((n) => n.key === "g:remote")!;
+    expect(local.children?.map((n) => ({ kind: n.kind, label: n.label }))).toEqual([
+      { kind: "branch", label: "feature/exam" },
+      { kind: "branch", label: "main" },
+    ]);
+    expect(remote.children?.map((n) => ({ kind: n.kind, label: n.label }))).toEqual([
+      { kind: "branch", label: "origin/main" },
+      { kind: "branch", label: "origin/feature/exam" },
+    ]);
+  });
+});

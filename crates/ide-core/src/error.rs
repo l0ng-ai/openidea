@@ -48,6 +48,9 @@ pub enum ErrorData {
     },
     /// A remote backend of another OpenIDEA build still serves the project and refused to retire.
     RemoteBackendBusy,
+    /// An item could not be moved to the Trash (or the system has none) and is still in place;
+    /// the message gives the reason. Deleting it permanently is the user's decision.
+    TrashUnavailable,
 }
 
 /// Git's reported result for each destination ref. A remote with several push URLs can

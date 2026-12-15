@@ -75,3 +75,18 @@ export function isSameOrInside(path: string, ancestor: string): boolean {
   ancestor = ipcPath(ancestor);
   return path === ancestor || path.startsWith(ancestor.endsWith("/") ? ancestor : ancestor + "/");
 }
+
+const URI_FORBIDDEN = /[?#]/g;
+
+/**
+ * `path` (the UI's `/`-separated form) as an LSP document URI: `C:/a/b` becomes
+ * `file:///C:/a/b`, `/a/b` becomes `file:///a/b`, `//server/share/x` becomes
+ * `file://server/share/x`. Mirrors `ide_lsp::uri::path_to_uri_string`.
+ */
+export function pathToFileUri(path: string): string {
+  const encode = (s: string) =>
+    encodeURI(s).replace(URI_FORBIDDEN, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  if (path.startsWith("//")) return `file://${encode(path.slice(2))}`;
+  if (path.startsWith("/")) return `file://${encode(path)}`;
+  return `file:///${encode(path)}`;
+}

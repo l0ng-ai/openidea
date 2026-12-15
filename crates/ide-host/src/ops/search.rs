@@ -44,16 +44,14 @@ pub async fn search_start(
     on_event: Channel<SearchEvent>,
 ) -> IdeResult<()> {
     let project = host.project(window)?;
-    // Excluded roots (Project Structure marks and detected `target`, `node_modules`, …) and
-    // ignored names are not searched, unless the query asks for them.
-    if !query.include_excluded {
-        query.exclude.extend(project.search_excludes());
-    }
     let cancel = host.begin_request(request);
     let events = on_event.clone();
     let syntax = host.syntax();
     let summary = host
         .blocking(move || {
+            if !query.include_excluded {
+                query.exclude.extend(project.search_excludes_for(&project.root, &query.scope));
+            }
             search_project(&project, &syntax, &query, &cancel, &|file| {
                 let _ = events.send(SearchEvent::File { file });
             })
@@ -125,7 +123,7 @@ pub(crate) fn search_project(
             remaining.exclude = rebase_masks(&query.exclude, prefix);
             // An attached project's own excluded folders: the project's were rebased away.
             if !query.include_excluded && project.member_excludes.read().contains_key(dir) {
-                remaining.exclude.extend(project.search_excludes_in(dir));
+                remaining.exclude.extend(project.search_excludes_for(dir, &query.scope));
             }
             // Only paths elsewhere were asked for.
             if remaining.include.is_empty() && !query.include.is_empty() {

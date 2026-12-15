@@ -1,6 +1,7 @@
 /** Language server status: `lsp_servers` snapshot + `languageServer` / `languageServerRemoved` events. */
 import { getAction } from "@/platform/actions";
 import { create } from "zustand";
+import { shallow } from "zustand/shallow";
 import type { ServerId, ServerInfo, ServerStatus } from "@/bindings";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -66,7 +67,10 @@ export function upsertServer(entry: Partial<ServerEntry> & { id: ServerId; name:
     ...prev,
     ...entry,
   };
-  useServers.setState((s) => ({ servers: new Map(s.servers).set(entry.id, next) }));
+  // A short busy spell leaves the displayed entry unchanged when the server returns to ready.
+  if (!shallow(prev, next)) {
+    useServers.setState((s) => ({ servers: new Map(s.servers).set(entry.id, next) }));
+  }
   if (next.status === "missing") notifyMissing(next);
 }
 

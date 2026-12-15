@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import type { RemoteTarget } from "@/platform/ipc";
-import { basename } from "@/platform/project";
+import { basename, useProject } from "@/platform/project";
 import { parseRemoteLocation, recentRemotes, sameTarget, targetName } from "@/platform/remote";
 import { refreshWindowGroup, reorderedTabs, useWindowGroup } from "@/platform/windowGroups";
 import { dropIndex, Icon, IconButton, registerDropTarget, showContextMenu, startPointerDrag } from "@/ui";
@@ -14,6 +14,7 @@ const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  iroh: "P2P",
 };
 
 function resolveTabRemote(root: string | null, remoteHost: string | null | undefined) {
@@ -54,6 +55,7 @@ function run(work: Promise<unknown>) {
 
 export function WindowGroupTabs() {
   const tabs = useWindowGroup((state) => state.tabs);
+  const hidden = useProject((s) => s.settings?.appearance?.showProjectTabs === false);
   useSyncExternalStore(subscribeTabColors, tabColorsVersion);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<number | null>(null);
@@ -140,7 +142,7 @@ export function WindowGroupTabs() {
     };
   }, [grouped]);
 
-  if (tabs.length < 2) return null;
+  if (hidden || tabs.length < 2) return null;
   return (
     <div ref={bar} className={styles.bar} data-window-group>
       <div
@@ -246,7 +248,7 @@ export function WindowGroupTabs() {
                 <span className={styles.name}>{tab.name}</span>
                 {remote && (
                   <span className={styles.remoteChip} data-remote-kind={remote.kind}>
-                    <Icon name="remote" size={12} />
+                    <Icon name={remote.kind === "iroh" ? "p2p" : "remote"} size={12} />
                     <span className={styles.remoteHost}>
                       {remote.kindLabel} · {remote.host}
                     </span>

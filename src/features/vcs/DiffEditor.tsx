@@ -42,6 +42,7 @@ import {
 } from "@/editor/api";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
 import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
+import { useDocMeta } from "@/editor/core/model/document";
 import { unifiedChunkRows } from "./chunkRows";
 import { smoothScrollIntoView } from "@/editor/core/cm/smoothScroll";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
@@ -49,18 +50,26 @@ import { executeAction, getAction } from "@/platform/actions";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { setContext } from "@/platform/context";
 import { editorPrefs } from "@/platform/editorSettings";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { reducedMotion } from "@/platform/motion";
 import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
 import { DiffFilesPopup } from "./DiffFilesPopup";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { Button, Icon, IconButton, Select, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
 import { registerSoftWrapSurface } from "@/workbench/softWrap";
-import { editorService, notifications, usePaneShown, type EditorInput } from "@/workbench/contributions";
+import {
+  editorService,
+  notifications,
+  registerEditorTabViewTitle,
+  useEditorTabId,
+  usePaneShown,
+  type EditorInput,
+} from "@/workbench/contributions";
 import {
   cachedLanguageFor,
   changedLineGutters,
@@ -122,6 +131,7 @@ import {
 import { useGitDiffEntries } from "./gitDiffEntries";
 import { diffAnnotations } from "./diffAnnotations";
 import { setAllInOneDiff } from "./allInOneDiff";
+import { diffPlacementMenuItems } from "./diffPlacement";
 import { annotationsShown, blameSlot } from "./blame";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
@@ -344,9 +354,20 @@ const NO_CONTRIBUTIONS: DiffViewerContribution[] = [];
 /** A file without a language; one value, so finding none again doesn't rebuild the views. */
 const NO_LANGUAGE: Extension = [];
 
-/** Joins the open document of a file-backed side (working file, Compare Files); null for revisions / texts. */
+/** The read-only revision document a `rev` side shows, so its pane navigates like an editor. */
+function revisionUri(side: DiffSide, path: string): string | null {
+  if (side.type !== "rev") return null;
+  const target = side.path ?? path;
+  const repo = repoOf(target);
+  if (!repo) return null;
+  const bytes = new TextEncoder().encode(JSON.stringify({ repo, revision: side.rev, path: target }));
+  const encoded = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `git-revision:${encoded}/${encodeURIComponent(target.split("/").at(-1)!)}`;
+}
+
+/** Joins the open document of a side: a file's for the working file / Compare Files, a revision's own for a revision. */
 async function attachSide(side: DiffSide, path: string): Promise<DocumentAttachment | null> {
-  const file = sideFile(side, path);
+  const file = sideFile(side, path) ?? revisionUri(side, path);
   if (!file) return null;
   try {
     return await attachDocument(file);
@@ -439,6 +460,8 @@ export interface DiffEditorProps {
   onJumpToSource?: () => void;
   /** Closes the diff's editor tab (Esc, IDEA's Close Diff Editor); hosts that aren't tabs leave it out. */
   onClose?: () => void;
+  /** Original input of the enclosing diff tab, when this viewer owns its title. */
+  tabInput?: EditorInput;
   /**
    * A block of the all-in-one diff: as tall as its content (the host scrolls), without the
    * toolbar, side-by-side panes always aligned, and not taking the editor tab's focus.
@@ -528,6 +551,7 @@ export function ResolvedDiffEditor({
 
 function TwoPaneDiff({
   input,
+  tabInput,
   documentOwner,
   toolbarActions,
   onNeighbour,
@@ -558,6 +582,12 @@ function TwoPaneDiff({
     [input_, swapped],
   );
   const { path, left, right } = data;
+  const tabId = useEditorTabId();
+  const swappedTitle = swappedFor === input_ && !input_.title ? diffTitle(data) : undefined;
+  useLayoutEffect(() => {
+    if (tabId && tabInput && swappedTitle !== undefined)
+      return registerEditorTabViewTitle(tabId, tabInput, swappedTitle);
+  }, [tabId, tabInput, swappedTitle]);
   const gitlink = hasGitlink(data);
   const modeLeft = gitModes?.[swapped ? 1 : 0];
   const modeRight = gitModes?.[swapped ? 0 : 1];
@@ -680,9 +710,9 @@ function TwoPaneDiff({
   }, [asked]);
   const setOpts = (patch: Partial<DiffViewOptions>) =>
     setOptsState((o) => {
-      const next = { ...o, ...patch };
-      saveDiffOptions(next);
-      return next;
+      // Merge into what is stored now: options another viewer saved since this one opened stay.
+      saveDiffOptions({ ...loadDiffOptions(), ...patch });
+      return { ...o, ...patch };
     });
 
   // Live documents for file-backed sides (edits sync with editors, undo, save).
@@ -704,6 +734,13 @@ function TwoPaneDiff({
       got?.a?.release();
       got?.b?.release();
       setAttached(null);
+      // The pane's revision session ends with it: a file that stays open keeps
+      // its document, so the servers go back to the working copy it shows. A
+      // file nobody else has open closes with the pane, and the backend drops
+      // the session's bookkeeping with the document.
+      queueMicrotask(() => {
+        if (isTauri() && useDocMeta.getState()[path]) void commands.lspRestoreRevision(path).catch(() => {});
+      });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sidesKey, needsAttach, metadataLoading]);
@@ -1064,6 +1101,19 @@ function TwoPaneDiff({
               sync: syncScroll.current,
               arrows: canReplaceA || canRevert ? { toA: canReplaceA, toB: canRevert, apply } : undefined,
             });
+      // The source gutter scrolls with the padded pane, including when the working
+      // copy's gutter is occupied by inclusion checkboxes.
+      const alignedRevert =
+        !fit && aligned && canRevert
+          ? hunkButtons("a", (chunk) => ({
+              label: "Revert Change",
+              icon: "diff-arrow-right",
+              run: () => {
+                const index = merge?.chunks.indexOf(chunk) ?? -1;
+                if (index >= 0) apply(index, "a");
+              },
+            }))
+          : [];
       // IDEA's colouring: lines by chunk type, carried into the gutters, and typed word highlights.
       const colours = [
         changedLineGutters,
@@ -1084,6 +1134,7 @@ function TwoPaneDiff({
             listener("a", false),
             keepEdits("a"),
             indexControls("a"),
+            alignedRevert,
             canReplaceA ? hoverRevert((_v, i) => merge && applyChunk(merge, i, "b")) : [],
           ],
         },
@@ -1705,7 +1756,7 @@ function TwoPaneDiff({
   };
   /** Show Diff in External Tool: the panes' text, or a saved file where a side is one. */
   const externalDiff = useWorkflowSettings((s) => s.externalDiff);
-  const canExternal = externalDiff.enabled && !!externalDiff.path && !binary && !metadataLoading;
+  const canExternal = externalDiff.enabled && !!externalDiff.path && !binary && !metadataLoading && !hasMachineRoute();
   const showInExternalTool = () => {
     const views = viewsRef.current;
     if (!views || !canExternal) return false;
@@ -1803,6 +1854,15 @@ function TwoPaneDiff({
   /** The viewer settings menu, under the toolbar's gear (`from`) or its start. */
   const showSettings = (from?: HTMLElement) => {
     const r = (from ?? toolbarRef.current)?.getBoundingClientRect();
+    const placementItems = diffPlacementMenuItems({
+      data: deletedOneSided ? input_ : data,
+      beforeOpenWindow: async () => {
+        await indexDoc?.save();
+        const synced = await Promise.all([attached?.a?.flushDraft() ?? true, attached?.b?.flushDraft() ?? true]);
+        return synced.every(Boolean);
+      },
+      onClose,
+    });
     showContextMenu({ x: r ? r.left + (from ? 0 : 8) : 120, y: r ? r.bottom : 120 }, [
       { kind: "header", label: "Viewer" },
       {
@@ -1867,6 +1927,7 @@ function TwoPaneDiff({
         disabled: viewMode !== "split" || fit,
         run: () => setOpts({ alignChanges: !opts.alignChanges }),
       },
+      ...(placementItems.length ? [{ kind: "separator" } as const, ...placementItems] : []),
       // A tab of one file of a change: show every file of it in one scrollable tab instead.
       ...(input_.chain && input_.chain.length > 1 && !input_.embedded && onClose
         ? [
@@ -1900,6 +1961,45 @@ function TwoPaneDiff({
     ];
   };
   /**
+   * Find Usages for the symbol at `pos` of a pane, in that pane's own attached document:
+   * the working copy's live document, or a revision's read-only `git-revision:` one (the
+   * host searches it in the revision's text).
+   */
+  const findUsagesItems = (pane: DiffViewerPane | undefined, pos: number | null): MenuItem[] => {
+    if (!pane || pos === null) return [];
+    const attachment =
+      viewMode === "split"
+        ? pane.side === "left"
+          ? attached?.a
+          : attached?.b
+        : unifiedOnLeft
+          ? attached?.a
+          : attached?.b;
+    if (!attachment) return [];
+    const line = pane.view.state.doc.lineAt(pos);
+    const word = pane.view.state.wordAt(pos);
+    return [
+      {
+        label: "Find Usages",
+        shortcut: shortcutLabel("find.usages"),
+        run: () => {
+          // Closing the menu moves focus off the pane; the action's `when`
+          // would then refuse to run. Focus first — the context keys follow
+          // the focusin synchronously.
+          pane.view.focus();
+          void executeAction("find.usages", {
+            doc: attachment.doc,
+            path: attachment.path,
+            line: line.number - 1,
+            col: pos - line.from,
+            word: word ? pane.view.state.sliceDoc(word.from, word.to) : null,
+            view: pane.view,
+          });
+        },
+      },
+    ];
+  };
+  /**
    * The panes' right-click menu: the contributions' items for the clicked line and Git annotations
    * (none: the default menu). The divider between the panes acts on the pane focused last.
    */
@@ -1908,9 +2008,8 @@ function TwoPaneDiff({
     if (!viewer || e.defaultPrevented) return;
     const hit = viewer.panes().find((p) => p.view.dom.contains(e.target as Node | null));
     const pane = hit ?? viewer.focusedPane();
-    const line = hit
-      ? hit.view.state.doc.lineAt(hit.view.posAtCoords({ x: e.clientX, y: e.clientY }, false)).number - 1
-      : -1;
+    const pos = hit ? hit.view.posAtCoords({ x: e.clientX, y: e.clientY }, false) : null;
+    const line = hit && pos !== null ? hit.view.state.doc.lineAt(pos).number - 1 : -1;
     const local = viewsRef.current?.b;
     const inclusion: MenuItem[] = [];
     if (includable && local && hit && line >= 0) {
@@ -1935,8 +2034,13 @@ function TwoPaneDiff({
         );
       }
     }
+    // A deleted row's original-text widget sits outside the main document: the
+    // position beside it is the replacement, not what was clicked. The same
+    // guard the commit-lines inclusion above uses.
+    const originalRow = e.target instanceof Element && !!e.target.closest(".cm-diffChunkRows-deleted");
     const groups = [
       ...(hit ? contribs.map((c) => c.contextMenuItems?.({ side: hit.side, line }) ?? []) : []),
+      originalRow ? [] : findUsagesItems(hit, pos),
       inclusion,
       blameItems(viewer, pane),
     ].filter((g) => g.length);

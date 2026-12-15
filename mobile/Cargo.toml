@@ -26,3 +26,7 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 # Pairing by QR code; the crate is empty off Android and iOS.
 tauri-plugin-barcode-scanner = "2"
+
+[dev-dependencies]
+ide-pair = { workspace = true, features = ["testing"] }
+tempfile.workspace = true

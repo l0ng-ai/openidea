@@ -1,5 +1,8 @@
 use super::*;
 
+/// A plugin event and the window it was sent to.
+type WindowEvent = (Option<String>, PluginEvent);
+
 #[test]
 fn terminal_directories_stay_inside_the_project() {
     let tmp = tempfile::tempdir().unwrap();
@@ -24,9 +27,13 @@ fn terminal_directories_stay_inside_the_project() {
 }
 
 fn api(dir: &Path, pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>) -> PluginApi {
-    let manifest = ide_extension::Manifest::parse(
-        "id = \"acme.lint\"\nname = \"Lint\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.0\"\n",
-    )
+    api_with_version(dir, pins, "1.0")
+}
+
+fn api_with_version(dir: &Path, pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>, version: &str) -> PluginApi {
+    let manifest = ide_extension::Manifest::parse(&format!(
+        "id = \"acme.lint\"\nname = \"Lint\"\nversion = \"1.0.0\"\nengines.openidea = \"^{version}\"\n",
+    ))
     .unwrap();
     let sink: Arc<dyn PluginEventSink> = Arc::new(|_: Option<&str>, _: PluginEvent| {});
     let shared = Shared::new(
@@ -34,6 +41,7 @@ fn api(dir: &Path, pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>) -> 
         dir.join(".data"),
         pins,
         ide_extension::UiStore::new(),
+        Arc::default(),
         Arc::default(),
         Arc::new(ide_extension::ExtensionRegistry::new()),
     );
@@ -995,6 +1003,185 @@ fn fetch_accepts_responses_up_to_16_mib_and_rejects_larger_bodies() {
 }
 
 #[test]
+fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn echo_body_server() -> (u16, std::thread::JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let header_end = loop {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break raw.len();
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+            let content_len: usize = head
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + content_len {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+            }
+            let body = raw[header_end..header_end + content_len].to_vec();
+            let resp_head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = stream.write_all(resp_head.as_bytes());
+            let _ = stream.write_all(&body);
+            body
+        });
+        (port, handle)
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let api = api_with_version(dir.path(), Arc::default(), "1.23");
+    api.shared.secrets.read().set(api.id(), "refresh", Some("xoxe-1+a/b=c&d")).unwrap();
+    api.shared.secrets.read().set(api.id(), "raw_tok", Some("tok-123")).unwrap();
+
+    // 1. application/x-www-form-urlencoded percent-encodes substituted secrets and refreshes Content-Length.
+    let (form_port, form_worker) = echo_body_server();
+    let form_body = b"grant_type=refresh_token&refresh_token={{secret:refresh}}".to_vec();
+    let resp = api
+        .fetch(
+            HttpRequest {
+                method: "POST".into(),
+                url: format!("http://127.0.0.1:{form_port}/oauth/token"),
+                headers: vec![
+                    ("Content-Type".into(), "application/x-www-form-urlencoded; charset=utf-8".into()),
+                    ("Content-Length".into(), "1".into()),
+                ],
+                body: Some(form_body),
+                timeout: Duration::from_secs(5),
+                grants: vec![Capability::Net("127.0.0.1".into())],
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, b"grant_type=refresh_token&refresh_token={{secret:refresh}}");
+    let received_form = String::from_utf8(form_worker.join().unwrap()).unwrap();
+    assert_eq!(received_form, "grant_type=refresh_token&refresh_token=xoxe-1%2Ba%2Fb%3Dc%26d");
+
+    // 2. Non-form UTF-8 bodies (e.g. JSON) perform raw substitution without re-expanding secret contents.
+    let (json_port, json_worker) = echo_body_server();
+    let resp = api
+        .fetch(
+            HttpRequest {
+                method: "POST".into(),
+                url: format!("http://127.0.0.1:{json_port}/api"),
+                headers: vec![("Content-Type".into(), "application/json".into())],
+                body: Some(br#"{"token":"{{secret:raw_tok}}"}"#.to_vec()),
+                timeout: Duration::from_secs(5),
+                grants: vec![Capability::Net("127.0.0.1".into())],
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, br#"{"token":"{{secret:raw_tok}}"}"#);
+    assert_eq!(String::from_utf8(json_worker.join().unwrap()).unwrap(), r#"{"token":"tok-123"}"#);
+
+    // 3. Binary bodies pass through untouched, including marker bytes.
+    let (bin_port, bin_worker) = echo_body_server();
+    let bin = b"\xFF{{secret:refresh}}".to_vec();
+    let resp = api
+        .fetch(
+            HttpRequest {
+                method: "POST".into(),
+                url: format!("http://127.0.0.1:{bin_port}/upload"),
+                headers: vec![("Content-Type".into(), "application/octet-stream".into())],
+                body: Some(bin.clone()),
+                timeout: Duration::from_secs(5),
+                grants: vec![Capability::Net("127.0.0.1".into())],
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, bin);
+    let _ = bin_worker.join().unwrap();
+
+    // 4. Only the calling plugin's secrets are available after a net grant.
+    let forbidden = TcpListener::bind("127.0.0.1:0").unwrap();
+    forbidden.set_nonblocking(true).unwrap();
+    let mut request = HttpRequest {
+        method: "POST".into(),
+        url: format!("http://127.0.0.1:{}/", forbidden.local_addr().unwrap().port()),
+        headers: Vec::new(),
+        body: Some(b"{{secret:refresh}}".to_vec()),
+        timeout: Duration::from_secs(1),
+        grants: Vec::new(),
+    };
+    assert!(matches!(api.fetch(request.clone(), &CancellationToken::new()), Err(HostError::Denied(_))));
+    assert_eq!(forbidden.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    request.grants.push(Capability::Net("127.0.0.1".into()));
+    let legacy = api_with_version(dir.path(), Arc::default(), "1.22");
+    let (builder, _) = legacy.http_request(request).unwrap();
+    let built = builder.build().unwrap();
+    assert_eq!(built.body().unwrap().as_bytes(), Some(b"{{secret:refresh}}".as_slice()));
+
+    api.shared.secrets.read().set("other.plugin", "unset", Some("private-to-other-plugin")).unwrap();
+    let missing = api.fetch(
+        HttpRequest {
+            method: "POST".into(),
+            url: "http://127.0.0.1:9/".into(),
+            headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+            body: Some(b"refresh_token={{secret:unset}}".to_vec()),
+            timeout: Duration::from_secs(1),
+            grants: vec![Capability::Net("127.0.0.1".into())],
+        },
+        &CancellationToken::new(),
+    );
+    assert!(matches!(missing, Err(HostError::NotFound(_))), "{missing:?}");
+
+    // 5. Expanded body exceeding MAX_REQUEST_BODY fails incrementally during substitution.
+    api.shared.secrets.read().set(api.id(), "big", Some(&"a".repeat(4096))).unwrap();
+    let bomb = "{{secret:big}}".repeat((MAX_REQUEST_BODY / 4096) + 2).into_bytes();
+    let too_big = api.fetch(
+        HttpRequest {
+            method: "POST".into(),
+            url: "http://127.0.0.1:9/".into(),
+            headers: vec![("Content-Type".into(), "text/plain".into())],
+            body: Some(bomb),
+            timeout: Duration::from_secs(1),
+            grants: vec![Capability::Net("127.0.0.1".into())],
+        },
+        &CancellationToken::new(),
+    );
+    assert!(matches!(too_big, Err(HostError::Invalid(ref msg)) if msg.contains("8 MiB")), "{too_big:?}");
+
+    // 6. Repeated placeholders look up each secret name only once per expansion.
+    let lookups = std::cell::Cell::new(0usize);
+    let expanded = fill_secrets_with(
+        "a={{secret:k}}&b={{secret:k}}&c={{secret:k}}",
+        Some(MAX_REQUEST_BODY),
+        |name| {
+            lookups.set(lookups.get() + 1);
+            (name == "k").then(|| "x+y=z".into())
+        },
+        percent_encode_form_value,
+    )
+    .unwrap();
+    assert_eq!(expanded, "a=x%2By%3Dz&b=x%2By%3Dz&c=x%2By%3Dz");
+    assert_eq!(lookups.get(), 1);
+}
+
+#[test]
 fn output_ring_keeps_utf8_and_is_withdrawn_on_stop() {
     let dir = tempfile::tempdir().unwrap();
     let api = api(dir.path(), Arc::default());
@@ -1098,6 +1285,7 @@ mod workbench_tests {
             root.join(".data"),
             Arc::default(),
             ide_extension::UiStore::new(),
+            Arc::default(),
             Arc::default(),
             Arc::new(ide_extension::ExtensionRegistry::new()),
         );
@@ -1295,7 +1483,7 @@ mod workbench_tests {
         }
         assert!(!decoration_style("unknown"));
     }
-    fn git(root: &Path, args: &[&str]) {
+    pub(super) fn git(root: &Path, args: &[&str]) {
         let out = StdCommand::new("git").current_dir(root).args(args).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
@@ -1429,4 +1617,357 @@ mod workbench_tests {
         assert!(matches!(new_untrusted.build_sdks(&root, None), Err(HostError::Denied(_))));
         assert!(matches!(new_untrusted.build_artifacts(&root), Err(HostError::Denied(_))));
     }
+}
+
+#[test]
+fn fetch_does_not_redirect_credential_bodies_or_expose_reflected_locations() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let dir = tempfile::tempdir().unwrap();
+    let api = api_with_version(dir.path(), Arc::default(), "1.23");
+    let secret = "synthetic-refresh-token";
+    api.shared.secrets.read().set(api.id(), "refresh", Some(secret)).unwrap();
+
+    for (method, status) in [("POST", 307), ("POST", 308), ("PUT", 301), ("PUT", 302), ("POST", 302)] {
+        let source = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        target.set_nonblocking(true).unwrap();
+        let source_port = source.local_addr().unwrap().port();
+        let target_port = target.local_addr().unwrap().port();
+        let location = if method == "POST" && status == 302 {
+            format!("http://localhost:{source_port}/oauth/{secret}")
+        } else {
+            format!("http://127.0.0.1:{target_port}/")
+        };
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = source.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut request = Vec::new();
+            let mut bytes = [0; 1024];
+            while !request.ends_with(secret.as_bytes()) {
+                let n = stream.read(&mut bytes).unwrap();
+                assert_ne!(n, 0);
+                request.extend_from_slice(&bytes[..n]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let request = HttpRequest {
+            method: method.into(),
+            url: format!("http://localhost:{source_port}/"),
+            headers: Vec::new(),
+            body: Some(b"refresh_token={{secret:refresh}}".to_vec()),
+            timeout: Duration::from_secs(2),
+            grants: vec![Capability::Net("localhost".into()), Capability::Net("127.0.0.1".into())],
+        };
+        let (builder, _) = api.http_request(request.clone()).unwrap();
+        assert!(!format!("{builder:?}").contains(secret));
+        let error = api.fetch(request, &CancellationToken::new()).unwrap_err();
+        assert!(matches!(error, HostError::Denied(_)));
+        assert!(!format!("{error:?}").contains(secret));
+        worker.join().unwrap();
+        assert_eq!(target.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+}
+
+#[test]
+fn fetch_allows_a_granted_follow_up_after_a_redirect_discards_the_secret_body() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn request_head(stream: &mut std::net::TcpStream) -> Vec<u8> {
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            bytes.push(byte[0]);
+        }
+        bytes
+    }
+
+    let source = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let source_port = source.local_addr().unwrap().port();
+    let target_port = target.local_addr().unwrap().port();
+    let worker = std::thread::spawn(move || {
+        let (mut first, _) = source.accept().unwrap();
+        assert!(request_head(&mut first).starts_with(b"POST /start "));
+        let mut body = [0; 14];
+        first.read_exact(&mut body).unwrap();
+        assert_eq!(&body, b"test-refresh-1");
+        first
+            .write_all(b"HTTP/1.1 303 See Other\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let (mut next, _) = source.accept().unwrap();
+        let head = request_head(&mut next);
+        assert!(head.starts_with(b"GET /next "));
+        assert!(String::from_utf8_lossy(&head).lines().all(|line| {
+            line.split_once(':')
+                .is_none_or(|(name, value)| !name.eq_ignore_ascii_case("content-length") || value.trim() == "0")
+        }));
+        write!(
+            next,
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{target_port}/finish\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ).unwrap();
+        let (mut last, _) = target.accept().unwrap();
+        let head = request_head(&mut last);
+        assert!(head.starts_with(b"GET /finish "));
+        assert!(String::from_utf8_lossy(&head).lines().all(|line| {
+            line.split_once(':')
+                .is_none_or(|(name, value)| !name.eq_ignore_ascii_case("content-length") || value.trim() == "0")
+        }));
+        last.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let api = api_with_version(dir.path(), Arc::default(), "1.23");
+    api.shared.secrets.read().set(api.id(), "refresh", Some("test-refresh-1")).unwrap();
+    let response = api
+        .fetch(
+            HttpRequest {
+                method: "POST".into(),
+                url: format!("http://localhost:{source_port}/start"),
+                headers: vec![],
+                body: Some(b"{{secret:refresh}}".to_vec()),
+                timeout: Duration::from_secs(5),
+                grants: vec![Capability::Net("localhost".into()), Capability::Net("127.0.0.1".into())],
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(response.body, b"ok");
+    worker.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn plugin_vcs_remotes_use_the_project_git() {
+    for trust in ["none", "false", "true", "global"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "plugins::api::tests::plugin_vcs_remotes_child", "--ignored", "--nocapture"])
+            .env("PLUGIN_VCS_TRUST", trust)
+            // A user's `url.<base>.insteadOf` would rewrite the remote URL.
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{trust}: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "isolated process for the default Git executable"]
+fn plugin_vcs_remotes_child() {
+    use std::os::unix::fs::PermissionsExt;
+    struct Workspace(bool, PathBuf, Option<PathBuf>);
+    impl PluginWorkspace for Workspace {
+        fn projects(&self) -> Vec<PathBuf> {
+            Vec::new()
+        }
+        fn buffer_text(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn document(&self, _: &Path) -> Option<(u64, String)> {
+            None
+        }
+        fn apply_edits(&self, _: &Path, _: u64, _: &[TextEdit], _: bool) -> Result<u64, HostError> {
+            unreachable!()
+        }
+        fn trusted(&self, root: &Path) -> bool {
+            assert_eq!(root, self.1);
+            self.0
+        }
+        fn git_executable(&self, _root: &Path) -> Option<PathBuf> {
+            self.2.clone()
+        }
+        fn project_of(&self, _: &str) -> Option<PathBuf> {
+            None
+        }
+        fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+            unreachable!()
+        }
+    }
+    let Ok(trust) = std::env::var("PLUGIN_VCS_TRUST") else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    workbench_tests::git(&root, &["init", "-q"]);
+    workbench_tests::git(&root, &["remote", "add", "origin", "https://user:secret@example.com/repo.git"]);
+    // Each wrapper leaves a marker when it runs: the project's Path to Git and the global one.
+    let wrapper = |name: &str| {
+        let script = tmp.path().join(name);
+        std::fs::write(&script, "#!/bin/sh\nprintf x >> \"$0-marker\"\nexec git \"$@\"\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (script, tmp.path().join(format!("{name}-marker")))
+    };
+    let (project_git, project_marker) = wrapper("project-git");
+    let (global_git, global_marker) = wrapper("global-git");
+    ide_vcs::set_default_git_executable(Some(&global_git));
+    let api = api(&root, Arc::default());
+    // "global": trusted, with no Git of its own, so the global one runs.
+    if trust != "none" {
+        let own = (trust != "global").then_some(project_git);
+        *api.shared.workspace.write() = Some(Arc::new(Workspace(trust != "false", root.clone(), own)));
+    }
+    assert_eq!(api.vcs_remotes(&root).unwrap(), [("origin".into(), "https://example.com/repo.git".into())]);
+    assert_eq!(project_marker.exists(), trust == "true", "the project's Git ran");
+    assert_eq!(global_marker.exists(), trust == "global", "the global Git ran");
+}
+
+#[test]
+fn refresh_run_configurations_enforces_api_trust_dev_root_markers_and_throttling() {
+    use parking_lot::Mutex;
+
+    struct Workspace {
+        projects: Vec<(PathBuf, bool)>,
+        windows: HashMap<PathBuf, Vec<String>>,
+        invalidated: Mutex<Vec<PathBuf>>,
+    }
+    impl PluginWorkspace for Workspace {
+        fn projects(&self) -> Vec<PathBuf> {
+            self.projects.iter().map(|(root, _)| root.clone()).collect()
+        }
+        fn buffer_text(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn document(&self, _: &Path) -> Option<(u64, String)> {
+            None
+        }
+        fn apply_edits(&self, _: &Path, _: u64, _: &[TextEdit], _: bool) -> Result<u64, HostError> {
+            Err(HostError::Stale)
+        }
+        fn trusted(&self, root: &Path) -> bool {
+            self.projects.iter().any(|(r, t)| r == root && *t)
+        }
+        fn open_project_roots(&self) -> Vec<PathBuf> {
+            self.projects.iter().filter(|(_, t)| *t).map(|(r, _)| r.clone()).collect()
+        }
+        fn invalidate_run_configs(&self, root: &Path) {
+            self.invalidated.lock().push(root.to_path_buf());
+        }
+        fn project_of(&self, client: &str) -> Option<PathBuf> {
+            match client {
+                "trusted" => Some(self.projects[0].0.clone()),
+                "untrusted" => Some(self.projects[1].0.clone()),
+                "other" => Some(self.projects[2].0.clone()),
+                _ => None,
+            }
+        }
+        fn project_windows(&self, root: &Path) -> Vec<String> {
+            self.windows.get(root).cloned().unwrap_or_default()
+        }
+        fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+            Ok(())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let trusted_matching = tmp.path().join("trusted-matching");
+    let untrusted = tmp.path().join("untrusted");
+    let trusted_other = tmp.path().join("trusted-other");
+    std::fs::create_dir_all(&trusted_matching).unwrap();
+    std::fs::create_dir_all(&untrusted).unwrap();
+    std::fs::create_dir_all(&trusted_other).unwrap();
+    std::fs::write(trusted_matching.join("Taskfile.yml"), "version: '3'\n").unwrap();
+    std::fs::write(untrusted.join("Taskfile.yml"), "version: '3'\n").unwrap();
+
+    let events: Arc<Mutex<Vec<WindowEvent>>> = Arc::default();
+    let sink: Arc<dyn PluginEventSink> = {
+        let events = events.clone();
+        Arc::new(move |window: Option<&str>, event: PluginEvent| {
+            events.lock().push((window.map(str::to_owned), event));
+        })
+    };
+
+    // API < 1.24 is rejected.
+    let mut old_api = api_with_version(tmp.path(), Arc::default(), "1.23");
+    Arc::get_mut(&mut old_api.shared).unwrap().sink = sink.clone();
+    assert!(matches!(old_api.refresh_run_configurations(Some("trusted"), None, None), Err(HostError::Invalid(_))));
+
+    let mut api = api_with_version(tmp.path(), Arc::default(), "1.24");
+    Arc::get_mut(&mut api.shared).unwrap().sink = sink;
+    let ws = Arc::new(Workspace {
+        projects: vec![(trusted_matching.clone(), true), (untrusted.clone(), false), (trusted_other.clone(), true)],
+        windows: HashMap::from([
+            (trusted_matching.clone(), vec!["trusted".into()]),
+            (trusted_other.clone(), vec!["other".into()]),
+        ]),
+        invalidated: Mutex::default(),
+    });
+    *api.shared.workspace.write() = Some(ws.clone());
+
+    // Missing [[contributes.runConfigurations]] declaration.
+    assert!(matches!(api.refresh_run_configurations(Some("trusted"), None, None), Err(HostError::Invalid(_))));
+    assert!(events.lock().is_empty());
+
+    let _disposable = api.shared.ui.insert(ide_extension::UiContribution {
+        plugin_id: api.id().into(),
+        point: "runConfigurations".into(),
+        key: "task".into(),
+        decl: serde_json::json!({ "code": true, "files": ["Taskfile.yml"] }),
+    });
+
+    // No project in invoking window -> Invalid.
+    assert!(matches!(api.refresh_run_configurations(Some("missing"), None, None), Err(HostError::Invalid(_))));
+
+    // Untrusted checks across windowed, explicit project, and invocation_root.
+    assert!(matches!(api.refresh_run_configurations(Some("untrusted"), None, None), Err(HostError::Denied(_))));
+    assert!(matches!(api.refresh_run_configurations(None, Some(&untrusted), None), Err(HostError::Denied(_))));
+    assert!(matches!(api.refresh_run_configurations(None, None, Some(&untrusted)), Err(HostError::Denied(_))));
+    assert!(events.lock().is_empty());
+    assert!(ws.invalidated.lock().is_empty());
+
+    // Window in unrelated project without marker or cached entries does not rescan.
+    api.refresh_run_configurations(Some("other"), None, None).unwrap();
+    assert!(events.lock().is_empty());
+    assert!(ws.invalidated.lock().is_empty());
+
+    // Matching project invalidates once and emits window-scoped event; rapid repeats coalesce.
+    api.refresh_run_configurations(Some("trusted"), None, None).unwrap();
+    api.refresh_run_configurations(Some("trusted"), None, None).unwrap();
+    assert_eq!(*ws.invalidated.lock(), vec![trusted_matching.clone()]);
+    assert!(matches!(
+        events.lock().as_slice(),
+        [(Some(win), PluginEvent::RunConfigurationsChanged { plugin_id, root })]
+            if win == "trusted" && plugin_id == api.id() && root.0 == to_ipc(&trusted_matching)
+    ));
+
+    // Clear cooldown and test windowless broadcast + explicit project + marker deletion while cached.
+    api.shared.clear_plugin(api.id(), false);
+    ws.invalidated.lock().clear();
+    events.lock().clear();
+    api.refresh_run_configurations(None, None, None).unwrap();
+    assert_eq!(*ws.invalidated.lock(), vec![trusted_matching.clone()]);
+    assert_eq!(events.lock().len(), 1);
+
+    // Marker deleted while cached entries still exist -> STILL refreshes so stale entries are evicted.
+    api.shared.clear_plugin(api.id(), false);
+    ws.invalidated.lock().clear();
+    events.lock().clear();
+    std::fs::remove_file(trusted_matching.join("Taskfile.yml")).unwrap();
+    api.shared.run_configurations.write().insert((api.id().to_owned(), trusted_matching.clone()), vec![]);
+    api.refresh_run_configurations(None, Some(&trusted_matching), None).unwrap();
+    assert_eq!(*ws.invalidated.lock(), vec![trusted_matching.clone()]);
+    assert_eq!(events.lock().len(), 1);
+
+    // Project-local dev_root cannot refresh another project.
+    api.shared.clear_plugin(api.id(), false);
+    ws.invalidated.lock().clear();
+    events.lock().clear();
+    std::fs::write(trusted_matching.join("Taskfile.yml"), "version: '3'\n").unwrap();
+    std::fs::write(trusted_other.join("Taskfile.yml"), "version: '3'\n").unwrap();
+    api.shared.dev_roots.write().insert(api.id().to_owned(), trusted_matching.clone());
+    assert!(matches!(api.refresh_run_configurations(Some("other"), None, None), Err(HostError::Denied(_))));
+    assert!(matches!(api.refresh_run_configurations(None, Some(&trusted_other), None), Err(HostError::Denied(_))));
+    api.refresh_run_configurations(None, None, None).unwrap();
+    assert_eq!(*ws.invalidated.lock(), vec![trusted_matching.clone()]);
 }

@@ -2,17 +2,30 @@
  * The workbench on a phone: one page at a time above a bottom bar, instead of
  * tool window stripes and side panels around the editor. Pages are the
  * registered tool windows themselves (`ToolWindowView`, header and all) and the
- * editor area; More lists the tool windows without a place in the bar.
+ * editor area; More lists the pages without a place in the bar.
  */
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { flushSync } from "react-dom";
 import clsx from "clsx";
+import { PhoneRecoveryBanner } from "@/phone/PhoneRecoveryBanner";
 import { T } from "@/ui/T";
 import { Icon } from "@/ui";
-import { backFromPopup } from "@/ui/popupState";
+import { backFromPopup, isPopupOpen, topPopupElement } from "@/ui/popupState";
+import { installSwipe, isIOSDevice } from "@/ui/swipe";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
+import { Balloons } from "../Notifications";
 import { EditorArea } from "../EditorArea";
 import { ProjectButton, TitleItem, VcsFallback } from "../TitleBar";
+import { useToolbarLabelWidth } from "../toolbarLabelWidth";
 import { useContributions, type ToolWindowContribution } from "../contributions";
 import { showToolWindow } from "../toolwindows/store";
 import { ToolWindowAsPage, ToolWindowView, useToolWindowPageNavs } from "../toolwindows/ToolWindows";
@@ -39,6 +52,7 @@ import {
   useMobileTabs,
   type TabSlot,
 } from "./tabs";
+import { startDeferredFeatures } from "./deferredFeatures";
 import styles from "./MobileShell.module.css";
 
 interface Tab {
@@ -62,11 +76,13 @@ function TabButton({
   current,
   editing,
   dragged,
+  shift,
 }: {
   tab: Tab;
   current: boolean;
   editing: boolean;
   dragged: boolean;
+  shift: number;
 }) {
   const tw = tab.badgeOf;
   const movable = editing && tab.page !== "more";
@@ -74,6 +90,7 @@ function TabButton({
     <button
       type="button"
       className={clsx(styles.tab, movable && styles.tabMovable, dragged && styles.tabDragged)}
+      style={shift ? { translate: `${shift * 100}% 0` } : undefined}
       data-tab={movable ? tab.page : undefined}
       aria-current={current ? "page" : undefined}
       onClick={() => {
@@ -91,6 +108,9 @@ function TabButton({
   );
 }
 
+/** How far from the screen's left edge a touch starts the back swipe, as iOS's own. */
+const EDGE_SWIPE_WIDTH = 20;
+
 const asTab = (d: Destination): Tab => ({ page: d.slot, label: d.label, icon: d.icon, badgeOf: d.badgeOf });
 
 /**
@@ -98,33 +118,65 @@ const asTab = (d: Destination): Tab => ({ page: d.slot, label: d.label, icon: d.
  * (all but More) drag to a new place.
  */
 function TabBar({ tabs, current, editing }: { tabs: Tab[]; current: MobilePage; editing: boolean }) {
-  const ref = useRef<HTMLElement>(null);
-  const [dragged, setDragged] = useState<MobilePage | null>(null);
+  const drag = useRef<{
+    pointer: number;
+    startX: number;
+    width: number;
+    from: number;
+    to: number;
+    tab: HTMLElement;
+  } | null>(null);
+  const [preview, setPreview] = useState<{ from: number; to: number } | null>(null);
+  const end = () => {
+    drag.current?.tab.style.removeProperty("translate");
+    drag.current = null;
+    setPreview(null);
+  };
   const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
-    const tab = (e.target as Element).closest<HTMLElement>("[data-tab]")?.dataset.tab as MobilePage | undefined;
-    if (!editing || !tab) return;
+    if (drag.current) return end();
+    const tab = (e.target as Element).closest<HTMLElement>("[data-tab]");
+    if (!editing || !tab || e.button !== 0 || !e.isPrimary) return;
+    const from = tabs.findIndex((item) => item.page === tab.dataset.tab);
     e.currentTarget.setPointerCapture(e.pointerId);
-    setDragged(tab);
+    drag.current = {
+      pointer: e.pointerId,
+      tab,
+      from,
+      to: from,
+      startX: e.clientX,
+      width: tab.getBoundingClientRect().width,
+    };
+    setPreview({ from, to: from });
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLElement>) => {
-    const bar = ref.current;
-    if (!dragged || !bar) return;
-    const rect = bar.getBoundingClientRect();
-    // More keeps the last place.
-    const slot = Math.floor(((e.clientX - rect.left) / rect.width) * tabs.length);
-    const target = tabs[Math.max(0, Math.min(tabs.length - 2, slot))]?.page;
-    const order = useMobileTabs.getState().tabs as MobilePage[];
-    if (target && target !== dragged) moveTab(order.indexOf(dragged), order.indexOf(target));
+    const d = drag.current;
+    if (!d || e.pointerId !== d.pointer) return;
+    // Keep the grabbed spot under the finger. Only the neighbours animate into their new places.
+    const offset = Math.max(-d.from * d.width, Math.min((tabs.length - 2 - d.from) * d.width, e.clientX - d.startX));
+    d.tab.style.translate = `${offset}px 0`;
+    const to = d.from + Math.round(offset / d.width);
+    if (d.to !== to) {
+      d.to = to;
+      setPreview({ from: d.from, to });
+    }
   };
-  const end = () => setDragged(null);
+  const onPointerUp = (e: ReactPointerEvent<HTMLElement>) => {
+    const d = drag.current;
+    if (!d || e.pointerId !== d.pointer) return;
+    const order = useMobileTabs.getState().tabs as MobilePage[];
+    const from = d.tab.dataset.tab as MobilePage | undefined;
+    const to = tabs[d.to]?.page;
+    if (editing && from && to && from !== to) moveTab(order.indexOf(from), order.indexOf(to));
+    end();
+  };
   return (
     <nav
-      ref={ref}
       className={clsx(styles.tabBar, editing && styles.tabBarEditing)}
       aria-label={tx("Tool Windows")}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
-      onPointerUp={end}
+      onPointerUp={onPointerUp}
+      onLostPointerCapture={end}
       onPointerCancel={end}
       // A long press on the bar edits it (on More).
       onContextMenu={(e) => {
@@ -133,13 +185,16 @@ function TabBar({ tabs, current, editing }: { tabs: Tab[]; current: MobilePage; 
         setEditingTabs(true);
       }}
     >
-      {tabs.map((tab) => (
+      {tabs.map((tab, i) => (
         <TabButton
           key={tab.page}
           tab={tab}
           current={tab.page === current}
           editing={editing}
-          dragged={tab.page === dragged}
+          dragged={preview?.from === i}
+          shift={
+            preview && i > preview.from && i <= preview.to ? -1 : preview && i < preview.from && i >= preview.to ? 1 : 0
+          }
         />
       ))}
     </nav>
@@ -151,7 +206,7 @@ function toolWindowOfGit(): string | null {
   return toolWindowOfPage("git", useMobileShell.getState().gitView, (id) => windows.has(id));
 }
 
-/** A page the bar or More can open: a fixed page (Agents, Git, Database) or a tool window. */
+/** A page the bar or More can open: a built-in page or a tool window. */
 interface Destination {
   slot: TabSlot;
   label: string;
@@ -173,12 +228,14 @@ function MorePage({ destinations }: { destinations: Destination[] }) {
   const tabs = useMobileTabs((s) => s.tabs);
   const editing = useMobileTabs((s) => s.editing);
   const [full, setFull] = useState(false);
-  // Leaving More ends editing.
-  useEffect(() => () => setEditingTabs(false), []);
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (editing && list.current) list.current.scrollTop = 0;
+  }, [editing]);
   // Editing shows the pages in the bar too, to take them off.
   const shown = editing ? destinations : destinations.filter((d) => !tabs.includes(d.slot));
   return (
-    <div className={styles.more}>
+    <div ref={list} className={styles.more}>
       {editing && (
         <div className={styles.moreHead}>
           <p className={clsx(styles.editHint, full && styles.editHintFull)}>
@@ -263,15 +320,24 @@ export function MobileShell() {
   const nav = useToolWindowPageNavs((s) => (current && page !== "editor" ? s.navs.get(current) : undefined));
   // Tool windows stay mounted once shown, so a page keeps its state when the user comes back.
   const [visited, setVisited] = useState<string[]>([]);
+  const [switchers, setSwitchers] = useState<HTMLDivElement | null>(null);
+  useToolbarLabelWidth(switchers);
   if (current && windows.has(current) && !visited.includes(current)) setVisited([...visited, current]);
 
   useEffect(() => installMobileShellFollow(), []);
+  const pinned = useMobileTabs((s) => s.tabs);
+  // Tool windows on the bar or on screen; More needs them all.
+  const wanted = [page, ...pinned].filter((t) => t.startsWith("tool:")).map((t) => t.slice("tool:".length));
+  const wantedKey = page === "more" ? null : wanted.join(" ");
+  useEffect(() => {
+    if (wantedKey === null) startDeferredFeatures();
+    else for (const id of wantedKey.split(" ").filter(Boolean)) startDeferredFeatures(id);
+  }, [wantedKey]);
 
   const titled = (id: string, fallback: string) => {
     const tw = windows.get(id);
     return tw ? toolWindowTitle(tw) : tx(fallback);
   };
-  const pinned = useMobileTabs((s) => s.tabs);
   const unavailable = useToolWindowAvailability((s) => s.unavailable);
   const usage = useMobileTabs((s) => s.usage);
   const destinations: Destination[] = [
@@ -281,6 +347,7 @@ export function MobileShell() {
       icon: "toolwindow-agents",
       badgeOf: windows.get("agents"),
     },
+    { slot: "editor", label: tx("Editor"), icon: "file-code" },
     GIT_VIEWS.some((id) => windows.has(id)) && {
       slot: "git",
       label: "Git",
@@ -296,7 +363,6 @@ export function MobileShell() {
   destinations.sort((a, b) => compareSlots(usage, a.slot, b.slot, (s) => bySlot.get(s)?.label ?? s));
   const tabs: Tab[] = [
     ...pinned.flatMap((item): Tab[] => {
-      if (item === "editor") return [{ page: "editor", label: tx("Editor"), icon: "file-code" }];
       const d = bySlot.get(item);
       return d ? [asTab(d)] : [];
     }),
@@ -305,29 +371,79 @@ export function MobileShell() {
   // A page off the bar is reached from More, and leads back there.
   const offBar = isTabSlot(page) && !pinned.includes(page);
   const editing = useMobileTabs((s) => s.editing);
+  useEffect(() => {
+    if (editing && page !== "more") setEditingTabs(false);
+  }, [editing, page]);
   const goToMore = useCallback(() => setMobilePage("more"), []);
   const back = nav?.back ?? (returnTo ? popEditor : offBar ? goToMore : undefined);
+  // Android's Back and iOS's swipe from the left edge: the top popup, then editing the bar, then the page.
+  const goBack = useEffectEvent((): boolean => {
+    if (backFromPopup()) return true;
+    if (editing) {
+      setEditingTabs(false);
+      return true;
+    }
+    if (!back) return false;
+    back();
+    return true;
+  });
+  const canGoBack = useEffectEvent(() => isPopupOpen() || (!editing && !!back));
   useEffect(() => {
     const onAndroidBack = (event: Event) => {
-      if (backFromPopup()) {
-        event.preventDefault();
-      } else if (editing) {
-        setEditingTabs(false);
-        event.preventDefault();
-      } else if (back) {
-        back();
-        event.preventDefault();
-      }
+      if (goBack()) event.preventDefault();
     };
     window.addEventListener("openidea:android-back", onAndroidBack);
     return () => window.removeEventListener("openidea:android-back", onAndroidBack);
-  }, [back, editing]);
-  // An editor shown over a page keeps that page's tab lit.
+  }, []);
+  const active = useRef<HTMLDivElement>(null);
+  const previous = useRef(page);
+  const behind = returnTo ? toolWindowOfPage(returnTo, gitView, (id) => windows.has(id)) : null;
+  // Keep More mounted through both levels of More → tool → editor.
   const shownPage = returnTo ?? page;
   const tabPage = isTabSlot(shownPage) && !pinned.includes(shownPage) ? "more" : shownPage;
+  useLayoutEffect(() => {
+    const from = previous.current;
+    previous.current = page;
+    const el = active.current;
+    // Only a push has direction. Switching tabs and revealing the page after a swipe are immediate.
+    if (!el || from === page || !(returnTo === from || (offBar && from === "more"))) return;
+    el.dataset.entering = "";
+    const clear = (event?: AnimationEvent) => {
+      if (!event || event.target === el) el.removeAttribute("data-entering");
+    };
+    el.addEventListener("animationend", clear);
+    el.addEventListener("animationcancel", clear);
+    return () => {
+      clear();
+      el.removeEventListener("animationend", clear);
+      el.removeEventListener("animationcancel", clear);
+    };
+  }, [page, returnTo, offBar]);
+  useEffect(() => {
+    if (!isIOSDevice()) return;
+    return installSwipe(window, {
+      axis: "x",
+      accept: (touch, event) =>
+        touch.clientX <= EDGE_SWIPE_WIDTH &&
+        canGoBack() &&
+        !(event.target as Element).closest("nav, input, textarea, select, [role=slider]"),
+      target: () => {
+        if (!canGoBack()) return null;
+        const layer = isPopupOpen() ? topPopupElement() : active.current;
+        if (!layer) return null;
+        const details = layer.querySelectorAll<HTMLElement>("[data-phone-detail]");
+        const detail = details[details.length - 1];
+        if (detail) return detail;
+        if (layer === active.current) return layer;
+        return layer.matches("[data-phone-sheet='page']") ? layer.closest<HTMLElement>("[data-dialog-backdrop]") : null;
+      },
+      // Commit the pop before the browser can paint the outgoing page back at x = 0.
+      complete: () => flushSync(() => goBack()),
+    });
+  }, []);
 
   return (
-    <div className={styles.shell} data-mobile-shell="">
+    <div className={clsx(styles.shell, nav && styles.detail)} data-mobile-shell="">
       {nav ? (
         // A tool window at a sub-page: the top bar is its navigation bar.
         <header className={clsx(styles.appBar, styles.navBar)}>
@@ -347,7 +463,7 @@ export function MobileShell() {
               <Icon name="chevron-left" size={22} />
             </button>
           ) : null}
-          <div className={styles.switchers}>
+          <div ref={setSwitchers} className={styles.switchers}>
             <ProjectButton />
             {branchWidget ? <TitleItem item={branchWidget} /> : <VcsFallback />}
           </div>
@@ -369,28 +485,43 @@ export function MobileShell() {
           </button>
         </header>
       )}
+      {import.meta.env.VITE_OPENIDEA_PHONE && <PhoneRecoveryBanner />}
       {page === "git" && <GitSwitcher windows={windows} view={gitView} />}
       <ToolWindowAsPage.Provider value={true}>
         <main className={styles.pages}>
-          <div className={styles.page} hidden={page !== "editor"}>
+          <div ref={page === "editor" ? active : null} className={styles.page} hidden={page !== "editor"}>
             <EditorArea />
           </div>
           {visited.map((id) => {
             const tw = windows.get(id);
             return tw ? (
-              <div key={id} className={styles.page} hidden={id !== current}>
+              <div
+                key={id}
+                ref={id === current ? active : null}
+                className={clsx(styles.page, id === behind && styles.behind)}
+                hidden={id !== current}
+                inert={id !== current}
+                aria-hidden={id !== current}
+              >
                 <ToolWindowView tw={tw} hidden={id !== current} />
               </div>
             ) : null;
           })}
-          {page === "more" && (
-            <div className={styles.page}>
+          {tabPage === "more" && (
+            <div
+              ref={page === "more" ? active : null}
+              className={clsx(styles.page, (returnTo ? returnTo === "more" : offBar) && styles.behind)}
+              hidden={page !== "more"}
+              inert={page !== "more"}
+              aria-hidden={page !== "more"}
+            >
               <MorePage destinations={destinations} />
             </div>
           )}
+          <Balloons />
         </main>
       </ToolWindowAsPage.Provider>
-      <TabBar tabs={tabs} current={tabPage} editing={editing} />
+      {!nav && <TabBar tabs={tabs} current={tabPage} editing={editing} />}
     </div>
   );
 }

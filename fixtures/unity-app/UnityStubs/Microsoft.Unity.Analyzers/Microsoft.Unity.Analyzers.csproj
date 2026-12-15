@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The analyzer the VS Code Unity extension ships, which the generated projects list. Not
+       committed: restored from NuGet and copied next to the Unity stand-ins. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <!-- Its own (empty) assembly stays under the ignored obj/. -->
+    <OutputPath>obj/bin/</OutputPath>
+    <Version>1.28.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageDownload Include="Microsoft.Unity.Analyzers" Version="[$(Version)]" />
+  </ItemGroup>
+  <Target Name="CopyAnalyzer" AfterTargets="Build">
+    <Copy SourceFiles="$(NuGetPackageRoot)microsoft.unity.analyzers/$(Version)/analyzers/dotnet/cs/Microsoft.Unity.Analyzers.dll" DestinationFolder="../Managed/Analyzers" />
+  </Target>
+</Project>

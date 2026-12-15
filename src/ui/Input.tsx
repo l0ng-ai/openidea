@@ -2,6 +2,7 @@ import {
   forwardRef,
   useEffect,
   useRef,
+  useState,
   type InputHTMLAttributes,
   type FocusEvent,
   type KeyboardEvent,
@@ -12,6 +13,8 @@ import {
 } from "react";
 import clsx from "clsx";
 import { Icon, type IconName } from "./icons";
+import { useFormFactor } from "@/platform/formFactor";
+import { Menu } from "./Menu";
 import { IconButton } from "./Button";
 import { startDragAutoscroll } from "./dragAutoscroll";
 import styles from "./Input.module.css";
@@ -127,6 +130,38 @@ export function runSearchFieldCommand(command: keyof FieldCommands): boolean {
   return !!run;
 }
 
+function SearchToggleMenu({ toggles }: { toggles: SearchToggle[] }) {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <IconButton
+        ref={anchor}
+        icon="more-horizontal"
+        title="Search Options"
+        size="small"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        pressed={toggles.some((t) => t.pressed)}
+        onClick={() => setOpen(!open)}
+      />
+      <Menu
+        open={open}
+        anchor={anchor}
+        placement="bottom-end"
+        aria-label="Search Options"
+        onClose={() => setOpen(false)}
+        items={toggles.map((t) => ({
+          label: t.title,
+          icon: t.icon,
+          checked: t.pressed,
+          run: () => t.onToggle(!t.pressed),
+        }))}
+      />
+    </>
+  );
+}
+
 export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(function SearchField(
   {
     value,
@@ -149,6 +184,7 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
   ref,
 ) {
   const tx = useGivenTx();
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const inner = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const setRef = (el: HTMLInputElement | HTMLTextAreaElement | null) => {
     inner.current = el;
@@ -293,17 +329,21 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
           onClick={insertNewLine}
         />
       )}
-      {toggles?.map((t) => (
-        <IconButton
-          key={t.id}
-          icon={t.icon}
-          title={t.title}
-          shortcut={t.shortcut}
-          size="small"
-          pressed={t.pressed}
-          onClick={() => t.onToggle(!t.pressed)}
-        />
-      ))}
+      {phone && multiline && toggles && toggles.length > 1 ? (
+        <SearchToggleMenu toggles={toggles} />
+      ) : (
+        toggles?.map((t) => (
+          <IconButton
+            key={t.id}
+            icon={t.icon}
+            title={t.title}
+            shortcut={t.shortcut}
+            size="small"
+            pressed={t.pressed}
+            onClick={() => t.onToggle(!t.pressed)}
+          />
+        ))
+      )}
     </div>
   );
 });

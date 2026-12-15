@@ -75,6 +75,7 @@ const stateRoot = (detail: string): ProjectViewRootContribution => ({
   icon: SOLUTION_ICON,
   beforeProject: true,
   scope: "solution",
+  generated: true,
   order: -200,
   detail,
 });
@@ -264,6 +265,7 @@ export function treeRoots(
       menuPath: solution.path,
       beforeProject: true,
       scope: "solution",
+      generated: true,
       children: solutionChildren(solution, projectEntry),
     });
   }
@@ -273,6 +275,7 @@ export function treeRoots(
         id: projectId(project.path),
         beforeProject: true,
         scope: "solution",
+        generated: true,
         ...projectEntry(project.path),
       });
   // Discovered solutions nested deeper than a content root have no node: the scan state stays, and

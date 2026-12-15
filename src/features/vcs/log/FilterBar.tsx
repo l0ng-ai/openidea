@@ -1,11 +1,11 @@
 import { tx, txPart } from "@/platform/i18n";
 import { getAction, isActionEnabled } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
-import { isMacHost } from "@/platform/keymap";
 import { Icon, IconButton, Menu, SearchField, Spinner, type MenuItem } from "@/ui";
 import clsx from "clsx";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BranchFilterPopup } from "../BranchFilterPopup";
+import { PathsFilterPopup } from "../PathsFilterPopup";
 import { chooseDateRange, chooseMany } from "../dialogs";
 import styles from "../GitLog.module.css";
 import { LogIdContext } from "../logContext";
@@ -31,7 +31,7 @@ import { LogPathsEditor, chooseLogPaths } from "../PathFilterDialog";
 import { openExternalLog } from "../RevisionBrowser";
 import { currentRepo, repoName, useVcs, useVcsKind } from "../store";
 import { useDropdownMenu, useLogRepositories, useReadOnlyLog } from "./logHooks";
-import { fetchLogUsers, knownLogUsers } from "./logUsers";
+import { fetchLogUsers, groupLogUsers, knownLogUsers } from "./logUsers";
 import { toggle } from "./shared";
 
 // --- filters ----------------------------------------------------------------
@@ -217,10 +217,12 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     // Listing every author of a large history takes seconds: open with the authors known so far
     // (loaded commits and earlier lists) and let only Select… wait for the full list.
     const fetching = Promise.all(roots.map((repo) => fetchLogUsers(repo)));
+    // Newest first, so each person shows as the identity they last committed with.
+    const loaded = [...commits]
+      .sort((a, b) => (b.timeMs ?? 0) - (a.timeMs ?? 0))
+      .map((c) => authorLabel(c.author, c.email));
     const authorsOf = (users: readonly (readonly string[])[]) =>
-      [...new Set(users.flat().concat(commits.map((c) => authorLabel(c.author, c.email))))].sort((a, b) =>
-        a.localeCompare(b),
-      );
+      groupLogUsers([...loaded, ...users.flat()]).map((g) => g.label);
     const authors = authorsOf(roots.map((repo) => knownLogUsers(repo)));
     const recent: MenuItem[] = recentFilterValues("authors").map((authors) => ({
       verbatim: true,
@@ -291,76 +293,32 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     setPathEditor(null);
     return true;
   };
-  // Built on every render: the menu stays open on a repository's row and shows the new choice.
-  const pathsMenuItems = (): MenuItem[] => {
-    const modifier = isMacHost() ? "⌘" : "Ctrl";
-    const repositoryItems: MenuItem[] =
-      repositories.length > 1
-        ? [
-            { kind: "header", label: "Repositories" },
-            ...[...repositories]
-              .sort((a, b) => repoName(a).localeCompare(repoName(b)))
-              .map((repo) => {
-                const name = repoName(repo);
-                const checked = !pathsCleared && !paths.length && selectedRepositories.includes(repo);
-                return {
-                  label: name,
-                  verbatim: true,
-                  checked,
-                  hint: tx`${modifier}+Click to only see "${name}"`,
-                  run: () => {
-                    const selected =
-                      paths.length || pathsCleared ? [repo] : toggleRepository(selectedRepositories, repo);
-                    setPathsCleared(false);
-                    if (selected.length) selectRepositories(selected);
-                  },
-                  runWithModifier: () => {
-                    setPathsCleared(false);
-                    selectRepositories([repo]);
-                  },
-                  keepOpen: true,
-                };
-              }),
-          ]
-        : [];
+  const openPathTextEditor = () => setPathEditor({ roots: pathRoots, initial: paths });
+  const openPathTreeDialog = async () => {
+    const selected = await chooseLogPaths(pathRoots, paths, readOnly);
+    if (selected) selectPaths(selected);
+  };
+  const recentPathSets = () => {
     const pathKey = recentFilterKey("paths", paths);
     const history = recentFilterValues("paths");
-    const recentSets = paths.length
+    const sets = paths.length
       ? [paths, ...history.filter((recent) => recentFilterKey("paths", recent) !== pathKey)].slice(0, 10)
       : history;
-    const recentItems: MenuItem[] = recentSets.flatMap((recent) =>
-      recent?.length
-        ? [
-            {
-              label: recent.map(pathLabel).join(", "),
-              verbatim: true,
-              checked: recent.length === paths.length && recent.every((path) => paths.includes(path)),
-              run: () => selectPaths(recent),
-            },
-          ]
-        : [],
-    );
+    return sets.filter((recent): recent is string[] => !!recent?.length);
+  };
+  const pathsMenuItems = (): MenuItem[] => {
+    const recentItems: MenuItem[] = recentPathSets().map((recent) => ({
+      label: recent.map(pathLabel).join(", "),
+      verbatim: true,
+      checked: recent.length === paths.length && recent.every((path) => paths.includes(path)),
+      run: () => selectPaths(recent),
+    }));
     if (recentItems.length) recentItems.unshift({ kind: "header", label: "Recent" });
     return [
-      {
-        label: "Select…",
-        run: () => setPathEditor({ roots: pathRoots, initial: paths }),
-      },
-      {
-        label: "Select in Tree…",
-        run: async () => {
-          const selected = await chooseLogPaths(pathRoots, paths, readOnly);
-          if (selected) selectPaths(selected);
-        },
-      },
-      ...(repositories.length > 15 ? [...recentItems, ...repositoryItems] : [...repositoryItems, ...recentItems]),
-      ...(paths.length || filters.repositories?.length || (repositoryItems.length && !pathsCleared)
-        ? [{ kind: "separator" as const }]
-        : []),
-      ...(paths.length || filters.repositories?.length ? [{ label: "All", run: () => selectPaths([]) }] : []),
-      ...(repositoryItems.length && !pathsCleared
-        ? [{ label: "Select None", run: () => setPathsCleared(true), keepOpen: true }]
-        : []),
+      { label: "Select…", run: openPathTextEditor },
+      { label: "Select in Tree…", run: () => void openPathTreeDialog() },
+      ...recentItems,
+      ...(paths.length ? [{ kind: "separator" as const }, { label: "All", run: () => selectPaths([]) }] : []),
     ];
   };
   const openPaths = (anchor: HTMLElement) => {
@@ -399,6 +357,10 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
       onClear: () => selectPaths([]),
     },
   ];
+  const pathsIndex = logFilters.findIndex((f) => f.label === "Paths");
+  const pathsMenuAnchor =
+    pathsMenu === pathsTrigger && hiddenFrom <= pathsIndex && overflowTrigger ? overflowTrigger : pathsMenu;
+  const hiddenActive = hiddenFrom < logFilters.length && logFilters.slice(hiddenFrom).some((f) => f.value);
 
   return (
     <div
@@ -448,6 +410,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         {hiddenFrom < logFilters.length && (
           <IconButton
             ref={setOverflowTrigger}
+            className={clsx(hiddenActive && styles.filterActive)}
             icon="chevron-right"
             title="More Filters"
             size="small"
@@ -456,7 +419,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
               const anchor = e.currentTarget;
               if (closePathEditorAt(anchor)) return;
               // The Paths menu opened from here: a second click closes it, as for the other filters.
-              if (pathsMenu === anchor) {
+              if (pathsMenu === anchor || pathsMenuAnchor === anchor) {
                 closePathsMenu();
                 return;
               }
@@ -472,7 +435,36 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         )}
       </div>
       {dropdown}
-      {pathsMenu && <Menu open anchor={pathsMenu} items={pathsMenuItems()} onClose={closePathsMenu} />}
+      {pathsMenuAnchor &&
+        (repositories.length > 1 ? (
+          <PathsFilterPopup
+            anchor={pathsMenuAnchor}
+            repositories={repositories}
+            selectedRepositories={selectedRepositories}
+            paths={paths}
+            recentSets={recentPathSets()}
+            pathLabel={pathLabel}
+            hasFilter={!!(paths.length || filters.repositories?.length)}
+            cleared={pathsCleared}
+            onToggleRepository={(repo) => {
+              const selected = paths.length || pathsCleared ? [repo] : toggleRepository(selectedRepositories, repo);
+              setPathsCleared(false);
+              if (selected.length) selectRepositories(selected);
+            }}
+            onOnlyRepository={(repo) => {
+              setPathsCleared(false);
+              selectRepositories([repo]);
+            }}
+            onSelectRecent={selectPaths}
+            onSelectPathsText={openPathTextEditor}
+            onSelectPathsTree={() => void openPathTreeDialog()}
+            onSelectAll={() => selectPaths([])}
+            onSelectNone={() => setPathsCleared(true)}
+            onClose={closePathsMenu}
+          />
+        ) : (
+          <Menu open anchor={pathsMenuAnchor} items={pathsMenuItems()} onClose={closePathsMenu} />
+        ))}
       {pathEditor && pathEditorAnchor && (
         <LogPathsEditor
           {...pathEditor}
@@ -626,6 +618,8 @@ export function graphOptionsMenu(o: LogOptions): MenuItem[] {
 export function viewOptionsMenu(o: LogOptions): MenuItem[] {
   return [
     { kind: "header", label: "Show" },
+    // IDEA offers Root Names only when the log shows several repositories.
+    ...(useVcs.getState().roots.length > 1 ? [toggle("Root Names", o, "showRootNames")] : []),
     toggle("Compact References View", o, "compactRefs"),
     toggle("Tag Names", o, "tagNames"),
     toggle("Long Edges", o, "longEdges"),

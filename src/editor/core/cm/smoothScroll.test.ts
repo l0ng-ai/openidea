@@ -21,7 +21,10 @@ function fakeView(tops: number[]) {
       return -scrollDOM.scrollTop;
     },
     lineBlockAt: (pos: number) => ({ top: tops[pos] }),
-    coordsAtPos: (pos: number) => ({ top: view.documentTop + tops[pos]! }),
+    coordsAtPos: (pos: number) => ({
+      top: view.documentTop + tops[pos]!,
+      bottom: view.documentTop + tops[pos]! + LINE,
+    }),
     requestMeasure: (m: MeasureRequest) => m.write?.(m.read(view as unknown as EditorView), view as never),
     dispatch,
   };
@@ -69,7 +72,10 @@ describe("smoothScrollIntoView", () => {
   it("aims again when lines drawn after the jump move the position, until it rests", () => {
     // The other pane of an aligned diff draws its lines after following, resizing the spacers above.
     const tops = [0, 4000];
-    const { view, dispatch } = fakeView(tops);
+    const { view, scrollDOM, dispatch } = fakeView(tops);
+    dispatch.mockImplementation(() => {
+      scrollDOM.scrollTop = tops[1]! + LINE / 2 - 200;
+    });
     const step = vi.fn();
     smoothScrollIntoView(view, 1, { smooth: false, step });
     frames.shift()!(0);
@@ -79,6 +85,23 @@ describe("smoothScrollIntoView", () => {
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(step).toHaveBeenCalledTimes(2);
     while (frames.length) frames.shift()!(48);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps tracking a jump when the first caret measurement adjusts the scroll position", () => {
+    const tops = [0, 4000];
+    const { view, scrollDOM, dispatch } = fakeView(tops);
+    scrollDOM.scrollTop = 4000 + LINE / 2 - 200;
+    const measure = view.coordsAtPos.bind(view);
+    vi.spyOn(view, "coordsAtPos").mockImplementationOnce((pos) => {
+      scrollDOM.scrollTop -= 22;
+      return measure(pos);
+    });
+    smoothScrollIntoView(view, 1, { smooth: false });
+    frames.shift()!(0);
+    expect(scrollDOM.scrollTop).toBe(4000 + LINE / 2 - 200);
+    tops[1] = 4020;
+    while (frames.length) frames.shift()!(16);
     expect(dispatch).toHaveBeenCalledTimes(2);
   });
 

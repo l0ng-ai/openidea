@@ -1,4 +1,6 @@
 use ide_core::{IdeEvent, RunId, SharedSink};
+#[cfg(unix)]
+use ide_run::CondaEnvironment;
 use ide_run::junit::ReportSnapshot;
 use ide_run::{OutputChunk, ProcessManager, RunConfig, StartOptions};
 use parking_lot::Mutex;
@@ -118,6 +120,36 @@ fn output_streams_and_exit_code() {
     let info = h.pm.list().into_iter().find(|r| r.id == id).unwrap();
     assert!(!info.running);
     assert!(h.pm.write_stdin(id, "x").is_err());
+}
+
+#[test]
+fn dotnet_executable_profile_runs_a_host_with_spaces_from_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = harness();
+    let root = h.root.path();
+    for dir in ["Properties", "tool bin", "work"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("Game.csproj"), r#"<Project Sdk="Microsoft.NET.Sdk"/>"#).unwrap();
+    std::fs::write(
+        root.join("Properties/launchSettings.json"),
+        r#"{"profiles":{"Editor":{"commandName":"Executable","executablePath":"Host App","workingDirectory":"work","environmentVariables":{"PATH":"../tool bin","MODE":"editor"}}}}"#,
+    )
+    .unwrap();
+    let host = root.join("tool bin/Host App");
+    std::fs::write(&host, "#!/bin/sh\nprintf '%s\\n' \"$MODE\" \"$#\"\npwd\n").unwrap();
+    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = ide_run::detect(root).into_iter().find(|c| c.name == "Game: Editor").unwrap();
+    config.extras.include_system_env = false;
+    let mut launch = ide_run::dotnet::resolve(root, config).unwrap();
+    launch.command = launch.extras.params["profileExecutable"].clone();
+    launch.args.clear();
+
+    let (id, chunks) = start(&h, &launch);
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(0), "{}", text(&chunks, stderr));
+    let work = dunce::canonicalize(root.join("work")).unwrap();
+    assert_eq!(text(&chunks, stdout), format!("editor\n0\n{}\n", work.display()));
 }
 
 #[test]
@@ -937,4 +969,102 @@ fn go_file_tests_use_build_selected_sources_and_only_the_selected_test_file() {
     assert!(text(&out, stdout).contains("TestExternal"));
     assert!(!text(&out, stdout).contains("TestChosen"));
     assert!(!text(&out, stdout).contains("TestOutside"));
+}
+
+#[cfg(unix)]
+fn fake_python(dir: &Path, marker: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("python");
+    std::fs::write(&path, format!("#!/bin/sh\nprintf '{marker}\\n'\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn python_config(id: &str, path: &Path) -> RunConfig {
+    let mut config = cfg(id, "python", &["-m", "pytest"]);
+    config.kind = "pytest".into();
+    config.env.insert("PATH".into(), path.to_string_lossy().into_owned());
+    config
+}
+
+#[cfg(unix)]
+fn run_python(h: &Harness, config: &RunConfig, conda: Option<CondaEnvironment>) -> (Option<i32>, String) {
+    let chunks: Chunks = Arc::default();
+    let out = chunks.clone();
+    let options = StartOptions { conda, ..Default::default() };
+    let info =
+        h.pm.start(h.root.path(), config, &options, h.sink.clone(), Box::new(move |c| out.lock().push(c)))
+            .expect("start");
+    let code = wait_exit(h, info.id, Duration::from_secs(10));
+    (code, text(&chunks, stdout))
+}
+
+#[test]
+#[cfg(unix)]
+fn a_conda_env_interpreter_replaces_a_base_python_from_path() {
+    let h = harness();
+    let base = h.root.path().join("base-bin");
+    fake_python(&base, "base-python");
+    let prefix = h.root.path().join("miniforge3").join("envs").join("langchain");
+    std::fs::create_dir_all(prefix.join("conda-meta")).unwrap();
+    let interpreter = fake_python(&prefix.join("bin"), "conda-python");
+    let conda = CondaEnvironment { interpreter, prefix };
+    for kind in ["python", "pytest"] {
+        let mut config = python_config("t:conda-python", &base);
+        config.kind = kind.into();
+        if kind == "python" {
+            config.args = vec!["main.py".into()];
+        }
+        let (code, out) = run_python(&h, &config, Some(conda.clone()));
+        assert_eq!(code, Some(0));
+        assert_eq!(out, "conda-python\n", "{kind} must start the selected conda interpreter");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn without_a_conda_env_the_path_interpreter_is_unchanged() {
+    let h = harness();
+    let base = h.root.path().join("base-bin");
+    fake_python(&base, "base-python");
+    let config = python_config("t:plain-python", &base);
+    let (code, out) = run_python(&h, &config, None);
+    assert_eq!(code, Some(0));
+    assert_eq!(out, "base-python\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn generic_conda_launchers_use_the_selected_interpreter() {
+    let h = harness();
+    let root = h.root.path();
+    let base = root.join("base-bin");
+    let prefix = root.join("envs").join("chosen");
+    for command in ["python3", "pytest", "py.test", "uv"] {
+        let fake = fake_python(&base, command);
+        std::fs::rename(fake, base.join(command)).unwrap();
+    }
+    let bin = prefix.join("bin");
+    let python = fake_python(&bin, "other-conda-python");
+    let selected = bin.join("python3.12");
+    std::fs::copy(python, &selected).unwrap();
+    std::fs::write(&selected, "#!/bin/sh\nprintf '%s|%s\\n' \"$CONDA_DEFAULT_ENV\" \"$*\"\n").unwrap();
+    let explicit = fake_python(&root.join("explicit"), "explicit-python");
+    let conda = CondaEnvironment { prefix, interpreter: selected };
+    for (command, args, expected) in [
+        ("pytest", &["tests"][..], "chosen|-m pytest tests\n"),
+        ("py.test", &["tests"], "chosen|-m pytest tests\n"),
+        ("python3", &["-m", "pytest", "tests"], "chosen|-m pytest tests\n"),
+        (explicit.to_str().unwrap(), &["-m", "pytest"], "explicit-python\n"),
+        ("uv", &["run", "pytest"], "uv\n"),
+    ] {
+        let mut config = python_config("t:conda-launchers", &base);
+        config.command = command.into();
+        config.args = args.iter().map(|s| (*s).to_owned()).collect();
+        let (code, out) = run_python(&h, &config, Some(conda.clone()));
+        assert_eq!(code, Some(0), "{command}");
+        assert_eq!(out, expected, "{command}");
+    }
 }

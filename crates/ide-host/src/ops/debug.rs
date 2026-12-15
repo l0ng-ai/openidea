@@ -7,8 +7,10 @@ mod output;
 
 use crate::Host;
 use ide_command::command;
+use ide_core::settings::Settings;
 use ide_core::{DebugSessionId, IdeResult};
 use ide_dap::*;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Starts a session owned by this window: its events (and those of child sessions) go here only.
@@ -54,7 +56,8 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         None => {}
     }
     let config = add_java_agents(config, &agents.options);
-    let mut config = start_java_attach_listener(config, cfg!(windows));
+    let config = start_java_attach_listener(config, cfg!(windows));
+    let mut config = keep_vm_argfiles_on_command_line(config);
     if config.adapter == "debugpy"
         && config.request == "launch"
         && let Ok(project) = host.project(window)
@@ -92,6 +95,15 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         Err(_) => host.global_settings.effective(),
     };
     config = match_java_debug_encoding(config, cfg!(windows), &settings.console.encoding);
+    if let Some(name) = take_cmake_toolchain(&mut config)? {
+        let settings = settings.clone();
+        config = host
+            .blocking(move || {
+                apply_cmake_toolchain_env(&mut config, &settings, name.as_deref())?;
+                Ok(config)
+            })
+            .await?;
+    }
     if config.adapter == "delve" && config.request == "launch" {
         let root = host.project(window).map(|p| p.root.clone()).unwrap_or_default();
         let settings = settings.clone();
@@ -220,6 +232,57 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
 struct PluginRun {
     config: ide_run::RunConfig,
     program: String,
+}
+
+/// The key a native launch of a CMake target names its profile's toolchain with (empty = the
+/// default; `null` for a build directory found without profiles).
+const CMAKE_TOOLCHAIN: &str = "__cmakeToolchain";
+
+/// The toolchain a native launch of a CMake target names (`null`: a build directory found
+/// without profiles), for [`super::build::apply_cmake_toolchain_env`].
+fn take_cmake_toolchain(config: &mut LaunchConfig) -> IdeResult<Option<Option<String>>> {
+    let Some(raw) = &config.extra_json else { return Ok(None) };
+    if !raw.contains(CMAKE_TOOLCHAIN) {
+        return Ok(None);
+    }
+    let mut extra: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(raw).map_err(|e| ide_core::IdeError::invalid(e.to_string()))?;
+    let Some(name) = extra.remove(CMAKE_TOOLCHAIN) else { return Ok(None) };
+    config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+    Ok(Some(name.as_str().map(str::to_owned)))
+}
+
+/// The program debugged gets its CMake toolchain's environment, as when it runs, under the
+/// configuration's own variables. lldb-dap takes the environment as `KEY=VALUE` strings in the
+/// launch request, so those get it too.
+fn apply_cmake_toolchain_env(config: &mut LaunchConfig, settings: &Settings, name: Option<&str>) -> IdeResult<()> {
+    let mut vars = BTreeMap::new();
+    super::build::apply_cmake_toolchain_env(&mut vars, settings, name)?;
+    if vars.is_empty() {
+        return Ok(());
+    }
+    let under = |own: &mut BTreeMap<String, String>| {
+        for (k, v) in &vars {
+            if !own.keys().any(|o| o.eq_ignore_ascii_case(k) && (cfg!(windows) || o == k)) {
+                own.insert(k.clone(), v.clone());
+            }
+        }
+    };
+    under(&mut config.env);
+    let Some(raw) = &config.extra_json else { return Ok(()) };
+    let mut extra: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(raw).map_err(|e| ide_core::IdeError::invalid(e.to_string()))?;
+    if let Some(serde_json::Value::Array(entries)) = extra.get("env") {
+        let mut own: BTreeMap<String, String> = entries
+            .iter()
+            .filter_map(|e| e.as_str()?.split_once('='))
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        under(&mut own);
+        extra.insert("env".into(), own.into_iter().map(|(k, v)| format!("{k}={v}")).collect());
+        config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+    }
+    Ok(())
 }
 
 fn take_plugin_run(config: &mut LaunchConfig) -> IdeResult<Option<PluginRun>> {
@@ -432,6 +495,35 @@ fn start_java_attach_listener(mut config: LaunchConfig, windows: bool) -> Launch
     };
     extra.insert("vmArgs".into(), vm_args.into());
     config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+    config
+}
+
+/// java-debug's `argfile` shortening writes the VM options into its own argument file, and the
+/// `java` launcher does not expand an `@file` inside one: `@options.vmoptions` became the main
+/// class. With such an option the classpath moves into a JAR manifest instead, which leaves the
+/// VM options on the command line.
+fn keep_vm_argfiles_on_command_line(mut config: LaunchConfig) -> LaunchConfig {
+    if config.adapter != "java-debug" || config.request != "launch" {
+        return config;
+    }
+    let Some(serde_json::Value::Object(mut extra)) =
+        config.extra_json.as_deref().and_then(|e| serde_json::from_str(e).ok())
+    else {
+        return config;
+    };
+    if extra.get("shortenCommandLine").and_then(|v| v.as_str()) != Some("argfile") {
+        return config;
+    }
+    let is_argfile = |arg: &str| arg.trim_start_matches(['"', '\'']).starts_with('@');
+    let has_argfile = match extra.get("vmArgs") {
+        Some(serde_json::Value::String(text)) => text.split_whitespace().any(is_argfile),
+        Some(serde_json::Value::Array(list)) => list.iter().filter_map(|v| v.as_str()).any(is_argfile),
+        _ => false,
+    };
+    if has_argfile {
+        extra.insert("shortenCommandLine".into(), "jarmanifest".into());
+        config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+    }
     config
 }
 
@@ -977,8 +1069,13 @@ pub async fn debug_free_port(host: &Host, window: &str) -> IdeResult<u16> {
 pub async fn debug_unity_processes(host: &Host, window: &str) -> IdeResult<Vec<attach::AttachableProcess>> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    if ide_workspace::unity::detect(&project.root).is_none() {
-        return Err(ide_core::IdeError::invalid("Open a Unity project before attaching to the Editor"));
+    let info = ide_workspace::unity::detect(&project.root)
+        .ok_or_else(|| ide_core::IdeError::invalid("Open a Unity project before attaching to the Editor"))?;
+    if ide_workspace::unity::runtime_from_version(info.editor_version.as_deref())
+        == ide_workspace::unity::UnityRuntime::CoreClr
+    {
+        let root = project.root.clone();
+        return host.blocking(move || unity::coreclr_editor(&root)).await;
     }
     let command = ide_sdk::apply::tool_command(&project.root, &project.settings.effective(), "unity-debug")
         .map(|p| p.to_string_lossy().into_owned());
@@ -1098,6 +1195,36 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_cmake_target_is_debugged_with_its_toolchain_environment_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("env.sh");
+        std::fs::write(&script, "export OPENIDEA_DEBUG_ENV=toolchain\nexport OPENIDEA_DEBUG_OWN=toolchain\n").unwrap();
+        let mut settings = Settings::default();
+        settings.toolchains = vec![ide_core::settings::Toolchain {
+            name: "Cross".into(),
+            environment_file: script.to_string_lossy().into_owned(),
+            ..Default::default()
+        }];
+        let mut config = launch(
+            "lldb-dap",
+            "launch",
+            serde_json::json!({ "env": ["OPENIDEA_DEBUG_OWN=config"], CMAKE_TOOLCHAIN: "Cross" }),
+        );
+        config.env = [("OPENIDEA_DEBUG_OWN".to_owned(), "config".to_owned())].into();
+        let name = take_cmake_toolchain(&mut config).unwrap().unwrap();
+        apply_cmake_toolchain_env(&mut config, &settings, name.as_deref()).unwrap();
+        let extra: serde_json::Value = serde_json::from_str(config.extra_json.as_deref().unwrap()).unwrap();
+        assert!(extra.get(CMAKE_TOOLCHAIN).is_none());
+        assert_eq!(extra["env"], serde_json::json!(["OPENIDEA_DEBUG_ENV=toolchain", "OPENIDEA_DEBUG_OWN=config"]));
+        assert_eq!(config.env["OPENIDEA_DEBUG_ENV"], "toolchain");
+        assert_eq!(config.env["OPENIDEA_DEBUG_OWN"], "config");
+        // No marker: the launch is left alone.
+        let mut plain = launch("codelldb", "launch", serde_json::json!({}));
+        assert_eq!(take_cmake_toolchain(&mut plain).unwrap(), None);
+    }
+
     fn vm_args(config: &LaunchConfig) -> serde_json::Value {
         serde_json::from_str::<serde_json::Value>(config.extra_json.as_deref().unwrap()).unwrap()["vmArgs"].clone()
     }
@@ -1209,6 +1336,30 @@ mod tests {
         assert_eq!(mixed, (format!("-Dfile.encoding=GBK {}", streams("UTF-8")), None));
         // A configuration's own `encoding` is kept as it is.
         assert_eq!(decoded_as("", Some("GBK")), (streams("GBK"), Some("GBK".into())));
+    }
+
+    #[test]
+    fn vm_option_argfiles_stay_out_of_java_debugs_argfile() {
+        let shortening = |adapter: &str, request: &str, extra: serde_json::Value| {
+            let config = keep_vm_argfiles_on_command_line(launch(adapter, request, extra));
+            let extra: serde_json::Value = serde_json::from_str(config.extra_json.as_deref().unwrap()).unwrap();
+            extra["shortenCommandLine"].as_str().map(str::to_owned)
+        };
+        let argfile = |vm: serde_json::Value| serde_json::json!({"vmArgs": vm, "shortenCommandLine": "argfile"});
+        for vm in [
+            serde_json::json!(r"-Dspring.output.ansi.enabled=always @D:\Project\code\temp.vmoptions"),
+            serde_json::json!(r#""@C:\my options\app.vmoptions""#),
+            serde_json::json!(["-Xmx1g", "@opts.txt"]),
+        ] {
+            assert_eq!(shortening("java-debug", "launch", argfile(vm)).as_deref(), Some("jarmanifest"));
+        }
+        // Nothing to keep out, a shortening that leaves VM options alone, or another adapter.
+        assert_eq!(shortening("java-debug", "launch", argfile("-Dk=@v -Xmx1g".into())).as_deref(), Some("argfile"));
+        let none = serde_json::json!({"vmArgs": "@opts", "shortenCommandLine": "none"});
+        assert_eq!(shortening("java-debug", "launch", none).as_deref(), Some("none"));
+        assert_eq!(shortening("java-debug", "attach", argfile("@opts".into())).as_deref(), Some("argfile"));
+        let analyzer = shortening(ide_dap::adapter::JAVA_ANALYZER, "launch", argfile("@opts".into()));
+        assert_eq!(analyzer.as_deref(), Some("argfile"));
     }
 
     /// The flag as added for a JVM on macOS or Linux.

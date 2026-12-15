@@ -1328,9 +1328,9 @@ function LibraryRoots({
               const rect = e.currentTarget.getBoundingClientRect();
               showContextMenu({ x: rect.left, y: rect.bottom + 2 }, [
                 {
-                  label: tx("Add JAR…"),
+                  label: tx("JAR or Directory…"),
                   icon: "file-archive",
-                  run: () => void onAttach("classes", false, "Select Library JAR"),
+                  run: () => void onAttach("classes", false, tx("JAR or Directory…")),
                 },
                 {
                   label: tx("Add Folder…"),
@@ -1432,10 +1432,11 @@ function LibrariesSection() {
     setRawLibs(next);
   };
 
-  const addLibraryFromJar = async (directory: boolean) => {
+  const addLibrary = async (directory: boolean) => {
     const picked = await choosePath({
       directory,
-      title: directory ? "Select Classes Directory" : "Select Library JAR",
+      allowDirectory: !directory,
+      title: directory ? tx("Select Classes Directory") : tx("JAR or Directory…"),
       defaultPath: root ?? undefined,
     });
     if (!picked) return;
@@ -1477,7 +1478,12 @@ function LibrariesSection() {
 
   const appendPath = async (field: LibraryRootKind, directory: boolean, title: string) => {
     if (!current) return;
-    const picked = await choosePath({ directory, title, defaultPath: root ?? undefined });
+    const picked = await choosePath({
+      directory,
+      allowDirectory: field === "classes" && !directory,
+      title,
+      defaultPath: root ?? undefined,
+    });
     if (!picked) return;
     const rel = root && inside(root, picked) ? relativePath(root, picked) : picked;
     if (!current[field].includes(rel)) {
@@ -1497,8 +1503,8 @@ function LibrariesSection() {
               onClick={(e) => {
                 const r = e.currentTarget.getBoundingClientRect();
                 showContextMenu({ x: r.left, y: r.bottom + 2 }, [
-                  { label: tx("JAR or Directory…"), icon: "file-archive", run: () => void addLibraryFromJar(false) },
-                  { label: tx("Classes Folder…"), icon: "folder-open", run: () => void addLibraryFromJar(true) },
+                  { label: tx("JAR or Directory…"), icon: "file-archive", run: () => void addLibrary(false) },
+                  { label: tx("Classes Folder…"), icon: "folder-open", run: () => void addLibrary(true) },
                 ]);
               }}
             />

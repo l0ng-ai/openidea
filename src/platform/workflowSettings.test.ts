@@ -90,6 +90,24 @@ describe("validateWorkflow", () => {
     expect(sync("off")).toBe(true);
   });
 
+  it("shows the branch beside repository roots in the Project view unless switched off", () => {
+    const show = (showBranchInProjectView: unknown) =>
+      validateWorkflow({ vcs: { git: { showBranchInProjectView } } }).vcs.git.showBranchInProjectView;
+    expect(DEFAULT_WORKFLOW.vcs.git.showBranchInProjectView).toBe(true);
+    expect(show(undefined)).toBe(true);
+    expect(show(false)).toBe(false);
+    expect(show("on")).toBe(true);
+  });
+
+  it("keeps incoming/outgoing counts and working-tree markers off unless switched on", () => {
+    const details = (showSyncDetailsInProjectView: unknown) =>
+      validateWorkflow({ vcs: { git: { showSyncDetailsInProjectView } } }).vcs.git.showSyncDetailsInProjectView;
+    expect(DEFAULT_WORKFLOW.vcs.git.showSyncDetailsInProjectView).toBe(false);
+    expect(details(undefined)).toBe(false);
+    expect(details(true)).toBe(true);
+    expect(details("yes")).toBe(false);
+  });
+
   it("records the cherry-pick origin unless explicitly turned off", () => {
     const origin = (addCherryPickOrigin: unknown) =>
       validateWorkflow({ vcs: { git: { addCherryPickOrigin } } }).vcs.git.addCherryPickOrigin;
@@ -154,15 +172,15 @@ describe("validateWorkflow", () => {
 
   it("defaults Build tool window open/focus and rejects unknown values", () => {
     expect(DEFAULT_WORKFLOW.build).toEqual({
-      openToolWindow: "always",
+      openToolWindow: "onError",
       focusToolWindow: "never",
       xcodeIndexBuild: true,
     });
     expect(
-      validateWorkflow({ build: { openToolWindow: "onError", focusToolWindow: "always", xcodeIndexBuild: false } })
+      validateWorkflow({ build: { openToolWindow: "always", focusToolWindow: "always", xcodeIndexBuild: false } })
         .build,
     ).toEqual({
-      openToolWindow: "onError",
+      openToolWindow: "always",
       focusToolWindow: "always",
       xcodeIndexBuild: false,
     });

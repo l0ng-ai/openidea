@@ -5,6 +5,7 @@
 
 use crate::source::{FILE, FOLDERS_FILE};
 use ide_core::{IdeError, IdeResult, project_dir};
+use notify::event::{AccessKind, AccessMode, EventKind};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,11 @@ use std::time::Duration;
 /// How long a burst of writes (an editor's save, an agent's rewrite) settles before
 /// the files are read.
 const SETTLE: Duration = Duration::from_millis(200);
+
+// Reloading opens these files again on Linux. Only a close after writing matters among access events.
+fn should_reload(kind: EventKind) -> bool {
+    !kind.is_access() || kind == EventKind::Access(AccessKind::Close(AccessMode::Write))
+}
 
 /// Watches `<root>/.openidea/data-sources.toml`, `data-source-folders.toml` and
 /// `<global>/data-sources.toml`; stops when dropped.
@@ -33,6 +39,7 @@ impl SourcesWatch {
         };
         let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(e) = res
+                && should_reload(e.kind)
                 && e.paths.iter().any(|p| relevant(p))
             {
                 let _ = tx.send(());
@@ -97,6 +104,24 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
+    #[test]
+    fn ignores_access_except_close_after_write() {
+        use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
+
+        for access in [AccessKind::Open(AccessMode::Any), AccessKind::Read, AccessKind::Close(AccessMode::Read)] {
+            assert!(!should_reload(EventKind::Access(access)));
+        }
+        for kind in [
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+            EventKind::Create(CreateKind::File),
+            EventKind::Modify(ModifyKind::Any),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            EventKind::Remove(RemoveKind::File),
+        ] {
+            assert!(should_reload(kind), "{kind:?}");
+        }
+    }
+
     fn wait_for(count: &AtomicUsize, at_least: usize) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
@@ -141,16 +166,21 @@ mod tests {
     }
 
     #[test]
-    fn ignores_other_files() {
+    fn ignores_source_reads_and_unrelated_writes() {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
-        std::fs::create_dir_all(root.join(".openidea")).unwrap();
+        let config = root.join(".openidea");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join(FILE), "").unwrap();
+        std::fs::write(config.join(FOLDERS_FILE), "").unwrap();
         let (count, on_change) = counting();
         let _watch = SourcesWatch::start(&root, None, on_change).unwrap();
         // FSEvents can deliver the creation of `.openidea/` above after the watch started.
         std::thread::sleep(Duration::from_secs(1));
         let seen = count.load(Ordering::SeqCst);
-        std::fs::write(root.join(".openidea/settings.toml"), "").unwrap();
+        std::fs::read_to_string(config.join(FILE)).unwrap();
+        std::fs::read_to_string(config.join(FOLDERS_FILE)).unwrap();
+        std::fs::write(config.join("settings.toml"), "").unwrap();
         std::fs::write(root.join("main.py"), "").unwrap();
         std::thread::sleep(SETTLE * 3);
         assert_eq!(count.load(Ordering::SeqCst), seen);

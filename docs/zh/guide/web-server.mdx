@@ -5,6 +5,10 @@ description: 在浏览器中使用 OpenIDEA：服务器监听可配置的地址�
 
 `openidea-server --web` 让 OpenIDEA 以不带桌面窗口的 Web 应用运行。服务器托管构建好的前端，并通过同一个 HTTP + WebSocket 端口提供完整的 IDE 后端：文件、搜索、语言服务器的代码智能、终端、Git、运行和调试、设置。
 
+## 从桌面应用启动
+
+桌面应用也能运行同样的 Web IDE：**设置 › 工具 › Web 服务器 › 启动 Web 服务器**。它监听该页设置的地址和端口（默认 `127.0.0.1:8080`），并在应用的数据目录里使用独立的配置（设置、最近项目、缓存），与桌面窗口分开。**在浏览器中打开**会用本次运行的访问令牌直接登录；其他浏览器用该页设置的密码或 `?token=` 链接登录。服务器运行期间，关闭最后一个窗口后 OpenIDEA 仍继续运行（macOS 上留在程序坞，Windows 和 Linux 上显示托盘图标）；退出 OpenIDEA 会停止服务器。
+
 ## 构建
 
 先构建前端和 `openidea-server`：
@@ -69,6 +73,10 @@ Web 模式**默认需要认证**：
 
 - `openidea-server --web` 默认只监听 `127.0.0.1`，除非传入 `--token <secret>` 或 `--no-auth`，否则生成一个随机访问令牌。
 - 启动时服务器打印一个带 `?token=...` 的链接。打开它会设置一个限定路径的 `HttpOnly; SameSite=Lax` Cookie（在 HTTPS 代理后还带 `Secure`），并跳转到不含令牌的地址。未认证的访问者看到登录页。
+- 可以在 **设置 › 工具 › Web 服务器 › 访问令牌** 设置固定令牌（全局 `settings.toml` 中 `[webServer]` 的 `token`）；`--token` 和 `OPENIDEA_WEB_TOKEN` 优先。
+- 想用用户名和密码代替令牌登录，就在同一页设置密码（`[webServer]` 的 `username` 和 `password`；用户名默认 `user`）。没有密码时登录页要求输入令牌。密码以明文保存在 `settings.toml` 中。密码登录设置的会话 Cookie 有效期 30 天，服务器重启后失效。登录失败和错误令牌按客户端限流（每分钟 5 次）。
+- 该页的地址和端口（`[webServer]` 的 `host` 和 `port`）在命令行参数和环境变量都没给出时生效。
+- 所有请求都需要认证，包括静态资源；只有 `/api/health` 不需要。
 - WebSocket 升级（`/api/ws`）校验 `Origin` 与 `Host` / `X-Forwarded-Host` 同源，防止跨站 WebSocket 劫持。
 - 如果反向代理已经认证每个请求，用 `--no-auth` 或 `OPENIDEA_WEB_NO_AUTH=1` 关闭内置认证。不要在没有认证的情况下暴露服务器：任何能访问它的人都能读写文件、运行命令。
 

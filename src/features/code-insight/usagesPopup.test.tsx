@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { inForeground } from "@/editor/lsp/foreground";
 
 const calls: string[] = [];
 /** The editor at the caret (`null`: none, as for a search from outside an editor). */
@@ -12,10 +13,15 @@ const referenceResponse = vi.fn(
 );
 const loc = { path: "/p/b.ts", range: { start: { line: 1, col: 4 }, end: { line: 1, col: 8 } } };
 const lspReferences = vi.fn(async () => ({ status: "ok", data: null }));
+const cancelRequest = vi.fn(async () => {});
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
-  return { ...actual, commands: { ...actual.commands, lspReferences } };
+  return { ...actual, commands: { ...actual.commands, lspReferences, cancelRequest } };
 });
+vi.mock("@/workbench/contributions", async (orig) => ({
+  ...(await orig<typeof import("@/workbench/contributions")>()),
+  toolWindowService: () => ({ show: () => {} }),
+}));
 vi.mock("@/platform/keymap", async (orig) => ({
   ...(await orig<typeof import("@/platform/keymap")>()),
   shortcutLabel: (id: string) => (id === "find.showUsages" ? "⌥⌘F7" : ""),
@@ -48,8 +54,10 @@ vi.mock("./usages", async (orig) => ({
   showUsageResults: (a: unknown) => showUsageResults(a),
 }));
 
+const { IpcError } = await import("@/platform/ipc");
 const { UsagesPopup, filterUsages, setUsagesPopupPreview, usageLocations } = await import("./UsagesPopup");
-const { showUsagesPopup, useUsagesPopup, dismissUsagesPopup, setUsagesPopupScope } = await import("./usages");
+const { findUsages, showUsagesPopup, useUsagesPopup, dismissUsagesPopup, setUsagesPopupScope, resetUsages } =
+  await import("./usages");
 
 const usage = (path: string, line: number, text: string) => ({ path, line, col: 0, endCol: 3, text });
 const groups = [
@@ -334,6 +342,46 @@ it("preserves an exact multiline semantic range when transferring to Find", () =
   ).toEqual([sourceLocation]);
 });
 
+it.each([
+  ["Find Usages", findUsages],
+  ["Show Usages", showUsagesPopup],
+])("%s holds foreground priority until the search settles", async (_, run) => {
+  let finish!: () => void;
+  referenceResponse.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve({ locations: [loc], incomplete: null });
+    }),
+  );
+  const started = lspReferences.mock.calls.length;
+  const pending = run();
+  try {
+    await vi.waitFor(() => expect(lspReferences).toHaveBeenCalledTimes(started + 1));
+    expect(inForeground()).toBe(true);
+  } finally {
+    finish();
+    await pending;
+    resetUsages();
+  }
+  expect(inForeground()).toBe(false);
+});
+
+it("stops loading when the current Show Usages request is cancelled", async () => {
+  let cancel!: (error: unknown) => void;
+  referenceResponse.mockReturnValueOnce(
+    new Promise((_, reject) => {
+      cancel = reject;
+    }),
+  );
+  const pending = showUsagesPopup();
+  try {
+    await vi.waitFor(() => expect(useUsagesPopup.getState()).toMatchObject({ open: true, loading: true }));
+  } finally {
+    cancel(new IpcError({ kind: "cancelled", message: "cancelled", data: null }));
+    await pending;
+  }
+  expect(useUsagesPopup.getState()).toMatchObject({ open: false, loading: false });
+});
+
 it("does not reopen after dismissal or let a superseded response replace a newer popup", async () => {
   const result = {
     locations: [loc, { ...loc, range: { start: { line: 2, col: 0 }, end: { line: 2, col: 4 } } }],
@@ -346,12 +394,32 @@ it("does not reopen after dismissal or let a superseded response replace a newer
     }),
   );
   const old = showUsagesPopup();
-  const fresh = showUsagesPopup();
+  const fresh = showUsagesPopup({ doc: 1, path: "/p/a.ts", line: 1, col: 0, word: "other", view: null });
   await fresh;
   dismissUsagesPopup();
   oldResolve(result);
   await old;
   expect(useUsagesPopup.getState().open).toBe(false);
+});
+
+it("keeps the same in-flight search when Show Usages is invoked again at the same caret", async () => {
+  const locations = [loc, { ...loc, path: "/p/other.ts" }];
+  let answer!: () => void;
+  referenceResponse.mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = () => resolve({ locations, incomplete: null });
+    }),
+  );
+  const sent = lspReferences.mock.calls.length;
+  const cancelled = cancelRequest.mock.calls.length;
+  const first = showUsagesPopup();
+  const repeated = showUsagesPopup();
+  answer();
+  await Promise.all([first, repeated]);
+  expect(lspReferences).toHaveBeenCalledTimes(sent + 1);
+  expect(cancelRequest).toHaveBeenCalledTimes(cancelled);
+  expect(useUsagesPopup.getState()).toMatchObject({ open: true, loading: false });
+  expect(useUsagesPopup.getState().groups).toHaveLength(2);
 });
 
 it("keeps filter controls available when all classified rows are hidden", () => {

@@ -206,8 +206,11 @@ fn capture(path: &Path, arg: &str) -> IdeResult<(bool, String)> {
         return Err(IdeError::not_found(format!("{} does not exist", path.display())));
     }
     let mut cmd = std::process::Command::new(path);
-    cmd.arg(arg).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    ide_core::process::prepare(&mut cmd);
+    ide_core::process::prepare_tool(&mut cmd, None)
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| IdeError::invalid(format!("cannot run {}: {e}", path.display())))?;
     let mut stdout = child.stdout.take().expect("piped");
     let reader = std::thread::spawn(move || {
@@ -474,14 +477,10 @@ pub async fn run(
         ),
         None => Stdio::null(),
     };
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args)
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    ide_core::process::prepare(cmd.as_std_mut());
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args).envs(env.iter().map(|(k, v)| (k, v)));
+    let mut cmd = tokio::process::Command::from(ide_core::process::prepare_tool_async(cmd, Some(cancel)).await?);
+    cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     ide_core::process::own_group(cmd.as_std_mut());
     let mut child = cmd.spawn().map_err(|e| IdeError::invalid(format!("cannot start {}: {e}", program.display())))?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

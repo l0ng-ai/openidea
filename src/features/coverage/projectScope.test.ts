@@ -141,6 +141,26 @@ it.each([
   expect(backend.coverageImport).not.toHaveBeenCalled();
 });
 
+it("collects a failed PHP test run but skips a stopped run", async () => {
+  const pest = { ...config, kind: "phpunit", command: "vendor/bin/pest", args: ["--filter", "duty"] };
+  expect(coverageExecutor.supports(pest)).toBe(true);
+  const report = { kind: "cobertura", runner: "Pest", base: origin, dir: "/out", hint: "" } as const;
+  const launch = { ...pest, args: ["--coverage-cobertura", "/out/coverage.cobertura.xml", ...pest.args] };
+  backend.coveragePrepare.mockResolvedValue(ok({ status: "ready", runner: "Pest", launch, report }));
+  backend.coverageCollect.mockResolvedValue(ok({ ...data, runner: "Pest" }));
+
+  const stopped = await coverageExecutor.prepare(pest);
+  stopped!.finished({ stopped: true, exitCode: null });
+  expect(backend.coverageCollect).not.toHaveBeenCalled();
+
+  const failed = await coverageExecutor.prepare(pest);
+  expect(failed!.launch).toEqual(launch);
+  failed!.finished({ stopped: false, exitCode: 1 });
+  expect(backend.coverageCollect).toHaveBeenCalledExactlyOnceWith(report);
+  await vi.waitFor(() => expect(backend.show).toHaveBeenCalledWith("coverage"));
+  expect(useCoverage.getState().suites[0]?.data.runner).toBe("Pest");
+});
+
 it("does not launch coverage after leaving the project during preparation", async () => {
   const response = pending<ReturnType<typeof ok<CoveragePrepared>>>();
   backend.coveragePrepare.mockReturnValue(response.promise);

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState, Prec } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { codeFolding, foldEffect, StreamLanguage } from "@codemirror/language";
+import { go } from "@codemirror/legacy-modes/mode/go";
+import { EditorSelection, EditorState, Prec } from "@codemirror/state";
+import { Decoration, EditorView, keymap, WidgetType } from "@codemirror/view";
 import { history, selectAll } from "@codemirror/commands";
 import { getCM, Vim } from "@replit/codemirror-vim";
 import {
@@ -103,6 +105,34 @@ describe("Vim engine", () => {
     disposers.forEach((d) => d());
     Vim.mapclear();
   });
+
+  it.each(["", "  "])(
+    "draws the Visual Line cursor at Vim's column before and after % (trailing space %j)",
+    async (space) => {
+      const doc = `func check() {${space}\n\tif ready() {\n\t\trun()\n\t}\n}`;
+      const view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({ doc, extensions: [StreamLanguage.define(go), vimExtension()] }),
+      });
+      const press = (key: string, code: string) =>
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent("keydown", { key, code, shiftKey: true, bubbles: true, cancelable: true }),
+        );
+      const cursor = () => view.dom.querySelector(".cm-fat-cursor")?.textContent;
+      vi.spyOn(view, "coordsAtPos").mockReturnValue(new DOMRect(0, 0, 8, 16));
+      try {
+        press("V", "KeyV");
+        expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.indexOf("\n") });
+        await until(() => cursor() === "f");
+
+        press("%", "Digit5");
+        await until(() => cursor() === ")");
+        expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.indexOf("\n") });
+      } finally {
+        view.destroy();
+      }
+    },
+  );
 
   it("leaves IDE overrides to the editor for Select All and paste without a selection", () => {
     const view = makeView([vimExtension(), keymap.of([{ key: "Ctrl-a", run: selectAll }])]);
@@ -738,6 +768,80 @@ describe("Vim Ctrl+V", () => {
 
     expect(view.state.doc.toString()).toBe("PASTEDone two\nthree");
     expect(view.dom.getAttribute("data-vim-mode")).toBe("insert");
+  });
+});
+
+describe("Vim logical line motions", () => {
+  const key = (view: EditorView, k: string) =>
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+
+  it.each(['    println!("middle");', ""])("j and k stop on %j when the visual hit test overshoots", (middle) => {
+    const view = new EditorView({
+      parent: document.body,
+      doc: ['    println!("first");', middle, '    println!("last");'].join("\n"),
+      extensions: vimExtension(),
+    });
+    const { doc } = view.state;
+    try {
+      vi.spyOn(view, "moveVertically").mockImplementation((_range, forward) =>
+        EditorSelection.cursor(doc.line(forward ? 3 : 1).from + 4),
+      );
+      view.dispatch({ selection: { anchor: 4 } });
+      key(view, "j");
+      expect(view.state.selection.main.head).toBe(doc.line(2).from + (middle ? 4 : 0));
+      key(view, "j");
+      expect(view.state.selection.main.head).toBe(doc.line(3).from + 4);
+      key(view, "k");
+      expect(view.state.selection.main.head).toBe(doc.line(2).from + (middle ? 4 : 0));
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("counts a folded range as one line in both directions", () => {
+    const view = new EditorView({
+      parent: document.body,
+      doc: "first\nfn run() {\n    run();\n}\nafter\nlast",
+      extensions: [codeFolding(), vimExtension()],
+    });
+    const { doc } = view.state;
+    try {
+      view.dispatch({ selection: { anchor: 2 }, effects: foldEffect.of({ from: doc.line(2).to, to: doc.line(4).to }) });
+      key(view, "2");
+      key(view, "j");
+      expect(view.state.selection.main.head).toBe(doc.line(5).from + 2);
+      key(view, "k");
+      expect(view.state.selection.main.head).toBe(doc.line(2).from + 2);
+      key(view, "k");
+      expect(view.state.selection.main.head).toBe(2);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("dj deletes only two document lines across a block widget", () => {
+    class Lens extends WidgetType {
+      toDOM() {
+        return document.createElement("div");
+      }
+      get estimatedHeight() {
+        return 48;
+      }
+    }
+    const lens = Decoration.widget({ widget: new Lens(), block: true, side: -1 }).range(4);
+    const view = new EditorView({
+      parent: document.body,
+      doc: "one\ntwo\nthree",
+      extensions: [EditorView.decorations.of(Decoration.set([lens])), vimExtension()],
+    });
+    try {
+      vi.spyOn(view, "moveVertically").mockReturnValue(EditorSelection.cursor(8));
+      key(view, "d");
+      key(view, "j");
+      expect(view.state.doc.toString()).toBe("three");
+    } finally {
+      view.destroy();
+    }
   });
 });
 

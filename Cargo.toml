@@ -5,7 +5,7 @@ members = ["crates/*", "src-tauri", "mobile"]
 exclude = ["sdk", "plugins", "vendor"]
 
 [workspace.package]
-version = "0.1.59"
+version = "0.1.60"
 edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0"
@@ -27,10 +27,12 @@ ide-dap = { path = "crates/ide-dap" }
 ide-vcs = { path = "crates/ide-vcs" }
 ide-svn = { path = "crates/ide-svn" }
 ide-github = { path = "crates/ide-github" }
+ide-p4 = { path = "crates/ide-p4" }
 ide-terminal = { path = "crates/ide-terminal" }
 ide-run = { path = "crates/ide-run" }
 ide-workspace = { path = "crates/ide-workspace" }
 ide-sdk = { path = "crates/ide-sdk" }
+ide-android = { path = "crates/ide-android" }
 ide-build = { path = "crates/ide-build" }
 ide-analysis = { path = "crates/ide-analysis" }
 ide-coverage = { path = "crates/ide-coverage" }
@@ -39,6 +41,7 @@ ide-http = { path = "crates/ide-http" }
 ide-db = { path = "crates/ide-db" }
 ide-web = { path = "crates/ide-web" }
 ide-spell = { path = "crates/ide-spell" }
+ide-ai = { path = "crates/ide-ai" }
 ide-agent = { path = "crates/ide-agent" }
 ide-clipboard = { path = "crates/ide-clipboard" }
 ide-drag-out = { path = "crates/ide-drag-out" }
@@ -105,6 +108,7 @@ regex-syntax = "0.8"
 regex = "1"
 grep-matcher = "0.1"
 nucleo-matcher = "0.3"
+unicode-segmentation = "1"
 redb = "4"
 tree-sitter = "0.25"
 

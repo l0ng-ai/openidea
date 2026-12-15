@@ -217,6 +217,10 @@
   height: var(--stripe-icon-button);
   overflow: hidden;
 }
+/* Keep the first title and overflow control accessible as the toolbar labels shrink. */
+.menuMinimum {
+  flex-shrink: 0;
+}
 .mainMenuSlot ~ .tools {
   flex-shrink: 0;
 }
@@ -259,9 +263,19 @@
   color: var(--fg-strong);
   font-size: var(--fs-ui);
 }
+.menuOverflow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--titlebar-tool-button);
+  padding: 0;
+}
 .menuTitle:hover,
 .menuTitleOpen {
   background: var(--bg-toolbar-hover);
+}
+.menuBar:not([data-mnemonics]) .menuTitle u {
+  text-decoration: none;
 }
 .captions {
   flex: none;

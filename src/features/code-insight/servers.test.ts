@@ -146,12 +146,13 @@ describe("server status", () => {
       status("starting");
       expect(shown()).toBe("starting");
       status("ready");
+      const ready = useServers.getState().servers;
       // A task of a few milliseconds, as jdtls reports on every edit: nothing changes.
       status("busy");
       vi.advanceTimersByTime(BUSY_SHOW_DELAY_MS - 1);
       status("ready");
       vi.advanceTimersByTime(BUSY_SHOW_DELAY_MS);
-      expect(shown()).toBe("ready");
+      expect(useServers.getState().servers).toBe(ready);
       // Work that goes on shows.
       status("busy");
       vi.advanceTimersByTime(BUSY_SHOW_DELAY_MS - 1);

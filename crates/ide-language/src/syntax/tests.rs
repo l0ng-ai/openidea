@@ -74,6 +74,22 @@ fn syntax_is_send_and_sync() {
 }
 
 #[test]
+fn builtin_outline_covers_shaderlab_and_hlsl() {
+    check_outline(
+        "shaderlab",
+        "Shader \"Game/Lit\" {\n  SubShader {\n    Pass { }\n  }\n}\n",
+        "Module Game/Lit\n  Namespace SubShader\n    Namespace Pass\n",
+    );
+    check_outline("hlsl", "float4 vert(float3 p : POSITION) : SV_POSITION {\n  return 0;\n}\n", "Function vert\n");
+}
+
+#[test]
+fn builtin_outline_covers_ui_toolkit() {
+    check_outline("uss", ".button {\n  color: red;\n}\n#panel {\n}\n", "Class .button\nClass #panel\n");
+    check_outline("uxml", "<ui:UXML>\n  <ui:Button name=\"go\" />\n</ui:UXML>\n", "Field ui:UXML\n  Field ui:Button\n");
+}
+
+#[test]
 fn supports_resolves_language_ids_and_grammar_names() {
     let s = syntax();
     for id in ["rust", "typescriptreact", "javascriptreact", "shellscript", "jsonc", "terraform", "makefile", "tsx"] {
@@ -1954,6 +1970,56 @@ fn spelling_regions_cover_declared_names_only() {
         .map(|r| &java[r.start..r.end])
         .collect();
     assert_eq!(names, ["Bird", "fly", "text"]);
+}
+
+#[test]
+fn spelling_keeps_prose_around_code_in_literals() {
+    for (id, src) in [
+        (
+            "typescript",
+            r#"import a from 'pkgname'; export * from 'pkgname'; const key = require("pkgname"); const b = import('pkgname'); const t = `mesage ${xyzzy.foo()} wrng`;"#,
+        ),
+        ("tsx", r#"const b = {"pkgname": "mesage wrng"};"#),
+        ("python", r#"t = f"mesage {xyzzy.foo():>10} wrng""#),
+        ("go", "package p\nimport \"pkgname\"\ntype T struct { Key string `json:\"xyzzy\"` }\nvar t = \"mesage wrng\""),
+        ("csharp", r#"class Test { string t = $"mesage {xyzzy.foo()} wrng"; }"#),
+        ("kotlin", r#"val t = "mesage ${xyzzy.foo()} wrng""#),
+        ("java", r#"@SuppressWarnings("pkgname") class Test { String s = "mesage wrng"; }"#),
+        ("rust", r#"fn run() { println!("mesage {xyzzy:?} wrng"); }"#),
+        ("cpp", "#include \"pkgname.h\"\nconst char* s = \"mesage wrng\";"),
+        ("json", r#"{"pkgname": "mesage wrng"}"#),
+    ] {
+        let parts = syntax().spelling_regions(&lang(id), src).unwrap();
+        let strings: String =
+            parts.iter().filter(|r| r.kind == SpellingKind::String).map(|r| &src[r.start..r.end]).collect();
+        assert!(strings.contains("mesage") && strings.contains("wrng"), "{id}: {strings}");
+        assert!(!strings.contains("pkgname") && !strings.contains("xyzzy"), "{id}: {strings}");
+    }
+}
+
+#[test]
+fn spelling_skips_exact_code_references_only_in_comments() {
+    let src = "// frobnitz, getWidget and missingSymbol; frobnitzes.\nfn getWidget() { frobnitz(); }\n// mesage mesage";
+    let parts = syntax().spelling_regions(&lang("rust"), src).unwrap();
+    let comments: String =
+        parts.iter().filter(|r| r.kind == SpellingKind::Comment).map(|r| &src[r.start..r.end]).collect();
+    assert_eq!(comments, "// ,  and missingSymbol; frobnitzes.// mesage mesage");
+    assert!(parts.iter().any(|r| r.kind == SpellingKind::Name && &src[r.start..r.end] == "getWidget"));
+}
+
+#[test]
+fn spelling_keeps_descriptions_outside_documentation_markup() {
+    for (id, src) in [
+        ("java", "/** {@link xyzzy} <code>xyzzy()</code> @param xyzzy mesage */ class A {}"),
+        ("javascript", "/** @param {xyzzy} xyzzy mesage [text](xyzzy) */"),
+        ("python", "def run():\n    \"\"\"See :py:func:`xyzzy` mesage\"\"\"\n"),
+        ("rust", "// `xyzzy` and https://xyzzy.org and a@xyzzy.org mesage"),
+        ("rust", "/// ```rust\n/// xyzzy();\n/// ```\n/// mesage\nfn run() {}"),
+    ] {
+        let parts = syntax().spelling_regions(&lang(id), src).unwrap();
+        let prose: String = parts.iter().map(|r| &src[r.start..r.end]).collect();
+        assert!(prose.contains("mesage") && !prose.contains("xyzzy"), "{id}: {prose}");
+    }
 }
 
 #[test]

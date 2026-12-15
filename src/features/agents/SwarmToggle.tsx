@@ -1,4 +1,7 @@
-/** The New Task page's Swarm switch: the task coordinates a team of agents instead of doing the work alone. */
+/**
+ * The New Task page's Swarm switch: the task coordinates a team of agents instead of doing the work alone.
+ * On the desktop toolbar it shows only while Swarm is on (turned on from the Add menu); clicking it turns Swarm off.
+ */
 import clsx from "clsx";
 import { useEffect, useState } from "react";
 import { useTx } from "@/platform/i18n";
@@ -38,22 +41,23 @@ export function SwarmToggle({
         />
       </div>
     );
+  if (!on) return null;
   return (
     <button
       type="button"
-      className={clsx(styles.chip, on && styles.chipActive)}
-      aria-pressed={on}
-      disabled={!available && !on}
-      onClick={() => onChange(!on)}
+      className={clsx(styles.chip, styles.chipActive)}
+      aria-pressed
+      onClick={() => onChange(false)}
       {...tooltipAttrs(tip)}
     >
       <Icon name="swarm" size={14} />
       <span className={styles.chipValue}>{tx("Swarm")}</span>
+      <Icon name="close" size={12} />
     </button>
   );
 }
 
-function useSwarmAvailable(): boolean {
+export function useSwarmAvailable(): boolean {
   const [available, setAvailable] = useState(true);
   useEffect(() => {
     let live = true;

@@ -121,10 +121,35 @@ pub(super) struct WebPtySession {
 pub struct WebFile {
     pub bytes: Vec<u8>,
     pub mime: &'static str,
+    /// `true` for digest-addressed installed packages whose files are immutable on disk.
+    /// Linked and dev plugins are mutable on disk and must not be cached with `immutable`.
+    pub immutable: bool,
     /// The origins a page may embed: `None` when no web page whose directory holds
     /// the file declares `frames` (API 1.16), else the declared origins the user has
     /// granted (`net:` / `net.http:`), possibly none.
     pub frames: Option<Vec<String>>,
+}
+
+/// Computes the `<revision>` URL segment for a loaded plugin's web views.
+///
+/// Installed packages keep their content digest across restarts so immutable HTTP caching
+/// stays effective, while an explicit reload appends a monotonic generation so open frames
+/// re-handshake with the restarted plugin. Linked/dev packages without a package digest get
+/// a unique per-load stamp so both manual reloads and file-watcher reloads bust `WebView`'s
+/// URL check and the webview's cache.
+pub(super) fn make_web_revision(pkg: &Package, reloaded: bool) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_LOAD_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let seq = NEXT_LOAD_SEQ.fetch_add(1, Ordering::Relaxed);
+    if let Some(digest) = pkg.digest.as_deref() {
+        let short: String = digest.chars().filter(char::is_ascii_alphanumeric).take(16).collect();
+        if !short.is_empty() {
+            return if reloaded { format!("{short}-r{seq}") } else { short };
+        }
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    format!("dev-{stamp:x}-{seq}")
 }
 
 impl PluginHost {
@@ -366,11 +391,9 @@ impl PluginHost {
             .collect()
     }
 
-    /// Changes whenever the installed package does (cache key of its web files).
-    fn web_revision(&self, plugin: &super::LoadedPlugin) -> String {
-        let digest = plugin.pkg.digest.as_deref().unwrap_or_default();
-        let short: String = digest.chars().filter(char::is_ascii_alphanumeric).take(16).collect();
-        if short.is_empty() { format!("v{}", plugin.pkg.manifest.version) } else { short }
+    /// Changes whenever the installed package or loaded revision does (cache key of its web files).
+    fn web_revision<'a>(&self, plugin: &'a super::LoadedPlugin) -> &'a str {
+        &plugin.web_revision
     }
 
     /// The page of `plugin`'s view or custom editor `view`.
@@ -415,7 +438,7 @@ impl PluginHost {
         } else {
             None
         };
-        Ok(WebFile { bytes, mime, frames })
+        Ok(WebFile { bytes, mime, immutable: plugin.pkg.digest.is_some(), frames })
     }
 }
 

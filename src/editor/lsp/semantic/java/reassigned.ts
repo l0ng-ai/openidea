@@ -41,7 +41,7 @@ const SCOPES = new Set([
   "SwitchBlock",
   "SwitchRule",
 ]);
-const CLASS_BODIES = new Set(["ClassBody", "InterfaceBody", "EnumBody", "AnnotationTypeBody", "RecordBody"]);
+export const CLASS_BODIES = new Set(["ClassBody", "InterfaceBody", "EnumBody", "AnnotationTypeBody", "RecordBody"]);
 const LOOPS = new Set(["WhileStatement", "DoStatement", "ForStatement", "EnhancedForStatement"]);
 
 export type Reassigned = "local" | "parameter";

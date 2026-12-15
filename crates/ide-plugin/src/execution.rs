@@ -1,5 +1,6 @@
 //! Runs, keyed terminals and plugin-owned content editors (API 1.4).
 
+use crate::HostError;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -47,6 +48,61 @@ pub struct FileDiff {
     pub left_label: Option<String>,
     pub right_label: Option<String>,
     pub title: Option<String>,
+}
+
+/// Validate plugin UI text against the host’s UTF-16 length limit.
+pub fn validate_label(value: &str, max: usize) -> Result<(), HostError> {
+    if value.is_empty() || value.encode_utf16().count() > max || value.chars().any(char::is_control) {
+        return Err(HostError::Invalid(format!("expected 1-{max} characters without controls")));
+    }
+    Ok(())
+}
+
+/// Largest side of a plugin diff, in UTF-16 code units (earlier hosts allowed 1 MiB).
+const MAX_DIFF_SIDE: usize = 8 << 20;
+
+fn diff_side(value: &str, side: &str) -> Result<(), HostError> {
+    if value.contains('\0') {
+        return Err(HostError::Invalid(format!("the {side} side of the diff contains NUL")));
+    }
+    if value.encode_utf16().count() > MAX_DIFF_SIDE {
+        return Err(HostError::Invalid(format!("diff too large: the {side} side is over {} MiB", MAX_DIFF_SIDE >> 20)));
+    }
+    Ok(())
+}
+
+pub fn validate_diff(diff: &ContentDiff) -> Result<(), HostError> {
+    validate_diff_parts([Some(&diff.left), Some(&diff.right)], [&diff.left_label, &diff.right_label], &diff.title)
+}
+
+/// A `None` side doesn't exist (an added or deleted file); at least one side does.
+pub fn validate_file_diff(diff: &FileDiff, name: Option<&str>) -> Result<(), HostError> {
+    if let Some(name) = name {
+        validate_label(name, 256)?;
+    }
+    validate_diff_parts([diff.left.as_ref(), diff.right.as_ref()], [&diff.left_label, &diff.right_label], &diff.title)
+}
+
+fn validate_diff_parts(
+    sides: [Option<&String>; 2],
+    labels: [&Option<String>; 2],
+    title: &Option<String>,
+) -> Result<(), HostError> {
+    if sides.iter().all(Option::is_none) {
+        return Err(HostError::Invalid("a diff needs at least one side".into()));
+    }
+    for (value, side) in sides.into_iter().zip(["left", "right"]) {
+        if let Some(value) = value {
+            diff_side(value, side)?;
+        }
+    }
+    for value in labels.into_iter().flatten() {
+        validate_label(value, 128)?;
+    }
+    if let Some(title) = title {
+        validate_label(title, 256)?;
+    }
+    Ok(())
 }
 
 impl From<ContentDiff> for FileDiff {
@@ -255,4 +311,48 @@ pub struct RunTargetLaunch {
     pub operation: RunTargetOperation,
     pub program: String,
     pub cwd: String,
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::*;
+
+    fn diff(left: String, right: String) -> ContentDiff {
+        ContentDiff { left, right, left_label: None, right_label: None, title: None }
+    }
+
+    #[test]
+    fn diff_sides_up_to_the_limit_open_and_larger_ones_say_why() {
+        assert!(validate_diff(&diff("x".repeat(5 << 20), "y".repeat(MAX_DIFF_SIDE))).is_ok());
+        let err = validate_diff(&diff(String::new(), "y".repeat(MAX_DIFF_SIDE + 1))).unwrap_err();
+        assert!(
+            matches!(&err, HostError::Invalid(m) if m == "diff too large: the right side is over 8 MiB"),
+            "{err:?}"
+        );
+        assert!(
+            matches!(validate_diff(&diff("a\0".into(), String::new())), Err(HostError::Invalid(m)) if m.contains("NUL"))
+        );
+    }
+
+    #[test]
+    fn a_file_diff_may_miss_one_side_but_not_both() {
+        let side = |left: Option<&str>, right: Option<&str>| FileDiff {
+            left: left.map(Into::into),
+            right: right.map(Into::into),
+            ..Default::default()
+        };
+        assert!(validate_file_diff(&side(None, Some("added\n")), None).is_ok());
+        assert!(validate_file_diff(&side(Some("deleted\n"), None), None).is_ok());
+        assert!(validate_file_diff(&side(Some(""), Some("")), None).is_ok());
+        assert!(
+            matches!(validate_file_diff(&side(None, None), None), Err(HostError::Invalid(m)) if m == "a diff needs at least one side")
+        );
+        let huge = "y".repeat(MAX_DIFF_SIDE + 1);
+        assert!(
+            matches!(validate_file_diff(&side(None, Some(&huge)), None), Err(HostError::Invalid(m)) if m == "diff too large: the right side is over 8 MiB")
+        );
+        assert!(
+            matches!(validate_file_diff(&side(Some("a\0"), None), None), Err(HostError::Invalid(m)) if m.contains("NUL"))
+        );
+    }
 }

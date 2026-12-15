@@ -34,6 +34,16 @@ impl Plugin for PrivateDir {
                 Ok(Some(total.to_string()))
             }
             "read" => host::fs::read_file(arg.unwrap_or(&path)).map(Some),
+            "read-bytes" => host::fs::read_bytes(arg.unwrap_or(&path)).map(|data| Some(data.len().to_string())),
+            "read-range" => {
+                let (offset, rest) = arg.unwrap_or_default().split_once('\n').ok_or("missing offset")?;
+                let (max, path) = rest.split_once('\n').ok_or("missing length or path")?;
+                let offset = offset.parse().map_err(|_| "invalid offset")?;
+                let max = max.parse().map_err(|_| "invalid length")?;
+                let range = host::fs::read_range(path, offset, max)?;
+                let head = &range.data[..range.data.len().min(4)];
+                Ok(Some(format!("{} {} {} {head:?}", range.offset, range.size, range.data.len())))
+            }
             "write" => host::fs::write_file(arg.unwrap_or(&path), "fake replacement\n").map(|()| None),
             "open" => host::open_location(&path, 0, 0).map(|()| Some(path)),
             "process" => host::run_process("cat", &[path], None).map(|out| Some(out.stdout)),

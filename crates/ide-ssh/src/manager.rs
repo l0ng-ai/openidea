@@ -216,10 +216,6 @@ impl SshManager {
         tokio::task::spawn_blocking(move || k.trust(&path)).await.map_err(|e| IdeError::internal(e.to_string()))?
     }
 
-    pub fn disconnect(&self, id: &str) {
-        self.sessions.lock().remove(id);
-    }
-
     /// Closes the shared session of configuration `id` when nothing but this manager holds it
     /// right now (no terminal, tunnel or transfer in progress); returns whether it did.
     pub fn release(&self, id: &str) -> bool {

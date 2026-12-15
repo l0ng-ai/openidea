@@ -340,19 +340,20 @@ const targets = (name: string): string[] =>
       : [ATTRIBUTE_NAMES[name]!, ...(Object.hasOwn(ALSO_TARGETS, name) ? ALSO_TARGETS[name]! : [])]
     : [];
 
-// IntelliJ's EFFECT_TYPE codes. The box (0) and faded text (6) have no counterpart here; the bold and the
-// bold dotted line (4, 5) become an underline.
+// IntelliJ's EFFECT_TYPE codes. The box (0) and faded text (6) have no counterpart here.
 const EFFECTS: Record<string, TextAttributesOverride["effect"]> = {
   "1": "underline",
   "2": "wave",
   "3": "strikeout",
-  "4": "underline",
-  "5": "underline",
+  "4": "boldUnderline",
+  "5": "boldDotted",
 };
 const EFFECT_CODES: Partial<Record<NonNullable<TextAttributesOverride["effect"]>, string>> = {
   underline: "1",
   wave: "2",
   strikeout: "3",
+  boldUnderline: "4",
+  boldDotted: "5",
 };
 const children = (el: Element, tag: string) => Array.from(el.children).filter((e) => e.tagName === tag);
 // Schemes here have no alpha: an RRGGBBAA value is left out, as before.
@@ -428,6 +429,14 @@ export function parseIcls(
     const name = entry.getAttribute("name") ?? "";
     if (!inheritedValue(entry)) continue;
     for (const id of targets(name)) {
+      // Language-specific doc comments already inherit this token. Copying its value would
+      // freeze the imported font even after the user changed Language Defaults.
+      if (
+        id.endsWith(".docComment") &&
+        ATTRIBUTE_NAMES[entry.getAttribute("baseAttributes") ?? ""] === "docComment" &&
+        !children(entry, "value").length
+      )
+        continue;
       const current = winners.get(id);
       if (!current || precedence(name) < precedence(current.getAttribute("name")!)) winners.set(id, entry);
     }

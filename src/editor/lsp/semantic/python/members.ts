@@ -200,7 +200,7 @@ async function abstractMembersOfBases(view: EditorView, header: number): Promise
   const perBase = await Promise.all(
     classBases(view.state.doc.toJSON(), header).map(async (base) => {
       const pos = { line: base.line, col: base.col };
-      const [loc] = await lspRequest(() => commands.lspGoto(doc.doc, pos, "definition"));
+      const [loc] = await lspRequest(() => commands.lspGoto(doc.doc, pos, "definition", true));
       if (!loc) return [];
       const lines = await readFileLines(loc.path);
       if (!lines) return [];
@@ -366,7 +366,7 @@ async function ancestors(view: EditorView, header: number): Promise<PythonBase[]
     parents.set(cls.key, direct);
     for (const base of classBases(cls.lines, cls.header)) {
       const pos = { line: base.line, col: base.col };
-      const goto = (id: number) => lspRequest(() => commands.lspGoto(id, pos, "definition"));
+      const goto = (id: number) => lspRequest(() => commands.lspGoto(id, pos, "definition", true));
       // oxlint-disable-next-line no-await-in-loop -- bases resolve breadth-first into shared found/parents MRO state
       const [loc] = cls.path ? await withDocument(cls.path, goto) : await goto(doc.doc);
       if (!loc) continue;

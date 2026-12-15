@@ -12,8 +12,6 @@ import {
   LanguageSupport,
   StreamLanguage,
   delimitedIndent,
-  foldInside,
-  foldNodeProp,
   type Language,
   indentNodeProp,
   indentService,
@@ -31,6 +29,7 @@ import { wildcardMatch } from "@/platform/fileTypes";
 import { JS_TAGS } from "./jsTags";
 import { docCommentTags } from "./docCommentTags";
 import type { FencedCodeMode } from "./markdown";
+import { sqlEditorLanguage } from "../../sqlEditorLanguage";
 
 let infos: Map<string, LanguageInfo> | null = null;
 let infosPromise: Promise<Map<string, LanguageInfo>> | null = null;
@@ -139,20 +138,6 @@ export function languagesForPath(path: string): readonly LanguageInfo[] | undefi
   return [...found];
 }
 
-/**
- * Folds the SELECT part of a multi-line SQL statement: from the end of the line with the
- * statement's own `SELECT` keyword (not one inside a subquery) to the statement's end, so the
- * `SELECT …` line and an `INSERT … SELECT`'s INSERT line stay visible.
- */
-function foldSelectPart(node: SyntaxNode, state: EditorState) {
-  let select: SyntaxNode | null = null;
-  for (let child = node.firstChild; child && !select; child = child.nextSibling)
-    if (child.name === "Keyword" && state.sliceDoc(child.from, child.to).toLowerCase() === "select") select = child;
-  if (!select) return null;
-  const line = state.doc.lineAt(select.from);
-  return line.to < node.to && line.number !== state.doc.lineAt(node.to).number ? { from: line.to, to: node.to } : null;
-}
-
 const supports = new Map<string, Promise<LanguageSupport | null>>();
 
 /** Frontend modes that extend or replace the bundled parsers. */
@@ -163,16 +148,7 @@ const OWN_MODES = [
     load: async () => {
       const { sql, StandardSQL } = await import("@codemirror/lang-sql");
       const support = sql({ dialect: StandardSQL });
-      // lang-sql tags `"public"."t"` like a string; it names a schema and a table, as IDEA colours it.
-      // Its `Parens` node wraps every parenthesised expression (subqueries, `IN (...)`, `VALUES (...)`),
-      // which has no backend tree-sitter grammar, so fold it like IDEA folds a bracket block.
-      const language = (support.language as LRLanguage).configure({
-        props: [
-          styleTags({ QuotedIdentifier: t.name }),
-          foldNodeProp.add({ Parens: foldInside, Statement: foldSelectPart }),
-        ],
-      });
-      return new LanguageSupport(language, support.support);
+      return new LanguageSupport(sqlEditorLanguage(StandardSQL), support.support);
     },
   }),
   LanguageDescription.of({
@@ -211,6 +187,16 @@ const OWN_MODES = [
     name: "Typst",
     extensions: ["typ"],
     load: async () => new LanguageSupport(StreamLanguage.define((await import("./typst")).typstParser)),
+  }),
+  LanguageDescription.of({
+    name: "HLSL",
+    extensions: ["hlsl", "hlsli", "cginc", "compute"],
+    load: () => import("./shaderlab").then((m) => new LanguageSupport(m.hlslLanguage)),
+  }),
+  LanguageDescription.of({
+    name: "ShaderLab",
+    extensions: ["shader"],
+    load: () => import("./shaderlab").then((m) => new LanguageSupport(m.shaderLabLanguage)),
   }),
   LanguageDescription.of({
     name: "Gherkin",
@@ -263,10 +249,10 @@ const OWN_MODES = [
       load: () => import("./templateLanguages").then((m) => m.javascriptWithTemplates(config, templateLanguage)),
     }),
   ),
-  // JPQL / SQL in `@Query`, SpEL and property placeholders in Spring annotation strings.
+  // JPQL / SQL in `@Query`, SpEL and property placeholders in Spring annotation strings; `// language=` comments.
   LanguageDescription.of({
     name: "Java",
-    load: () => import("./javaInjections").then((m) => m.javaWithInjections()),
+    load: () => import("./javaInjections").then((m) => m.javaWithInjections(templateLanguage)),
   }),
   // Only for template literals: `.graphql` files keep the backend's tree-sitter highlighting.
   LanguageDescription.of({
@@ -284,6 +270,12 @@ const OWN_MODES = [
     alias: ["erb", "rhtml"],
     extensions: ["erb", "rhtml"],
     load: () => import("./erb").then((m) => m.erb()),
+  }),
+  LanguageDescription.of({
+    name: "T4",
+    alias: ["t4", "tt"],
+    extensions: ["tt", "ttinclude"],
+    load: () => import("./t4").then((m) => m.t4()),
   }),
   LanguageDescription.of({
     name: "Blade",
@@ -334,6 +326,11 @@ const OWN_MODES = [
     name: "Astro",
     extensions: ["astro"],
     load: () => import("./astro").then((m) => m.astro()),
+  }),
+  LanguageDescription.of({
+    name: "Svelte",
+    extensions: ["svelte"],
+    load: () => import("./svelte").then((m) => m.svelte()),
   }),
   // Overrides the language-data HTML mode so versioned `<script>` types highlight as JavaScript.
   LanguageDescription.of({
@@ -608,6 +605,10 @@ const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
     "ClassDeclaration/Name BaseClause/Name InterfaceClause/Name": t.className,
     "MethodDeclaration/Name FunctionDefinition/Name": t.function(t.definition(t.variableName)),
     "PropertyDeclaration/VariableDeclarator/VariableName": t.definition(t.propertyName),
+    // `#[Name, …]` takes the Metadata colour, as PhpStorm; arguments keep their own.
+    'Attributes/"#[" Attributes/"]" Attribute/Name Attribute/QualifiedName/...': t.annotation,
+    // Outranks the stock namespace and `\\` tags, which would otherwise win over the inherited colour.
+    'Attribute/QualifiedName/NamespaceName/... Attribute/QualifiedName/"\\\\"': t.annotation,
   },
   Go: GO_TAGS,
   CSS: CSS_TAGS,
@@ -897,9 +898,11 @@ export function fallbackIndent(language?: string): Extension {
 }
 
 /** Comment tokens and fallback indentation from the backend definition, below the mode's own data. */
-export function commentTokens(info: LanguageInfo | undefined, language = info?.id): Extension {
+export function commentTokens(info: LanguageInfo | undefined, language = info?.id, path?: string): Extension {
   const lang = language ?? info?.id;
-  const hasComments = !!info && !!(info.lineComment || info.blockComment);
+  // JSON shares its language definition with aliases such as JSON Lines and source maps.
+  const canComment = lang !== "json" || !path || path.toLowerCase().endsWith(".json");
+  const hasComments = canComment && !!info && !!(info.lineComment || info.blockComment);
   const needsIndent = !!lang && !NO_INDENT_LANGS.has(lang);
   if (!hasComments && !needsIndent) return [];
   const data: Record<string, unknown> = {};

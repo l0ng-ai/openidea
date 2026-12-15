@@ -125,7 +125,7 @@ vi.mock("@/platform/ipc", async (original) => {
 });
 vi.mock("../windows", async (original) => ({
   ...(await original<typeof import("../windows")>()),
-  openProjectInWindow: mocks.open,
+  openProjectWithPolicy: mocks.open,
 }));
 
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
@@ -222,7 +222,7 @@ describe("File › New Project… name and location", () => {
     fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "/elsewhere" } });
     await waitFor(() => expect(createButton()).toBeEnabled());
     fireEvent.click(createButton());
-    await waitFor(() => expect(mocks.open).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.open).toHaveBeenCalledWith("/work/projects/untitled2"));
     expect(localStorage.getItem("openidea.newProject.location")).toBe("/elsewhere");
   });
 

@@ -409,6 +409,8 @@ pub enum Refusal {
     Denied(String),
     /// The path cannot be read as asked.
     Invalid(String),
+    /// The grant covers the path, but nothing is there to read.
+    NotFound(String),
 }
 
 /// Expands a leading `~` or `~/` to the user's home; everything else as written.
@@ -482,7 +484,7 @@ fn resolve(granted: &[Capability], path: &str, wanted: Wanted) -> Result<PathBuf
         .iter()
         .filter_map(|grant| match (wanted, grant) {
             (Wanted::Read, Capability::FsRead(base)) | (Wanted::Write, Capability::FsWrite(base)) => {
-                Some(expand_tilde(base))
+                Some(expand_tilde(base)).filter(|base| base.is_absolute())
             }
             _ => None,
         })
@@ -494,11 +496,18 @@ fn resolve(granted: &[Capability], path: &str, wanted: Wanted) -> Result<PathBuf
         Lexical::Outside => return Err(Refusal::Denied(wanted.capability(strip_verbatim(&asked)).to_string())),
         Lexical::Refused => return Err(Refusal::Invalid(refused(path))),
     }
-    let real = match wanted {
-        Wanted::Read => dunce::canonicalize(&asked).map_err(|_| Refusal::Invalid(format!("{path}: no such file")))?,
-        Wanted::Write => dunce::canonicalize(&asked)
-            .or_else(|_| resolve_unsaved(&asked))
-            .map_err(|e| Refusal::Invalid(format!("{path}: {e}")))?,
+    let (real, missing) = match (wanted, dunce::canonicalize(&asked)) {
+        (_, Ok(real)) => (real, false),
+        (Wanted::Read, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Check the grant at the missing path's destination, including dangling links.
+            let real = resolve_write_target(&asked, 40)
+                .map_err(|_| Refusal::Invalid(format!("{path}: could not resolve path")))?;
+            (real, true)
+        }
+        (Wanted::Read, Err(_)) => return Err(Refusal::Invalid(format!("{path}: could not resolve path"))),
+        (Wanted::Write, Err(_)) => {
+            resolve_unsaved(&asked).map(|real| (real, false)).map_err(|e| Refusal::Invalid(format!("{path}: {e}")))?
+        }
     };
     let plain = strip_verbatim(&real);
     let cap = wanted.capability(plain.clone());
@@ -508,6 +517,10 @@ fn resolve(granted: &[Capability], path: &str, wanted: Wanted) -> Result<PathBuf
             (Wanted::Read, Capability::FsRead(base)) | (Wanted::Write, Capability::FsWrite(base)) => base,
             _ => continue,
         };
+        // A scope written for another platform (`C:\…` on Unix, `/etc` on Windows) grants nothing here.
+        if !expand_tilde(base).is_absolute() {
+            continue;
+        }
         // The grant is compared where it really is too: `/tmp/x` is `/private/tmp/x`
         // on macOS, and `~` is the home directory.
         let base = match dunce::canonicalize(expand_tilde(base)) {
@@ -526,7 +539,10 @@ fn resolve(granted: &[Capability], path: &str, wanted: Wanted) -> Result<PathBuf
         }
         covered = true;
     }
-    if covered { Ok(real) } else { Err(Refusal::Denied(cap.to_string())) }
+    if !covered {
+        return Err(Refusal::Denied(cap.to_string()));
+    }
+    if missing { Err(Refusal::NotFound(format!("{path}: no such file"))) } else { Ok(real) }
 }
 
 /// Where `asked` would be created, including a dangling link's target.
@@ -979,7 +995,11 @@ mod tests {
         }
         // A grant on another tree does not cover it either.
         let elsewhere = tempfile::tempdir().unwrap();
-        let err = resolve_granted(&[grant_for(elsewhere.path())], file.to_str().unwrap()).unwrap_err();
+        let grant = grant_for(elsewhere.path());
+        let err = resolve_granted(std::slice::from_ref(&grant), file.to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, Refusal::Denied(_)), "{err:?}");
+        let missing = tmp.path().join("missing.properties");
+        let err = resolve_granted(&[grant], missing.to_str().unwrap()).unwrap_err();
         assert!(matches!(err, Refusal::Denied(_)), "{err:?}");
     }
 
@@ -1029,7 +1049,11 @@ mod tests {
         {
             std::os::unix::fs::symlink(&secret, granted.join("link")).unwrap();
             let cap = grant_for(&granted);
-            let err = resolve_granted(&[cap], granted.join("link").to_str().unwrap()).unwrap_err();
+            let link = granted.join("link");
+            let err = resolve_granted(std::slice::from_ref(&cap), link.to_str().unwrap()).unwrap_err();
+            assert!(matches!(err, Refusal::Denied(_)), "{err:?}");
+            std::fs::remove_file(secret).unwrap();
+            let err = resolve_granted(&[cap], link.to_str().unwrap()).unwrap_err();
             assert!(matches!(err, Refusal::Denied(_)), "{err:?}");
         }
         #[cfg(windows)]
@@ -1048,8 +1072,16 @@ mod tests {
         let cap = grant_for(tmp.path());
         let err = resolve_granted(std::slice::from_ref(&cap), "app.properties").unwrap_err();
         assert!(matches!(err, Refusal::Invalid(ref m) if m.contains("absolute")), "{err:?}");
-        let err = resolve_granted(&[cap], tmp.path().join("missing").to_str().unwrap()).unwrap_err();
-        assert!(matches!(err, Refusal::Invalid(ref m) if m.contains("no such file")), "{err:?}");
+        let err =
+            resolve_granted(std::slice::from_ref(&cap), tmp.path().join("missing").to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, Refusal::NotFound(ref m) if m.contains("no such file")), "{err:?}");
+        // Other resolution failures do not claim the path is missing.
+        #[cfg(unix)]
+        {
+            std::fs::write(tmp.path().join("plain"), "").unwrap();
+            let err = resolve_granted(&[cap], tmp.path().join("plain/below").to_str().unwrap()).unwrap_err();
+            assert!(matches!(err, Refusal::Invalid(ref m) if !m.contains("no such file")), "{err:?}");
+        }
     }
 
     #[test]
@@ -1062,6 +1094,20 @@ mod tests {
         let cap = Capability::FsRead("/".into());
         let err = resolve_granted(&[cap], file.to_str().unwrap()).unwrap_err();
         assert!(matches!(err, Refusal::Invalid(ref m) if m.contains("whole file system")), "{err:?}");
+    }
+
+    #[test]
+    fn a_grant_for_another_platform_grants_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = text_at(tmp.path(), "a.txt", "hi");
+        let real = strip_verbatim(&dunce::canonicalize(tmp.path()).unwrap());
+        // The same directory written the other platform's way: drive-less on Windows, with one on Unix.
+        #[cfg(windows)]
+        let base = real.replace('\\', "/")[2..].to_owned();
+        #[cfg(unix)]
+        let base = format!("C:{}", real.replace('/', "\\"));
+        let err = resolve_granted(&[Capability::FsRead(base)], file.to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, Refusal::Denied(_)), "{err:?}");
     }
 
     #[test]

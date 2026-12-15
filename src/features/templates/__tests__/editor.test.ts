@@ -37,9 +37,14 @@ import {
   templateEditorExtension,
 } from "../editor";
 import { closeChooser, useChooser } from "../popup/store";
+import { lspDoc } from "@/editor/lsp/lsp";
+import { useProject } from "@/platform/project";
+import type { Settings } from "@/platform/ipc";
+import { setInvokeRoute } from "@/platform/tauriCore";
 import { completionExtension } from "@/editor/lsp/completion";
 import { tabKeymap } from "@/editor/core/cm/smartKeys";
 import { liveTemplates, removeTemplate, saveTemplate } from "../live/store";
+import { updatePostfixSettings } from "../postfix/store";
 
 const MODES: Record<string, string> = {
   typescript: "TypeScript",
@@ -238,6 +243,12 @@ describe("Tab expansion", () => {
     expect(v.state.doc.toString()).toBe("fn main() {\n    for item in items.iter() {\n      \n    }");
   });
 
+  it("does not expand a postfix key followed by a supplementary-plane letter", async () => {
+    const doc = "fn main() {\n    items.iter().for𠮷";
+    const v = await editor("rust", doc, doc.length - 2);
+    expect(expandPostfixAtCaret(v)).toBe(false);
+  });
+
   it("wraps compound expressions for .not and offers a chooser", async () => {
     const v = await editor("java", "class A { void f() { boolean b = x > y.not");
     expect(expandPostfixAtCaret(v)).toBe(true);
@@ -246,6 +257,33 @@ describe("Tab expansion", () => {
     req.onPick(req.items[1]!, "");
     await tick();
     expect(v.state.doc.toString()).toBe("class A { void f() { boolean b = !(x > y)");
+  });
+});
+
+describe("user postfix templates", () => {
+  afterEach(() => updatePostfixSettings({ custom: [] }));
+
+  it("expand like the built-in ones, with their variables suggested", async () => {
+    updatePostfixSettings({
+      custom: [
+        {
+          id: "custom.java.new",
+          group: "java",
+          key: "new",
+          description: "T name = new T();",
+          body: "$EXPR$ $NAME$ = new $EXPR$();$END$",
+          variables: [{ name: "NAME", expression: "suggestVariableName()" }],
+          statement: true,
+        },
+      ],
+    });
+    const doc = "class A { void f() {\n  ModelRoutesVo.new";
+    const v = await editor("java", `${doc}\n} }`, doc.length);
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe(
+      "class A { void f() {\n  ModelRoutesVo modelRoutesVo = new ModelRoutesVo();\n} }",
+    );
   });
 });
 
@@ -670,6 +708,47 @@ describe("⌘J Insert Live Template", () => {
 });
 
 describe("completion source", () => {
+  it.each([false, true])(
+    "moves only an exact live template above server items (sort alphabetically: %s)",
+    async (sortAlphabetically) => {
+      const { settings } = useProject.getState();
+      useProject.setState({ settings: { editor: { completion: { sortAlphabetically } } } as unknown as Settings });
+      const id = "test.php.dd";
+      saveTemplate({ id, group: "Test", abbrev: "dd", description: "Dump", body: "dd($NAME$);", contexts: ["php"] });
+      const items = ["dd", "dd_trace"].map((label) => ({
+        label,
+        insertText: label,
+        kind: "function",
+        additionalEdits: [],
+        commitCharacters: [],
+        server: 1,
+      }));
+      setInvokeRoute((cmd) => Promise.resolve(cmd === "lsp_completion" ? { isIncomplete: false, items } : null));
+      try {
+        const v = await editor("php", "<?php\n", undefined, [
+          lspDoc.of({ doc: 1, path: "/p/test.php", language: "php", uiMode: "PHP", readOnly: false }),
+          completionExtension(),
+        ]);
+        const type = (insert: string) => v.dispatch({ ...v.state.replaceSelection(insert), userEvent: "input.type" });
+        const order = () =>
+          currentCompletions(v.state)
+            .filter((c) => c.label.startsWith("dd"))
+            .map((c) => c.type);
+        type("d");
+        await vi.waitFor(() => expect(order()).toEqual(["function", "function", "snippet"]));
+        type("d");
+        await vi.waitFor(() => expect(order()).toEqual(["snippet", "function", "function"]));
+        expect(currentCompletions(v.state)[0]).toMatchObject({ label: "dd", type: "snippet" });
+        type("_");
+        await vi.waitFor(() => expect(order()).toEqual(["function"]));
+      } finally {
+        setInvokeRoute(null);
+        removeTemplate(id);
+        useProject.setState({ settings });
+      }
+    },
+  );
+
   it("offers postfix templates after a dot", async () => {
     const v = await editor("typescript", "items.");
     const r = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, false));

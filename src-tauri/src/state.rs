@@ -1,11 +1,12 @@
 use crate::events::{TauriSink, coalescing_sink};
 use ide_core::{EventSink, IdeEvent, IdeResult, SharedSink};
+use ide_host::OpenedProject;
 use ide_language::{LanguageRegistry, Syntax};
 use ide_workspace::RecentProjects;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 pub use ide_host::{Host, Project};
 
@@ -23,10 +24,14 @@ pub struct AppState {
     pub askpass: Option<ide_ssh::askpass::AskpassServer>,
     /// Remote development connections, by window label.
     pub remote_dev: crate::remote_dev::Connections,
+    /// Paired remote hosts reachable over iroh P2P.
+    pub iroh: Arc<crate::remote_iroh::RemoteIroh>,
     /// Phones paired with this desktop, and their connections.
     pub mobile: Arc<crate::mobile::Mobile>,
     /// Built-in loopback HTTP `/api/file/<path>:<line>` server.
     pub built_in_server: crate::built_in_server::BuiltInServer,
+    /// The embedded web IDE server (`Settings › Tools › Web Server`).
+    pub web_server: crate::web_server::DesktopWebServer,
     /// Broadcasts to every window.
     pub sink: SharedSink,
 }
@@ -95,7 +100,12 @@ impl AppState {
             tracing::warn!(%error, "cannot initialize the UI language");
         }
         let runtime = tauri::async_runtime::handle().inner().clone();
-        let global_sink = coalescing_sink(Arc::new(TauriSink { app: app.clone(), window: None }), runtime.clone());
+        let tray_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let global_sink = with_tray_sync(
+            app.clone(),
+            coalescing_sink(Arc::new(TauriSink { app: app.clone(), window: None }), runtime.clone()),
+            tray_refresh.clone(),
+        );
         let languages = Arc::new(LanguageRegistry::load(Some(&config_dir.join("languages")))?);
         let sink_app = app.clone();
         let sink_runtime = runtime.clone();
@@ -112,9 +122,13 @@ impl AppState {
                     if let Some(sink) = sink_mobile.sink(window) {
                         return sink;
                     }
-                    coalescing_sink(
-                        Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
-                        sink_runtime.clone(),
+                    with_tray_sync(
+                        sink_app.clone(),
+                        coalescing_sink(
+                            Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
+                            sink_runtime.clone(),
+                        ),
+                        tray_refresh.clone(),
                     )
                 }),
                 owner: Self::owner_window,
@@ -124,6 +138,7 @@ impl AppState {
             .with_local_desktop()
             .with_local_database_tunnels()
             .with_subversion(true)
+            .with_vcs_provider(ide_host::ops::vcs::p4::provider())
             .with_global_sink(global_sink.clone()),
         );
         let announce = global_sink.clone();
@@ -142,8 +157,10 @@ impl AppState {
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
+            iroh: Arc::new(crate::remote_iroh::RemoteIroh::new(&config_dir, &data_dir)),
             mobile,
             built_in_server: crate::built_in_server::BuiltInServer::default(),
+            web_server: crate::web_server::DesktopWebServer::default(),
             host,
             startup: Startup {
                 process_to_main,
@@ -177,13 +194,16 @@ impl AppState {
     }
 
     /// Opens `root` in `window` and records it in the recent projects.
-    pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<Arc<Project>> {
-        let project = self.host.open_project(window, root)?;
-        self.record_project(&project)?;
+    pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<OpenedProject> {
+        let opened = self.host.open_project_with_untitled(window, root)?;
+        if let Err(error) = self.record_project(&opened.project) {
+            tracing::warn!(%error, "cannot record the opened project in recent projects");
+        }
         // Drop the remote connection only once the local project is actually open.
         // A failed open leaves the window on the host it is still routing to.
         self.remote_dev.disconnect(window);
-        Ok(project)
+        self.mobile.projects_changed();
+        Ok(opened)
     }
 
     pub fn record_project(&self, project: &Project) -> IdeResult<()> {
@@ -192,18 +212,12 @@ impl AppState {
         Ok(())
     }
 
-    /// Opens `window` for editing the loose file `file` (LightEdit); not a recent project.
-    pub fn open_light(&self, window: &str, file: &Path) -> IdeResult<Arc<Project>> {
-        let project = self.host.open_light(window, file)?;
+    /// Opens `window` in LightEdit, optionally with a loose file.
+    pub fn open_light(&self, window: &str, file: Option<&Path>) -> IdeResult<OpenedProject> {
+        let opened = self.host.open_light_with_untitled(window, file)?;
         self.remote_dev.disconnect(window);
-        Ok(project)
-    }
-
-    /// LightEdit without a file (File › New File from a welcome window).
-    pub fn open_light_empty(&self, window: &str) -> IdeResult<Arc<Project>> {
-        let project = self.host.open_light_empty(window)?;
-        self.remote_dev.disconnect(window);
-        Ok(project)
+        self.mobile.projects_changed();
+        Ok(opened)
     }
 
     /// Called on the event-loop thread (window destruction, the `close_project`
@@ -216,7 +230,42 @@ impl AppState {
         crate::system_notifications::clear_window(window);
         self.remote_dev.disconnect(window);
         self.host.close_project_detached_with(window, reason);
+        self.mobile.projects_changed();
     }
+}
+
+/// Emits through `sink`, then refreshes the tray when automations changed: a run that
+/// ends in the background flips `keep_alive` with no window event to sync the icon. The
+/// refresh runs on a blocking thread, never inside the emit (the emitter may hold locks
+/// the refresh takes), and one refresh covers a burst of events.
+fn with_tray_sync(app: AppHandle, sink: SharedSink, pending: Arc<std::sync::atomic::AtomicBool>) -> SharedSink {
+    Arc::new(move |event| {
+        let automations_changed = matches!(event, IdeEvent::AutomationsChanged);
+        sink.emit(event);
+        if automations_changed && !pending.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let (app, pending) = (app.clone(), pending.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                pending.store(false, std::sync::atomic::Ordering::SeqCst);
+                refresh_background(&app);
+            });
+        }
+    })
+}
+
+/// Recomputes whether the app runs on without windows, as the last window's close does in
+/// `lib.rs`, and shows or hides the tray to match.
+fn refresh_background(app: &AppHandle) {
+    if let (Some(state), Some(windows)) = (app.try_state::<AppState>(), app.try_state::<crate::windows::WindowsState>())
+    {
+        let keep = !crate::windows::project_window_labels(app).is_empty()
+            || state.host.automations.keeps_local_host_alive(&state.host)
+            || state.web_server.is_running()
+            || (cfg!(target_os = "macos") && state.host.global_settings.effective().general.close_without_welcome);
+        if !keep {
+            windows.keep_alive.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    crate::tray::sync(app);
 }
 
 /// The OS's preferred UI language as a BCP 47 / POSIX locale tag.

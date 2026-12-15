@@ -176,6 +176,40 @@ describe("project view modes", () => {
 
   const labels = () => currentModel().roots.map((r) => r.label);
 
+  it("lists generated project roots in the Unity pane only with Show Generated Files", () => {
+    initProjectTree("/p", "proj", null, { editorVersion: null, solutions: [], projects: [], package: "installed" });
+    disposers.push(
+      registerProjectViewRoot({
+        id: "sln",
+        label: "Solution",
+        icon: "module",
+        beforeProject: true,
+        generated: true,
+        children: [{ label: "Shared", icon: "module", path: "/shared" }],
+      }),
+      // Unity writes its projects to the project folder, so the node's folder is that folder.
+      registerProjectViewRoot({
+        id: "csproj",
+        label: "App",
+        icon: "module",
+        path: "/p",
+        beforeProject: true,
+        generated: true,
+      }),
+    );
+    setViewMode("unity");
+    expect(labels()).not.toContain("Solution");
+    expect(labels()).not.toContain("App");
+    expect(store.canRevealInProjectTree("/shared/Util.cs")).toBe(false);
+    expect(store.canRevealInProjectTree("/p/Assets/Game.cs")).toBe(true);
+    store.setViewOption("showUnityGenerated", true);
+    expect(store.canRevealInProjectTree("/shared/Util.cs")).toBe(true);
+    expect(labels()).toEqual(expect.arrayContaining(["Solution", "App"]));
+    store.setViewOption("showUnityGenerated", false);
+    setViewMode("project");
+    expect(labels()).toEqual(expect.arrayContaining(["Solution", "App"]));
+  });
+
   it("switches panes and remembers the choice", () => {
     expect(labels()).toEqual(["proj", "External Libraries", "Scratches"]);
     setViewMode("projectFiles");

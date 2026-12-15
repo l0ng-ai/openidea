@@ -2,6 +2,7 @@ use crate::Repo;
 use ide_core::{IdeError, IdeResult};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -13,17 +14,32 @@ const MAX_WAIT: Duration = Duration::from_secs(1);
 /// git directories lie outside the project's own file watcher: a project opened in a
 /// subfolder of its repository, a linked worktree, a mapped repository elsewhere. Commits,
 /// checkouts and resets run in a terminal then reach the IDE like those below the project.
+/// So do edits of their mailmaps outside it.
 pub struct MetadataWatch {
     watcher: Mutex<RecommendedWatcher>,
-    /// Watched directory → whether only its top-level metadata files count (`false`: a
-    /// recursively watched `refs` directory, where every non-lock file counts).
-    dirs: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
+    dirs: Arc<Mutex<BTreeMap<PathBuf, Scope>>>,
+}
+
+/// The files of a watched directory that count.
+#[derive(Clone, Debug, PartialEq)]
+enum Scope {
+    /// Every non-lock file below it, watched recursively (`refs`).
+    Refs,
+    /// These files only (Git metadata and mailmaps can share a folder).
+    Files(BTreeSet<OsString>),
+    /// The watched path itself: a mailmap on macOS, where a non-recursive watch of its folder
+    /// still receives that folder's whole subtree from FSEvents (a mailmap in the home folder).
+    File,
+}
+
+fn metadata() -> Scope {
+    Scope::Files(["HEAD", "index", "packed-refs", "config", "config.worktree"].map(OsString::from).into())
 }
 
 impl MetadataWatch {
     /// `changed` receives the metadata files that changed, coalesced over short bursts.
     pub fn new(changed: impl Fn(Vec<PathBuf>) + Send + 'static) -> IdeResult<Self> {
-        let dirs = Arc::new(Mutex::new(BTreeMap::<PathBuf, bool>::new()));
+        let dirs = Arc::new(Mutex::new(BTreeMap::<PathBuf, Scope>::new()));
         let (tx, rx) = mpsc::channel::<PathBuf>();
         let watched = dirs.clone();
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -58,31 +74,81 @@ impl MetadataWatch {
     /// Watches the metadata of `repos` that the project watcher of `covered` doesn't report:
     /// git directories outside it, and submodule git directories (`.git/modules/…`) inside it.
     pub fn set_repos(&self, repos: &[Arc<Repo>], covered: &Path) {
+        // Held from before the mailmaps are read: a call that read them earlier can't replace
+        // the watches of one that read them later.
+        let mut watcher = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
         let covered = dunce::canonicalize(covered).unwrap_or_else(|_| covered.to_path_buf());
         let mut wanted = BTreeMap::new();
+        let mut git_dirs = BTreeSet::new();
         for repo in repos {
             let Ok([git_dir, common_dir]) = repo.metadata_dirs() else { continue };
-            for (dir, top_level) in [(git_dir, true), (common_dir.clone(), true), (common_dir.join("refs"), false)] {
-                if let Ok(dir) = dunce::canonicalize(&dir)
-                    && !watched_by_project(&covered, &dir)
-                {
-                    wanted.insert(dir, top_level);
+            for (dir, scope) in
+                [(git_dir, metadata()), (common_dir.clone(), metadata()), (common_dir.join("refs"), Scope::Refs)]
+            {
+                let Ok(dir) = dunce::canonicalize(&dir) else { continue };
+                if scope != Scope::Refs {
+                    git_dirs.insert(dir.clone());
+                }
+                if !watched_by_project(&covered, &dir) {
+                    wanted.insert(dir, scope);
                 }
             }
         }
-        let mut watcher = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
-        let mut dirs = self.dirs.lock().unwrap_or_else(|e| e.into_inner());
+        for repo in repos {
+            for file in repo.mailmap_files() {
+                // The project watcher ignores e.g. .git/info/mailmap. Leave refs to the
+                // recursive watch, which a non-recursive one below it would replace on Linux.
+                if let Some(dir) = file.ancestors().find(|dir| git_dirs.contains(*dir)) {
+                    if file.starts_with(dir.join("refs")) {
+                        continue;
+                    }
+                } else if watched_by_project(&covered, &file) {
+                    continue;
+                }
+                // FSEvents resolves a watched symlink to its target. Watch the link's
+                // directory for replacements and the target itself for content edits.
+                if cfg!(target_os = "macos") && !file.is_symlink() {
+                    wanted.entry(file).or_insert(Scope::File);
+                } else if let (Some(dir), Some(name)) = (file.parent(), file.file_name())
+                    && let Scope::Files(names) =
+                        wanted.entry(dir.to_path_buf()).or_insert(Scope::Files(BTreeSet::new()))
+                {
+                    names.insert(name.to_os_string());
+                }
+            }
+        }
+        // Not held while notify (un)watches: on macOS that waits for the event thread, whose
+        // callback locks `dirs`.
+        // Published before the new watches start, so what they report at once counts.
+        let dirs = std::mem::replace(&mut *self.dirs.lock().unwrap_or_else(|e| e.into_inner()), wanted.clone());
         for dir in dirs.keys().filter(|d| !wanted.contains_key(*d)) {
             let _ = watcher.unwatch(dir);
         }
-        wanted.retain(|dir, top_level| {
-            if dirs.contains_key(dir) {
-                return true;
+        let failed: Vec<_> = wanted
+            .iter()
+            .filter(|(dir, scope)| {
+                // A folder watched for a mailmap may since have become a repository's `refs`.
+                match dirs.get(*dir) {
+                    Some(old) if (*old == Scope::Refs) == (**scope == Scope::Refs) => return false,
+                    Some(_) => {
+                        let _ = watcher.unwatch(dir);
+                    }
+                    None => {}
+                }
+                let mode = if **scope == Scope::Refs { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+                watcher
+                    .watch(dir, mode)
+                    .map_err(|e| tracing::debug!("Git metadata watcher {}: {e}", dir.display()))
+                    .is_err()
+            })
+            .map(|(dir, _)| dir.clone())
+            .collect();
+        if !failed.is_empty() {
+            let mut dirs = self.dirs.lock().unwrap_or_else(|e| e.into_inner());
+            for dir in &failed {
+                dirs.remove(dir);
             }
-            let mode = if *top_level { RecursiveMode::NonRecursive } else { RecursiveMode::Recursive };
-            watcher.watch(dir, mode).map_err(|e| tracing::debug!("Git metadata watcher {}: {e}", dir.display())).is_ok()
-        });
-        *dirs = wanted;
+        }
     }
 
     pub fn watched_dirs(&self) -> Vec<PathBuf> {
@@ -95,14 +161,14 @@ fn watched_by_project(root: &Path, dir: &Path) -> bool {
         .is_ok_and(|rel| !rel.components().skip_while(|c| c.as_os_str() != ".git").any(|c| c.as_os_str() == "modules"))
 }
 
-fn is_metadata(dirs: &BTreeMap<PathBuf, bool>, path: &Path) -> bool {
-    if path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".lock")) {
-        return false;
-    }
-    dirs.iter().any(|(dir, top_level)| match path.strip_prefix(dir) {
-        Ok(rest) if *top_level => rest.to_str().is_some_and(|r| matches!(r, "HEAD" | "index" | "packed-refs")),
-        Ok(rest) => !rest.as_os_str().is_empty(),
-        Err(_) => false,
+fn is_metadata(dirs: &BTreeMap<PathBuf, Scope>, path: &Path) -> bool {
+    dirs.iter().any(|(dir, scope)| match (path.strip_prefix(dir), scope) {
+        (Ok(rest), Scope::Refs) => {
+            !rest.as_os_str().is_empty() && !path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".lock"))
+        }
+        (Ok(rest), Scope::Files(names)) => names.contains(rest.as_os_str()),
+        (Ok(rest), Scope::File) => rest.as_os_str().is_empty(),
+        (Err(_), _) => false,
     })
 }
 
@@ -133,7 +199,13 @@ mod tests {
 
     #[test]
     fn metadata_files_count_and_locks_and_objects_do_not() {
-        let dirs = BTreeMap::from([(PathBuf::from("/r/.git"), true), (PathBuf::from("/r/.git/refs"), false)]);
+        let dirs = BTreeMap::from([
+            (PathBuf::from("/r/.git"), metadata()),
+            (PathBuf::from("/r/.git/refs"), Scope::Refs),
+            (PathBuf::from("/home"), Scope::Files(BTreeSet::from([".mailmap".into(), "authors.lock".into()]))),
+            (PathBuf::from("/elsewhere/authors.map"), Scope::File),
+            (PathBuf::from("/maps/authors.lock"), Scope::File),
+        ]);
         for (path, expected) in [
             ("/r/.git/HEAD", true),
             ("/r/.git/index", true),
@@ -146,6 +218,16 @@ mod tests {
             ("/r/.git/logs/HEAD", false),
             ("/r/.git/COMMIT_EDITMSG", false),
             ("/r/src/HEAD", false),
+            ("/home/.mailmap", true),
+            ("/home/.mailmap.lock", false),
+            ("/home/HEAD", false),
+            ("/home/sub/.mailmap", false),
+            ("/elsewhere/authors.map", true),
+            ("/elsewhere/authors.map/x", false),
+            ("/elsewhere/other.map", false),
+            // A mailmap named like a lock file is still the configured one.
+            ("/home/authors.lock", true),
+            ("/maps/authors.lock", true),
         ] {
             assert_eq!(is_metadata(&dirs, Path::new(path)), expected, "{path}");
         }
@@ -190,6 +272,38 @@ mod tests {
         }
     }
 
+    /// A folder watched for a mailmap that later turns out to be a repository's `refs` is
+    /// watched again, recursively.
+    #[test]
+    fn a_mailmap_folder_that_becomes_refs_still_reports_branch_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (a, b) = (base.join("a"), base.join("b"));
+        for dir in [&a, &b] {
+            std::fs::create_dir(dir).unwrap();
+            git(dir, &["init", "-q", "-b", "main"]);
+            git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        }
+        git(&b, &["branch", "team/topic"]);
+        git(&a, &["config", "mailmap.file", b.join(".git/refs/authors.map").to_str().unwrap()]);
+        let a = Arc::new(Repo::discover(&a).unwrap().unwrap());
+        a.set_execution_allowed(true);
+        let b_repo = Arc::new(Repo::discover(&b).unwrap().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let watch = {
+            let seen = seen.clone();
+            MetadataWatch::new(move |paths| seen.lock().unwrap().extend(paths)).unwrap()
+        };
+        let covered = base.join("elsewhere");
+        watch.set_repos(std::slice::from_ref(&a), &covered);
+        watch.set_repos(&[a.clone(), b_repo], &covered);
+        std::thread::sleep(Duration::from_millis(300));
+        git(&b, &["commit", "-q", "--allow-empty", "-m", "on main"]);
+        git(&b, &["branch", "-f", "team/topic", "HEAD"]);
+        let topic = b.join(".git/refs/heads/team/topic");
+        assert!(wait_for(&seen, |p| p.contains(&topic)), "{:?}", seen.lock().unwrap());
+    }
+
     #[test]
     fn the_project_watcher_reports_its_git_dirs_but_not_submodule_ones() {
         let root = Path::new("/p");
@@ -217,7 +331,10 @@ mod tests {
         watch.set_repos(std::slice::from_ref(&repo), &root);
         assert!(watch.watched_dirs().is_empty());
         watch.set_repos(std::slice::from_ref(&repo), &root.join("elsewhere"));
-        assert_eq!(watch.watched_dirs().len(), 2, "{:?}", watch.watched_dirs());
+        // The git directory, `refs` and, but on macOS, the worktree root for its `.mailmap`. macOS
+        // watches the file itself, which doesn't exist here.
+        let mailmap = usize::from(!cfg!(target_os = "macos"));
+        assert_eq!(watch.watched_dirs().len(), 2 + mailmap, "{:?}", watch.watched_dirs());
         watch.set_repos(&[], &root);
         assert!(watch.watched_dirs().is_empty());
     }

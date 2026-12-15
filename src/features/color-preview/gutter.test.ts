@@ -1,10 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { act, fireEvent, screen } from "@testing-library/react";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, undo, undoDepth } from "@codemirror/commands";
 import { vue } from "@codemirror/lang-vue";
 import { html } from "@codemirror/lang-html";
+import { syntaxTreeAvailable } from "@codemirror/language";
+import { jinjaHtml } from "@/editor/core/cm/jinja";
+import { localAppearanceField, setLocalAppearance } from "@/editor/core/cm/localAppearance";
 import { colorPreviewGutter } from "./gutter";
 import { disposeColorPicker } from "./ColorPicker";
 
@@ -400,4 +403,173 @@ it("opens neither a picker nor a declaration from a color function with var() in
   await act(async () => fireEvent.mouseDown(swatch, { button: 0 }));
   expect(nav.navigateTo).not.toHaveBeenCalled();
   expect(screen.queryByRole("dialog", { name: "Color picker" })).not.toBeInTheDocument();
+});
+
+/** The swatches of width the gutter keeps (its hidden spacer). */
+const keptSwatches = (view: EditorView) =>
+  view.dom.querySelectorAll('.cm-openidea-gutter-colors .cm-gutterElement[style*="hidden"] span > span').length;
+
+const longTemplate = (lines: number) =>
+  `<template>\n  <div>\n${Array.from({ length: lines }, (_, i) => `    <p>Line ${i}</p>`).join("\n")}\n  </div>\n</template>`;
+
+it("keeps room for a Vue style block below a long template from the start (#10012)", async () => {
+  view = new EditorView({
+    state: EditorState.create({
+      doc: `${longTemplate(1000)}\n\n<style scoped>\n.demo {\n  color: #409eff;\n}\n</style>`,
+      extensions: [
+        vue(),
+        colorPreviewGutter({ doc: 1, path: "/p/a.vue", language: "vue", uiMode: null, readOnly: false }),
+      ],
+    }),
+    parent: document.body,
+  });
+  expect(view.dom.querySelector('.cm-openidea-gutter-colors span[title="#409eff"]')).toBeNull();
+  expect(keptSwatches(view)).toBe(1);
+  // Nor does it widen when the background parse would have reached the style block (#9019).
+  await new Promise((r) => setTimeout(r, 500));
+  expect(keptSwatches(view)).toBe(1);
+});
+
+it("keeps room for a style attribute's colors below the visible lines (#10012)", () => {
+  const lines = Array.from({ length: 1000 }, (_, i) => `<p>Line ${i}</p>`).join("\n");
+  view = new EditorView({
+    state: EditorState.create({
+      doc: `${lines}\n<div style="color: #abc; background: #fff">x</div>`,
+      extensions: [
+        html(),
+        colorPreviewGutter({ doc: 1, path: "/p/a.html", language: "html", uiMode: null, readOnly: false }),
+      ],
+    }),
+    parent: document.body,
+  });
+  expect(keptSwatches(view)).toBe(2);
+});
+
+it.each([["an uppercase style element", "<STYLE>\n.a { color: #abc; }\n</STYLE>"]])(
+  "keeps room for the colors of %s below the visible lines (#10012)",
+  (_name, styled) => {
+    const lines = Array.from({ length: 1000 }, (_, i) => `<p>Line ${i}</p>`).join("\n");
+    view = new EditorView({
+      state: EditorState.create({
+        doc: `${lines}\n${styled}`,
+        extensions: [
+          html(),
+          colorPreviewGutter({ doc: 1, path: "/p/a.html", language: "html", uiMode: null, readOnly: false }),
+        ],
+      }),
+      parent: document.body,
+    });
+    expect(keptSwatches(view)).toBe(1);
+  },
+);
+
+it("keeps room for a style attribute's colors on its later lines (#10012)", () => {
+  const lines = Array.from({ length: 1000 }, (_, i) => `<p>Line ${i}</p>`).join("\n");
+  view = new EditorView({
+    state: EditorState.create({
+      doc: `${lines}\n<div style="display: block;\n  color: #abc; background: #fff">x</div>`,
+      extensions: [
+        html(),
+        colorPreviewGutter({ doc: 1, path: "/p/a.html", language: "html", uiMode: null, readOnly: false }),
+      ],
+    }),
+    parent: document.body,
+  });
+  expect(keptSwatches(view)).toBe(2);
+});
+
+it("keeps room for the colors of a Jinja template's style block below the visible lines (#10012)", () => {
+  const lines = Array.from({ length: 1000 }, (_, i) => `<p>{{ line${i} }}</p>`).join("\n");
+  view = new EditorView({
+    state: EditorState.create({
+      doc: `${lines}\n<style>\n.a { color: #abc; background: #fff; }\n</style>`,
+      extensions: [
+        jinjaHtml(),
+        colorPreviewGutter({ doc: 1, path: "/p/a.html.j2", language: "jinja-html", uiMode: null, readOnly: false }),
+      ],
+    }),
+    parent: document.body,
+  });
+  expect(keptSwatches(view)).toBe(2);
+});
+
+it("doesn't parse a markup file without styles up front (#10012)", () => {
+  view = new EditorView({
+    state: EditorState.create({
+      doc: `${longTemplate(3000)}\n<div data-style="compact"></div>\n<style-card></style-card>\n<p>Choose your style\ncarefully</p>\n<script setup>\nconst c = "#409eff";\nconst style = c;\n</script>`,
+      extensions: [
+        vue(),
+        colorPreviewGutter({ doc: 1, path: "/p/a.vue", language: "vue", uiMode: null, readOnly: false }),
+      ],
+    }),
+    parent: document.body,
+  });
+  expect(syntaxTreeAvailable(view.state, view.state.doc.length)).toBe(false);
+  expect(keptSwatches(view)).toBe(0);
+});
+
+it("parses a markup file up front only once its colors are shown (#10012)", () => {
+  view = new EditorView({
+    state: EditorState.create({
+      doc: `${longTemplate(1000)}\n<style>\n.a { color: #409eff; }\n</style>`,
+      extensions: [
+        localAppearanceField.init(() => ({ gutterIcons: false })),
+        vue(),
+        colorPreviewGutter({ doc: 1, path: "/p/a.vue", language: "vue", uiMode: null, readOnly: false }),
+      ],
+    }),
+    parent: document.body,
+  });
+  expect(syntaxTreeAvailable(view.state, view.state.doc.length)).toBe(false);
+  view.dispatch({ effects: setLocalAppearance.of(null) });
+  expect(keptSwatches(view)).toBe(1);
+});
+
+it("doesn't parse an XML file up front (#10012)", () => {
+  view = new EditorView({
+    state: EditorState.create({
+      doc: `<Styles>\n${Array.from({ length: 1000 }, (_, i) => `  <Style x:Key="S${i}"><Setter Value="#3F51B5"/></Style>`).join("\n")}\n</Styles>`,
+      // Any markup parser: XML documents are skipped by their language.
+      extensions: [
+        html(),
+        colorPreviewGutter({ doc: 1, path: "/p/a.xaml", language: "xml", uiMode: null, readOnly: false }),
+      ],
+    }),
+    parent: document.body,
+  });
+  expect(syntaxTreeAvailable(view.state, view.state.doc.length)).toBe(false);
+});
+
+it("keeps counting the visible lines only in a very large markup file (#10012)", () => {
+  view = new EditorView({
+    state: EditorState.create({
+      doc: `${longTemplate(6000)}\n<style>\n.a { color: #409eff; }\n</style>`,
+      extensions: [
+        vue(),
+        colorPreviewGutter({ doc: 1, path: "/p/a.vue", language: "vue", uiMode: null, readOnly: false }),
+      ],
+    }),
+    parent: document.body,
+  });
+  expect(view.state.doc.length).toBeGreaterThan(100_000);
+  expect(syntaxTreeAvailable(view.state, view.state.doc.length)).toBe(false);
+  expect(keptSwatches(view)).toBe(0);
+});
+
+it("counts the whole document again once its parser loads (#10012)", () => {
+  const lines = Array.from({ length: 300 }, (_, i) => `<p>Line ${i}</p>`).join("\n");
+  const parser = new Compartment();
+  view = new EditorView({
+    state: EditorState.create({
+      doc: `${lines}\n<style>\n.a { color: #409eff; }\n</style>`,
+      extensions: [
+        parser.of([]),
+        colorPreviewGutter({ doc: 1, path: "/p/a.html", language: "html", uiMode: null, readOnly: false }),
+      ],
+    }),
+    parent: document.body,
+  });
+  expect(keptSwatches(view)).toBe(0);
+  view.dispatch({ effects: parser.reconfigure(html()) });
+  expect(keptSwatches(view)).toBe(1);
 });

@@ -90,8 +90,9 @@ body,
     transform: scaleX(0.92);
   }
 }
-/* The fill stays: it grows in place, which reduced motion allows. */
-@media (prefers-reduced-motion: reduce) {
+/* Touch screens keep the splash opaque while the first screen mounts underneath.
+   The bar's fill stays: it grows in place, which reduced motion allows. */
+@media (pointer: coarse), (prefers-reduced-motion: reduce) {
   .splash {
     animation: none;
   }

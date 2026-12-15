@@ -192,3 +192,19 @@ impl openidea_plugin::TestResults for Api14 {
     }
 }
 register_plugin!(Api14, test_results);
+
+#[test]
+fn ipc_command_reads_the_peers_reply() {
+    use openidea_plugin::mock::MockHost;
+
+    let mock = MockHost::install().with_capabilities(&["ipc:$TMPDIR/api14-*"]);
+    mock.on_ipc("$TMPDIR/api14-demo", |_, request| {
+        assert_eq!(request, b"echo");
+        Ok(b"pong".to_vec())
+    });
+    let result = Api14.run_command("ipc", &mock.invocation(), Some("/tmp/api14-demo")).unwrap();
+    assert_eq!(result.as_deref(), Some("pong"));
+    let connections = mock.ipc_connections();
+    assert_eq!(connections[0].reads, [(4, 2000)]);
+    assert!(connections[0].closed);
+}

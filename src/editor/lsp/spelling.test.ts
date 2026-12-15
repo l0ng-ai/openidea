@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { Settings, Typo } from "@/bindings";
+import { deferred } from "@/test/deferred";
 
 let typos: Typo[] = [];
 const commentTypo: Typo = {
@@ -10,6 +11,7 @@ const commentTypo: Typo = {
   context: "comment",
 };
 const spellCheck = vi.fn(async () => ({ status: "ok" as const, data: typos }));
+const cancelRequest = vi.fn(async () => {});
 const settingsSet = vi.fn(async (_scope: string, _key: string, value: string) => ({
   status: "ok" as const,
   data: { spelling: { ideWords: [], projectWords: JSON.parse(value), customDictionaries: [] } } as unknown as Settings,
@@ -25,7 +27,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       spellCheck,
       settingsSet,
       spellSaveToDictionary,
-      cancelRequest: vi.fn(async () => {}),
+      cancelRequest,
     },
   };
 });
@@ -33,6 +35,8 @@ vi.mock("@/platform/ipc", async (orig) => {
 const { spellingExtension, spellingIntentions, isNamePart } = await import("./spelling");
 const { diagnosticsFor, toLintDiagnostics, diagnosticMarks } = await import("./diagnostics");
 const { lspDoc } = await import("./lsp");
+const { setLibraryRoots } = await import("@/editor/api");
+const { useProjectRoots } = await import("@/platform/projectRoots");
 const { useProject } = await import("@/platform/project");
 
 const views: EditorView[] = [];
@@ -42,19 +46,18 @@ beforeEach(() => {
 });
 afterEach(() => {
   views.splice(0).forEach((v) => v.destroy());
+  useProjectRoots.setState({ root: null, detected: [] });
   useProject.setState({ project: null, settings: null });
   vi.clearAllMocks();
   vi.useRealTimers();
 });
 
-function editor(doc: string) {
+function editor(doc: string, path = "/p/a.rs") {
+  const language = path.endsWith(".ts") ? "typescript" : "rust";
   const view = new EditorView({
     state: EditorState.create({
       doc,
-      extensions: [
-        lspDoc.of({ doc: 7, path: "/p/a.rs", language: "rust", uiMode: null, readOnly: false }),
-        spellingExtension(),
-      ],
+      extensions: [lspDoc.of({ doc: 7, path, language, uiMode: null, readOnly: false }), spellingExtension()],
     }),
   });
   views.push(view);
@@ -165,6 +168,68 @@ describe("Typo inspection", () => {
     });
     await spellingIntentions(view)[1]!.run();
     expect(settingsSet).toHaveBeenCalledWith("project", "spelling.projectWords", JSON.stringify(["mesage"]));
+  });
+
+  it("skips installed types and external stubs but checks project declarations", async () => {
+    vi.useFakeTimers();
+    useProject.setState({ project: { root: "/p" } as never });
+    const dep = "/p/node_modules/.pnpm/@types+react@19.3.0/node_modules/@types/react/index.d.ts";
+    const view = editor("// mesage", dep);
+    editor("// mesage", "/sdk/lib.dom.d.ts");
+    await settle();
+    expect(spellCheck).not.toHaveBeenCalled();
+    expect(diagnosticsFor(dep)).toEqual([]);
+    view.dispatch({ selection: { anchor: 5 } });
+    expect(spellingIntentions(view)).toEqual([]);
+
+    editor("// mesage", "/p/src/index.d.ts");
+    await settle();
+    expect(spellCheck).toHaveBeenCalledTimes(1);
+    expect(diagnosticsFor("/p/src/index.d.ts")).toMatchObject([{ typo: true }]);
+  });
+
+  it("updates open files when excluded folders and nested sources are detected", async () => {
+    vi.useFakeTimers();
+    useProject.setState({ project: { root: "/p" } as never });
+    const path = "/p/vendor/own/a.rs";
+    const view = editor("// mesage", path);
+    await settle();
+    view.dispatch({ selection: { anchor: 5 } });
+    expect(spellingIntentions(view)).not.toHaveLength(0);
+    const excluded = { path: "vendor", kind: "excluded", detectedFrom: null } as const;
+    useProjectRoots.setState({ root: "/p", detected: [excluded] });
+    await settle();
+    expect(diagnosticsFor(path)).toEqual([]);
+    expect(spellingIntentions(view)).toEqual([]);
+    useProjectRoots.setState({
+      detected: [excluded, { path: "vendor/own", kind: "source", detectedFrom: null }],
+    });
+    await settle();
+    expect(spellCheck).toHaveBeenCalledTimes(2);
+    expect(diagnosticsFor(path)).toMatchObject([{ typo: true }]);
+  });
+
+  it("drops an in-flight check if the file becomes a library source", async () => {
+    vi.useFakeTimers();
+    useProject.setState({ project: { root: "/p" } as never });
+    const pending = deferred<{ status: "ok"; data: Typo[] }>();
+    spellCheck.mockReturnValueOnce(pending.promise);
+    const view = editor("// mesage", "/p/sdk/a.rs");
+    await settle();
+    expect(spellCheck).toHaveBeenCalledTimes(1);
+    const remove = setLibraryRoots("test", ["/p/sdk"]);
+    try {
+      expect(cancelRequest).toHaveBeenCalledWith(expect.any(Number));
+      pending.resolve({ status: "ok", data: typos });
+      await settle();
+      view.dispatch({ selection: { anchor: 5 } });
+      expect(spellingIntentions(view)).toEqual([]);
+    } finally {
+      remove();
+    }
+    expect(spellingIntentions(view)).toEqual([]);
+    await settle();
+    expect(diagnosticsFor("/p/sdk/a.rs")).toMatchObject([{ typo: true }]);
   });
 
   it("does not run while the inspection is disabled", async () => {

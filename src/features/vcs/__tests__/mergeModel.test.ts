@@ -284,6 +284,26 @@ describe("applying the non-conflicting changes", () => {
     expect(m.changes.map(isResolved)).toEqual([false, true, true]);
     expect(applyNonConflicting(m.view.state, "base")).toBeNull();
   });
+
+  it("finds no conflict where both sides changed repeated blocks the same way", () => {
+    // Both sides change every `values` line between identical `insert` lines; the right one
+    // also adds a line above them. The diff of each side must line the blocks up the same way.
+    const settings = (v: string) => Array.from({ length: 6 }, (_, i) => `setting ${i} = ${v}`);
+    const blocks = (v: string) =>
+      Array.from({ length: 6 }, (_, i) => [
+        `insert into items (id, name, version)`,
+        `values (${i}, 'item ${i}', ${v});`,
+        "",
+      ]).flat();
+    const base = lines("header", ...settings("old"), "", ...blocks("old"));
+    const left = lines("header", "added", ...settings("new"), "", ...blocks("new"));
+    const right = lines("header", "added", ...settings("new"), "", "extra line", ...blocks("new"));
+    const m = merge(left, base, right);
+    expect(summarize(m.view.state).conflicts).toBe(0);
+    m.run(applyNonConflicting(m.view.state, "base"));
+    expect(m.text).toBe(right);
+    expect(unresolved(m.view.state)).toEqual([]);
+  });
 });
 
 describe("history", () => {

@@ -86,19 +86,52 @@ export function patchSync(patch: Partial<SyncDialogState>) {
   useDeployment.setState((s) => (s.sync ? { sync: { ...s.sync, ...patch } } : {}));
 }
 
-/** Asks for the password / passphrase of SSH configuration `ssh`. */
-export function promptSecret(ssh: string, message: string): Promise<{ secret: string; save: boolean } | null> {
-  return new Promise((resolve) => {
-    useDeployment.getState().secret?.resolve(null);
-    useDeployment.setState({
-      secret: {
-        ssh,
-        message,
-        resolve: (answer) => {
-          useDeployment.setState({ secret: null });
-          resolve(answer);
-        },
+const secretQueue: SecretPrompt[] = [];
+
+function showNextSecretPrompt() {
+  const next = secretQueue.shift() ?? null;
+  useDeployment.setState({ secret: next });
+}
+
+/** Dismisses the active SSH secret prompt and any queued prompts (e.g. on window close). */
+export function dismissSecretPrompts() {
+  const queued = secretQueue.splice(0);
+  useDeployment.getState().secret?.resolve(null);
+  for (const prompt of queued) prompt.resolve(null);
+}
+
+type SecretAnswer = { secret: string; save: boolean } | null;
+
+/** Prompts shown or queued, by SSH configuration: concurrent requests for one configuration share an answer. */
+const pendingSecrets = new Map<string, Promise<SecretAnswer>>();
+
+/**
+ * Asks for the password / passphrase of SSH configuration `ssh`. Prompts for different
+ * configurations queue FIFO; a request for a configuration already being asked about waits
+ * for that prompt's answer instead of asking again.
+ */
+export function promptSecret(ssh: string, message: string): Promise<SecretAnswer> {
+  const pending = pendingSecrets.get(ssh);
+  if (pending) return pending;
+  const prompt = new Promise<SecretAnswer>((resolve) => {
+    let settled = false;
+    const entry: SecretPrompt = {
+      ssh,
+      message,
+      resolve: (answer) => {
+        if (settled) return;
+        settled = true;
+        pendingSecrets.delete(ssh);
+        if (useDeployment.getState().secret === entry) showNextSecretPrompt();
+        resolve(answer);
       },
-    });
+    };
+    if (useDeployment.getState().secret) {
+      secretQueue.push(entry);
+    } else {
+      useDeployment.setState({ secret: entry });
+    }
   });
+  pendingSecrets.set(ssh, prompt);
+  return prompt;
 }

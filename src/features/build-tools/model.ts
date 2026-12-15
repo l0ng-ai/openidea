@@ -90,7 +90,10 @@ export interface GradleRunOptions {
 // ---------------------------------------------------------------------------
 // Maven tree
 
-const projectKey = (p: MavenProject) => `mvn:${p.pom}`;
+/** A module can also be linked as its own workspace member with the same absolute POM. */
+export function mavenProjectKey(project: MavenProject): string {
+  return `mvn:${project.projectRoot ? JSON.stringify([project.projectRoot, project.pom]) : project.pom}`;
+}
 
 export function dependencyLabel(d: MavenDependency): string {
   const parts = [d.groupId, d.artifactId];
@@ -149,7 +152,8 @@ export function mavenRoots(model: MavenModel): BuildNode[] {
   const out: BuildNode[] = [];
   for (const projectRoot of new Set(model.profiles.map((p) => p.projectRoot)))
     out.push({ kind: "profiles", key: `mvn:profiles${projectRoot ?? ""}`, projectRoot });
-  for (const p of model.projects) if (!p.aggregated) out.push({ kind: "mavenProject", key: projectKey(p), project: p });
+  for (const p of model.projects)
+    if (!p.aggregated) out.push({ kind: "mavenProject", key: mavenProjectKey(p), project: p });
   return out;
 }
 
@@ -211,7 +215,7 @@ export function mavenChildren(
         .map((profile) => ({ kind: "profile", key: `mvn:profile:${profileKey(profile)}`, profile }));
     case "mavenProject": {
       const p = node.project;
-      const k = projectKey(p);
+      const k = node.key;
       const out: BuildNode[] = [
         { kind: "lifecycle", key: `${k}:lifecycle`, project: p },
         { kind: "plugins", key: `${k}:plugins`, project: p },
@@ -221,8 +225,8 @@ export function mavenChildren(
       const runs = mavenRunConfigs(p, configs);
       if (runs.length) out.push({ kind: "runConfigs", key: `${k}:runs`, configs: runs });
       for (const pom of p.modules) {
-        const m = model.projects.find((x) => x.pom === pom);
-        if (m) out.push({ kind: "mavenProject", key: projectKey(m), project: m });
+        const m = model.projects.find((x) => x.pom === pom && x.projectRoot === p.projectRoot);
+        if (m) out.push({ kind: "mavenProject", key: mavenProjectKey(m), project: m });
       }
       return out;
     }
@@ -274,9 +278,20 @@ function dependencyNodes(parent: string, deps: readonly MavenDependency[]): Buil
 // ---------------------------------------------------------------------------
 // Gradle tree
 
-export function gradleTaskGroups(project: GradleProject): Array<{ group: string; tasks: GradleTask[] }> {
+export function gradleTaskGroups(
+  project: GradleProject,
+  build?: GradleModel,
+): Array<{ group: string; tasks: GradleTask[] }> {
+  // A bare task name runs across the main build's projects. Included builds require a qualified path.
+  const all =
+    build && project.path === ":"
+      ? [project, ...build.projects.filter((p) => p.path !== ":" && !p.build)].flatMap((p) => p.tasks)
+      : project.tasks;
+  const seen = new Set<string>();
   const groups = new Map<string, GradleTask[]>();
-  for (const t of project.tasks) {
+  for (const t of all) {
+    if (seen.has(t.name)) continue;
+    seen.add(t.name);
     const g = t.group || "other";
     groups.set(g, [...(groups.get(g) ?? []), t]);
   }
@@ -338,7 +353,7 @@ export function gradleChildren(
       return out;
     }
     case "tasks":
-      return gradleTaskGroups(node.project).map(({ group, tasks }) => ({
+      return gradleTaskGroups(node.project, node.build).map(({ group, tasks }) => ({
         kind: "taskGroup",
         key: `${node.key}:${group}`,
         build: node.build,
@@ -408,14 +423,14 @@ export function nodeIcon(node: BuildNode): string {
     case "profile":
       return "maven-profiles";
     case "mavenProject":
-      return node.project.aggregated ? "maven-module" : "maven-project";
+      // Every Maven module shows the Maven logo, including aggregated submodules.
+      return "maven-project";
     case "lifecycle":
     case "plugins":
-    case "runConfigs":
     case "tasks":
       return "folder";
-    case "phase":
-      return "maven-goal";
+    case "runConfigs":
+      return node.configs[0]?.kind === "maven" ? "build-task" : "folder";
     case "plugin":
       return "maven-plugin";
     case "goal":
@@ -424,12 +439,13 @@ export function nodeIcon(node: BuildNode): string {
       return "folder-library";
     case "dependency":
       return "library";
-    case "runConfig":
-      return node.config.kind === "gradle" ? "build-task" : "maven-goal";
     case "gradleProject":
       return "file-gradle";
     case "taskGroup":
       return "build-task-group";
+    case "runConfig":
+      return node.config.kind === "maven" ? "file-maven" : "build-task";
+    case "phase":
     case "task":
       return "build-task";
   }
@@ -629,6 +645,9 @@ export function gradleTaskConfig(
   // Typed task names are project-path prefixed above, so the typed line is the one to inspect.
   if (options.skipTests && gradleHasTestTask([model]) && !excludesTest(tasks)) args.push("-x", "test");
   const names = tasks.filter((t) => !t.startsWith("-"));
+  const android = model.projects.some((p) => p.android);
+  const isTest = (t: string) =>
+    /(^|:)(test|check|build|integrationTest)$/.test(t) || (android && /(^|:)test\w+UnitTest$/.test(t));
   return {
     id: `gradle:task:${JSON.stringify([model.dir, project.path])}:${tasks.join(" ")}`,
     name: `${project.name} [${names.join(",")}]`,
@@ -639,7 +658,7 @@ export function gradleTaskConfig(
     // As for Maven: the Gradle JVM / `JAVA_HOME` is derived from Settings at launch, not frozen here.
     env: {},
     detected: false,
-    isTest: !options.skipTests && names.some((t) => /(^|:)(test|check|build|integrationTest)$/.test(t)),
+    isTest: !options.skipTests && names.some(isTest),
     debugAdapter: null,
   };
 }

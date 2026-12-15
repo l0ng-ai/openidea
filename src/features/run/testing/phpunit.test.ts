@@ -13,6 +13,24 @@ const run = (lines: string[]): TestEvent[] => {
 const SUITE = "App\\Tests\\CalcTest";
 
 describe("phpunitParser", () => {
+  it("keeps a large Pest comparison failure when the test finishes", () => {
+    const parser = phpunitParser();
+    const results: TestEvent[] = [];
+    const stdout = new TeamcityOutput((line) => {
+      for (const event of parser.feed(line)) if (event.type === "result") results.push(event);
+    });
+    const name = "it lists every parcel of a large shipment";
+    const actual = "x".repeat(10 * 1024 * 1024);
+    stdout.feed(`##teamcity[testStarted name='${name}']\r\n`);
+    stdout.feed(`##teamcity[testFailed name='${name}' type='comparisonFailure' actual='${actual}|`);
+    expect(stdout.feed("n' expected='empty']\r\n")).toEqual([]);
+    stdout.feed(`##teamcity[testFinished name='${name}']`);
+    stdout.end();
+    expect(results).toEqual([
+      { type: "result", path: [name], status: "failed", comparison: { actual: actual + "\n", expected: "empty" } },
+    ]);
+  });
+
   it("reports passed, failed and skipped tests with locations", () => {
     const events = run([
       "PHPUnit 11.0.0 by Sebastian Bergmann and contributors.",
@@ -45,6 +63,53 @@ describe("phpunitParser", () => {
     expect(events.filter((e) => e.type === "result" && e.path.join() === sub.join())).toHaveLength(1);
   });
 
+  it.each([
+    ["/workspace/Shipping App/tests/OrderTest.php:24|n", "/workspace/Shipping App/tests/OrderTest.php"],
+    [" C:\\Shipping App\\tests\\OrderTest.php:24|r|n", "C:\\Shipping App\\tests\\OrderTest.php"],
+    ["at tests/Shipping Rates/OrderTest.php:24", "tests/Shipping Rates/OrderTest.php"],
+    ["tests/Shipping Rates/OrderTest.php:24", "tests/Shipping Rates/OrderTest.php"],
+  ])("keeps the complete failure path in %s", (details, file) => {
+    const events = run([
+      "##teamcity[testStarted name='testRates']",
+      `##teamcity[testFailed name='testRates' details='${details}']`,
+    ]);
+    expect(events).toContainEqual({
+      type: "location",
+      path: ["testRates"],
+      location: { path: file, line: 24, resolve: "path" },
+    });
+  });
+
+  it.each([
+    "at vendor/pestphp/Assert.php:10",
+    "C:\\app\\vendor\\Shipping Rates\\Assert.php:10",
+    "Could not load tests/OrderTest.php:10",
+    "I/O error while including /app/tests/OrderTest.php:10",
+    "Shipping Rates/OrderTest.php:10",
+  ])("falls back to the test hint when details contain only %s", (details) => {
+    const events = run([
+      "##teamcity[testStarted name='rates' locationHint='pest_qn://tests/Shipping Rates/OrderTest.php::rates']",
+      `##teamcity[testFailed name='rates' details='${details}']`,
+    ]);
+    expect(events).toContainEqual({
+      type: "location",
+      path: ["rates"],
+      location: { path: "tests/Shipping Rates/OrderTest.php", resolve: "path" },
+    });
+  });
+
+  it("locates an ignored Pest test after a vendor frame when the first directory contains spaces", () => {
+    const events = run([
+      "##teamcity[testStarted name='rates']",
+      "##teamcity[testIgnored name='rates' details='at vendor/Shipping Rates/Assert.php:10|r|nat Shipping Rates/OrderTest.php:24']",
+    ]);
+    expect(events).toContainEqual({
+      type: "location",
+      path: ["rates"],
+      location: { path: "Shipping Rates/OrderTest.php", line: 24, resolve: "path" },
+    });
+  });
+
   it("nests data sets under their method", () => {
     const events = run([
       `##teamcity[testSuiteStarted name='${SUITE}']`,
@@ -75,6 +140,122 @@ describe("phpunitParser", () => {
       type: "start",
       path: ["Unit", "Tests\\Unit\\MathTest", "it doubles", 'it doubles with data set "(1)"'],
     });
+  });
+
+  it("carries the expected and actual values of a comparison failure and prints them under the message", () => {
+    const quote = "Tests\\Shipping\\QuoteTest";
+    const events = run([
+      `##teamcity[testSuiteStarted name='${quote}' locationHint='php_qn:///app/tests/Shipping/QuoteTest.php::\\${quote}' flowId='4127']`,
+      "##teamcity[testStarted name='testCarrierLabel' flowId='4127']",
+      "##teamcity[testFailed name='testCarrierLabel' message='Failed asserting that two strings are identical.' details='/app/tests/Shipping/QuoteTest.php:13|n' duration='1' type='comparisonFailure' actual='|'ground |'fee|'|nline two |[y|] ||pipe|||'' expected='|'ground |'rate|'|nline two |[x|] ||pipe|||'' flowId='4127']",
+      "##teamcity[testFinished name='testCarrierLabel' duration='1' flowId='4127']",
+      "##teamcity[testStarted name='testBreakdown' flowId='4127']",
+      "##teamcity[testFailed name='testBreakdown' message='Failed asserting that two arrays are identical.' details='/app/tests/Shipping/QuoteTest.php:18|n' duration='1' type='comparisonFailure' actual='Array &0 |[|n    |'route|' => |'air|',|n    |'grams|' => 4700,|n|]' expected='Array &0 |[|n    |'route|' => |'air|',|n    |'grams|' => 4800,|n|]' flowId='4127']",
+      "##teamcity[testFinished name='testBreakdown' duration='1' flowId='4127']",
+      "##teamcity[testStarted name='testTotal' flowId='4127']",
+      "##teamcity[testFailed name='testTotal' message='Failed asserting that 4700 is identical to 4800.' details='/app/tests/Shipping/QuoteTest.php:34|n' duration='0' flowId='4127']",
+      "##teamcity[testFinished name='testTotal' duration='1' flowId='4127']",
+      "##teamcity[testStarted name='testCarrierOffline' flowId='4127']",
+      "##teamcity[testFailed name='testCarrierOffline' message='RuntimeException: carrier offline' details='/app/tests/Shipping/QuoteTest.php:44|n' duration='0' flowId='4127']",
+      "##teamcity[testFinished name='testCarrierOffline' duration='0' flowId='4127']",
+      `##teamcity[testSuiteFinished name='${quote}' flowId='4127']`,
+      "There were 2 failures:",
+      "1) Tests\\Shipping\\QuoteTest::testCarrierLabel",
+      "Failed asserting that two strings are identical.",
+      "--- Expected",
+      "+++ Actual",
+      "@@ @@",
+      "-'ground 'rate'",
+      "+'ground 'fee'",
+    ]);
+    const label = [quote, "testCarrierLabel"];
+    const output = (path: string[]) =>
+      events.flatMap((e) => (e.type === "output" && e.path.join() === path.join() ? [e.line] : []));
+    expect(events).toContainEqual({
+      type: "result",
+      path: label,
+      status: "failed",
+      comparison: { expected: "'ground 'rate'\nline two [x] |pipe|'", actual: "'ground 'fee'\nline two [y] |pipe|'" },
+    });
+    expect(output(label)).toEqual([
+      "Failed asserting that two strings are identical.",
+      "Expected: 'ground 'rate'",
+      "line two [x] |pipe|'",
+      "Actual: 'ground 'fee'",
+      "line two [y] |pipe|'",
+      "/app/tests/Shipping/QuoteTest.php:13",
+      "",
+    ]);
+    expect(events).toContainEqual({
+      type: "result",
+      path: [quote, "testBreakdown"],
+      status: "failed",
+      comparison: {
+        expected: "Array &0 [\n    'route' => 'air',\n    'grams' => 4800,\n]",
+        actual: "Array &0 [\n    'route' => 'air',\n    'grams' => 4700,\n]",
+      },
+    });
+    // Without both values there is nothing to compare: the failure stays as reported.
+    for (const name of ["testTotal", "testCarrierOffline"]) {
+      expect(events).toContainEqual({ type: "result", path: [quote, name], status: "failed" });
+      expect(output([quote, name]).some((l) => l.startsWith("Expected: "))).toBe(false);
+    }
+    expect(output([quote, "testTotal"])[0]).toBe("Failed asserting that 4700 is identical to 4800.");
+  });
+
+  it("reads Pest's comparison failures, the subject of expect() being the actual value", () => {
+    const events = run([
+      "##teamcity[testSuiteStarted name='Tests\\Shipping\\QuoteTest' locationHint='pest_qn://tests/Shipping/QuoteTest.php' flowId='4127']",
+      "##teamcity[testStarted name='it labels the carrier' locationHint='pest_qn://tests/Shipping/QuoteTest.php::it labels the carrier' flowId='4127']",
+      "##teamcity[testFailed name='it labels the carrier' message='Failed asserting that two strings are identical.' details='at tests/Shipping/QuoteTest.php:6' type='comparisonFailure' actual='|'ground |'rate|'|nline two|'' expected='|'ground |'fee|'|nline two|'' flowId='4127']",
+      "##teamcity[testFinished name='it labels the carrier' duration='2' flowId='4127']",
+      "##teamcity[testStarted name='it breaks down the quote' locationHint='pest_qn://tests/Shipping/QuoteTest.php::it breaks down the quote' flowId='4127']",
+      "##teamcity[testFailed name='it breaks down the quote' message='Failed asserting that two arrays are equal.' details='at tests/Shipping/QuoteTest.php:10' type='comparisonFailure' actual='Array (|n    |'route|' => |'air|'|n    |'grams|' => 4700|n)' expected='Array (|n    |'route|' => |'air|'|n    |'grams|' => 4800|n)' flowId='4127']",
+      "##teamcity[testFinished name='it breaks down the quote' duration='1' flowId='4127']",
+    ]);
+    const label = ["Tests\\Shipping\\QuoteTest", "it labels the carrier"];
+    expect(events).toContainEqual({
+      type: "result",
+      path: label,
+      status: "failed",
+      comparison: { expected: "'ground 'fee'\nline two'", actual: "'ground 'rate'\nline two'" },
+    });
+    expect(events.flatMap((e) => (e.type === "output" && e.path.join() === label.join() ? [e.line] : []))).toEqual([
+      "Failed asserting that two strings are identical.",
+      "Expected: 'ground 'fee'",
+      "line two'",
+      "Actual: 'ground 'rate'",
+      "line two'",
+      "at tests/Shipping/QuoteTest.php:6",
+    ]);
+    expect(events).toContainEqual({
+      type: "result",
+      path: ["Tests\\Shipping\\QuoteTest", "it breaks down the quote"],
+      status: "failed",
+      comparison: {
+        expected: "Array (\n    'route' => 'air'\n    'grams' => 4800\n)",
+        actual: "Array (\n    'route' => 'air'\n    'grams' => 4700\n)",
+      },
+    });
+  });
+
+  it("prints and carries values only for a failure that reports both", () => {
+    const events = run([
+      "##teamcity[testSuiteStarted name='QuoteTest']",
+      "##teamcity[testStarted name='testRate']",
+      "##teamcity[testFailed name='testRate' message='Rate mismatch.' details='/app/tests/QuoteTest.php:13|n' expected='|'air|'']",
+      "##teamcity[testStarted name='testFee']",
+      "##teamcity[testFailed name='testFee' message='Fee mismatch.' details='/app/tests/QuoteTest.php:21|n' actual='|'sea|'']",
+      "##teamcity[testStarted name='testCustoms']",
+      "##teamcity[testIgnored name='testCustoms' message='not yet' expected='|'air|'' actual='|'sea|'']",
+    ]);
+    const output = (name: string) => events.flatMap((e) => (e.type === "output" && e.path[1] === name ? [e.line] : []));
+    expect(output("testRate")).toEqual(["Rate mismatch.", "/app/tests/QuoteTest.php:13", ""]);
+    expect(output("testFee")).toEqual(["Fee mismatch.", "/app/tests/QuoteTest.php:21", ""]);
+    expect(output("testCustoms")).toEqual(["not yet"]);
+    expect(events).toContainEqual({ type: "result", path: ["QuoteTest", "testRate"], status: "failed" });
+    expect(events).toContainEqual({ type: "result", path: ["QuoteTest", "testFee"], status: "failed" });
+    expect(events).toContainEqual({ type: "result", path: ["QuoteTest", "testCustoms"], status: "skipped" });
   });
 
   it("unescapes TeamCity values", () => {
@@ -194,6 +375,26 @@ describe("command lines", () => {
       "/x/",
       "a.php",
     ]);
+  });
+
+  it("keeps coverage options when selecting a file or a single test", () => {
+    for (const options of [
+      ["--coverage-filter", "src"],
+      ["--coverage-filter=src"],
+      ["--coverage-cobertura", "my report.xml"],
+    ]) {
+      const args = ["vendor/bin/pest", ...options, "tests"];
+      const target = "tests/DutyTest.php";
+      expect(phpunitArgs(args, { target })).toEqual(["vendor/bin/pest", ...options, target]);
+      expect(withTeamcity(phpunitArgs(args, { target, filter: "/duty/" }))).toEqual([
+        "vendor/bin/pest",
+        "--teamcity",
+        ...options,
+        "--filter",
+        "/duty/",
+        target,
+      ]);
+    }
   });
 
   it("filters by class and method", () => {

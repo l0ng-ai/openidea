@@ -51,12 +51,36 @@ describe("diff options", () => {
       syncScroll: false,
       alignChanges: false,
       softWrap: true,
+      imageMode: "sideBySide",
     });
     expect(parseDiffOptions({ ignore: "bogus", highlight: 3, collapse: "x", softWrap: "yes" })).toEqual(
       DEFAULT_DIFF_OPTIONS,
     );
     // Options saved before soft wraps existed follow the editor's setting.
     expect(parseDiffOptions({ mode: "unified" }).softWrap).toBeNull();
+  });
+
+  it.each(["sideBySide", "swipe", "onion", "difference"] as const)(
+    "round-trips the image diff mode %s",
+    (imageMode) => {
+      const options = { ...DEFAULT_DIFF_OPTIONS, imageMode };
+      expect(parseDiffOptions(JSON.parse(JSON.stringify(options)))).toEqual(options);
+    },
+  );
+
+  it("falls back to Side by side for an unknown image diff mode", () => {
+    expect(parseDiffOptions({ imageMode: "flicker" }).imageMode).toBe("sideBySide");
+    expect(parseDiffOptions({ imageMode: 3 }).imageMode).toBe("sideBySide");
+  });
+
+  it("opens a saved Highlight changed pixels in Difference", () => {
+    expect(parseDiffOptions({ imageHighlight: true }).imageMode).toBe("difference");
+    expect(parseDiffOptions({ imageHighlight: false }).imageMode).toBe("sideBySide");
+    expect(parseDiffOptions({ imageHighlight: "yes" }).imageMode).toBe("sideBySide");
+  });
+
+  it("prefers a saved mode over the older highlight flag", () => {
+    expect(parseDiffOptions({ imageHighlight: true, imageMode: "swipe" }).imageMode).toBe("swipe");
   });
 
   it.each([true, false, null])("round-trips the soft-wrap override %s", (softWrap) => {
@@ -580,11 +604,14 @@ describe("compare entry points", () => {
     expect(sideFile(data.left, data.path)).toBe("/p/a.ts");
     expect(sideFile(data.right, data.path)).toBe("/p/b.ts");
     expect(diffTitle(data)).toBe("a.ts ↔ b.ts");
+    const swapped = { ...data, left: data.right, right: data.left };
+    expect(diffTitle(swapped)).toBe("b.ts ↔ a.ts");
+    expect(diffTitle({ ...swapped, title: "Custom" })).toBe("Custom");
   });
 
   it("Compare with Clipboard: the file, or the selection", () => {
     const whole = clipboardDiffData("/p/a.ts", "clip", null);
-    expect(whole.left).toEqual({ type: "text", text: "clip", label: "From Clipboard" });
+    expect(whole.left).toEqual({ type: "text", text: "clip", label: "From Clipboard", editable: true });
     expect(sideFile(whole.right, whole.path)).toBe("/p/a.ts");
     expect(whole.right).toMatchObject({ label: "a.ts", labelDetail: "/p" });
     const sel = clipboardDiffData("/p/a.ts", "clip", "sel");

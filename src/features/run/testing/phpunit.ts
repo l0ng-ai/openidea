@@ -3,6 +3,7 @@
  * suite and test event, with the exact `Class::method` names and failure details. Tests are reported as
  * `[...suites, test]`: the configured suite (`Unit`), the class, then the method (with its data set).
  */
+import { comparisonLines } from "./comparison";
 import { serviceMessage } from "./teamcity";
 import type { TestEvent, TestOutputParser } from "./types";
 
@@ -15,8 +16,11 @@ function hintFile(hint: string | undefined): string | null {
 /** First stack frame inside the project (not `vendor/`): `/app/tests/FooTest.php:12`. */
 function failureLocation(details: string): { path: string; line: number } | null {
   for (const line of details.split("\n")) {
-    const m = /(?:^|\s)((?:[A-Za-z]:)?[^\s:]+\.php):(\d+)\s*$/.exec(line.trim());
-    if (m && !/[/\\]vendor[/\\]/.test(m[1]!)) return { path: m[1]!, line: Number(m[2]) };
+    const frame = line.trim();
+    // Pest's "at " permits spaces even in the first directory. Exclude prose before a path.
+    if (!frame.startsWith("at ") && (/^[^/\\\s]+\s/.test(frame) || /\s[/\\]/.test(frame))) continue;
+    const m = /^(?:at )?((?:[A-Za-z]:)?[^:]+\.php):(\d+)$/.exec(frame);
+    if (m && !/(?:^|[/\\])vendor[/\\]/.test(m[1]!)) return { path: m[1]!, line: Number(m[2]) };
   }
   return null;
 }
@@ -58,7 +62,13 @@ export function phpunitParser(): TestOutputParser {
           const test = open.get(name);
           if (!test) break;
           const details = a.details ?? "";
-          const text = [a.message, details].filter(Boolean).join("\n");
+          // `type='comparisonFailure'`: IDEA offers the diff when both values are there.
+          const comparison =
+            kind === "testFailed" && a.expected !== undefined && a.actual !== undefined
+              ? { expected: a.expected, actual: a.actual }
+              : undefined;
+          const values = comparison ? comparisonLines(comparison.expected, comparison.actual).join("\n") : "";
+          const text = [a.message, values, details].filter(Boolean).join("\n");
           for (const l of text.split("\n")) events.push({ type: "output", path: test.path, line: l });
           const at = failureLocation(details) ?? (test.file ? { path: test.file, line: undefined } : null);
           if (at) {
@@ -68,7 +78,12 @@ export function phpunitParser(): TestOutputParser {
               location: { path: at.path, ...(at.line ? { line: at.line } : {}), resolve: "path" },
             });
           }
-          events.push({ type: "result", path: test.path, status: kind === "testIgnored" ? "skipped" : "failed" });
+          events.push({
+            type: "result",
+            path: test.path,
+            status: kind === "testIgnored" ? "skipped" : "failed",
+            ...(comparison ? { comparison } : {}),
+          });
           test.done = true;
           break;
         }
@@ -95,18 +110,56 @@ export function phpunitParser(): TestOutputParser {
 
 // ----------------------------------------------------------------- command lines
 
-/** Options that take a value in a separate argument. */
+/** PHPUnit 13.4 options with required values. Keep in sync with PHPUNIT_VALUE_OPTIONS in mcp/run/targets.rs. */
 const VALUE_OPTIONS = new Set([
   "-c",
-  "--configuration",
+  "-d",
+  "--atleast-version",
   "--bootstrap",
-  "--filter",
-  "--testsuite",
-  "--group",
-  "--exclude-group",
-  "--covers",
-  "--uses",
   "--cache-directory",
+  "--columns",
+  "--configuration",
+  "--coverage-clover",
+  "--coverage-cobertura",
+  "--coverage-crap4j",
+  "--coverage-filter",
+  "--coverage-html",
+  "--coverage-jsonl",
+  "--coverage-openclover",
+  "--coverage-php",
+  "--coverage-xml",
+  "--covers",
+  "--default-time-limit",
+  "--diff-context",
+  "--exclude-filter",
+  "--exclude-group",
+  "--exclude-testsuite",
+  "--extension",
+  "--filter",
+  "--generate-baseline",
+  "--group",
+  "--include-path",
+  "--list-tests-xml",
+  "--log-events-text",
+  "--log-events-verbose-text",
+  "--log-junit",
+  "--log-otr",
+  "--log-teamcity",
+  "--order-by",
+  "--random-order-seed",
+  "--repeat",
+  "--requires-php-extension",
+  "--retry",
+  "--run-test-id",
+  "--test-files-file",
+  "--test-id-filter-file",
+  "--test-suffix",
+  "--testdox-html",
+  "--testdox-text",
+  "--testsuite",
+  "--timeout",
+  "--use-baseline",
+  "--uses",
 ]);
 
 /** Number of leading runner arguments (`vendor/bin/phpunit` under `php`); PHPUnit's own options follow. */
@@ -162,7 +215,7 @@ const isTestName = (name: string, parent: string) =>
  * `--filter` pattern selecting the tests at `paths` (`[suite, class, method]`, a data set under its method).
  * PHPUnit matches `Class::method with data set …`; a class or suite node selects by its name.
  */
-export function phpunitFilter(paths: readonly (readonly string[])[]): string {
+export function phpunitFilter(paths: readonly (readonly string[])[], kind?: "test" | "suite" | "leaf"): string {
   const parts = new Set<string>();
   for (const path of paths) {
     const last = path[path.length - 1] ?? "";
@@ -170,7 +223,9 @@ export function phpunitFilter(paths: readonly (readonly string[])[]): string {
     const method = last.replace(/ with data set .*$/, "");
     // A data set sits under a node named after its method (the data-provider suite).
     const cls = path[path.length - (dataSet ? 3 : 2)];
-    if (cls && isTestName(method, cls))
+    // A setUpBeforeClass failure appears as a leaf named after its class.
+    const ambiguous = kind === undefined || (kind === "leaf" && !dataSet && method === cls);
+    if (cls && (ambiguous ? isTestName(method, cls) : kind !== "suite"))
       parts.add(`${escapePattern(cls)}::${escapePattern(method)}( with data set .*)?`);
     else parts.add(`${escapePattern(last)}::.*`);
   }

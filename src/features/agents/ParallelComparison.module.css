@@ -236,7 +236,13 @@
   color: var(--vcs-deleted, var(--danger));
 }
 
+/* The tile's Stream sits outside a `.session`, so it needs the session's layout variables. */
 .tileBody {
+  --session-content-width: 100%;
+  --session-card-width: 96%;
+  --agent-fs-ui: calc(var(--fs-ui) + var(--agent-font-zoom, 0px));
+  --agent-fs-small: calc(var(--fs-small) + var(--agent-font-zoom, 0px));
+  --agent-fs-code: calc(var(--fs-code) + var(--agent-font-zoom, 0px));
   flex: 1;
   min-height: 0;
   display: flex;

@@ -4,7 +4,7 @@
  * IDEA's Configurable `isModified` / `apply` / `reset` cycle.
  */
 import { create } from "zustand";
-import { overrideActions } from "@/platform/actions";
+import { executeAction, overrideActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { call, commands, isTauri, type Settings } from "@/platform/ipc";
 import { loadSettings, useProject } from "@/platform/project";
@@ -573,6 +573,8 @@ export async function applySettings(deps: PersistDeps = defaultDeps()): Promise<
   const { written } = result;
   let { error } = result;
   const done = new Set(written);
+  // 切换渠道后立即按新渠道检查更新，省去手动点「立即检查」
+  if (done.has(stageKey("global", "general.updateChannel"))) void executeAction("app.checkForUpdates");
   const base = validateSettings(useProject.getState().settings);
   useSettingsDialog.setState((st) => ({
     base,

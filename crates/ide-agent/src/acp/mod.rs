@@ -288,7 +288,14 @@ impl Dialect {
     /// Settles the running prompt of `session` on a v2 `state_update`.
     fn on_state(&self, session: &str, update: &Value) {
         let mut turns = self.turns.lock();
-        let Some(turn) = turns.get_mut(session) else { return };
+        let Some(turn) = turns.get_mut(session) else {
+            // The agent can start a turn of its own after our prompt has settled.
+            drop(turns);
+            if let Some(state @ ("running" | "idle")) = update["state"].as_str() {
+                self.deliver(session, json!({"sessionUpdate": crate::SESSION_STATE_UPDATE, "state": state}));
+            }
+            return;
+        };
         let stop = update.get("stopReason").and_then(Value::as_str);
         match update.get("state").and_then(Value::as_str) {
             Some("idle") if turn.started || stop.is_some() => {}

@@ -21,6 +21,9 @@ pub struct FocusedEditor {
     /// Zero-based lines and UTF-16 columns, end exclusive.
     pub selection: Range,
     pub selected_text: String,
+    /// Only get_current_file treats the last text tab as current while an agent tab is active.
+    #[serde(default)]
+    pub agent_fallback: bool,
 }
 
 #[derive(Default)]
@@ -28,7 +31,6 @@ pub struct Reports(RwLock<State>);
 #[derive(Default)]
 struct State {
     windows: HashMap<String, Window>,
-    focused: Option<String>,
     /// Windows in the order they were last focused, the most recent last.
     focus_order: Vec<String>,
     remote: HashMap<String, PathBuf>,
@@ -37,7 +39,7 @@ struct State {
 #[derive(Default)]
 struct Window {
     editors: Vec<PathBuf>,
-    focused: Option<FocusedEditor>,
+    current: Option<FocusedEditor>,
     problems: BTreeMap<PathBuf, Vec<Diagnostic>>,
 }
 impl Reports {
@@ -46,9 +48,8 @@ impl Reports {
     }
     pub fn set_focused_editor(&self, window: &str, editor: Option<FocusedEditor>, focused: bool) {
         let mut state = self.0.write();
-        state.windows.entry(window.into()).or_default().focused = editor;
+        state.windows.entry(window.into()).or_default().current = editor;
         if focused {
-            state.focused = Some(window.into());
             state.focus_order.retain(|w| w != window);
             state.focus_order.push(window.into());
         }
@@ -80,9 +81,6 @@ impl Reports {
         state.remote.remove(window);
         state.libraries.remove(window);
         state.focus_order.retain(|w| w != window);
-        if state.focused.as_deref() == Some(window) {
-            state.focused = None;
-        }
     }
     pub fn set_remote(&self, window: &str, root: PathBuf) {
         self.0.write().remote.insert(window.into(), root);
@@ -100,9 +98,6 @@ impl Reports {
     pub(super) fn remote_roots(&self) -> Vec<PathBuf> {
         self.0.read().remote.values().cloned().collect()
     }
-    pub(super) fn focused_window(&self) -> Option<String> {
-        self.0.read().focused.clone()
-    }
     pub(crate) fn editors(&self, windows: &[String]) -> Vec<PathBuf> {
         let state = self.0.read();
         let mut paths = Vec::new();
@@ -116,7 +111,10 @@ impl Reports {
         paths
     }
     pub(crate) fn focused(&self, window: &str) -> Option<FocusedEditor> {
-        self.0.read().windows.get(window).and_then(|w| w.focused.clone())
+        self.current(window).filter(|e| !e.agent_fallback)
+    }
+    pub(super) fn current(&self, window: &str) -> Option<FocusedEditor> {
+        self.0.read().windows.get(window).and_then(|w| w.current.clone())
     }
     pub(crate) fn problems(&self, windows: &[String]) -> Vec<FileProblems> {
         let state = self.0.read();

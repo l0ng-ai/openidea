@@ -374,7 +374,7 @@ impl Smoke {
         let (_, target) = self.locate(to).await;
         let want = self.path(to.file);
         self.retry("go to definition", self.warm_up, || async {
-            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition).await;
+            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition, Some(true)).await;
             match &found {
                 Ok(locs) if locs.iter().any(|l| *l.path == *want && l.range.start.line == target.line) => Ok(()),
                 _ => Err(found),
@@ -805,7 +805,7 @@ impl Smoke {
     async fn library_definition(&self, from: At) {
         let (doc, pos) = self.locate(from).await;
         self.retry("go to a library's definition", self.warm_up, || async {
-            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition).await;
+            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition, Some(true)).await;
             match &found {
                 Ok(locs) if !locs.is_empty() && locs.iter().all(|l| !l.path.starts_with(&self.root)) => Ok(()),
                 _ => Err(found.map(|l| l.into_iter().map(|l| l.path).collect::<Vec<_>>())),
@@ -920,8 +920,10 @@ async fn multimodule(language: &'static str, m: Modules, test: &'static str) {
     smoke.library_definition(m.library).await;
     let (symbol, to, files) = m.rename;
     smoke.rename(symbol, to, files).await;
-    ops::doc::doc_save_all(&smoke.host, WINDOW)
-        .await
+    smoke
+        .host
+        .project(WINDOW)
+        .and_then(|project| project.documents.save_all())
         .unwrap_or_else(|e| smoke.fail("rename", format_args!("saving: {e}")));
     for file in files {
         let on_disk = std::fs::read_to_string(smoke.path(file)).unwrap();
@@ -1490,6 +1492,36 @@ const KOTLIN: Checks = Checks {
 #[ignore = "language smoke: needs kotlin-lsp, a JDK and Gradle"]
 async fn kotlin() {
     smoke("kotlin", KOTLIN).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs fwcd kotlin-language-server, Android SDK 36, Gradle and JDKs 17 and 21"]
+async fn kotlin_android_classpath() {
+    const TEST: &str = "app/src/androidTest/kotlin/com/example/notes/MainActivityTest.kt";
+    const MAIN: &str = "app/src/main/kotlin/com/example/notes/Probe.kt";
+    let smoke = Smoke::open(
+        "kotlin",
+        "android-app",
+        &[
+            (".openidea/settings.toml", "[languageServers.kotlin-lsp]\nenabled = false\n"),
+            (MAIN, "package com.example.notes\nimport org.junit.Test\n"),
+        ],
+        Duration::from_secs(120),
+    )
+    .await
+    .named("kotlin_android_classpath");
+
+    // Wait for a real error to prove the service is reporting diagnostics.
+    let (doc, original) = smoke.doc(TEST).await;
+    let at = utf16_len(&original[..original.find("assertTrue(").unwrap()]);
+    smoke.replace(doc, at, at + utf16_len("assertTrue"), "assertTypo").await;
+    smoke.diagnostic(TEST, "assertTypo").await;
+    smoke.restore(doc, &original).await;
+    smoke.diagnostic_gone(TEST, "").await;
+
+    smoke.doc(MAIN).await;
+    smoke.diagnostic(MAIN, "Unresolved reference: junit").await;
 }
 
 const PHP: Checks = Checks {

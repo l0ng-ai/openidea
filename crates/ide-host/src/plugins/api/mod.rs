@@ -1,6 +1,7 @@
 //! [`HostApi`] for one plugin's code: what its imports reach in the IDE.
 //! Capabilities were checked by the runtime before any of this runs.
 
+use super::http_secrets::{ResponseSecrets, percent_encode_form_value};
 use super::{CommitAnswer, CommitRequest, CommitSelection, PluginContextKey, PluginEvent, PluginEventSink};
 use ide_core::ipc_path::to_ipc;
 use ide_core::{CancellationToken, TextEdit};
@@ -99,6 +100,14 @@ pub trait PluginWorkspace: Send + Sync {
     ) -> Result<String, HostError> {
         Err(HostError::Failed("agent task unavailable".into()))
     }
+    /// Latest usage-limit windows reported by `provider` for the configured account (API 1.24).
+    fn agent_usage_limits(
+        &self,
+        _client: Option<&str>,
+        _provider: &str,
+    ) -> Result<Vec<ide_plugin::AgentUsageLimit>, HostError> {
+        Ok(Vec::new())
+    }
 
     /// Roots of the open projects.
     fn projects(&self) -> Vec<PathBuf>;
@@ -182,6 +191,18 @@ pub trait PluginWorkspace: Send + Sync {
     fn artifacts(&self, _root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
         Ok(Vec::new())
     }
+    /// Replaces the Project Structure `plugin` contributes to the project at `root` and applies
+    /// it (API 1.24).
+    fn set_project_structure(
+        &self,
+        _plugin: &str,
+        _root: &Path,
+        _structure: ide_core::settings::ProjectStructureSettings,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("no project is open".into()))
+    }
+    /// Removes the Project Structure `plugin` contributes from every open project.
+    fn clear_project_structure(&self, _plugin: &str) {}
     /// Current index of the project rooted at `root`; never reads disk or calls LSP.
     fn symbols(
         &self,
@@ -201,6 +222,12 @@ pub trait PluginWorkspace: Send + Sync {
     fn apply_edits(&self, path: &Path, version: u64, edits: &[TextEdit], background: bool) -> Result<u64, HostError>;
     /// Code from the project may run (git hooks and config on fetch).
     fn trusted(&self, root: &Path) -> bool;
+    /// Open trusted project roots (excluding LightEdit windows).
+    fn open_project_roots(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// Invalidates any in-flight `run_configs` singleflight scan covering `root`.
+    fn invalidate_run_configs(&self, _root: &Path) {}
     /// Git roots with the same directory mappings as the VCS tool window.
     fn repositories(&self, _root: &Path) -> Result<ide_vcs::Repos, HostError> {
         Err(HostError::NotFound("no open project repositories".into()))
@@ -237,8 +264,10 @@ pub trait PluginWorkspace: Send + Sync {
         serde_json::Map::new()
     }
 }
+/// Largest body after filling a plugin request template.
+const MAX_REQUEST_BODY: usize = 8 << 20;
 /// Largest response body a plugin receives.
-const MAX_RESPONSE: usize = 16 << 20;
+pub(super) const MAX_RESPONSE: usize = 16 << 20;
 /// Largest stdout / stderr kept from a process by default.
 const MAX_OUTPUT: usize = 16 << 20;
 /// Hard ceiling for configurable process output capture.
@@ -300,8 +329,8 @@ impl<'a> GlobNameFilter<'a> {
 /// Most files `find-files` walks before giving up.
 const MAX_WALK: usize = 200_000;
 
-/// Runtime for plugin HTTP requests (actor threads block on it).
-pub(super) fn net_runtime() -> &'static tokio::runtime::Runtime {
+/// Runtime for the host's HTTP requests (actor threads block on it).
+pub(crate) fn net_runtime() -> &'static tokio::runtime::Runtime {
     static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
@@ -322,13 +351,16 @@ impl std::fmt::Display for RedirectDenied {
 }
 impl std::error::Error for RedirectDenied {}
 
-fn network_error(error: reqwest::Error) -> HostError {
+fn network_error(error: reqwest::Error, sensitive: bool) -> HostError {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
     while let Some(e) = source {
         if let Some(denied) = e.downcast_ref::<RedirectDenied>() {
             return HostError::Denied(denied.0.clone());
         }
         source = e.source();
+    }
+    if sensitive {
+        return HostError::Failed("HTTP request using secrets failed".into());
     }
     HostError::Failed(ide_http::client::describe(&error))
 }
@@ -349,20 +381,58 @@ fn redirect_capability(from: &reqwest::Url, to: &reqwest::Url) -> Result<Capabil
     }
 }
 
+const SECRET_PLACEHOLDER_PREFIX: &str = "{{secret:";
+
 /// Replaces `{{secret:<name>}}` in `value` with the plugin's secrets.
 fn fill_secrets(value: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String, HostError> {
-    let mut out = String::with_capacity(value.len());
+    fill_secrets_with(value, None, lookup, |secret| secret.to_owned())
+}
+
+fn fill_secrets_with(
+    value: &str,
+    max_len: Option<usize>,
+    mut lookup: impl FnMut(&str) -> Option<String>,
+    transform: impl Fn(&str) -> String,
+) -> Result<String, HostError> {
+    let mut out = String::with_capacity(value.len().min(max_len.unwrap_or(usize::MAX)));
+    let mut cache: HashMap<String, String> = HashMap::new();
+    let push_bounded = |buf: &mut String, piece: &str| -> Result<(), HostError> {
+        if let Some(limit) = max_len
+            && buf.len().saturating_add(piece.len()) > limit
+        {
+            return Err(HostError::Invalid(format!(
+                "request body larger than {} MiB after secret expansion",
+                limit >> 20
+            )));
+        }
+        buf.push_str(piece);
+        Ok(())
+    };
     let mut rest = value;
-    while let Some(i) = rest.find("{{secret:") {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + "{{secret:".len()..];
+    while let Some(i) = rest.find(SECRET_PLACEHOLDER_PREFIX) {
+        push_bounded(&mut out, &rest[..i])?;
+        let after = &rest[i + SECRET_PLACEHOLDER_PREFIX.len()..];
         let end = after.find("}}").ok_or_else(|| HostError::Invalid("unterminated {{secret:…}}".into()))?;
         let name = &after[..end];
-        let secret = lookup(name).ok_or_else(|| HostError::NotFound(format!("secret {name:?} is not set")))?;
-        out.push_str(&secret);
+        let encoded = if let Some(cached) = cache.get(name) {
+            cached.as_str()
+        } else {
+            let secret = lookup(name).ok_or_else(|| HostError::NotFound(format!("secret {name:?} is not set")))?;
+            if let Some(limit) = max_len
+                && out.len().saturating_add(secret.len()) > limit
+            {
+                return Err(HostError::Invalid(format!(
+                    "request body larger than {} MiB after secret expansion",
+                    limit >> 20
+                )));
+            }
+            let transformed = transform(&secret);
+            cache.entry(name.to_owned()).or_insert(transformed).as_str()
+        };
+        push_bounded(&mut out, encoded)?;
         rest = &after[end + 2..];
     }
-    out.push_str(rest);
+    push_bounded(&mut out, rest)?;
     Ok(out)
 }
 
@@ -769,6 +839,8 @@ pub(super) struct Shared {
     pub(super) session_setting_hosts: Mutex<HashMap<String, BTreeMap<String, String>>>,
     pub(super) next_prompt: AtomicU64,
     pub(super) run_configurations: super::run_detectors::DynamicConfigurations,
+    pub(super) dev_roots: RwLock<HashMap<String, PathBuf>>,
+    run_config_refresh_at: Mutex<HashMap<(String, PathBuf), Instant>>,
     pub(super) run_targets: Mutex<super::run_targets::Targets>,
     pub(super) operations: Mutex<BTreeMap<String, super::execution::Operation>>,
     pub(super) active_plugin_runs: Mutex<BTreeMap<ide_core::RunId, super::execution::ActivePluginRun>>,
@@ -807,6 +879,7 @@ pub(super) struct Shared {
     pub ledger: Arc<Mutex<Ledger>>,
     pub project_pins: ProjectPins,
     pub event_editors: RwLock<HashMap<String, ide_plugin::EditorContext>>,
+    providers: Arc<super::providers::Providers>,
     /// Validated UI declarations (settings schemas, declared views).
     pub ui: Arc<ide_extension::UiStore>,
     /// Extension points plugins declare and what was contributed to them.
@@ -855,9 +928,11 @@ impl Shared {
         pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>,
         ui: Arc<ide_extension::UiStore>,
         ledger: Arc<Mutex<Ledger>>,
+        providers: Arc<super::providers::Providers>,
         registry: Arc<ide_extension::ExtensionRegistry>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            providers,
             ui,
             registry,
             locale: RwLock::new("en".into()),
@@ -886,6 +961,8 @@ impl Shared {
             session_setting_hosts: Mutex::default(),
             next_prompt: AtomicU64::new(1),
             run_configurations: Arc::default(),
+            dev_roots: RwLock::default(),
+            run_config_refresh_at: Mutex::default(),
             run_targets: Mutex::default(),
             operations: Mutex::default(),
             active_plugin_runs: Mutex::default(),
@@ -1137,6 +1214,7 @@ impl Shared {
     pub fn clear_plugin(&self, plugin: &str, subscriptions: bool) {
         self.withdraw_run_targets(Some(plugin), None);
         self.run_configurations.write().retain(|(p, _), _| p != plugin);
+        self.run_config_refresh_at.lock().retain(|(p, _), _| p != plugin);
         self.operations.lock().retain(|_, op| op.plugin != plugin);
         self.content_tabs.lock().retain(|(p, _, _), _| p != plugin);
         self.content_requests.lock().retain(|(p, _, _), _| p != plugin);
@@ -1425,6 +1503,22 @@ impl PluginApi {
         Err(HostError::NotFound(format!("the plugin declares no project view pane {view:?}")))
     }
 
+    /// Reads and sanitizes a package `.svg` path supplied in `web-tab.icon` or `web-tab-patch.icon`.
+    fn resolve_web_tab_icon_svg(&self, icon: Option<&str>) -> Result<Option<String>, HostError> {
+        let Some(icon) = icon.filter(|s| ide_plugin::is_web_tab_svg_path(s)) else {
+            return Ok(None);
+        };
+        let svg =
+            super::icons::read_icon(&self.pkg, Path::new(icon), super::icons::MAX_SVG).map_err(HostError::Invalid)?;
+        if svg.len() > super::icons::MAX_SVG {
+            return Err(HostError::Invalid(format!(
+                "{icon}: sanitized icon larger than {} KiB",
+                super::icons::MAX_SVG >> 10
+            )));
+        }
+        Ok(Some(svg))
+    }
+
     /// The storage directory, after moving a `storage.json` written by an
     /// older version into it.
     fn storage(&self) -> Result<PathBuf, HostError> {
@@ -1457,32 +1551,104 @@ impl PluginApi {
 
     /// `request` with its secrets filled in and a redirect policy that checks
     /// every hop against its grants; the caller sets the timeout.
-    fn http_request(&self, request: HttpRequest) -> Result<reqwest::RequestBuilder, HostError> {
+    fn http_request(
+        &self,
+        request: HttpRequest,
+    ) -> Result<(reqwest::RequestBuilder, Option<Arc<ResponseSecrets>>), HostError> {
+        let wanted = ide_plugin::net_capability(&request.url).map_err(HostError::Invalid)?;
+        if !request.grants.iter().any(|grant| grant.covers(&wanted)) {
+            return Err(HostError::Denied(wanted.to_string()));
+        }
         let secrets = self.shared.secrets.read().clone();
-        let id = self.id().to_owned();
+        let id = self.id();
+        let mut reflected = Vec::new();
         let mut headers = reqwest::header::HeaderMap::new();
+        let mut secret_header_on_redirect = false;
         for (name, value) in &request.headers {
-            let value = fill_secrets(value, |n| secrets.get(&id, n))?;
             let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
                 .map_err(|e| HostError::Invalid(format!("header {name:?}: {e}")))?;
+            let value = fill_secrets_with(
+                value,
+                None,
+                |key| {
+                    let secret = secrets.get(id, key)?;
+                    reflected.push((format!("{{{{secret:{key}}}}}"), secret.clone()));
+                    // Reqwest strips these specific headers when the origin changes.
+                    secret_header_on_redirect |= !matches!(
+                        name.as_str(),
+                        "authorization" | "cookie" | "cookie2" | "proxy-authorization" | "www-authenticate"
+                    );
+                    Some(secret)
+                },
+                str::to_owned,
+            )?;
             let mut value = reqwest::header::HeaderValue::from_str(&value)
                 .map_err(|e| HostError::Invalid(format!("header {name}: {e}")))?;
             value.set_sensitive(true);
             headers.append(name, value);
         }
+        let is_form = headers.get_all(reqwest::header::CONTENT_TYPE).iter().filter_map(|v| v.to_str().ok()).any(|v| {
+            v.split(';').next().is_some_and(|m| m.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+        });
+        let mut body_with_secrets = false;
+        let expand_body = self.require_api("net.request body secrets", 23).is_ok();
+        let body = match request.body {
+            Some(body) if expand_body => {
+                match std::str::from_utf8(&body).ok().filter(|text| text.contains(SECRET_PLACEHOLDER_PREFIX)) {
+                    Some(text) => {
+                        let filled = fill_secrets_with(
+                            text,
+                            Some(MAX_REQUEST_BODY),
+                            |key| {
+                                let secret = secrets.get(id, key)?;
+                                reflected.push((format!("{{{{secret:{key}}}}}"), secret.clone()));
+                                Some(secret)
+                            },
+                            if is_form { percent_encode_form_value } else { str::to_owned },
+                        )?;
+                        headers.remove(reqwest::header::CONTENT_LENGTH);
+                        body_with_secrets = true;
+                        Some(filled.into_bytes())
+                    }
+                    None => Some(body),
+                }
+            }
+            body => body,
+        };
+        let echoes = ResponseSecrets::new(reflected)?.map(Arc::new);
+        let redirect_echoes = echoes.clone();
         let method = reqwest::Method::from_bytes(request.method.to_ascii_uppercase().as_bytes())
             .map_err(|_| HostError::Invalid(format!("method {:?}", request.method)))?;
-        let grants = request.grants.clone();
+        let post = method == reqwest::Method::POST;
+        let grants = request.grants;
+        // This client serves one request. Earlier redirect hops can discard its body.
+        let body_carries_secrets = AtomicBool::new(body_with_secrets);
         let policy = reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 10 {
                 return attempt.error("too many redirects");
             }
-            let wanted = attempt.previous().last().map_or_else(
-                || ide_plugin::net_capability(attempt.url().as_str()),
-                |from| redirect_capability(from, attempt.url()),
-            );
+            let to = attempt.url();
+            let from = attempt.previous().last();
+            let preserves_body = match attempt.status() {
+                reqwest::StatusCode::MOVED_PERMANENTLY | reqwest::StatusCode::FOUND => !post,
+                reqwest::StatusCode::SEE_OTHER => false,
+                _ => true,
+            };
+            if redirect_echoes.as_ref().is_some_and(|echoes| echoes.contains(to.as_str().as_bytes()))
+                || (from.is_some_and(|url| url.origin() != to.origin())
+                    && (secret_header_on_redirect || body_carries_secrets.load(Ordering::Relaxed) && preserves_body))
+            {
+                return attempt.error(RedirectDenied("redirect carrying secret values".into()));
+            }
+            let wanted =
+                from.map_or_else(|| ide_plugin::net_capability(to.as_str()), |url| redirect_capability(url, to));
             match wanted {
-                Ok(wanted) if grants.iter().any(|g| g.covers(&wanted)) => attempt.follow(),
+                Ok(wanted) if grants.iter().any(|g| g.covers(&wanted)) => {
+                    if !preserves_body {
+                        body_carries_secrets.store(false, Ordering::Relaxed);
+                    }
+                    attempt.follow()
+                }
                 Ok(wanted) => attempt.error(RedirectDenied(wanted.to_string())),
                 Err(error) => attempt.error(error),
             }
@@ -1490,10 +1656,11 @@ impl PluginApi {
         let client = ide_http::client::build_with_redirect(&ide_core::proxy_settings::proxy(), policy)
             .map_err(|e| HostError::Failed(e.message))?;
         let builder = client.request(method, &request.url).headers(headers);
-        Ok(match request.body {
+        let builder = match body {
             Some(body) => builder.body(body),
             None => builder,
-        })
+        };
+        Ok((builder, echoes))
     }
 
     fn require_process_trust(&self, root: Option<&Path>) -> Result<(), HostError> {
@@ -2221,6 +2388,95 @@ impl HostApi for PluginApi {
             self.window_request(client, super::WindowRequest::OpenEditConfigurations { config_id }, cancel, timeout)?;
         Ok(())
     }
+
+    fn refresh_run_configurations(
+        &self,
+        client: Option<&str>,
+        explicit_root: Option<&Path>,
+        invocation_root: Option<&Path>,
+    ) -> Result<(), HostError> {
+        const COOLDOWN: Duration = Duration::from_millis(300);
+        self.require_api("`run.refresh-configurations`", 24)?;
+        let decls = self.shared.ui.items("runConfigurations", Some(self.id()));
+        if decls.is_empty() {
+            return Err(HostError::Invalid("the plugin declares no runConfigurations".into()));
+        }
+        let files: Vec<&str> = decls
+            .iter()
+            .filter_map(|d| d.decl["files"].as_array())
+            .flat_map(|arr| arr.iter().filter_map(|f| f.as_str()))
+            .collect();
+        let dev_root = self.shared.dev_roots.read().get(self.id()).cloned();
+        let workspace = self.shared.workspace();
+        let matches_or_cached = |r: &Path| {
+            files.iter().any(|f| r.join(f).is_file())
+                || self.shared.run_configurations.read().contains_key(&(self.id().to_owned(), r.to_path_buf()))
+        };
+        let check_dev_root = |r: &Path| -> Result<(), HostError> {
+            if dev_root.as_deref().is_some_and(|d| d != r) {
+                return Err(HostError::Denied("project-local plugin cannot refresh another project".into()));
+            }
+            Ok(())
+        };
+        let mut targets = if let Some(r) = explicit_root {
+            check_dev_root(r)?;
+            if !workspace.as_ref().is_some_and(|w| w.trusted(r)) {
+                return Err(HostError::Denied("project is not trusted".into()));
+            }
+            if matches_or_cached(r) { vec![r.to_path_buf()] } else { Vec::new() }
+        } else if let Some(window) = client {
+            let project_root =
+                self.shared.project_of(window).ok_or_else(|| HostError::Invalid("no project in this window".into()))?;
+            check_dev_root(&project_root)?;
+            if !workspace.as_ref().is_some_and(|w| w.trusted(&project_root)) {
+                return Err(HostError::Denied("project is not trusted".into()));
+            }
+            if matches_or_cached(&project_root) { vec![project_root] } else { Vec::new() }
+        } else if let Some(r) = invocation_root {
+            check_dev_root(r)?;
+            if !workspace.as_ref().is_some_and(|w| w.trusted(r)) {
+                return Err(HostError::Denied("project is not trusted".into()));
+            }
+            if matches_or_cached(r) { vec![r.to_path_buf()] } else { Vec::new() }
+        } else {
+            workspace
+                .as_ref()
+                .map(|w| w.open_project_roots())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| dev_root.as_deref().is_none_or(|d| d == r) && matches_or_cached(r))
+                .collect()
+        };
+        targets.sort();
+        targets.dedup();
+        let now = Instant::now();
+        for target_root in targets {
+            {
+                let mut throttle = self.shared.run_config_refresh_at.lock();
+                let key = (self.id().to_owned(), target_root.clone());
+                if throttle.get(&key).is_some_and(|last| now.duration_since(*last) < COOLDOWN) {
+                    continue;
+                }
+                throttle.insert(key, now);
+            }
+            if let Some(ws) = workspace.as_ref() {
+                ws.invalidate_run_configs(&target_root);
+            }
+            let event = PluginEvent::RunConfigurationsChanged {
+                plugin_id: self.id().to_owned(),
+                root: to_ipc(&target_root).into(),
+            };
+            let windows = workspace.as_ref().map(|w| w.project_windows(&target_root)).unwrap_or_default();
+            if windows.is_empty() {
+                self.shared.sink.emit(None, event);
+            } else {
+                for window in windows {
+                    self.shared.sink.emit(Some(&window), event.clone());
+                }
+            }
+        }
+        Ok(())
+    }
     fn open_terminal_session(
         &self,
         client: &str,
@@ -2231,8 +2487,8 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<String, HostError> {
-        super::execution::label(&key, 128)?;
-        super::execution::label(&title, 256)?;
+        ide_plugin::validate_label(&key, 128)?;
+        ide_plugin::validate_label(&title, 256)?;
         let root =
             self.shared.project_of(client).ok_or_else(|| HostError::Invalid("no project in this window".into()))?;
         if !self.shared.workspace().is_some_and(|w| w.trusted(&root)) {
@@ -2342,10 +2598,7 @@ impl HostApi for PluginApi {
         Ok(())
     }
     fn open_diff(&self, client: &str, diff: ide_plugin::FileDiff, file_name: Option<String>) -> Result<(), HostError> {
-        super::execution::validate_file_diff(&diff)?;
-        if let Some(name) = &file_name {
-            super::execution::label(name, 256)?;
-        }
+        ide_plugin::validate_file_diff(&diff, file_name.as_deref())?;
         self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name });
         Ok(())
     }
@@ -2487,6 +2740,16 @@ impl HostApi for PluginApi {
             .sink
             .emit(Some(client), PluginEvent::OpenAgentTask { task_id: task_id.clone(), prompt: prompt.to_owned() });
         Ok(task_id)
+    }
+    fn agent_usage_limits(
+        &self,
+        client: Option<&str>,
+        provider: &str,
+    ) -> Result<Vec<ide_plugin::AgentUsageLimit>, HostError> {
+        let Some(ws) = self.shared.workspace() else {
+            return Ok(Vec::new());
+        };
+        ws.agent_usage_limits(client, provider)
     }
     fn console_rules(&self, rules: Vec<ide_plugin::ConsoleRule>) -> Result<(), HostError> {
         let rules = super::console_rules::normalize(rules).map_err(HostError::Invalid)?;
@@ -2874,23 +3137,27 @@ impl HostApi for PluginApi {
     }
 
     fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError> {
-        let client = from_window(client, "reveal a view")?;
         // A tool window comes to the front; a dialog (API 1.18) opens only from interactive calls.
         let is_view = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
-        let is_dialog = self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).iter().any(|i| i.key == view);
+        let dialog =
+            self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).into_iter().find(|i| i.key == view);
         if !is_view {
-            if is_dialog && !allow_dialogs {
+            if dialog.is_some() && !allow_dialogs {
                 return Err(HostError::Invalid(format!(
                     "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
                 )));
             }
-            if !is_dialog {
+            if dialog.is_none() {
                 return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
             }
         }
+        // A modeless dialog (API 1.24) may also open from a background event, in one window.
+        if client.is_none() && !dialog.is_some_and(|d| d.decl["modeless"] == true) {
+            from_window(client, "reveal a view")?;
+        }
         self.shared
             .sink
-            .emit(Some(client), PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
         Ok(())
     }
 
@@ -3071,6 +3338,26 @@ impl HostApi for PluginApi {
         self.shared.workspace()?.buffer_text(path)
     }
 
+    fn refresh_line_markers(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError> {
+        let languages = self.shared.providers.languages_for(super::ProviderKind::LineMarkers, Some(self.id()));
+        if languages.is_empty() {
+            return Err(HostError::Invalid("the plugin declares no line-markers provider".into()));
+        }
+        if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        self.shared.sink.emit(
+            None,
+            PluginEvent::LineMarkersChanged {
+                plugin_id: self.id().into(),
+                root: root.into(),
+                path: path.map(Into::into),
+                languages,
+            },
+        );
+        Ok(())
+    }
+
     fn document(&self, path: &Path) -> Option<(u64, String)> {
         self.shared.workspace()?.document(path)
     }
@@ -3148,10 +3435,7 @@ impl HostApi for PluginApi {
     }
 
     fn vcs_remotes(&self, root: &Path) -> Result<Vec<(String, String)>, HostError> {
-        if self.shared.workspace().is_some_and(|w| !w.git_enabled(root)) {
-            return Ok(Vec::new());
-        }
-        let Some(repo) = ide_vcs::Repo::discover(root).map_err(failed)? else { return Ok(Vec::new()) };
+        let Some(repo) = self.repo(root)? else { return Ok(Vec::new()) };
         plugin_remotes(&repo)
     }
 
@@ -3389,6 +3673,27 @@ impl HostApi for PluginApi {
         workspace.artifacts(root)
     }
 
+    fn set_project_structure(
+        &self,
+        root: &Path,
+        structure: ide_plugin::StructureContribution,
+    ) -> Result<(), HostError> {
+        self.require_api("`project-structure.set`", 24)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let structure = super::project_structure::checked(structure, || {
+            Ok(workspace
+                .sdks(root, Some("jdk"))?
+                .into_iter()
+                .flat_map(|jdk| [Some(jdk.path), jdk.home])
+                .flatten()
+                .collect())
+        })?;
+        workspace.set_project_structure(self.id(), root, structure)
+    }
+
     fn build_maven_projects(&self, root: &Path) -> Result<Vec<ide_plugin::MavenProjectInfo>, HostError> {
         self.require_api("`build.maven-projects`", 23)?;
         let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
@@ -3544,20 +3849,31 @@ impl HostApi for PluginApi {
 
     fn fetch(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpResponse, HostError> {
         let timeout = request.timeout;
-        let builder = self.http_request(request)?.timeout(timeout);
+        let (builder, echoes) = self.http_request(request)?;
+        let builder = builder.timeout(timeout);
         let cancel = cancel.clone();
         net_runtime().block_on(async move {
             let send = async {
-                let response = builder.send().await.map_err(network_error)?;
+                let response = builder.send().await.map_err(|error| network_error(error, echoes.is_some()))?;
                 let status = response.status().as_u16();
-                let headers = response_headers(&response);
+                let mut headers = response_headers(&response);
                 let mut body = Vec::new();
                 let mut response = response;
-                while let Some(chunk) = response.chunk().await.map_err(|e| HostError::Failed(e.to_string()))? {
+                while let Some(chunk) =
+                    response.chunk().await.map_err(|error| network_error(error, echoes.is_some()))?
+                {
                     if body.len() + chunk.len() > MAX_RESPONSE {
                         return Err(HostError::Failed(format!("response larger than {} MiB", MAX_RESPONSE >> 20)));
                     }
                     body.extend_from_slice(&chunk);
+                }
+                if let Some(echoes) = echoes {
+                    echoes.redact_headers(&mut headers)?;
+                    if echoes.contains(&body) {
+                        let mut redacted = Vec::new();
+                        echoes.redact_prefix(&body, 0, &mut redacted)?;
+                        body = redacted;
+                    }
                 }
                 Ok(HttpResponse { status, headers, body })
             };
@@ -3572,19 +3888,23 @@ impl HostApi for PluginApi {
         self.shared.http_streams.check(self.id())?;
         // Only the wait for the headers is bounded: the body may keep coming.
         let timeout = request.timeout;
-        let builder = self.http_request(request)?;
+        let (builder, echoes) = self.http_request(request)?;
+        let sensitive = echoes.is_some();
         let cancel = cancel.clone();
         let response = net_runtime().block_on(async move {
             tokio::select! {
                 r = tokio::time::timeout(timeout, builder.send()) => r
                     .map_err(|_| HostError::Failed("timed out waiting for the response headers".into()))?
-                    .map_err(network_error),
+                    .map_err(|error| network_error(error, sensitive)),
                 () = cancel.cancelled() => Err(HostError::Cancelled),
             }
         })?;
         let status = response.status().as_u16();
-        let headers = response_headers(&response);
-        let id = self.shared.http_streams.insert(self.id(), response)?;
+        let mut headers = response_headers(&response);
+        if let Some(echoes) = &echoes {
+            echoes.redact_headers(&mut headers)?;
+        }
+        let id = self.shared.http_streams.insert(self.id(), response, echoes)?;
         Ok(HttpStreamHead { id, status, headers })
     }
 
@@ -3750,20 +4070,32 @@ impl HostApi for PluginApi {
         self.shared.secrets.read().set(self.id(), name, value).map_err(HostError::Failed)
     }
     fn begin_loopback(&self, client: &str, path: &str) -> Result<(u64, String), HostError> {
-        let closed = self.shared.closed_clients.lock();
-        let blocked = self.shared.prompts_blocked.lock();
-        if closed.contains(client) || blocked.contains(self.id()) {
-            return Err(HostError::Cancelled);
+        self.begin_loopback_port(client, path, 0)
+    }
+    fn begin_loopback_port(&self, client: &str, path: &str, port: u16) -> Result<(u64, String), HostError> {
+        {
+            let closed = self.shared.closed_clients.lock();
+            let blocked = self.shared.prompts_blocked.lock();
+            if closed.contains(client) || blocked.contains(self.id()) {
+                return Err(HostError::Cancelled);
+            }
         }
-        self.shared.loopbacks.read().begin(self.id(), client, path)
+        let service = self.shared.loopbacks.read().clone();
+        service.begin_on(self.id(), client, path, port)
     }
     fn wait_loopback(
         &self,
+        client: &str,
         id: u64,
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, HostError> {
-        self.shared.loopbacks.read().clone().wait(self.id(), id, timeout, cancel)
+        let result = self.shared.loopbacks.read().clone().wait(self.id(), id, timeout, cancel)?;
+        if result.is_some() {
+            // Bring the invoking OpenIDEA window back to the front once the browser finishes redirecting.
+            self.shared.sink.emit(Some(client), PluginEvent::PromptWaiting { plugin_id: self.id().to_owned() });
+        }
+        Ok(result)
     }
     fn close_loopback(&self, id: u64) {
         self.shared.loopbacks.read().close(self.id(), id);
@@ -4339,6 +4671,89 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
+    fn open_web_tab(&self, client: &str, tab: ide_plugin::WebTab) -> Result<(), HostError> {
+        ide_plugin::validate_web_tab(&tab).map_err(HostError::Invalid)?;
+        let declared =
+            self.shared.ui.items(super::ui_points::WEB_TABS, Some(self.id())).iter().any(|i| i.key == tab.tab_id);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no web tab {:?}", tab.tab_id)));
+        }
+        let icon_svg = self.resolve_web_tab_icon_svg(tab.icon.as_deref())?;
+        self.shared.sink.emit(Some(client), PluginEvent::OpenWebTab { plugin_id: self.id().to_owned(), tab, icon_svg });
+        Ok(())
+    }
+
+    fn update_web_tab(
+        &self,
+        client: Option<&str>,
+        tab_id: &str,
+        key: &str,
+        patch: ide_plugin::WebTabPatch,
+    ) -> Result<(), HostError> {
+        ide_plugin::validate_web_tab_key(key).map_err(HostError::Invalid)?;
+        ide_plugin::validate_web_tab_patch(&patch).map_err(HostError::Invalid)?;
+        let declared =
+            self.shared.ui.items(super::ui_points::WEB_TABS, Some(self.id())).iter().any(|i| i.key == tab_id);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no web tab {tab_id:?}")));
+        }
+        let icon_svg = self.resolve_web_tab_icon_svg(patch.icon.as_deref())?;
+        self.shared.sink.emit(
+            client,
+            PluginEvent::UpdateWebTab {
+                plugin_id: self.id().to_owned(),
+                tab_id: tab_id.to_owned(),
+                key: key.to_owned(),
+                patch,
+                icon_svg,
+            },
+        );
+        Ok(())
+    }
+
+    fn close_web_tab(&self, client: &str, tab_id: &str, key: &str) -> Result<(), HostError> {
+        ide_plugin::validate_web_tab_key(key).map_err(HostError::Invalid)?;
+        let declared =
+            self.shared.ui.items(super::ui_points::WEB_TABS, Some(self.id())).iter().any(|i| i.key == tab_id);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no web tab {tab_id:?}")));
+        }
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::CloseWebTab {
+                plugin_id: self.id().to_owned(),
+                tab_id: tab_id.to_owned(),
+                key: key.to_owned(),
+            },
+        );
+        Ok(())
+    }
+
+    fn post_tab_message(
+        &self,
+        client: Option<&str>,
+        tab_id: &str,
+        key: &str,
+        message: String,
+    ) -> Result<(), HostError> {
+        ide_plugin::validate_web_tab_key(key).map_err(HostError::Invalid)?;
+        let declared =
+            self.shared.ui.items(super::ui_points::WEB_TABS, Some(self.id())).iter().any(|i| i.key == tab_id);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no web tab {tab_id:?}")));
+        }
+        self.shared.sink.emit(
+            client,
+            PluginEvent::WebTabMessage {
+                plugin_id: self.id().to_owned(),
+                tab_id: tab_id.to_owned(),
+                key: key.to_owned(),
+                message,
+            },
+        );
+        Ok(())
+    }
+
     fn locale(&self) -> String {
         self.shared.locale.read().clone()
     }
@@ -4505,7 +4920,8 @@ fn valid_range(document: &ide_text::Document, range: ide_core::Range) -> bool {
 impl PluginApi {
     /// The repository of `root`, which may execute only when `root` is a trusted project.
     /// Status needs it there: a restricted repository is read without its config, so it knows
-    /// no upstream. The other reads use [`Self::read_repo`] and never execute.
+    /// no upstream. Remotes run `git remote -v`, so they use the project's git too. The other
+    /// reads use [`Self::read_repo`] and never execute.
     fn repo(&self, root: &Path) -> Result<Option<ide_vcs::Repo>, HostError> {
         if self.shared.workspace().is_some_and(|w| !w.git_enabled(root)) {
             return Ok(None);
@@ -4753,10 +5169,20 @@ impl PluginApi {
         let project = HostWorkspace::project_covering(&HostWorkspace(Arc::downgrade(&host)), root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
         if allow_virtual_jdt && path.starts_with("jdt://") {
-            let vd = host.runtime.block_on(project.lsp.virtual_document(path)).map_err(map_lsp_err)?;
+            let content =
+                host.runtime.block_on(project.lsp.virtual_document_with_provider(path)).map_err(map_lsp_err)?;
+            let vd = content.document;
             let doc = project
                 .documents
-                .open_virtual(&vd.uri, vd.language_id, &vd.text, &vd.encoding, vd.has_bom, vd.can_reload_encoding)
+                .open_virtual_from(
+                    &vd.uri,
+                    vd.language_id,
+                    &vd.text,
+                    &vd.encoding,
+                    vd.has_bom,
+                    vd.can_reload_encoding,
+                    content.provider,
+                )
                 .map_err(failed)?;
             return Ok((host, project.clone(), SemanticDocGuard(project, doc.id, PathBuf::from(&vd.uri))));
         }

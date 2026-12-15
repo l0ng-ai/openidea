@@ -178,6 +178,17 @@ mod tests {
     }
 
     #[test]
+    fn plugin_indentation_round_trips_from_the_desktop() {
+        let mut entry = toy(&[]);
+        entry.language.indent = Some(ide_language::IndentConfig { tab_size: 3, insert_spaces: true });
+        let wire = serde_json::to_value(&entry).unwrap();
+        let received: RemoteLanguage = serde_json::from_value(wire).unwrap();
+        let indent = received.language.indent.unwrap();
+        assert_eq!((indent.tab_size, indent.insert_spaces), (3, true));
+        assert_eq!(RemotePluginLanguages::new(None).sync(vec![received]).languages, 1);
+    }
+
+    #[test]
     fn syncs_languages_and_pins_granted_programs_on_this_machine() {
         let tmp = tempfile::tempdir().unwrap();
         let bin = tmp.path().join("bin");
