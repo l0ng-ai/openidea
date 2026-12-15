@@ -580,7 +580,7 @@ fn source_roots(target: &SingleFileTarget) -> Vec<PathBuf> {
 
 /// Resolves the classpath and plans the `javac` invocation for one Java source.
 pub fn compile_file_plan(root: &Path, model: &BuildModel, file: &Path) -> IdeResult<BuildPlan> {
-    compile_file_plan_cancellable(root, model, file, &CancellationToken::new())
+    compile_file_plan_cancellable(root, model, file, "UTF-8", &CancellationToken::new())
 }
 
 /// Cancellable [`compile_file_plan`].
@@ -588,9 +588,11 @@ pub fn compile_file_plan_cancellable(
     root: &Path,
     model: &BuildModel,
     file: &Path,
+    fallback_encoding: &str,
     cancel: &CancellationToken,
 ) -> IdeResult<BuildPlan> {
-    let target = single_file_target(root, model, file)?;
+    let mut target = single_file_target(root, model, file)?;
+    target.source_encoding.get_or_insert_with(|| fallback_encoding.to_owned());
     let classpath = single_file_classpath_cancellable(root, model, &target, cancel)?;
     let javac = find_javac(&target.top.env);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -636,6 +638,7 @@ struct GradleCompileCp {
     classpath: Vec<String>,
     #[serde(default)]
     src_dirs: Vec<String>,
+    encoding: Option<String>,
     release: Option<u32>,
 }
 
@@ -644,6 +647,7 @@ pub fn gradle_compile_file_plan(
     root: &Path,
     model: &BuildModel,
     file: &Path,
+    encoding: &str,
     cache: &Path,
     cancel: &CancellationToken,
 ) -> IdeResult<BuildPlan> {
@@ -756,7 +760,7 @@ pub fn gradle_compile_file_plan(
         &module_dir,
         &out_dir,
         &classpath,
-        "UTF-8",
+        cp.encoding.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(encoding),
         &sources,
         release,
         file,
@@ -1320,10 +1324,11 @@ done
         let cancel = CancellationToken::new();
 
         let main_file = root.join("app/src/main/java/demo/App.java");
-        let main_plan = gradle_compile_file_plan(root, &model, &main_file, &cache, &cancel).unwrap();
+        let main_plan = gradle_compile_file_plan(root, &model, &main_file, "GBK", &cache, &cancel).unwrap();
         assert_eq!(main_plan.system, BuildSystem::Gradle);
         assert_eq!(main_plan.title, "Compile App.java");
         let step = &main_plan.steps[0];
+        assert!(step.args.windows(2).any(|w| w == ["-encoding", "GBK"]));
         let args = fs::read_to_string(root.join("gradle_args.txt")).unwrap();
         // Without Isolated Projects: the command line and script from before #8261.
         let script = cache.join("gradle-compile-cp.init.gradle").to_string_lossy().into_owned();
@@ -1348,9 +1353,12 @@ done
         assert!(step.args.iter().any(|a| a == "-implicit:none"), "{:?}", step.args);
 
         let test_file = root.join("app/src/test/java/demo/AppTest.java");
-        let test_plan = gradle_compile_file_plan(root, &model, &test_file, &cache, &cancel).unwrap();
+        let probe = fs::read_to_string(&wrapper).unwrap();
+        fs::write(&wrapper, probe.replace(r#""release":17"#, r#""release":17,"encoding":"ISO-8859-15""#)).unwrap();
+        let test_plan = gradle_compile_file_plan(root, &model, &test_file, "GBK", &cache, &cancel).unwrap();
         assert_eq!(test_plan.title, "Compile AppTest.java");
         let test_step = &test_plan.steps[0];
+        assert!(test_step.args.windows(2).any(|w| w == ["-encoding", "ISO-8859-15"]));
         let args = fs::read_to_string(root.join("gradle_args.txt")).unwrap();
         assert!(args.lines().any(|a| a == "-Popenidea.scope=test"), "{args}");
         assert!(
@@ -1387,7 +1395,9 @@ done
             || crate::sync_gradle_model(root, &cache, &load().gradle[0], &options, &CancellationToken::new(), &|_| {});
         let probe = || {
             let file = root.join("app/src/main/java/demo/App.java");
-            assert!(gradle_compile_file_plan(root, &load(), &file, &cache, &CancellationToken::new()).is_err());
+            assert!(
+                gradle_compile_file_plan(root, &load(), &file, "UTF-8", &cache, &CancellationToken::new()).is_err()
+            );
         };
         let calls = |expected: &str| {
             assert_eq!(
@@ -1450,7 +1460,7 @@ done
         sync().unwrap();
         assert!(load().gradle[0].projects.iter().any(|p| p.path == ":extra"));
         let file = root.join("app/src/main/java/demo/App.java");
-        assert!(gradle_compile_file_plan(root, &load(), &file, &cache, &CancellationToken::new()).is_err());
+        assert!(gradle_compile_file_plan(root, &load(), &file, "UTF-8", &cache, &CancellationToken::new()).is_err());
         sync().unwrap();
         let calls = fs::read_to_string(root.join("calls")).unwrap();
         assert_eq!(calls.split_whitespace().collect::<Vec<_>>().join(" "), "ip plain plain plain");
@@ -1502,7 +1512,8 @@ done
         model.gradle[0].command = gradle.to_string_lossy().into_owned();
         let file = root.join("app/src/main/java/demo/App.java");
         let classpath = || {
-            let plan = gradle_compile_file_plan(root, &model, &file, &cache, &CancellationToken::new()).unwrap();
+            let plan =
+                gradle_compile_file_plan(root, &model, &file, "UTF-8", &cache, &CancellationToken::new()).unwrap();
             let args = &plan.steps[0].args;
             args[args.iter().position(|a| a == "-cp").unwrap() + 1].clone()
         };
@@ -1621,7 +1632,8 @@ afterEvaluate { tasks.register('openideaCompileCp') { dependsOn 'sideEffect' } }
         model.gradle[0].command = gradle.to_string_lossy().into_owned();
         let file = root.join("app/src/main/java/demo/App.java");
         let classpath = || {
-            let plan = gradle_compile_file_plan(root, &model, &file, &cache, &CancellationToken::new()).unwrap();
+            let plan =
+                gradle_compile_file_plan(root, &model, &file, "UTF-8", &cache, &CancellationToken::new()).unwrap();
             let args = &plan.steps[0].args;
             args[args.iter().position(|a| a == "-cp").unwrap() + 1].clone()
         };
