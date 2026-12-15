@@ -1832,6 +1832,37 @@ mod tests {
     }
 
     #[test]
+    fn powershell_starts_from_bundle_or_module_directory() {
+        let reg = reg();
+        let server = &reg.get(&LanguageId::new("powershell")).unwrap().language_servers[0];
+        assert_eq!(server.requires_env, ["PSES_BUNDLE_PATH"]);
+        let (script, flags) = server.args.split_last().unwrap();
+        assert_eq!(flags, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+        // Keep the script a single argument without embedded Windows command-line quotes.
+        assert!(!script.contains('"'));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = tmp.path().join("PSES [test] & tools");
+        let module = bundle.join("PowerShellEditorServices");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(
+            module.join("Start-EditorServices.ps1"),
+            "param($BundledModulesPath, [switch]$Stdio)\nif ($Stdio) { $BundledModulesPath }",
+        )
+        .unwrap();
+        for path in [&bundle, &module] {
+            let result =
+                std::process::Command::new(&server.command).args(&server.args).env("PSES_BUNDLE_PATH", path).output();
+            let output = match result {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return, // PowerShell is optional.
+                other => other.unwrap(),
+            };
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), bundle.to_str().unwrap());
+        }
+    }
+
+    #[test]
     fn go_enables_semantic_tokens_when_the_server_initializes() {
         let reg = reg();
         let go = reg.get(&LanguageId::new("go")).unwrap();
