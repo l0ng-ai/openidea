@@ -455,7 +455,7 @@
 .refs {
   flex: 0 1 auto;
   /* Shrinks to the first label's icon when the graph leaves no room. */
-  min-width: 11px;
+  min-width: 16px;
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -482,13 +482,12 @@
   font-size: var(--fs-small);
 }
 .refsCompact .ref {
-  min-width: 11px;
+  min-width: 16px;
 }
 .refsLeft {
   margin-left: 0;
 }
 .ref {
-  --tag-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M1.5 1.5h4.2l4.8 4.8-4.2 4.2-4.8-4.8z' fill='none' stroke='black' stroke-width='1.1' stroke-linejoin='round'/%3E%3Ccircle cx='4' cy='4' r='.9'/%3E%3C/svg%3E");
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -502,15 +501,48 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* Outlined tag glyph in the ref's colour. */
-.ref::before {
-  content: "";
+/* Icons of one label stack back to front, each shifted half its width (IDEA's grouped branch icons). */
+.refIcons {
+  display: inline-flex;
   flex: none;
-  width: 11px;
-  height: 11px;
+}
+/* IDEA's 16px tag icon (AllIcons.Vcs.Tag), drawn with clip-path so no engine-specific masking is involved:
+   the box is the outline in the ref's colour, ::before is an opaque body in the row's background (so the
+   icon in front hides the ones stacked behind it) and ::after is the eyelet. */
+.refIcon {
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
   background: var(--ref-color);
-  -webkit-mask: var(--tag-glyph) center / contain no-repeat;
-  mask: var(--tag-glyph) center / contain no-repeat;
+  /* Mirrored: the eyelet is on the left, as in the reference icon. */
+  transform: scaleX(-1);
+  clip-path: path(
+    "M9.00 2.00L11.80 2.00Q14.00 2.00 14.00 4.20L14.00 7.00Q14.00 8.00 13.29 8.71L7.67 14.33Q7.25 14.75 6.83 14.33L1.74 9.24Q1.25 8.75 1.74 8.26L7.29 2.71Q8.00 2.00 9.00 2.00Z"
+  );
+}
+.refIcon::before,
+.refIcon::after {
+  content: "";
+  position: absolute;
+}
+.refIcon::before {
+  inset: 0;
+  background: var(--log-row-bg, var(--bg-app));
+  clip-path: path(
+    "M8.81 3.00L11.60 3.00Q13.00 3.00 13.00 4.40L13.00 7.19Q13.00 7.59 12.72 7.87L7.46 13.12Q7.25 13.34 7.04 13.12L2.88 8.96Q2.66 8.75 2.88 8.54L8.13 3.28Q8.41 3.00 8.81 3.00Z"
+  );
+}
+.refIcon::after {
+  left: 9.35px;
+  top: 4.85px;
+  width: 1.8px;
+  height: 1.8px;
+  border-radius: 50%;
+  background: var(--ref-color);
+}
+.refIcon + .refIcon {
+  margin-inline-start: -9px;
 }
 .refHead {
   --ref-color: var(--warning);
@@ -519,7 +551,7 @@
   --ref-color: var(--vcs-added);
 }
 .refRemote {
-  --ref-color: var(--syn-annotation);
+  --ref-color: var(--vcs-log-ref-remote);
 }
 .refTag {
   --ref-color: var(--fg-subtle);

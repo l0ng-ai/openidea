@@ -115,8 +115,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
             {
               id: "date",
               title: "Date",
-              // Fits a 12-hour date and time ("11/05/2026 02:30 PM", "Yesterday 09:07 AM").
-              width: 140,
+              // Fits a 12-hour date and time ("11/05/2026 02:30 PM", "Yesterday 09:07 AM") without ellipsis.
+              width: 156,
               render: (c: Commit) => formatTime(opts.commitTimestamp ? (c.commitTimeMs ?? c.timeMs) : c.timeMs),
             },
           ]

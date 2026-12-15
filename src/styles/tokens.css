@@ -117,6 +117,7 @@ html[data-os="windows"] {
   /* vcs (FILESTATUS_* / gutter *_LINES_COLOR) */
   --vcs-modified: #70aeff;
   --vcs-added: #73bd79;
+  --vcs-log-ref-remote: #b78cf2;
   --vcs-deleted: #6f737a;
   --vcs-untracked: #e88f89;
   --vcs-ignored: #d69a6b;
@@ -678,6 +679,7 @@ html[data-os="windows"] {
   /* vcs */
   --vcs-modified: #0033b3;
   --vcs-added: #067d17;
+  --vcs-log-ref-remote: #8250c4;
   --vcs-deleted: #6c707e;
   --vcs-untracked: #b23247;
   --vcs-ignored: #8c4f00;
@@ -1012,6 +1014,7 @@ html[data-os="windows"] {
 
   --vcs-modified: #92c3ff;
   --vcs-added: #8ed694;
+  --vcs-log-ref-remote: #cdaaff;
   --vcs-deleted: #a5a8ae;
   --vcs-untracked: #ffaaa5;
   --vcs-ignored: #e5b48c;
@@ -1408,6 +1411,7 @@ html[data-os="windows"] {
   --vcs-ignored: var(--palette-yellow);
   --success: var(--palette-green);
   --vcs-added: var(--palette-green);
+  --vcs-log-ref-remote: var(--palette-violet);
   --gutter-added: var(--palette-green);
   --db-connected: var(--palette-green);
   --bg-toggle-on: var(--palette-green);

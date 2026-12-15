@@ -533,7 +533,7 @@ describe("log controls", () => {
     fireEvent.pointerMove(date, { pointerId: 6, clientX: 60 });
     fireEvent.pointerUp(date, { pointerId: 6, clientX: 60 });
     const widths = useLogOptions.getState().columnWidths;
-    expect(widths.date).toBe(180); // 140 + 40
+    expect(widths.date).toBe(196); // 156 + 40
     expect(widths.signature).toBe(60); // 100 - 40
     expect(widths.author).toBeUndefined(); // untouched
     expect(widths.subject).toBeUndefined(); // flexible column untouched

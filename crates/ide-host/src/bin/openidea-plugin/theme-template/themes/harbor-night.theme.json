@@ -58,6 +58,7 @@
     // Vcs
     "--vcs-modified": "#82ede6",
     "--vcs-added": "#73bd79",
+    "--vcs-log-ref-remote": "#b78cf2",
     "--vcs-deleted": "#5f6f85",
     "--vcs-untracked": "#e88f89",
     "--vcs-ignored": "#d69a6b",

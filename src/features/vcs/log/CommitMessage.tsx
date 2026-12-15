@@ -8,7 +8,7 @@ import { CommitMessageContent } from "../CommitMessageContent";
 import styles from "../GitLog.module.css";
 import { IssueText } from "../issueLinks";
 import { useCommitDetails } from "../logDetails";
-import { refLabels, type RefLabel } from "../logOptions";
+import { refLabels, type RefKind, type RefLabel } from "../logOptions";
 import { goToRef } from "../logStore";
 import { commitRepo } from "../multiRoot";
 import { currentRepo, useVcsKind } from "../store";
@@ -44,12 +44,25 @@ export function RefLabels({
   );
 }
 
+function refIcons(kinds: readonly RefKind[]) {
+  // Stacked tags repeat a kind; number each repeat for a stable key.
+  const seen = new Map<RefKind, number>();
+  return kinds.map((kind) => {
+    const n = seen.get(kind) ?? 0;
+    seen.set(kind, n + 1);
+    return <span key={`${kind}:${n}`} className={clsx(styles.refIcon, REF_KIND_CLASS[kind])} />;
+  });
+}
+
 function RefGroup({ labels, className }: { labels: RefLabel[]; className: string | undefined }) {
   if (!labels.length) return null;
   return (
     <span className={className}>
       {labels.map((l) => (
-        <span key={`${l.kind}:${l.title}`} className={clsx(styles.ref, REF_KIND_CLASS[l.kind])} title={l.title}>
+        <span key={`${l.kind}:${l.title}`} className={styles.ref} title={l.title}>
+          <span className={styles.refIcons} aria-hidden="true">
+            {refIcons(l.kinds)}
+          </span>
           {l.text && <span className={styles.refText}>{l.text}</span>}
         </span>
       ))}
