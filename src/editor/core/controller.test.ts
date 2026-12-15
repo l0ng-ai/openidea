@@ -1,3 +1,4 @@
+import { closePopup, useLspPopup } from "@/editor/lsp/popupStore";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { EditorSelection } from "@codemirror/state";
 import { getCM, Vim } from "@replit/codemirror-vim";
@@ -1201,41 +1202,39 @@ describe("EditorController", () => {
     useProject.setState({ project: null, settings: null });
   });
 
-  it("offers contributed Copy Path links in the tab menu like the other copy menus", async () => {
+  it("lists contributed Copy Path links in the tab menu's chooser like the other copy menus", async () => {
     useProject.setState({
       project: { name: "p", root: "/p", trusted: true, isGit: true, settings: {} } as never,
       settings: {} as never,
     });
-    const dispose = registerActions(
-      ["project.copyAbsolutePath", "project.copyFileName", "project.copyRelativePath"].map((id) => ({
-        id,
-        title: id,
-        run: () => undefined,
-      })),
-    );
     const links = registerMenuGroup({
       id: "test.link",
       menus: ["copyPath"],
-      items: () => [{ id: "test.copyLink", label: "GitHub Link", verbatim: true, run: () => undefined }],
+      items: () => [
+        { id: "test.copyLink", label: "GitHub Link", verbatim: true, preview: "https://x/a.ts", run: () => undefined },
+      ],
     });
     try {
-      ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "" }));
+      ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "", "/p/b.ts": "" }));
       ctrl.start();
       await ctrl.openFile("/p/a.ts", { focus: false });
+      await ctrl.openFile("/p/b.ts", { focus: false });
       const s = useTabs.getState();
       const pane = s.panes[s.activePane]!;
-      const submenu = resolveMenuItems(ctrl.tabMenu(pane.id, pane.tabs[0]!)).find(
-        (i) => i.label === "Copy Path/Reference…",
-      )!.submenu!;
-      expect(resolveMenuItems(submenu).map((i) => (i.kind === "separator" ? "-" : i.label))).toEqual([
+      // The tab that isn't active: its chooser lists the file's rows, then the contributed ones.
+      const other = pane.tabs.find((t) => t.id !== pane.active)!;
+      const item = resolveMenuItems(ctrl.tabMenu(pane.id, other)).find((i) => i.label === "Copy Path/Reference…")!;
+      expect(item.submenu).toBeUndefined();
+      item.run!();
+      const popup = useLspPopup.getState().popup;
+      expect(popup?.kind === "list" && popup.items.map((i) => i.label)).toEqual([
         "Absolute Path",
         "File Name",
         "Path From Content Root",
-        "-",
         "GitHub Link",
       ]);
     } finally {
-      dispose();
+      closePopup();
       links();
       useProject.setState({ project: null, settings: null });
     }

@@ -1,8 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MenuItem } from "@/ui";
 import { useProject } from "@/platform/project";
-import { buildTabContextMenu, type TabMenuHost } from "./contextMenus";
 import type { Tab, TabsState } from "./model/tabs";
+
+const { openCopyPathChooser, executeAction, enabled } = vi.hoisted(() => ({
+  openCopyPathChooser: vi.fn(),
+  executeAction: vi.fn(async () => undefined),
+  enabled: { value: true },
+}));
+vi.mock("./copyPathChooser", () => ({ openCopyPathChooser }));
+vi.mock("@/platform/actions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/actions")>()),
+  executeAction,
+  getAction: (id: string) => (id === "editor.copyPathReference" ? { id } : undefined),
+  isActionEnabled: () => enabled.value,
+}));
+
+const { buildTabContextMenu } = await import("./contextMenus");
+type TabMenuHost = Parameters<typeof buildTabContextMenu>[0];
 
 const tab = (id: string, path: string): Tab => ({
   id,
@@ -11,7 +26,7 @@ const tab = (id: string, path: string): Tab => ({
   pinned: false,
 });
 
-function copyPathActions(active: string, clicked: Tab): string[] {
+function runCopyPath(active: string, clicked: Tab) {
   const tabs = [tab("a", "/p/A.java"), tab("b", "/p/B.java")];
   const state = {
     layout: { kind: "pane", id: "p1" },
@@ -22,21 +37,44 @@ function copyPathActions(active: string, clicked: Tab): string[] {
   useProject.setState({ project: { root: "/p" } as never });
   const host = { tabsState: () => state, tabText: () => undefined } as unknown as TabMenuHost;
   const copy = buildTabContextMenu(host, "p1", clicked).find(
-    (item): item is MenuItem & { submenu: MenuItem[] } => "label" in item && item.label === "Copy Path/Reference…",
+    (item): item is MenuItem & { run: () => void } => "label" in item && item.label === "Copy Path/Reference…",
   );
-  return (copy?.submenu ?? []).flatMap((item) => ("action" in item && item.action ? [item.action] : []));
+  expect(copy && "submenu" in copy && copy.submenu).toBeFalsy();
+  copy!.run();
 }
 
-describe("the tab menu's Copy Path rows with a line number", () => {
-  const lineRows = ["editor.copyPathWithLineNumber", "editor.copyAbsolutePathWithLineNumber"];
+beforeEach(() => {
+  openCopyPathChooser.mockClear();
+  executeAction.mockClear();
+  enabled.value = true;
+});
 
-  it("are offered on the active tab", () => {
-    expect(copyPathActions("a", tab("a", "/p/A.java"))).toEqual(expect.arrayContaining(lineRows));
+describe("the tab menu's Copy Path/Reference… (#10423)", () => {
+  it("opens the active editor's chooser, with its line-number rows and reference", () => {
+    runCopyPath("a", tab("a", "/p/A.java"));
+    expect(executeAction).toHaveBeenCalledWith("editor.copyPathReference");
+    expect(openCopyPathChooser).not.toHaveBeenCalled();
   });
 
-  it("are left out on another tab, whose caret the actions cannot read", () => {
-    const actions = copyPathActions("a", tab("b", "/p/B.java"));
-    for (const id of lineRows) expect(actions).not.toContain(id);
-    expect(actions).toContain("project.copyAbsolutePath");
+  it("previews the file's paths for another tab, whose caret the line rows cannot read", () => {
+    runCopyPath("a", tab("b", "/p/B.java"));
+    expect(executeAction).not.toHaveBeenCalled();
+    const [, rows, ctx] = openCopyPathChooser.mock.calls[0]!;
+    expect(rows.map((r: { id: string }) => r.id)).toEqual([
+      "project.copyAbsolutePath",
+      "project.copyFileName",
+      "project.copyRelativePath",
+      "project.copySourceRootPath",
+    ]);
+    expect(rows[0].preview).toBe("/p/B.java");
+    expect(ctx).toEqual({ paths: ["/p/B.java"] });
+    rows[1].run();
+    expect(executeAction).toHaveBeenCalledWith("project.copyFileName", "/p/B.java");
+  });
+
+  it("uses the file's chooser when the active tab has no text editor", () => {
+    enabled.value = false;
+    runCopyPath("a", tab("a", "/p/A.java"));
+    expect(openCopyPathChooser).toHaveBeenCalledOnce();
   });
 });
