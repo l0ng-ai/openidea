@@ -5,6 +5,8 @@
 //! are deliberately skipped, as are symlinks.
 
 use super::assets::meta_path;
+use ide_core::{CancellationToken, IdeError, IdeResult};
+use ide_vfs::ExcludeMatcher;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap};
@@ -175,7 +177,7 @@ pub fn parse_asmref(text: &str) -> Result<String, String> {
 pub fn parse_meta_guid(text: &str) -> Option<String> {
     text.trim_start_matches('\u{feff}').lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
-        if key.trim() != "guid" {
+        if key.trim_end() != "guid" {
             return None;
         }
         let value = value.trim();
@@ -282,12 +284,18 @@ enum Target {
 }
 
 fn read_limited(path: &Path, limit: u64) -> std::io::Result<String> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(std::io::Error::other("expected a regular file"));
+    }
     let mut text = String::new();
     std::fs::File::open(path)?.take(limit + 1).read_to_string(&mut text)?;
     if text.len() as u64 > limit { Err(std::io::Error::other("file is too large")) } else { Ok(text) }
 }
 
 fn packages(root: &Path) -> (Option<UnityPackageSource>, Vec<UnityResolvedPackage>) {
+    if root.join("Packages").is_symlink() {
+        return (None, Vec::new());
+    }
     let lockfile = read_limited(&root.join(LOCKFILE), FILE_LIMIT).ok();
     let manifest = read_limited(&root.join(MANIFEST), FILE_LIMIT).ok();
     parse_installed_packages(lockfile.as_deref(), manifest.as_deref())
@@ -297,38 +305,61 @@ fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
-fn collect_files(dir: &Path, files: &mut Vec<ScannedFile>, root: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        // `file_type` does not follow symlinks, so linked directories are skipped.
-        let Ok(kind) = entry.file_type() else { continue };
-        let path = entry.path();
-        if kind.is_dir() {
-            collect_files(&path, files, root);
-        } else if kind.is_file() {
-            let file_kind = entry.path().extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
-            let kind = match file_kind.as_deref() {
-                Some("asmdef") => AssemblyFileKind::Definition,
-                Some("asmref") => AssemblyFileKind::Reference,
-                _ => continue,
-            };
-            files.push(ScannedFile { rel: relative(root, &path), abs: path, kind });
-        }
-    }
+const MAX_ENTRIES: usize = 1_000_000;
+const MAX_FILES: usize = 4096;
+const MAX_REFERENCES: usize = 32_768;
+
+fn limit_error() -> IdeError {
+    IdeError::invalid("Unity project model exceeds the scan limit. Exclude unused folders and refresh.")
 }
 
-fn scan_files(root: &Path) -> Vec<ScannedFile> {
+fn check_cancel(cancel: &CancellationToken) -> IdeResult<()> {
+    if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { Ok(()) }
+}
+
+fn scan_files(root: &Path, excludes: &[String], cancel: &CancellationToken) -> IdeResult<Vec<ScannedFile>> {
     let mut files = Vec::new();
-    for folder in ["Assets", "Packages"] {
-        let dir = root.join(folder);
-        if dir.is_dir() && !dir.is_symlink() {
-            collect_files(&dir, &mut files, root);
+    let matcher = ExcludeMatcher::new(excludes);
+    let base = root.to_owned();
+    let mut walker = ignore::WalkBuilder::new(root);
+    walker.require_git(ide_core::ignored::inside_git_repo(root)).follow_links(false).filter_entry(move |entry| {
+        if entry.depth() == 0 {
+            return true;
         }
+        let name = entry.file_name().to_string_lossy();
+        if entry.depth() == 1 && !matches!(name.as_ref(), "Assets" | "Packages") {
+            return false;
+        }
+        !name.starts_with('.')
+            && !name.ends_with('~')
+            && !name.eq_ignore_ascii_case("cvs")
+            && !matcher.is_match(entry.path().strip_prefix(&base).unwrap_or(entry.path()))
+    });
+    for (i, entry) in walker.build().enumerate() {
+        check_cancel(cancel)?;
+        let Ok(entry) = entry else { continue };
+        if i >= MAX_ENTRIES || entry.depth() > 96 {
+            return Err(limit_error());
+        }
+        if !entry.file_type().is_some_and(|ty| ty.is_file()) {
+            continue;
+        }
+        let Some(ext) = entry.path().extension() else { continue };
+        let kind = if ext.eq_ignore_ascii_case("asmdef") {
+            AssemblyFileKind::Definition
+        } else if ext.eq_ignore_ascii_case("asmref") {
+            AssemblyFileKind::Reference
+        } else {
+            continue;
+        };
+        if files.len() >= MAX_FILES {
+            return Err(limit_error());
+        }
+        let abs = entry.into_path();
+        files.push(ScannedFile { rel: relative(root, &abs), abs, kind });
     }
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
-    files
+    Ok(files)
 }
 
 fn split_reference(raw: &str) -> (UnityReferenceKind, &str) {
@@ -387,16 +418,10 @@ fn resolve_reference(
                 Target::Asmref(index) => (asmrefs[index].path.clone(), asmrefs[index].guid.clone()),
             };
             let assembly = assembly_of(target, by_guid, by_name, assemblies, asmrefs, 0);
+            let resolved = assembly.is_some();
             (
-                UnityAssemblyReference {
-                    reference: raw.to_owned(),
-                    kind,
-                    resolved: true,
-                    path: Some(path),
-                    assembly,
-                    guid,
-                },
-                true,
+                UnityAssemblyReference { reference: raw.to_owned(), kind, resolved, path: Some(path), assembly, guid },
+                resolved,
             )
         }
         None => (
@@ -413,19 +438,27 @@ fn resolve_reference(
     }
 }
 
-/// Reads a Unity project's model, or returns `None` when `root` is not a Unity project.
-pub fn load(root: &Path) -> Option<UnityProjectModel> {
+/// Reads the assembly graph on a blocking worker, applying the project's file exclusions.
+pub fn load(root: &Path, excludes: &[String], cancel: &CancellationToken) -> IdeResult<UnityProjectModel> {
+    check_cancel(cancel)?;
     if !super::is_project(root) {
-        return None;
+        return Err(IdeError::invalid("This is not a Unity project"));
     }
-    let editor_version = super::read_editor_version(root);
+    let editor_version = if root.join("ProjectSettings").is_symlink() || root.join(super::VERSION_FILE).is_symlink() {
+        None
+    } else {
+        super::read_editor_version(root)
+    };
     let (package_source, packages) = packages(root);
 
     let mut diagnostics = Vec::new();
     let mut assemblies: Vec<PendingAssembly> = Vec::new();
     let mut asmrefs: Vec<PendingAsmref> = Vec::new();
 
-    for file in scan_files(root) {
+    let mut bytes_left = 32 * 1024 * 1024;
+    let mut references_left = MAX_REFERENCES;
+    for file in scan_files(root, excludes, cancel)? {
+        check_cancel(cancel)?;
         let meta = meta_path(&file.abs);
         let guid = match read_limited(&meta, META_LIMIT) {
             Ok(text) => match parse_meta_guid(&text) {
@@ -455,9 +488,19 @@ pub fn load(root: &Path) -> Option<UnityProjectModel> {
                 continue;
             }
         };
+        if text.len() > bytes_left {
+            return Err(limit_error());
+        }
+        bytes_left -= text.len();
         match file.kind {
             AssemblyFileKind::Definition => match parse_asmdef(&text) {
-                Ok(parsed) => assemblies.push(PendingAssembly { path: file.rel, guid, parsed }),
+                Ok(parsed) => {
+                    if parsed.name.len() > 512 || parsed.references.len() > references_left {
+                        return Err(limit_error());
+                    }
+                    references_left -= parsed.references.len();
+                    assemblies.push(PendingAssembly { path: file.rel, guid, parsed });
+                }
                 Err(message) => diagnostics.push(UnityDiagnostic::InvalidDefinition { path: file.rel, message }),
             },
             AssemblyFileKind::Reference => match parse_asmref(&text) {
@@ -483,6 +526,7 @@ pub fn load(root: &Path) -> Option<UnityProjectModel> {
 
     let mut resolved_assemblies = Vec::with_capacity(assemblies.len());
     for assembly in &assemblies {
+        check_cancel(cancel)?;
         let references = assembly
             .parsed
             .references
@@ -512,6 +556,7 @@ pub fn load(root: &Path) -> Option<UnityProjectModel> {
 
     let mut resolved_asmrefs = Vec::with_capacity(asmrefs.len());
     for asmref in &asmrefs {
+        check_cancel(cancel)?;
         let (reference, resolved) = resolve_reference(&asmref.reference, &by_guid, &by_name, &assemblies, &asmrefs);
         if !resolved {
             diagnostics.push(UnityDiagnostic::UnresolvedReference {
@@ -536,7 +581,7 @@ pub fn load(root: &Path) -> Option<UnityProjectModel> {
         });
     }
 
-    Some(UnityProjectModel {
+    Ok(UnityProjectModel {
         editor_version,
         package_source,
         packages,

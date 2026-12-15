@@ -349,7 +349,11 @@ async fn exposes_the_project_model_and_assembly_graph() {
 
     let host = Host::new(common::host_config(&base));
     host.open_project("main", &root).unwrap();
-    let model = ops::unity::unity_project_model(&host, "main").await.unwrap();
+    let cancelled = ide_core::RequestId(2);
+    host.cancel_request(cancelled);
+    let error = ops::unity::unity_project_model(&host, "main", cancelled).await.unwrap_err();
+    assert_eq!(error.kind, ide_core::IdeError::cancelled().kind);
+    let model = ops::unity::unity_project_model(&host, "main", ide_core::RequestId(1)).await.unwrap();
     assert_eq!(model.editor_version.as_deref(), Some("6000.0.62f1"));
     assert_eq!(model.package_source, Some(UnityPackageSource::Lockfile));
     assert_eq!(model.packages.len(), 1);
@@ -383,6 +387,6 @@ async fn exposes_the_project_model_and_assembly_graph() {
     let ordinary = base.join("ConsoleApp");
     std::fs::create_dir_all(ordinary.join("Assets")).unwrap();
     host.open_project("main", &ordinary).unwrap();
-    assert!(ops::unity::unity_project_model(&host, "main").await.is_err());
+    assert!(ops::unity::unity_project_model(&host, "main", ide_core::RequestId(1)).await.is_err());
     host.close_project("main");
 }

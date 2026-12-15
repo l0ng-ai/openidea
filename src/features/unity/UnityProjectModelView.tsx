@@ -1,7 +1,8 @@
 /** Unity project tool window: editor version, installed packages, assembly graph and JSON model. */
 import { useEffect, useState } from "react";
+import { registerAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
-import { call, commands, type UnityProjectModel } from "@/platform/ipc";
+import { call, commands, nextRequestId, type UnityProjectModel } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { EmptyState, IconButton, Spinner, Tabs } from "@/ui";
 import { diagnosticText, packageSourceLabel, platformsText, referenceTarget } from "./modelView";
@@ -13,20 +14,41 @@ const errorMessage = (error: unknown) => (error instanceof Error ? error.message
 
 export function UnityProjectModelView() {
   const tx = useTx();
-  const root = useProject((state) => state.project?.root ?? null);
+  const root = useProject((state) => (state.project?.unity ? state.project.root : null));
   const [snapshot, setSnapshot] = useState<{ root: string; model: UnityProjectModel } | null>(null);
   const [error, setError] = useState<{ root: string; message: string } | null>(null);
   const [tick, setTick] = useState(0);
   const [tab, setTab] = useState<ViewTab>("model");
 
+  useEffect(
+    () =>
+      registerAction({
+        id: "unity.refreshProjectModel",
+        title: "Refresh Unity Project Model",
+        category: "Unity",
+        icon: "refresh",
+        run: () => {
+          setError(null);
+          setTick((value) => value + 1);
+        },
+      }),
+    [],
+  );
+
   useEffect(() => {
     if (!root) return;
     let live = true;
-    call(commands.unityProjectModel()).then(
+    const request = nextRequestId();
+    let pending = true;
+    call(commands.unityProjectModel(request)).then(
       (model) => {
-        if (live) setSnapshot({ root, model });
+        pending = false;
+        if (!live) return;
+        setError(null);
+        setSnapshot({ root, model });
       },
       (reason: unknown) => {
+        pending = false;
         if (!live) return;
         setSnapshot((previous) => (previous?.root === root ? null : previous));
         setError({ root, message: errorMessage(reason) });
@@ -34,6 +56,7 @@ export function UnityProjectModelView() {
     );
     return () => {
       live = false;
+      if (pending) void commands.cancelRequest(request);
     };
   }, [root, tick]);
 
@@ -55,29 +78,20 @@ export function UnityProjectModelView() {
             { id: "json", label: "JSON" },
           ]}
         />
-        {model && (
-          <span className={styles.muted}>
-            {model.assemblies.length} assemblies · {model.packages.length} packages · {model.diagnostics.length}{" "}
-            {tx("diagnostics")}
-          </span>
-        )}
         <IconButton
           icon="refresh"
           size="small"
           title="Refresh Unity Project Model"
           disabled={!root}
-          onClick={() => {
-            setError(null);
-            setTick((value) => value + 1);
-          }}
+          action="unity.refreshProjectModel"
         />
       </div>
       {loadError && (
         <div className={styles.error} role="alert">
-          {loadError}
+          {tx(loadError)}
         </div>
       )}
-      {loading && !model ? (
+      {loading ? (
         <div className={styles.loading} role="status">
           <Spinner size={16} />
           <span>{tx("Reading Unity project…")}</span>
@@ -89,12 +103,12 @@ export function UnityProjectModelView() {
           </EmptyState>
         )
       ) : tab === "json" ? (
-        <pre className={styles.json} data-testid="unity-project-model-json">
+        <pre tabIndex={0} className={styles.json} data-testid="unity-project-model-json">
           {JSON.stringify(model, null, 2)}
         </pre>
       ) : (
-        <div className={styles.content}>
-          <section className={styles.section} aria-label="Project information">
+        <div className={styles.content} tabIndex={0}>
+          <section className={styles.section} aria-label={tx("Project information")}>
             <h3>{tx("Project")}</h3>
             <dl className={styles.fields}>
               <dt>{tx("Editor version")}</dt>
@@ -104,36 +118,44 @@ export function UnityProjectModelView() {
             </dl>
           </section>
 
-          <section className={styles.section} aria-label="Packages">
-            <h3>{tx("Packages")}</h3>
+          <section className={styles.section} aria-label={tx("Packages")}>
+            <h3>
+              {tx("Packages")} ({model.packages.length})
+            </h3>
             {model.packages.length ? (
-              <table className={styles.table}>
-                <thead>
-                  <tr>
-                    <th>{tx("Name")}</th>
-                    <th>{tx("Version")}</th>
-                    <th>{tx("Source")}</th>
-                    <th>{tx("Depth")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {model.packages.map((pkg) => (
-                    <tr key={pkg.name}>
-                      <td className={styles.mono}>{pkg.name}</td>
-                      <td className={styles.mono}>{pkg.version}</td>
-                      <td>{pkg.source ?? "—"}</td>
-                      <td>{pkg.depth ?? "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <ul className={styles.packages}>
+                {model.packages.map((pkg) => (
+                  <li key={pkg.name}>
+                    <div className={styles.packageLine}>
+                      <span className={styles.mono}>{pkg.name}</span>
+                      <span>{pkg.version}</span>
+                    </div>
+                    {(pkg.source || pkg.depth != null) && (
+                      <div className={styles.packageInfo}>
+                        {pkg.source && (
+                          <span>
+                            {tx("Source")} {pkg.source}
+                          </span>
+                        )}
+                        {pkg.depth != null && (
+                          <span>
+                            {tx("Depth")} {pkg.depth}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
             ) : (
               <p className={styles.empty}>{tx("No installed packages were resolved.")}</p>
             )}
           </section>
 
-          <section className={styles.section} aria-label="Assembly definitions">
-            <h3>{tx("Assembly definitions")}</h3>
+          <section className={styles.section} aria-label={tx("Assembly definitions")}>
+            <h3>
+              {tx("Assembly definitions")} ({model.assemblies.length})
+            </h3>
             {model.assemblies.length ? (
               model.assemblies.map((assembly) => (
                 <article key={assembly.path} className={styles.card}>
@@ -151,11 +173,10 @@ export function UnityProjectModelView() {
                     <dd>{assembly.autoReferenced ? tx("Yes") : tx("No")}</dd>
                   </dl>
                   {assembly.references.length ? (
-                    <ul className={styles.references} aria-label={`${assembly.name} references`}>
-                      {assembly.references.map((reference) => (
-                        <li
-                          key={`${reference.reference}|${reference.kind}|${reference.path ?? ""}|${reference.guid ?? ""}`}
-                        >
+                    <ul className={styles.references} aria-label={tx`${assembly.name} references`}>
+                      {assembly.references.map((reference, index) => (
+                        // oxlint-disable-next-line react/no-array-index-key -- the same reference can occur twice
+                        <li key={`${index}|${reference.reference}`}>
                           <span className={`${styles.reference} ${styles.mono}`}>{reference.reference}</span>
                           <span className={`${styles.target} ${reference.resolved ? "" : styles.unresolved}`}>
                             → {referenceTarget(reference)}
@@ -173,7 +194,7 @@ export function UnityProjectModelView() {
             )}
           </section>
 
-          <section className={styles.section} aria-label="Assembly references">
+          <section className={styles.section} aria-label={tx("Assembly references")}>
             <h3>{tx(".asmref files")}</h3>
             {model.asmrefs.length ? (
               model.asmrefs.map((file) => (
@@ -197,12 +218,15 @@ export function UnityProjectModelView() {
             )}
           </section>
 
-          <section className={styles.section} aria-label="Diagnostics">
-            <h3>{tx("Diagnostics")}</h3>
+          <section className={styles.section} aria-label={tx("Diagnostics")}>
+            <h3>
+              {tx("Diagnostics")} ({model.diagnostics.length})
+            </h3>
             {model.diagnostics.length ? (
               <ul className={styles.diagnostics}>
-                {model.diagnostics.map((diagnostic) => (
-                  <li key={JSON.stringify(diagnostic)} className={styles.warning}>
+                {model.diagnostics.map((diagnostic, index) => (
+                  // oxlint-disable-next-line react/no-array-index-key -- repeated unresolved references yield identical diagnostics
+                  <li key={`${index}|${diagnostic.kind}`} className={styles.warning}>
                     {diagnosticText(diagnostic)}
                   </li>
                 ))}

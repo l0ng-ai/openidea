@@ -3138,7 +3138,7 @@ export const commands = {
 	 *  The read-only Unity project model: editor version, installed packages, assembly definitions
 	 *  and `.asmref` files with resolved GUID references, and diagnostics about the assembly graph.
 	 */
-	unityProjectModel: () => typedError<UnityProjectModel, IdeError>(__TAURI_INVOKE("unity_project_model")),
+	unityProjectModel: (request: RequestId) => typedError<UnityProjectModel, IdeError>(__TAURI_INVOKE("unity_project_model", { request })),
 	vcsAcceptConflictSide: (paths: string[], side: ConflictSide) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_accept_conflict_side", { paths, side })),
 	vcsAddToIgnore: (paths: string[], destination: IgnoreDestination) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_add_to_ignore", { paths, destination })),
 	vcsAddWorktree: (repo: string | null, path: string, commitish: string, newBranch: string | null, copyConfig: boolean | null, setup: {

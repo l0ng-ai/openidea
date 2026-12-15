@@ -174,7 +174,7 @@ fn builds_the_assembly_graph_and_resolves_guids_and_names() {
     write(root, "Packages/Embedded/Embedded.asmdef", r#"{"name":"Embedded"}"#);
     write(root, "Packages/Embedded/Embedded.asmdef.meta", &meta("66666666666666666666666666666666"));
 
-    let model = load(root).unwrap();
+    let model = load(root, &[], &CancellationToken::new()).unwrap();
     assert_eq!(model.editor_version.as_deref(), Some("6000.0.62f1"));
     assert_eq!(model.package_source, Some(UnityPackageSource::Lockfile));
     assert_eq!(model.packages.len(), 1);
@@ -247,7 +247,7 @@ fn reports_missing_meta_unresolved_references_invalid_files_and_duplicate_names(
     write(root, "Assets/Broken/Link.asmref", r#"{"reference":"GUID:88888888888888888888888888888888"}"#);
     write(root, "Assets/Broken/Link.asmref.meta", &meta("99999999999999999999999999999998"));
 
-    let model = load(root).unwrap();
+    let model = load(root, &[], &CancellationToken::new()).unwrap();
     assert!(model.diagnostics.contains(&UnityDiagnostic::MissingMeta { path: "Assets/NoMeta/NoMeta.asmdef".into() }));
     assert!(model.diagnostics.contains(&UnityDiagnostic::InvalidMeta {
         path: "Assets/Broken/BadMeta.asmdef".into(),
@@ -287,7 +287,7 @@ fn resolves_guid_references_to_asmref_files_and_passes_through_the_assembly() {
     write(root, "Assets/User/User.asmdef", r#"{"name":"User","references":["GUID:22222222222222222222222222222222"]}"#);
     write(root, "Assets/User/User.asmdef.meta", &meta(EXTRA_GUID));
 
-    let model = load(root).unwrap();
+    let model = load(root, &[], &CancellationToken::new()).unwrap();
     let user = model.assemblies.iter().find(|a| a.name == "User").unwrap();
     let reference = &user.references[0];
     assert!(reference.resolved);
@@ -300,7 +300,7 @@ fn resolves_guid_references_to_asmref_files_and_passes_through_the_assembly() {
 #[test]
 fn skips_non_unity_projects_and_symlinked_directories() {
     let temp = tempfile::tempdir().unwrap();
-    assert!(load(temp.path()).is_none());
+    assert!(load(temp.path(), &[], &CancellationToken::new()).is_err());
 
     let temp = project();
     let root = temp.path();
@@ -311,6 +311,36 @@ fn skips_non_unity_projects_and_symlinked_directories() {
         let linked = root.join("Assets/Linked");
         std::os::unix::fs::symlink(root.join("Assets/Hidden"), &linked).unwrap();
     }
-    let model = load(root).unwrap();
+    let model = load(root, &[], &CancellationToken::new()).unwrap();
     assert_eq!(model.assemblies.len(), 1);
+}
+
+#[test]
+fn respects_ignore_files_project_exclusions_and_cancellation() {
+    let temp = project();
+    let root = temp.path();
+    write(root, ".gitignore", "/Assets/Ignored/\n");
+    for folder in ["Library", "Assets/Ignored", "Assets/Excluded", "Assets/.hidden", "Packages/Docs~", "Assets/Core"] {
+        write(root, &format!("{folder}/A.asmdef"), r#"{"name":"Core"}"#);
+    }
+    let cancel = CancellationToken::new();
+    let model = load(root, &["Assets/Excluded".into()], &cancel).unwrap();
+    assert_eq!(model.assemblies.len(), 1);
+    assert_eq!(model.assemblies[0].path, "Assets/Core/A.asmdef");
+    cancel.cancel();
+    assert_eq!(load(root, &[], &cancel).unwrap_err().kind, IdeError::cancelled().kind);
+}
+
+#[test]
+fn rejects_oversized_graphs_and_reports_cyclic_asmrefs() {
+    let temp = project();
+    let root = temp.path();
+    write(root, "Assets/Loop.asmref", &format!(r#"{{"reference":"GUID:{GAME_GUID}"}}"#));
+    write(root, "Assets/Loop.asmref.meta", &meta(GAME_GUID));
+    let model = load(root, &[], &CancellationToken::new()).unwrap();
+    assert!(!model.asmrefs[0].reference.resolved);
+    assert!(matches!(model.diagnostics.as_slice(), [UnityDiagnostic::UnresolvedReference { .. }]));
+    let references = vec!["Missing"; MAX_REFERENCES + 1];
+    write(root, "Assets/Huge.asmdef", &serde_json::json!({"name":"Huge", "references":references}).to_string());
+    assert!(load(root, &[], &CancellationToken::new()).is_err());
 }

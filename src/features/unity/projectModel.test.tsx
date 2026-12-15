@@ -4,6 +4,7 @@ import type { ProjectInfo, UnityProjectModel } from "@/platform/ipc";
 
 const mocks = vi.hoisted(() => ({
   model: vi.fn(),
+  cancel: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
@@ -12,10 +13,12 @@ vi.mock("@/platform/ipc", async (original) => {
     commands: {
       ...actual.commands,
       unityProjectModel: mocks.model,
+      cancelRequest: mocks.cancel,
     },
   };
 });
 
+import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { diagnosticText, platformsText, referenceTarget } from "./modelView";
 import { UnityProjectModelView } from "./UnityProjectModelView";
@@ -143,6 +146,29 @@ describe("Unity project model", () => {
     const json = screen.getByTestId("unity-project-model-json");
     expect(JSON.parse(json.textContent ?? "{}")).toEqual(MODEL);
     expect(json.textContent).toContain('"editorVersion": "6000.0.62f1"');
+  });
+
+  it("translates the model without translating assembly names or paths", async () => {
+    try {
+      await setLocale("zh");
+      mocks.model.mockResolvedValue(ok(MODEL));
+      open();
+      expect(await screen.findByText("编辑器版本")).toBeInTheDocument();
+      expect(screen.getByText("Assets/Core/Game.asmdef 中存在未解析的引用“Missing”")).toBeInTheDocument();
+      expect(screen.getByText("Game.Core")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      await setLocale("en");
+    }
+  });
+
+  it("cancels an unfinished scan on refresh and unmount", () => {
+    mocks.model.mockImplementation(() => new Promise(() => {}));
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Unity Project Model" }));
+    expect(mocks.cancel).toHaveBeenCalledWith(mocks.model.mock.calls[0]![0]);
+    cleanup();
+    expect(mocks.cancel).toHaveBeenLastCalledWith(mocks.model.mock.calls[1]![0]);
   });
 
   it("refreshes the model and reports errors", async () => {

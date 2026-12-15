@@ -37,6 +37,14 @@ function trackProject(): () => void {
     dispose = next
       ? [
           watchUnityEditor(),
+          registerToolWindow({
+            id: "unityProject",
+            title: "Unity Project",
+            icon: "unity-connected",
+            anchor: "right",
+            order: 32,
+            component: UnityProjectModelView,
+          }),
           registerTitleItem({
             id: "unity.controls",
             title: "Unity Editor",
@@ -59,16 +67,6 @@ function trackProject(): () => void {
 
 export function activate(): () => void {
   const disposers = [
-    registerToolWindow({
-      id: "unityProject",
-      title: "Unity Project",
-      icon: "unity-connected",
-      anchor: "right",
-      stripe: "onUse",
-      order: 32,
-      appliesToProject: async () => !!useProject.getState().project?.unity,
-      component: UnityProjectModelView,
-    }),
     registerActions([
       {
         id: "unity.showProjectModel",
