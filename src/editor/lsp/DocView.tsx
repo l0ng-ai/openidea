@@ -138,6 +138,17 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
     }
     if ((e.target as Element | null)?.closest?.("input, textarea, [contenteditable='true'], [data-doc-find]")) return;
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    // F1 focuses the frame, but the scrollable body is its child, not an ancestor.
+    const body = contentRef.current;
+    if (host === "popup" && e.target === e.currentTarget && body) {
+      const page = e.key === "PageUp" || e.key === "PageDown";
+      if (page || e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        const step = page ? body.clientHeight : Number.parseFloat(getComputedStyle(body).lineHeight) || 16;
+        body.scrollTop += e.key === "PageUp" || e.key === "ArrowUp" ? -step : step;
+        return;
+      }
+    }
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();
       docStep(host, e.key === "ArrowLeft" ? -1 : 1);
