@@ -150,9 +150,10 @@ const REFRESH_DELAY = 450;
 /**
  * Languages whose stream mode works from word lists, so the grammar's highlights are drawn
  * over it: Kotlin declaration roles, Shell commands, function names and `local`, F#
- * functions, types and members, Scala keywords, types and definitions.
+ * functions, types and members, Scala keywords, types and definitions, and Unity YAML
+ * headers, document markers, IDs and GUIDs over the YAML mode.
  */
-const GRAMMAR_SUPPLEMENTED = new Set(["kotlin", "scala", "shellscript", "fsharp", "fsharp.signature"]);
+const GRAMMAR_SUPPLEMENTED = new Set(["kotlin", "scala", "shellscript", "fsharp", "fsharp.signature", "unity-yaml"]);
 function bannerFor(info: DocumentInfo): Banner {
   // Virtual documents (library classes) get their own notice from the editor area.
   if (info.uri) return null;
