@@ -274,7 +274,7 @@ export class ReviewDiff implements DiffViewerContribution {
         if (line === null) continue;
         withNew.add(line);
         withInlays.add(line);
-        inlays.push({ key: c.id, line, content: <NewCommentInlay id={c.id} /> });
+        inlays.push({ key: c.id, line, content: <NewCommentInlay id={c.id} onDiscard={() => pane.view.focus()} /> });
         const outline = this.outlineOf(pane, c.id, c.location, c.text);
         if (outline) outlines.push(outline);
       }
