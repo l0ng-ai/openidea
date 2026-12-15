@@ -35,6 +35,7 @@ import {
   surroundWith,
   templateCompletionSource,
   templateEditorExtension,
+  templatesAt,
 } from "../editor";
 import { closeChooser, useChooser } from "../popup/store";
 import { lspDoc } from "@/editor/lsp/lsp";
@@ -95,6 +96,29 @@ function carets(v: EditorView, ...heads: number[]) {
     ),
   });
 }
+
+it("offers Unity messages only in Unity C# scripts, without competing abbreviations", () => {
+  const previous = useProject.getState().project;
+  const abbreviations = (language: string) => {
+    const state = EditorState.create({
+      extensions: [
+        templateEditorExtension({ doc: 1, path: "/p/Assets/Main.cs", language, uiMode: "C#", readOnly: false }),
+      ],
+    });
+    return templatesAt(state, 0).map((t) => t.abbrev);
+  };
+  try {
+    useProject.setState({ project: { root: "/p" } as never });
+    expect(abbreviations("csharp")).not.toContain("awake");
+    useProject.setState({ project: { root: "/p", unity: {} } as never });
+    const scripts = abbreviations("csharp");
+    expect(scripts).toContain("awake");
+    expect(new Set(scripts).size).toBe(scripts.length);
+    expect(abbreviations("java")).not.toContain("awake");
+  } finally {
+    useProject.setState({ project: previous });
+  }
+});
 
 describe("Tab expansion", () => {
   it("expands a live template abbreviation", async () => {

@@ -272,7 +272,7 @@ describe("expansion", () => {
     expect(apply("", expandTemplate(php("prosf")).snippet, 0).text).toBe("protected static function ()\n{\n  \n}");
   });
 
-  it("ships the Unity C# catalogue for C# only", () => {
+  it("ships the Unity C# catalogue for Unity C# only", () => {
     const templates = BUILTIN_TEMPLATES.filter((t) => t.group === "Unity C#");
     expect(templates.map((t) => t.abbrev)).toEqual([
       "awake",
@@ -312,9 +312,13 @@ describe("expansion", () => {
     ]);
     expect(new Set(templates.map((t) => t.id)).size).toBe(templates.length);
     expect(templates.every((t) => t.id.startsWith("unity."))).toBe(true);
-    expect(templates.every((t) => t.contexts.length === 1 && t.contexts[0] === "csharp")).toBe(true);
-    expect(applicableTemplates(BUILTIN_TEMPLATES, "csharp").filter((t) => t.group === "Unity C#")).toEqual(templates);
-    for (const lang of ["typescript", "java", "rust", "cpp", "xml"])
+    expect(templates.every((t) => t.contexts.length === 1 && t.contexts[0] === "unity-csharp")).toBe(true);
+    expect(
+      applicableTemplates(BUILTIN_TEMPLATES, "csharp", { contexts: ["unity-csharp"] }).filter(
+        (t) => t.group === "Unity C#",
+      ),
+    ).toEqual(templates);
+    for (const lang of ["csharp", "typescript", "java", "rust", "cpp", "xml"])
       expect(applicableTemplates(BUILTIN_TEMPLATES, lang).some((t) => t.group === "Unity C#")).toBe(false);
     for (const t of templates) {
       expect(t.description).toBeTruthy();
@@ -359,7 +363,9 @@ describe("expansion", () => {
     ["debuglog", 'Debug.Log("message");', ["MESSAGE"]],
     ["ifnull", "if (target == null)\n{\n\t\n}", ["VALUE"]],
   ] as const)("expands Unity %s with editable fields and tab stops", (abbrev, preview, fields) => {
-    const template = applicableTemplates(BUILTIN_TEMPLATES, "csharp").find((t) => t.abbrev === abbrev)!;
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "csharp", { contexts: ["unity-csharp"] }).find(
+      (t) => t.abbrev === abbrev,
+    )!;
     expect(template).toBeDefined();
     const expanded = expandTemplate(template);
     expect(expanded.preview).toBe(preview);
