@@ -2896,7 +2896,7 @@ fn project_popup(
     let builder = WebviewWindowBuilder::new(
         app,
         format!("toolwindow-{owner}-{serial}"),
-        tauri::WebviewUrl::External(url.clone()),
+        tauri::WebviewUrl::App(format!("tool-window.html#{mode}-{serial}").into()),
     )
     .window_features(features)
     .title("OpenIDEA")
@@ -2906,6 +2906,7 @@ fn project_popup(
     })
     .on_navigation(move |next| tool_window_navigation(&target, next))
     .on_new_window(open_popup_in_browser);
+    let builder = webview_profile(app, builder);
     let builder = if mode == "float" { builder.parent(&parent) } else { Ok(builder) };
     match builder.and_then(|b| b.build()) {
         Ok(window) => NewWindowResponse::Create { window },
