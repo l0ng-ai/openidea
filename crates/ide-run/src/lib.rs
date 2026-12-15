@@ -305,6 +305,11 @@ pub fn is_python_kind(kind: &str) -> bool {
     matches!(kind, "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery")
 }
 
+/// Whether the project at `root` lists no detected configuration of `kind` (see `detect`).
+pub fn hides_detected_kind(root: &Path, kind: &str) -> bool {
+    detect::hides_detected_kind(root, kind)
+}
+
 /// Detects configs from package.json scripts, Cargo.toml targets, build.gradle(.kts),
 /// pom.xml, go.mod, pyproject/pytest, Makefile.
 pub fn detect(root: &Path) -> Vec<RunConfig> {
