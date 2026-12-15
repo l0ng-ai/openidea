@@ -131,6 +131,7 @@ let dispose: () => void;
 let previousProject: ProjectInfo | null;
 
 beforeEach(async () => {
+  localStorage.clear();
   vi.clearAllMocks();
   mockWindows("main");
   mockIPC(() => undefined, { shouldMockEvents: true });

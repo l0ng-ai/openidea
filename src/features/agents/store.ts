@@ -98,6 +98,7 @@ import {
   load,
   loadSavedComposerDrafts,
   loadSavedStashes,
+  projectDraftKey,
   save,
   saveComposerDraftsImmediate,
   saveStashes,
@@ -154,6 +155,15 @@ export function updateDraft(patch: Partial<Draft>) {
   // Never persist `worktreePath` across reloads: worktrees may be deleted or pruned between sessions.
   const { worktreePath: _ephemeral, ...persisted } = draft;
   save(DRAFT_KEY, persisted);
+  const location = projectLocation(useProject.getState().project?.root);
+  if (location) save(projectDraftKey(location), persisted);
+}
+
+/** Switches New Task to the settings last chosen in this project; without any, the current ones stay. */
+function restoreProjectDraft() {
+  const location = projectLocation(useProject.getState().project?.root);
+  const saved = location ? load<Partial<Draft> | null>(projectDraftKey(location), null) : null;
+  if (saved) useAgents.setState({ draft: savedDraft(saved) });
 }
 
 /** What Settings › Agents says new tasks of `provider` start with, by option id. */
@@ -672,6 +682,8 @@ export async function connect(resume?: AbortSignal): Promise<void> {
   for (const restore of [...pendingRestores]) restore();
   stopOrganizationSync();
   const gen = ++generation;
+  // Before the first await: the New Task page must not save the previous project's agent here.
+  if (!resume) restoreProjectDraft();
   clearChangeRefreshes();
   const channel = new Channel<AgentEvent>();
   // Events can overtake a compressed snapshot while it is being decoded.

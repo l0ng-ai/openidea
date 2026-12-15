@@ -157,6 +157,29 @@ it("restores every task field from the phone subscription without a second subsc
   }
 });
 
+it("keeps the agent chosen in each project", async () => {
+  await connect();
+  updateDraft({ provider: "claude", config: { model: "opus" } });
+
+  disconnect();
+  setProject("/project-b");
+  await connect();
+  // Nothing chosen here yet: the last choice carries over.
+  expect(useAgents.getState().draft.provider).toBe("claude");
+  updateDraft({ provider: "codex", config: { model: "gpt" } });
+
+  disconnect();
+  setProject("/project-a");
+  const connecting = connect();
+  expect(useAgents.getState().draft).toMatchObject({ provider: "claude", config: { model: "opus" } });
+  await connecting;
+
+  disconnect();
+  setProject("/project-b");
+  await connect();
+  expect(useAgents.getState().draft).toMatchObject({ provider: "codex", config: { model: "gpt" } });
+});
+
 const layout = {
   groups: [{ id: "g", name: "Review" }],
   groupOf: { other: "g" },

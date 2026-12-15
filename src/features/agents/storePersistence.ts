@@ -60,7 +60,10 @@ export interface StashedPrompt {
   savedAtMs: number;
 }
 
+/** The last New Task settings of any project: what a project without its own starts with. */
 export const DRAFT_KEY = "openidea.agents.draft.v2";
+/** A project's own New Task settings, so each project keeps the agent last chosen there. */
+export const projectDraftKey = (location: string) => `${DRAFT_KEY}:${location}`;
 const COMPOSER_DRAFTS_KEY = "openidea.agents.composers.v1";
 const STASHES_KEY = "openidea.agents.stashes.v1";
 const MAX_SAVED_DRAFTS = 50;
