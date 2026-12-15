@@ -6,7 +6,6 @@ use crate::{DocSnap, LONG_TIMEOUT, LspManager, Target};
 use ide_core::{CancellationToken, IdeError, IdeResult, Location, Pos};
 use lsp_types as lsp;
 use serde::Deserialize;
-use serde_json::Value;
 
 use crate::scope::Widened;
 use crate::types::ReferencesIncomplete;
@@ -48,8 +47,8 @@ impl LspManager {
         let mut params = snap.pos_params(t, pos);
         params["scope"] = "all".into();
         params["includeDeclaration"] = include_declaration.into();
-        let answer: IdeResult<Option<Value>> = self.call(t, FIND_USAGES, params, Some(cancel), LONG_TIMEOUT).await;
-        match answer.map(|answer| answer.and_then(|v| serde_json::from_value::<Usages>(v).ok())) {
+        let answer: IdeResult<Option<Usages>> = self.call(t, FIND_USAGES, params, Some(cancel), LONG_TIMEOUT).await;
+        match answer {
             Ok(Some(answer)) => {
                 let conv = self.conv(t.enc());
                 found

@@ -3439,9 +3439,9 @@ impl LspManager {
             }
         }
         let single = targets.len() == 1;
-        let libraries_skipped = AtomicBool::new(false);
+        let java = project_wide && snap.language.as_str() == "java";
         let requests = targets.iter().map(|t| {
-            let (snap, cancel, libraries_skipped) = (&snap, &cancel, &libraries_skipped);
+            let (snap, cancel) = (&snap, &cancel);
             async move {
                 // The Angular server searches the file's own project only: more open
                 // files don't widen it.
@@ -3476,18 +3476,17 @@ impl LspManager {
                         scope::Widened::only(first, empty, &t.server)
                     })
                 };
-                if project_wide && snap.language.as_str() == "java" && java_library_usages::supported(t) {
-                    if !libraries {
-                        libraries_skipped.store(true, Ordering::Relaxed);
-                    } else if let Ok(found) = result {
-                        // Shown while the libraries are searched.
-                        if single {
-                            let mut first = found.first.clone();
-                            first.extend(found.second.iter().flatten().cloned());
-                            shown(&first);
-                        }
-                        result = self.with_library_usages(snap, t, pos, include_declaration, cancel, found).await;
+                if java
+                    && libraries
+                    && java_library_usages::supported(t)
+                    && let Ok(found) = result
+                {
+                    if single && partial.is_some() {
+                        let mut first = found.first.clone();
+                        first.extend(found.second.iter().flatten().cloned());
+                        shown(&first);
                     }
+                    result = self.with_library_usages(snap, t, pos, include_declaration, cancel, found).await;
                 }
                 (t, result)
             }
@@ -3513,6 +3512,7 @@ impl LspManager {
             match r {
                 Ok(w) => {
                     let acc = out.value.get_or_insert_with(References::default);
+                    acc.libraries_skipped |= java && !libraries && java_library_usages::supported(t);
                     let mut locs: Vec<Location> = w.first.into_iter().chain(w.second.into_iter().flatten()).collect();
                     if t.server.name == angular::SERVER {
                         locs.retain(|l| !declarations.contains(l));
@@ -3537,7 +3537,6 @@ impl LspManager {
             return Err(IdeError::cancelled());
         }
         let mut v = out.finish(References::default())?;
-        v.libraries_skipped = libraries_skipped.load(Ordering::Relaxed);
         convert::dedup_locations(&mut v.locations);
         if project_wide && let Some(t) = targets.first().filter(|_| snap.language.as_str() == "go") {
             // Usages in other modules take a view per module: those in reach come first.
