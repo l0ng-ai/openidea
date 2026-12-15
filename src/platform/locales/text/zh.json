@@ -14217,5 +14217,7 @@
   "Show Bytecode": "显示字节码",
   "Shows the javap output of the compiled class at the caret": "显示光标处已编译类的 javap 输出",
   "{name} is not compiled yet": "{name} 尚未编译",
-  "{name} changed since it was compiled": "{name} 在编译后已更改"
+  "{name} changed since it was compiled": "{name} 在编译后已更改",
+  "Show Bytecode works on a Java source file": "请在 Java 源文件中使用“显示字节码”",
+  "No class at the caret to show the bytecode of": "光标处没有可显示字节码的类"
 }
