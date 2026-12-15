@@ -10,6 +10,7 @@ import { useCallback } from "react";
 import { usePaneHighlights } from "@/ui/paneHighlights";
 import { MAX_COUNT } from "@/editor/core/cm/find";
 import type { LiveMarkdownFind } from "./live";
+import { stabilizePreviewTarget } from "./previewReveal";
 
 export const SELECTION_MATCH_HIGHLIGHT = "markdown-selection-match";
 export const FIND_HIGHLIGHT = "markdown-find";
@@ -101,6 +102,7 @@ function collectRuns(root: Node): TextRun[] {
     const el = node as Element;
     const tag = el.tagName.toUpperCase();
     if (SKIP_TAGS.has(tag)) return;
+    if (el.hasAttribute("data-md-skip-highlight")) return;
     if (tag === "MJX-ASSISTIVE-MML" || el.classList.contains("katex-mathml")) return;
     if (tag === "PRE" && el.parentElement?.getAttribute("data-mermaid-state") === "ok") return;
     const isBlock = BLOCK_TAGS.has(tag);
@@ -359,12 +361,22 @@ export function openDetailsContaining(range: Range, root: HTMLElement, toggled?:
 
 /** Scrolls `range` into view inside `root` when layout rects are available. */
 export function revealPreviewRange(range: Range, root: HTMLElement): boolean {
-  const r = range.getBoundingClientRect();
-  const box = root.getBoundingClientRect();
-  if (r.height <= 0 || box.height <= 0) return false;
-  if (r.top < box.top + 24 || r.bottom > box.bottom - 24) {
-    root.scrollTop += r.top - box.top - box.height / 3;
-  }
+  const destination = () => {
+    const r = range.getBoundingClientRect();
+    const box = root.getBoundingClientRect();
+    if (r.height <= 0 || box.height <= 0) return null;
+    return r.top < box.top + 24 || r.bottom > box.bottom - 24
+      ? root.scrollTop + r.top - box.top - box.height / 3
+      : root.scrollTop;
+  };
+  // WebKit gives ranges in skipped blocks zero height. Render the block before
+  // measuring, then keep the match (which may be deep inside it) in view.
+  const tree = range.startContainer.getRootNode();
+  const target = tree instanceof ShadowRoot ? tree.host : range.startContainer.parentElement;
+  if (target) stabilizePreviewTarget(root, target, undefined, () => destination() ?? root.scrollTop);
+  const top = destination();
+  if (top === null) return false;
+  if (top !== root.scrollTop) root.scrollTop = top;
   return true;
 }
 

@@ -2,7 +2,9 @@ type TuiWindow = Window & { __stopTuiRows?: () => number };
 
 /** Runs in the page; count replacements independently of observer delivery batches. */
 export function startTuiRowObserver() {
-  const container = document.querySelector(".xterm .xterm-rows");
+  // The terminal renders inside its host's shadow root.
+  const host = document.querySelector(".openidea-terminal-host")?.shadowRoot ?? document;
+  const container = host.querySelector(".xterm .xterm-rows");
   if (!container?.childElementCount) throw new Error("terminal row renderer did not open");
   let rebuilt = 0;
   const count = (records: MutationRecord[]) => {

@@ -1,4 +1,5 @@
 import { parseArgs, formatArgs } from "@/platform/commandLine";
+import { dotnetLaunchArgs } from "@/platform/dotnet";
 /** Run configuration → DAP launch configuration, per adapter. */
 import { workflowSettings } from "@/platform/workflowSettings";
 import { call, commands, type LaunchConfig, type RunConfig } from "@/platform/ipc";
@@ -422,6 +423,15 @@ function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig
     // (the default Rust mode would shape `Evaluate Expression` as Rust).
     out.extraJson = JSON.stringify({ sourceLanguages: [] });
   }
+  // A CMake target: the backend adds its toolchain's environment (environment file, Visual Studio);
+  // `null` for a build directory found without profiles, which gets the default toolchain's file.
+  const toolchain = rc.params?.cmakeToolchain ?? (rc.id.startsWith("cmake:") ? null : undefined);
+  if (toolchain !== undefined) {
+    out.extraJson = JSON.stringify({
+      ...(out.extraJson ? JSON.parse(out.extraJson) : {}),
+      __cmakeToolchain: toolchain,
+    });
+  }
   return out;
 }
 
@@ -558,7 +568,7 @@ export function launchConfigFor(
     return {
       ...base(rc, adapter, cwd),
       program: rc.params.targetPath,
-      args: parseArgs(rc.params.programArgs?.trim() ? rc.params.programArgs : rc.params.profileArgs || ""),
+      args: dotnetLaunchArgs(rc.params, hostOs() === "windows"),
       extraJson: JSON.stringify({ justMyCode: workflowSettings().debugger.skipLibraryCode }),
     };
   }

@@ -117,6 +117,7 @@
 /* Islands frame; the project colour washes in from the Project widget's icon (IDEA project gradient),
    or from the top-left corner while the toolbar has no Project widget (`projectGradient.ts`). */
 .framed {
+  --workbench-background-image: var(--background-image);
   background:
     radial-gradient(
       600px 300px at var(--project-gradient-x, 0) 0,
@@ -126,18 +127,47 @@
     var(--bg-frame);
 }
 
-/* Settings › Appearance › Background Image (variables from the settings runtime). */
-.framed::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: var(--z-background-image);
-  pointer-events: none;
-  background-image: var(--background-image, none);
-  background-size: var(--background-image-size, cover);
-  background-repeat: var(--background-image-repeat, no-repeat);
-  background-position: var(--background-image-position, center);
-  opacity: var(--background-image-opacity, 0);
+/* Settings › Appearance › Background Image › Apply to: Entire window (#10067).
+   Paints the image under the frame chrome (titlebar, tool window stripes, statusbar, gaps)
+   using the same fixed-attachment under-content technique as BackgroundImage.module.css. */
+:global(:root[data-background-image-scope="window"]) .framed {
+  --background-image-surface: var(--bg-frame);
+  --background-image-tint: color-mix(
+    in srgb,
+    var(--background-image-surface) calc((1 - var(--background-image-opacity, 0)) * 100%),
+    transparent
+  );
+  background-color: var(--bg-frame);
+  background-image:
+    radial-gradient(
+      600px 300px at var(--project-gradient-x, 0) 0,
+      color-mix(in srgb, var(--project-color) var(--project-gradient-strength, 22%), transparent),
+      transparent
+    ),
+    linear-gradient(var(--background-image-tint), var(--background-image-tint)), var(--workbench-background-image);
+  background-size: auto, auto, var(--background-image-size, cover);
+  background-repeat: no-repeat, no-repeat, var(--background-image-repeat, no-repeat);
+  background-position:
+    0 0,
+    center,
+    var(--background-image-position, center);
+  background-attachment: scroll, scroll, fixed;
+}
+:global(:root[data-glass]) .framed {
+  background:
+    radial-gradient(
+      600px 300px at var(--project-gradient-x, 0) 0,
+      color-mix(in srgb, var(--project-color, transparent) var(--project-gradient-strength, 22%), transparent),
+      transparent
+    ),
+    linear-gradient(var(--background-image-tint), var(--background-image-tint)), var(--background-image, none),
+    var(--bg-frame);
+  --background-image-surface: var(--glass-frame-tint);
+  --background-image-tint: var(--glass-frame-tint);
+  background-size: auto, auto, var(--background-image-size, cover), auto;
+  background-repeat: no-repeat, no-repeat, var(--background-image-repeat, no-repeat), no-repeat;
+  background-position: center, center, var(--background-image-position, center), center;
+  background-attachment: scroll, scroll, fixed, scroll;
 }
 
 /* LightEdit: the editor as the only island, inset like the project frame's. */

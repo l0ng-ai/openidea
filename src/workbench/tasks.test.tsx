@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useRemote } from "@/platform/remote";
 
 const cancelTaskCommand = vi.hoisted(() => vi.fn(async (_id: number) => true));
+const indexSetPaused = vi.hoisted(() => vi.fn(async () => ({ status: "ok", data: null })));
 const activeTasksCommand = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
 const isTauriMock = vi.hoisted(() => vi.fn(() => false));
 vi.mock("@/platform/ipc", async (orig) => {
@@ -10,7 +11,7 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...actual,
     isTauri: isTauriMock,
-    commands: { ...actual.commands, cancelTask: cancelTaskCommand, activeTasks: activeTasksCommand },
+    commands: { ...actual.commands, indexSetPaused, cancelTask: cancelTaskCommand, activeTasks: activeTasksCommand },
   };
 });
 
@@ -352,6 +353,48 @@ it("shows progress and uncancellable tasks through an action without the status 
     expect(screen.getByText("Reading files")).toBeVisible();
     fireEvent.keyDown(document, { key: "Escape" });
   } finally {
+    dispose();
+  }
+});
+
+it("pauses and resumes the same project scan from its progress row", async () => {
+  const { registerShellActions } = await import("./shellActions");
+  const { executeAction } = await import("@/platform/actions");
+  const dispose = registerShellActions();
+  const uninstall = installTaskEvents();
+  try {
+    setIndexing(true, 10, 20, { id: 77, paused: false });
+    const progress = {
+      type: "task" as const,
+      id: 77,
+      title: "Indexing",
+      message: "10 / 50 files",
+      fraction: 0.2,
+      done: false,
+      cancellable: false,
+    };
+    emitLocalIdeEvent(progress);
+    render(<BackgroundTasksHost />);
+    await act(() => executeAction("view.backgroundTasks"));
+    fireEvent.click(screen.getByRole("button", { name: "Pause Indexing" }));
+    expect(indexSetPaused).toHaveBeenCalledWith(77, true);
+    act(() => {
+      emitLocalIdeEvent({
+        type: "indexState",
+        indexing: true,
+        files: 10,
+        symbols: 20,
+        scan: { id: 77, paused: true },
+      });
+      emitLocalIdeEvent(progress);
+    });
+    expect(screen.getByText("Indexing Paused")).toBeVisible();
+    expect(screen.getByText("20%")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Resume Indexing" }));
+    expect(indexSetPaused).toHaveBeenCalledWith(77, false);
+    fireEvent.keyDown(document, { key: "Escape" });
+  } finally {
+    uninstall();
     dispose();
   }
 });

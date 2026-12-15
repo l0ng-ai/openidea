@@ -4,7 +4,12 @@
  */
 import type { Action } from "@/platform/actions";
 import type { FileMatch, LineMatch, SymbolMatch, TypeFlavor, WorkspaceSymbol } from "@/platform/ipc";
-import { searchCategories, type SearchCategoryId, type SettingsSearchEntry } from "@/workbench/contributions";
+import {
+  type DatabaseSearchObject,
+  searchCategories,
+  type SearchCategoryId,
+  type SettingsSearchEntry,
+} from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { basename, isTypeKind, relDir, symbolDisplayName } from "../common/open";
 import { byScore, matchText } from "../common/rank";
@@ -26,6 +31,7 @@ export type SectionId =
   | "classes"
   | "files"
   | "symbols"
+  | "database"
   | "endpoints"
   | "actions"
   | "text"
@@ -47,6 +53,7 @@ export const SECTION_ORDER: readonly SectionId[] = [
   "classes",
   "files",
   "symbols",
+  "database",
   "endpoints",
   "actions",
   "text",
@@ -58,6 +65,7 @@ export const SECTION_TITLES: Record<Exclude<SectionId, SearchCategoryId>, string
   classes: "Classes",
   files: "Files",
   symbols: "Symbols",
+  database: "Database",
   endpoints: "Endpoints",
   actions: "Actions",
   text: "Text",
@@ -78,7 +86,8 @@ export function sectionsFor(tab: SeTab, emptyQuery: boolean): SectionId[] {
         return [];
     }
   }
-  return tab === "all" ? ["classes", "files", "symbols", "endpoints", "actions", "text"] : [tab];
+  if (tab === "symbols") return ["symbols", "database"];
+  return tab === "all" ? [...MIXED] : [tab];
 }
 
 export const ALL_TAB_LIMIT = 15;
@@ -119,6 +128,28 @@ export interface SymbolItem {
   lsp?: boolean;
   /** Pre-computed relevance (endpoints: the request path matched `n` segments up). */
   score?: number;
+}
+
+export function matchDatabaseObjects(objects: readonly DatabaseSearchObject[], query: string): ActionItem[] {
+  const items: ActionItem[] = [];
+  for (const object of objects) {
+    const match = matchText(object.name, query);
+    if (!match) continue;
+    const key = `db:${object.key}`;
+    items.push({
+      kind: "action",
+      key,
+      id: key,
+      title: object.name,
+      category: object.container,
+      description: `${object.name} · ${object.container}`,
+      icon: object.icon,
+      enabled: true,
+      run: object.open,
+      ...match,
+    });
+  }
+  return byScore(items);
 }
 
 export interface ActionItem {
@@ -169,6 +200,8 @@ export type SeRow =
   | (SeItem & { section: SectionId });
 
 export interface SectionState {
+  /** Previous results kept visible until the first response to a new request. */
+  stale?: boolean;
   items: SeItem[];
   hasMore: boolean;
   loading: boolean;
@@ -500,7 +533,7 @@ export function textItems(path: string, rel: string, matches: readonly LineMatch
 // Rows
 
 /** Sections the All tab mixes into one relevance-ordered list. */
-const MIXED: readonly SectionId[] = ["classes", "files", "symbols", "endpoints", "actions", "text"];
+const MIXED: readonly SectionId[] = ["classes", "files", "symbols", "database", "endpoints", "actions", "text"];
 
 /**
  * Weight of a text hit: a literal substring in a line ranks below name

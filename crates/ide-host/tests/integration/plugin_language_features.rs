@@ -127,7 +127,7 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
     assert_eq!(ops::doc::doc_folding(&host, "main", doc.id).await.unwrap()[0].end_line, 2);
     assert_eq!(ops::doc::doc_selection_ranges(&host, "main", doc.id, 0).await.unwrap().len(), 2);
     for kind in [ide_lsp::types::GotoKind::Implementation, ide_lsp::types::GotoKind::TypeDefinition] {
-        assert_eq!(ops::lsp::lsp_goto(&host, "main", doc.id, Pos::default(), kind).await.unwrap().len(), 1);
+        assert_eq!(ops::lsp::lsp_goto(&host, "main", doc.id, Pos::default(), kind, Some(true)).await.unwrap().len(), 1);
     }
     assert_eq!(
         ops::lsp::lsp_goto_implementation(
@@ -351,14 +351,14 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     assert_eq!(fake.requests.lock().iter().filter(|(m, _)| m == "textDocument/completion").count(), before);
     let defs = step(
         "declaration",
-        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Declaration),
+        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Declaration, Some(true)),
     )
     .await;
     // Declaration isn't advertised; definition exercises mapping without a plugin definition provider.
     assert!(defs.is_err());
     let defs = step(
         "definition",
-        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Definition),
+        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Definition, Some(true)),
     )
     .await
     .unwrap();

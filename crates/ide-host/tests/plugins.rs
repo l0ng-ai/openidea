@@ -616,7 +616,7 @@ fn fs_read_reaches_only_the_granted_paths() {
     assert!(err.contains("not a file"), "{err}");
     let missing = shared.join("gone.txt");
     let err = f.run("misbehave", "fsread", Some(missing.to_str().unwrap())).unwrap_err();
-    assert!(err.contains("no such file"), "{err}");
+    assert!(err.starts_with("not found:"), "{err}");
     // A refusal is the plugin's to handle, like any other error it gets.
     let info = f.host.info_of("misbehave").unwrap();
     assert_eq!((info.status, info.stats.crashes, info.stats.errors), (PluginStatus::Active, 0, 0), "{info:?}");
@@ -917,6 +917,75 @@ fn background_tasks_scale_and_renew_cpu_fuel_budget() {
     quiet.host.set_capability("misbehave", "process:git", true).expect("grant Git capability");
     let err = quiet.run("misbehave", "patient", Some("quiet:4000")).unwrap_err();
     assert!(err.contains("exceeded its CPU budget (400000 fuel per call)"), "{err}");
+}
+
+#[test]
+fn fs_read_range_reads_large_files_under_the_existing_grants() {
+    use std::fs::{File, OpenOptions};
+    use std::io::{Seek, SeekFrom, Write};
+
+    let f = fixture(Limits { timeout: Duration::from_secs(30), ..Limits::default() });
+    let shared = f._tmp.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    let pkg = f._tmp.path().join("private-dir");
+    copy_dir(&sample("private-dir"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let path = shared.to_string_lossy().replace('\\', "/");
+    std::fs::write(&manifest, text.replace("required = []", &format!("required = [\"fs.read:{path}\"]"))).unwrap();
+    f.install(&pkg);
+    let run = |cmd: &str, arg: Option<&str>| f.host.run_command("test.private-dir", cmd, arg, Invocation::default());
+    let dir = PathBuf::from(run("directory", None).unwrap().unwrap());
+    let file = dir.join("events.bin");
+    const SIZE: u64 = 100 << 20;
+    let mut writer = File::create(&file).unwrap();
+    writer.write_all(&[0, 255, 1, 2]).unwrap();
+    writer.seek(SeekFrom::Start(SIZE - 4)).unwrap();
+    writer.write_all(&[3, 4, 5, 6]).unwrap();
+    drop(writer);
+
+    let read = |path: &Path, offset: u64, max: u32| {
+        f.host.run_command(
+            "test.private-dir",
+            "read-range",
+            Some(&format!("{offset}\n{max}\n{}", path.display())),
+            Invocation::default(),
+        )
+    };
+    let oversized = run("read-bytes", file.to_str()).unwrap_err();
+    assert_eq!(oversized.kind, ErrorKind::InvalidInput);
+    assert!(oversized.message.contains("larger than 16 MiB"), "{oversized}");
+    assert_eq!(read(&file, 0, 4).unwrap().unwrap(), format!("0 {SIZE} 4 [0, 255, 1, 2]"));
+    assert_eq!(read(&file, SIZE - 4, 8).unwrap().unwrap(), format!("{} {SIZE} 4 [3, 4, 5, 6]", SIZE - 4));
+    assert_eq!(read(&file, 0, u32::MAX).unwrap().unwrap(), format!("0 {SIZE} {} [0, 255, 1, 2]", 16 << 20));
+    assert_eq!(read(&file, u64::MAX, 4).unwrap().unwrap(), format!("{SIZE} {SIZE} 0 []"));
+
+    let mut writer = OpenOptions::new().append(true).open(&file).unwrap();
+    writer.write_all(&[7, 8]).unwrap();
+    drop(writer);
+    assert_eq!(read(&file, SIZE, 8).unwrap().unwrap(), format!("{SIZE} {} 2 [7, 8]", SIZE + 2));
+
+    OpenOptions::new().write(true).open(&file).unwrap().set_len(2).unwrap();
+    assert_eq!(read(&file, SIZE + 2, 8).unwrap().as_deref(), Some("2 2 0 []"));
+
+    let granted = shared.join("external.bin");
+    std::fs::write(&granted, [1, 2, 3]).unwrap();
+    assert_eq!(read(&granted, 1, 1).unwrap().as_deref(), Some("1 3 1 [2]"));
+    assert_eq!(read(&granted, 1, 0).unwrap().as_deref(), Some("1 3 0 []"));
+
+    let outside = f._tmp.path().join("outside.bin");
+    std::fs::write(&outside, b"ungranted").unwrap();
+    let denied = read(&outside, 0, 4).unwrap_err();
+    assert_eq!(denied.kind, ErrorKind::PermissionDenied);
+    assert!(denied.message.contains("fs.read:"), "{denied}");
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.bin");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert_eq!(read(&link, 0, 4).unwrap_err().kind, ErrorKind::PermissionDenied);
+    }
+    assert_eq!(read(&dir.join("missing.bin"), 0, 4).unwrap_err().kind, ErrorKind::NotFound);
+    assert_eq!(read(&dir, 0, 0).unwrap_err().kind, ErrorKind::InvalidInput);
 }
 
 #[test]
@@ -1847,7 +1916,7 @@ fn idle_instances_are_reclaimed_and_schedules_reactivate() {
     assert_eq!(f.host.instances(), 0);
     let info = f.host.info_of("misbehave").unwrap();
     assert_eq!((info.status, info.stats.reclaims), (PluginStatus::Inactive, 1));
-    assert_eq!(f.command_titles("misbehave").len(), 26, "contributions stay");
+    assert_eq!(f.command_titles("misbehave").len(), 27, "contributions stay");
     assert_eq!(f.run("misbehave", "echo", Some("y")).unwrap().as_deref(), Some("y"));
     assert_eq!(f.host.info_of("misbehave").unwrap().stats.activations, 2);
 
@@ -1954,6 +2023,40 @@ fn theme_frame_follows_the_selection() {
     f.host.set_theme_frame(Some("#eeeeee")).unwrap();
     f.host.set_theme(None).unwrap();
     assert_eq!(f.host.startup_frame(), None);
+}
+
+#[test]
+fn theme_background_image_resolves_inside_the_package() {
+    let f = fixture(Limits::default());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("t/img")).unwrap();
+    std::fs::write(
+        dir.path().join("plugin.toml"),
+        "id = \"glassy\"\nname = \"G\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.0\"\n\
+         [[contributes.themes]]\npath = \"t/g.json\"\n",
+    )
+    .unwrap();
+    let theme = |image: &str| {
+        format!(
+            r#"{{"id":"g","name":"G","kind":"dark","tokens":{{}},"glass":{{}},"backgroundImage":{{"path":"{image}","opacity":40}}}}"#
+        )
+    };
+    std::fs::write(dir.path().join("t/img/bg.png"), b"\x89PNG dummy").unwrap();
+    // Relative to the package, not to the theme file.
+    std::fs::write(dir.path().join("t/g.json"), theme("t/img/bg.png")).unwrap();
+    f.install(dir.path());
+    let item = f.host.ui_items("themes").into_iter().find(|i| i.plugin_id == "glassy").unwrap();
+    let image = &item.decl["backgroundImage"];
+    let path = std::path::PathBuf::from(image["path"].as_str().unwrap());
+    assert!(path.is_absolute() && path.ends_with("t/img/bg.png"), "{path:?}");
+    assert!(path.starts_with(f.plugins_dir.canonicalize().unwrap()), "{path:?}");
+    assert_eq!(image["opacity"], 40);
+
+    for (image, why) in [("../outside.png", "outside"), ("t/img/missing.png", "no such file"), ("t/g.json", "image")] {
+        std::fs::write(dir.path().join("t/g.json"), theme(image)).unwrap();
+        let err = f.host.install_from_dir(dir.path(), &Consent::all()).unwrap_err().message;
+        assert!(err.contains(why), "{image}: {err}");
+    }
 }
 
 #[test]
@@ -2714,13 +2817,22 @@ fn thousands_of_icons_install_and_reload_within_budget() {
     assert_eq!(fourth.info_of("acme.many").unwrap().status, PluginStatus::Failed, "the tampered icon is rejected");
 }
 
+/// Simulate the CLI updating links.json, then let the host pick up the change.
+fn set_links(host: &PluginHost, paths: &[&Path]) {
+    let paths: Vec<_> = paths.iter().map(|path| dunce::canonicalize(path).unwrap()).collect();
+    let links = serde_json::json!({ "paths": paths });
+    std::fs::write(host.plugins_dir().join("links.json"), links.to_string()).unwrap();
+    host.sync_links();
+}
+
 #[test]
 fn linked_development_plugins() {
     let f = fixture(Limits::default());
     let tmp = tempfile::tempdir().unwrap();
     let pkg = tmp.path().join("toy");
     copy_dir(&sample("language-toy"), &pkg);
-    let info = f.host.link(&pkg).unwrap();
+    set_links(&f.host, &[&pkg]);
+    let info = f.host.info_of("language-toy").unwrap();
     assert_eq!(info.source, PluginSource::Linked);
     assert_eq!(info.status, PluginStatus::NeedsConsent);
     f.host.grant("language-toy", &Consent::default()).unwrap();
@@ -2729,7 +2841,7 @@ fn linked_development_plugins() {
     let again = PluginHost::new(f.plugins_dir.clone(), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
     again.load_all();
     assert_eq!(again.info_of("language-toy").unwrap().status, PluginStatus::Static);
-    again.unlink("language-toy").unwrap();
+    set_links(&again, &[]);
     assert!(again.info_of("language-toy").is_err());
 }
 
@@ -2778,7 +2890,7 @@ fn linked_plugins_reload_when_their_files_change() {
     let tmp = tempfile::tempdir().unwrap();
     let pkg = tmp.path().join("pair");
     write_theme_pair(&pkg);
-    f.host.link(&pkg).unwrap();
+    set_links(&f.host, &[&pkg]);
     f.host.grant("theme-pair", &Consent::default()).unwrap();
     f.host.set_theme(Some(("theme-pair", "night"))).unwrap();
     assert_eq!(night_tokens(&f).as_deref(), Some("#111111"));
@@ -2824,7 +2936,7 @@ fn a_change_to_a_linked_plugin_wakes_the_event_pump() {
     let tmp = tempfile::tempdir().unwrap();
     let pkg = tmp.path().join("pair");
     write_theme_pair(&pkg);
-    f.host.link(&pkg).unwrap();
+    set_links(&f.host, &[&pkg]);
     settle(&f);
     let wake = f.host.event_wake();
     assert!(!wake.wait(Duration::from_millis(50)), "idle until something changes");
@@ -2847,7 +2959,7 @@ fn only_linked_plugins_are_watched() {
     let tmp = tempfile::tempdir().unwrap();
     let linked = tmp.path().join("linked");
     write_theme_pair(&linked);
-    f.host.link(&linked).unwrap();
+    set_links(&f.host, &[&linked]);
     let copied = tmp.path().join("copied");
     write_theme_pair(&copied);
     std::fs::write(
@@ -2866,7 +2978,7 @@ fn only_linked_plugins_are_watched() {
     // Unlinking ends the watch (and the plugin): later edits don't bring it back.
     std::fs::write(linked.join("t/day.json"), r##"{"id":"day","name":"Day","kind":"light","tokens":{}}"##).unwrap();
     assert!(flushing(&f.host, || announced_changes(&f) > 0), "a linked plugin is watched");
-    f.host.unlink("theme-pair").unwrap();
+    set_links(&f.host, &[]);
     f.take_events();
     std::fs::write(
         linked.join("t/day.json"),
@@ -3378,6 +3490,87 @@ fn conditional_and_grouped_views_need_api_1_3() {
     assert_eq!(view.decl["when"], "workspaceContains:pom.xml || plugin.hello.ready");
     f.host.set_enabled("hello", false).unwrap();
     assert!(f.host.ui_items("views").is_empty());
+}
+
+#[test]
+fn change_review_binds_snapshots_and_activation_to_the_live_mount() {
+    use ide_plugin::review::{ReviewReply as Reply, ReviewRequest as Request, ReviewTarget};
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("change-review"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let call = |window: &str, id: &str, request| {
+        f.host.review("change-review", "changes", id.into(), request, f.host.review_window(window)?, f.project.clone())
+    };
+    let open = |window| {
+        let Reply::Mounted(id) = call(window, "", Request::Open).unwrap() else { panic!("missing mount") };
+        assert!(matches!(call(window, &id, Request::Render).unwrap(), Reply::Model(_)));
+        id
+    };
+    let a = open("main");
+    let b = open("second");
+    assert_ne!(a, b);
+    assert!(call("second", &a, Request::Render).is_err());
+    let pair = |n| ReviewTarget { row_key: "config".into(), comparison_key: format!("config:1-{n}") };
+    let preview = |window, id, n| {
+        let Reply::Diff(diff) = call(window, id, Request::Preview(pair(n))).unwrap() else { panic!("missing preview") };
+        assert_eq!(diff.right, Some(format!("timeout = {n}0\n")));
+        diff
+    };
+    preview("main", &a, 2);
+    for event in [
+        ide_plugin::ViewEvent::DeleteRows { rows: vec![0] },
+        ide_plugin::ViewEvent::Button { id: "undeclared".into() },
+        ide_plugin::ViewEvent::Activate { key: "config".into() },
+    ] {
+        assert!(call("main", &a, Request::Tree(event)).is_err());
+    }
+    call("main", &a, Request::Tree(ide_plugin::ViewEvent::Button { id: "pair".into() })).unwrap();
+    call("main", &a, Request::Render).unwrap();
+    assert!(call("main", &a, Request::Preview(pair(2))).is_err());
+    assert!(call("main", &a, Request::Activate(pair(2))).is_err());
+    assert!(call("main", &a, Request::Locate(pair(2).comparison_key)).is_err());
+    let current = preview("main", &a, 3);
+    let Reply::Opened { diff, .. } = call("main", &a, Request::Activate(pair(3))).unwrap() else {
+        panic!("missing Diff")
+    };
+    assert_eq!(diff, current);
+    preview("second", &b, 2);
+    call("main", &a, Request::Close).unwrap();
+    assert!(call("main", &a, Request::Activate(pair(3))).is_err());
+    preview("second", &b, 2);
+    f.host.forget_client("second");
+    assert!(call("second", &b, Request::Render).is_err());
+}
+
+#[test]
+fn change_review_rejects_queued_opens_after_teardown_and_rebinds_on_reload() {
+    use ide_plugin::review::{ReviewReply, ReviewRequest};
+    let f = fixture(Limits::default());
+    f.install(&sample("change-review"));
+    let window = || f.host.review_window("main").unwrap();
+    let open =
+        |scope| f.host.review("change-review", "changes", String::new(), ReviewRequest::Open, scope, f.project.clone());
+    let queued = window();
+    f.host.forget_client("main");
+    assert!(f.host.review_window("main").is_err());
+    f.host.reopen_client("main");
+    assert!(open(queued).is_err());
+    let queued = window();
+    f.host.project_closed(&f.project, "main");
+    assert!(open(queued).is_err());
+
+    let generation = || {
+        f.host.list(None).ui.into_iter().find(|c| c.plugin_id == "change-review" && c.key == "changes").unwrap().decl["reviewGeneration"].as_str().unwrap().to_owned()
+    };
+    let before = generation();
+    let ReviewReply::Mounted(old) = open(window()).unwrap() else { panic!("missing mount") };
+    assert_eq!(generation(), before);
+    f.host.reload("change-review").unwrap();
+    assert_ne!(generation(), before);
+    assert!(
+        f.host.review("change-review", "changes", old, ReviewRequest::Render, window(), f.project.clone()).is_err()
+    );
+    assert!(matches!(open(window()).unwrap(), ReviewReply::Mounted(_)));
 }
 
 #[test]
@@ -3998,6 +4191,91 @@ fn disabling_a_plugin_that_waits_for_an_answer_does_not_hang() {
 }
 
 #[test]
+fn message_commands_preserve_levels_and_distinguish_dismissal_from_host_cancellation() {
+    use ide_plugin::{NotificationLevel, Prompt};
+    for (kind, level, how) in [
+        ("message-info", NotificationLevel::Info, "ok"),
+        ("message-warning", NotificationLevel::Warning, "dismiss"),
+        ("message-error", NotificationLevel::Error, "ok"),
+        ("message-info", NotificationLevel::Info, "cancel"),
+        ("message-error", NotificationLevel::Error, "request-cancel"),
+        ("message-warning", NotificationLevel::Warning, "disable"),
+        ("message-error", NotificationLevel::Error, "close"),
+        ("message-info", NotificationLevel::Info, "close-reopen"),
+    ] {
+        let f = fixture(Limits { timeout: Duration::from_millis(500), ..Limits::default() });
+        f.install(&misbehave_pkg());
+        let cancel = ide_core::CancellationToken::new();
+        std::thread::scope(|scope| {
+            let running = scope
+                .spawn(|| f.host.run_command_with_cancel("misbehave", "message", Some(kind), f.inv(), Some(&cancel)));
+            let (id, prompt) = prompt_in_window(&f, "main");
+            if how == "ok" {
+                std::thread::sleep(Duration::from_millis(650));
+            }
+            let started = Instant::now();
+            match how {
+                "ok" => assert!(f.host.answer_prompt(&id, Some(vec![]))),
+                "dismiss" => assert!(f.host.answer_prompt(&id, None)),
+                "cancel" => f.host.cancel("misbehave"),
+                "request-cancel" => cancel.cancel(),
+                "disable" => f.host.set_enabled("misbehave", false).unwrap(),
+                "close" => f.host.forget_client("main"),
+                "close-reopen" => {
+                    f.host.forget_client("main");
+                    f.host.reopen_client("main");
+                }
+                _ => unreachable!(),
+            }
+            let result = running.join().unwrap();
+            assert!(started.elapsed() < Duration::from_secs(5), "{how}");
+            assert_eq!(
+                prompt,
+                Prompt::Message { level, title: "Plugin message".into(), message: "Message body\nSecond line".into() }
+            );
+            if matches!(how, "ok" | "dismiss") {
+                assert_eq!(result.unwrap().as_deref(), Some("message closed"));
+            } else if how == "cancel" {
+                let error = result.unwrap_err();
+                // A hard interrupt can trap before the guest returns its cancellation error.
+                assert!(
+                    error.kind == ErrorKind::Cancelled
+                        || (error.kind == ErrorKind::Internal && error.message.contains("was cancelled")),
+                    "{error:?}"
+                );
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind, ErrorKind::Cancelled, "{how}: {error:?}");
+            }
+            if how == "request-cancel" {
+                // The caller stops waiting before the prompt channel finishes closing.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !f
+                    .take_events()
+                    .iter()
+                    .any(|(_, event)| matches!(event, PluginEvent::PromptClosed { prompt_id } if prompt_id == &id))
+                {
+                    assert!(Instant::now() < deadline, "the cancelled prompt was not closed");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            assert!(!f.host.answer_prompt(&id, Some(vec![])), "{how}: a late answer is ignored");
+        });
+        if how == "disable" {
+            f.host.set_enabled("misbehave", true).unwrap();
+        }
+        f.host.reopen_client("main");
+        assert_eq!(f.run("misbehave", "echo", Some("ready")).unwrap().as_deref(), Some("ready"));
+        assert_eq!(f.host.info_of("misbehave").unwrap().stats.crashes, 0);
+        f.take_events();
+        let no_window = Invocation { client: None, ..f.inv() };
+        let err = f.host.run_command("misbehave", "message", Some(kind), no_window).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert!(f.take_events().iter().all(|(_, e)| !matches!(e, PluginEvent::PromptRequested { .. })));
+    }
+}
+
+#[test]
 fn views_can_use_an_svg_icon_from_the_package() {
     let f = fixture(Limits::default());
     let tmp = tempfile::tempdir().unwrap();
@@ -4179,6 +4457,114 @@ path = "templates/new.draw"
     f.host.set_enabled("web-demo", false).unwrap();
     assert!(file(&format!("{rev}/web/index.html")).is_err());
     assert!(f.host.web_page("web-demo", "draw").is_err());
+}
+
+#[test]
+fn a_progress_skin_is_projected_and_served_without_a_capability() {
+    let f = fixture(Limits::default());
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/progress-bar");
+    let info = f.install(&package);
+    assert_eq!(info.status, PluginStatus::Static, "{:?}", info.error);
+    assert!(info.capabilities.is_empty());
+    let items = f.host.ui_items("progressBar");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "probe");
+    let page = f.host.web_page("progress-bar", "probe").unwrap();
+    let path = page.path.strip_prefix("progress-bar/").unwrap();
+    let file = f.host.web_file("progress-bar", path).unwrap();
+    assert!(file.mime.starts_with("text/html"));
+    assert!(std::str::from_utf8(&file.bytes).unwrap().contains("openidea.progress"));
+    f.host.set_enabled("progress-bar", false).unwrap();
+    assert!(f.host.web_page("progress-bar", "probe").is_err());
+}
+
+#[test]
+fn reloading_a_plugin_advances_its_web_revision() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Linked dev plugin (no package digest): mutable files are non-immutable and every
+    //    reload advances the revision so open WebViews fetch fresh assets instead of reusing
+    //    an unchanged `v<version>` URL.
+    let linked = tmp.path().join("linked-web");
+    std::fs::create_dir_all(linked.join("web")).unwrap();
+    std::fs::write(
+        linked.join("plugin.toml"),
+        r#"
+id = "linked-web"
+name = "Linked Web"
+version = "0.1.0"
+engines.openidea = "^1.0"
+
+[[contributes.views]]
+id = "panel"
+title = "Panel"
+web = "web/index.html"
+"#,
+    )
+    .unwrap();
+    std::fs::write(linked.join("web/index.html"), "<p>v1</p>").unwrap();
+
+    set_links(&f.host, &[&linked]);
+    let linked_info = f.host.grant("linked-web", &Consent::default()).unwrap();
+    assert_eq!(linked_info.status, PluginStatus::Static, "{:?}", linked_info.error);
+
+    let p1 = f.host.web_page("linked-web", "panel").unwrap();
+    let (rev1, entry1) = p1.path.strip_prefix("linked-web/").unwrap().split_once('/').unwrap();
+    assert_eq!(entry1, "web/index.html");
+    let f1 = f.host.web_file("linked-web", &format!("{rev1}/{entry1}")).unwrap();
+    assert_eq!(f1.bytes, b"<p>v1</p>");
+    assert!(!f1.immutable);
+    // Unrelated list refresh keeps the exact same revision (no spurious iframe reload).
+    let _ = f.host.list(None);
+    assert_eq!(f.host.web_page("linked-web", "panel").unwrap().path, p1.path);
+
+    // Updating a web file and reloading advances the revision and rejects the stale one.
+    std::fs::write(linked.join("web/index.html"), "<p>v2</p>").unwrap();
+    f.host.reload("linked-web").unwrap();
+    let p2 = f.host.web_page("linked-web", "panel").unwrap();
+    let (rev2, entry2) = p2.path.strip_prefix("linked-web/").unwrap().split_once('/').unwrap();
+    assert_ne!(rev1, rev2, "reloading a linked plugin must produce a new web revision");
+    assert!(f.host.web_file("linked-web", &format!("{rev1}/{entry1}")).is_err());
+    let f2 = f.host.web_file("linked-web", &format!("{rev2}/{entry2}")).unwrap();
+    assert_eq!(f2.bytes, b"<p>v2</p>");
+    assert!(!f2.immutable);
+
+    // 2. Installed plugin (with package digest): immutable on disk, keeps its digest revision
+    //    until explicitly reloaded, and advances on reload so open WebViews re-handshake.
+    let installed_src = tmp.path().join("installed-web");
+    std::fs::create_dir_all(installed_src.join("web")).unwrap();
+    std::fs::write(
+        installed_src.join("plugin.toml"),
+        r#"
+id = "installed-web"
+name = "Installed Web"
+version = "1.0.0"
+engines.openidea = "^1.0"
+
+[[contributes.views]]
+id = "panel"
+title = "Panel"
+web = "web/index.html"
+"#,
+    )
+    .unwrap();
+    std::fs::write(installed_src.join("web/index.html"), "<p>installed</p>").unwrap();
+    let installed_info = f.install(&installed_src);
+    assert_eq!(installed_info.status, PluginStatus::Static, "{:?}", installed_info.error);
+
+    let ip1 = f.host.web_page("installed-web", "panel").unwrap();
+    let (irev1, ientry) = ip1.path.strip_prefix("installed-web/").unwrap().split_once('/').unwrap();
+    let if1 = f.host.web_file("installed-web", &format!("{irev1}/{ientry}")).unwrap();
+    assert!(if1.immutable);
+
+    f.host.reload("installed-web").unwrap();
+    let ip2 = f.host.web_page("installed-web", "panel").unwrap();
+    let (irev2, _) = ip2.path.strip_prefix("installed-web/").unwrap().split_once('/').unwrap();
+    assert_ne!(irev1, irev2, "reloading an installed plugin must advance its web revision");
+    assert!(f.host.web_file("installed-web", &format!("{irev1}/{ientry}")).is_err());
+    let if2 = f.host.web_file("installed-web", &format!("{irev2}/{ientry}")).unwrap();
+    assert!(if2.immutable);
 }
 
 #[test]
@@ -4648,19 +5034,23 @@ fn interactive_actions_fixture() -> (Fixture, ide_plugin::ProviderDocument) {
     (f, doc)
 }
 
-fn action_prompt(f: &Fixture) -> (String, ide_plugin::Prompt) {
+fn prompt_in_window(f: &Fixture, window: &str) -> (String, ide_plugin::Prompt) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some((client, id, prompt)) = f.take_events().into_iter().find_map(|(client, event)| match event {
             PluginEvent::PromptRequested { prompt_id, prompt, .. } => Some((client, prompt_id, prompt)),
             _ => None,
         }) {
-            assert_eq!(client.as_deref(), Some("editor-window"));
+            assert_eq!(client.as_deref(), Some(window));
             return (id, prompt);
         }
-        assert!(Instant::now() < deadline, "code-action resolution never asked");
+        assert!(Instant::now() < deadline, "the plugin never asked");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn action_prompt(f: &Fixture) -> (String, ide_plugin::Prompt) {
+    prompt_in_window(f, "editor-window")
 }
 
 fn action_invocation() -> Invocation {
@@ -4669,30 +5059,36 @@ fn action_invocation() -> Invocation {
 
 #[test]
 fn code_action_resolution_prompts_in_the_editor_window_under_the_command_budget() {
-    use ide_plugin::Prompt;
+    use ide_plugin::{NotificationLevel, Prompt};
     let (f, doc) = interactive_actions_fixture();
     let actions = f.host.provide_code_actions(&doc, ide_core::Range::default());
-    assert_eq!(actions.len(), 10);
+    assert_eq!(actions.len(), 13);
     for (kind, answer, expected) in [
-        ("pick", vec!["b"], "b"),
-        ("pick-many", vec!["a", "b"], "a,b"),
-        ("input", vec!["Service😀"], "Service😀"),
-        ("confirm", vec![], "confirmed"),
+        ("pick", Some(vec!["b"]), "b"),
+        ("pick-many", Some(vec!["a", "b"]), "a,b"),
+        ("input", Some(vec!["Service😀"]), "Service😀"),
+        ("confirm", Some(vec![]), "confirmed"),
+        ("message-info", Some(vec![]), "message closed"),
+        ("message-warning", None, "message closed"),
+        ("message-error", Some(vec![]), "message closed"),
     ] {
         let action = actions.iter().find(|(_, a)| a.data.as_deref() == Some(kind)).unwrap().1.clone();
         std::thread::scope(|scope| {
             let running = scope.spawn(|| f.host.resolve_code_action("misbehave", &doc, action, action_invocation()));
             let (id, prompt) = action_prompt(&f);
+            // More than the command budget; waiting for the user is excluded.
+            std::thread::sleep(Duration::from_millis(650));
+            assert!(f.host.answer_prompt(&id, answer.map(|a| a.into_iter().map(str::to_owned).collect())));
+            let resolved = running.join().unwrap().unwrap();
             assert!(match kind {
                 "pick" => matches!(prompt, Prompt::QuickPick { multiple: false, .. }),
                 "pick-many" => matches!(prompt, Prompt::QuickPick { multiple: true, .. }),
                 "input" => matches!(prompt, Prompt::Input { multiline: false, .. }),
+                "message-info" => matches!(prompt, Prompt::Message { level: NotificationLevel::Info, .. }),
+                "message-warning" => matches!(prompt, Prompt::Message { level: NotificationLevel::Warning, .. }),
+                "message-error" => matches!(prompt, Prompt::Message { level: NotificationLevel::Error, .. }),
                 _ => matches!(prompt, Prompt::Confirm { .. }),
             });
-            // More than the command budget; waiting for the user is excluded.
-            std::thread::sleep(Duration::from_millis(650));
-            assert!(f.host.answer_prompt(&id, Some(answer.iter().map(|s| (*s).into()).collect())));
-            let resolved = running.join().unwrap().unwrap();
             assert_eq!(resolved.edits[0].1[0].new_text, expected);
         });
     }
@@ -6577,7 +6973,7 @@ fn remote_secret_requests_need_an_enabled_plugin_with_the_secrets_grant() {
     f.host.set_enabled("api14", false).unwrap();
     assert_eq!(f.host.declared_secret("api14", "token"), None);
     assert!(write("other").is_err());
-    let begin = AuthRequest { plugin: "api14".into(), operation: AuthOperation::Begin { path: "/cb".into() } };
+    let begin = AuthRequest { plugin: "api14".into(), operation: AuthOperation::Begin { path: "/cb".into(), port: 0 } };
     assert!(f.host.remote_auth("main", begin).is_err());
 
     f.host.set_enabled("api14", true).unwrap();
@@ -7199,7 +7595,9 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
             visible_lines: Some((10, 52)),
         }),
     );
-    f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
+    assert!(f.host.event_wake().wait(Duration::ZERO), "Vim mode wakes the event pump");
+    f.host.flush_events();
+    assert_eq!(f.host.instances(), 1, "mode changes bypass the idle batch");
     assert!(f.host.wait_events(Duration::from_secs(5)));
     let received: serde_json::Value = serde_json::from_str(&f.run("api14", "events", None).unwrap().unwrap()).unwrap();
     let events = received.as_array().unwrap();
@@ -7223,6 +7621,29 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
     assert_eq!(events[2]["editor"][0], path);
     assert_eq!(events[2]["editor"][1][0], serde_json::json!([0, 0, 0, 0]));
     assert_eq!(events[2]["editor"][2], serde_json::json!([10, 52]));
+}
+
+#[test]
+fn input_mode_changed_does_not_wake_or_activate_unsubscribed_plugins() {
+    let f = fixture(Limits::default());
+    f.install(&sample("checkstyle"));
+    use ide_plugin::WorkbenchEvent as E;
+    let path = to_ipc(&f.project.join("src/Main.java"));
+    let mode = || E::InputModeChanged(ide_plugin::InputMode { path: path.clone(), mode: "normal".into(), sub: None });
+    f.host.post_window_events("main", vec![E::FileSaved(path.clone()), mode()], None);
+    assert!(!f.host.event_wake().wait(Duration::ZERO), "no input-mode subscriber, so pump stays asleep");
+    f.host.flush_events();
+    assert_eq!(f.host.instances(), 0, "idle unsubscribed plugin still waits for IDLE_BATCH");
+
+    f.install(&sample("api14"));
+    f.host.post_window_events("main", vec![mode()], None);
+    assert!(f.host.event_wake().wait(Duration::ZERO), "input-mode subscriber wakes the pump");
+    f.host.flush_events();
+    assert_eq!(f.host.instances(), 1, "only the input-mode subscriber activates immediately");
+
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
+    assert_eq!(f.host.instances(), 2, "ordinary idle plugin still activates after IDLE_BATCH");
+    assert!(f.host.wait_events(Duration::from_secs(5)));
 }
 
 #[cfg(unix)]
@@ -8646,6 +9067,64 @@ fn line_markers_too_late_from_one_provider_keep_the_others() {
     });
 }
 
+#[test]
+fn line_markers_refresh_from_a_timer_and_a_window_command_in_every_window() {
+    let f = fixture(Limits::default());
+    f.install(&sample("timers"));
+    let doc = ide_plugin::ProviderDocument { language: "plaintext".into(), ..markers_doc(&f) };
+    // A timer armed during activation has no invoking window.
+    f.run("timers", "arm-on-activate", Some("markers:markers.txt 300")).unwrap();
+    f.host.reload("timers").unwrap();
+    f.run("timers", "fired", None).unwrap();
+    assert!(eventually(|| f.host.provide_line_markers(&doc) == (vec![], vec![])));
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
+    assert!(f.host.wait_events(Duration::from_secs(10)));
+    let refreshed = |file: Option<&Path>| {
+        f.events.lock().iter().any(|(client, event)| {
+            let PluginEvent::LineMarkersChanged { plugin_id, root, path, languages } = event else { return false };
+            client.is_none()
+                && plugin_id == "timers"
+                && root == &f.project
+                && path.as_deref() == file
+                && languages == &["plaintext"]
+                && remote_host::forwarded(event)
+        })
+    };
+    assert!(refreshed(Some(&doc.path)));
+    assert!(eventually(|| f.host.provide_line_markers(&doc).0.len() == 1));
+    f.run("timers", "refresh-markers", None).unwrap();
+    assert!(refreshed(None));
+    assert!(eventually(|| f.host.provide_line_markers(&doc) == (vec![], vec![])));
+}
+
+#[test]
+fn line_marker_refresh_requires_a_provider_a_relative_path_and_project_trust() {
+    let f = fixture(Limits::default());
+    for (id, from, to) in [("no-provider", "line-markers", "definition"), ("old-api", "^1.24", "^1.23")] {
+        let pkg = f._tmp.path().join(id);
+        copy_dir(&sample("timers"), &pkg);
+        let manifest = pkg.join("plugin.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("id = \"timers\"", &format!("id = \"{id}\"")).replace(from, to);
+        std::fs::write(&manifest, text).unwrap();
+        f.install(&pkg);
+    }
+    f.install(&sample("timers"));
+    let rejected = |plugin, path| f.host.run_command(plugin, "refresh-markers", path, f.inv()).unwrap_err();
+    assert!(rejected("old-api", None).message.contains("new in plugin API 1.24"));
+    let err = rejected("no-provider", None);
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert!(err.message.contains("line-markers"));
+    for path in ["", "../other", "/absolute"] {
+        assert_eq!(rejected("timers", Some(path)).kind, ErrorKind::InvalidInput);
+    }
+    let mut untrusted = TestWorkspace::new(&f.project);
+    Arc::get_mut(&mut untrusted).unwrap().trusted = false;
+    f.host.set_workspace(Some(untrusted));
+    assert_eq!(rejected("timers", None).kind, ErrorKind::PermissionDenied);
+    assert!(!f.events.lock().iter().any(|(_, event)| matches!(event, PluginEvent::LineMarkersChanged { .. })));
+}
+
 /// A disabled plugin's languages don't make a save ask for line markers again.
 #[test]
 fn line_marker_languages_leave_out_disabled_plugins() {
@@ -8750,4 +9229,225 @@ required = ["build.run", "build.read"]
     let build_run = installed.capabilities.iter().find(|c| c.id == "build.run").expect("build.run grant");
     assert!(build_run.granted);
     assert_eq!(build_run.risk, ide_extension::Risk::High);
+}
+
+#[test]
+fn body_secret_stream_checks_grants_and_masks_the_reflected_value() {
+    use std::io::{Read, Write};
+    let f = fixture(Limits::default());
+    f.host.install_from_dir(&sample("net-secrets"), &Consent::default()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/token", listener.local_addr().unwrap());
+
+    let run = || f.run("net-secrets", "fetch", Some(&url));
+    let err = run().unwrap_err();
+    assert!(err.contains("net:127.0.0.1"), "{err}");
+    f.host.set_capability("net-secrets", "net:127.0.0.1", true).unwrap();
+    let err = run().unwrap_err();
+    assert!(err.contains("secrets"), "{err}");
+    f.host.set_capability("net-secrets", "secrets", true).unwrap();
+    f.host.set_secret("net-secrets", "refresh", Some("token+/")).unwrap();
+
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut request = Vec::new();
+        let mut bytes = [0; 1024];
+        while !request.ends_with(b"refresh_token=token%2B%2F") {
+            let n = stream.read(&mut bytes).unwrap();
+            assert_ne!(n, 0);
+            request.extend_from_slice(&bytes[..n]);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nX-Echo: token+/\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        stream.write_all(b"6\r\ntoken%\r\n").unwrap();
+        stream.write_all(b"5\r\n2B%2F\r\n0\r\n\r\n").unwrap();
+    });
+    assert_eq!(run().unwrap().as_deref(), Some("{{secret:refresh}}|{{secret:refresh}}"));
+    server.join().unwrap();
+    let events = serde_json::to_string(&f.take_events()).unwrap();
+    assert!(!events.contains("token+/") && !events.contains("token%2B%2F"));
+}
+
+#[test]
+fn per_project_plugin_enablement_scopes_ui_commands_remote_sync_and_persistence() {
+    let f = fixture(Limits::default());
+    let proj_a = f.project.clone();
+    let proj_b = f._tmp.path().join("project-b");
+    std::fs::create_dir_all(&proj_b).unwrap();
+    f.workspace.other_roots.lock().push(proj_b.clone());
+    let key_a = local_project_key(&proj_a);
+    let key_b = local_project_key(&proj_b);
+
+    f.host.install_from_dir(&sample("hello"), &Consent::default()).unwrap();
+    f.host.sync_project(&proj_a);
+    f.host.sync_project(&proj_b);
+
+    let find_hello = |snap: &PluginsSnapshot| snap.plugins.iter().find(|p| p.id == "hello").unwrap().clone();
+    let has_hello_ui = |snap: &PluginsSnapshot| snap.ui.iter().any(|u| u.plugin_id == "hello");
+
+    // Initially globally enabled: both projects see hello live and can invoke its commands.
+    let snap_a = f.host.list(Some(&proj_a));
+    let snap_b = f.host.list(Some(&proj_b));
+    assert!(find_hello(&snap_a).enabled && find_hello(&snap_a).global_enabled);
+    assert_eq!(find_hello(&snap_a).project_override, None);
+    assert!(has_hello_ui(&snap_a) && has_hello_ui(&snap_b));
+
+    std::fs::write(proj_a.join("a.txt"), "hello world").unwrap();
+    std::fs::write(proj_b.join("b.txt"), "other project").unwrap();
+    let editor_a = f.workspace.open("a.txt", &[(0, 0, 0, 0)]);
+    f.workspace.documents.open(&proj_b.join("b.txt")).unwrap();
+    let editor_b = EditorContext {
+        path: proj_b.join("b.txt"),
+        language: "text".into(),
+        selections: vec![ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(0, 0))],
+        visible_lines: None,
+    };
+    let inv_for = |root: &Path, editor: &EditorContext| Invocation {
+        client: Some("main".into()),
+        workspace_root: Some(root.to_path_buf()),
+        editor: Some(editor.clone()),
+        ..Default::default()
+    };
+    assert!(f.host.run_command("hello", "word-count", None, inv_for(&proj_a, &editor_a)).is_ok());
+    assert!(f.host.run_command("hello", "word-count", None, inv_for(&proj_b, &editor_b)).is_ok());
+
+    // 1. "Enable Only for This Project" on proj_a: disables globally and enables only in proj_a.
+    f.host.set_enabled_for_project("hello", &key_a, Some(true), true).unwrap();
+
+    let snap_a = f.host.list(Some(&proj_a));
+    let snap_b = f.host.list(Some(&proj_b));
+    let hello_a = find_hello(&snap_a);
+    let hello_b = find_hello(&snap_b);
+    assert!(hello_a.enabled);
+    assert!(!hello_a.global_enabled);
+    assert_eq!(hello_a.project_override, Some(true));
+    assert!(hello_a.status.is_live());
+    assert!(has_hello_ui(&snap_a));
+
+    assert!(!hello_b.enabled);
+    assert!(!hello_b.global_enabled);
+    assert_eq!(hello_b.project_override, None);
+    assert_eq!(hello_b.status, PluginStatus::Disabled);
+    assert!(!has_hello_ui(&snap_b));
+
+    // Commands succeed in proj_a and are refused in proj_b.
+    assert!(f.host.run_command("hello", "word-count", None, inv_for(&proj_a, &editor_a)).is_ok());
+    let err_b = f.host.run_command("hello", "word-count", None, inv_for(&proj_b, &editor_b)).unwrap_err();
+    assert_eq!(err_b.kind, ErrorKind::Unavailable);
+    assert!(err_b.message.contains("disabled for this project"), "{}", err_b.message);
+
+    // Remote package sync respects the per-project scope as well.
+    let remote_a = f.host.remote_packages_for(Some(&key_a));
+    let remote_b = f.host.remote_packages_for(Some(&key_b));
+    assert_eq!(remote_a.iter().find(|p| p.id == "hello").map(|p| p.enabled), Some(true));
+    assert_eq!(remote_b.iter().find(|p| p.id == "hello").map(|p| p.enabled), Some(false));
+
+    // 2. Restart PluginHost over the same plugins dir: state.json preserves project_overrides,
+    //    and hello stays stopped when only proj_b is open, then starts when proj_a opens!
+    let plugins_dir = f.host.plugins_dir().to_path_buf();
+    let restarted =
+        PluginHost::new(plugins_dir, Arc::new(|_: Option<&str>, _: PluginEvent| {}), Limits::default()).unwrap();
+    restarted.set_project_policy(Arc::new(|_| true));
+    restarted.load_all();
+    restarted.sync_project(&proj_b);
+    let snap_b2 = restarted.list(Some(&proj_b));
+    assert!(!find_hello(&snap_b2).enabled);
+    assert_eq!(find_hello(&snap_b2).status, PluginStatus::Disabled);
+    assert!(!has_hello_ui(&snap_b2));
+    assert_eq!(restarted.instances(), 0);
+
+    restarted.sync_project(&proj_a);
+    let snap_a2 = restarted.list(Some(&proj_a));
+    assert!(find_hello(&snap_a2).enabled);
+    assert_eq!(find_hello(&snap_a2).project_override, Some(true));
+    assert!(has_hello_ui(&snap_a2));
+
+    // Closing proj_a while only proj_b remains open stops hello completely.
+    restarted.project_closed(&proj_a, "win-a");
+    let snap_b3 = restarted.list(Some(&proj_b));
+    assert_eq!(find_hello(&snap_b3).status, PluginStatus::Disabled);
+    assert_eq!(restarted.instances(), 0);
+
+    // 3. Symmetric case: enable globally, then disable only for proj_b.
+    f.host.set_enabled_in_scope("hello", true, Some(&key_a)).unwrap();
+    let hello_a = find_hello(&f.host.list(Some(&proj_a)));
+    assert!(hello_a.enabled && hello_a.global_enabled && hello_a.project_override.is_none());
+
+    f.host.set_enabled_for_project("hello", &key_b, Some(false), false).unwrap();
+    let snap_a = f.host.list(Some(&proj_a));
+    let snap_b = f.host.list(Some(&proj_b));
+    assert!(find_hello(&snap_a).enabled && has_hello_ui(&snap_a));
+    assert!(!find_hello(&snap_b).enabled && !has_hello_ui(&snap_b));
+    assert_eq!(find_hello(&snap_b).project_override, Some(false));
+
+    // Clearing the override (matching global true) restores clean inheritance.
+    f.host.set_enabled_for_project("hello", &key_b, Some(true), false).unwrap();
+    let hello_b = find_hello(&f.host.list(Some(&proj_b)));
+    assert!(hello_b.enabled && hello_b.project_override.is_none());
+}
+
+#[test]
+fn project_overrides_filter_mcp_tools_and_separate_remote_targets() {
+    let f = fixture(Limits::default());
+    let a = &f.project;
+    let b = f._tmp.path().join("second");
+    std::fs::create_dir_all(&b).unwrap();
+    f.workspace.other_roots.lock().push(b.clone());
+    f.host.sync_project(a);
+    f.host.sync_project(&b);
+    let id = "test.data-tools";
+    f.host.install_from_dir(&sample("data-tools"), &Consent::default()).unwrap();
+    let has_echo = |root: &Path| f.host.mcp_tools(root).iter().any(|(p, name, _)| p == id && name == "echo");
+    assert!(has_echo(a) && has_echo(&b));
+    f.host.set_enabled_for_project(id, &local_project_key(a), Some(false), false).unwrap();
+    assert!(!has_echo(a) && has_echo(&b));
+    let first = ide_host::trust::remote_key(r#""first""#, "/app");
+    let second = ide_host::trust::remote_key(r#""second""#, "/app");
+    f.host.set_enabled_for_project(id, &first, Some(false), false).unwrap();
+    let enabled = |key: &str| f.host.remote_packages_for(Some(key)).iter().any(|p| p.id == id && p.enabled);
+    assert!(!enabled(&first) && enabled(&second));
+}
+
+#[cfg(unix)]
+#[test]
+fn disabled_project_loses_plugin_language_and_server_while_other_project_keeps_both() {
+    use ide_core::LanguageId;
+    use ide_language::LanguageRegistry;
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture(Limits::default());
+    let a = &f.project;
+    let b = f._tmp.path().join("second");
+    std::fs::create_dir_all(&b).unwrap();
+    f.workspace.other_roots.lock().push(b.clone());
+    let host = Arc::new(f.host);
+    host.sync_project(a);
+    host.sync_project(&b);
+    let bin = f._tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("toylsp"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(bin.join("toylsp"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    host.set_program_path(Arc::new(move || Some(bin.clone().into_os_string())));
+    let pkg = f._tmp.path().join("pkg");
+    copy_dir(&sample("language-toy"), &pkg);
+    let lang = pkg.join("languages/toy.toml");
+    let text = std::fs::read_to_string(&lang).unwrap();
+    std::fs::write(&lang, format!("{text}\n[[language-servers]]\nname = \"toylsp\"\ncommand = \"toylsp\"\n")).unwrap();
+    host.install_from_dir(&pkg, &Consent::default()).unwrap();
+    host.set_capability("language-toy", "process:toylsp", true).unwrap();
+    let registry = LanguageRegistry::load(None).unwrap();
+    registry.attach_plugins(host.language_store().clone());
+    let first = host.project_languages(&registry, a);
+    let second = host.project_languages(&registry, &b);
+    let toy = LanguageId::new("toy");
+    let has_server = |reg: &LanguageRegistry| reg.get(&toy).is_some_and(|lang| !lang.language_servers.is_empty());
+    assert!(has_server(&first) && has_server(&second));
+    let key = local_project_key(a);
+    host.set_enabled_for_project("language-toy", &key, Some(false), false).unwrap();
+    assert!(!has_server(&first), "disabled project still has toylsp");
+    assert_eq!(first.detect(&a.join("a.toy"), None), LanguageId::plain_text());
+    assert!(has_server(&second));
+    host.set_enabled_for_project("language-toy", &key, None, false).unwrap();
+    assert!(has_server(&first));
 }

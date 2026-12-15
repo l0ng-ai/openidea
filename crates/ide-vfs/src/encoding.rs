@@ -441,7 +441,8 @@ pub fn write_atomic_unsynced(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
 
 /// `sync_all` on an existing file, with the tolerable-filesystem handling of [`write_atomic`].
 pub fn sync_file(path: &Path) -> IdeResult<()> {
-    let file = fs::File::open(path)?;
+    // Windows flushes a file (`FlushFileBuffers`) only through a handle with write access.
+    let file = fs::OpenOptions::new().read(true).write(cfg!(windows)).open(path)?;
     sync(&file, path)?;
     Ok(())
 }
@@ -530,7 +531,7 @@ fn write_atomic_impl(
 /// `file.sync_all()`, except that virtio-fs (macOS VMs) and similar filesystems have no
 /// fsync/F_FULLFSYNC (ENOTTY, EINVAL): the write itself already went through, so it is the best
 /// durability the filesystem offers. Degrade like SQLite instead of failing the write.
-fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
+pub fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
     match file.sync_all() {
         Err(e) if sync_error_is_tolerable(&e) => {
             tracing::debug!("fsync unsupported for {}: {e}; continuing", path.display());

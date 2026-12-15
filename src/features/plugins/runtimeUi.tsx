@@ -67,7 +67,7 @@ import {
 } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { openRevisionComparison } from "@/workbench/gitActions";
-import { confirm } from "@/workbench/messages";
+import { ask, confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
 import { pluginsBackend } from "./backend";
@@ -78,6 +78,16 @@ import { setPluginOutput } from "./views/outputStore";
 import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditor";
 import type { PluginLogEditorData } from "./views/logTab";
 import {
+  PLUGIN_WEB_TAB_EDITOR_KIND,
+  clearPendingWebTabMessages,
+  clearWebTabs,
+  deliverWebTabMessage,
+  patchWebTab,
+  upsertWebTab,
+  webTabInputData,
+  webTabInputKey,
+} from "./views/webTab";
+import {
   bumpView,
   clearPendingViewMessages,
   clearViewBadges,
@@ -85,10 +95,11 @@ import {
   replaceViewBadges,
   setViewBadge,
 } from "./views/viewStore";
+import { revealCustomEditorTab, selectTextBottomTabForPath } from "./views/editorLayout";
 import { revealWindowView } from "./views/viewWindows";
-import { openPluginDialog } from "./views/dialog";
+import { deferPluginDialog, openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
-import { runPluginCommand, usePlugins } from "./store";
+import { isLive, runPluginCommand, usePlugins } from "./store";
 
 // --- status bar items ---------------------------------------------------------
 
@@ -245,10 +256,20 @@ function statusItemTitle(key: ItemKey, declared: Declared | undefined): string {
 /** One status bar contribution per plugin item (declared or set by code), registered while it exists. */
 function projectStatusItems(): () => void {
   const registered = new Map<ItemKey, { dispose: () => void; sig: string }>();
+  const isDisabledHere = (pluginId: string) => {
+    const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+    return !!plugin && !isLive(plugin.status);
+  };
   const sync = () => {
     const running = usePluginStatusItems.getState().items;
     const declared = useDeclaredStatusItems.getState().items;
-    const live = new Set<ItemKey>([...running.keys(), ...declared.keys()]);
+    const live = new Set<ItemKey>();
+    for (const [key, entry] of running) {
+      if (!isDisabledHere(entry.pluginId)) live.add(key);
+    }
+    for (const [key, entry] of declared) {
+      if (!isDisabledHere(entry.pluginId)) live.add(key);
+    }
     for (const [key, r] of registered) {
       const d = declared.get(key);
       const sig = d ? `${d.align}/${d.priority}` : "";
@@ -276,6 +297,12 @@ function projectStatusItems(): () => void {
   const unsubscribe = [
     usePluginStatusItems.subscribe((s, prev) => s.items !== prev.items && sync()),
     useDeclaredStatusItems.subscribe((s, prev) => s.items !== prev.items && sync()),
+    usePlugins.subscribe((s, prev) => {
+      if (s.plugins === prev.plugins) return;
+      sync();
+      refreshViewBadges();
+      refreshContextKeys();
+    }),
   ];
   refreshStatusItems();
   refreshViewBadges();
@@ -484,7 +511,8 @@ function post(event: WorkbenchEvent) {
   }
   // Project-tree expand notes must appear with the folder, not after the 500ms
   // workbench batch — flush this event (and anything already queued) immediately.
-  if (event.kind === "projectTreeExpanded") {
+  // Vim mode consumers (e.g. IMEs) also need to react before the next keystroke.
+  if (event.kind === "projectTreeExpanded" || event.kind === "inputModeChanged") {
     queue.push(event);
     if (postTimer) {
       clearTimeout(postTimer);
@@ -655,6 +683,19 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
       return (await confirm({ title: prompt.title, message: prompt.message, ok: tx("OK"), signal, verbatim: true }))
         ? []
         : null;
+    case "message": {
+      const result = await ask({
+        title: prompt.title,
+        body: prompt.message,
+        presentation: "message",
+        icon: prompt.level,
+        cancel: false,
+        buttons: [{ id: "ok", label: tx("OK"), primary: true }],
+        signal,
+        verbatim: true,
+      });
+      return result.button === "ok" ? [] : null;
+    }
     case "netPermission":
       // The host's own question: answered before this (`answerPrompt`).
       return null;
@@ -849,6 +890,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "editorOpen": {
       const r = e.selection;
+      if (e.asText || r) selectTextBottomTabForPath(e.path);
       void maybeEditorService()?.openFile(e.path, {
         focus: true,
         selection: r ? { line: r.start.line, col: r.start.col, endLine: r.end.line, endCol: r.end.col } : undefined,
@@ -979,7 +1021,45 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
         } satisfies PluginLogEditorData,
       });
       return true;
+    case "openWebTab": {
+      upsertWebTab(e.pluginId, e.tab, e.iconSvg);
+      const edge =
+        e.tab.placement === "splitLeft"
+          ? "left"
+          : e.tab.placement === "splitRight"
+            ? "right"
+            : e.tab.placement === "splitBottom"
+              ? "bottom"
+              : undefined;
+      const beside =
+        e.tab.placement === "besideLeft"
+          ? "left"
+          : e.tab.placement === "besideRight"
+            ? "right"
+            : e.tab.placement === "besideBottom"
+              ? "bottom"
+              : undefined;
+      void maybeEditorService()?.openInput(
+        {
+          kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+          key: webTabInputKey(e.pluginId, e.tab.tabId, e.tab.key),
+          data: webTabInputData(e.pluginId, e.tab),
+        },
+        beside ? { focus: e.tab.focus, beside, singleton: true, refreshData: true } : { focus: e.tab.focus, edge },
+      );
+      return true;
+    }
+    case "updateWebTab":
+      patchWebTab(e.pluginId, e.tabId, e.key, e.patch, e.iconSvg);
+      return true;
+    case "closeWebTab":
+      void maybeEditorService()?.closeInput?.(webTabInputKey(e.pluginId, e.tabId, e.key));
+      return true;
+    case "webTabMessage":
+      deliverWebTabMessage(e.pluginId, e.tabId, e.key, e.message);
+      return true;
     case "openLocation":
+      selectTextBottomTabForPath(e.path);
       void maybeEditorService()?.openFile(e.path, { selection: { line: e.line, col: e.column }, focus: true });
       return true;
     case "copyToClipboard":
@@ -1010,9 +1090,12 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       void answerClipboard(e.requestId, e.pluginId);
       return true;
     case "revealView":
-      if (!openPluginDialog(e.pluginId, e.view)) {
-        revealWindowView(e.pluginId, e.view);
-      }
+      if (
+        !openPluginDialog(e.pluginId, e.view) &&
+        !revealCustomEditorTab(e.pluginId, e.view) &&
+        !revealWindowView(e.pluginId, e.view)
+      )
+        deferPluginDialog(e.pluginId, e.view);
       return true;
     case "viewBadgeChanged":
       viewBadgesRevision++;
@@ -1064,6 +1147,8 @@ function refreshOnProjectChange(): () => void {
     usePluginStatusItems.setState({ items: new Map() });
     clearViewBadges();
     clearPendingViewMessages();
+    clearWebTabs();
+    clearPendingWebTabMessages();
     refreshEventKinds();
     refreshStatusItems();
     refreshViewBadges();

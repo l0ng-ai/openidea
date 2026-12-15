@@ -45,6 +45,8 @@ import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from ".
 import { closePublish, openPublish } from "./publish";
 import { cancelEf, runEf, type EfCommand } from "./ef";
 import { manageUserSecrets } from "./userSecrets";
+import { T4_RUN, isT4Template, runT4 } from "./t4";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { activateTree } from "./tree";
 import { assemblyActions } from "./assembly/actions";
 import { ASSEMBLY_KIND, assemblyInput, isAssemblyCandidate } from "./assembly/model";
@@ -210,6 +212,15 @@ export function activate() {
         run: ({ arg }: { arg?: unknown }) => runEf(command, arg),
       })),
       {
+        id: T4_RUN,
+        title: "Run T4 Template",
+        category: "Build",
+        keywords: ["tt", "text template", "generate"],
+        when: "projectOpen && !build.running",
+        enabled: ({ arg }) => isT4Template(typeof arg === "string" ? arg : (maybeEditorService()?.activePath() ?? "")),
+        run: ({ arg }) => runT4(arg),
+      },
+      {
         id: "dotnet.userSecrets",
         title: "Manage User Secrets",
         category: "Build",
@@ -341,7 +352,7 @@ export function activate() {
         if (!path || !(isDotnetProjectPath(path) || isDotnetSolutionPath(path))) return [];
         return [
           { kind: "action", action: "dotnet.build", arg: path },
-          // Restore is the project view's shared install item (`run.installDependencies`).
+          // Restore is the shared install item (`run.installDependencies`).
           { kind: "action", action: "dotnet.clean", arg: path },
           ...(isDotnetFormatPath(path)
             ? (["dotnet.format", "dotnet.formatVerify"] as const).map((action): MenuItem => ({
@@ -358,6 +369,18 @@ export function activate() {
     registerOverlay({
       id: "dotnet.publish",
       component: lazyComponent(() => import("./PublishDialog").then((m) => m.PublishDialogHost)),
+    }),
+    // A `.tt` template in the editor, its tab or the project view runs with `t4`.
+    registerMenuGroup({
+      id: "dotnet.t4",
+      menus: ["editor", "editorTab", "projectView"],
+      order: 46,
+      items: (_menu, { paths, dirs }) => {
+        const path = paths.length === 1 && !dirs?.[0] ? paths[0]! : null;
+        return path && !isVirtualUri(path) && isT4Template(path) && useProject.getState().project
+          ? [{ kind: "action", action: T4_RUN, arg: path }]
+          : [];
+      },
     }),
     // #5635: discovered solutions and projects as Project view nodes.
     activateTree(),

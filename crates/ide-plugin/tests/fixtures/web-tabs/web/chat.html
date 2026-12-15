@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Conversation Tab</title>
+<div id="root">ready</div>
+<script>
+window.openidea.onMessage((msg) => {
+  document.getElementById("root").textContent = msg;
+});
+</script>

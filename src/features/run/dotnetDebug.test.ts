@@ -20,7 +20,9 @@ vi.mock("./store", () => ({
 vi.mock("./buildTask", () => ({ buildTask }));
 vi.mock("@/platform/actions", () => ({ executeAction }));
 vi.mock("@/workbench/contributions", () => ({ notifications: () => ({ notify }) }));
-vi.mock("@/platform/project", () => ({ useProject: { getState: () => ({ project: { root: "/repo" } }) } }));
+vi.mock("@/platform/project", () => ({
+  useProject: { getState: () => ({ project: { root: "/repo" } }), subscribe: vi.fn() },
+}));
 vi.mock("@/platform/dotnet", () => ({ prepareDotnetTest }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();

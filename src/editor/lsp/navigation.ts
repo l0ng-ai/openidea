@@ -19,6 +19,7 @@ import {
   type Extension,
   type Text,
 } from "@codemirror/state";
+import { findChangedRanges } from "@/editor/core/cm/find";
 import { foldedRanges, foldState } from "@codemirror/language";
 import { LINE_INSET } from "@/editor/core/cm/lineInset";
 import {
@@ -83,6 +84,7 @@ import { propertyKeyAt, propertyKeyTargets } from "./propertyKeyNavigation";
 import {
   SYNTAX_NOTE,
   declarationFallback,
+  identifierText,
   indexDefinitions,
   isDeclarationName,
   isSelfTarget,
@@ -501,22 +503,30 @@ const latestGesture = new WeakMap<EditorView, number>();
 const pendingGestureHints = new WeakMap<EditorView, () => void>();
 let gestures = 0;
 
+/**
+ * Starts a go-to gesture on `view`, superseding the one before (its pending hint closes): the
+ * result is true once a later gesture, an edit or a closed editor outdates this one.
+ */
+export function startGesture(view: EditorView): () => boolean {
+  const gesture = ++gestures;
+  latestGesture.set(view, gesture);
+  pendingGestureHints.get(view)?.();
+  const source = view.state.doc;
+  const context = docOf(view);
+  return () =>
+    latestGesture.get(view) !== gesture ||
+    !view.dom.isConnected ||
+    view.state.doc !== source ||
+    docOf(view) !== context;
+}
+
 export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number): Promise<void> {
   if (!docOf(view) && view.state.facet(workingCopyTarget))
     return viaWorkingCopy(view, at ?? view.state.selection.main.head, (v) => gotoTargets(v, kind));
   // Navigating closes the hover popups (quick documentation, problems), as IntelliJ hides its
   // hints: a diff's popups live under `document.body` and would stay over the target's tab.
   if (hasHoverTooltips(view.state)) view.dispatch({ effects: closeHoverTooltips });
-  const gesture = ++gestures;
-  latestGesture.set(view, gesture);
-  pendingGestureHints.get(view)?.();
-  const source = view.state.doc;
-  const context = docOf(view);
-  const superseded = () =>
-    latestGesture.get(view) !== gesture ||
-    !view.dom.isConnected ||
-    view.state.doc !== source ||
-    docOf(view) !== context;
+  const superseded = startGesture(view);
   // Until the target or the chooser shows: preparing the chooser's rows (file lines, symbols)
   // can take as long as the server's answer.
   const done = showPendingHint(view, tx`Finding navigation target…`);
@@ -620,7 +630,7 @@ async function implementationFallbackTargets(
   path: string,
   pos: Pos,
 ): Promise<readonly DeclarationTarget[]> {
-  const declaration = await requestNavigation(view, offset, "definition").catch(() => []);
+  const declaration = await requestNavigation(view, offset, "definition", true).catch(() => []);
   const targets = declaration.filter((l) => !isSelfTarget([l], path, pos));
   const doc = docOf(view);
   if (!doc || !CLANGD_LANGUAGES.has(doc.language)) return targets;
@@ -823,7 +833,7 @@ async function gotoResolved(
   try {
     const stream = kind === "implementation" ? streamedImplementations(view, offset, done, superseded) : null;
     streamed = stream;
-    const request = stream ? () => stream.request(doc.doc, pos) : () => requestNavigation(view, offset, kind);
+    const request = stream ? () => stream.request(doc.doc, pos) : () => requestNavigation(view, offset, kind, true);
     locs = dedupeLocations(await gotoAfterEdits(view, request, superseded));
   } catch (e) {
     // The chooser shows the first ones: closing it cancelled the search, or the rest failed.
@@ -1329,6 +1339,24 @@ async function probeNavigation(
       }
     }
   }
+  if (!navigable && doc && doc.path.startsWith("git-revision:")) {
+    // A revision pane's changed line has no faithful mapped answer: mark the
+    // word from the syntax tree alone — an affordance to click, whose target
+    // the click still asks the servers for. The diff hands over the ranges it
+    // changed; a word fully inside one sits on a changed line.
+    const word = navigationWord(view, offset);
+    const changed = view.state.facet(findChangedRanges)?.(view.state) ?? [];
+    if (word && changed.some((range) => range.from <= word.from && word.to <= range.to)) {
+      const start = offsetToPos(view.state.doc, word.from);
+      try {
+        const at = await structure.nodeAt(doc.doc, { start, end: offsetToPos(view.state.doc, word.to) });
+        navigable = identifierText(view.state.doc, at, start) !== null;
+      } catch {
+        // No grammar for the language: nothing certain to mark.
+        navigable = false;
+      }
+    }
+  }
   if (!navigable) return null;
   return { info: null };
 }
@@ -1538,12 +1566,15 @@ const linkPlugin = ViewPlugin.fromClass(
       const version = ++this.probeVersion;
       clearTimeout(this.probeTimer);
       // A timed-out probe must be retryable, rather than cached as "no target".
+      // A revision pane's first answer derives and type-checks HEAD in the
+      // server: give it the time to arrive instead of discarding the link.
+      const probeTimeout = doc?.path.startsWith("git-revision:") ? 10000 : 3000;
       this.probeTimer = setTimeout(() => {
         if (this.probeVersion === version) {
           this.probeVersion++;
           this.probing = null;
         }
-      }, 3000);
+      }, probeTimeout);
       const docAt = view.state.doc;
       const epochAt = navigationEpoch();
       const revision = this.revision;

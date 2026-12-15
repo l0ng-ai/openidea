@@ -14,9 +14,16 @@ import { useProject } from "@/platform/project";
 import { loadSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
 import { setDragRequiresAlt } from "@/ui";
 import { setCompactMode } from "@/ui/density";
+import { setTreeStickyScroll } from "@/ui/treeStickyScroll";
 import { ZOOM_LIMITS } from "@/platform/zoom";
+import type { ThemeAppearance } from "@/platform/themes";
 import { DEFAULT_SETTINGS, validateSettings, type ValidSettings } from "./model/schema";
-import type { BackgroundImageValid } from "./model/behaviorSchema";
+import {
+  effectiveBackgroundImage,
+  effectiveGlass,
+  type BackgroundImageValid,
+  type GlassSettingsValid,
+} from "./model/behaviorSchema";
 
 const FONT_VARS = [
   ["--fs-ui", 0],
@@ -32,8 +39,41 @@ function flag(root: HTMLElement, name: string, on: boolean, value = "") {
 /** The per-level indent `ui/Tree` reads when "Use smaller indents in trees" is on (IDEA parity). */
 export const SMALL_TREE_INDENT = "12px";
 
-/** Root attributes and CSS variables for the Appearance options. */
-export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = document.documentElement): void {
+const GLASS_VARS = ["--glass-ui-solidity", "--glass-popup-solidity", "--glass-blur", "--glass-saturation"] as const;
+
+/** Appearance › Glass: sets the glass variables, or clears them when glass is off. Never touches
+ *  the background image variables. */
+export function applyGlassAppearance(glass: GlassSettingsValid, root: HTMLElement = document.documentElement): void {
+  if (!glass.enabled) {
+    delete root.dataset.glass;
+    for (const name of GLASS_VARS) root.style.removeProperty(name);
+    return;
+  }
+  root.dataset.glass = "";
+  root.style.setProperty("--glass-ui-solidity", String(glass.uiSolidity / 100));
+  root.style.setProperty("--glass-popup-solidity", String(glass.popupSolidity / 100));
+  root.style.setProperty("--glass-blur", `${glass.blur}px`);
+  root.style.setProperty("--glass-saturation", `${glass.saturation}%`);
+}
+
+/** The background image and glass in effect: the user's, or the selected theme's. Glass needs an image. */
+export function applyThemeAppearance(
+  s: ValidSettings,
+  theme: ThemeAppearance | undefined,
+  root: HTMLElement = document.documentElement,
+): void {
+  const image = effectiveBackgroundImage(s.appearance.backgroundImage, theme?.backgroundImage);
+  applyBackgroundImage(image, root);
+  const glass = effectiveGlass(s.appearance.glass, theme?.glass);
+  applyGlassAppearance({ ...glass, enabled: glass.enabled && !!image.path }, root);
+}
+
+/** Root attributes and CSS variables for the Appearance options; `theme` is the selected theme's. */
+export function applyAppearanceOptions(
+  s: ValidSettings,
+  root: HTMLElement = document.documentElement,
+  theme?: ThemeAppearance,
+): void {
   const a = s.appearance;
   // "Use custom font": family + size; otherwise the theme's.
   const size = a.useCustomFont ? a.uiFontSize : DEFAULT_SETTINGS.appearance.uiFontSize;
@@ -42,16 +82,23 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
     else root.style.setProperty(name, `${size + delta}px`);
   }
   if (a.useCustomFont) {
-    root.style.setProperty("--font-ui", `${uiFontFamily(a.uiFontFamily, a.uiFontFallback)}, var(--font-icons)`);
-  } else root.style.removeProperty("--font-ui");
+    const family = `${uiFontFamily(a.uiFontFamily, a.uiFontFallback)}, var(--font-icons)`;
+    root.style.setProperty("--font-ui", family);
+    root.style.setProperty("--font-message-dialog", family);
+  } else {
+    root.style.removeProperty("--font-ui");
+    root.style.removeProperty("--font-message-dialog");
+  }
 
   flag(root, "compact", a.compactMode);
   setCompactMode(a.compactMode);
+  setTreeStickyScroll({ enabled: a.treeStickyScroll, maxRows: a.treeStickyScrollMaxRows });
   flag(root, "contrastScrollbars", a.contrastScrollbars);
   flag(root, "redGreen", a.redGreenVision);
   flag(root, "reduceMotion", a.reduceMotion);
   flag(root, "toolWindowBg", a.differentToolWindowBackground, "different");
   flag(root, "projectColors", !a.projectColorsInToolbar, "off");
+  flag(root, "projectTabs", a.projectTabsFitNames, "fit");
   if (a.projectColorStrength === DEFAULT_SETTINGS.appearance.projectColorStrength)
     root.style.removeProperty("--project-gradient-strength");
   else root.style.setProperty("--project-gradient-strength", `${a.projectColorStrength}%`);
@@ -63,12 +110,12 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
   root.dataset.aaEditor = a.editorAntialiasing;
   applyZoom(a.zoom, root);
   applySmoothScrolling(a.smoothScrolling);
-  applyBackgroundImage(a.backgroundImage, root);
+  applyThemeAppearance(s, theme, root);
 }
 
 // ---------------------------------------------------------------------------
-// Background image (IDEA: Appearance › Background Image): drawn over the workbench
-// by `Workbench.module.css` from these variables, under dialogs and popups.
+// Background image (IDEA: Appearance › Background Image): editor and tool window
+// surfaces use these variables to paint the image beneath their content.
 
 const FILLS = {
   scale: { size: "cover", repeat: "no-repeat" },
@@ -110,9 +157,11 @@ export function applyBackgroundImage(bg: BackgroundImageValid, root: HTMLElement
     bgPath = "";
     bgLoad++;
     for (const name of [...BG_VARS, ...BG_LAYOUT_VARS]) root.style.removeProperty(name);
+    delete root.dataset.backgroundImageScope;
     setBackgroundUrl(root, null);
     return;
   }
+  root.dataset.backgroundImageScope = bg.scope;
   const fill = FILLS[bg.fill];
   root.style.setProperty("--background-image-opacity", String(bg.opacity / 100));
   root.style.setProperty("--background-image-size", fill.size);

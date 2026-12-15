@@ -45,6 +45,8 @@ export type DiffSide =
       editable?: boolean;
       gitlinkSource?: GitDiffSide;
     }
+  /** The file at the start of an agent task, read when this diff is displayed. */
+  | { type: "agentBase"; task: string; label: string }
   /** A Local History revision. */
   | { type: "history"; id: string; label: string };
 
@@ -123,6 +125,8 @@ export function sideKey(s: DiffSide): string {
       return `file:${s.path}`;
     case "text":
       return `text:${s.label}:${textHash(s.text)}`;
+    case "agentBase":
+      return `agentBase:${s.task}`;
     case "history":
       return `hist:${s.id}`;
   }
@@ -147,6 +151,7 @@ export function sideLabel(s: DiffSide): string {
     case "file":
       return s.label ?? s.path;
     case "text":
+    case "agentBase":
     case "history":
       return s.label;
   }
@@ -219,6 +224,8 @@ export function diffTitle(data: DiffData): string {
   if (data.middle)
     return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.middle)} ↔ ${sideLabel(data.right)})`;
   if (data.left.type === "file") return `${baseName(data.left.path)} ↔ ${baseName(data.path)}`;
+  if (data.left.type === "worktree" && data.right.type === "file")
+    return `${baseName(data.path)} ↔ ${baseName(data.right.path)}`;
   return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.right)})`;
 }
 
@@ -429,6 +436,10 @@ export function revisionChangeDiffData(change: RevisionChange, root = currentRep
   return { path, left, right };
 }
 
+// The editor may mount twice, and F7 probes a file before displaying it. Share the
+// immutable snapshot only for the lifetime of this side of the diff.
+const agentBases = new WeakMap<DiffSide, { path: string; text: Promise<string | null> }>();
+
 export async function readDiffSide(path: string, side: DiffSide): Promise<string | null> {
   switch (side.type) {
     case "rev":
@@ -447,6 +458,16 @@ export async function readDiffSide(path: string, side: DiffSide): Promise<string
       return readWorkingText(side.path);
     case "text":
       return side.absent ? null : side.text;
+    case "agentBase": {
+      const cached = agentBases.get(side);
+      if (cached?.path === path) return cached.text;
+      const text = call(commands.agentBaseText(side.task, path, null)).catch(() => {
+        agentBases.delete(side);
+        return null;
+      });
+      agentBases.set(side, { path, text });
+      return text;
+    }
     case "history":
       return call(commands.historyContent(side.id));
   }

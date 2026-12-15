@@ -76,6 +76,25 @@ describe("testResultsXml", () => {
     for (const c of ["\u0000", "\u0007", "\u001b"]) expect(xml).not.toContain(c);
   });
 
+  it("writes the diff of the expected and actual values the runner reported", () => {
+    const r = new TestResults();
+    r.apply([
+      {
+        type: "result",
+        path: ["QuoteTest", "testCarrierLabel"],
+        status: "failed",
+        comparison: { expected: "'ground'\n'rate'", actual: "'ground'\n'fee'" },
+      },
+      {
+        type: "output",
+        path: ["QuoteTest", "testCarrierLabel"],
+        line: "Failed asserting that two strings are identical.",
+      },
+    ]);
+    r.finish(1);
+    expect(testResultsXml(r, info)).toContain("<diff actual=\"'ground'&#10;'fee'\" expected=\"'ground'&#10;'rate'\"/>");
+  });
+
   it("rounds durations to whole milliseconds", () => {
     const r = new TestResults();
     r.apply([

@@ -4,6 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { useProject } from "@/platform/project";
 import { registerEditorActions } from "@/editor/core/actions";
 import { viewerBase } from "../cm";
 
@@ -101,5 +102,32 @@ describe("text actions in a diff", () => {
     await executeAction("code.commentLine");
     await executeAction("code.duplicateLine");
     expect(view.state.doc.toString()).toBe("let a = 1;");
+  });
+
+  it("copies a pane's selection as rich text by default, following the Rich-Text Copy setting (#10392)", () => {
+    const previous = useProject.getState().settings;
+    const copy = (view: EditorView) => {
+      const clipboard = new Map<string, string>();
+      const event = new Event("copy", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", {
+        value: {
+          setData: (type: string, value: string) => clipboard.set(type, value),
+          clearData: () => clipboard.clear(),
+        },
+      });
+      view.contentDOM.dispatchEvent(event);
+      return clipboard;
+    };
+    try {
+      const rich = copy(pane("let a = 1;", true, 4, 9));
+      expect(rich.get("text/plain")).toBe("a = 1");
+      expect(rich.get("text/html")).toContain("<pre");
+
+      useProject.setState({ settings: { editor: { general: { richTextCopy: false } } } as never });
+      const plain = copy(pane("let a = 1;", true, 4, 9));
+      expect(plain.has("text/html")).toBe(false);
+    } finally {
+      useProject.setState({ settings: previous });
+    }
   });
 });

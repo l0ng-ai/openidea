@@ -1,0 +1,16 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+}
+
+.count {
+  min-width: 16px;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-family: var(--font-ui);
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}

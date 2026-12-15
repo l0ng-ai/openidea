@@ -1,12 +1,13 @@
 /** Rich commit details popup shown when hovering Git blame gutter annotations. */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { EditorView } from "@codemirror/view";
 import type { BlameLine, Commit } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
-import { Popup } from "@/ui";
+import { Popup, selectableText } from "@/ui";
+import { isSubmenuAim, type MenuPointer } from "@/ui/menuAim";
 import { IssueText } from "./issueLinks";
 import { formatTime } from "./model";
 import { repoOf, vcsKindOf } from "./store";
@@ -25,6 +26,7 @@ let host: HTMLElement | null = null;
 let currentState: BlamePopupState | null = null;
 let openTimer: ReturnType<typeof setTimeout> | undefined;
 let closeTimer: ReturnType<typeof setTimeout> | undefined;
+const GUTTER_GRACE_MS = 500;
 const commitCache = new Map<string, Promise<Commit | null>>();
 
 function loadCommit(repo: string | null, commitId: string): Promise<Commit | null> {
@@ -62,9 +64,10 @@ function render(state: BlamePopupState | null) {
   root.render(state ? <BlamePopupView key={state.line.commit} state={state} /> : null);
 }
 
-export function cancelBlamePopupTimers() {
+function cancelBlamePopupTimers() {
   clearTimeout(openTimer);
   clearTimeout(closeTimer);
+  closeTimer = undefined;
 }
 
 export function closeBlamePopup(forView?: EditorView) {
@@ -74,9 +77,8 @@ export function closeBlamePopup(forView?: EditorView) {
 }
 
 export function scheduleOpenBlamePopup(state: BlamePopupState, delay = 250) {
-  clearTimeout(closeTimer);
+  cancelBlamePopupTimers();
   if (currentState?.line.commit === state.line.commit && currentState.anchor === state.anchor) return;
-  clearTimeout(openTimer);
   if (currentState) {
     render(state);
     return;
@@ -86,10 +88,10 @@ export function scheduleOpenBlamePopup(state: BlamePopupState, delay = 250) {
   }, delay);
 }
 
-export function scheduleCloseBlamePopup(delay = 150) {
+export function scheduleCloseBlamePopup(delay = GUTTER_GRACE_MS) {
   clearTimeout(openTimer);
   clearTimeout(closeTimer);
-  closeTimer = setTimeout(() => render(null), delay);
+  closeTimer = setTimeout(closeBlamePopup, delay);
 }
 
 const COMMIT_HASH_RE = /\b(?=[a-fA-F0-9]*[a-fA-F])(?=[a-fA-F0-9]*\d)([a-fA-F0-9]{7,64})\b/g;
@@ -120,6 +122,31 @@ function BlamePopupView({ state }: { state: BlamePopupState }) {
   const { line, path, anchor } = state;
   const repo = repoOf(path);
   const [commit, setCommit] = useState<Commit | null>(null);
+  const content = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const popup = content.current?.parentElement;
+    if (!popup) return;
+    // Use the same mouse events as the gutter so its mouseout runs before popup entry.
+    // Track the gap outside both elements, including when the popup flips to the left.
+    let previous: MenuPointer | null = null;
+    const move = (event: MouseEvent) => {
+      const point = { x: event.clientX, y: event.clientY };
+      if (closeTimer !== undefined && isSubmenuAim(previous, point, popup.getBoundingClientRect())) {
+        scheduleCloseBlamePopup();
+      }
+      previous = point;
+    };
+    const leave = () => scheduleCloseBlamePopup(150);
+    popup.addEventListener("mouseenter", cancelBlamePopupTimers);
+    popup.addEventListener("mouseleave", leave);
+    popup.ownerDocument.addEventListener("mousemove", move);
+    return () => {
+      popup.removeEventListener("mouseenter", cancelBlamePopupTimers);
+      popup.removeEventListener("mouseleave", leave);
+      popup.ownerDocument.removeEventListener("mousemove", move);
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -148,13 +175,9 @@ function BlamePopupView({ state }: { state: BlamePopupState }) {
       autoFocus={false}
       restoreFocus={false}
       onClose={() => closeBlamePopup()}
-      className={styles.popup}
+      className={`${styles.popup} ${selectableText}`}
     >
-      <div
-        className={styles.content}
-        onPointerEnter={cancelBlamePopupTimers}
-        onPointerLeave={() => scheduleCloseBlamePopup()}
-      >
+      <div ref={content} className={styles.content}>
         <div className={styles.header}>
           <div>
             commit{" "}

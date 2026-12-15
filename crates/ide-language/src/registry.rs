@@ -10,8 +10,10 @@ use std::sync::{Arc, OnceLock};
 /// Built-in definitions, embedded at compile time. Add new languages here.
 const BUILTIN: &[(&str, &str)] = &[
     ("arduino", include_str!("../../../languages/arduino.toml")),
+    ("arkts", include_str!("../../../languages/arkts.toml")),
     ("asciidoc", include_str!("../../../languages/asciidoc.toml")),
     ("astro", include_str!("../../../languages/astro.toml")),
+    ("asm", include_str!("../../../languages/asm.toml")),
     ("axaml", include_str!("../../../languages/axaml.toml")),
     ("bat", include_str!("../../../languages/bat.toml")),
     ("blade", include_str!("../../../languages/blade.toml")),
@@ -47,6 +49,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("haskell", include_str!("../../../languages/haskell.toml")),
     ("hcl", include_str!("../../../languages/hcl.toml")),
     ("helm-template", include_str!("../../../languages/helm-template.toml")),
+    ("hlsl", include_str!("../../../languages/hlsl.toml")),
     ("html", include_str!("../../../languages/html.toml")),
     ("http", include_str!("../../../languages/http.toml")),
     ("ignore", include_str!("../../../languages/ignore.toml")),
@@ -90,12 +93,14 @@ const BUILTIN: &[(&str, &str)] = &[
     ("sass", include_str!("../../../languages/sass.toml")),
     ("scala", include_str!("../../../languages/scala.toml")),
     ("scss", include_str!("../../../languages/scss.toml")),
+    ("shaderlab", include_str!("../../../languages/shaderlab.toml")),
     ("shellscript", include_str!("../../../languages/shellscript.toml")),
     ("slint", include_str!("../../../languages/slint.toml")),
     ("sql", include_str!("../../../languages/sql.toml")),
     ("svelte", include_str!("../../../languages/svelte.toml")),
     ("strings", include_str!("../../../languages/strings.toml")),
     ("swift", include_str!("../../../languages/swift.toml")),
+    ("t4", include_str!("../../../languages/t4.toml")),
     ("terraform", include_str!("../../../languages/terraform.toml")),
     ("terraform-vars", include_str!("../../../languages/terraform-vars.toml")),
     ("textproto", include_str!("../../../languages/textproto.toml")),
@@ -105,8 +110,12 @@ const BUILTIN: &[(&str, &str)] = &[
     ("typescriptreact", include_str!("../../../languages/typescriptreact.toml")),
     ("typst", include_str!("../../../languages/typst.toml")),
     ("vue", include_str!("../../../languages/vue.toml")),
+    ("wgsl", include_str!("../../../languages/wgsl.toml")),
     ("xcconfig", include_str!("../../../languages/xcconfig.toml")),
     ("xml", include_str!("../../../languages/xml.toml")),
+    ("unity-yaml", include_str!("../../../languages/unity-yaml.toml")),
+    ("uss", include_str!("../../../languages/uss.toml")),
+    ("uxml", include_str!("../../../languages/uxml.toml")),
     ("yaml", include_str!("../../../languages/yaml.toml")),
     ("zig", include_str!("../../../languages/zig.toml")),
 ];
@@ -116,9 +125,12 @@ pub struct LanguageRegistry {
     base: Vec<LanguageConfig>,
     /// Languages of enabled plugins, shared by every fork; `base` wins on id clashes.
     plugins: OnceLock<Arc<PluginLanguages>>,
+    plugin_filter: Option<Arc<PluginFilter>>,
     state: RwLock<Arc<State>>,
     file_types: RwLock<FileTypes>,
 }
+
+type PluginFilter = dyn Fn(&str) -> bool + Send + Sync;
 
 /// The effective definitions and their lookup tables (the user's file types applied).
 struct State {
@@ -288,6 +300,7 @@ impl LanguageRegistry {
         Self {
             base: languages,
             plugins: OnceLock::new(),
+            plugin_filter: None,
             state: RwLock::new(Arc::new(state)),
             file_types: RwLock::default(),
         }
@@ -304,10 +317,18 @@ impl LanguageRegistry {
 
     /// A registry with the same definitions and no user file types (one per project).
     pub fn fork(&self) -> Self {
-        let fork = Self::from_configs(self.base.clone());
+        let mut fork = Self::from_configs(self.base.clone());
+        fork.plugin_filter = self.plugin_filter.clone();
         if let Some(p) = self.plugins.get() {
             let _ = fork.plugins.set(p.clone());
         }
+        fork
+    }
+
+    /// A project fork that excludes disabled plugins when rebuilding its language tables.
+    pub fn fork_for_plugins(&self, enabled: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        let mut fork = self.fork();
+        fork.plugin_filter = Some(Arc::new(enabled));
         fork
     }
 
@@ -340,7 +361,7 @@ impl LanguageRegistry {
                 self.base.iter().flat_map(|l| &l.extensions).map(|e| e.to_ascii_lowercase()).collect();
             let base_names: std::collections::HashSet<&str> =
                 self.base.iter().flat_map(|l| &l.filenames).map(String::as_str).collect();
-            for mut cfg in plugins.effective() {
+            for mut cfg in plugins.effective_for(|id| self.plugin_filter.as_ref().is_none_or(|enabled| enabled(id))) {
                 if languages.iter().any(|l| l.id == cfg.id) {
                     continue;
                 }
@@ -543,7 +564,7 @@ fn nearest_declares(files: &crate::FrameworkFiles, folder: &Path) -> bool {
 }
 
 /// `*` matches any (possibly empty) run of characters, `?` exactly one; everything else is literal.
-fn wildcard_match(pattern: &str, name: &str) -> bool {
+pub fn wildcard_match(pattern: &str, name: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();
     let (mut pi, mut ni) = (0, 0);
@@ -655,6 +676,7 @@ mod tests {
         "Haskell",
         "Haxe",
         "Helm Template",
+        "HLSL",
         "HXML",
         "HTTP",
         "IDL",
@@ -695,6 +717,7 @@ mod tests {
         "SAS",
         "Scala",
         "Scheme",
+        "ShaderLab",
         "Shell",
         "Sieve",
         "Smalltalk",
@@ -735,12 +758,14 @@ mod tests {
         "Angular TypeScript",
         "Thymeleaf",
         "ERB",
+        "T4",
         "Blade",
         "Twig",
         "JSP",
         "Razor",
         "FreeMarker",
         "Astro",
+        "Svelte",
         "GoMod",
     ];
 
@@ -770,6 +795,47 @@ mod tests {
     }
 
     #[test]
+    fn unity_assembly_definitions_get_schemas() {
+        let registry = LanguageRegistry::load(None).unwrap();
+        for (path, pattern) in [("Assets/Core/Game.asmdef", "*.asmdef"), ("Assets/Ref.asmref", "*.asmref")] {
+            let language = registry.detect(Path::new(path), None);
+            assert_eq!(language.as_str(), "jsonc", "{path}");
+            let config = registry.get(&language).unwrap();
+            let settings = config.language_servers[0].settings.as_ref().unwrap();
+            let schema = settings["json"]["schemas"].as_array().unwrap().iter().find(|s| s["fileMatch"][0] == pattern);
+            assert!(schema.unwrap()["schema"]["properties"].is_object(), "{path}");
+        }
+    }
+
+    #[test]
+    fn unity_yaml_is_highlighting_only() {
+        let reg = reg();
+        let language = reg.get(&LanguageId::new("unity-yaml")).unwrap();
+        assert_eq!(language.ui_mode.as_deref(), Some("YAML"));
+        assert!(language.language_servers.is_empty(), "Unity YAML must not start the generic YAML server");
+        assert_eq!(detect(&reg, "Assets/Scenes/Main.unity"), "unity-yaml");
+        assert_eq!(detect(&reg, "Assets/Data/Hero.asset"), "unity-yaml");
+    }
+
+    #[test]
+    fn ui_toolkit_languages_are_built_in() {
+        let reg = reg();
+        let uss = reg.get(&LanguageId::new("uss")).unwrap();
+        assert_eq!(uss.ui_mode.as_deref(), Some("CSS"));
+        assert_eq!(uss.line_comment.as_deref(), Some("//"));
+        assert!(uss.language_servers.is_empty(), "USS must not start a CSS server");
+        assert_eq!(uss.tree_sitter, None);
+
+        let uxml = reg.get(&LanguageId::new("uxml")).unwrap();
+        assert_eq!(uxml.ui_mode.as_deref(), Some("XML"));
+        assert_eq!(uxml.tree_sitter.as_deref(), Some("xml"));
+        assert!(uxml.language_servers.is_empty(), "UXML must not start the generic XML server");
+
+        assert_eq!(detect(&reg, "Assets/UI/Theme.uss"), "uss");
+        assert_eq!(detect(&reg, "Assets/UI/Window.uxml"), "uxml");
+    }
+
+    #[test]
     fn builtins_parse_and_detect() {
         let reg = reg();
         assert_eq!(detect(&reg, "src/main.rs"), "rust");
@@ -790,6 +856,9 @@ mod tests {
         assert_eq!(detect(&reg, "README"), "plaintext");
         assert_eq!(detect(&reg, "unknown.zzz"), "plaintext");
         assert_eq!(reg.get(&LanguageId::new("bat")).unwrap().line_comment.as_deref(), Some("@REM"));
+        let json = reg.get(&LanguageId::new("json")).unwrap();
+        assert_eq!(json.line_comment.as_deref(), Some("//"));
+        assert_eq!(json.block_comment, Some(("/*".to_owned(), "*/".to_owned())));
         let rust = reg.get(&LanguageId::new("rust")).unwrap();
         assert_eq!(rust.language_servers[0].name, "rust-analyzer");
     }
@@ -941,6 +1010,27 @@ mod tests {
             let angular = cfg.language_servers.iter().find(|s| s.name == "angular-language-server").unwrap();
             assert!(angular.require_root_marker && !angular.fallback, "{lang}");
             assert_eq!(angular.root_markers, ["angular.json", "node_modules/@angular/core"], "{lang}");
+        }
+    }
+
+    #[test]
+    fn jsp_uses_the_web_project_root_inside_a_git_repository() {
+        let reg = reg();
+        let jsp = reg.get(&LanguageId::new("jsp")).unwrap();
+        let [server] = jsp.language_servers.as_slice() else { panic!("expected one JSP server") };
+        assert_eq!(server.command, "openidea-jsp-lsp");
+        assert_eq!(server.args, ["--stdio"]);
+        assert!(!server.require_root_marker);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        for marker in ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"] {
+            let web = root.join(format!("web-{marker}"));
+            std::fs::create_dir(&web).unwrap();
+            std::fs::write(web.join(marker), "").unwrap();
+            let found = crate::marked_root(Some(root), &web.join("view.jsp"), &server.root_markers);
+            assert_eq!(found, Some(web), "{marker}");
         }
     }
 
@@ -1583,6 +1673,7 @@ mod tests {
             ("lib.rs", "rust"),
             ("index.d.ts", "typescript"),
             ("App.tsx", "typescriptreact"),
+            ("Index.ets", "arkts"),
             ("a.mjs", "javascript"),
             ("Button.jsx", "javascriptreact"),
             ("stub.pyi", "python"),
@@ -1613,6 +1704,8 @@ mod tests {
             ("a.rb", "ruby"),
             ("Gemfile", "ruby"),
             ("show.html.erb", "erb"),
+            ("Model.tt", "t4"),
+            ("Shared.ttinclude", "t4"),
             ("index.ftl", "freemarker"),
             ("page.ftlh", "freemarker"),
             ("index.php", "php"),
@@ -1651,6 +1744,8 @@ mod tests {
             ("package.json", "json"),
             ("tsconfig.json", "jsonc"),
             ("tsconfig.app.json", "jsonc"),
+            ("Assets/Core/Game.asmdef", "jsonc"),
+            ("Assets/Ref.asmref", "jsonc"),
             ("ci.yml", "yaml"),
             ("Cargo.toml", "toml"),
             ("Cargo.lock", "toml"),
@@ -1687,6 +1782,17 @@ mod tests {
             ("icon.svg.import", "godot-resource"),
             ("export_presets.cfg", "godot-resource"),
             ("water.gdshader", "gdshader"),
+            ("Unlit.shader", "shaderlab"),
+            ("Lighting.hlsl", "hlsl"),
+            ("UnityCG.cginc", "hlsl"),
+            ("Blur.compute", "hlsl"),
+            ("Assets/Scenes/Main.unity", "unity-yaml"),
+            ("Assets/Data/Hero.asset", "unity-yaml"),
+            ("Assets/Prefabs/Player.prefab", "unity-yaml"),
+            ("Assets/UI/Theme.mat", "unity-yaml"),
+            ("Assets/Anim/Idle.anim", "unity-yaml"),
+            ("Assets/Anim/Idle.controller", "unity-yaml"),
+            ("Assets/Anim/Idle.overrideController", "unity-yaml"),
             ("app-window.slint", "slint"),
             ("notes.txt", "plaintext"),
         ];
@@ -1724,6 +1830,37 @@ mod tests {
         assert!(dbg.args.iter().any(|a| a == "--dap-port"));
         let res = reg.get(&LanguageId::new("godot-resource")).unwrap();
         assert_eq!(res.line_comment.as_deref(), Some(";"));
+    }
+
+    #[test]
+    fn powershell_starts_from_bundle_or_module_directory() {
+        let reg = reg();
+        let server = &reg.get(&LanguageId::new("powershell")).unwrap().language_servers[0];
+        assert_eq!(server.requires_env, ["PSES_BUNDLE_PATH"]);
+        let (script, flags) = server.args.split_last().unwrap();
+        assert_eq!(flags, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+        // Keep the script a single argument without embedded Windows command-line quotes.
+        assert!(!script.contains('"'));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = tmp.path().join("PSES [test] & tools");
+        let module = bundle.join("PowerShellEditorServices");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(
+            module.join("Start-EditorServices.ps1"),
+            "param($BundledModulesPath, [switch]$Stdio)\nif ($Stdio) { $BundledModulesPath }",
+        )
+        .unwrap();
+        for path in [&bundle, &module] {
+            let result =
+                std::process::Command::new(&server.command).args(&server.args).env("PSES_BUNDLE_PATH", path).output();
+            let output = match result {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return, // PowerShell is optional.
+                other => other.unwrap(),
+            };
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), bundle.to_str().unwrap());
+        }
     }
 
     #[test]

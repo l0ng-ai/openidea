@@ -154,6 +154,25 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     ],
   },
   {
+    id: "vue",
+    name: "Vue Component",
+    icon: "file-vue",
+    extension: "vue",
+    nameStyle: "pascal",
+    kinds: [
+      {
+        id: "composition",
+        label: "Composition API",
+        body: '<script setup lang="ts">\n$END$\n</script>\n\n<template>\n  <div></div>\n</template>\n\n<style scoped>\n\n</style>\n',
+      },
+      {
+        id: "options",
+        label: "Options API",
+        body: '<script lang="ts">\nimport { defineComponent } from "vue";\n\nexport default defineComponent({\n  name: "$NAME$",\n});\n</script>\n\n<template>\n  <div>$END$</div>\n</template>\n\n<style scoped>\n\n</style>\n',
+      },
+    ],
+  },
+  {
     id: "svelte",
     name: "Svelte Component",
     icon: "file-svelte",
@@ -224,6 +243,28 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     kinds: [{ id: "module", label: "Module", body: "module $PROJECT_NAME$\n\ngo 1.20\n" }],
   },
   {
+    id: "cpp-source",
+    name: "C/C++ Source File",
+    icon: "file-cpp",
+    extension: "cpp",
+    nameStyle: "asis",
+    kinds: [
+      { id: "cpp", label: "C++ source", body: "$END$\n" },
+      { id: "c", label: "C source", body: "$END$\n", extension: "c", icon: "file-c" },
+    ],
+  },
+  {
+    id: "cpp-header",
+    name: "C/C++ Header File",
+    icon: "file-h",
+    extension: "h",
+    nameStyle: "asis",
+    kinds: [
+      { id: "h", label: "Header", body: "#pragma once\n\n$END$\n" },
+      { id: "hpp", label: "C++ header", body: "#pragma once\n\n$END$\n", extension: "hpp" },
+    ],
+  },
+  {
     id: "zig",
     name: "Zig File",
     icon: "file-zig",
@@ -291,31 +332,43 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
       {
         id: "class",
         label: "Class",
+        icon: "class",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic class $NAME$ {\n    $END$\n}\n',
       },
       {
         id: "interface",
         label: "Interface",
+        icon: "interface",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic interface $NAME$ {\n    $END$\n}\n',
       },
       {
         id: "enum",
         label: "Enum",
+        icon: "enum",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic enum $NAME$ {\n    $END$\n}\n',
       },
       {
         id: "record",
         label: "Record",
+        icon: "record",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic record $NAME$($END$) {\n}\n',
       },
       {
         id: "annotation",
         label: "Annotation",
+        icon: "annotation",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic @interface $NAME$ {\n    $END$\n}\n',
+      },
+      {
+        id: "exception",
+        label: "Exception",
+        icon: "exception",
+        body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic class $NAME$ extends java.lang.Exception {\n    $END$\n}\n',
       },
       {
         id: "test",
         label: "JUnit 5 Test",
+        icon: "jvm-test",
         body: 'package $PACKAGE$;\n\nimport org.junit.jupiter.api.Test;\n\nimport static org.junit.jupiter.api.Assertions.*;\n\n#parse("File Header")\nclass $NAME$ {\n\n    #parse("JUnit5 Test Method")\n}\n',
       },
     ],

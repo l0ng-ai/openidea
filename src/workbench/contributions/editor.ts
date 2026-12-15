@@ -1,3 +1,4 @@
+import type { EditorState } from "@codemirror/state";
 import { createContext, useContext, useEffect, useRef, type ComponentType, type ReactNode } from "react";
 import { PaneShownProvider, usePaneShown } from "@/ui/paneShown";
 import type { Location, SymbolKind } from "@/bindings";
@@ -22,6 +23,11 @@ export interface EditorKindContribution {
    * trimmed; an empty string restores the automatic title.
    */
   rename?(input: EditorInput, title: string): void | Promise<void>;
+  /**
+   * Initial text for the inline tab rename field when it differs from the formatted tab
+   * `title` (for example a Model Comparison tab displays `"Compare: <name>"` while editing `<name>`).
+   */
+  renameInitial?(input: EditorInput): string;
   icon?: (input: EditorInput) => string;
   /** Small marker rendered in the tab's trailing slot (a status dot for live state). */
   trailing?: (input: EditorInput) => ReactNode;
@@ -161,6 +167,26 @@ const EditorTabId = createContext<string | null>(null);
 export const EditorTabIdProvider = EditorTabId.Provider;
 /** Unique `Tab.id` of the enclosing custom editor tab, or `null` outside an editor pane. */
 export const useEditorTabId = () => useContext(EditorTabId);
+
+// Split panes can share the same input, while each tab has its own view state.
+const viewTitles = new Map<string, { input: EditorInput; title: string }>();
+
+export function editorTabViewTitle(tabId: string, input: EditorInput): string | undefined {
+  const entry = viewTitles.get(tabId);
+  return entry?.input === input ? entry.title : undefined;
+}
+
+/** Override this tab's label while its current view supplies a title. */
+export function registerEditorTabViewTitle(tabId: string, input: EditorInput, title: string) {
+  const entry = { input, title };
+  viewTitles.set(tabId, entry);
+  notifyTabTitlesChanged();
+  return () => {
+    if (viewTitles.get(tabId) !== entry) return;
+    viewTitles.delete(tabId);
+    notifyTabTitlesChanged();
+  };
+}
 
 // ---------------------------------------------------------------------------
 // File editors: `openFile` asks providers whether a path opens in another
@@ -449,6 +475,23 @@ export interface OpenOptions {
   side?: boolean;
   /** Split `pane` (or the active pane) at this edge and open in the new group. */
   edge?: EditorDropEdge;
+  /**
+   * Open in the tab group spatially adjacent in this direction (`"left"`, `"right"`, or
+   * `"bottom"`), reusing that existing group when present and splitting off a new group on that
+   * edge only when none exists.
+   */
+  beside?: "left" | "right" | "bottom";
+  /**
+   * Opt in to singleton lookup/relocation across all panes for this open call even when the
+   * editor kind does not set `singleton: true` globally (used by `beside-*` web-tab placements).
+   */
+  singleton?: boolean;
+  /**
+   * When reusing an already-open singleton tab, replace its stored `input.data`
+   * with the incoming `input.data` (including explicit `null` fields) while keeping
+   * the existing tab ID and pane. Omit for focus-only callers passing partial data.
+   */
+  refreshData?: boolean;
   /** Open in this editor pane, in a tab of its own even when another pane shows the file. */
   pane?: string;
   /** 0-based insertion index in the target pane's tab strip. */
@@ -487,6 +530,8 @@ export interface EditorService {
   openUntitled?(options?: OpenOptions): Promise<void>;
   /** Path of the focused text editor, if any. */
   activePath(): string | null;
+  /** Most recently active text tab in this window, while still open. */
+  lastTextEditor?(): { path: string; state: EditorState } | null;
   /** Doc id + cursor of the focused text editor. */
   activeCursor(): { doc: number; path: string; line: number; col: number; offset: number } | null;
   /** Save all dirty documents; rejects with the failures once every save was tried. */
@@ -509,8 +554,8 @@ export interface EditorService {
   tabInput?(paneId: string, tabId: string): EditorInput | null;
   /** Input of the active tab, optionally restricted to the replaceable preview tab. */
   activeInput?(options?: { previewOnly?: boolean }): EditorInput | null;
-  /** Calls `fn` whenever the active tab changes; returns the unsubscribe. */
-  onActiveInputChange?(fn: (input: EditorInput | null) => void): () => void;
+  /** Calls `fn` when the active tab changes, optionally also when opening the active input again. */
+  onActiveInputChange?(fn: (input: EditorInput | null) => void, options?: { includeReselect?: boolean }): () => void;
   /**
    * Closes every tab showing `path`. Tabs without a custom document close at
    * once; unsaved custom documents are asked about first. Resolves false when
@@ -523,6 +568,8 @@ export interface EditorService {
   reloadFromDisk?(paths: string[]): Promise<void>;
   /** Reformat Code on the whole open document at `path` (quietly); whether anything changed. */
   reformat?(path: string): Promise<boolean>;
+  /** Pause automatic saves while preliminary close prompts take focus. */
+  suspendAutoSave?(): () => void;
   /**
    * Window / project close: prepares every open custom editor document for the
    * Save / Don't Save / Cancel decision (see `EditorCloseSession`).

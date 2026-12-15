@@ -235,7 +235,7 @@ test("returns to the reply when scrolling down after the conversation viewport g
 });
 
 for (const placement of ["editor", "toolWindow"] as const) {
-  test(`lets small upward wheel steps leave the end while replies stream in the ${placement}`, async ({ page }) => {
+  test(`lets the wheel leave and return to the end while replies stream in the ${placement}`, async ({ page }) => {
     // Streams into an 80-turn conversation for several seconds: close to 30 s on CI runners.
     test.slow();
     const stream = await openHistory(page);
@@ -292,15 +292,26 @@ for (const placement of ["editor", "toolWindow"] as const) {
       expect(Math.abs((await stream.evaluate((el) => el.scrollTop)) - top)).toBeLessThanOrEqual(1);
       const jump = page.getByRole("button", { name: "Jump to Latest" });
       await expect(jump).toBeVisible();
+      const rowRight = await stream.evaluate((el) => el.lastElementChild!.getBoundingClientRect().right);
+      expect(await jump.evaluate((el) => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(rowRight);
       await jump.click();
       await expect
         .poll(() => stream.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
         .toBeLessThan(2);
       const resumed = await chunks();
       await expect.poll(chunks).toBeGreaterThan(resumed + 3);
-      await expect
-        .poll(() => stream.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
-        .toBeLessThan(2);
+      const gap = () => stream.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+      await expect.poll(gap).toBeLessThan(2);
+
+      // Return by wheel alone while the end keeps moving.
+      await stream.hover();
+      await page.mouse.wheel(0, -180);
+      await expect.poll(gap).toBeGreaterThan(150);
+      await page.mouse.wheel(0, (await gap()) + 1000);
+      const wheeled = await chunks();
+      await expect.poll(chunks).toBeGreaterThan(wheeled + 3);
+      await expect.poll(gap).toBeLessThan(2);
+      await expect(jump).toBeHidden();
     } finally {
       await page.evaluate((timer) => window.clearInterval(timer), timer);
     }

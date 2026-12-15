@@ -40,9 +40,12 @@ export function ColumnHeaders({ columns, options }: { columns: LogColumn[]; opti
   const visibleIds = ids.filter((id) => id === SUBJECT_COLUMN.id || columns.some((column) => column.id === id));
   const repository = options.showRepository && useVcs.getState().roots.length > 1;
   const repositoryWidth = useRepositoryWidth(options);
+  // The stripe alone has IDEA's fixed width; only the column with names resizes.
+  const repositoryNames = repository && options.showRootNames;
   return (
     <div className={clsx(styles.row, styles.columnHeader, options.showColumnDividers && styles.showDividers)}>
-      {repository && (
+      {repository && !repositoryNames && <span className={styles.colRepositoryStripe} aria-hidden="true" />}
+      {repositoryNames && (
         <span
           className={styles.colRepository}
           style={{ width: repositoryWidth }}
@@ -63,7 +66,7 @@ export function ColumnHeaders({ columns, options }: { columns: LogColumn[]; opti
             column={column}
             subject={cid === SUBJECT_COLUMN.id}
             ids={visibleIds}
-            repository={repository}
+            repository={repositoryNames}
             options={options}
             columns={columns}
             drag={drag}

@@ -3,7 +3,7 @@ title: "Version control"
 description: "Commit, branch, merge, rebase, stash and review history with the built-in Git integration, and work in Subversion working copies."
 ---
 
-OpenIDEA has built-in Git support, and works in [Subversion](#subversion) working copies with the same windows and shortcuts. The rest of this page describes Git unless it says otherwise.
+OpenIDEA has built-in Git support, and works in [Subversion](#subversion) working copies and [Perforce](/en/guide/perforce) client workspaces with the same windows and shortcuts. The rest of this page describes Git unless it says otherwise.
 
 It reads repository state (status, diffs, blame, log) in-process, and runs the `git` executable for everything that changes the repository, so hooks, credentials, signing and your Git config behave as on the command line. You need Git installed. OpenIDEA finds it through `OPENIDEA_GIT`, then `PATH`, then the usual install locations; set an explicit path in **Settings › Version Control › Git › Path to Git executable** and click **Test** to check it.
 
@@ -292,6 +292,8 @@ A project inside a Subversion working copy uses the same Commit tool window, log
 
 OpenIDEA runs your installed `svn` (1.8 or later), so its configuration and saved logins are the ones the command line uses. Working copies are found in trusted projects only. Opening a folder inside a checkout works on that folder, not the whole checkout.
 
+A new folder is listed under **Unversioned Files** with every file in it, as IntelliJ lists it, leaving out what `global-ignores` and `svn:global-ignores` cover and other checkouts inside it. Ticking some of those files and committing adds their folders with them. A new folder holding more than 20,000 files stays one row.
+
 | Git                         | In a Subversion working copy                                                                                                           |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | Commit (`⌘K` / `Ctrl+K`)    | Commits the checked files to the server. There is no staging area and no **Commit and Push**. Unversioned files you check are added.   |
@@ -323,5 +325,5 @@ Not available for Subversion yet: History for Selection, committing only part of
 
 ## Not supported
 
-- Mercurial, Perforce and other systems.
+- Mercurial and other systems.
 - Git LFS beyond the large-file warning.

@@ -1,6 +1,8 @@
 //! Unity project identity. Generated C# solutions are optional, not root markers.
 
 pub(crate) mod assets;
+pub mod editor;
+pub mod package;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -11,6 +13,26 @@ pub const VERSION_FILE: &str = "ProjectSettings/ProjectVersion.txt";
 /// Root-relative caches and build outputs, including folders not created yet.
 pub const GENERATED_DIRS: &[&str] = &["Library", "Temp", "Obj", "obj", "Logs", "Build", "Builds", "UserSettings"];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnityRuntime {
+    Mono,
+    CoreClr,
+}
+
+/// Unity 7 (`7000+`) runs on CoreCLR; Unity 6.x and earlier (or missing version) use Mono.
+pub fn runtime_from_version(version: Option<&str>) -> UnityRuntime {
+    let major = version.and_then(|v| v.trim().split('.').next()).and_then(|s| s.parse::<u32>().ok());
+    match major {
+        Some(m) if m >= 7000 => UnityRuntime::CoreClr,
+        _ => UnityRuntime::Mono,
+    }
+}
+
+pub fn runtime(root: &Path) -> UnityRuntime {
+    let version = detect(root).and_then(|info| info.editor_version);
+    runtime_from_version(version.as_deref())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UnityProjectInfo {
@@ -18,6 +40,7 @@ pub struct UnityProjectInfo {
     /// File names relative to the Unity root, in stable order.
     pub solutions: Vec<String>,
     pub projects: Vec<String>,
+    pub package: package::UnityPackage,
 }
 
 pub fn is_project(root: &Path) -> bool {
@@ -35,7 +58,12 @@ pub fn detect(root: &Path) -> Option<UnityProjectInfo> {
         let value = value.trim();
         (key.trim() == "m_EditorVersion" && !value.is_empty() && value.len() <= 128).then(|| value.to_owned())
     });
-    let mut info = UnityProjectInfo { editor_version, solutions: Vec::new(), projects: Vec::new() };
+    let mut info = UnityProjectInfo {
+        editor_version,
+        solutions: Vec::new(),
+        projects: Vec::new(),
+        package: package::status(root),
+    };
     if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
             if !entry.file_type().is_ok_and(|t| t.is_file()) {
@@ -90,5 +118,28 @@ mod tests {
         std::fs::write(temp.path().join("App.csproj"), "").unwrap();
         std::fs::create_dir(temp.path().join("Assets")).unwrap();
         assert!(detect(temp.path()).is_none());
+    }
+
+    #[test]
+    fn detects_runtime_from_project_version_and_missing_files() {
+        assert_eq!(runtime_from_version(Some("6000.0.62f1")), UnityRuntime::Mono);
+        assert_eq!(runtime_from_version(Some("2022.3.62f1")), UnityRuntime::Mono);
+        assert_eq!(runtime_from_version(Some("7000.0.0a1")), UnityRuntime::CoreClr);
+        assert_eq!(runtime_from_version(Some("7000.1.2f1")), UnityRuntime::CoreClr);
+        assert_eq!(runtime_from_version(None), UnityRuntime::Mono);
+        assert_eq!(runtime_from_version(Some("malformed")), UnityRuntime::Mono);
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        // Missing ProjectVersion.txt falls back to Mono.
+        assert_eq!(runtime(root), UnityRuntime::Mono);
+
+        std::fs::create_dir(root.join("Assets")).unwrap();
+        std::fs::create_dir(root.join("ProjectSettings")).unwrap();
+        std::fs::write(root.join(VERSION_FILE), "m_EditorVersion: 6000.0.62f1\n").unwrap();
+        assert_eq!(runtime(root), UnityRuntime::Mono);
+
+        std::fs::write(root.join(VERSION_FILE), "m_EditorVersion: 7000.0.0a1\n").unwrap();
+        assert_eq!(runtime(root), UnityRuntime::CoreClr);
     }
 }

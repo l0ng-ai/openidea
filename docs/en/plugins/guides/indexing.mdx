@@ -31,6 +31,16 @@ required = ["project.read"]
 extensions = ["java", "xml"]
 ```
 
+Since API 1.24 (`engines.openidea = "^1.24"`), `filenames` indexes files by name as well, as a
+language's `filenames` match them: exact names or `*` / `?` patterns, for extensionless build files
+and dotfiles. A file is indexed when its extension or its name matches.
+
+```toml
+[[contributes.documentIndexers]]
+extensions = ["bzl", "bazel"]
+filenames = ["BUILD", "WORKSPACE", ".bazelrc", "*.bzl.template"]
+```
+
 Implement `openidea_plugin::indexing::DocumentIndexer` and register `indexing`
 (`register_plugin!(MyPlugin, providers, indexing)` when the plugin also has interactive
 providers). Components built with other tools target the `plugin-indexing` world.

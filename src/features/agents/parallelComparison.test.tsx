@@ -9,6 +9,9 @@ import type {
   NewAgentBatch,
 } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { registerActions } from "@/platform/actions";
+import { ContextMenuHost, hideContextMenu } from "@/ui";
+import { promptInput } from "@/workbench/inputDialogs";
 import { confirm, confirmChecked } from "@/workbench/messages";
 import {
   collectBatchTasks,
@@ -27,12 +30,14 @@ import { HOME, clearCompareTargets, disconnect, updateComposer, updateDraft, use
 const ipcMocks = vi.hoisted(() => ({
   providers: [] as AgentProvider[],
   changesByTask: {} as Record<string, unknown[]>,
+  activeInput: null as { kind: string; key: string; data?: unknown } | null,
   createBatch: vi.fn(),
   prompt: vi.fn(),
   accept: vi.fn(),
   unaccept: vi.fn(),
   swap: vi.fn(),
   judge: vi.fn(),
+  renameBatch: vi.fn(),
   deleteTask: vi.fn(),
   openInput: vi.fn(),
   closeInput: vi.fn(),
@@ -69,6 +74,7 @@ vi.mock("@/platform/ipc", async (original) => {
       agentSwapAcceptedChanges: (fromTask: string, toTask: string, paths: string[] | null) =>
         ipcMocks.swap(fromTask, toTask, paths),
       agentJudgeBatch: (batchId: string, target: unknown) => ipcMocks.judge(batchId, target),
+      agentRenameBatch: (batchId: string, title: string) => ipcMocks.renameBatch(batchId, title),
       agentDelete: (task: string, removeWorktree: boolean) => ipcMocks.deleteTask(task, removeWorktree),
       agentEntries: () => ok([]),
       agentChanges: (task: string) => ok((ipcMocks.changesByTask[task] ?? []) as never),
@@ -82,7 +88,7 @@ vi.mock("@/workbench/contributions", async (original) => {
     ...real,
     maybeEditorService: () => ({
       activePath: () => null,
-      activeInput: () => null,
+      activeInput: () => ipcMocks.activeInput,
       onActiveInputChange: () => () => {},
       openTabs: () => [],
     }),
@@ -93,6 +99,10 @@ vi.mock("@/workbench/contributions", async (original) => {
     }),
   };
 });
+
+vi.mock("@/workbench/inputDialogs", () => ({
+  promptInput: vi.fn(async () => null),
+}));
 
 vi.mock("@/workbench/messages", () => ({
   confirm: vi.fn(async () => true),
@@ -185,6 +195,31 @@ describe("comparison row keys", () => {
   });
 });
 
+describe("collectBatchTasks title fallback", () => {
+  it("falls back to the judge title when attempts have blank or whitespace-only titles", () => {
+    const batchId = "b-fallback";
+    const a1 = makeBatchTask("a1", batchId, 0, 2, "Claude", { title: "" });
+    const a2 = makeBatchTask("a2", batchId, 1, 2, "Codex", { title: "   " });
+    const judge: AgentTask = {
+      ...makeBatchTask("j1", batchId, 0, 2, "Claude", { title: "Judge: Add profile display name validation" }),
+      batch: { id: batchId, role: "judge", index: 0, count: 2, label: "Claude" },
+    };
+    expect(collectBatchTasks([a1, a2, judge], batchId).title).toBe("Add profile display name validation");
+    expect(collectBatchTasks([a1, a2], batchId).title).toBe("");
+  });
+
+  it("prefers the first non-blank attempt title in index order over the judge title", () => {
+    const batchId = "b-named";
+    const a2 = makeBatchTask("a2", batchId, 1, 2, "Codex", { title: "Second attempt" });
+    const a1 = makeBatchTask("a1", batchId, 0, 2, "Claude", { title: "First attempt" });
+    const judge: AgentTask = {
+      ...makeBatchTask("j1", batchId, 0, 2, "Claude", { title: "Judge: Judge title" }),
+      batch: { id: batchId, role: "judge", index: 0, count: 2, label: "Claude" },
+    };
+    expect(collectBatchTasks([a2, judge, a1], batchId).title).toBe("First attempt");
+  });
+});
+
 describe("parallel model comparison", () => {
   beforeEach(() => {
     disconnect();
@@ -192,6 +227,7 @@ describe("parallel model comparison", () => {
     vi.mocked(confirm).mockResolvedValue(true);
     vi.mocked(confirmChecked).mockResolvedValue({ checked: true });
     ipcMocks.changesByTask = {};
+    ipcMocks.activeInput = null;
     ipcMocks.openInput.mockReset().mockResolvedValue(undefined);
     ipcMocks.closeInput.mockReset().mockResolvedValue(true);
     ipcMocks.prompt.mockReset().mockResolvedValue(ok(null));
@@ -199,7 +235,9 @@ describe("parallel model comparison", () => {
     ipcMocks.unaccept.mockReset().mockResolvedValue(ok({ accepted: ["src/form.ts"], skipped: [] }));
     ipcMocks.swap.mockReset().mockResolvedValue(ok({ accepted: ["src/form.ts"], skipped: [] }));
     ipcMocks.judge.mockReset();
+    ipcMocks.renameBatch.mockReset().mockResolvedValue(ok(null));
     ipcMocks.deleteTask.mockReset().mockResolvedValue(ok(null));
+    vi.mocked(promptInput).mockReset().mockResolvedValue(null);
     ipcMocks.providers = [
       makeProvider("claude", "Claude Code", ["opus-4.6", "sonnet-4.6"]),
       makeProvider("codex", "Codex", ["gpt-5.4"]),
@@ -216,6 +254,7 @@ describe("parallel model comparison", () => {
   });
 
   afterEach(() => {
+    hideContextMenu();
     cleanup();
     disconnect();
   });
@@ -286,8 +325,9 @@ describe("parallel model comparison", () => {
       updateComposer(HOME, { text: "Add profile display name validation" });
     });
 
-    // Open Compare Models via the scale toolbar button.
-    fireEvent.click(screen.getByRole("button", { name: "Compare Models" }));
+    // Open Compare Models from the Add menu.
+    fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Compare Models…" }));
     expect(await screen.findByText("Select two or more models to run one prompt in parallel.")).toBeTruthy();
 
     // Seed already added opus-4.6; also select gpt-5.4 and duplicate it for a 3-attempt run.
@@ -300,12 +340,11 @@ describe("parallel model comparison", () => {
     fireEvent.click(screen.getByRole("button", { name: "Configure Judge" }));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
 
-    // Switching to local checkout disables Run with a short reason requiring New worktree.
+    // The attempts can also share the local checkout.
     act(() => {
       updateDraft({ isolation: "local", compareIsolationChosen: true });
     });
-    expect(await screen.findByText("Choose New worktree to run multiple attempts in parallel.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Run 3 Attempts/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Run 3 Attempts/i })).not.toBeDisabled();
 
     act(() => {
       updateDraft({ isolation: "worktree" });
@@ -495,8 +534,85 @@ describe("parallel model comparison", () => {
       setFocusedSession({ taskId: cmpTask.id, openFind: () => {} });
       expect(Boolean(getContext().agentComparisonAvailable)).toBe(true);
       expect(evaluateWhen(openAction.when, { ...getContext(), projectOpen: true })).toBe(true);
+
+      const renameAction = taskActions.find((a) => a.id === "agents.renameComparison")!;
+      expect(renameAction.enabled?.({ ctx: { ...getContext(), projectOpen: true } })).toBe(true);
+      expect(renameAction.enabled?.({ ctx: { ...getContext(), projectOpen: false } })).toBe(false);
+      expect(renameAction.enabled?.({ ctx: {}, arg: "batch-when" })).toBe(true);
     } finally {
       setFocusedSession(null);
+      dispose();
+    }
+  });
+
+  it("renames a model comparison from its AgentsView row menu, header menu, and active comparison tab action", async () => {
+    const { activeComparisonBatchId, taskActions, taskMenu } = await import("./taskActions");
+    const batchId = "batch-rename";
+    const t1 = makeBatchTask("t1", batchId, 0, 2, "Claude Code · opus-4.6");
+    const t2 = makeBatchTask("t2", batchId, 1, 2, "Codex · gpt-5.4");
+    const plain: AgentTask = {
+      ...makeBatchTask("plain", "other", 0, 1, "plain", { title: "Standalone task" }),
+      batch: undefined,
+    };
+    useAgents.setState({
+      loaded: true,
+      docked: null,
+      homeOpen: false,
+      tasks: new Map([
+        [t1.id, t1],
+        [t2.id, t2],
+        [plain.id, plain],
+      ]),
+    });
+
+    // Mixed selection (one batch member + one unrelated task) must not offer batch actions.
+    const mixedMenu = taskMenu([t1, plain]);
+    expect(mixedMenu).not.toContainEqual(expect.objectContaining({ id: "comparison:open" }));
+    expect(mixedMenu).not.toContainEqual(expect.objectContaining({ action: "agents.renameComparison" }));
+
+    const dispose = registerActions(taskActions);
+    try {
+      vi.mocked(promptInput).mockResolvedValueOnce("Observability comparison");
+      render(
+        <>
+          <AgentsView />
+          <ContextMenuHost />
+        </>,
+      );
+
+      const cmpRow = (await screen.findByText("Add profile display name validation")).closest('[role="treeitem"]')!;
+      fireEvent.mouseDown(cmpRow, { button: 2 });
+      fireEvent.contextMenu(cmpRow);
+
+      const renameItem = screen.getByRole("menuitem", { name: "Rename…" });
+      fireEvent.click(renameItem);
+
+      await waitFor(() => expect(ipcMocks.renameBatch).toHaveBeenCalledWith(batchId, "Observability comparison"));
+      expect(promptInput).toHaveBeenCalledWith({
+        title: "Rename Model Comparison",
+        label: "Name",
+        initial: "Add profile display name validation",
+        okLabel: "Rename",
+      });
+      cleanup();
+
+      // Header context menu inside ParallelComparisonEditor omits Open Model Comparison and offers Rename….
+      vi.mocked(promptInput).mockResolvedValueOnce("Header renamed");
+      render(
+        <>
+          <ParallelComparisonEditor input={{ kind: COMPARE_KIND, key: compareKey(batchId), data: { batchId } }} />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.contextMenu(screen.getByTestId("comparison-header"));
+      expect(screen.queryByRole("menuitem", { name: "Open Model Comparison" })).toBeNull();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
+      await waitFor(() => expect(ipcMocks.renameBatch).toHaveBeenCalledWith(batchId, "Header renamed"));
+
+      // activeComparisonBatchId resolves when the active editor input is COMPARE_KIND.
+      ipcMocks.activeInput = { kind: COMPARE_KIND, key: compareKey(batchId), data: { batchId } };
+      expect(activeComparisonBatchId()).toBe(batchId);
+    } finally {
       dispose();
     }
   });

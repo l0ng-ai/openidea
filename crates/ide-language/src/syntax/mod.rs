@@ -24,7 +24,7 @@ mod sfc;
 mod vue;
 mod web;
 
-use crate::{FoldRange, LanguageConfig, LanguageRegistry, ScriptRegion, SymbolTag};
+use crate::{FoldRange, LanguageConfig, LanguageRegistry, ScriptRegion, SymbolTag, shader_languages, ui_toolkit};
 pub use bundler_aliases::bundler_aliases;
 pub use cache::{MAX_CACHED_TREES, SyntaxCache, SyntaxCacheStats};
 pub use configuration::ConfigurationKey;
@@ -185,7 +185,15 @@ impl Syntax {
 
     /// Outline for languages without a grammar that have a built-in parser.
     fn builtin_outline(&self, lang: &LanguageId, text: &str) -> Option<Vec<OutlineItem>> {
-        (lang.as_str() == "restructuredtext" && text.len() <= MAX_PARSE_BYTES).then(|| rst::outline(text))
+        if text.len() > MAX_PARSE_BYTES {
+            return None;
+        }
+        match lang.as_str() {
+            "restructuredtext" => Some(rst::outline(text)),
+            "shaderlab" | "hlsl" => Some(shader_languages::outline(lang.as_str(), text)),
+            "uss" => Some(ui_toolkit::outline("uss", text)),
+            _ => None,
+        }
     }
 
     /// Outline of an HTML container document (html, vue, svelte, jsp): `None`
@@ -334,12 +342,7 @@ impl Syntax {
     /// Comments, string literals and declared names (byte ranges, document
     /// order) for the Typo inspection; `None` like [`Self::literals`].
     pub fn spelling_regions(&self, lang: &LanguageId, text: &str) -> Option<Vec<SpellingRegion>> {
-        self.analyze(lang, text, |_, tree, text| Some(Self::spelling_regions_in(tree, text)))
-    }
-
-    /// [`Self::spelling_regions`] of an already parsed tree, shared with [`SyntaxCache`].
-    pub(crate) fn spelling_regions_in(tree: &Tree, text: &str) -> Vec<SpellingRegion> {
-        literals::spelling_regions(tree, text)
+        self.analyze(lang, text, |g, tree, text| literals::spelling_regions(g.spec.name, tree, text, &|| false).ok())
     }
 
     /// Syntax-aware selection ranges for IDEA "Extend Selection" (⌥↑), innermost first.

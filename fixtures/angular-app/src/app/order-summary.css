@@ -1,0 +1,11 @@
+:host {
+  display: block;
+}
+.summary {
+  padding: 16px;
+  border-radius: 8px;
+  background: rgb(245, 247, 250);
+}
+.title:hover {
+  color: #3871e1;
+}

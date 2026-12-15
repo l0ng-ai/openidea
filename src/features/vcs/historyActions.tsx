@@ -454,6 +454,15 @@ export function registerHistoryActions(): () => void {
       run: withCommits((cs) => writeClipboardText(cs.map((c) => c.summary).join("\n")), { allowReadOnly: true }),
     },
     {
+      id: "vcs.log.copyCommitMessage",
+      title: "Copy Commit Message",
+      category: "Git Log",
+      icon: "copy",
+      when: "vcsAvailable || projectOpen || vcsLogFocus",
+      keyWhen: IN_GIT_LOG,
+      run: withCommits((cs) => writeClipboardText(cs.map((c) => c.message).join("\n\n")), { allowReadOnly: true }),
+    },
+    {
       id: "vcs.log.createPatch",
       title: "Create Patch…",
       category: "Git Log",

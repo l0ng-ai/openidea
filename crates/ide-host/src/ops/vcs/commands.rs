@@ -30,21 +30,15 @@ fn external_log_of(host: &Host, window: &str, path: &Path) -> Option<std::sync::
     })
 }
 
-/// Immutable Git objects exposed through the editor's ordinary read-only VFS.
-/// `encoding` re-decodes the blob with it ("Reload with Encoding") instead of
-/// the project's detection.
-pub async fn revision_virtual_document(
-    host: &Host,
-    window: &str,
-    uri: &str,
-    encoding: Option<&str>,
-) -> IdeResult<ide_lsp::types::VirtualDocument> {
-    #[derive(Deserialize)]
-    struct Target {
-        repo: PathBuf,
-        revision: String,
-        path: PathBuf,
-    }
+#[derive(Deserialize)]
+struct RevisionTarget {
+    repo: PathBuf,
+    revision: String,
+    path: PathBuf,
+}
+
+/// Decodes the `{repo, revision, path}` a `git-revision:` URI carries.
+fn revision_target(uri: &str) -> IdeResult<RevisionTarget> {
     let encoded = uri
         .strip_prefix("git-revision:")
         .and_then(|s| s.split('/').next())
@@ -59,7 +53,26 @@ pub async fn revision_virtual_document(
                 .map_err(|_| ide_core::IdeError::invalid("invalid Git revision URI"))
         })
         .collect::<IdeResult<Vec<_>>>()?;
-    let target: Target = serde_json::from_slice(&bytes).map_err(|e| ide_core::IdeError::invalid(e.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|e| ide_core::IdeError::invalid(e.to_string()))
+}
+
+/// The file's own path for a `git-revision:` URI: the path the revision blob
+/// stands in for, which is also the path the language server knows.
+pub fn revision_blob_path(uri: &str) -> IdeResult<PathBuf> {
+    let target = revision_target(uri)?;
+    Ok(target.repo.join(&target.path))
+}
+
+/// Immutable Git objects exposed through the editor's ordinary read-only VFS.
+/// `encoding` re-decodes the blob with it ("Reload with Encoding") instead of
+/// the project's detection.
+pub async fn revision_virtual_document(
+    host: &Host,
+    window: &str,
+    uri: &str,
+    encoding: Option<&str>,
+) -> IdeResult<ide_lsp::types::VirtualDocument> {
+    let target = revision_target(uri)?;
     let path = target.repo.join(&target.path);
     let (text, charset, has_bom) = revision_text(host, window, &path, &target.revision, encoding)
         .await?
@@ -557,8 +570,8 @@ pub enum PatchSource {
     Staging { entries: Vec<StagingPatchEntry>, reverse: bool },
     /// Changes made by these commits (oldest first).
     Commits { commits: Vec<String>, reverse: bool },
-    /// Selected files between two revisions, including both paths of a rename.
-    Revisions { before: String, after: String, paths: Vec<PathBuf> },
+    /// Selected files between revisions. A null endpoint denotes the working tree.
+    Revisions { before: Option<String>, after: Option<String>, paths: Vec<PathBuf> },
 }
 
 fn patch_export_base(project: &Project, base: PathBuf) -> IdeResult<PathBuf> {
@@ -1396,13 +1409,6 @@ pub async fn vcs_unstage(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeR
 }
 
 #[command(trust = trusted)]
-pub async fn vcs_stage_patch(host: &Host, window: &str, patch: String) -> IdeResult<()> {
-    host.require_trust(window)?;
-    let project = host.project(window)?;
-    blocking(move || project.with_repo(|r| r.stage_patch(&patch, &|path| project.vcs_encoding(path, Some(":0"))))).await
-}
-
-#[command(trust = trusted)]
 pub async fn vcs_stage_formatted_text(
     host: &Host,
     window: &str,
@@ -1950,23 +1956,6 @@ pub async fn vcs_default_push_target(
     blocking(move || project.with_repo_at(repo.as_deref(), |r| r.default_push_target(branch.as_deref()))).await
 }
 
-/// Chooses the source branch and configured destination for a single Git Log commit.
-#[command(trust = always)]
-pub async fn vcs_commit_push_target(
-    host: &Host,
-    window: &str,
-    repo: Option<PathBuf>,
-    request: RequestId,
-    revision: String,
-) -> IdeResult<CommitPushTarget> {
-    let project = host.project(window)?;
-    let cancel = host.begin_project_read_request(window, request);
-    let result =
-        blocking(move || project.with_repo_at(repo.as_deref(), |r| r.commit_push_target(&revision, &cancel))).await;
-    host.end_request(request);
-    result
-}
-
 /// Resolves the push source and the configured destination for each remote.
 #[command(trust = always)]
 pub async fn vcs_push_target_choices(
@@ -2291,7 +2280,9 @@ pub async fn vcs_stage_hunks(host: &Host, window: &str, path: PathBuf, hunks: Ve
     let project = host.project(window)?;
     blocking(move || {
         let encoding = project.vcs_encoding(&path, Some(":0"))?;
-        let current = project.documents.load_file_as(&path, encoding.charset.name())?.text;
+        // The index side is decoded with this conversion; read the working file the same way.
+        let current =
+            project.documents.load_file_as(&path, encoding.charset.name(), encoding.has_ascii_conversion())?.text;
         project.with_repo_of(&path, |r| {
             let selected: Vec<usize> = hunks.iter().map(|&h| h as usize).collect();
             r.stage_hunks(&path, &current, &selected, encoding)
@@ -3129,7 +3120,7 @@ pub async fn vcs_create_patch(
                 export_patch(r.create_commits_patch(&commits, reverse)?, r.root(), base)
             }),
             PatchSource::Revisions { before, after, paths } => project.with_repo_at(repo.as_deref(), |r| {
-                export_patch(r.create_revisions_patch(&before, &after, &paths)?, r.root(), base)
+                export_patch(r.create_comparison_patch(before.as_deref(), after.as_deref(), &paths)?, r.root(), base)
             }),
         }
     })
@@ -3885,7 +3876,6 @@ ide_command::domain!(
     vcs_has_commit,
     vcs_remote,
     vcs_default_push_target,
-    vcs_commit_push_target,
     vcs_project_update_plan,
     vcs_push_target_choices,
     vcs_inspect_push,
@@ -3915,7 +3905,6 @@ ide_command::domain!(
     vcs_staged_text,
     vcs_save_staged_text,
     vcs_stage_hunks,
-    vcs_stage_patch,
     vcs_stash_apply,
     vcs_stash_drop,
     vcs_stash_clear,

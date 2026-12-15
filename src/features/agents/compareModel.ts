@@ -45,7 +45,6 @@ export function collectBatchTasks(
 ): { attempts: AgentTask[]; judge: AgentTask | null; title: string } {
   const attempts: AgentTask[] = [];
   let judge: AgentTask | null = null;
-  let title = "";
   for (const t of tasks) {
     const b = t.batch;
     if (!b || b.id !== batchId) continue;
@@ -54,11 +53,11 @@ export function collectBatchTasks(
       if (!judge || (t.createdMs ?? 0) >= (judge.createdMs ?? 0)) judge = t;
     } else {
       attempts.push(t);
-      if (!title) title = t.title;
     }
   }
   attempts.sort((a, b) => (a.batch?.index ?? 0) - (b.batch?.index ?? 0));
-  if (!title && judge) title = judge.title.replace(/^Judge:\s*/, "");
+  const title =
+    attempts.find((a) => a.title.trim())?.title || (judge ? judge.title.replace(/^Judge:\s*/, "") : "") || "";
   return { attempts, judge, title };
 }
 

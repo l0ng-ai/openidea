@@ -25,12 +25,19 @@ describe("classifyFormFactor", () => {
 describe("installFormFactor", () => {
   const listeners = new Set<() => void>();
   let coarse = false;
+  let anyFine = false;
+  let anyHover = false;
   const win = Object.assign(Object.create(window) as Window, {
     innerWidth: 390,
     innerHeight: 844,
-    matchMedia: () => ({
+    matchMedia: (query: string) => ({
       get matches() {
-        return coarse;
+        const media: Record<string, boolean> = {
+          "(pointer: coarse)": coarse,
+          "(any-pointer: fine)": anyFine,
+          "(any-hover: hover)": anyHover,
+        };
+        return query.split(" and ").every((part) => media[part]);
       },
       addEventListener: (_: string, f: () => void) => listeners.add(f),
       removeEventListener: (_: string, f: () => void) => listeners.delete(f),
@@ -39,7 +46,10 @@ describe("installFormFactor", () => {
     removeEventListener: () => {},
   });
   const root = document.createElement("html");
-  afterEach(() => useFormFactor.setState({ formFactor: "desktop", touch: false }, true));
+  afterEach(() => {
+    coarse = anyFine = anyHover = false;
+    useFormFactor.setState({ formFactor: "desktop", touch: false }, true);
+  });
 
   it("mirrors the form factor on the root, the store and the context keys, and follows pointer changes", () => {
     const uninstall = installFormFactor(win, root);
@@ -58,5 +68,22 @@ describe("installFormFactor", () => {
 
     uninstall();
     expect(listeners.size).toBe(0);
+  });
+
+  it("keeps the phone layout for a non-hovering stylus until a mouse connects", () => {
+    coarse = true;
+    anyFine = true;
+    const uninstall = installFormFactor(win, root);
+    expect(useFormFactor.getState()).toEqual({ formFactor: "phone", touch: true });
+    expect(root.hasAttribute("data-touch")).toBe(true);
+
+    anyHover = true;
+    for (const f of listeners) f();
+    expect(useFormFactor.getState()).toEqual({ formFactor: "desktop", touch: false });
+
+    anyHover = false;
+    for (const f of listeners) f();
+    expect(useFormFactor.getState()).toEqual({ formFactor: "phone", touch: true });
+    uninstall();
   });
 });

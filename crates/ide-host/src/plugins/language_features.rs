@@ -34,7 +34,7 @@ impl PluginHost {
                     && self
                         .provider_plugins(ProviderKind::Formatting, &d.language)
                         .iter()
-                        .any(|p| p.id() == id && p.dev_root.as_ref().is_none_or(|r| d.path.starts_with(r)))
+                        .any(|p| p.id() == id && self.enabled_for_path(p, &d.path))
             })
             .ok_or_else(|| ide_core::IdeError::not_found("The selected plugin formatter is unavailable"))?;
         let text = ide_text::Document::new(&target.text);

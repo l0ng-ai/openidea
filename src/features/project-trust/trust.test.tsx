@@ -63,7 +63,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   dispose();
-  useRemote.setState({ session: null });
+  useRemote.setState({ session: null, lost: null });
 });
 
 function remoteSession() {
@@ -82,6 +82,19 @@ it("asks in a remote window when only the server has a trust decision, and recor
   await act(async () => opening);
   expect(decide).toHaveBeenCalledWith("/srv/app", false, false);
   expect(remoteDecide).toHaveBeenCalledWith(false, false);
+});
+
+it("returns a timed out trust decision to the remote open for retry", async () => {
+  remoteSession();
+  render(<OverlayHost />);
+  decide.mockResolvedValueOnce({ status: "error", error: { kind: "timedOut", message: "timeout" } });
+  const opening = confirmProjectTrust("/srv/app").catch((error: unknown) => error);
+  await screen.findByRole("dialog");
+  fireEvent.click(screen.getByRole("button", { name: "Trust Project" }));
+  await act(async () => {
+    expect(await opening).toMatchObject({ kind: "timedOut" });
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("answers a remote open's prompt while the window is already opening the project (#8302)", async () => {
@@ -106,6 +119,21 @@ it("answers a remote open's prompt while the window is already opening the proje
   } finally {
     useProject.setState({ openingPath: null });
   }
+});
+
+it("discards a remote attachment trust decision after the connection is lost", async () => {
+  remoteSession();
+  render(<OverlayHost />);
+  const opening = confirmProjectTrust("/srv/new", "current", true, () => !useRemote.getState().lost).then(
+    () => "trusted",
+    () => "cancelled",
+  );
+  await screen.findByRole("dialog");
+  useRemote.setState({ lost: "box" });
+  fireEvent.click(screen.getByRole("button", { name: "Trust Project" }));
+  expect(await opening).toBe("cancelled");
+  expect(decide).not.toHaveBeenCalled();
+  expect(remoteDecide).not.toHaveBeenCalled();
 });
 
 it("trusts a remote project's folder on this machine too", async () => {

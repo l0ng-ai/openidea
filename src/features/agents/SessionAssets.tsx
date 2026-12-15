@@ -14,6 +14,7 @@ import { editorService, notifications } from "@/workbench/contributions";
 import { Icon, IconButton, Popup, copyText, fileIconName, type IconName } from "@/ui";
 import { mentionOf, type FileRef } from "./composerModel";
 import { useAgentsHomeDir } from "./home";
+import { originRemoteUrl } from "./originRemote";
 import { branchLabel, isBusy } from "./model";
 import {
   extractSessionAssets,
@@ -136,14 +137,9 @@ export function SessionAssets({
   useEffect(() => {
     if (!isTauri()) return;
     let alive = true;
-    call(commands.vcsRemotes(repoRoot))
-      .then((remotes) => {
-        const origin = remotes.find((r) => r.name === "origin");
-        if (alive) setRemoteUrl(origin ? (origin.resolvedUrl ?? origin.url) : null);
-      })
-      .catch(() => {
-        if (alive) setRemoteUrl(null);
-      });
+    void originRemoteUrl(repoRoot).then((url) => {
+      if (alive) setRemoteUrl(url);
+    });
     return () => {
       alive = false;
     };

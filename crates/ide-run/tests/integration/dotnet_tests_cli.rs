@@ -104,8 +104,13 @@ fn lists_each_test_project_of_a_solution_without_running_it() {
     // rebuilt one is listed again without building.
     let again = discover(project("Mtp.Tests"), "", &cache, false, &cancel).unwrap();
     assert_eq!((names(&again.tests), &again.target_path), (names(&mtp.tests), &mtp.target_path));
-    let assembly = std::fs::File::options().write(true).open(&mtp.target_path).unwrap();
-    assembly.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    // Closed before listing: Windows refuses to load an assembly another handle has open for writing.
+    std::fs::File::options()
+        .write(true)
+        .open(&mtp.target_path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
     let relisted = discover(project("Mtp.Tests"), "", &cache, false, &cancel).unwrap();
     assert_eq!(names(&relisted.tests), names(&mtp.tests));
 

@@ -1,7 +1,7 @@
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { getContext } from "@/platform/context";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { ContextMenuHost } from "@/ui";
@@ -286,6 +286,72 @@ describe("database grid", () => {
     fireEvent.mouseUp(window);
     fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true });
     expect(writeText).toHaveBeenCalledWith("one,two\r\nthree,four");
+  });
+  it.each([
+    ["Last-Level-Support", "EndOfOrder", "Last-Level-Support,EndOfOrder"],
+    ["North, East", 'line 1\n"line 2"', '"North, East","line 1\n""line 2"""'],
+    ["Last-Level-Support", "End,Of\tOrder", 'Last-Level-Support,"End,Of\tOrder"'],
+    ["Last-Level-Support", "End\tOfOrder", 'Last-Level-Support,"End\tOfOrder"'],
+  ])("pastes a row copied as CSV into a new row (%j, %j)", (team, status, csv) => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "team", type: "text" },
+          { name: "status", type: "text" },
+        ]}
+        rowCount={2}
+        value={(row, col) => (row === 0 ? [team, status][col]! : null)}
+        rowState={(row) => (row === 1 ? "inserted" : null)}
+        copyFormat="csv"
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const [, source, target] = screen.getAllByRole("row");
+    fireEvent.mouseDown(source!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    const grid = screen.getByRole("grid");
+    fireEvent.keyDown(grid, { key: "c", metaKey: true });
+    expect(writeText).toHaveBeenCalledWith(csv);
+    fireEvent.mouseDown(target!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => writeText.mock.calls[0]![0] } });
+    expect(onEdit.mock.calls).toEqual([
+      [1, 0, team],
+      [1, 1, status],
+    ]);
+  });
+  it("keeps comma-containing values intact in plain text and TSV pastes", () => {
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "team", type: "text" },
+          { name: "status", type: "text" },
+        ]}
+        rowCount={1}
+        value={() => null}
+        copyFormat="csv"
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => "North, East" } });
+    expect(onEdit.mock.calls).toEqual([[0, 0, "North, East"]]);
+    onEdit.mockClear();
+    fireEvent.mouseDown(screen.getAllByRole("row")[1]!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => "North, East\tOpen" } });
+    expect(onEdit.mock.calls).toEqual([
+      [0, 0, "North, East"],
+      [0, 1, "Open"],
+    ]);
   });
   it("pastes a rectangle as pending edits and skips deleted rows", () => {
     const onEdit = vi.fn();
@@ -583,6 +649,63 @@ describe("JSON value editor (#2333)", () => {
     expect(onEdit).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Open in Window" }));
     expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "Apply" })).toBeNull();
+  });
+
+  it("opens JSON cells of a read-only grid in a read-only window, and nothing else", () => {
+    const cells = [json, "plain", null];
+    const columns = [...payload, { name: "note", type: "text" }, { name: "empty", type: "jsonb" }];
+    render(<Grid columns={columns} rowCount={1} value={(_, c) => cells[c]!} />);
+    const [jsonCell, textCell, nullCell] = screen.getAllByRole("gridcell");
+    fireEvent.doubleClick(textCell!);
+    fireEvent.doubleClick(nullCell!);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.doubleClick(jsonCell!);
+    const dialog = within(screen.getByRole("dialog"));
+    expect(view().state.doc.toString()).toBe(pretty);
+    expect(view().state.readOnly).toBe(true);
+    for (const name of ["Apply", "Set NULL", "Reformat"]) expect(dialog.queryByRole("button", { name })).toBeNull();
+    // The title bar and the footer both have one.
+    fireEvent.click(dialog.getAllByRole("button", { name: "Close" }).at(-1)!);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.mouseDown(jsonCell!, { button: 0 });
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Enter" });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("reads a cut JSON value whole before showing it in a read-only grid", async () => {
+    // The result keeps the whole value once it was read (cutCells.ts).
+    let cell = json.slice(0, 9);
+    const loadFull = async () => [(cell = json)];
+    render(
+      <Grid
+        columns={payload}
+        rowCount={1}
+        value={() => cell}
+        truncated={() => (cell === json ? null : json.length)}
+        loadFull={loadFull}
+      />,
+    );
+    fireEvent.doubleClick(screen.getByRole("gridcell"));
+    await waitFor(() => expect(view().state.doc.toString()).toBe(pretty));
+  });
+
+  it("doesn't read a cut text value of a read-only grid, which has nothing to open", () => {
+    const loadFull = vi.fn(async () => ["x".repeat(5000)]);
+    render(
+      <Grid
+        columns={[{ name: "note", type: "text" }]}
+        rowCount={1}
+        value={() => "x".repeat(100)}
+        truncated={() => 5000}
+        loadFull={loadFull}
+      />,
+    );
+    fireEvent.doubleClick(screen.getByRole("gridcell"));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Enter" });
+    expect(loadFull).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("treats blank text as invalid for typed JSON and restores the unchanged state when the original text is restored", () => {

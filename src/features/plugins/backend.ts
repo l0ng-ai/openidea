@@ -8,6 +8,8 @@ import { sandboxFrameUrl } from "@/platform/sandboxFrame";
 import { Channel } from "@tauri-apps/api/core";
 import type {
   ActiveTheme,
+  ReviewRequest,
+  ReviewReply,
   RunAnythingItem,
   CapabilityInfo,
   CatalogPlugin,
@@ -42,7 +44,7 @@ import type {
   Viewport,
   WorkbenchEvent,
 } from "@/bindings";
-import { toBase64 } from "@/platform/base64";
+import { fromBase64, toBase64 } from "@/platform/base64";
 import { choosePath } from "@/platform/choosePath";
 import { tx } from "@/platform/i18n";
 import { useRemote } from "@/platform/remote";
@@ -54,6 +56,8 @@ import { editorContext } from "./editorContext";
 export interface PluginsBackend {
   list(): Promise<PluginsSnapshot>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
+  /** Sets or clears a per-project enablement override for this window's project. */
+  setProjectEnabled(id: string, enabled: boolean | null, onlyThisProject?: boolean): Promise<void>;
   /** Validates a package for the install page; nothing is copied. */
   previewInstall(path: string): Promise<InstallPreview>;
   installDir(path: string, consent: Consent): Promise<PluginInfo>;
@@ -151,6 +155,7 @@ export interface PluginsBackend {
   marketDownload(id: string): Promise<string>;
   /** Unpacks a package file (`.oiplugin` or `.zip`); the folder to install from. */
   unpackPackage(path: string): Promise<string>;
+  releasePackagePreview(path: string): Promise<void>;
   /** Goes back to the version the last update replaced. */
   rollBack(id: string): Promise<PluginInfo>;
   /** File picker for a package: an `.oiplugin`, a `.zip` or a folder's `plugin.toml`; `null` when cancelled. */
@@ -163,6 +168,7 @@ export interface PluginsBackend {
   installedIntellijThemes(): Promise<InstalledIntellijTheme[]>;
   /** Writes a generated package (`name`: its id); the folder to install from. */
   stagePackage(name: string, files: { path: string; text: string }[]): Promise<string>;
+  review(pluginId: string, view: string, mount: string, request: ReviewRequest): Promise<ReviewReply>;
   /** Content of a plugin view (`doc`: the document of a custom editor). */
   renderView(pluginId: string, view: string, viewport: Viewport | null, doc: number | null): Promise<View>;
   viewEvent(pluginId: string, view: string, event: ViewEvent, doc: number | null, editor?: PluginEditor): Promise<void>;
@@ -214,6 +220,8 @@ export interface PluginsBackend {
   pickFolder(): Promise<string | null>;
   /** Subscribes to backend plugin events (this window only). */
   onEvent(handler: (e: PluginEvent) => void): () => void;
+  /** Native subscription acknowledgement, needed before a frame asks its actor for a reply. */
+  eventsReady?(): Promise<boolean>;
 }
 
 /** A file type choice of the save / open dialogs. */
@@ -228,13 +236,6 @@ export interface FileFilter {
  */
 export const webSchemeUrl = sandboxFrameUrl;
 
-function fromBase64(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
-}
-
 let windowEventChain: Promise<void> = Promise.resolve();
 
 /** Serializes async window-event IPC calls so focus and document deltas arrive in order. */
@@ -248,6 +249,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   list: () => call(commands.pluginList()),
   setEnabled: async (id, enabled) => {
     await call(commands.pluginSetEnabled(id, enabled));
+  },
+  setProjectEnabled: async (id, enabled, onlyThisProject = false) => {
+    await call(commands.pluginSetProjectEnabled(id, enabled, onlyThisProject));
   },
   previewInstall: (path) => call(commands.pluginPreviewInstall(path)),
   installDir: (path, consent) => call(commands.pluginInstallDir(path, consent)),
@@ -369,6 +373,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   marketDownload: (id) => call(commands.pluginMarketDownload(id)),
   unpackPackage: (path) => call(commands.pluginUnpackPackage(path)),
+  releasePackagePreview: async (path) => {
+    await call(commands.pluginReleasePackagePreview(path));
+  },
   rollBack: (id) => call(commands.pluginRollBack(id)),
   pickPackage: async () => {
     const { open } = await import("@/platform/dialog");
@@ -391,6 +398,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   readIntellijTheme: (path) => call(commands.pluginReadIntellijTheme(path)),
   installedIntellijThemes: () => call(commands.pluginInstalledIntellijThemes()),
   stagePackage: (name, files) => call(commands.pluginStagePackage(name, files)),
+  review: (pluginId, view, mount, request) => call(commands.pluginReview(pluginId, view, mount, request)),
   // A tool window's calls (no `doc`) carry the window's active editor.
   renderView: (pluginId, view, viewport, doc) =>
     call(commands.pluginViewRender(pluginId, view, viewport, doc, doc == null ? editorContext() : null)),
@@ -456,25 +464,32 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   onEvent: (handler) => {
     tauriListeners.add(handler);
-    ensureSubscribed();
+    void ensureSubscribed();
     return () => void tauriListeners.delete(handler);
   },
+  eventsReady: ensureSubscribed,
 };
 
 const tauriListeners = new Set<(e: PluginEvent) => void>();
-let subscribed = false;
+let subscription: Promise<boolean> | undefined;
 
 /** One channel per window; the backend addresses notifications and consent requests to the invoking window. */
-function ensureSubscribed() {
-  if (subscribed) return;
-  subscribed = true;
+function ensureSubscribed(): Promise<boolean> {
+  if (subscription) return subscription;
   const channel = new Channel<PluginEvent>();
   channel.onmessage = (e) => tauriListeners.forEach((l) => l(e));
-  commands
-    .pluginSubscribe(channel)
-    // Anything that changed before the channel existed is picked up by a refresh.
-    .then(() => tauriListeners.forEach((l) => l({ type: "commandsChanged" })))
-    .catch(() => (subscribed = false));
+  subscription = commands.pluginSubscribe(channel).then(
+    () => {
+      // Pick up anything that changed before the channel existed.
+      tauriListeners.forEach((l) => l({ type: "commandsChanged" }));
+      return true;
+    },
+    () => {
+      subscription = undefined;
+      return false;
+    },
+  );
+  return subscription;
 }
 
 // ---------------------------------------------------------------------------
@@ -529,6 +544,8 @@ function samplePlugins(): PluginInfo[] {
     javaAgent: null,
     source: "installed" as const,
     enabled: true,
+    globalEnabled: true,
+    projectOverride: null as boolean | null,
     error: null,
     capabilities: [],
     netHosts: [],
@@ -670,8 +687,31 @@ export function createMemoryPluginsBackend(
     list: async () => ({ plugins: plugins.map((p) => ({ ...p })), activeTheme: activeTheme(), ui: ui() }),
     setEnabled: async (id, enabled) => {
       const p = find(id);
+      p.globalEnabled = enabled;
+      p.projectOverride = null;
       p.enabled = enabled;
       p.status = enabled ? (p.hasCode ? "inactive" : "static") : "disabled";
+      p.error = null;
+      emit({ type: "commandsChanged" });
+      if (theme?.pluginId === id) emit({ type: "themeChanged", theme: activeTheme() });
+    },
+    setProjectEnabled: async (id, enabled, onlyThisProject = false) => {
+      const p = find(id);
+      if (onlyThisProject) {
+        p.globalEnabled = false;
+        p.projectOverride = true;
+        p.enabled = true;
+      } else {
+        const globalEnabled = p.globalEnabled ?? p.enabled;
+        if (enabled === null || enabled === globalEnabled) {
+          p.projectOverride = null;
+          p.enabled = globalEnabled;
+        } else {
+          p.projectOverride = enabled;
+          p.enabled = enabled;
+        }
+      }
+      p.status = p.enabled ? (p.hasCode ? "inactive" : "static") : "disabled";
       p.error = null;
       emit({ type: "commandsChanged" });
       if (theme?.pluginId === id) emit({ type: "themeChanged", theme: activeTheme() });
@@ -799,6 +839,7 @@ export function createMemoryPluginsBackend(
     unpackPackage: async (path) => {
       throw new IpcError({ kind: "unavailable", message: `unpacking ${path} requires the desktop app` });
     },
+    releasePackagePreview: async () => {},
     rollBack: async (id) => {
       throw new IpcError({ kind: "notFound", message: `${id} has no earlier version to roll back to` });
     },
@@ -811,6 +852,7 @@ export function createMemoryPluginsBackend(
     stagePackage: async () => {
       throw new IpcError({ kind: "unavailable", message: "installing a generated plugin requires the desktop app" });
     },
+    review: async () => ({ kind: "fallback" }),
     renderView: async (pluginId, view) => ({
       toolbar: [],
       body: { kind: "message", value: `${pluginId} · ${view} (plugin views need the desktop app)` },

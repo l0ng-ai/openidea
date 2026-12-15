@@ -3,6 +3,7 @@
  * suite and test event, with the exact `Class::method` names and failure details. Tests are reported as
  * `[...suites, test]`: the configured suite (`Unit`), the class, then the method (with its data set).
  */
+import { comparisonLines } from "./comparison";
 import { serviceMessage } from "./teamcity";
 import type { TestEvent, TestOutputParser } from "./types";
 
@@ -15,8 +16,11 @@ function hintFile(hint: string | undefined): string | null {
 /** First stack frame inside the project (not `vendor/`): `/app/tests/FooTest.php:12`. */
 function failureLocation(details: string): { path: string; line: number } | null {
   for (const line of details.split("\n")) {
-    const m = /(?:^|\s)((?:[A-Za-z]:)?[^\s:]+\.php):(\d+)\s*$/.exec(line.trim());
-    if (m && !/[/\\]vendor[/\\]/.test(m[1]!)) return { path: m[1]!, line: Number(m[2]) };
+    const frame = line.trim();
+    // Pest's "at " permits spaces even in the first directory. Exclude prose before a path.
+    if (!frame.startsWith("at ") && (/^[^/\\\s]+\s/.test(frame) || /\s[/\\]/.test(frame))) continue;
+    const m = /^(?:at )?((?:[A-Za-z]:)?[^:]+\.php):(\d+)$/.exec(frame);
+    if (m && !/(?:^|[/\\])vendor[/\\]/.test(m[1]!)) return { path: m[1]!, line: Number(m[2]) };
   }
   return null;
 }
@@ -58,7 +62,13 @@ export function phpunitParser(): TestOutputParser {
           const test = open.get(name);
           if (!test) break;
           const details = a.details ?? "";
-          const text = [a.message, details].filter(Boolean).join("\n");
+          // `type='comparisonFailure'`: IDEA offers the diff when both values are there.
+          const comparison =
+            kind === "testFailed" && a.expected !== undefined && a.actual !== undefined
+              ? { expected: a.expected, actual: a.actual }
+              : undefined;
+          const values = comparison ? comparisonLines(comparison.expected, comparison.actual).join("\n") : "";
+          const text = [a.message, values, details].filter(Boolean).join("\n");
           for (const l of text.split("\n")) events.push({ type: "output", path: test.path, line: l });
           const at = failureLocation(details) ?? (test.file ? { path: test.file, line: undefined } : null);
           if (at) {
@@ -68,7 +78,12 @@ export function phpunitParser(): TestOutputParser {
               location: { path: at.path, ...(at.line ? { line: at.line } : {}), resolve: "path" },
             });
           }
-          events.push({ type: "result", path: test.path, status: kind === "testIgnored" ? "skipped" : "failed" });
+          events.push({
+            type: "result",
+            path: test.path,
+            status: kind === "testIgnored" ? "skipped" : "failed",
+            ...(comparison ? { comparison } : {}),
+          });
           test.done = true;
           break;
         }
@@ -100,6 +115,8 @@ const VALUE_OPTIONS = new Set([
   "-c",
   "--configuration",
   "--bootstrap",
+  "--coverage-filter",
+  "--coverage-cobertura",
   "--filter",
   "--testsuite",
   "--group",

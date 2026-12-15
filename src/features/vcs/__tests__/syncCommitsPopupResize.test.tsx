@@ -48,6 +48,7 @@ afterEach(() => {
   useVcs.setState(initialVcs);
   localStorage.clear();
   vcsLog.mockReset();
+  vi.restoreAllMocks();
 });
 
 function reopen(source: typeof SOURCE) {
@@ -57,6 +58,9 @@ function reopen(source: typeof SOURCE) {
 }
 
 async function openPopup() {
+  // jsdom has a zero-sized window, in which every popup overflows and flips.
+  vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(1024);
+  vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(768);
   useVcs.setState({ available: true, root: REPO, repo: REPO, roots: [REPO] });
   render(<SyncCommitsPopupHost />);
   act(() => showSyncCommits(SOURCE));

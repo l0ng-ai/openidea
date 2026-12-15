@@ -2,6 +2,7 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx, txTemplate } from "@/platform/i18n";
 import type { PruneTarget } from "@/platform/ipc";
+import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
 import { confirm, confirmChecked } from "@/workbench/messages";
@@ -259,7 +260,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       {
         label: "Jump to Source",
         icon: "autoscroll-to-source",
-        shortcut: "F4",
+        shortcut: shortcutLabel("docker.jumpToSource", "F4"),
         run: () => void jumpToComposeProjectSource(n.project, n.containers),
       },
     );
@@ -282,7 +283,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
             {
               label: "Jump to Source",
               icon: "autoscroll-to-source",
-              shortcut: "F4",
+              shortcut: shortcutLabel("docker.jumpToSource", "F4"),
               run: () => void jumpToContainerComposeSource(n.container),
             },
           ]

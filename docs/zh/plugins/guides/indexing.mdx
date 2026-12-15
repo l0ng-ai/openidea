@@ -26,6 +26,15 @@ required = ["project.read"]
 extensions = ["java", "xml"]
 ```
 
+从 API 1.24 起（`engines.openidea = "^1.24"`），`filenames` 还能按文件名索引文件，匹配方式与语言定义的 `filenames`
+相同：精确文件名，或带 `*` / `?` 的模式，适用于没有扩展名的构建文件和点文件。文件的扩展名或文件名匹配其一即会被索引。
+
+```toml
+[[contributes.documentIndexers]]
+extensions = ["bzl", "bazel"]
+filenames = ["BUILD", "WORKSPACE", ".bazelrc", "*.bzl.template"]
+```
+
 实现 `openidea_plugin::indexing::DocumentIndexer` 并注册 `indexing`（插件同时有交互式提供者时写
 `register_plugin!(MyPlugin, providers, indexing)`）。用其他工具构建的组件以 `plugin-indexing` world 为目标。
 索引器需要 `project.read`，且只在受信任项目中运行。

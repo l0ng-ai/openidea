@@ -29,7 +29,7 @@ export async function signatureNameTarget(decl: Location, name: string, lines: n
       for (const m of text[line]!.matchAll(word)) {
         // oxlint-disable-next-line no-await-in-loop -- returns on the first occurrence with a definition; the rest must not be requested
         const locs = await lspRequest(() =>
-          commands.lspGoto(doc, { line, col: m.index + m[1]!.length }, "definition"),
+          commands.lspGoto(doc, { line, col: m.index + m[1]!.length }, "definition", null),
         ).catch(() => []);
         // Nothing here: a comment or a string; the next occurrence may be the name itself.
         if (!locs.length) continue;

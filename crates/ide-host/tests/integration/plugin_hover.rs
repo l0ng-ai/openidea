@@ -53,3 +53,56 @@ fn the_kind_needs_plugin_api_1_3() {
     let err = host.install_from_dir(&pkg, &Consent::all()).unwrap_err();
     assert!(err.message.contains("new in plugin API 1.3"), "{}", err.message);
 }
+
+#[test]
+fn deferred_hover_requires_grant_and_preserves_the_existing_provider() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = host(temp.path());
+    let fixture = fixture_dir().with_file_name("hover-append");
+    host.install_from_dir(&fixture, &Consent::all()).unwrap();
+
+    let doc = doc(temp.path(), "java", "class Widget {}");
+    let markup = ide_lsp::types::Markup { kind: "markdown".into(), value: "Creates a widget.".into() };
+    let cancel = ide_core::CancellationToken::new();
+    let run = |language, cancel: &ide_core::CancellationToken| {
+        host.provide_hover_append(&doc.path, language, markup.clone(), ide_plugin::Invocation::default(), cancel)
+    };
+
+    assert_eq!(host.provide_hover(&doc, Pos::new(0, 6))[0].markdown, "Immediate fixture content");
+    assert_eq!(run("java", &cancel), ["Delayed documentation fixture"]);
+    assert!(run("php", &cancel).is_empty());
+    let closed = ide_core::CancellationToken::new();
+    closed.cancel();
+    assert!(run("java", &closed).is_empty());
+
+    host.set_capability("test.hover-append", "code.semantics", false).unwrap();
+    assert!(run("java", &cancel).is_empty());
+}
+
+#[test]
+fn deferred_hover_respects_the_documents_project_when_active_elsewhere() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = host(temp.path());
+    host.set_project_policy(Arc::new(|_| true));
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    for root in [&first, &second] {
+        std::fs::create_dir_all(root).unwrap();
+        host.sync_project(root);
+    }
+    let fixture = fixture_dir().with_file_name("hover-append");
+    host.install_from_dir(&fixture, &Consent::all()).unwrap();
+    let key = ide_host::plugins::local_project_key(&second);
+    host.set_enabled_for_project("test.hover-append", &key, Some(false), false).unwrap();
+    let run = |root: &Path| {
+        host.provide_hover_append(
+            &root.join("Widget.java"),
+            "java",
+            ide_lsp::types::Markup { kind: "markdown".into(), value: "Creates a widget.".into() },
+            ide_plugin::Invocation::default(),
+            &ide_core::CancellationToken::new(),
+        )
+    };
+    assert_eq!(run(&first), ["Delayed documentation fixture"]);
+    assert!(run(&second).is_empty());
+}

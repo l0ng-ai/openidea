@@ -7,14 +7,27 @@ import { codeLensExtension, codeLensPositions, declarationStart, groupLenses, in
 const doc = (text: string) => EditorState.create({ doc: text });
 
 describe("code lens layout", () => {
-  it("places lenses above attributes, annotations and doc comments", () => {
+  it("places lenses above attributes and annotations, below doc comments", () => {
     const s = doc(
       "mod a {\n    /// Docs\n    #[test]\n    #[ignore]\n    fn t() {}\n}\n@Test\nvoid x() {}\n/**\n * doc\n */\nfunction f() {}",
     );
-    expect(s.doc.lineAt(declarationStart(s, 5)).number).toBe(2);
+    expect(s.doc.lineAt(declarationStart(s, 5)).number).toBe(3);
     expect(s.doc.lineAt(declarationStart(s, 8)).number).toBe(7);
-    expect(s.doc.lineAt(declarationStart(s, 12)).number).toBe(9);
+    expect(s.doc.lineAt(declarationStart(s, 12)).number).toBe(12);
     expect(s.doc.lineAt(declarationStart(s, 1)).number).toBe(1);
+  });
+
+  it("anchors lenses to the declaration line, below the documentation comments above it", () => {
+    const s = doc(
+      "/// <summary>\n/// Processes the booking request.\n/// </summary>\npublic void ProcessBooking()\n{\n}\n",
+    );
+    expect(s.doc.lineAt(declarationStart(s, 4)).number).toBe(4);
+  });
+
+  it("stays below regular comments and keeps annotations above the row", () => {
+    const s = doc("/** Docs */\n@Test\nvoid x() {}\n// A regular comment\nprivate int _maxRetries = 3;\n");
+    expect(s.doc.lineAt(declarationStart(s, 3)).number).toBe(2);
+    expect(s.doc.lineAt(declarationStart(s, 5)).number).toBe(5);
   });
 
   it("groups lenses per line in order", () => {
@@ -92,6 +105,44 @@ describe("code lens position", () => {
     v.dispatch({ effects: positions.reconfigure(codeLensPositions.of({})) });
     expect(v.dom.querySelector(".cm-openidea-lensInline")).toBeNull();
     expect(texts(v.dom.querySelectorAll(".cm-openidea-lens"))).toEqual(["1 usageDenis"]);
+    v.destroy();
+  });
+});
+
+describe("held code lens rows", () => {
+  const doc = "class A {}\nclass B {}\n";
+  const view = (lenses: { pos: number; title: string; kind?: string; placeholder?: boolean }[], positions = {}) =>
+    new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [codeLensExtension, codeLenses.of(lenses), codeLensPositions.of(positions)],
+      }),
+      parent: document.body,
+    });
+
+  it("draws a held row invisibly with the text it holds for, hidden from screen readers", () => {
+    const v = view([{ pos: 6, title: "no usages", kind: "usages", placeholder: true }]);
+    const row = v.dom.querySelector(".cm-openidea-lens");
+    expect(row?.getAttribute("aria-hidden")).toBe("true");
+    expect(row?.querySelector(".cm-openidea-lensPlaceholder")?.textContent).toBe("no usages");
+    v.destroy();
+  });
+
+  it("draws a line's own lens instead of the row held for it", () => {
+    const v = view([
+      { pos: 6, title: "no usages", kind: "usages", placeholder: true },
+      { pos: 6, title: "Denis", kind: "author" },
+    ]);
+    const rows = v.dom.querySelectorAll(".cm-openidea-lens");
+    expect([...rows].map((r) => r.textContent)).toEqual(["Denis"]);
+    expect(rows[0]?.hasAttribute("aria-hidden")).toBe(false);
+    expect(v.dom.querySelector(".cm-openidea-lensPlaceholder")).toBeNull();
+    v.destroy();
+  });
+
+  it("holds no row for usages drawn at the line end", () => {
+    const v = view([{ pos: 6, title: "no usages", kind: "usages", placeholder: true }], { usages: "right" });
+    expect(v.dom.querySelector(".cm-openidea-lens, .cm-openidea-lensInline")).toBeNull();
     v.destroy();
   });
 });

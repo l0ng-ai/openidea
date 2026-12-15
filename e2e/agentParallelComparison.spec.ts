@@ -395,10 +395,8 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByRole("textbox", { name: "Message" }).click();
     await page.keyboard.type(batchTitle);
 
-    const compareBtn = page.getByRole("button", { name: "Compare Models" });
-    await expect(compareBtn).toBeVisible();
-
-    await compareBtn.click();
+    await page.getByRole("button", { name: "Add Context" }).click();
+    await page.getByRole("menuitem", { name: "Compare Models…" }).click();
     const dialog = page.getByRole("dialog", { name: "Compare Models" });
     await expect(dialog).toBeVisible();
 
@@ -501,5 +499,95 @@ for (const theme of ["light", "dark"] as const) {
         animations: "disabled",
       });
     }
+
+    // Rename the model comparison from the Agents sidebar comparison row context menu.
+    await page.evaluate(
+      async ({ batchId }) => {
+        const ipcPath = "/src/platform/ipc.ts";
+        const storePath = "/src/features/agents/store.ts";
+        const editorPath = "/src/workbench/contributions/editor.ts";
+        const { commands } = await import(ipcPath);
+        const store = await import(storePath);
+        const { notifyTabTitlesChanged } = await import(editorPath);
+        commands.agentRenameBatch = async (id: string, nextTitle: string) => {
+          if (id !== batchId) {
+            return {
+              status: "error" as const,
+              error: { kind: "notFound" as const, message: `no comparison batch ${id}` },
+            };
+          }
+          const trimmed = nextTitle.trim();
+          if (trimmed) {
+            const tasks = new Map<string, AgentTask>(store.useAgents.getState().tasks);
+            for (const [k, t] of tasks) {
+              if (t.batch?.id !== id) continue;
+              tasks.set(k, {
+                ...t,
+                title: t.batch.role === "judge" ? `Judge: ${trimmed}` : trimmed,
+              });
+            }
+            store.useAgents.setState({ tasks });
+            notifyTabTitlesChanged();
+          }
+          return { status: "ok" as const, data: null };
+        };
+      },
+      { batchId },
+    );
+
+    const agentsTree = page.getByRole("tree", { name: "Agent tasks" });
+    const comparisonRow = agentsTree.getByRole("treeitem", { name: batchTitle });
+    await comparisonRow.click({ button: "right" });
+    const renameMenuItem = page.getByRole("menuitem", { name: "Rename…" });
+    await expect(renameMenuItem).toBeVisible();
+    if (screenshotDir) {
+      await page.screenshot({
+        path: path.join(screenshotDir, `comparison-rename-menu-${theme}.png`),
+        animations: "disabled",
+      });
+    }
+    await renameMenuItem.click();
+
+    const renameDialog = page.getByRole("dialog", { name: "Rename Model Comparison" });
+    await expect(renameDialog).toBeVisible();
+    const renameInput = renameDialog.getByRole("textbox");
+    await expect(renameInput).toHaveValue(batchTitle);
+    if (screenshotDir) {
+      await page.screenshot({
+        path: path.join(screenshotDir, `comparison-rename-dialog-${theme}.png`),
+        animations: "disabled",
+      });
+    }
+    await renameInput.fill("Rate limiter benchmark");
+    await renameDialog.getByRole("button", { name: "Rename" }).click();
+    await expect(renameDialog).toBeHidden();
+
+    await expect(agentsTree.getByRole("treeitem", { name: "Rate limiter benchmark" })).toBeVisible();
+    await expect(page.getByTestId("comparison-header")).toContainText("Rate limiter benchmark");
+    await expect(page.getByRole("tab", { name: "Compare: Rate limiter benchmark" })).toBeVisible();
+    if (screenshotDir) {
+      await page.screenshot({
+        path: path.join(screenshotDir, `comparison-renamed-${theme}.png`),
+        animations: "disabled",
+      });
+    }
+
+    // Also rename inline from the Model Comparison editor tab context menu.
+    await page.getByRole("tab", { name: "Compare: Rate limiter benchmark" }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Rename…" }).click();
+    const tabRenameInput = page.getByRole("textbox", { name: "New name" });
+    await expect(tabRenameInput).toHaveValue("Rate limiter benchmark");
+    if (screenshotDir) {
+      await page.screenshot({
+        path: path.join(screenshotDir, `comparison-tab-inline-rename-${theme}.png`),
+        animations: "disabled",
+      });
+    }
+    await tabRenameInput.fill("Rate limiter v2");
+    await tabRenameInput.press("Enter");
+
+    await expect(agentsTree.getByRole("treeitem", { name: "Rate limiter v2" })).toBeVisible();
+    await expect(page.getByTestId("comparison-header")).toContainText("Rate limiter v2");
+    await expect(page.getByRole("tab", { name: "Compare: Rate limiter v2" })).toBeVisible();
   });
 }

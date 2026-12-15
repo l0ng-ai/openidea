@@ -40,6 +40,30 @@ function setup(overrides: Partial<SeDeps> = {}) {
 const fm = (rel: string) => ({ path: `/p/${rel}`, relPath: rel, score: 1, indices: [] });
 
 describe("SeController", () => {
+  it.each(["all", "symbols"] as const)("finds database tables from the editor in %s", async (tab) => {
+    const open = vi.fn();
+    const { c, last } = setup({
+      databaseObjects: async () =>
+        ["Alpha", "Beta"].map((container) => ({
+          key: container,
+          name: "stock_levels",
+          container,
+          icon: "db-table",
+          open,
+        })),
+    });
+    c.run({ query: "stock_levels", tab, includeNonProject: false, extra: {} });
+    await flush();
+    const rows = buildRows(last().sections, { headers: false, mix: tab === "all" ? "stock_levels" : undefined });
+    expect(rows).toMatchObject([
+      { title: "stock_levels", category: "Alpha" },
+      { title: "stock_levels", category: "Beta" },
+    ]);
+    expect(rows[0]?.key).not.toBe(rows[1]?.key);
+    if (rows[1]?.kind === "action") rows[1].run?.({} as import("@/platform/context").ContextKeys);
+    expect(open).toHaveBeenCalledOnce();
+  });
+
   it("filters recent actions when disabled actions are excluded", async () => {
     const { c, last } = setup({
       actions: () => [

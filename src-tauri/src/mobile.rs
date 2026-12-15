@@ -9,15 +9,16 @@
 //! A remote project the desktop is connected to opens on the phone through that connection:
 //! the phone's commands go to the same `openidea-server`, in a window of the phone's own label
 //! there, and the server's events for it come back to the phone. When the phone disconnects
-//! it leaves its projects.
+//! it detaches its live views. Local projects retained by the phone stay open until Close Project.
 //!
 //! A phone may also reach a remote host without this desktop: from the phone, the desktop lets
-//! it in on a host it is connected to (`mobile_host_allow`, the server's `phone_allow`), and the
+//! it in on an SSH host, connecting in the background if needed (`mobile_host_allow`, the server's `phone_allow`), and the
 //! phone saves the host's address. Unpairing the phone takes that back on every such host, at the
 //! next connection to the ones not connected then.
 //!
 //! The listener starts when the user pairs a phone, and at start-up once one is paired.
 
+use crate::commands::window::OpenProject;
 use crate::remote_dev::{Connection, MirroredEdit};
 use crate::state::AppState;
 use ide_command::desktop_command;
@@ -35,7 +36,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// How long a pairing code stays valid.
 const TICKET_TTL: Duration = Duration::from_secs(300);
@@ -43,10 +44,16 @@ const TICKET_TTL: Duration = Duration::from_secs(300);
 const PROJECTS_COMMAND: &str = "recent_projects";
 /// A phone asks to reach a remote host directly (`location`: one of its remote projects).
 const HOST_ALLOW_COMMAND: &str = "mobile_host_allow";
-/// Commands after which a phone's project is recorded in the recent projects.
-const RECORDED_COMMANDS: [&str; 1] = ["open_project"];
+/// The projects open on the desktop, its windows' and the phones' (the title bar project popup's list).
+const OPEN_PROJECTS_COMMAND: &str = "window_open_projects";
+/// A phone closes project `location` in every desktop window that shows it.
+const CLOSE_COMMAND: &str = "mobile_close_project";
+/// How long a phone's close waits for the desktop windows to leave the project.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Mobile {
+    /// The user's settings (`settings.toml`), read for the pairing relays.
+    config_dir: PathBuf,
     key_file: PathBuf,
     devices_file: PathBuf,
     /// The hosts each phone may reach directly, and the access still to take back ([`HostGrants`]).
@@ -70,6 +77,7 @@ struct Remote {
 impl Mobile {
     pub fn new(config_dir: &std::path::Path, data_dir: &std::path::Path) -> Self {
         Self {
+            config_dir: config_dir.to_path_buf(),
             key_file: data_dir.join("mobile").join("endpoint.key"),
             devices_file: config_dir.join("mobile-devices.json"),
             hosts_file: config_dir.join("mobile-hosts.json"),
@@ -88,7 +96,8 @@ impl Mobile {
         Some(rpc::event_sink(peer, Some(window.to_owned())))
     }
 
-    pub fn recent_projects_changed(&self) {
+    /// A project opened or closed somewhere: the phones' lists of open projects are out of date.
+    pub fn projects_changed(&self) {
         for peer in self.peers.lock().values().filter_map(|p| p.get()) {
             let _ = peer.notify("recentProjectsChanged", ());
         }
@@ -102,8 +111,12 @@ impl Mobile {
     async fn listener(&self, app: &AppHandle) -> IdeResult<&Listener> {
         self.listener
             .get_or_try_init(|| async {
-                let endpoint =
-                    ide_pair::bind_desktop(&self.key_file).await.map_err(|e| IdeError::internal(e.to_string()))?;
+                let relays = ide_pair::configured_relays(
+                    &ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile.relay_urls,
+                );
+                let endpoint = ide_pair::bind_desktop(&self.key_file, &relays)
+                    .await
+                    .map_err(|e| IdeError::internal(e.to_string()))?;
                 let store = DeviceStore::load(&self.devices_file);
                 let serving = app.clone();
                 let handler: SessionHandler = Arc::new(move |session| Box::pin(serve(serving.clone(), session)));
@@ -135,7 +148,7 @@ fn desktop_name() -> String {
     whoami::devicename().ok().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "OpenIDEA".into())
 }
 
-/// Serves one connected phone until it disconnects, then closes its projects.
+/// Serves one connected phone until it disconnects, then detaches its live views.
 async fn serve(app: AppHandle, session: Session) {
     let state = app.state::<AppState>();
     let scope = scope_for(&session.device.id);
@@ -151,6 +164,7 @@ async fn serve(app: AppHandle, session: Session) {
     dispatcher.add("languages", TrustClass::Always, |c| async move {
         Ok(c.host.languages.all().iter().map(LanguageInfo::from).collect::<Vec<_>>())
     });
+    add_font_commands(&mut dispatcher);
     let listing = app.clone();
     dispatcher.add(PROJECTS_COMMAND, TrustClass::Always, move |_| {
         let app = listing.clone();
@@ -173,18 +187,37 @@ async fn serve(app: AppHandle, session: Session) {
             Ok(projects)
         }
     });
-    // Projects a phone opens are recent projects of this desktop too, as the desktop's own windows record them.
-    for command in RECORDED_COMMANDS {
-        let recording = app.clone();
-        dispatcher.after(command, move |host, window| {
-            if let Ok(project) = host.project(window)
-                && !project.light
-                && let Err(e) = recording.state::<AppState>().record_project(&project)
-            {
+    let open = app.clone();
+    dispatcher.add(OPEN_PROJECTS_COMMAND, TrustClass::Always, move |c| {
+        let app = open.clone();
+        async move { Ok(open_projects(&app, &c.window)) }
+    });
+    let closing = app.clone();
+    dispatcher.add(CLOSE_COMMAND, TrustClass::Always, move |c| {
+        let app = closing.clone();
+        async move { close_on_desktop(&app, &c.arg::<String>("location")?).await }
+    });
+    // Only clients with an explicit Close Project action opt in to keeping projects open.
+    let recording = app.clone();
+    dispatcher.replace("open_project", TrustClass::Always, move |c| {
+        let app = recording.clone();
+        async move {
+            let keep = c.arg::<Option<bool>>("keepOpen")?.unwrap_or_default();
+            let info = ide_host::ops::project::open_project(&c.host, &c.window, c.arg("path")?).await?;
+            let state = app.state::<AppState>();
+            let project = c.host.project(&c.window)?;
+            if keep {
+                c.host.retain_project(&project);
+            }
+            if let Err(e) = state.record_project(&project) {
                 tracing::warn!("cannot record {}: {}", project.root.display(), e.message);
             }
-        });
-    }
+            state.mobile.projects_changed();
+            Ok(info)
+        }
+    });
+    let notifying = app.clone();
+    dispatcher.after("close_project", move |_, _| notifying.state::<AppState>().mobile.projects_changed());
     let routing = app.clone();
     let routed: Arc<HashSet<&'static str>> = Arc::new(crate::commands::routed().into_iter().collect());
     dispatcher.intercept(Arc::new(move |call, cmd| route(&routing, &routed, call, cmd)));
@@ -194,10 +227,11 @@ async fn serve(app: AppHandle, session: Session) {
     tracing::info!(device = %session.device.name, "phone disconnected");
     {
         let mut peers = state.mobile.peers.lock();
-        if peers.get(&scope).is_some_and(|p| Arc::ptr_eq(p, &peer)) {
-            peers.remove(&scope);
-            state.mobile.devices.lock().remove(&scope);
+        if peers.get(&scope).is_none_or(|p| !Arc::ptr_eq(p, &peer)) {
+            return;
         }
+        peers.remove(&scope);
+        state.mobile.devices.lock().remove(&scope);
     }
     let remote: Vec<String> = state.mobile.remote.lock().keys().filter(|w| w.starts_with(&scope)).cloned().collect();
     for window in remote {
@@ -208,6 +242,111 @@ async fn serve(app: AppHandle, session: Session) {
             state.host.close_project_detached(&window);
         }
     }
+    state.mobile.projects_changed();
+}
+
+/// Exposes the desktop's installed font catalog and user font bytes to a paired phone.
+/// `user_font_data` returns the same binary bundle as the desktop IPC command, base64-encoded
+/// so it crosses JSON-RPC cleanly.
+fn add_font_commands(dispatcher: &mut Dispatcher) {
+    dispatcher.add("system_font_families", TrustClass::Always, |c| async move {
+        let refresh = c.arg::<Option<bool>>("refresh")?.unwrap_or(false);
+        tokio::task::spawn_blocking(move || ide_fonts::families(refresh).to_vec())
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))
+    });
+    dispatcher.add("user_font_data", TrustClass::Always, |c| async move {
+        let family = c.arg::<String>("family")?;
+        let bytes = tokio::task::spawn_blocking(move || ide_fonts::user_font_data(&family))
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?
+            .map_err(|e| IdeError::invalid(e.to_string()))?;
+        use base64::Engine as _;
+        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    });
+}
+
+/// The location of the project `window` shows: a local folder, or `ssh://…` / `wsl://…` through
+/// the window's (a desktop window's or a phone's) connection to a remote host.
+fn window_location(state: &AppState, window: &str) -> Option<String> {
+    if let Some(c) = state.remote_dev.get(window) {
+        return Some(crate::remote_dev::remote_location(&c.target, &c.root));
+    }
+    if let Some(r) = state.mobile.remote.lock().get(window) {
+        return Some(crate::remote_dev::remote_location(&r.connection.target, &r.connection.root));
+    }
+    let project = state.host.project(window).ok().filter(|p| !p.light)?;
+    Some(ide_core::ipc_path::to_ipc(&project.root))
+}
+
+/// The projects open in the desktop's windows and the phones', each once; `current` marks the
+/// one phone window `window` shows.
+fn open_projects(app: &AppHandle, window: &str) -> Vec<OpenProject> {
+    let state = app.state::<AppState>();
+    let current = window_location(&state, window);
+    let phones: Vec<String> = state.mobile.remote.lock().keys().cloned().collect();
+    let mut windows = crate::windows::project_window_labels(app);
+    let mut mobile = state
+        .host
+        .windows()
+        .into_iter()
+        .filter(|w| scope_of(w).is_some() || ide_host::Host::is_retained(w))
+        .collect::<Vec<_>>();
+    mobile.extend(phones);
+    mobile.sort();
+    windows.extend(mobile);
+    let mut seen = HashSet::new();
+    windows
+        .iter()
+        .filter_map(|w| window_location(&state, w))
+        .filter(|location| seen.insert(location.clone()))
+        .map(|location| {
+            let (root, remote) = match crate::remote_dev::parse_remote_location(&location) {
+                Some((target, root)) => (root, Some(target)),
+                None => (location.clone(), None),
+            };
+            let name = root.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
+            OpenProject {
+                name,
+                root: PathBuf::from(root),
+                current: current.as_deref() == Some(location.as_str()),
+                remote,
+            }
+        })
+        .collect()
+}
+
+/// Closes project `location` in each desktop window showing it, as File › Close Project there
+/// would without asking: the phone has asked already. Resolves once they have left it.
+async fn close_on_desktop(app: &AppHandle, location: &str) -> IdeResult<()> {
+    let state = app.state::<AppState>();
+    let showing = || -> Vec<String> {
+        crate::windows::project_window_labels(app)
+            .into_iter()
+            .filter(|w| window_location(&state, w).as_deref() == Some(location))
+            .collect()
+    };
+    let held = state
+        .host
+        .windows()
+        .into_iter()
+        .find(|w| ide_host::Host::is_retained(w) && window_location(&state, w).as_deref() == Some(location));
+    let route = crate::menu::MenuRoute { action: "file.closeProject".into(), arg: Some(location.into()) };
+    for window in showing() {
+        app.emit_to(window.as_str(), crate::menu::MENU_EVENT, &route).map_err(|e| IdeError::internal(e.to_string()))?;
+    }
+    let deadline = tokio::time::Instant::now() + CLOSE_TIMEOUT;
+    while !showing().is_empty() {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(IdeError::unavailable(format!("{location} is still open on {}", desktop_name())));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if let Some(held) = held {
+        state.host.close_retained_project(&held).await?;
+        state.mobile.projects_changed();
+    }
+    Ok(())
 }
 
 /// Answers a phone window's call on its remote project, through the desktop's connection: the
@@ -275,13 +414,9 @@ async fn open_remote(
     root: &str,
 ) -> IdeResult<Value> {
     let state = app.state::<AppState>();
-    let connected = state.remote_dev.window_of(target, root).and_then(|w| Some((state.remote_dev.get(&w)?, w)));
-    let Some((connection, desktop)) = connected else {
-        return Err(IdeError::unavailable(format!(
-            "Open {} on {} first: the phone reaches remote projects through it.",
-            crate::remote_dev::remote_location(target, root),
-            desktop_name()
-        )));
+    let (connection, desktop) = match connected(&state, target, root) {
+        Some(connected) => connected,
+        None => connect_on_desktop(app, target, root).await?,
     };
     leave_remote(&state, window);
     state.host.close_project_detached(window);
@@ -294,14 +429,61 @@ async fn open_remote(
         }
     }
     state.mobile.remote.lock().insert(window.to_owned(), Remote { desktop, connection });
+    state.mobile.projects_changed();
     tracing::info!(window, root, "phone opened a remote project through the desktop");
     Ok(info)
+}
+
+/// How long a phone waits for the desktop window it opened to connect to a remote project.
+const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// The desktop window connected to folder `root` of `target`, and its connection.
+fn connected(
+    state: &AppState,
+    target: &crate::remote_dev::RemoteTarget,
+    root: &str,
+) -> Option<(Arc<Connection>, String)> {
+    let window = state.remote_dev.window_of(target, root)?;
+    Some((state.remote_dev.get(&window)?, window))
+}
+
+/// Opens folder `root` of `target` in a desktop window and waits for it to connect, so the phone
+/// can go through that connection.
+async fn connect_on_desktop(
+    app: &AppHandle,
+    target: &crate::remote_dev::RemoteTarget,
+    root: &str,
+) -> IdeResult<(Arc<Connection>, String)> {
+    let location = crate::remote_dev::remote_location(target, root);
+    let label = match crate::windows::open_remote_window(app, target, root, true, None)? {
+        crate::windows::OpenOutcome::Opened { label } | crate::windows::OpenOutcome::Focused { label } => label,
+        crate::windows::OpenOutcome::Current => return Err(IdeError::internal("no desktop window for the project")),
+    };
+    tracing::info!(%label, %location, "phone asked the desktop to connect to a remote project");
+    let state = app.state::<AppState>();
+    let deadline = tokio::time::Instant::now() + REMOTE_CONNECT_TIMEOUT;
+    loop {
+        if let Some(connected) = connected(&state, target, root) {
+            return Ok(connected);
+        }
+        if app.get_webview_window(&label).is_none() {
+            return Err(IdeError::unavailable(format!("{location}: the window on {} was closed", desktop_name())));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(IdeError::unavailable(format!(
+                "{location} did not connect on {}: check the window there",
+                desktop_name()
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 /// Phone window `window` leaves its remote project, if it has one.
 fn leave_remote(state: &AppState, window: &str) {
     let Some(Remote { connection, .. }) = state.mobile.remote.lock().remove(window) else { return };
     connection.phones.lock().retain(|p| p != window);
+    state.mobile.projects_changed();
     let window = window.to_owned();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = connection.invoke(&window, "close_project".into(), Value::Null).await {
@@ -331,6 +513,8 @@ pub fn remote_closed(app: &AppHandle, connection: &Arc<Connection>) {
             }
         }
     }
+    drop(remote);
+    mobile.projects_changed();
 }
 
 /// A remote host a phone may reach directly, as the phone saves it.
@@ -375,33 +559,56 @@ fn host_key(target: &crate::remote_dev::RemoteTarget) -> String {
     crate::remote_dev::remote_location(target, "")
 }
 
-/// Lets the phone of `window` reach the host of remote project `location` directly, through this
-/// desktop's connection to it.
+async fn phone_command(peer: &Peer, cmd: &str, args: Value) -> IdeResult<Value> {
+    let call = rpc::Invoke { window: crate::remote_dev::SERVER_WINDOW.into(), cmd: cmd.into(), args };
+    peer.request("invoke", call, None).await.map_err(rpc::error_from_reply)
+}
+
+/// Lets the phone reach an SSH or P2P host without opening a project in a desktop window.
 async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResult<AllowedHost> {
     let state = app.state::<AppState>();
     let (target, _) = crate::remote_dev::parse_remote_location(location)
         .ok_or_else(|| IdeError::invalid(format!("{location} is not a remote project")))?;
     // WSL and dev containers run on this computer: without it there is nothing to reach.
-    let crate::remote_dev::RemoteTarget::Ssh { config } = &target else {
-        return Err(IdeError::invalid("only an SSH host can be reached without the computer"));
-    };
+    if !matches!(&target, crate::remote_dev::RemoteTarget::Ssh { .. } | crate::remote_dev::RemoteTarget::Iroh { .. }) {
+        return Err(IdeError::invalid("only an SSH or P2P host can be reached without the computer"));
+    }
     let device = scope_of(window).and_then(|scope| state.mobile.devices.lock().get(scope).cloned());
     let Some((id, name)) = device else { return Err(IdeError::unavailable("this phone is not connected")) };
-    let Some(connection) = state.remote_dev.all().into_iter().map(|(_, c)| c).find(|c| c.target == target) else {
-        return Err(IdeError::unavailable(format!(
-            "Connect to {} on {} first: the phone gets the host's address through it.",
-            crate::remote_dev::remote_location(&target, ""),
-            desktop_name()
-        )));
-    };
-    let reply = connection
-        .invoke(
-            crate::remote_dev::SERVER_WINDOW,
-            "phone_allow".into(),
-            serde_json::json!({ "device": id, "name": name }),
-        )
-        .await?;
     let key = host_key(&target);
+    let existing = state
+        .remote_dev
+        .all()
+        .into_iter()
+        .filter(|(_, c)| c.target == target)
+        .find_map(|(_, c)| c.host_peer().map(|peer| (peer, c.host.clone())));
+    let (peer, host_name) = match (existing, &target) {
+        (Some((peer, _)), crate::remote_dev::RemoteTarget::Ssh { config }) => (peer, config.clone()),
+        (Some((peer, host)), crate::remote_dev::RemoteTarget::Iroh { .. }) => (peer, host),
+        (None, crate::remote_dev::RemoteTarget::Ssh { config }) => {
+            let peer =
+                tokio::time::timeout(REMOTE_CONNECT_TIMEOUT, crate::remote_dev::attach_for_phone(&state, config))
+                    .await
+                    .map_err(|_| IdeError::unavailable("Timed out connecting to the SSH host"))??;
+            revoke_pending(&state.mobile, &key, &peer).await;
+            (peer, config.clone())
+        }
+        (None, crate::remote_dev::RemoteTarget::Iroh { host }) => {
+            let (peer, host_name) =
+                tokio::time::timeout(REMOTE_CONNECT_TIMEOUT, crate::remote_dev::attach_for_phone_iroh(&state, host))
+                    .await
+                    .map_err(|_| IdeError::unavailable("Timed out connecting to the P2P host"))??;
+            revoke_pending(&state.mobile, &key, &peer).await;
+            (peer, host_name)
+        }
+        _ => unreachable!(),
+    };
+    // The phone can be unpaired while the remote host connects or installs the server.
+    let paired = || state.mobile.listener.get().is_some_and(|l| l.devices().iter().any(|(d, _)| d.id == id));
+    if !paired() {
+        return Err(IdeError::cancelled());
+    }
+    let reply = phone_command(&peer, "phone_allow", serde_json::json!({ "device": id, "name": name })).await?;
     state.mobile.update_grants(|grants| {
         let hosts = grants.granted.entry(id.clone()).or_default();
         if !hosts.contains(&key) {
@@ -411,8 +618,13 @@ async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResu
             pending.retain(|d| d != &id);
         }
     });
-    tracing::info!(device = %name, host = %connection.host, "a phone may reach the host directly");
-    Ok(AllowedHost { name: config.clone(), addr: reply.get("addr").cloned().unwrap_or(Value::Null) })
+    if !paired() {
+        revoke_on_hosts(app, &id);
+        revoke_pending(&state.mobile, &key, &peer).await;
+        return Err(IdeError::cancelled());
+    }
+    tracing::info!(device = %name, host = %host_name, "a phone may reach the host directly");
+    Ok(AllowedHost { name: host_name, addr: reply.get("addr").cloned().unwrap_or(Value::Null) })
 }
 
 /// Takes back device `id`'s access to the hosts it may reach directly: now on the connected ones,
@@ -439,30 +651,30 @@ fn revoke_on_hosts(app: &AppHandle, id: &str) {
 /// A connection to a remote host is up: takes back the access of phones unpaired since.
 pub fn remote_connected(app: &AppHandle, connection: &Arc<Connection>) {
     let state = app.state::<AppState>();
+    state.mobile.projects_changed();
     let key = host_key(&connection.target);
-    let pending = state.mobile.update_grants(|grants| grants.revoke.get(&key).cloned().unwrap_or_default());
-    if pending.is_empty() {
-        return;
+    if let Some(peer) = connection.host_peer() {
+        let mobile = state.mobile.clone();
+        tauri::async_runtime::spawn(async move { revoke_pending(&mobile, &key, &peer).await });
     }
-    let (app, connection) = (app.clone(), connection.clone());
-    tauri::async_runtime::spawn(async move {
-        for id in pending {
-            let args = serde_json::json!({ "device": id });
-            match connection.invoke(crate::remote_dev::SERVER_WINDOW, "phone_revoke".into(), args).await {
-                Ok(_) => app.state::<AppState>().mobile.update_grants(|grants| {
-                    if let Some(left) = grants.revoke.get_mut(&key) {
-                        left.retain(|d| d != &id);
-                        if left.is_empty() {
-                            grants.revoke.remove(&key);
-                        }
+}
+
+async fn revoke_pending(mobile: &Mobile, key: &str, peer: &Peer) {
+    let pending = mobile.update_grants(|grants| grants.revoke.get(key).cloned().unwrap_or_default());
+    for id in pending {
+        let args = serde_json::json!({ "device": id });
+        match phone_command(peer, "phone_revoke", args).await {
+            Ok(_) => mobile.update_grants(|grants| {
+                if let Some(left) = grants.revoke.get_mut(key) {
+                    left.retain(|d| d != &id);
+                    if left.is_empty() {
+                        grants.revoke.remove(key);
                     }
-                }),
-                Err(e) => {
-                    tracing::warn!(host = %connection.host, "cannot take back an unpaired phone's access: {}", e.message)
                 }
-            }
+            }),
+            Err(e) => tracing::warn!(host = %key, "cannot take back an unpaired phone's access: {}", e.message),
         }
-    });
+    }
 }
 
 /// A pairing code to show as a QR code.

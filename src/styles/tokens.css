@@ -45,6 +45,10 @@ html[data-os="windows"] {
     "Microsoft JhengHei", "Yu Gothic UI", Meiryo, "Malgun Gothic", var(--ui-system-fonts);
 }
 :root {
+  /* Appearance › Glass. Solidity 0 is translucent, 1 is opaque. */
+  --glass-ui-alpha: 0.48;
+  --glass-popup-alpha: 0.7;
+  --glass-filter: blur(var(--glass-blur, 24px)) saturate(var(--glass-saturation, 180%));
   /* Spacing scale on a 4px grid: --space-N = N * 4px. Used for gap. */
   --space-0-5: 2px;
   --space-1: 4px;
@@ -284,10 +288,10 @@ html[data-os="windows"] {
   --git-annotations-last-commit: var(--fg-emphasis);
   --git-branch-changed: var(--accent);
   --git-head-tags: var(--accent);
-  --git-local-branch: var(--accent);
-  --git-master-with-remote: var(--accent);
-  --git-master-without-remote: var(--accent);
-  --git-tracking-branch: var(--accent);
+  --git-local-branch: var(--fg-muted);
+  --git-master-with-remote: var(--fg-muted);
+  --git-master-without-remote: var(--fg-muted);
+  --git-tracking-branch: var(--fg-muted);
 
   /* terminal / console ANSI palette */
   --ansi-black: #000000;
@@ -446,6 +450,21 @@ html[data-os="windows"] {
   --fg-on-accent: #ffffff;
   --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
   --bg-log-current-branch: color-mix(in srgb, var(--accent) 8%, var(--bg-app));
+  /* Repository colours of multi-root VCS views, in IDEA's order (RepositoryColors.NEW_UI_REPOSITORY_COLORS, dark values; high contrast keeps them). */
+  --repo-color-1: #865762;
+  --repo-color-2: #436946;
+  --repo-color-3: #5b53af;
+  --repo-color-4: #825845;
+  --repo-color-5: #389895;
+  --repo-color-6: #826a41;
+  --repo-color-7: #88458a;
+  --repo-color-8: #947259;
+  --repo-color-9: #178e63;
+  --repo-color-10: #583d7a;
+  --repo-color-11: #227985;
+  --repo-color-12: #875887;
+  --repo-color-13: #8c7b58;
+  --repo-color-14: #5a5d6b;
   --accent-hover: color-mix(in srgb, var(--accent) 86%, var(--fg-strong));
   --match: var(--accent);
   --shadow-tooltip: 0 4px 12px rgba(0, 0, 0, 0.4);
@@ -519,6 +538,10 @@ html[data-os="windows"] {
   --bg-list-match: #ba9752;
   --fg-list-match: #191a1c;
   --bg-dialog: #191a1c;
+  /* AlertDialog.background uses the popup surface in Islands Dark. */
+  --bg-message-dialog: var(--bg-popup);
+  /* Button.default.startBackground and endBackground in Islands. */
+  --bg-message-dialog-primary: #3871e1;
   --bg-popup-inline: #26282c;
   --bg-popup-advertiser: #26282c;
   --bg-feedback-info: #233558;
@@ -672,6 +695,21 @@ html[data-os="windows"] {
   --diff-conflict-stripe: #ffc8bd;
   --diff-separator-wave: var(--fg-subtle);
   --bg-log-current-branch: color-mix(in srgb, var(--accent) 8%, var(--bg-app));
+  /* Repository colours (RepositoryColors.NEW_UI_REPOSITORY_COLORS, light values). */
+  --repo-color-1: #ff6285;
+  --repo-color-2: #89c398;
+  --repo-color-3: #6d5ff3;
+  --repo-color-4: #f2b181;
+  --repo-color-5: #32e0d9;
+  --repo-color-6: #fed277;
+  --repo-color-7: #f95cff;
+  --repo-color-8: #be906d;
+  --repo-color-9: #4ff2b7;
+  --repo-color-10: #a177f4;
+  --repo-color-11: #3fb3b8;
+  --repo-color-12: #b979b9;
+  --repo-color-13: #ecca88;
+  --repo-color-14: #c9ccd6;
 
   /* syntax (Light scheme + Default / Python defaults) */
   --syn-keyword: #0033b3;
@@ -902,6 +940,8 @@ html[data-os="windows"] {
   --bg-list-match: #fee6b1;
   --fg-list-match: #000000;
   --bg-dialog: #f7f8f9;
+  --bg-message-dialog: var(--bg-dialog);
+  --bg-message-dialog-primary: #3871e1;
   --bg-popup-inline: #f7f8f9;
   --bg-popup-advertiser: #f7f8f9;
   --bg-feedback-info: #f7f8ff;
@@ -976,6 +1016,21 @@ html[data-os="windows"] {
   --vcs-untracked: #ffaaa5;
   --vcs-ignored: #e5b48c;
   --vcs-conflict: #ff8f8a;
+  /* Repository colours: IDEA's high contrast theme is dark, so it keeps the dark values. */
+  --repo-color-1: #865762;
+  --repo-color-2: #436946;
+  --repo-color-3: #5b53af;
+  --repo-color-4: #825845;
+  --repo-color-5: #389895;
+  --repo-color-6: #826a41;
+  --repo-color-7: #88458a;
+  --repo-color-8: #947259;
+  --repo-color-9: #178e63;
+  --repo-color-10: #583d7a;
+  --repo-color-11: #227985;
+  --repo-color-12: #875887;
+  --repo-color-13: #8c7b58;
+  --repo-color-14: #5a5d6b;
   --gutter-modified: #6e95e8;
   --gutter-added: #6fb875;
   --gutter-deleted: #a5a8ae;
@@ -1195,6 +1250,8 @@ html[data-os="windows"] {
   --bg-list-match: #e5bf5c;
   --fg-list-match: #000000;
   --bg-dialog: #0e0f11;
+  --bg-message-dialog: var(--bg-dialog);
+  --bg-message-dialog-primary: var(--bg-button-primary);
   --traffic-close: #ff5f57;
   --traffic-close-border: #e0443e;
   --traffic-close-pressed: #bf4942;
@@ -1235,6 +1292,8 @@ html[data-os="windows"] {
   --bg-control: var(--palette-bg);
   --bg-button: var(--palette-bg);
   --bg-dialog: var(--palette-bg);
+  --bg-message-dialog: var(--bg-dialog);
+  --bg-message-dialog-primary: var(--bg-button-primary);
   --bg-frame: var(--palette-panel);
   --bg-elev: var(--palette-panel);
   --bg-backdrop: var(--palette-panel);
@@ -1265,6 +1324,7 @@ html[data-os="windows"] {
   --bg-toolbar-selected-hover: var(--palette-selection);
   --bg-toolbar-pressed: var(--palette-selection);
   --bg-stripe-selected: var(--palette-selection);
+  /* Keep selected text distinct from the current line, including when the editor loses focus. */
   --bg-editor-selection: var(--palette-selection);
   --bg-editor-selection-inactive: var(--palette-selection);
   --bg-matched-brace: var(--palette-selection);
@@ -1503,8 +1563,10 @@ html[data-os="windows"] {
   --terminal-ansi-bright-white: var(--ansi-bright-white);
 }
 
-/* Plugin themes can opt into stripe colours; otherwise their base tooltip tokens win. */
+/* Plugin themes can opt into message and stripe colours; otherwise their base tokens win. */
 :root[data-plugin-theme] {
+  --bg-message-dialog: var(--bg-dialog);
+  --bg-message-dialog-primary: var(--bg-button-primary);
   --bg-stripe-tooltip: var(--bg-tooltip);
   --fg-stripe-tooltip: var(--fg-tooltip);
   --border-stripe-tooltip: var(--border-tooltip);
@@ -1561,9 +1623,6 @@ html[data-os="windows"] {
   --syn-markup-code: #2aa198;
   --syn-tag: #268bd2;
   --syn-escape: #dc322f;
-  /* Selection and hover differ from the panel and popup surfaces; the editor keeps Solarized's own selection. */
-  --bg-editor-selection: #eee8d5;
-  --bg-editor-selection-inactive: #eee8d5;
 }
 
 :root[data-color-theme="solarized-dark"] {
@@ -1613,9 +1672,6 @@ html[data-os="windows"] {
   --syn-markup-code: #2aa198;
   --syn-tag: #268bd2;
   --syn-escape: #dc322f;
-  /* Selection and hover differ from the panel and popup surfaces; the editor keeps Solarized's own selection. */
-  --bg-editor-selection: #073642;
-  --bg-editor-selection-inactive: #073642;
 }
 
 /*

@@ -503,3 +503,175 @@ for (const theme of ["light", "dark"] as const) {
     await expect(panel.locator('[data-seq="2"]')).toBeFocused();
   });
 }
+
+for (const theme of ["light", "dark"] as const) {
+  test(`opens a changed line from an inline agent diff in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 740 });
+    await page.goto("/");
+    await page.getByRole("tree", { name: "Project" }).waitFor();
+    const path = TASK.cwd + "/src/limits.ts";
+    await page.evaluate(
+      async ({ task, path, theme }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const backendPath = "/src/editor/core/backend.ts";
+        const themePath = "/src/workbench/theme.ts";
+        await (await import(themePath)).setTheme(theme);
+        const store = await import(storePath);
+        (await import(backendPath))
+          .docBackend()
+          .files.set(path, "// Request limits\n\nexport const maxLength = 1000;\n");
+        const entry = {
+          type: "tool",
+          id: "edit",
+          kind: "edit",
+          status: "completed",
+          title: "Edit limits.ts",
+          locations: [path],
+          output: null,
+          diffs: [
+            {
+              path,
+              added: 1,
+              removed: 1,
+              preview: {
+                numbered: true,
+                truncated: false,
+                patch: "@@ -3 +3 @@\n-export const maxLength = 4000;\n+export const maxLength = 1000;\n",
+              },
+            },
+          ],
+        };
+        const entries = [
+          { type: "user", text: "Reduce the request limit to 1000.", attachments: [], steered: false },
+          { type: "thought", text: "Checking limits." },
+          entry,
+          { type: "agent", text: "Updated the request limit." },
+        ];
+        store.useAgents.setState({
+          loaded: true,
+          error: null,
+          providers: [],
+          tasks: new Map([[task.id, task]]),
+          entries: new Map([[task.id, entries]]),
+          unread: new Set(),
+          docked: null,
+        });
+        store.dockTask(task.id);
+      },
+      { task: TASK, path, theme },
+    );
+    const line = page.getByRole("button").filter({ hasText: "maxLength = 1000" });
+    await expect(line).toBeHidden();
+    await page.locator("summary").filter({ hasText: "limits.ts" }).press("Enter");
+    await expect(line).toBeVisible();
+    await expect(line.locator(".tok-keyword").first()).toBeVisible();
+    await line.focus();
+    await line.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const contributionsPath = "/src/workbench/contributions.ts";
+          return (await import(contributionsPath)).editorService().activeCursor();
+        }),
+      )
+      .toMatchObject({ path, line: 2, col: 0 });
+  });
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`shows command writes outside the folded process in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 740 });
+    await page.goto("/");
+    await page.getByRole("tree", { name: "Project" }).waitFor();
+    const path = TASK.cwd + "/song.txt";
+    await page.evaluate(
+      async ({ task, theme, path }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const backendPath = "/src/editor/core/backend.ts";
+        const themePath = "/src/workbench/theme.ts";
+        await (await import(themePath)).setTheme(theme);
+        (await import(backendPath)).docBackend().files.set(path, "Midnight\nCity lights\n");
+        const store = await import(storePath);
+        const run = {
+          type: "tool",
+          kind: "execute",
+          title: "Run python3",
+          status: "completed",
+          locations: [],
+          output: null,
+          diffs: [],
+        };
+        const entries = [
+          { type: "user", text: "Save the lyrics to a file.", attachments: [], steered: false },
+          { ...run, id: "first", status: "failed" },
+          { ...run, id: "second" },
+          { type: "agent", text: "Saved the lyrics." },
+        ];
+        store.useAgents.setState({
+          loaded: true,
+          error: null,
+          providers: [],
+          tasks: new Map([[task.id, task]]),
+          entries: new Map([[task.id, entries]]),
+          unread: new Set(),
+          docked: null,
+        });
+        store.dockTask(task.id);
+      },
+      { task: TASK, theme, path },
+    );
+    await expect(page.getByText("Saved the lyrics.").first()).toBeVisible();
+    await expect(page.getByText("Changes this turn")).toHaveCount(0);
+    await page.evaluate(
+      async ({ id, path }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const { useAgents } = await import(storePath);
+        const entries = [...useAgents.getState().entries.get(id)];
+        entries[0] = {
+          ...entries[0],
+          turnDiffs: [
+            {
+              path,
+              afterToolId: "second",
+              added: 2,
+              removed: 0,
+              preview: { numbered: true, truncated: false, patch: "@@ -0,0 +1,2 @@\n+Midnight\n+City lights\n" },
+            },
+          ],
+        };
+        useAgents.setState({ entries: new Map([[id, entries]]) });
+      },
+      { id: TASK.id, path },
+    );
+    const card = page.locator('[data-entry-index="1"][data-entry-end="2"] summary').filter({ hasText: "song.txt" });
+    await expect(card).toBeVisible();
+    await expect(page.getByText("Changes this turn")).toHaveCount(0);
+    const line = page.getByRole("button").filter({ hasText: "City lights" });
+    await expect(line).toBeHidden();
+    await card.press("Enter");
+    await expect(line).toBeVisible();
+    await page.evaluate(async (id) => {
+      const storePath = "/src/features/agents/store.ts";
+      const { useAgents } = await import(storePath);
+      const entries = [...useAgents.getState().entries.get(id)];
+      entries.splice(3, 0, { ...entries[2], id: "third", title: "Run pwd" });
+      useAgents.setState({ entries: new Map([[id, entries]]) });
+    }, TASK.id);
+    await expect(page.locator('[data-entry-index="3"]').first()).toContainText("pwd");
+    await expect(card).toBeVisible();
+    await expect(line).toBeVisible();
+    await card.press("Enter");
+    await expect(line).toBeHidden();
+    await card.press("Enter");
+    await expect(line).toBeVisible();
+    await line.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const contributionsPath = "/src/workbench/contributions.ts";
+          return (await import(contributionsPath)).editorService().activeCursor();
+        }),
+      )
+      .toMatchObject({ path, line: 1, col: 0 });
+  });
+}

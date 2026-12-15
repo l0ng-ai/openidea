@@ -54,3 +54,63 @@ test("a Code Vision row keeps its height at the default editor font", async ({ w
   const { row } = await lensRow(page, 13, ["3 usages"]);
   expect((await row.boundingBox())!.height).toBe(16);
 });
+
+test("opening a Java class holds its Code Vision rows: the code stays put when the counts arrive", async ({
+  workbench: page,
+}) => {
+  const source = [
+    "package com.acme.orders;",
+    "",
+    "public class InvoiceService {",
+    "    private int issued;",
+    "",
+    "    public int issue() {",
+    "        return ++issued;",
+    "    }",
+    "}",
+    "",
+  ].join("\n");
+  await stubDesktop(page);
+  await page.evaluate(async (source) => {
+    const at = (line: number, col: number, length: number) => ({
+      start: { line, col },
+      end: { line, col: col + length },
+    });
+    const item = (name: string, kind: string, line: number, col: number) => ({
+      name,
+      kind,
+      detail: null,
+      range: at(line, col, name.length),
+      selection_range: at(line, col, name.length),
+      children: [],
+    });
+    window.__ipc.handlers.doc_outline = () => [item("InvoiceService", "class", 2, 13), item("issue", "method", 5, 15)];
+    // The counts wait until the test lets them through.
+    const released = new Promise<void>((resolve) => ((window as unknown as { release: () => void }).release = resolve));
+    window.__ipc.handlers.lsp_references = async () => {
+      await released;
+      return { locations: [{ path: "/dev/acme-api/Other.java", range: at(0, 0, 1) }], incomplete: null };
+    };
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicesPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    const { editorService } = await import(/* @vite-ignore */ servicesPath);
+    // The browser workbench has no Java server; the app holds rows only where one is configured.
+    const languagesPath = "/src/editor/core/cm/languages.ts";
+    const { languageInfo } = await import(/* @vite-ignore */ languagesPath);
+    languageInfo("java").languageServers = ["java-analyzer"];
+    const path = "/dev/acme-api/InvoiceService.java";
+    docBackend().files.set(path, source);
+    await editorService().openFile(path);
+  }, source);
+  const editor = page.locator('.cm-editor[data-language="Java"]');
+  const method = editor.locator(".cm-line", { hasText: "public int issue()" });
+  await expect(method).toBeVisible();
+  await expect(editor.locator(".cm-openidea-lensPlaceholder")).toHaveCount(2);
+  const before = (await method.boundingBox())!.y;
+
+  await page.evaluate(() => (window as unknown as { release: () => void }).release());
+  await expect(editor.locator(".cm-openidea-lens", { hasText: "1 usage" })).toHaveCount(2);
+  await expect(editor.locator(".cm-openidea-lensPlaceholder")).toHaveCount(0);
+  expect((await method.boundingBox())!.y).toBe(before);
+});

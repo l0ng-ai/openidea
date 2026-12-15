@@ -14,7 +14,7 @@ import type {
   AgentUsage,
 } from "@/bindings";
 import { tx, txPart } from "@/platform/i18n";
-import { imagesInPromptOrder } from "./composerImages";
+import { imagePlaceholders, imagesInPromptOrder } from "./composerImages";
 
 export interface FileRef {
   /** Absolute path (in the task's directory). */
@@ -340,7 +340,7 @@ interface IndexMatch {
   path: string;
   relPath: string;
   score: number;
-  /** Matched characters of `relPath`. */
+  /** Matched UTF-16 indices of `relPath`. */
   indices?: number[];
 }
 
@@ -629,6 +629,29 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
   };
 }
 
+export function queuedPromptText(prompt: AgentPrompt, roots: ReferenceRoots): string {
+  const text = imagePlaceholders(prompt.text, prompt.images)
+    .reverse()
+    .reduce((preview, { from, to }) => preview.slice(0, from) + preview.slice(to), prompt.text);
+  if (!prompt.files.length) return text.trim();
+
+  const references = new Set<string>();
+  for (const file of prompt.files) {
+    references.add(file.replaceAll("\\", "/").replace(/\/$/, ""));
+    const reference = referenceOf(roots, file);
+    if (reference) references.add(reference.rel);
+  }
+  return messageTokens(text)
+    .filter(({ kind, value }) => {
+      if (kind !== "file") return true;
+      const path = parseMention(value)?.rel.replaceAll("\\", "/").replace(/\/$/, "");
+      return path === undefined || !references.has(path);
+    })
+    .map(({ value }) => value)
+    .join("")
+    .trim();
+}
+
 /**
  * The shell command of a message starting with `!` (Claude Code's bash mode): it runs in the
  * task's folder instead of going to the agent. `null` for any other message.
@@ -710,7 +733,8 @@ export const modeOption = (config: readonly AgentConfigOption[]) => config.find(
 
 /**
  * An icon per permission mode, by what it lets the agent do (mode ids differ per agent:
- * Claude `acceptEdits`, Gemini `auto_edit`, Codex `full-access`…). Unknown modes ask.
+ * Claude `acceptEdits`, Gemini `auto_edit`, Codex `full-access`…). Unknown modes ask. Codex's
+ * `auto-review` has its own icon: a reviewer agent answers the requests `auto` puts to the user.
  */
 export function modeIcon(mode: string): string {
   const m =
@@ -723,6 +747,7 @@ export function modeIcon(mode: string): string {
   if (m.includes("bypass") || m === "yolo" || m.includes("fullaccess") || m === "dangerous") return "unlock";
   if (m.includes("readonly") || m === "ask" || m === "chat") return "eye";
   if (m.includes("edit") || m === "code") return "edit";
+  if (m === "autoreview") return "toolwindow-inspection";
   if (m === "auto" || m === "agent" || m.includes("autopilot")) return "run";
   return "lock";
 }
@@ -734,6 +759,8 @@ const isBypassOptionValue = (category: string | null | undefined, value: string)
   return false;
 };
 
+export const TASK_ONLY_APPROVAL = "openidea.approval";
+
 /** The settings that approve everything without asking (a bypass mode, permissions, or approvals), by option id. */
 export function bypassDefaults(config: readonly AgentConfigOption[]): Record<string, string> {
   const out: Record<string, string> = {};
@@ -743,7 +770,8 @@ export function bypassDefaults(config: readonly AgentConfigOption[]): Record<str
   const permissions = config.find((o) => o.category === "permissions");
   const allowAll = permissions?.values.find((v) => /^(on|true)$/i.test(v.value));
   if (permissions && allowAll) out[permissions.id] = allowAll.value;
-  const approval = config.find((o) => o.category === "approval");
+  // Newly supported client-side approvals require a task-level choice.
+  const approval = config.find((o) => o.category === "approval" && o.id !== TASK_ONLY_APPROVAL);
   if (approval?.values.some((v) => v.value === "bypass")) out[approval.id] = "bypass";
   return out;
 }

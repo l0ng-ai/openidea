@@ -61,3 +61,45 @@ test("the npm gutter keeps distinct ends of long names and runs the selected scr
     .poll(async () => ipcCalls(page, "run_start"))
     .toMatchObject([{ config: { args: ["run", west], kind: "npm" } }]);
 });
+
+test("a Makefile gutter target runs the chosen .mk file in its own directory", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    const { editorService } = await import(/* @vite-ignore */ servicePath);
+    const path = "/dev/acme-api/tools/tasks.mk";
+    const text = ".PHONY: build test\n\nbuild:\n\t@echo compiled\n\ntest:: build\n\t@echo tested\n";
+    docBackend().files.set(path, text);
+    const h = window.__ipc.handlers;
+    h.fs_probe = () => ({ size: text.length, binary: false, tooLarge: false });
+    h.fs_read_text = () => text;
+    h.run_configs = () => [];
+    h.run_start = ({ config, onOutput }) => {
+      setTimeout(() => {
+        window.__ipc.send(onOutput, { kind: "stdout", text: "compiled\ntested\n" });
+        window.__ipc.emit({ type: "runExited", run: 7, code: 0 });
+      }, 50);
+      return {
+        id: 7,
+        configId: (config as { id: string }).id,
+        name: "make test",
+        pid: 4242,
+        running: true,
+        pty: false,
+      };
+    };
+    await editorService().openFile(path);
+  });
+  const editor = page.locator(".cm-editor");
+  await expect(editor.getByTitle("Run 'build'", { exact: true })).toBeVisible();
+  await editor.getByTitle("Run 'test'", { exact: true }).click();
+  await page.getByRole("menuitem", { name: "Run 'make test'" }).press("Enter");
+  await expect
+    .poll(() => ipcCalls(page, "run_start"))
+    .toMatchObject([{ config: { kind: "make", command: "make", args: ["-f", "tasks.mk", "test"], cwd: "tools" } }]);
+  await expect(
+    page.getByRole("region", { name: "Run", exact: true }).getByText("tested", { exact: true }),
+  ).toBeVisible();
+});

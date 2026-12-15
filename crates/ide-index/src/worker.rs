@@ -4,6 +4,7 @@
 use crate::data::{FileEntry, FileRecord, IndexData, StoredSymbol, safe_rel};
 use crate::filter::{Found, PathFilter, mtime_of};
 use crate::store::Store;
+use ide_core::event::IndexScan;
 use ide_core::{IdeEvent, SharedSink, TaskId};
 use ide_language::{LanguageRegistry, Syntax};
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -102,6 +103,8 @@ pub(crate) struct Shared {
     /// Non-cached content reads, including binary/unsupported files; used by tests.
     pub parsed: std::sync::atomic::AtomicUsize,
     queue: Mutex<Queue>,
+    scan_state: Mutex<Option<IndexScan>>,
+    scan_resumed: Condvar,
     wake: Condvar,
     idle: Condvar,
     /// Coalesced post-update snapshot refresh.
@@ -112,6 +115,9 @@ pub(crate) struct Shared {
     /// Directories whose watcher events still need reconciliation before a
     /// refreshed snapshot can be trusted.
     pending_dirs: Mutex<HashSet<PathBuf>>,
+    /// Excess directory counts from a pass that removed nothing. A different discrepancy
+    /// can signal a later replacement, so only skip repeated identical counts.
+    miscounted: Mutex<HashMap<PathBuf, u32>>,
 }
 
 impl Shared {
@@ -134,11 +140,14 @@ impl Shared {
             cancelled: AtomicBool::new(false),
             parsed: Default::default(),
             queue: Mutex::default(),
+            scan_state: Mutex::default(),
+            scan_resumed: Condvar::new(),
             wake: Condvar::new(),
             idle: Condvar::new(),
             snapshot_due: Mutex::default(),
             snapshot_saved: Mutex::default(),
             pending_dirs: Mutex::default(),
+            miscounted: Mutex::default(),
         }
     }
 
@@ -148,6 +157,8 @@ impl Shared {
 
     pub(crate) fn set_filter(&self, filter: PathFilter) {
         *self.filter.write() = std::sync::Arc::new(filter);
+        // Folders may have left the scope; one that stays pays at most one more pass.
+        self.miscounted.lock().clear();
     }
 
     pub(crate) fn enqueue(&self, job: Job) {
@@ -157,9 +168,34 @@ impl Shared {
 
     pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        {
+            let _scan = self.scan_state.lock();
+            self.scan_resumed.notify_all();
+        }
         let _q = self.queue.lock();
         self.wake.notify_all();
         self.idle.notify_all();
+    }
+
+    pub(crate) fn scan_state(&self) -> Option<IndexScan> {
+        *self.scan_state.lock()
+    }
+
+    pub(crate) fn set_scan_paused(&self, id: TaskId, paused: bool) {
+        let mut state = self.scan_state.lock();
+        let Some(scan) = state.as_mut().filter(|s| s.id == id) else { return };
+        scan.paused = paused;
+        self.scan_resumed.notify_all();
+        drop(state);
+        self.emit_state();
+    }
+
+    fn wait_if_paused(&self) -> parking_lot::MutexGuard<'_, Option<IndexScan>> {
+        let mut state = self.scan_state.lock();
+        while state.is_some_and(|s| s.paused) && !self.is_cancelled() {
+            self.scan_resumed.wait(&mut state);
+        }
+        state
     }
 
     fn is_cancelled(&self) -> bool {
@@ -183,7 +219,12 @@ impl Shared {
             let d = self.data.read();
             (d.file_count, d.symbol_count)
         };
-        self.sink.emit(IdeEvent::IndexState { indexing: self.indexing.load(Ordering::SeqCst), files, symbols });
+        self.sink.emit(IdeEvent::IndexState {
+            scan: self.scan_state(),
+            indexing: self.indexing.load(Ordering::SeqCst),
+            files,
+            symbols,
+        });
     }
 
     // ---------------------------------------------------------------- thread
@@ -631,33 +672,25 @@ impl Shared {
         if task.is_none() && total >= QUIET_SCAN_FILES {
             task = Some(self.start_scan());
         }
+        if let Some(id) = task.filter(|_| total > 0) {
+            *self.scan_state.lock() = Some(IndexScan { id, paused: false });
+            self.emit_state();
+        }
         let update_started = Instant::now();
         let mut laps = ChunkLaps::default();
         {
-            // One streaming parallel pass: parse on `INDEX_POOL` without
-            // per-chunk joins (a straggler file at a join's tail idles every
-            // other core), while parsed files flow to this thread to be
-            // inserted and persisted in batches. `filter` moves into the
-            // parse thread; this thread keeps the outer one.
+            // Wait outside the process-wide pool so a paused project leaves its workers
+            // available to other projects. Results already in flight are still published.
             let filter = self.filter();
             // Bounded: when inserting and persisting fall behind, the parse waits instead
             // of holding the whole project's records (and their bytes) in the channel.
             let (tx, rx) = std::sync::mpsc::sync_channel::<ParsedFile>(2 * SCAN_BATCH);
-            let cancelled = &self.cancelled;
             let mut done = 0usize;
             let mut last_progress = Instant::now();
             let pass_started = Instant::now();
             std::thread::scope(|scope| -> () {
                 scope.spawn(move || {
-                    INDEX_POOL.install(|| {
-                        todo.par_iter().for_each(|&(f, prev_hash)| {
-                            if cancelled.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            let Some(out) = self.parse_found(f, prev_hash, &filter) else { return };
-                            let _ = tx.send(out);
-                        });
-                    });
+                    self.parse_scan_files(&todo, &filter, tx);
                     // `tx` drops here: the consumer's loop ends with the channel.
                 });
                 let mut batch: Vec<ParsedFile> = Vec::with_capacity(SCAN_BATCH);
@@ -691,6 +724,10 @@ impl Shared {
                 }
             });
             laps.extract = pass_started.elapsed();
+        }
+        if task.is_some() && total > 0 {
+            *self.wait_if_paused() = None;
+            self.emit_state();
         }
         if self.is_cancelled() {
             self.end_scan(task);
@@ -780,6 +817,39 @@ impl Shared {
             "index scan completed"
         );
         Some(counts)
+    }
+
+    fn parse_scan_files(
+        &self,
+        todo: &[(&Found, Option<ContentHash>)],
+        filter: &std::sync::Arc<PathFilter>,
+        tx: std::sync::mpsc::SyncSender<ParsedFile>,
+    ) {
+        // Keep one parallel pass on the normal path. On pause, collect only the
+        // unstarted slices and release the pool before waiting for Resume.
+        let mut remaining: Vec<_> = todo.chunks(32).collect();
+        while !remaining.is_empty() {
+            drop(self.wait_if_paused());
+            if self.is_cancelled() {
+                break;
+            }
+            remaining = INDEX_POOL.install(|| {
+                remaining
+                    .into_par_iter()
+                    .filter_map(|chunk| {
+                        if self.scan_state().is_some_and(|scan| scan.paused) {
+                            return Some(chunk);
+                        }
+                        chunk.par_iter().for_each(|&(f, prev_hash)| {
+                            if let Some(out) = self.parse_found(f, prev_hash, filter) {
+                                let _ = tx.send(out);
+                            }
+                        });
+                        None
+                    })
+                    .collect()
+            });
+        }
     }
 
     /// Extracts records in parallel, then publishes them to memory and disk.
@@ -1063,6 +1133,41 @@ impl Shared {
         self.schedule_snapshot();
     }
 
+    /// The walked folders that were replaced (renamed away and created again, or another folder
+    /// moved into place), which the watcher reports as a change to the folder alone. `known`
+    /// counts, per walked folder, the files its walk found that are indexed; a folder whose walk
+    /// read every entry yet found fewer than the index has below it (less the content roots
+    /// nested in it, walked with their own root) has stale entries. Where the count can't be
+    /// trusted to cover this folder alone, the entries are kept.
+    fn replaced_folders<'a>(
+        &self,
+        filter: &PathFilter,
+        walked: &'a [(PathBuf, std::ops::Range<usize>, bool)],
+        known: &[u32],
+    ) -> HashMap<&'a Path, u32> {
+        let d = self.data.read();
+        // Files indexed below a display path, when they are this folder's; `None` when not.
+        let below = |rel: &str, abs: &Path| match d.dirs.get(format!("{rel}/").as_str()) {
+            Some((path, count, _)) => (path == abs).then_some(*count),
+            None => Some(0),
+        };
+        let mut replaced = HashMap::new();
+        for ((dir, _, complete), &known) in walked.iter().zip(known) {
+            let Some(rel) = filter.rel(dir).filter(|_| *complete) else { continue };
+            let Some(all) = below(&rel, dir).filter(|&all| known < all) else { continue };
+            if filter.display_shared(dir, &rel) {
+                continue;
+            }
+            let nested: Option<u32> = filter.roots_below(dir).map(|(name, path)| below(name, path)).sum();
+            let Some(nested) = nested else { continue };
+            let missing = all.saturating_sub(nested).saturating_sub(known);
+            if missing > 0 && self.miscounted.lock().get(dir.as_path()) != Some(&missing) {
+                replaced.insert(dir.as_path(), missing);
+            }
+        }
+        replaced
+    }
+
     fn process(&self, jobs: Vec<Job>) {
         let mut changed: Vec<PathBuf> = Vec::new();
         let mut removed: Vec<PathBuf> = Vec::new();
@@ -1085,7 +1190,7 @@ impl Shared {
         {
             let mut pending = self.pending_dirs.lock();
             for path in changed.iter().chain(removed.iter()) {
-                let dir = if path.is_dir() {
+                let dir = if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
                     path.clone()
                 } else {
                     path.parent().map_or_else(|| path.clone(), Path::to_owned)
@@ -1139,19 +1244,20 @@ impl Shared {
                 gone_dirs.insert(path);
             }
         }
-        if !gone_dirs.is_empty() {
-            let gone = self.data.write().remove_trees(&gone_dirs);
-            deletes.extend(gone.iter().filter_map(|p| filter.store_key(p)));
-        }
-        if !deletes.is_empty() {
-            touched = true;
-            self.persist(&[], &deletes, false);
-        }
-
         let mut files: Vec<Found> = Vec::new();
         let mut seen = HashSet::new();
         let mut by_dir: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
+        // Each walked folder and the range of `files` its walk produced.
+        let mut walked: Vec<(PathBuf, std::ops::Range<usize>, bool)> = Vec::new();
         for path in changed {
+            // A file or symlink replacing a directory has no walk to reconcile. Check the
+            // original path before canonicalization redirects a symlink to its target.
+            if let Some(rel) = filter.rel(&path)
+                && self.data.read().dirs.contains_key(format!("{rel}/").as_str())
+                && path.symlink_metadata().is_ok_and(|m| !m.is_dir())
+            {
+                gone_dirs.insert(path.clone());
+            }
             // A watcher path may have a symlink ancestor even when its spelling
             // is inside the root. Resolve it on the worker before reading it.
             let Ok(path) = dunce::canonicalize(&path) else { continue };
@@ -1163,13 +1269,28 @@ impl Shared {
                 continue;
             }
             if meta.is_dir() {
-                files.extend(filter.walk(&path, &self.cancelled));
+                if self.data.write().remove(&path).is_some() {
+                    deletes.extend(filter.store_key(&path));
+                }
+                let start = files.len();
+                let (found, complete) = filter.walk_checked(&path, &self.cancelled);
+                files.extend(found);
+                walked.push((path, start..files.len(), complete));
             } else if meta.is_file()
                 && let Some(dir) = path.parent()
             {
                 by_dir.entry(dir.to_owned()).or_default().insert(path);
             }
         }
+        if !gone_dirs.is_empty() {
+            let gone = self.data.write().remove_trees(&gone_dirs);
+            deletes.extend(gone.iter().filter_map(|p| filter.store_key(p)));
+        }
+        if !deletes.is_empty() {
+            touched = true;
+            self.persist(&[], &deletes, false);
+        }
+
         // Listing the folder applies every ignore file (nested, global) to tell ignored files apart.
         let wanted = |path: &Path| path.parent().and_then(|dir| by_dir.get(dir)).is_some_and(|w| w.contains(path));
         // Folders with few changed files are read one after another; a folder
@@ -1181,9 +1302,50 @@ impl Shared {
             files.extend(filter.list_dir(dir).into_iter().filter(|f| named.contains(&f.path)));
         }
         files.extend(filter.list_files(quiet, wanted));
-        let files: Vec<(Found, Option<ContentHash>)> = {
+        let files: Vec<(Found, Option<ContentHash>)> = if walked.is_empty() {
             let d = self.data.read();
             files.into_iter().filter_map(|f| prev_hash_if_stale(&d, &f).map(|h| (f, h))).collect()
+        } else {
+            let d = self.data.read();
+            let mut known = vec![0u32; walked.len()];
+            let mut range = walked.iter().map(|(_, r, _)| r).enumerate().peekable();
+            let prev: Vec<Option<Option<ContentHash>>> = files
+                .iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    while range.next_if(|(_, r)| r.end <= i).is_some() {}
+                    let entry = d.get(&f.path);
+                    if entry.is_some()
+                        && let Some(&(w, r)) = range.peek()
+                        && r.contains(&i)
+                    {
+                        known[w] += 1;
+                    }
+                    prev_hash_of(entry, f)
+                })
+                .collect();
+            drop(d);
+            let replaced = self.replaced_folders(&filter, &walked, &known);
+            if !replaced.is_empty() {
+                // Anything this batch found stays, whichever walk or listing found it.
+                let seen: HashSet<&Path> = files.iter().map(|f| f.path.as_path()).collect();
+                let gone = self.data.write().remove_stale_below(&replaced, |path, dir| {
+                    !seen.contains(path) && filter.root_of(path) == filter.root_of(dir)
+                });
+                let mut futile = replaced;
+                for path in &gone {
+                    for dir in path.ancestors().skip(1) {
+                        futile.remove(dir);
+                    }
+                }
+                self.miscounted.lock().extend(futile.into_iter().map(|(dir, n)| (dir.to_owned(), n)));
+                if !gone.is_empty() {
+                    touched = true;
+                    let keys: Vec<String> = gone.iter().filter_map(|p| filter.store_key(p)).collect();
+                    self.persist(&[], &keys, false);
+                }
+            }
+            files.into_iter().zip(prev).filter_map(|(f, h)| h.map(|h| (f, h))).collect()
         };
         if !files.is_empty() {
             touched = true;
@@ -1237,7 +1399,11 @@ type Indexed = (FileEntry, Vec<StoredSymbol>);
 /// `Some(prev_hash)` when `f` is missing or stale in `d` (`None` inner hash when
 /// the file must be parsed fresh); `None` when `d` is already current for `f`.
 fn prev_hash_if_stale(d: &IndexData, f: &Found) -> Option<Option<ContentHash>> {
-    match d.get(&f.path) {
+    prev_hash_of(d.get(&f.path), f)
+}
+
+fn prev_hash_of(entry: Option<&FileEntry>, f: &Found) -> Option<Option<ContentHash>> {
+    match entry {
         None => Some(None),
         Some(e) if e.stale_for(f) => Some((!e.ignored).then_some(e.hash)),
         Some(_) => None,

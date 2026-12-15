@@ -33,6 +33,7 @@ pub(crate) struct RefDecorations {
 
 struct Snapshot {
     map: Decorations,
+    head: Option<ObjectId>,
     stamp: Vec<(PathBuf, Stat)>,
     reusable: bool,
 }
@@ -82,17 +83,22 @@ fn stamp(git_dir: &Path, common_dir: &Path) -> Vec<(PathBuf, Stat)> {
 }
 
 impl RefDecorations {
-    fn get(&mut self, repo: &gix::Repository, git_dir: &Path, common_dir: &Path) -> IdeResult<(Decorations, u64)> {
+    fn get(
+        &mut self,
+        repo: &gix::Repository,
+        git_dir: &Path,
+        common_dir: &Path,
+    ) -> IdeResult<(Decorations, Option<ObjectId>, u64)> {
         if let Some(snapshot) = &self.snapshot
             && snapshot.reusable
             && snapshot.stamp.iter().all(|(path, before)| stat(path) == *before)
         {
-            return Ok((snapshot.map.clone(), self.generation));
+            return Ok((snapshot.map.clone(), snapshot.head, self.generation));
         }
         // Stamped before the refs are read, so a write after the stamp shows in the next one.
         let taken = SystemTime::now();
         let stamp = stamp(git_dir, common_dir);
-        let map = crate::history::decorations(repo)?;
+        let (map, head) = crate::history::decorations(repo)?;
         let reusable = reusable(&stamp, taken);
         let unchanged = self.snapshot.as_ref().is_some_and(|old| *old.map == map);
         let map = match &self.snapshot {
@@ -102,8 +108,8 @@ impl RefDecorations {
                 Arc::new(map)
             }
         };
-        self.snapshot = Some(Snapshot { map: map.clone(), stamp, reusable });
-        Ok((map, self.generation))
+        self.snapshot = Some(Snapshot { map: map.clone(), head, stamp, reusable });
+        Ok((map, head, self.generation))
     }
 
     fn branches(
@@ -113,7 +119,7 @@ impl RefDecorations {
         common_dir: &Path,
         trusted: bool,
     ) -> IdeResult<Vec<Branch>> {
-        let (_, generation) = self.get(repo, git_dir, common_dir)?;
+        let (_, _, generation) = self.get(repo, git_dir, common_dir)?;
         let references = self
             .snapshot
             .as_ref()
@@ -147,8 +153,8 @@ impl RefDecorations {
 }
 
 impl Repo {
-    /// Commit id → decoration labels, and a number that changes whenever they do.
-    pub(crate) fn ref_decorations(&self, repo: &gix::Repository) -> IdeResult<(Decorations, u64)> {
+    /// Commit id → decoration labels, the HEAD they label, and a number that changes whenever they do.
+    pub(crate) fn ref_decorations(&self, repo: &gix::Repository) -> IdeResult<(Decorations, Option<ObjectId>, u64)> {
         let common_dir = absolute(repo.common_dir())?;
         self.ref_decorations.lock().unwrap_or_else(|p| p.into_inner()).get(repo, &self.git_dir, &common_dir)
     }

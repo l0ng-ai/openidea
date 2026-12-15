@@ -1,6 +1,8 @@
 import { redo, undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
-import type { Action } from "@/platform/actions";
+import { executeAction, isActionKeyEnabled, type Action } from "@/platform/actions";
+import { actionForShortcut } from "@/platform/keymap";
+import { shortcutFamilies } from "@/platform/keymaps/shortcutInheritance";
 import { revealInFileManager } from "@/platform/fileManager";
 import { t } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -99,6 +101,22 @@ export function appActions(): Action[] {
     run: editCommand(command),
   });
   const actions: Action[] = [
+    {
+      id: "view.jumpToSource",
+      title: "Jump to Source",
+      category: "View",
+      icon: "edit-source",
+      hidden: true,
+      keymap: true,
+      run: () => {
+        // Direct invocations (e.g. IdeaVim's EditSource) also target the focused view.
+        const target = shortcutFamilies.get("view.jumpToSource")!.findLast((id) => {
+          const action = actionForShortcut(id);
+          return action && isActionKeyEnabled(action);
+        });
+        if (target) void executeAction(target);
+      },
+    },
     { id: "app.about", title: t("app.action.about"), category: t("app.category.help"), icon: "info", run: showAbout },
     { id: "app.quit", title: t("app.action.quit", { os }), category: t("app.category.file"), run: () => quitApp() },
     {

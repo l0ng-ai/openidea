@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEntry } from "@/bindings";
 import { summarizeWork } from "../timeline";
-import { conversationRows, rowEntries, sameRow } from "./conversationRows";
+import { conversationRows, rowEntries, sameRow, streamedRow } from "./conversationRows";
 
 const user = (text: string): AgentEntry => ({
   type: "user",
@@ -12,7 +12,7 @@ const user = (text: string): AgentEntry => ({
   doneMs: 5000,
 });
 const agent = (text: string): AgentEntry => ({ type: "agent", text });
-const tool = (id: string, kind = "read", added = 0): AgentEntry => ({
+const tool = (id: string, kind = "read", added = 0): Extract<AgentEntry, { type: "tool" }> => ({
   type: "tool",
   id,
   title: id,
@@ -24,6 +24,60 @@ const tool = (id: string, kind = "read", added = 0): AgentEntry => ({
 });
 
 describe("conversationRows", () => {
+  it("interleaves older file lists with the replies describing each command", () => {
+    const turnDiffs = ["Dockerfile.dev", "Dockerfile.prod", "compose.yml"].map((path) => ({
+      path,
+      added: 1,
+      removed: 1,
+    }));
+    const entries = [
+      { ...user("simplify"), turnDiffs },
+      tool("cat compose.yml Dockerfile.dev Dockerfile.prod", "execute"),
+      tool("update compose.yml && cat Dockerfile.prod", "execute"),
+      agent("Updated compose.yml. Next Dockerfile.dev."),
+      tool("cat > Dockerfile.dev", "execute"),
+      agent("Updated Dockerfile.dev."),
+      tool("sed Dockerfile.dev > Dockerfile.prod", "execute"),
+      agent("Updated Dockerfile.prod."),
+    ];
+    expect(conversationRows(entries, 0).map((row) => row.previews?.map((diff) => diff.path))).toEqual([
+      undefined,
+      ["compose.yml"],
+      undefined,
+      ["Dockerfile.dev"],
+      undefined,
+      ["Dockerfile.prod"],
+      undefined,
+    ]);
+  });
+
+  it("keeps each file after its original command as a grouped run grows", () => {
+    const diff = { path: "song.txt", added: 2, removed: 0, afterToolId: "write" };
+    const later = { ...diff, path: "notes.txt", afterToolId: "later" };
+    const prompt = { ...user("save"), turnDiffs: [later, diff] };
+    const entries = [
+      prompt,
+      tool("start"),
+      tool("write", "execute"),
+      tool("read"),
+      tool("later", "execute"),
+      agent("done"),
+    ];
+    const rows = conversationRows(entries, 0);
+    expect(rows.map((row) => row.index)).toEqual([0, 1, 3, 5]);
+    expect(rows[1]?.previews).toEqual([diff]);
+    expect(rows[2]?.previews).toEqual([later]);
+    expect(conversationRows(entries, 2, false)[0]?.previews).toEqual([diff]);
+    expect(conversationRows([...entries, user("next"), tool("write")], 0).at(-1)?.previews).toBeUndefined();
+  });
+
+  it("keeps edit previews visible between grouped tool runs", () => {
+    const edit = tool("e", "edit", 1);
+    edit.diffs[0]!.preview = { patch: "@@ -0,0 +1 @@\n+first\n", numbered: true, truncated: false };
+    const rows = conversationRows([tool("a"), tool("b"), edit, tool("c"), tool("d")], 0);
+    expect(rows.map((r) => r.kind)).toEqual(["process", "entry", "process"]);
+  });
+
   it("groups consecutive reasoning, exploration, edits and commands into one run", () => {
     const entries: AgentEntry[] = [
       user("a"),
@@ -42,6 +96,23 @@ describe("conversationRows", () => {
     expect([work.edited, work.run, work.read, work.search]).toEqual([1, 2, 1, 1]);
   });
 
+  it("groups plan updates together with adjacent reasoning and tool calls", () => {
+    const entries: AgentEntry[] = [
+      user("a"),
+      tool("r1", "read"),
+      { type: "plan", items: [{ content: "Inspect", status: "in_progress" }] },
+      tool("cmd1", "execute"),
+      agent("done"),
+    ];
+    const rows = conversationRows(entries, 0);
+    expect(rows.map((row) => row.kind)).toEqual(["entry", "process", "entry"]);
+    expect(rows[1]!.kind === "process" ? rows[1]!.entries.map((e) => e.entry.type) : []).toEqual([
+      "tool",
+      "plan",
+      "tool",
+    ]);
+  });
+
   it("keeps direct composer shell commands separate from grouped runs", () => {
     const entries: AgentEntry[] = [
       user("a"),
@@ -55,6 +126,18 @@ describe("conversationRows", () => {
     expect(rows.map((row) => row.kind)).toEqual(["entry", "entry", "entry", "process", "entry"]);
     expect(rows[3]!.kind === "process" ? rows[3]!.entries.map((e) => e.index) : []).toEqual([3, 4]);
   });
+});
+
+it("refreshes simultaneous appends in a folded run and a reply without replacing other rows", () => {
+  const entries = [user("ask"), tool("a"), tool("b"), agent("initial")];
+  const rows = conversationRows(entries, 0);
+  entries[1] = { ...tool("a"), output: "first" };
+  entries[2] = { ...tool("b"), output: "second" };
+  entries[3] = agent("initial reply");
+  const updated = rows.map((row) => streamedRow(row, entries));
+  expect(updated[0]).toBe(rows[0]);
+  expect(updated).toEqual(conversationRows(entries, 0));
+  expect(streamedRow(updated[1]!, entries)).toBe(updated[1]);
 });
 
 describe("sameRow", () => {

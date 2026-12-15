@@ -13,7 +13,16 @@ import { EMPTY_ORGANIZE, groupMembers, sectionOfTask, statusGroups } from "./org
 import { SessionComposer } from "./session/SessionComposer";
 import { WorkingRow } from "./session/WorkingRow";
 import { Entry } from "./session/messages";
-import { connect, disconnect, markVisible, resetRecoveryState, trackNetworkOnline, useAgents } from "./store";
+import {
+  connect,
+  composerDraft,
+  updateComposer,
+  disconnect,
+  markVisible,
+  resetRecoveryState,
+  trackNetworkOnline,
+  useAgents,
+} from "./store";
 
 const backend = vi.hoisted(() => ({
   active: null as EditorInput | null,
@@ -141,6 +150,27 @@ afterEach(() => {
   resetRecoveryState();
   disableRemote();
   vi.restoreAllMocks();
+});
+
+it("refreshes the open conversation in place and ignores the old subscription", async () => {
+  backend.tasks = [makeTask("current")];
+  await connect();
+  const previous = backend.channel!;
+  updateComposer("current", { text: "unsent" });
+  const positions = useAgents.getState().scrollPositions;
+  useAgents.setState({ docked: "current" });
+  backend.entries = [{ type: "user", text: "during outage", attachments: [] }];
+  backend.tasks = [makeTask("current", { title: "fresh" })];
+  await connect(new AbortController().signal);
+  await vi.waitFor(() => expect(useAgents.getState().entries.get("current")).toEqual(backend.entries));
+  previous.onmessage({ type: "task", task: makeTask("current", { title: "stale" }) });
+  expect(useAgents.getState().tasks.get("current")?.title).toBe("fresh");
+  backend.channel!.onmessage({ type: "task", task: makeTask("current", { title: "live" }) });
+  expect(useAgents.getState().tasks.get("current")?.title).toBe("live");
+  expect(useAgents.getState().docked).toBe("current");
+  expect(useAgents.getState().scrollPositions).toBe(positions);
+  expect(composerDraft("current").text).toBe("unsent");
+  expect(backend.resumeTask).not.toHaveBeenCalled();
 });
 
 describe("interrupted task grouping and organization", () => {
@@ -458,6 +488,7 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     };
     render(
       <Entry
+        index={0}
         task={t}
         entry={recoveryEntry}
         turn={1}

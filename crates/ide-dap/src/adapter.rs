@@ -438,9 +438,9 @@ pub async fn prepare_debugpy(spec: &mut AdapterSpec) -> IdeResult<()> {
         return Ok(()); // Reported as a missing adapter when it is started.
     };
     spec.command = python.to_string_lossy().into_owned();
-    let mut probe = Command::new(&python);
+    let mut probe = std::process::Command::new(&python);
     probe.current_dir(&spec.cwd);
-    ide_core::process::prepare(probe.as_std_mut());
+    let mut probe = Command::from(ide_core::process::prepare_tool_async(probe, None).await?);
     let probe = probe
         .args(["-c", "import debugpy.adapter"])
         .stdin(Stdio::null())
@@ -562,11 +562,10 @@ pub(crate) async fn probe_gdb_version(binary: &Path, cwd: &Path, env: &[(String,
     if let Some(path) = adapter_path(env, cwd) {
         probe.env("PATH", path);
     }
-    probe.current_dir(cwd);
+    probe.current_dir(cwd).envs(env.iter().cloned());
     ide_core::process::prepare(probe.as_std_mut());
     let probe = probe
         .arg("--version")
-        .envs(env.iter().cloned())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -747,6 +746,25 @@ impl AdapterLauncher for ProcessLauncher {
                         .ok_or_else(|| missing(&spec))?
                 }
             };
+            #[cfg(windows)]
+            let binary = if spec.pinned.is_none() {
+                let mut cmd = std::process::Command::new(&binary);
+                if let Some(path) = adapter_path(&spec.env, &spec.cwd) {
+                    cmd.env("PATH", path);
+                }
+                cmd.current_dir(&spec.cwd).envs(spec.env.iter().cloned());
+                let resolved = tokio::task::spawn_blocking(move || ide_core::process::resolve_mise_shim(&cmd, None))
+                    .await
+                    .map_err(|e| IdeError::internal(e.to_string()))?;
+                if let Some((program, expanded)) = resolved {
+                    spec.env.extend(expanded);
+                    program.prepend_to(&mut spec.args)
+                } else {
+                    binary
+                }
+            } else {
+                binary
+            };
             #[cfg(target_os = "macos")]
             if spec.shared && spec.transport == Transport::Stdio && spec.connect.is_none() && spec.args.is_empty() {
                 match crate::lldb_server::connect(&spec, &binary).await {
@@ -823,14 +841,13 @@ async fn spawn_adapter(
         cmd.env("PATH", path);
     }
     // The working directory first: it picks the project's environment.
-    cmd.current_dir(&spec.cwd);
+    cmd.current_dir(&spec.cwd).envs(spec.env.iter().map(|(k, v)| (k, v)));
     ide_core::process::prepare(cmd.as_std_mut());
     // Every adapter leads its own process group: the program an adapter launches itself
     // (java-debug's JVM) joins the group, so a forced stop reaches the whole tree with
     // one `kill(-pgid)`. On Windows the same coverage comes from the session's job object.
     ide_core::process::own_group(cmd.as_std_mut());
     cmd.args(args)
-        .envs(spec.env.iter().map(|(k, v)| (k, v)))
         .stdin(if port.is_some() { Stdio::null() } else { Stdio::piped() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

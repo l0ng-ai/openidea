@@ -34,7 +34,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  for (const model of manager.byPath.values()) {
+  for (const model of manager.byId.values()) {
     model.setMeta({ dirty: false });
     _emitEditorEvent({ type: "docSaved", path: model.path, doc: model.doc });
     for (const slot of model.slots) slot.dispose();

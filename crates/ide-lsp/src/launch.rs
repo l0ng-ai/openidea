@@ -103,11 +103,35 @@ impl Launcher for ProcessLauncher {
             // A plugin's server: the approved program, unchanged since.
             Some(pin) => Some(pin.verify().map_err(LaunchError::Failed)?.to_path_buf()),
             None => ide_core::tool_path::find_command(&config.command, &search, root)
-                .and_then(|b| resolve_rustup_proxy(&config.command, b, root))
-                .and_then(|b| reject_dead_shim(b, &search, root)),
+                .and_then(|b| resolve_rustup_proxy(&config.command, b, root)),
         };
         let mut env: Vec<(String, String)> = vec![("PATH".into(), search.to_string_lossy().into_owned())];
-        env.extend(config.env.iter().filter(|(k, _)| *k != "PATH").map(|(k, v)| (k.clone(), v.clone())));
+        env.extend(config.env.iter().filter(|(k, _)| !is_path_var(k)).map(|(k, v)| (k.clone(), v.clone())));
+        #[cfg(windows)]
+        let mut config = std::borrow::Cow::Borrowed(config);
+        let binary = if config.pinned.is_none() {
+            binary.and_then(|binary| {
+                #[cfg(windows)]
+                if let Some(program) = ide_core::process::resolve_mise_program(&binary, root, &mut env, Some(cancel)) {
+                    return Some(program.prepend_to(&mut config.to_mut().args));
+                }
+                if cancel.is_cancelled() {
+                    return None;
+                }
+                match reject_dead_shim(binary, &search, root) {
+                    // mise can delegate to rustup, which tries the same shim again.
+                    None if config.command == "rust-analyzer" => installed_rustup_tool(&config.command),
+                    other => other,
+                }
+            })
+        } else {
+            binary
+        };
+        if cancel.is_cancelled() {
+            return Err(LaunchError::Failed("language server launch cancelled".into()));
+        }
+        #[cfg(windows)]
+        let config = config.as_ref();
         if let Some(addr) = &config.connect {
             return crate::tcp::connect_or_start(
                 config,
@@ -145,15 +169,31 @@ fn required_env_set(config: &LanguageServerConfig, root: &Path) -> bool {
     })
 }
 
+fn is_path_var(key: &str) -> bool {
+    if cfg!(windows) { key.eq_ignore_ascii_case("PATH") } else { key == "PATH" }
+}
+
 /// A configured `PATH` (e.g. a selected toolchain prepended) also resolves the binary; else
 /// the project's (a Nix devshell's language servers), then the IDE's.
 pub(crate) fn server_search_path(config: &LanguageServerConfig, root: &Path) -> OsString {
-    config.env.get("PATH").map(OsString::from).unwrap_or_else(|| search_path_in(root))
+    config
+        .env
+        .get("PATH")
+        .or_else(|| config.env.iter().find(|(key, _)| is_path_var(key)).map(|(_, value)| value))
+        .map(OsString::from)
+        .unwrap_or_else(|| search_path_in(root))
 }
 
 /// What a version manager's shim says when the active version has no such tool.
-const DEAD_SHIM_MESSAGES: &[&str] =
-    &["no version is set for", "no preset version", "command not found", "exists in these", "is not installed"];
+const DEAD_SHIM_MESSAGES: &[&str] = &[
+    "no version is set for",
+    "no preset version",
+    "command not found",
+    "exists in these",
+    "is not installed",
+    "shim fallback recursion detected",
+    "infinite recursion detected",
+];
 
 /// `~/.local/share/mise/shims/ruby-lsp` exists for every version of the runtime that ever
 /// had the tool, but exits with an error when the version active in `root` lacks it. A
@@ -220,19 +260,16 @@ fn resolve_rustup_proxy(command: &str, binary: PathBuf, root: &Path) -> Option<P
     if proxy_works(&binary, root) {
         return Some(binary);
     }
+    installed_rustup_tool(command)
+}
+
+fn installed_rustup_tool(command: &str) -> Option<PathBuf> {
     let mut candidates = rustup_home().map(|h| toolchain_binaries(&h.join("toolchains"), command)).unwrap_or_default();
     // Prefer stable-looking toolchains, then the most recently installed.
     candidates.sort_by_key(|(mtime, p)| (!p.to_string_lossy().contains("nightly"), *mtime));
-    match candidates.pop() {
-        Some((_, path)) => {
-            tracing::info!("using {} instead of the rustup proxy", path.display());
-            Some(path)
-        }
-        None => {
-            tracing::info!("{} is a rustup proxy without the component", binary.display());
-            None
-        }
-    }
+    let (_, path) = candidates.pop()?;
+    tracing::info!("using {} instead of the unavailable {command} proxy", path.display());
+    Some(path)
 }
 
 /// Whether the proxy runs for the toolchain active in `root`. A probe that hangs or can't
@@ -338,7 +375,12 @@ mod tests {
         let search = OsString::from("/usr/bin:/bin");
         let dead = script("ruby-lsp", "echo 'mise ERROR No version is set for shim: ruby-lsp' >&2; exit 1");
         assert_eq!(reject_dead_shim(dead, &search, tmp.path()), None);
-        let works = script("good", "echo 1.0");
+        let recursive =
+            script("rust-analyzer", "echo 'mise ERROR shim fallback recursion detected for rust-analyzer' >&2; exit 1");
+        assert_eq!(reject_dead_shim(recursive, &search, tmp.path()), None);
+        let recursive = script("rust-analyzer", "echo 'error: infinite recursion detected' >&2; exit 1");
+        assert_eq!(reject_dead_shim(recursive, &search, tmp.path()), None);
+        let works = script("rust-analyzer", "echo 1.0");
         assert_eq!(reject_dead_shim(works.clone(), &search, tmp.path()), Some(works));
         // A tool with no `--version` that fails for its own reasons still starts.
         let odd = script("odd", "echo 'usage: odd' >&2; exit 2");

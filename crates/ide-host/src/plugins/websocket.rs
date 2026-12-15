@@ -309,6 +309,17 @@ fn protected_header(name: &str) -> bool {
         || name.get(.."sec-websocket-".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("sec-websocket-"))
 }
 
+fn enqueue_incoming(id: ConnectionId, connection: &Arc<Connection>, inner: &Weak<Inner>, payload: Vec<u8>) -> bool {
+    let pushed = connection.incoming.push(payload);
+    if matches!(pushed, Push::Wake | Push::OverflowWake)
+        && let Some(inner) = inner.upgrade()
+        && let Some(sink) = &inner.sink
+    {
+        sink.emit(None, PluginEvent::WebsocketReady { plugin_id: connection.plugin.clone(), connection: id });
+    }
+    !matches!(pushed, Push::OverflowWake | Push::OverflowQueued | Push::Closed)
+}
+
 async fn run_socket<S>(
     id: ConnectionId,
     socket: tokio_tungstenite::WebSocketStream<S>,
@@ -351,14 +362,10 @@ async fn run_socket<S>(
             }
             message = reader.next() => match message {
                 Some(Ok(Message::Binary(bytes))) => {
-                    let pushed = connection.incoming.push(bytes.to_vec());
-                    if matches!(pushed, Push::Wake | Push::OverflowWake)
-                        && let Some(inner) = inner.upgrade()
-                        && let Some(sink) = &inner.sink
-                    {
-                        sink.emit(None, PluginEvent::WebsocketReady { plugin_id: connection.plugin.clone(), connection: id });
-                    }
-                    if matches!(pushed, Push::OverflowWake | Push::OverflowQueued | Push::Closed) { break; }
+                    if !enqueue_incoming(id, &connection, &inner, bytes.to_vec()) { break; }
+                }
+                Some(Ok(Message::Text(text))) => {
+                    if !enqueue_incoming(id, &connection, &inner, text.as_bytes().to_vec()) { break; }
                 }
                 Some(Ok(Message::Ping(bytes))) => if writer.send(Message::Pong(bytes)).await.is_err() { break; },
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
@@ -548,6 +555,52 @@ mod tests {
             WebSocketBatch { messages: vec![vec![1, 2, 3]], closed: true }
         );
         assert!(hub.drain("plugin", connection, 1).is_err());
+    }
+
+    #[tokio::test]
+    async fn inbound_text_messages_can_be_drained_and_emit_ready() {
+        struct RecordingSink(Mutex<Vec<PluginEvent>>);
+        impl PluginEventSink for RecordingSink {
+            fn emit(&self, _client: Option<&str>, event: PluginEvent) {
+                self.0.lock().push(event);
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/socket", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.send(Message::Text(r#"{"type":"hello"}"#.into())).await.unwrap();
+            socket.send(Message::Text(r#"{"type":"message","text":"test 2"}"#.into())).await.unwrap();
+            socket.close(None).await.unwrap();
+        });
+        let sink = Arc::new(RecordingSink(Mutex::new(Vec::new())));
+        let hub = WebSocketHub::new(sink.clone());
+        let connection = hub.connect("plugin", "/project", &url, &[], "", Duration::from_secs(1)).await.unwrap();
+        server.await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let mut messages = Vec::new();
+        let mut closed = false;
+        while tokio::time::Instant::now() < deadline {
+            let batch = hub.drain("plugin", connection, 8).unwrap();
+            messages.extend(batch.messages);
+            if batch.closed {
+                closed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(closed, "expected WebSocket connection to close within timeout");
+        assert_eq!(messages, vec![br#"{"type":"hello"}"#.to_vec(), br#"{"type":"message","text":"test 2"}"#.to_vec()]);
+        let events = sink.0.lock();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                PluginEvent::WebsocketReady { plugin_id, connection: c } if plugin_id == "plugin" && *c == connection
+            )),
+            "expected WebsocketReady event, got: {events:?}"
+        );
     }
 
     #[test]

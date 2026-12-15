@@ -19,6 +19,8 @@ const translated = Object.fromEntries(
 );
 
 export const vscodeWindows: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...translated,
   "navigate.back": ["Alt+Left", "Button4"],
   "navigate.forward": ["Alt+Right", "Button5"],
@@ -79,6 +81,7 @@ export const vscodeWindows: Record<string, string[]> = {
   "image.copyImage": [],
   "image.showColorPicker": [],
   "markdown.editorOnly": [],
+  "markdown.livePreview": [],
   "markdown.editorAndPreview": ["Ctrl+K V"],
   "markdown.previewOnly": ["Ctrl+Shift+V"],
   // Agents (VS Code's chat: Ctrl+Shift+I)
