@@ -82,7 +82,8 @@ describe("sbt reload", () => {
       await executeAction("sbt.reload");
     });
     expect(useSyncLog.getState().logs.sbt).toEqual({
-      lines: ["sbt openideaReport", "[info] loading project definition"],
+      lines: [{ text: "sbt openideaReport" }, { text: "[info] loading project definition" }],
+      dropped: 0,
       running: false,
       failed: false,
     });
@@ -97,7 +98,10 @@ describe("sbt reload", () => {
     await act(async () => {
       await executeAction("sbt.reload");
     });
-    expect(useSyncLog.getState().logs.sbt).toMatchObject({ lines: ["[error] Not a valid command"], failed: true });
+    expect(useSyncLog.getState().logs.sbt).toMatchObject({
+      lines: [{ text: "[error] Not a valid command" }, { text: "sbt failed" }],
+      failed: true,
+    });
     expect(useSyncLog.getState().open.sbt).toBe(true);
   });
 

@@ -938,6 +938,8 @@ export async function syncTool(
     ended = true;
     if (!isCancelled(e)) {
       failed = true;
+      if (useBuild.getState().syncing[tool]?.request === request)
+        appendSyncLog(tool, e instanceof Error ? e.message : String(e));
       notifications().notify({
         group: "run",
         level: "error",
@@ -1016,6 +1018,7 @@ export async function syncSbt(): Promise<void> {
     notifications().expire?.("build-sync-sbt");
   } catch (e) {
     failed = !isCancelled(e);
+    if (failed && sbtSyncRequest === request) appendSyncLog("sbt", e instanceof Error ? e.message : String(e));
     if (!isCancelled(e))
       notifications().notify({
         group: "run",

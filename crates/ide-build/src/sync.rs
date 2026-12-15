@@ -745,6 +745,7 @@ pub fn sync_gradle_model(
             Err(_) if cancel.is_cancelled() => Err(IdeError::cancelled()),
             Err(error) if error.kind == ide_core::error::ErrorKind::Unavailable => {
                 unavailable.set(true);
+                progress(SyncProgress::line(&error.message));
                 Ok(Output { success: false, text: error.message, truncated: false })
             }
             Err(error) => Err(error),
@@ -851,7 +852,9 @@ pub fn sync_sbt(
     progress(SyncProgress::step(format!("Reading sbt projects{scope}"), None));
     progress(SyncProgress::line(command_line(&build.command, &args)));
     let out = match run(&build.command, &args, &build_root, &options.env, cancel, |line| {
-        progress(SyncProgress::line(line))
+        if !crate::sbt::is_report_line(line) {
+            progress(SyncProgress::line(line));
+        }
     }) {
         Ok(out) => out,
         Err(_) if cancel.is_cancelled() => return Err(IdeError::cancelled()),
@@ -922,6 +925,16 @@ FAILURE: Build failed with an exception.\n* What went wrong:\n> Could not resolv
             error_summary(&Output { success: false, text: kept, truncated: false }),
             "FAILURE: Build failed with an exception.\n* What went wrong:\n> Could not resolve com.example:lib:1.0."
         );
+    }
+
+    #[test]
+    fn gradle_lifecycle_output_keeps_the_model_and_tasks() {
+        let quiet = "@openidea-model\t{\"path\":\":app\",\"dir\":\"/p/app\"}\nBuild tasks\n-----------\napp:assemble - Assembles app\n\n";
+        let output = format!("> Configure project :app\n> Task :tasks\n{quiet}BUILD SUCCESSFUL in 1s\n");
+        let kept = without_gradle_progress(&output);
+        assert_eq!(parse_reported_projects(&kept)[0].path, ":app");
+        assert_eq!(gradle::parse_tasks(&kept)[0].1.name, "assemble");
+        assert_eq!(gradle::parse_tasks(&kept), gradle::parse_tasks(quiet));
     }
 
     #[test]
@@ -1236,10 +1249,9 @@ printf '@openidea-model\t%s\n' '{app}'
         assert!(cached.tasks.iter().any(|(project, task)| project == ":app" && task.name == "assembleDemo"));
     }
 
-    /// A build without Isolated Projects is synced with the command line and script it had before #8261.
     #[cfg(unix)]
     #[test]
-    fn gradle_sync_without_isolated_projects_keeps_its_command_line() {
+    fn gradle_sync_without_isolated_projects_uses_plain_lifecycle_output() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -1257,7 +1269,6 @@ printf '@openidea-model\t%s\n' '{app}'
         let script = gradle::cache_dir(&cache, "").join("openidea-model.gradle").to_string_lossy().into_owned();
         let expected = [
             "--console=plain",
-            "-q",
             "-Dorg.gradle.configuration-cache=false",
             "--init-script",
             script.as_str(),
@@ -2385,7 +2396,11 @@ printf '@openidea-model\t%s\n' '{app}'
             "testTasks": ["MyIT/testOnly", "Test/testOnly"],
         });
         let launcher = root.join("sbt");
-        std::fs::write(&launcher, format!("#!/bin/sh\nprintf '@openidea-model\\t{report}\\n'\n")).unwrap();
+        std::fs::write(
+            &launcher,
+            format!("#!/bin/sh\nprintf '[info] importing\\n@openidea-model\\t{report}\\n@openidea-deps\\t{{}}\\n'\n"),
+        )
+        .unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cache = root.join("cache");
         let model =
@@ -2396,7 +2411,14 @@ printf '@openidea-model\t%s\n' '{app}'
         // Before the first sync, no project knows its test tasks.
         assert_eq!(core(&model()).test_tasks, None);
         let build = crate::sbt::load(&root).remove(0);
-        sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        let output = std::cell::RefCell::new(Vec::new());
+        sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|p| {
+            output.borrow_mut().extend(p.line);
+        })
+        .unwrap();
+        let lines = output.into_inner();
+        assert!(lines[0].ends_with("openideaReport"));
+        assert_eq!(&lines[1..], &["[info] importing"]);
         let task = |path: &str, folders: &[&str]| crate::sbt::SbtTestTask {
             path: path.into(),
             source_folders: folders.iter().map(|f| (*f).into()).collect(),

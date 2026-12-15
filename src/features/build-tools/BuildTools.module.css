@@ -58,18 +58,6 @@
 .syncLog > .banner {
   border-bottom: none;
 }
-.syncLogText {
-  flex: 1;
-  min-height: 0;
-  margin: 0;
-  padding: 4px 10px;
-  overflow: auto;
-  font-family: var(--font-mono);
-  font-size: var(--fs-small);
-  color: var(--fg-secondary);
-  white-space: pre;
-  user-select: text;
-}
 .body {
   flex: 1;
   min-height: 0;
