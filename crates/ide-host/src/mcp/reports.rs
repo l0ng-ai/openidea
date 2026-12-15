@@ -21,6 +21,9 @@ pub struct FocusedEditor {
     /// Zero-based lines and UTF-16 columns, end exclusive.
     pub selection: Range,
     pub selected_text: String,
+    /// Only get_current_file treats the last text tab as current while an agent tab is active.
+    #[serde(default)]
+    pub agent_fallback: bool,
 }
 
 #[derive(Default)]
@@ -37,7 +40,7 @@ struct State {
 #[derive(Default)]
 struct Window {
     editors: Vec<PathBuf>,
-    focused: Option<FocusedEditor>,
+    current: Option<FocusedEditor>,
     problems: BTreeMap<PathBuf, Vec<Diagnostic>>,
 }
 impl Reports {
@@ -46,7 +49,7 @@ impl Reports {
     }
     pub fn set_focused_editor(&self, window: &str, editor: Option<FocusedEditor>, focused: bool) {
         let mut state = self.0.write();
-        state.windows.entry(window.into()).or_default().focused = editor;
+        state.windows.entry(window.into()).or_default().current = editor;
         if focused {
             state.focused = Some(window.into());
             state.focus_order.retain(|w| w != window);
@@ -116,7 +119,10 @@ impl Reports {
         paths
     }
     pub(crate) fn focused(&self, window: &str) -> Option<FocusedEditor> {
-        self.0.read().windows.get(window).and_then(|w| w.focused.clone())
+        self.current(window).filter(|e| !e.agent_fallback)
+    }
+    pub(super) fn current(&self, window: &str) -> Option<FocusedEditor> {
+        self.0.read().windows.get(window).and_then(|w| w.current.clone())
     }
     pub(crate) fn problems(&self, windows: &[String]) -> Vec<FileProblems> {
         let state = self.0.read();

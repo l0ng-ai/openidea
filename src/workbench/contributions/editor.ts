@@ -1,3 +1,4 @@
+import type { EditorState } from "@codemirror/state";
 import { createContext, useContext, useEffect, useRef, type ComponentType, type ReactNode } from "react";
 import { PaneShownProvider, usePaneShown } from "@/ui/paneShown";
 import type { Location, SymbolKind } from "@/bindings";
@@ -509,6 +510,8 @@ export interface EditorService {
   openUntitled?(options?: OpenOptions): Promise<void>;
   /** Path of the focused text editor, if any. */
   activePath(): string | null;
+  /** Most recently active text tab in this window, while still open. */
+  lastTextEditor?(): { path: string; state: EditorState } | null;
   /** Doc id + cursor of the focused text editor. */
   activeCursor(): { doc: number; path: string; line: number; col: number; offset: number } | null;
   /** Save all dirty documents; rejects with the failures once every save was tried. */
