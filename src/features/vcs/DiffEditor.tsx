@@ -65,7 +65,8 @@ import { registerSoftWrapSurface } from "@/workbench/softWrap";
 import {
   editorService,
   notifications,
-  useEditorTabViewTitle,
+  registerEditorTabViewTitle,
+  useEditorTabId,
   usePaneShown,
   type EditorInput,
 } from "@/workbench/contributions";
@@ -581,7 +582,12 @@ function TwoPaneDiff({
     [input_, swapped],
   );
   const { path, left, right } = data;
-  useEditorTabViewTitle(tabInput, swappedFor === input_ && !input_.title ? diffTitle(data) : undefined);
+  const tabId = useEditorTabId();
+  const swappedTitle = swappedFor === input_ && !input_.title ? diffTitle(data) : undefined;
+  useLayoutEffect(() => {
+    if (tabId && tabInput && swappedTitle !== undefined)
+      return registerEditorTabViewTitle(tabId, tabInput, swappedTitle);
+  }, [tabId, tabInput, swappedTitle]);
   const gitlink = hasGitlink(data);
   const modeLeft = gitModes?.[swapped ? 1 : 0];
   const modeRight = gitModes?.[swapped ? 0 : 1];

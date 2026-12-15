@@ -1,11 +1,6 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import {
-  EditorTabIdProvider,
-  notifyTabTitlesChanged,
-  registerEditorKind,
-  useEditorTabViewTitle,
-} from "@/workbench/contributions";
+import { notifyTabTitlesChanged, registerEditorKind, registerEditorTabViewTitle } from "@/workbench/contributions";
 import { useTabs } from "../controller";
 import { splitPane, type Tab } from "../model/tabs";
 import { EditorAreaView } from "./EditorArea";
@@ -85,22 +80,20 @@ describe("editor tab titles", () => {
     expect(screen.getAllByLabelText("Modified")).toEqual(modified);
   });
 
-  it("limits a view title to its tab and restores the kind title on unmount", () => {
+  it("limits a view title to its tab and restores the kind title on disposal", () => {
     show();
     act(() => useTabs.setState(splitPane(useTabs.getState(), "p1", "row").state));
     render(<EditorAreaView />);
-    function View() {
-      useEditorTabViewTitle(tab.input, "Reversed");
-      return null;
-    }
-    const view = render(
-      <EditorTabIdProvider value={tab.id}>
-        <View />
-      </EditorTabIdProvider>,
-    );
+    let dispose: () => void;
+    act(() => {
+      dispose = registerEditorTabViewTitle(tab.id, tab.input, "Reversed");
+    });
     const labels = () => screen.getAllByRole("tab").map((el) => el.textContent);
-    expect(labels()).toEqual(["Reversed", "Alpha"]);
-    view.unmount();
+    try {
+      expect(labels()).toEqual(["Reversed", "Alpha"]);
+    } finally {
+      act(() => dispose());
+    }
     expect(labels()).toEqual(["Alpha", "Alpha"]);
   });
 

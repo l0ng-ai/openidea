@@ -1,13 +1,5 @@
 import type { EditorState } from "@codemirror/state";
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  type ComponentType,
-  type ReactNode,
-} from "react";
+import { createContext, useContext, useEffect, useRef, type ComponentType, type ReactNode } from "react";
 import { PaneShownProvider, usePaneShown } from "@/ui/paneShown";
 import type { Location, SymbolKind } from "@/bindings";
 import type { DragData } from "@/ui/pointerDrag";
@@ -185,19 +177,15 @@ export function editorTabViewTitle(tabId: string, input: EditorInput): string | 
 }
 
 /** Override this tab's label while its current view supplies a title. */
-export function useEditorTabViewTitle(input: EditorInput | undefined, title: string | undefined) {
-  const tabId = useEditorTabId();
-  useLayoutEffect(() => {
-    if (!tabId || !input || title === undefined) return;
-    const entry = { input, title };
-    viewTitles.set(tabId, entry);
+export function registerEditorTabViewTitle(tabId: string, input: EditorInput, title: string) {
+  const entry = { input, title };
+  viewTitles.set(tabId, entry);
+  notifyTabTitlesChanged();
+  return () => {
+    if (viewTitles.get(tabId) !== entry) return;
+    viewTitles.delete(tabId);
     notifyTabTitlesChanged();
-    return () => {
-      if (viewTitles.get(tabId) !== entry) return;
-      viewTitles.delete(tabId);
-      notifyTabTitlesChanged();
-    };
-  }, [tabId, input, title]);
+  };
 }
 
 // ---------------------------------------------------------------------------
