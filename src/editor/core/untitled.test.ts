@@ -123,10 +123,26 @@ describe("untitled editor input", () => {
     slot.mount(host);
     ctrl!.onMounted(slot);
     slot.unmount();
-    expect(contextEditor()?.ctx.path).toBe("untitled:Untitled-1");
+    expect(contextEditor()?.path).toBe("untitled:Untitled-1");
     vi.mocked(save).mockResolvedValue("/p/new/dir/hello.rs");
     await model.save("explicit");
-    expect(contextEditor()?.ctx.path).toBe("/p/new/dir/hello.rs");
+    expect(contextEditor()?.path).toBe("/p/new/dir/hello.rs");
+    host.remove();
+  });
+
+  it("gives the last text editor the saved path after its view was remounted", async () => {
+    await ctrl!.openUntitled({ focus: false });
+    const model = await editActive("draft");
+    const slot = ctrl!.slotFor(activeTab().id)!;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    slot.mount(host);
+    ctrl!.onMounted(slot);
+    slot.unmount();
+    slot.mount(host);
+    vi.mocked(save).mockResolvedValue("/p/new/dir/hello.rs");
+    await model.save("explicit");
+    expect(contextEditor()?.path).toBe("/p/new/dir/hello.rs");
     host.remove();
   });
 

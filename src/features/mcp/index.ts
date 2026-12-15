@@ -4,7 +4,7 @@ import { commands, call, onIdeEvent, ideEventsReady } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 
-import { registerOverlay, registerStatusItem } from "@/workbench/contributions";
+import { editorService, registerOverlay, registerStatusItem } from "@/workbench/contributions";
 import { BackgroundStatus } from "./BackgroundStatus";
 import { McpConfirmHost } from "./ConfirmDialog";
 import { denyAll, dropConfirm, handleMcpRequest } from "./requests";
@@ -49,15 +49,15 @@ export function activate(): () => void {
     // The last text editor, so an open chat tab doesn't hide the file; `visible` tells which case it is.
     const editor = contextEditor();
     const focused = document.hasFocus();
-    const selection = editor?.view.state.selection.main;
-    const doc = editor?.view.state.doc;
+    const selection = editor?.state.selection.main;
+    const doc = editor?.state.doc;
     const start = doc && selection ? doc.lineAt(selection.from) : null;
     const end = doc && selection ? doc.lineAt(selection.to) : null;
     const current =
       editor && selection && start && end
         ? {
-            path: editor.ctx.path,
-            visible: useEditorRegistry.getState().editors.has(editor),
+            path: editor.path,
+            visible: editor.visible,
             selection: {
               start: { line: start.number - 1, col: selection.from - start.from },
               end: { line: end.number - 1, col: selection.to - end.from },
@@ -90,6 +90,8 @@ export function activate(): () => void {
     timer = setTimeout(report, 300);
   };
   schedule();
+  // A background tab that never had an editor closes without any registry or editor event.
+  const offTabs = editorService().onOpenTabsChange?.(schedule);
   const offRegistry = useEditorRegistry.subscribe(schedule);
   const offEvents = onEditorEvent(schedule);
   const offProject = useProject.subscribe((s, prev) => {
@@ -121,6 +123,7 @@ export function activate(): () => void {
     offRequests();
     offClosed();
     window.removeEventListener("beforeunload", unload);
+    offTabs?.();
     offRegistry();
     offEvents();
     offRemote();

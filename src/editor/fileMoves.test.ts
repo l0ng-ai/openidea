@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from "vitest";
+import { contextEditor } from "@/editor/api";
 import { onIdeEvent } from "@/platform/ipc";
 import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { createMemoryBackend } from "./core/backend";
@@ -56,4 +57,17 @@ it("a renamed background file leaves the active editor in place", async () => {
 
   expect(tabPaths().sort()).toEqual(["/p/B.java", "/p/Renamed.java"]);
   expect(controller.activePath()).toBe("/p/B.java");
+});
+
+it("keeps the selection the agent sees when its file is renamed under an agent tab", async () => {
+  const { controller, backend } = setup({ "/p/a.ts": "abc\ndef" });
+  await controller.openFile("/p/a.ts", { selection: { line: 0, col: 1, endLine: 1, endCol: 2 } });
+  await controller.openInput({ kind: "agent-session", key: "first" });
+  expect(contextEditor()?.path).toBe("/p/a.ts");
+  backend.files.set("/p/b.ts", backend.files.get("/p/a.ts")!);
+  backend.files.delete("/p/a.ts");
+  await editorsFollowAppliedMoves([{ from: "/p/a.ts", to: "/p/b.ts" }]);
+  await controller.openInput({ kind: "agent-session", key: "second" });
+  expect(contextEditor()?.path).toBe("/p/b.ts");
+  expect(contextEditor()?.state.selection.main).toMatchObject({ from: 1, to: 6 });
 });

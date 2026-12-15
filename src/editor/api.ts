@@ -172,10 +172,11 @@ interface EditorRegistry {
   /** Focused text editor, or the last focused one when focus is elsewhere. */
   active: TextEditorHandle | null;
   /**
-   * The text editor that was last active, kept while a non-text tab (an agent chat) is the
-   * active one. Its view may be detached; read only its path and state.
+   * Tab of the text editor that was last active, kept while a non-text tab (an agent chat)
+   * is the active one. Only the id: the tab's view may be detached or destroyed, so its
+   * path and state are read from the slot (`contextEditor()`).
    */
-  lastText: TextEditorHandle | null;
+  lastTextTab: string | null;
   /** All live text editors (one per visible editor pane). */
   editors: Set<TextEditorHandle>;
 }
@@ -183,7 +184,7 @@ interface EditorRegistry {
 export const useEditorRegistry = create<EditorRegistry>(() => ({
   contributions: new Map(),
   active: null,
-  lastText: null,
+  lastTextTab: null,
   editors: new Set(),
 }));
 
@@ -286,14 +287,26 @@ export function activeEditor(): TextEditorHandle | null {
   return useEditorRegistry.getState().active;
 }
 
+/** The text editor that gives the IDE context to an agent. */
+export interface ContextEditor {
+  path: string;
+  state: EditorState;
+  /** The file's tab is shown; false while another tab (an agent chat) is shown instead. */
+  visible: boolean;
+}
+
+let textTabProvider: (tabId: string) => ContextEditor | null = () => null;
+
 /**
  * The editor that gives the IDE context to an agent: the active text editor, else the
- * last one that was active, so a chat tab doesn't hide the open file.
+ * last one that was active, so a chat tab doesn't hide the open file. The state of the
+ * last one is read from its tab's slot, which stays current when the view is detached.
  * Editor actions keep using `activeEditor()`.
  */
-export function contextEditor(): TextEditorHandle | null {
-  const { active, lastText } = useEditorRegistry.getState();
-  return active ?? lastText;
+export function contextEditor(): ContextEditor | null {
+  const { active, lastTextTab } = useEditorRegistry.getState();
+  if (active) return { path: active.tabPath ?? active.ctx.path, state: active.view.state, visible: true };
+  return lastTextTab ? textTabProvider(lastTextTab) : null;
 }
 
 /** Editors currently showing `path` (split panes may show the same file). */
@@ -359,12 +372,17 @@ export function _setFocusedCellEditor(view: EditorView | null) {
 // --- called by editor/core only ---------------------------------------------
 
 export function _setActiveEditor(handle: TextEditorHandle | null) {
-  useEditorRegistry.setState(handle ? { active: handle, lastText: handle } : { active: null });
+  useEditorRegistry.setState({ active: handle });
 }
 
-/** Replaces the last text editor when its tab closes (`null`: no text tab is left). */
-export function _setLastTextEditor(handle: TextEditorHandle | null) {
-  useEditorRegistry.setState({ lastText: handle });
+/** Tab of the text editor that stays the agent's context while a chat tab is active (`null`: none left). */
+export function _setLastTextTab(tabId: string | null) {
+  if (useEditorRegistry.getState().lastTextTab !== tabId) useEditorRegistry.setState({ lastTextTab: tabId });
+}
+
+/** @internal editor/core only. */
+export function _provideTextTabContext(provider: (tabId: string) => ContextEditor | null) {
+  textTabProvider = provider;
 }
 
 export function _addEditor(handle: TextEditorHandle) {

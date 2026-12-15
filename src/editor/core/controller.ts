@@ -16,7 +16,8 @@ import {
   _provideNavigationHistory,
   _provideOpenEditorPaths,
   _setActiveEditor,
-  _setLastTextEditor,
+  _provideTextTabContext,
+  _setLastTextTab,
   focusedCellEditor,
   useEditorRegistry,
   isLibraryPath,
@@ -24,7 +25,6 @@ import {
   shownLine,
   type DocumentAttachmentOptions,
   type NavigationLocation,
-  type TextEditorHandle,
 } from "@/editor/api";
 import {
   clearProjectViewLead,
@@ -404,6 +404,14 @@ export class EditorController implements SlotHost {
     this.disposers.push(provideProjectDraftFlush(() => this.flushUntitledDrafts()));
     _provideNavigationHistory(() => this.nav.snapshot());
     _provideOpenEditorPaths(() => openFilePaths(useTabs.getState()));
+    _provideTextTabContext((tabId) => {
+      const slot = this.slots.get(tabId);
+      if (!slot) return null;
+      // A tab opened under another spelling of a linked file shows that spelling: the open-files list has it too.
+      const tabPath = this.locateTab(tabId)?.tab.input.path;
+      const path = tabPath && tabPath !== slot.model.path && slot.model.paths.has(tabPath) ? tabPath : slot.model.path;
+      return { path, state: slot.currentState(), visible: !!slot.handle };
+    });
     let prevTabs = useTabs.getState();
     this.disposers.push(
       useTabs.subscribe((s, previous) => {
@@ -622,7 +630,7 @@ export class EditorController implements SlotHost {
     clearBreadcrumbOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
-    _setLastTextEditor(null);
+    _setLastTextTab(null);
     useTabs.setState(initialTabsState(), true);
     useStandaloneEditor.setState({ title: null });
     void this.releaseDocuments(documents.values()).catch((e) => this.documentError(e));
@@ -700,9 +708,9 @@ export class EditorController implements SlotHost {
       }
     }
 
-    // The last text editor goes with its tab: another pane's visible editor takes over.
-    const lastTab = useEditorRegistry.getState().lastText?.tabId;
-    if (lastTab && !live.has(lastTab)) _setLastTextEditor(this.visibleTextHandle(next));
+    // The last text editor goes with its tab: another pane's shown text tab takes over.
+    const lastTab = useEditorRegistry.getState().lastTextTab;
+    if (lastTab && !live.has(lastTab)) _setLastTextTab(this.shownTextTab(next));
 
     // Active editor follows the active pane's active tab.
     const tab = this.activeTabOf(next);
@@ -849,13 +857,12 @@ export class EditorController implements SlotHost {
     }
   }
 
-  /** The editor of the active text tab of a pane: the active pane first. */
-  private visibleTextHandle(s: TabsState): TextEditorHandle | null {
+  /** The active text tab of a pane, the active pane first. */
+  private shownTextTab(s: TabsState): string | null {
     const panes = [s.activePane, ...paneIds(s).filter((id) => id !== s.activePane)];
     for (const id of panes) {
       const tab = s.panes[id]?.tabs.find((t) => t.id === s.panes[id]?.active);
-      const handle = tab && isTextTab(tab) ? this.slots.get(tab.id)?.handle : null;
-      if (handle) return handle;
+      if (tab && isTextTab(tab) && this.slots.has(tab.id)) return tab.id;
     }
     return null;
   }
@@ -963,9 +970,9 @@ export class EditorController implements SlotHost {
 
   /** Called by the view host after mounting. */
   onMounted(slot: EditorSlot) {
-    // A tab that was hidden when the last text editor's tab closed has no editor to hand
+    // A tab that was hidden when the last text editor's tab closed has nothing to hand
     // over until it mounts.
-    if (slot.handle && !useEditorRegistry.getState().lastText) _setLastTextEditor(slot.handle);
+    if (!useEditorRegistry.getState().lastTextTab) _setLastTextTab(slot.tabId);
     const active = this.activeTabOf();
     if (active?.id === slot.tabId) this.setActiveSlot(slot);
     if (slot.wantsFocus) {
@@ -981,6 +988,7 @@ export class EditorController implements SlotHost {
     if (changed) this.pinnedNavCaret = null;
     this.activeSlot = slot;
     _setActiveEditor(slot?.handle ?? null);
+    if (slot) _setLastTextTab(slot.tabId);
     if (changed) {
       _emitEditorEvent({
         type: "activeEditorChanged",

@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   trusted: true as boolean | undefined,
   visible: true,
   registryChanged: () => {},
+  tabsChanged: () => {},
   editorChanged: () => {},
   projectChanged: () => {},
   trustChanged: () => {},
@@ -16,37 +17,30 @@ const state = vi.hoisted(() => ({
   reportOpen: vi.fn(async () => undefined),
   reportFocused: vi.fn(async () => undefined),
 }));
-vi.mock("@/editor/api", () => {
-  const handle = {
-    ctx: { path: "/p/a.txt" },
-    view: {
-      state: {
-        get selection() {
-          return { main: state.selection };
-        },
-        doc: {
-          lineAt: () => ({ number: 1, from: 0 }),
-          sliceString: () => "hi",
-        },
+vi.mock("@/editor/api", () => ({
+  openEditorPaths: () => state.paths,
+  contextEditor: () => ({
+    path: "/p/a.txt",
+    visible: state.visible,
+    state: {
+      selection: { main: state.selection },
+      doc: {
+        lineAt: () => ({ number: 1, from: 0 }),
+        sliceString: () => "hi",
       },
     },
-  };
-  return {
-    openEditorPaths: () => state.paths,
-    contextEditor: () => handle,
-    useEditorRegistry: {
-      getState: () => ({ editors: new Set(state.visible ? [handle] : []) }),
-      subscribe: (fn: () => void) => {
-        state.registryChanged = fn;
-        return () => {};
-      },
-    },
-    onEditorEvent: (fn: () => void) => {
-      state.editorChanged = fn;
+  }),
+  useEditorRegistry: {
+    subscribe: (fn: () => void) => {
+      state.registryChanged = fn;
       return () => {};
     },
-  };
-});
+  },
+  onEditorEvent: (fn: () => void) => {
+    state.editorChanged = fn;
+    return () => {};
+  },
+}));
 vi.mock("@/platform/project", () => ({
   useProject: {
     getState: () => ({ project: { root: state.root, trusted: state.trusted } }),
@@ -83,7 +77,12 @@ vi.mock("@/platform/ipc", () => ({
 vi.mock("@/workbench/contributions", () => ({
   registerOverlay: () => () => {},
   registerStatusItem: () => () => {},
-  editorService: vi.fn(),
+  editorService: () => ({
+    onOpenTabsChange: (fn: () => void) => {
+      state.tabsChanged = fn;
+      return () => {};
+    },
+  }),
 }));
 vi.mock("./ConfirmDialog", () => ({ McpConfirmHost: () => null }));
 vi.mock("./BackgroundStatus", () => ({ BackgroundStatus: () => null }));
@@ -147,6 +146,13 @@ describe("MCP editor reports", () => {
       expect.objectContaining({ path: "/p/a.txt", visible: true }),
       true,
     );
+  });
+  it("reports the open files again when a tab closes without any editor event", async () => {
+    await vi.advanceTimersByTimeAsync(300);
+    state.paths = [];
+    state.tabsChanged();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.reportOpen).toHaveBeenLastCalledWith([]);
   });
   it.each([true, false])("reports window focus %s immediately during continuous editing", async (focused) => {
     vi.mocked(document.hasFocus).mockReturnValue(!focused);
