@@ -55,6 +55,7 @@ mod mcp;
 pub mod navigation;
 mod network_inbox;
 mod points;
+mod project_generators;
 mod project_structure;
 mod project_view;
 mod providers;
@@ -453,7 +454,7 @@ pub struct PluginHost {
     /// Validated UI declarations of installed packages (start-up reuses them).
     index: Arc<ContributionIndex>,
     ledger: Arc<Mutex<Ledger>>,
-    plugins: RwLock<BTreeMap<String, Arc<LoadedPlugin>>>,
+    plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>>,
     state: Mutex<PersistedState>,
     /// What every plugin's [`api::PluginApi`] shares: sink, registry,
     /// workspace, status items, tasks, subscriptions.
@@ -570,6 +571,36 @@ impl PluginHost {
             policy_pins.read().get(&(plugin.to_owned(), cap.to_string())).cloned()
         }));
         let ledger = Arc::new(Mutex::new(Ledger::load(&plugins_dir)));
+        let plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>> = Arc::default();
+        struct ScaffoldPolicy {
+            pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>,
+            plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>>,
+            ledger: Arc<Mutex<Ledger>>,
+        }
+        impl ide_scaffold::PluginPolicy for ScaffoldPolicy {
+            fn resolve_program(&self, plugin_id: &str, program: &str) -> Result<PathBuf, String> {
+                let cap = Capability::Process(program.to_owned()).to_string();
+                let pin = self.pins.read().get(&(plugin_id.to_owned(), cap.clone())).cloned().ok_or_else(|| {
+                    format!("`{cap}` is not granted for plugin `{plugin_id}`; approve it in Settings › Plugins")
+                })?;
+                pin.verify().map(Path::to_path_buf)
+            }
+            fn allow_net(&self, plugin_id: &str, host: &str) -> bool {
+                let Some(plugin) = self.plugins.read().get(plugin_id).cloned() else {
+                    return false;
+                };
+                let subject = plugin.subject();
+                let Ok(cap) = format!("net:{host}").parse::<Capability>() else {
+                    return false;
+                };
+                self.ledger.lock().get(&subject).is_some_and(|grant| grant.has(&cap))
+            }
+        }
+        ide_scaffold::set_plugin_policy(Arc::new(ScaffoldPolicy {
+            pins: pins.clone(),
+            plugins: plugins.clone(),
+            ledger: ledger.clone(),
+        }));
         let shared = api::Shared::new(
             sink.clone(),
             plugins_dir.join(".data"),
@@ -612,7 +643,7 @@ impl PluginHost {
             web_ptys: Mutex::default(),
             diagnostic_projects: Mutex::default(),
             index,
-            plugins: RwLock::default(),
+            plugins,
             state: Mutex::new(state),
             shared,
             queues: Mutex::default(),
