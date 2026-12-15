@@ -17,26 +17,8 @@
   font-size: var(--agent-fs-ui);
 }
 
-.sessionGrid {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.sessionGridWithInspector {
-  grid-template-columns: minmax(0, 1fr) minmax(360px, 46%);
-}
-
-@container agent-session (max-width: 820px) {
-  .sessionGridWithInspector {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(260px, 48%);
-  }
-}
-
 .conversation {
+  flex: 1;
   container-type: inline-size;
   display: flex;
   flex-direction: column;
@@ -1198,6 +1180,43 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.processStat {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  max-width: 26%;
+  white-space: nowrap;
+}
+
+.processStat > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: inherit;
+  font: inherit;
+}
+
+.processStat button:is(:hover, :focus-visible) {
+  border-radius: var(--radius-row);
+  background: var(--bg-toolbar-hover);
+  box-shadow: 0 0 0 var(--space-0-5) var(--bg-toolbar-hover);
+}
+
+.processFailed {
+  flex: none;
+}
+
+.processFailed > :last-child {
+  color: color-mix(in srgb, var(--danger) 75%, var(--fg-muted));
+}
+
+@container (max-width: 580px) {
+  .processStat:not(.processFailed) {
+    display: none;
+  }
+}
+
 /* What the run is doing now, after its counts. */
 .processCurrent {
   flex: 1 1 0;

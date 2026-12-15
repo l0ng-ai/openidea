@@ -131,6 +131,7 @@ const obsEntries: AgentEntry[] = [
       resultBytes: 11_400,
     },
   },
+  { type: "error", message: "Falling back from WebSockets to HTTPS transport" },
   {
     type: "tool",
     id: "t3",
@@ -479,10 +480,20 @@ test("session usage inspector and workspace observability render cleanly in Ligh
   await page.setViewportSize({ width: 1440, height: 860 });
   await setupHarness(page);
 
-  // Level 0: Usage pill in SessionHeader + attribution chips on ProcessRun
+  // Session usage stays in the toolbar tooltip, with per-run links in the summary.
   const usageToggle = page.getByTestId("session-usage-toggle");
   await expect(usageToggle).toBeVisible();
-  await expect(usageToggle).toContainText("4");
+  await expect(usageToggle).toHaveAttribute("data-tooltip", /4 calls/);
+  const failure = page.getByRole("button", { name: "1 failed" });
+  await expect(failure).toHaveAttribute("data-tooltip", /get_pr_diff.*2.1s.*rate limit/);
+  const mcp = page.getByRole("button", { name: "github ×1" });
+  await expect(mcp).toBeVisible();
+  await mcp.hover();
+  await expect(mcp).toHaveCSS("cursor", "default");
+  const skill = page.getByRole("button", { name: "Skill: verify" });
+  const memory = page.getByRole("button", { name: "1 memory read" });
+  await expect(skill).toBeVisible();
+  await expect(memory).toBeVisible();
 
   // Capture "before" session view (inspector closed) when requested via env
   const shotDir = process.env.OBSERVABILITY_SHOT_DIR;
@@ -490,12 +501,60 @@ test("session usage inspector and workspace observability render cleanly in Ligh
     await page.screenshot({ path: `${shotDir}/before-session-light.png`, animations: "disabled" });
   }
 
-  // Open Level 1 Session Usage & Trace Inspector
-  await usageToggle.click();
+  // A transport warning splits the process rows, but both runs belong to one trace.
+  const trace = page.getByRole("button", { name: "View Trace", exact: true });
+  await expect(trace).toHaveCount(1);
+  await expect(trace.locator("xpath=ancestor::summary")).toHaveCount(0);
+  await trace.click();
   const inspector = page.getByTestId("session-usage-inspector");
   await expect(inspector).toBeVisible();
+  await expect(usageToggle).not.toBeVisible();
+  await expect(inspector).toContainText("Turn 1");
+  const timeline = page.getByTestId("usage-waterfall");
+  await expect(timeline).toBeVisible();
+  await expect(timeline).toContainText("inspect_resource");
+  await expect(timeline).toContainText("get_pr_diff");
+  const span = timeline.getByRole("button", { name: /get_pr_diff/ });
+  await span.hover();
+  await expect(span).toHaveCSS("cursor", "default");
+  if (shotDir) {
+    await page.screenshot({ path: `${shotDir}/trace-light.png`, animations: "disabled" });
+  }
+  await page.setViewportSize({ width: 740, height: 680 });
+  await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+  await expect.poll(() => timeline.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  if (shotDir) {
+    await page.screenshot({ path: `${shotDir}/trace-dark-narrow.png`, animations: "disabled" });
+  }
+  const scope = inspector.getByRole("button", { name: "Observability scope" });
+  await scope.click();
+  await page.getByRole("option", { name: "Whole Session" }).click();
+  await expect(scope).toHaveText("Whole Session");
+  await timeline.getByRole("button", { name: /get_pr_diff/ }).click();
+  await expect(usageToggle).toBeVisible();
+  await expect(failure).toBeVisible();
+  await expect(mcp).not.toBeVisible();
+  await expect(page.locator('details[open] [data-entry-index="4"]')).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 860 });
+  await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+  const sessionTab = page.getByRole("tab", { name: /^Fix K8s rollout/ });
+  await failure.click();
+  await expect(timeline.getByRole("button", { name: /get_pr_diff/ })).toBeFocused();
+  await sessionTab.click();
+  await skill.click();
+  await expect(page.getByTestId("usage-skills-table")).toBeVisible();
+  await sessionTab.click();
+  await memory.click();
+  await expect(page.getByTestId("usage-memory-table")).toBeVisible();
+  await sessionTab.click();
+  await mcp.click();
   await expect(page.getByTestId("usage-mcp-table")).toBeVisible();
-  await expect(page.getByTestId("usage-waterfall")).toBeVisible();
+  await expect(scope).toHaveText("Turn 1");
+  await sessionTab.click();
+  await usageToggle.click();
+  await expect(inspector).toContainText("Whole Session");
+  await expect(page.getByRole("tab", { name: /Usage: Fix K8s/ })).toHaveCount(1);
+  await expect(page.getByTestId("usage-mcp-table")).toBeVisible();
   await expect(inspector).toContainText("dengliu_kubernetes__inspect_resource");
   await expect(inspector).toContainText("linear");
 
@@ -520,6 +579,7 @@ test("session usage inspector and workspace observability render cleanly in Ligh
   await expect(page.getByTestId("usage-plugins-table")).toBeVisible();
   await expect(inspector).toContainText("Kubernetes");
   await expect(inspector).toContainText("GitHub Workflow");
+  await expect(inspector.getByRole("cell", { name: "IDE WASM" }).first()).toHaveCSS("cursor", "default");
 
   // Open Level 2 Workspace Agent Observability editor tab via action
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
@@ -536,5 +596,35 @@ test("session usage inspector and workspace observability render cleanly in Ligh
 
   if (shotDir) {
     await page.screenshot({ path: `${shotDir}/after-workspace-light.png`, animations: "disabled" });
+  }
+
+  const range = wsEditor.getByRole("button", { name: "Time range" });
+  await range.hover();
+  await expect(range).toHaveCSS("cursor", "default");
+  await range.click();
+  await page.getByRole("option", { name: "Last 30 days" }).click();
+  await expect(range).toHaveText("Last 30 days");
+  const taskKind = wsEditor.getByRole("button", { name: "Task kind" });
+  await taskKind.press("Enter");
+  await page.getByRole("option", { name: "Interactive" }).click();
+  await expect(taskKind).toHaveText("Interactive");
+
+  const left = page.getByTestId("dead-weight-panel");
+  const right = page.getByTestId("hotspots-panel");
+  await page.setViewportSize({ width: 1900, height: 880 });
+  await expect
+    .poll(() => right.evaluate((el) => el.getBoundingClientRect().right))
+    .toBeCloseTo(await wsEditor.evaluate((el) => el.getBoundingClientRect().right), 0);
+  await expect
+    .poll(() => right.evaluate((el) => el.getBoundingClientRect().top))
+    .toBe(await left.evaluate((el) => el.getBoundingClientRect().top));
+  await page.setViewportSize({ width: 760, height: 680 });
+  await expect
+    .poll(() => right.evaluate((el) => el.getBoundingClientRect().top))
+    .toBeGreaterThan(await left.evaluate((el) => el.getBoundingClientRect().top));
+  await expect.poll(() => wsEditor.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  if (shotDir) {
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await page.screenshot({ path: `${shotDir}/workspace-narrow.png`, animations: "disabled" });
   }
 });
