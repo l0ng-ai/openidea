@@ -3122,8 +3122,6 @@ export const commands = {
 	/**  The version installing the tool again would get. */
 	latest: string,
 } | null, IdeError>(__TAURI_INVOKE("tools_download_update", { name, request, onEvent })),
-	/**  The updates downloaded ahead and waiting for the IDE to start again. */
-	toolsDownloadedUpdates: () => typedError<ToolUpdate[], IdeError>(__TAURI_INVOKE("tools_downloaded_updates")),
 	/**
 	 *  Installs (or reinstalls) a tool into `<app-data>/tools`, streaming output through
 	 *  `on_event`. Cancel with `cancel_request(request)`.

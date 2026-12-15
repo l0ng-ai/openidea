@@ -3,7 +3,7 @@
 //! which then takes them instead of downloading.
 
 use crate::registry::{self, Method, ToolSpec};
-use crate::{Emit, InstallEvent, ToolUpdate, Tools, fetch_verified, sources, vue};
+use crate::{Emit, InstallEvent, InstallGuard, ToolUpdate, Tools, fetch_verified, sources, vue};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -20,11 +20,18 @@ pub(crate) struct DownloadedUpdate {
     pub name: String,
     #[serde(default)]
     pub url: String,
+    /// Digest of the verified archive, to detect corruption between download and install.
+    #[serde(default)]
+    pub sha256: String,
 }
 
 impl Tools {
     fn updates_dir(&self, name: &str) -> PathBuf {
         self.root.join(".updates").join(name)
+    }
+
+    pub(crate) fn update_guard(&self, name: &str) -> IdeResult<InstallGuard> {
+        InstallGuard::acquire(&format!("update-{}", self.updates_dir(name).display()))
     }
 
     fn read_downloaded(&self, name: &str) -> Option<DownloadedUpdate> {
@@ -58,6 +65,8 @@ impl Tools {
         let mut updates = Vec::new();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
+            // Another window may be writing the archive before pending.json exists.
+            let Ok(_guard) = self.update_guard(&name) else { continue };
             let found = registry::find(&name).and_then(|spec| {
                 let method = self.install_method(spec);
                 let update = self.downloaded_update(spec, method)?;
@@ -82,6 +91,7 @@ impl Tools {
     pub fn download_update(&self, name: &str, cancel: &CancellationToken, emit: Emit) -> IdeResult<Option<ToolUpdate>> {
         let spec = registry::find(name).ok_or_else(|| IdeError::not_found(format!("unknown tool `{name}`")))?;
         let tools = self.for_tool(spec);
+        let _guard = tools.update_guard(name)?;
         tools.download_update_for(spec, cancel, emit)
     }
 
@@ -115,7 +125,14 @@ impl Tools {
                 emit(InstallEvent::Line { text: format!("Downloading {} ({})", dl.name, dl.url) });
                 std::fs::create_dir_all(&dir)?;
                 let result = fetch_verified(&self.downloads, &http, &dl, &dir, cancel, emit);
-                result.map(|_| DownloadedUpdate { version: dl.version, name: dl.name, url: dl.url })
+                result.and_then(|archive| {
+                    Ok(DownloadedUpdate {
+                        version: dl.version,
+                        name: dl.name,
+                        url: dl.url,
+                        sha256: sources::sha256_file(&archive)?,
+                    })
+                })
             }
             Method::Npm { packages } => {
                 let Some(latest) = self.latest_version(method, cancel)? else { return Ok(None) };
@@ -130,7 +147,12 @@ impl Tools {
                 packages[0] = &primary;
                 let result = self.install_npm_into(&scratch, &packages, false, cancel, emit);
                 let _ = std::fs::remove_dir_all(&scratch);
-                result.map(|()| DownloadedUpdate { version: latest, name: String::new(), url: String::new() })
+                result.map(|()| DownloadedUpdate {
+                    version: latest,
+                    name: String::new(),
+                    url: String::new(),
+                    sha256: String::new(),
+                })
             }
             _ => return Ok(None),
         };
@@ -163,6 +185,9 @@ impl Tools {
     ) -> IdeResult<()> {
         emit(InstallEvent::Line { text: format!("Installing {} {} downloaded earlier", update.name, update.version) });
         let dir = self.updates_dir(spec.name);
+        if sources::sha256_file(&dir.join("download"))? != update.sha256 {
+            return Err(IdeError::new(crate::ErrorKind::Io, "downloaded update checksum mismatch"));
+        }
         let dl = sources::Download {
             version: update.version.clone(),
             name: update.name.clone(),

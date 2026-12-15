@@ -137,6 +137,14 @@ describe("language server updates (System Settings › Updates)", () => {
     expect(notes.filter((n) => n.title !== "rust-analyzer installed" && n.title !== "gopls installed")).toHaveLength(1);
   });
 
+  it("keeps downloads made after an empty startup pending when another window opens", async () => {
+    expect(await installDownloadedToolUpdates()).toEqual([]);
+    backend.downloaded = [update];
+    expect(await installDownloadedToolUpdates()).toEqual([]);
+    expect(backend.downloaded).toEqual([update]);
+    expect(backend.restarted).toEqual([]);
+  });
+
   it("installs the downloaded updates at startup, once, and says so", async () => {
     await refreshTools();
     backend.downloaded = [update];

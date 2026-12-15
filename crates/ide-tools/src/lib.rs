@@ -1124,6 +1124,14 @@ impl Tools {
             Ok(slot) => slot,
             Err(slot) => return join_install(&slot, cancel, emit),
         };
+        let _guard = match self.update_guard(name) {
+            Ok(guard) => guard,
+            Err(error) => {
+                release_install_slot(&install_key, &slot);
+                slot.finish(Err(error.clone()));
+                return Err(error);
+            }
+        };
         // The install uses the slot's token: every caller's cancel reaches it.
         let cancel = &slot.cancel;
         // Fan the events out to joined callers as well as this request's emit.
@@ -1141,9 +1149,17 @@ impl Tools {
                 text: format!("Installing {} via {}…", spec.display, self.method_label(method)),
             });
             // A release download replaces the folder only once it has the new version.
-            if !matches!(method, Method::Release { .. }) {
-                self.before_replace(&self.root.join(spec.name));
-            }
+            // npm packages and their shared dependencies live under a single node_modules.
+            let _npm = if matches!(method, Method::Npm { .. }) {
+                let guard = InstallGuard::acquire(&format!("npm-{}", self.root.display()))?;
+                self.before_replace(&self.root.join("node_modules"));
+                Some(guard)
+            } else {
+                if !matches!(method, Method::Release { .. }) {
+                    self.before_replace(&self.root.join(spec.name));
+                }
+                None
+            };
             match method {
                 Method::Bundled { .. } => {
                     bundled::install(&self.root, spec)?;
@@ -1253,6 +1269,9 @@ impl Tools {
                     c.arg("add").arg("--dir").arg(prefix);
                 } else {
                     c.args(["install", "--no-fund", "--no-audit", "--loglevel=http", "--prefix"]).arg(prefix);
+                }
+                if prefix != self.root {
+                    c.arg("--ignore-scripts");
                 }
                 if offline {
                     c.arg("--prefer-offline");
@@ -1976,7 +1995,7 @@ impl Tools {
         if INSTALLING.lock().as_ref().is_some_and(|m| m.contains_key(&install_key)) {
             return Err(IdeError::new(ErrorKind::AlreadyExists, format!("{name} is already being installed")));
         }
-        let _guard = InstallGuard::acquire(&format!("uninstall-{install_key}"))?;
+        let _guard = self.update_guard(name)?;
         let cancel = CancellationToken::new();
         let quiet = |_: InstallEvent| {};
         match self.install_method(spec) {
@@ -2006,6 +2025,7 @@ impl Tools {
             }
             Method::Npm { packages } => {
                 if self.root.join("node_modules").exists() {
+                    let _npm = InstallGuard::acquire(&format!("npm-{}", self.root.display()))?;
                     // Shared dependencies (`typescript`) stay while another installed tool needs them.
                     let packages: Vec<&str> = packages
                         .iter()

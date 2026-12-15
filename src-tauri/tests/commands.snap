@@ -975,7 +975,6 @@ term_write                                   always             project_host bin
 toolchain_check                              always             project_host bindings async
 toolchains_detect                            always             project_host bindings async
 tools_download_update                        outside_restricted project_host bindings async
-tools_downloaded_updates                     outside_restricted project_host bindings async
 tools_install                                outside_restricted project_host bindings async
 tools_install_downloaded_updates             outside_restricted project_host bindings async
 tools_list                                   outside_restricted project_host bindings async

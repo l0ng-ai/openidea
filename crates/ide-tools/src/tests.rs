@@ -1902,11 +1902,47 @@ echo '{{"version":"1.14.4"}}' > "$prefix/node_modules/intelephense/package.json"
     assert!(!env.root.join(".updates/intelephense/npm").exists(), "the scratch install is removed");
     assert_eq!(tools().downloaded_updates(), vec![update]);
 
-    let info = tools().install("intelephense", &langs(), &cancel, &|_| {}).unwrap();
+    assert!(fs::read_to_string(&log).unwrap().contains("--ignore-scripts"));
+    let expected = modules.clone();
+    let info = tools()
+        .with_before_replace(move |dir| assert_eq!(dir, expected))
+        .install("intelephense", &langs(), &cancel, &|_| {})
+        .unwrap();
     assert_eq!(info.version.as_deref(), Some("1.14.4"));
     let args = fs::read_to_string(&log).unwrap();
     let install = args.lines().last().unwrap();
     assert!(install.contains("intelephense@1.14.4") && install.contains("--prefer-offline"), "{install}");
     assert!(install.contains(&env.root.display().to_string()), "{install}");
     assert_eq!(tools().downloaded_updates(), vec![]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_cannot_clean_or_write_another_windows_partial_download() {
+    let env = Env::new();
+    let tools = env.tools();
+    let dir = env.root.join(".updates/marksman");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("download"), b"in progress").unwrap();
+    let _guard = tools.update_guard("marksman").unwrap();
+    let other = env.tools();
+    assert!(other.downloaded_updates().is_empty());
+    assert!(other.download_update("marksman", &CancellationToken::new(), &|_| {}).is_err());
+    assert_eq!(fs::read(dir.join("download")).unwrap(), b"in progress");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_corrupt_download_leaves_the_installed_version_intact() {
+    let env = Env::new();
+    let cancel = CancellationToken::new();
+    serve_marksman_release(&env, "2024-11-20", true);
+    env.tools().install("marksman", &langs(), &cancel, &|_| {}).unwrap();
+    serve_marksman_release(&env, "2024-12-18", true);
+    env.tools().download_update("marksman", &cancel, &|_| {}).unwrap().unwrap();
+    fs::write(env.root.join(".updates/marksman/download"), b"corrupt").unwrap();
+    let error = env.tools().install("marksman", &langs(), &cancel, &|_| {}).unwrap_err();
+    assert!(error.message.contains("checksum mismatch"));
+    let out = Command::new(env.root.join("marksman/bin/marksman")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2024-11-20");
 }

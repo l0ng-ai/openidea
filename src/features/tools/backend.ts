@@ -23,8 +23,6 @@ export interface ToolsBackend {
   updates(request: RequestId): Promise<ToolUpdate[]>;
   /** Downloads the newer version of `name` without installing it; null when it is up to date. */
   downloadUpdate(name: string, request: RequestId, onEvent: (e: InstallEvent) => void): Promise<ToolUpdate | null>;
-  /** The updates downloaded ahead, waiting for the IDE to start again. */
-  downloadedUpdates(): Promise<ToolUpdate[]>;
   /** Installs the updates downloaded ahead, once per start of the IDE; resolves with those installed. */
   installDownloadedUpdates(request: RequestId, onEvent: (e: InstallEvent) => void): Promise<ToolUpdate[]>;
   cancel(request: RequestId): void;
@@ -50,7 +48,6 @@ export const tauriToolsBackend: ToolsBackend = {
     channel.onmessage = onEvent;
     return call(commands.toolsDownloadUpdate(name, request, channel));
   },
-  downloadedUpdates: () => call(commands.toolsDownloadedUpdates()),
   installDownloadedUpdates: (request, onEvent) => {
     const channel = new Channel<InstallEvent>();
     channel.onmessage = onEvent;
@@ -206,10 +203,6 @@ export class MemoryToolsBackend implements ToolsBackend {
     onEvent({ type: "line", text: `${name} ${update.latest} downloaded` });
     this.downloaded = [...this.downloaded.filter((u) => u.name !== name), update];
     return update;
-  }
-
-  async downloadedUpdates() {
-    return [...this.downloaded];
   }
 
   async installDownloadedUpdates(request: RequestId, onEvent: (e: InstallEvent) => void) {

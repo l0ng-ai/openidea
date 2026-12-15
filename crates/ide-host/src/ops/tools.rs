@@ -178,13 +178,6 @@ pub async fn tools_download_update(
     result
 }
 
-/// The updates downloaded ahead and waiting for the IDE to start again.
-#[command(trust = outside_restricted)]
-pub async fn tools_downloaded_updates(host: &Host, window: &str) -> IdeResult<Vec<ToolUpdate>> {
-    let tools = tools(host, window)?;
-    blocking_value(move || tools.downloaded_updates()).await
-}
-
 /// Whether this process installed the downloaded updates already: they are installed once, at startup.
 static DOWNLOADED_UPDATES_INSTALLED: AtomicBool = AtomicBool::new(false);
 
@@ -198,7 +191,12 @@ pub async fn tools_install_downloaded_updates(
     request: RequestId,
     on_event: Channel<InstallEvent>,
 ) -> IdeResult<Vec<ToolUpdate>> {
+    let installer = tools(host, window)?;
     if DOWNLOADED_UPDATES_INSTALLED.swap(true, Ordering::SeqCst) {
+        return Ok(Vec::new());
+    }
+    let pending = blocking_value(move || installer.downloaded_updates()).await?;
+    if pending.is_empty() {
         return Ok(Vec::new());
     }
     install_restarting_servers(host, window, request, move |tools, langs, cancel| {
@@ -206,7 +204,7 @@ pub async fn tools_install_downloaded_updates(
             let _ = on_event.send(e);
         };
         let mut installed = Vec::new();
-        for update in tools.downloaded_updates() {
+        for update in pending {
             if cancel.is_cancelled() {
                 break;
             }
@@ -314,7 +312,6 @@ ide_command::domain!(
     jdk_download_vendors,
     jdtls_required_java,
     tools_download_update,
-    tools_downloaded_updates,
     tools_install,
     tools_install_downloaded_updates,
     tools_list,

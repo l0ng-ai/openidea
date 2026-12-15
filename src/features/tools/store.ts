@@ -327,29 +327,26 @@ export async function downloadToolUpdate(name: string): Promise<ToolUpdate | nul
  * start), and says which language servers were updated.
  */
 export async function installDownloadedToolUpdates(): Promise<ToolUpdate[]> {
-  let pending: ToolUpdate[];
-  try {
-    pending = await toolsBackend().downloadedUpdates();
-  } catch {
-    return [];
-  }
-  if (!pending.length) return [];
+  // Even an empty first start must claim the backend's once-per-process check.
+  // Otherwise another window could install updates downloaded mid-session.
   const request = nextRequestId();
   const taskId = "tools:downloaded-updates";
   const title = tx("Installing language server updates");
   const cancel = () => toolsBackend().cancel(request);
   let installed: ToolUpdate[];
+  let started = false;
   try {
     installed = await queueTask(DOWNLOAD_QUEUE, { id: taskId, title }, () => {
-      upsertTask({ id: taskId, title, message: null, fraction: null, done: false, cancel });
       return toolsBackend().installDownloadedUpdates(request, (e) => {
-        if (e.type === "line") upsertTask({ id: taskId, title, message: e.text, fraction: null, done: false, cancel });
+        if (e.type !== "line") return;
+        started = true;
+        upsertTask({ id: taskId, title, message: e.text, fraction: null, done: false, cancel });
       });
     });
   } catch {
     return [];
   } finally {
-    upsertTask({ id: taskId, title, message: null, fraction: 1, done: true });
+    if (started) upsertTask({ id: taskId, title, message: null, fraction: 1, done: true });
   }
   if (!installed.length) return [];
   await refreshTools();
