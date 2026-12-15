@@ -12,6 +12,7 @@ import {
   call,
   commands,
   IpcError,
+  isErrorKind,
   isTauri,
   type ChannelFrame,
   type RemoteProgress,
@@ -237,7 +238,8 @@ export function cancelRemoteConnect(): void {
   if (!location) return;
   // When replacing an already-open remote project in This Window, keep its active session alive
   // and only invalidate the in-flight connect attempt on the backend.
-  const keepExisting = isRemoteWindow() && !attachingRemote;
+  const keepExisting = !!useProject.getState().project && isRemoteWindow() && !attachingRemote;
+  if (!keepExisting && isRemoteWindow()) disableRemote();
   useRemoteProgress.setState({ progress: null, location: null });
   useProject.setState((s) => (s.openingPath === location || s.opening ? { opening: false, openingPath: null } : s));
   for (const listener of cancelListeners) listener();
@@ -259,21 +261,6 @@ async function attachRemote(
 ): Promise<void> {
   const checkCurrent = () => {
     if (!guard || guard.isCurrent()) return;
-    if (!guard.isSuperseded()) {
-      if (isTauri()) void commands.remoteDisconnect().catch(() => {});
-      if (guard.previousSession) {
-        routed = new Set();
-        setInvokeRoute(null);
-        useRemote.setState({
-          session: guard.previousSession,
-          lost: guard.previousSession.host,
-          takenOver: false,
-          reconnecting: false,
-        });
-      } else {
-        disableRemote();
-      }
-    }
     throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
   };
   checkCurrent();
@@ -295,13 +282,7 @@ async function attachRemote(
       if (!(await call(commands.remoteTrustStatus())).decided) await call(commands.remoteTrustSet(true, false));
       checkCurrent();
     }
-    try {
-      await confirmProjectTrust(r.root);
-    } catch (error) {
-      await commands.closeProject();
-      disableRemote();
-      throw error;
-    }
+    await confirmProjectTrust(r.root, "current", false, guard?.isCurrent);
     checkCurrent();
     const current = await commands.projectCurrent();
     checkCurrent();
@@ -316,6 +297,21 @@ async function attachRemote(
       host: r.host,
       openedAtMs: Date.now(),
     });
+  } catch (error) {
+    // Once published, a failed trust or project snapshot request must not leave
+    // the window routing commands (including close checks) to this server.
+    if (!guard?.isSuperseded()) {
+      disableRemote();
+      if (guard?.previousSession) {
+        useRemote.setState({ session: guard.previousSession, lost: guard.previousSession.host });
+      }
+      if (guard && (!guard.isCurrent() || isErrorKind(error, "timedOut"))) {
+        if (isTauri()) await commands.remoteDisconnect().catch(() => {});
+      } else {
+        await commands.closeProject();
+      }
+    }
+    throw error;
   } finally {
     attachingRemote = false;
   }
@@ -323,6 +319,15 @@ async function attachRemote(
 
 let connectAttempt = 0;
 let attachingRemote = false;
+
+let retryOpenPrompt: (() => Promise<boolean>) | null = null;
+
+export function provideRemoteRetryPrompt(value: () => Promise<boolean>): () => void {
+  retryOpenPrompt = value;
+  return () => {
+    if (retryOpenPrompt === value) retryOpenPrompt = null;
+  };
+}
 
 let backendBusyPrompt: ((target: RemoteTarget) => Promise<boolean>) | null = null;
 
@@ -349,7 +354,7 @@ async function connectOrReplace(target: RemoteTarget, path: string, onProgress: 
  * Opens `path` of `target` (an SSH host or a WSL distribution) in this window. A dev container's
  * project folder is the one in the container: `path` is then only a label.
  */
-export async function connectRemote(target: RemoteTarget, path: string) {
+export async function connectRemote(target: RemoteTarget, path: string): Promise<RemoteProject> {
   const location = remoteLocation(target, path);
   const previousSession = useRemote.getState().session;
   useProject.setState({ opening: true, openingPath: location });
@@ -388,6 +393,11 @@ export async function connectRemote(target: RemoteTarget, path: string) {
     }
     await attachRemote(r, path, { isCurrent: current, isSuperseded, previousSession });
     return r;
+  } catch (error) {
+    if (!current()) throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
+    if (!isErrorKind(error, "timedOut") || !retryOpenPrompt) throw error;
+    if ((await retryOpenPrompt()) && current()) return connectRemote(target, path);
+    throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
   } finally {
     if (current()) {
       useProject.setState({ opening: false, openingPath: null });

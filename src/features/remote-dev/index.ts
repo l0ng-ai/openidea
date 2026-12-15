@@ -4,7 +4,13 @@
  * to it (platform/remote.ts).
  */
 import { registerActions } from "@/platform/actions";
-import { disconnectRemote, provideBackendBusyPrompt, stopRemoteBackend, useRemote } from "@/platform/remote";
+import {
+  disconnectRemote,
+  provideBackendBusyPrompt,
+  provideRemoteRetryPrompt,
+  stopRemoteBackend,
+  useRemote,
+} from "@/platform/remote";
 import { lazyComponent } from "@/ui";
 import { maybeEditorService, registerOverlay, registerStatusItem, registerToolWindow } from "@/workbench/contributions";
 import { isStatusItemVisible, setStatusWidgetAvailable, setStatusWidgetVisible } from "@/workbench/statusBarWidgets";
@@ -76,6 +82,14 @@ export function activate(): () => void {
       offResourcesAvailability();
       setStatusWidgetAvailable(REMOTE_RESOURCES_WIDGET.id, false);
     },
+    provideRemoteRetryPrompt(() =>
+      confirm({
+        title: tx("Opening the remote project timed out"),
+        message: tx("The remote host did not respond. Check your connection and try again."),
+        ok: tx("Retry"),
+        icon: "error",
+      }),
+    ),
     provideBackendBusyPrompt(() =>
       confirm({
         title: tx("Stop Remote Backend"),

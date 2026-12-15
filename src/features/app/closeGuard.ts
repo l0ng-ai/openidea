@@ -27,7 +27,13 @@ import { t, tx } from "@/platform/i18n";
 import { usePairedHost } from "@/platform/hostCommands";
 import { suspendKeyboardDispatch } from "@/platform/keymap";
 import { closeProject, provideLeaveProjectGuard, useProject } from "@/platform/project";
-import { isRemoteWindow, shutdownRemoteBackend, useRemote } from "@/platform/remote";
+import {
+  cancelRemoteConnect,
+  isRemoteWindow,
+  shutdownRemoteBackend,
+  useRemote,
+  useRemoteProgress,
+} from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,
@@ -426,6 +432,12 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       };
     }
     if (ctx.hasDocumentWindows !== false && !(await closeDocumentWindows())) return await cancel();
+    if (useRemoteProgress.getState().location) {
+      cancelRemoteConnect();
+      // A new window has no project to save or stop. The connection may
+      // already be routed to a host that will never answer projectShared.
+      if (!hasSession(useProject.getState())) return await commands.windowReadyToClose();
+    }
     const s = useProject.getState();
     const welcome = returnsToWelcome(quitting, ctx.windows, hasSession(s), s.settings);
     const remote = useRemote.getState();

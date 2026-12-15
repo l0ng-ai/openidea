@@ -8,7 +8,7 @@ import { initialTabsState } from "@/editor/core/model/tabs";
 import * as ipc from "@/platform/ipc";
 import * as keymap from "@/platform/keymap";
 import { useProject } from "@/platform/project";
-import { disableRemote, enableRemote } from "@/platform/remote";
+import { disableRemote, enableRemote, useRemoteProgress } from "@/platform/remote";
 import * as services from "@/workbench/contributions";
 import type { MessageRequest as PromptRequest } from "@/workbench/messages";
 import { confirmLeave, installCloseGuard, quitApp, type CloseDeps } from "../closeGuard";
@@ -207,6 +207,28 @@ describe("Save All leaves a named document dirty", () => {
 });
 
 describe("native window close", () => {
+  it("closes a remote opening before asking the silent host about shared projects", async () => {
+    const location = "ssh://box/srv/app";
+    useProject.setState({ opening: true, openingPath: location });
+    useRemoteProgress.setState({ location, progress: { stage: "opening", fraction: null } });
+    onTestFinished(() => useRemoteProgress.setState({ location: null, progress: null }));
+    enableRemote({
+      target: { kind: "ssh", config: "box" },
+      host: "box",
+      root: "/srv/app",
+      os: "linux",
+      commands: ["project_shared"],
+    });
+    const disconnect = vi.spyOn(ipc.commands, "remoteDisconnect").mockResolvedValue(undefined);
+    deps.projectShared = vi.fn(async () => false);
+    const prevented = await close({}, false, true);
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(deps.ask).not.toHaveBeenCalled();
+    expect(deps.projectShared).not.toHaveBeenCalled();
+    expect(ipc.commands.windowReadyToClose).toHaveBeenCalledOnce();
+    expect(prevented).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("keeps old sessions with missing settings (LightEdit=%s)", async (lightEdit) => {
     const prevented = await close({}, lightEdit);
     expect(prevented).toHaveBeenCalledOnce();
