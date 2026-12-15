@@ -335,6 +335,22 @@ fn prompts_become_user_input() {
 }
 
 #[test]
+fn native_codex_passes_the_editor_context_block_as_text() {
+    let input = user_input(&json!([
+        {"type": "text", "text": "fix it"},
+        {"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>",
+         "_meta": {"openidea": {"editorContext": true}}},
+    ]));
+    assert_eq!(
+        input,
+        vec![
+            json!({"type": "text", "text": "fix it"}),
+            json!({"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>"}),
+        ]
+    );
+}
+
+#[test]
 fn compact_is_recognized_with_completion_whitespace_and_attachments() {
     // Completion leaves trailing whitespace and images can remain in the prompt. The first
     // text block still names the command; unknown slash-shaped text continues normally.

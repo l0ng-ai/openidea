@@ -7408,6 +7408,7 @@ impl Task {
     }
 
     /// Adds `prompt` to the running turn when the agent takes that; gives it back otherwise.
+    #[allow(clippy::result_large_err)] // The prompt comes back whole when the agent can't take it.
     async fn steer(self: &Arc<Self>, prompt: AgentPrompt) -> Result<(), AgentPrompt> {
         let live = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed());
         let provider = self.state.lock().task.provider.clone();
@@ -7620,7 +7621,12 @@ impl Task {
         } else {
             Vec::new()
         };
-        blocks(prompt, &contents)
+        let (cwd, root) = {
+            let s = self.state.lock();
+            (s.task.cwd.0.clone(), s.task.project_root.as_ref().map(|r| r.0.clone()))
+        };
+        let editor = editor_context_note(prompt, &cwd, root.as_deref());
+        blocks(prompt, &contents, editor)
     }
 
     /// What a failed request means for the user: signed out, out of quota, or the agent's message.
@@ -9441,7 +9447,7 @@ fn asked_questions(params: &Value) -> (Vec<AgentQuestion>, bool) {
 
 /// ACP content blocks, with text and inline images in prompt order. File references and
 /// attachments without an inline label follow the prompt.
-fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
+fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<String>) -> Vec<Value> {
     let mut out = Vec::new();
     let mut inline: HashMap<_, _> =
         prompt.images.iter().filter_map(|image| Some((image.inline_number?, image))).collect();
@@ -9469,6 +9475,14 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
     if start < prompt.text.len() {
         out.push(json!({ "type": "text", "text": &prompt.text[start..] }));
     }
+    // After the message, so the agent reads the question first and the hint as its setting.
+    if let Some(text) = editor {
+        out.push(json!({
+            "type": "text",
+            "text": format!("<ide-context>\n{text}\n</ide-context>"),
+            "_meta": { "openidea": { "editorContext": true } },
+        }));
+    }
     for (i, f) in prompt.files.iter().enumerate() {
         let uri = file_uri(&f.0);
         out.push(match contents.get(i).cloned().flatten() {
@@ -9478,6 +9492,35 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
     }
     out.extend(prompt.images.iter().filter(|i| i.inline_number.is_none()).map(images::content));
     out
+}
+
+/// The `<ide-context>` text for `prompt`, if it has an open file to tell about. A slash
+/// command goes through as typed, alone, for the agent to run, so it gets none.
+fn editor_context_note(prompt: &AgentPrompt, cwd: &Path, project_root: Option<&Path>) -> Option<String> {
+    let editor = prompt.editor.as_ref().filter(|_| !prompt.text.starts_with('/'))?;
+    Some(editor_context_text(editor, cwd, project_root))
+}
+
+/// What the `<ide-context>` block says about the open file. The path is the one the agent
+/// can use from its working folder: a task in a worktree works on a copy of the project, so
+/// the file is named by its place in that copy, and when the copy lacks it the project's
+/// file is named with a note, so the agent doesn't look for it in the worktree.
+fn editor_context_text(editor: &EditorContext, cwd: &Path, project_root: Option<&Path>) -> String {
+    let shown = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let path = &editor.path.0;
+    let place = if let Ok(rel) = path.strip_prefix(cwd) {
+        shown(rel)
+    } else if let Some(rel) = project_root.and_then(|root| path.strip_prefix(root).ok()) {
+        if cwd.join(rel).exists() { shown(rel) } else { format!("{} (in the main checkout)", shown(rel)) }
+    } else {
+        shown(path)
+    };
+    let dirty = if editor.dirty { " (unsaved changes)" } else { "" };
+    if editor.visible {
+        format!("The user has {place} open in the editor{dirty}.")
+    } else {
+        format!("The user last had {place} open in the editor{dirty}; another tab is shown now.")
+    }
 }
 
 /// The text of a referenced file, when it is a small UTF-8 file.
@@ -9688,6 +9731,7 @@ fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {
         ),
         files: Vec::new(),
         images: Vec::new(),
+        editor: None,
     }
 }
 
@@ -9973,6 +10017,7 @@ fn title_of_text(text: &str) -> String {
         text: text.to_owned(),
         files: Vec::new(),
         images: Vec::new(),
+        editor: None,
     })
 }
 
@@ -10377,6 +10422,7 @@ async fn start_judge_task(
         images: Vec::new(),
         target_provider: None,
         target_config: Vec::new(),
+        editor: None,
     };
     let file = TaskFile {
         task: task.clone(),
