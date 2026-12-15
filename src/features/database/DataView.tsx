@@ -5,7 +5,16 @@
  * Record / Value / Aggregates side panel following the selection.
  */
 import { writeClipboardText } from "@/platform/clipboard";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import clsx from "clsx";
 import { create } from "zustand";
 import { Button, Checkbox, Icon, IconButton, Input, Popup, SearchField, Select, Tabs, T, type MenuItem } from "@/ui";
@@ -158,13 +167,24 @@ function sqlCopies(rows: readonly number[], extractor: ExtractorMenu): MenuItem[
 
 type PanelPosition = "right" | "bottom";
 const PANEL_POSITION_KEY = "openidea.database.panelPosition.v1";
+const PANEL_SIZE_KEY = "openidea.database.panelSize.v1";
+/** The stylesheet's clamp minimums; the max stays with the CSS (`max-width: 50%` / `max-height: 60%`). */
+const PANEL_MIN_RIGHT = 160;
+const PANEL_MIN_BOTTOM = 120;
 
 /** Where the Record / Value / Aggregates panel sits beside the grid, the same in every data view. */
-const usePanelPosition = create<{ position: PanelPosition }>(() => {
+const usePanelPosition = create<{ position: PanelPosition; size: number | null }>(() => {
+  let size: number | null = null;
   try {
-    return { position: localStorage.getItem(PANEL_POSITION_KEY) === "bottom" ? "bottom" : "right" };
+    const v: unknown = JSON.parse(localStorage.getItem(PANEL_SIZE_KEY) ?? "null");
+    size = typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : null;
   } catch {
-    return { position: "right" };
+    size = null;
+  }
+  try {
+    return { position: localStorage.getItem(PANEL_POSITION_KEY) === "bottom" ? "bottom" : "right", size };
+  } catch {
+    return { position: "right", size };
   }
 });
 
@@ -172,6 +192,17 @@ function setPanelPosition(position: PanelPosition): void {
   usePanelPosition.setState({ position });
   try {
     localStorage.setItem(PANEL_POSITION_KEY, position);
+  } catch {
+    // Still applies until the IDE restarts.
+  }
+}
+
+/** `null`: the size comes back from the stylesheet's clamp. */
+function setPanelSize(size: number | null): void {
+  usePanelPosition.setState({ size });
+  try {
+    if (size == null) localStorage.removeItem(PANEL_SIZE_KEY);
+    else localStorage.setItem(PANEL_SIZE_KEY, String(size));
   } catch {
     // Still applies until the IDE restarts.
   }
@@ -644,8 +675,42 @@ function SidePanel(props: {
 }) {
   const { range, value, columns } = props;
   const bottom = usePanelPosition((s) => s.position === "bottom");
+  const size = usePanelPosition((s) => s.size);
+  const aside = useRef<HTMLElement | null>(null);
+  const drag = useRef<{ x: number; y: number; size: number } | null>(null);
+  const startDrag = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const rect = aside.current?.getBoundingClientRect();
+    if (rect) drag.current = { x: e.clientX, y: e.clientY, size: bottom ? rect.height : rect.width };
+  };
+  const moveDrag = (e: PointerEvent<HTMLDivElement>) => {
+    const start = drag.current;
+    if (!start) return;
+    const delta = bottom ? start.y - e.clientY : start.x - e.clientX;
+    setPanelSize(Math.max(bottom ? PANEL_MIN_BOTTOM : PANEL_MIN_RIGHT, Math.round(start.size + delta)));
+  };
   return (
-    <aside className={clsx(styles.sidePanel, bottom && styles.sidePanelBottom)} aria-label={tx("Value panel")}>
+    <aside
+      ref={aside}
+      className={clsx(styles.sidePanel, bottom && styles.sidePanelBottom)}
+      style={size != null ? (bottom ? { height: size } : { width: size }) : undefined}
+      aria-label={tx("Value panel")}
+    >
+      <div
+        className={bottom ? styles.panelResizerBottom : styles.panelResizer}
+        role="separator"
+        aria-orientation={bottom ? "horizontal" : "vertical"}
+        aria-label={tx("Resize value panel")}
+        onPointerDown={startDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={() => (drag.current = null)}
+        onDoubleClick={() => {
+          drag.current = null;
+          setPanelSize(null);
+        }}
+      />
       <div className={styles.sidePanelHead}>
         <Tabs
           variant="compact"
