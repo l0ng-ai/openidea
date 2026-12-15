@@ -2082,16 +2082,17 @@ export class EditorController implements SlotHost {
     });
   }
 
-  /** Whether the keyboard is inside the pane that shows `key` (true for non-text tabs too, which have no slot view). */
-  private paneHasFocus(key: string): boolean {
-    const paneId = document.activeElement?.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId;
-    return !!paneId && findTab(useTabs.getState(), key, paneId)?.paneId === paneId;
+  /** Non-text tabs have no slot view. Only the active tab owns the pane's editor surface. */
+  private focusedTab(): Tab | null {
+    const paneId = document.activeElement
+      ?.closest<HTMLElement>("[data-editor-focus]")
+      ?.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId;
+    const pane = paneId && useTabs.getState().panes[paneId];
+    return pane ? (pane.tabs.find((tab) => tab.id === pane.active) ?? null) : null;
   }
 
   async closeTab(paneId: string, tabId: string): Promise<boolean> {
-    const loc = this.locateTab(tabId);
-    const hadFocus =
-      (loc ? this.paneHasFocus(loc.tab.input.key) : false) || (this.slots.get(tabId)?.view?.hasFocus ?? false);
+    const hadFocus = this.slots.get(tabId)?.view?.hasFocus || this.focusedTab()?.id === tabId;
     const closed = await this.removeGuarded((s) => (s.panes[paneId] ? closeTab(s, paneId, tabId) : s));
     // The closed editor had the keyboard: hand it to the tab that took its place.
     if (closed && hadFocus) await this.focusActiveEditor();
@@ -2611,7 +2612,7 @@ export class EditorController implements SlotHost {
   }
 
   async closeInput(key: string): Promise<boolean> {
-    const hadFocus = this.paneHasFocus(key);
+    const hadFocus = this.focusedTab()?.input.key === key;
     const closed = await this.removeGuarded((s) => closeKey(s, key));
     // The closed input had the keyboard: hand it to the tab that took its place.
     if (closed && hadFocus) await this.focusActiveEditor();

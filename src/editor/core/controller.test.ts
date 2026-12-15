@@ -2143,7 +2143,7 @@ describe("closing a focused tab hands focus to its successor", () => {
   function registerStubKind() {
     return registerEditorKind({ kind: "focus-test", title: () => "focus-test", component: () => null });
   }
-  // Two non-text tabs (no slot views), the second focused inside the pane while the first owns [data-editor-focus].
+  // Mirror EditorSurface: only the active tab exposes a focus target.
   async function openTwoFocusedSecond(backend: ReturnType<typeof createMemoryBackend>) {
     const stopKind = registerStubKind();
     ctrl = new EditorController(backend);
@@ -2154,13 +2154,17 @@ describe("closing a focused tab hands focus to its successor", () => {
     const host = document.createElement("div");
     host.setAttribute("data-pane-id", pane.id);
     const successor = document.createElement("div");
-    successor.setAttribute("data-editor-focus", "");
+    const unsubscribe = useTabs.subscribe((state) => {
+      successor.toggleAttribute("data-editor-focus", state.panes[pane.id]?.active === pane.tabs[0]!.id);
+    });
     successor.tabIndex = -1;
     const closing = document.createElement("div");
     closing.tabIndex = -1;
+    closing.setAttribute("data-editor-focus", "");
     host.append(successor, closing);
     document.body.appendChild(host);
     onTestFinished(() => {
+      unsubscribe();
       host.remove();
       stopKind();
     });
@@ -2186,6 +2190,15 @@ describe("closing a focused tab hands focus to its successor", () => {
     expect(await ctrl!.closeInput("two")).toBe(true);
     expect(document.activeElement).toBe(elsewhere);
     expect(useTabs.getState().panes[useTabs.getState().activePane]!.tabs.map((t) => t.input.key)).toEqual(["one"]);
+  });
+
+  it.each(["closeInput", "closeTab"])("%s leaves focus in the active tab when closing a sibling", async (method) => {
+    const { pane, closing } = await openTwoFocusedSecond(createMemoryBackend({}));
+    closing.focus();
+    const sibling = pane.tabs.find((t) => t.input.key === "one")!;
+    if (method === "closeTab") await ctrl!.closeTab(pane.id, sibling.id);
+    else await ctrl!.closeInput(sibling.input.key);
+    expect(document.activeElement).toBe(closing);
   });
 
   it("closeTab also hands focus over for non-text tabs", async () => {
