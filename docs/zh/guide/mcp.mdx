@@ -112,6 +112,10 @@ stdio 配置大致如下（路径以你机器上的为准）：
 - 列表类工具每次返回一页：从 `offset` 开始的 `limit` 项（默认 100；`search_symbol` 为 50，`list_runs` 为 10）。`total`（计数代价低的工具才有）、`more` 和 `nextOffset` 说明后面还有多少。`list_runs` 可按 `state` 过滤（`running`、`idle`、`error` 或某个具体状态），`get_run_configurations` 可按 `query` 过滤，`get_project_problems` 默认只列错误，`errorsOnly` 传 false 时也列警告。
 - 查询类工具（各搜索工具、`find_references`、`find_implementations`、`get_call_hierarchy`、`get_type_hierarchy`、`get_project_problems`、`git_status`、`get_all_open_file_paths`、`get_run_configurations`、`list_runs`）接受 `paths`：相对项目根目录的通配符（`src/**`、`!**/test/**`、`*.rs`），项目外的附加项目用绝对路径，只返回匹配的结果。搜索工具只遍历这些通配符所在的目录。
 - 项目有多个窗口时，编辑器工具回答你最近使用的那个窗口，即使此时焦点在其他项目的窗口或其他应用上。`get_current_file` 会返回 `visible`：该文件的标签页正在显示时为 `true`；显示的是其他标签页（例如智能体对话）、该文件是你最近使用的文本标签页时为 `false`。
+- `open_file_in_editor` 打开 `filePath`，可用 `line` 和 `column` 定位。行号和按 UTF-16 代码单元计算的列号均从 1 开始。只传这些参数时，编辑器将位置限制在文件范围内，返回 `[success]`。传入以下任一选项时返回 JSON，包含 `filePath`、`alreadyOpen`、实际的 `preview` 状态，以及指定文本位置时编辑器实际采用的 `selection`（`startLine`、`startColumn`、`endLine`、`endColumn`）。旧版窗口会忽略这些选项，只返回路径。
+  - `endLine` 与 `line` 一起指定选区，不含结束位置。`endColumn` 需要 `endLine`，默认为 1。例如 `line: 40, endLine: 61` 选中第 40 至 60 行。超出行尾的列会限制在行尾。使用新选项时，范围反向或行号超出文件会返回错误。
+  - `focus: false` 保留键盘焦点。默认情况下，焦点在智能体面板或输入框时保留在原处，其他情况下移到编辑器。如果正在智能体标签页中输入，文件会在旁边打开。传入 `focus: true` 可显式聚焦文件。
+  - 启用预览标签页时，`preview: true` 会复用可替换的预览标签页。已打开的普通标签页保持不变。省略该选项则在普通标签页中打开。
 - `search_text`、`search_regex` 和 `search_file` 会跳过 `.gitignore` 忽略的和项目排除的内容，`paths` 指定的目录里也一样，`includeExcluded` 传 true 时才包括。
 - `list_directory_tree` 列出全部内容，`.gitignore` 忽略的标为 `[git-ignored]`，项目排除的标为 `[ide-excluded]`。
 - `get_file_problems` 和 `get_project_problems` 返回的是问题工具窗口当前显示的内容（已应用你的检查配置文件），而不是重新分析的结果。

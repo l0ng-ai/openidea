@@ -51,6 +51,18 @@ pub enum McpUiRequest {
         path: crate::IpcPath,
         line: Option<u32>,
         column: Option<u32>,
+        /// 1-based end of the range to select, exclusive; the window and the host may be of
+        /// different builds in remote development, so the newer fields default.
+        #[serde(default)]
+        end_line: Option<u32>,
+        #[serde(default)]
+        end_column: Option<u32>,
+        /// `None` preserves agent focus and otherwise focuses the editor.
+        #[serde(default)]
+        focus: Option<bool>,
+        /// `None` opens a regular tab.
+        #[serde(default)]
+        preview: Option<bool>,
     },
     AgentRun {
         name: String,
@@ -70,16 +82,10 @@ pub enum McpUiRequest {
     },
     /// Sets one line breakpoint in the window's own list, by absolute editor path. The window
     /// applies the edit to its current list, so a user's pending edit is not overwritten.
-    SetBreakpoint {
-        path: String,
-        breakpoint: McpBreakpoint,
-    },
+    SetBreakpoint { path: String, breakpoint: McpBreakpoint },
     /// Removes breakpoints from the window's own list. With no path, removes every line
     /// breakpoint; with a path but no line, removes all of that file's breakpoints.
-    RemoveBreakpoints {
-        path: Option<String>,
-        line: Option<u32>,
-    },
+    RemoveBreakpoints { path: Option<String>, line: Option<u32> },
     /// Flushes the editor's pending breakpoint syncs before an agent reads the backend list.
     FlushBreakpoints,
 }
@@ -756,6 +762,17 @@ mod tests {
             json!({"kind": "jvmBackend", "state": {"kind": "degraded", "detail": "x"}})
         );
         assert_eq!(serde_json::to_value(DebugEvent::Capabilities).unwrap(), json!({"kind": "capabilities"}));
+    }
+
+    #[test]
+    fn open_file_request_without_range_focus_and_preview_still_parses() {
+        let request: McpUiRequest =
+            serde_json::from_value(json!({"type": "openFile", "path": "/p/a.rs", "line": 1, "column": 1})).unwrap();
+        let McpUiRequest::OpenFile { line, column, end_line, end_column, focus, preview, .. } = request else {
+            panic!("not an openFile request");
+        };
+        assert_eq!((line, column), (Some(1), Some(1)));
+        assert_eq!((end_line, end_column, focus, preview), (None, None, None, None));
     }
 
     #[test]
