@@ -58,6 +58,7 @@ describe("caret mouse bindings", () => {
     // rectangle instead of a caret range. Zero-width here: both points sit at column 2.
     const drag = caret!.get(event({ clientX: 8 }), false, false);
     expect(drag.ranges.map((r) => [r.anchor, r.head])).toEqual([
+      [0, 0],
       [2, 2],
       [8, 8],
     ]);
@@ -242,6 +243,40 @@ describe("Mid-drag modifier change", () => {
     expect(sel).toContainEqual([13, 16]);
   });
 
+  it.each([false, true])("returns to a linear drag on Alt release (Alt at press: %s)", (altKey) => {
+    press(0, { altKey });
+    move(16);
+    const alt = (down: boolean) =>
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent(down ? "keydown" : "keyup", { key: "Alt", altKey: down, bubbles: true }),
+      );
+    if (!altKey) alt(true);
+    expect(selection()).toHaveLength(3);
+    alt(false);
+    expect(selection()).toEqual([[0, 16]]);
+    alt(true);
+    expect(selection()).toEqual([
+      [0, 3],
+      [6, 9],
+      [13, 16],
+    ]);
+    alt(false);
+    move(14);
+    release(14);
+    expect(selection()).toEqual([[0, 14]]);
+  });
+
+  it("leaves the text being dragged untouched when Alt is pressed to copy it", () => {
+    view.dispatch({ selection: EditorSelection.single(0, 5) });
+    document.getSelection()?.removeAllRanges();
+    press(0);
+    expect(selection()).toEqual([[0, 5]]);
+    view.contentDOM.dispatchEvent(new Event("dragstart", { bubbles: true }));
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    release(0);
+    expect(selection()).toEqual([[0, 5]]);
+  });
+
   it("keeps an Alt-first drag rectangular", () => {
     press(0, { altKey: true });
     move(16);
@@ -263,6 +298,7 @@ describe("Mid-drag modifier change", () => {
     release(16);
     expect(selection()).toEqual([[0, 16]]);
     // Ctrl is: the same drag now switches to a rectangle anchored at the press point.
+    view.dispatch({ selection: EditorSelection.single(0) });
     press(0);
     move(3);
     view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true, bubbles: true }));

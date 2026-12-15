@@ -2,7 +2,7 @@
 import { EditorSelection, type Extension } from "@codemirror/state";
 import { EditorView, type MouseSelectionStyle } from "@codemirror/view";
 import { bindingsFor, mouseStrokeOf, normalizeBinding } from "@/platform/keymap";
-import { blockMouseSelection, blockStyle } from "./columnMode";
+import { blockStyle, isColumnMode } from "./columnMode";
 
 /** The selection after a caret click / drag from `anchor` to `head` on top of `start`. */
 export function toggleCaret(start: EditorSelection, anchor: number, head: number): EditorSelection {
@@ -50,7 +50,7 @@ export function isRectangularSelectionGesture(event: GestureEvent): boolean {
 const addCaretStyle = EditorView.mouseSelectionStyle.of((view, event): MouseSelectionStyle | null => {
   if (!isAddCaretGesture(event)) return null;
   let start = view.state.selection;
-  const anchor = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+  let anchor = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
   // The second click of a double-click selects the word under the click with a new
   // caret, the way a plain double-click selects the word for the single caret, and
   // drops the empty caret the first click added at the same position.
@@ -67,26 +67,75 @@ const addCaretStyle = EditorView.mouseSelectionStyle.of((view, event): MouseSele
       },
     };
   }
-  // The rectangular gesture can share the add-caret stroke (Alt+Button1 in some keymaps).
-  // A click toggles the caret; a drag on that shared stroke makes a rectangle instead of a
-  // caret range, so the rectangular selection stays reachable when both gestures collide.
-  const rectangle = rectangularStrokeMatches(event) ? blockStyle(view, event) : null;
-  return {
-    get(cur) {
-      const head = view.posAtCoords({ x: cur.clientX, y: cur.clientY }, false);
-      if (rectangle !== null && head !== anchor) return rectangle.get(cur, false, false);
-      return toggleCaret(start, anchor, head);
+  return dragStyle(
+    view,
+    event,
+    {
+      get(cur) {
+        const head = view.posAtCoords({ x: cur.clientX, y: cur.clientY }, false);
+        return toggleCaret(start, anchor, head);
+      },
+      update(update) {
+        if (!update.docChanged) return;
+        anchor = update.changes.mapPos(anchor);
+        start = start.map(update.changes);
+      },
+    },
+    true,
+  );
+});
+
+interface DragStyle extends MouseSelectionStyle {
+  rectangular: boolean;
+}
+
+const drags = new WeakMap<MouseEvent, DragStyle>();
+
+// Keep both styles anchored at the press. Only the add-caret gesture retains the
+// pre-press carets, including when it shares its stroke with rectangular selection.
+function dragStyle(view: EditorView, event: MouseEvent, linear: MouseSelectionStyle, add: boolean): DragStyle {
+  const block = blockStyle(view, event);
+  const shared = add && rectangularStrokeMatches(event);
+  const style: DragStyle = {
+    rectangular: rectangularStrokeMatches(event),
+    get(cur, extend, multiple) {
+      if (!style.rectangular || (shared && cur.clientX === event.clientX && cur.clientY === event.clientY))
+        return linear.get(cur, extend, multiple);
+      return block.get(cur, false, add);
     },
     update(update) {
-      if (update.docChanged) start = start.map(update.changes);
+      block.update(update);
+      return linear.update(update);
     },
   };
+  drags.set(event, style);
+  return style;
+}
+
+const rectangularStyle = EditorView.mouseSelectionStyle.of((view, event) => {
+  if (!isRectangularSelectionGesture(event)) return null;
+  if (event.button !== 0) return blockStyle(view, event);
+  let anchor = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+  return dragStyle(
+    view,
+    event,
+    {
+      get(cur) {
+        return EditorSelection.single(anchor, view.posAtCoords({ x: cur.clientX, y: cur.clientY }, false));
+      },
+      update(update) {
+        if (update.docChanged) anchor = update.changes.mapPos(anchor);
+      },
+    },
+    false,
+  );
 });
 
 /** CodeMirror's in-flight mouse selection; `inputState` is private, so reach it through a cast. */
 interface LiveMouseSelection {
   startEvent: MouseEvent;
   lastEvent: MouseEvent;
+  dragging: boolean | null;
   style: MouseSelectionStyle;
   select(event: MouseEvent): void;
 }
@@ -104,23 +153,29 @@ function heldModifiers(event: KeyboardEvent): GestureEvent {
   };
 }
 
-/**
- * CodeMirror picks a drag's selection style at mousedown, so a drag started without the
- * rectangular modifier stays linear even when that modifier is pressed once the drag is
- * under way, and a drag started as Multi-Caret keeps that gesture when a modifier is
- * released mid-drag. Pressing the rectangular modifier, or releasing one so the modifiers
- * left held form the rectangular stroke, swaps the in-flight style to a rectangular
- * selection anchored at the press point. Which modifier counts follows the keymap, not a
- * fixed key.
- */
 function swapToRectangularStyle(event: KeyboardEvent, view: EditorView): boolean {
-  const held = heldModifiers(event);
-  if (!isRectangularSelectionGesture(held)) return false;
-  // CM6 keeps the in-flight mouse selection on a private `inputState` the typings don't expose.
-  const inputState = view as unknown as { inputState?: { mouseSelection?: LiveMouseSelection | null } };
-  const ms = inputState.inputState?.mouseSelection;
-  if (!ms || ms.startEvent.button !== 0 || isRectangularSelectionGesture(ms.startEvent)) return false;
-  ms.style = blockStyle(view, ms.startEvent, { transform: true });
+  if (!["Alt", "Control", "Meta", "Shift"].includes(event.key)) return false;
+  const input = view as unknown as { inputState?: { mouseSelection?: LiveMouseSelection | null } };
+  const ms = input.inputState?.mouseSelection;
+  // A press inside selected text may be waiting for native drag-and-drop.
+  if (
+    !ms ||
+    ms.dragging !== false ||
+    ms.startEvent.button !== 0 ||
+    ms.startEvent.detail !== 1 ||
+    isColumnMode(view.state)
+  )
+    return false;
+  const rectangular = rectangularStrokeMatches(heldModifiers(event));
+  let style = drags.get(ms.startEvent);
+  if (!style) {
+    if (!rectangular) return false;
+    // Keep CodeMirror's original linear style so releasing Alt restores it.
+    style = dragStyle(view, ms.startEvent, ms.style, false);
+    ms.style = style;
+  }
+  if (style.rectangular === rectangular) return false;
+  style.rectangular = rectangular;
   ms.select(ms.lastEvent);
   return false;
 }
@@ -134,6 +189,6 @@ export const multiCaretMouse: Extension = [
   addCaretStyle,
   // CodeMirror's default (⌘click) would clash with ⌘click navigation.
   EditorView.clickAddsSelectionRange.of(() => false),
-  blockMouseSelection(isRectangularSelectionGesture, { additive: true }),
+  rectangularStyle,
   rectOnModifierChange,
 ];

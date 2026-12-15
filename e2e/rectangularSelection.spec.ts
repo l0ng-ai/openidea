@@ -97,6 +97,10 @@ test("Alt pressed once the drag is under way switches it to a rectangle", async 
   expect(await ranges()).toHaveLength(1);
   await page.keyboard.down("Alt");
   await page.mouse.move(points.to.x, points.to.y, { steps: 5 });
+  await expect.poll(ranges).toEqual(["alpha", "bravo", "charl", "delta"]);
+  await page.keyboard.up("Alt");
+  await expect.poll(ranges).toEqual([text.slice(0, text.lastIndexOf("delta") + 5)]);
+  await page.keyboard.down("Alt");
   await page.mouse.up();
   await page.keyboard.up("Alt");
   await expect.poll(ranges).toEqual(["alpha", "bravo", "charl", "delta"]);
@@ -122,7 +126,8 @@ test("shared add-caret stroke keeps the rectangular drag reachable over carets",
         changes: { from: 0, to: view.state.doc.length, insert: text },
         selection: EditorSelection.create([
           EditorSelection.cursor(0),
-          EditorSelection.cursor(view.state.doc.line(3).from),
+          EditorSelection.cursor(text.indexOf("charl")),
+          EditorSelection.cursor(text.length),
         ]),
         effects: setColumnMode.of(false),
       });
@@ -148,7 +153,7 @@ test("shared add-caret stroke keeps the rectangular drag reachable over carets",
   await page.mouse.move(points.to.x, points.to.y, { steps: 5 });
   await page.mouse.up();
   await page.keyboard.up("Alt");
-  await expect.poll(ranges).toEqual(["alpha", "bravo", "charl", "delta"]);
+  await expect.poll(ranges).toEqual(["alpha", "bravo", "charl", "delta", ""]);
 });
 
 test("rapid text drags paint the latest selection and keep the endpoint on release", async ({ workbench: page }) => {
