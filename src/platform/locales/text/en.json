@@ -7458,6 +7458,8 @@
   "Only for an expression at the start of a statement": "Only for an expression at the start of a statement",
   "Change the project's source, test and excluded folders, libraries and module JDKs, in trusted projects": "Change the project's source, test and excluded folders, libraries and module JDKs, in trusted projects",
   "Glass surfaces": "Glass surfaces",
+  "Choose an image to use your own instead": "Choose an image to use your own instead",
+  "From the theme {name}": "From the theme {name}",
   "Use theme defaults": "Use theme defaults",
   "The theme uses glass surfaces: choose an image to show them": "The theme uses glass surfaces: choose an image to show them",
   "Tool windows, the editor, menus and dialogs let the image show through, blurred": "Tool windows, the editor, menus and dialogs let the image show through, blurred",

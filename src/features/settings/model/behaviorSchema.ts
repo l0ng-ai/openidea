@@ -5,7 +5,7 @@
  */
 
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
-import type { FileIconThemeOptions, ThemeGlass } from "@/bindings";
+import type { FileIconThemeOptions, ThemeBackgroundImage, ThemeGlass } from "@/bindings";
 import { usePlatform } from "@/platform/platformInfo";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { validateIconThemeOptionsMap } from "@/platform/iconThemeOptions";
@@ -393,6 +393,16 @@ function validateGlass(raw: unknown): GlassSettingsValid | null {
     blur: int(value.blur, d.blur, { min: 0, max: 40 }),
     saturation: int(value.saturation, d.saturation, { min: 100, max: 300 }),
   };
+}
+
+/** The background image in effect: the user's own, else the theme's (with the user's "Apply to"). */
+export function effectiveBackgroundImage(
+  own: BackgroundImageValid,
+  theme: ThemeBackgroundImage | undefined,
+): BackgroundImageValid {
+  if (own.path || !theme) return own;
+  const set = Object.fromEntries(Object.entries(theme).filter(([, v]) => v !== null && v !== undefined));
+  return validateBackgroundImage({ ...DEFAULT_APPEARANCE_EXTRAS.backgroundImage, ...set, scope: own.scope });
 }
 
 function validateBackgroundImage(raw: unknown): BackgroundImageValid {

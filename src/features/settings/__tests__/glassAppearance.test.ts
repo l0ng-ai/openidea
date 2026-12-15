@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_GLASS, effectiveGlass, validateAppearanceExtras } from "@/features/settings/model/behaviorSchema";
-import { applyGlassAppearance, applySettingsGlass } from "../appearanceRuntime";
+import {
+  DEFAULT_GLASS,
+  effectiveBackgroundImage,
+  effectiveGlass,
+  validateAppearanceExtras,
+} from "@/features/settings/model/behaviorSchema";
+import { applyGlassAppearance, applyThemeAppearance } from "../appearanceRuntime";
 import { validateSettings } from "../model/schema";
 
 const enabled = { enabled: true, uiSolidity: 25, popupSolidity: 75, blur: 20, saturation: 160 };
@@ -42,14 +47,38 @@ describe("glass appearance", () => {
   it("applies a theme's glass only over a background image", () => {
     const root = document.createElement("div");
     const theme = { enabled: true, blur: 12 };
-    applySettingsGlass(validateSettings({}), theme, root);
+    applyThemeAppearance(validateSettings({}), { glass: theme }, root);
     expect(root.dataset.glass).toBeUndefined();
     const withImage = validateSettings({ appearance: { backgroundImage: { path: "/tmp/bg.png" } } });
-    applySettingsGlass(withImage, theme, root);
+    applyThemeAppearance(withImage, { glass: theme }, root);
     expect(root.dataset.glass).toBe("");
     expect(root.style.getPropertyValue("--glass-blur")).toBe("12px");
-    applySettingsGlass(withImage, undefined, root);
+    applyThemeAppearance(withImage, undefined, root);
     expect(root.dataset.glass).toBeUndefined();
+  });
+
+  it("shows the theme's image until the user picks their own", () => {
+    const own = validateAppearanceExtras({}).backgroundImage;
+    const theme = { path: "/plugins/glassy/bg.jpg", opacity: 40, fill: null, anchor: "top" };
+    expect(effectiveBackgroundImage(own, undefined)).toEqual(own);
+    const fromTheme = effectiveBackgroundImage({ ...own, scope: "window" }, theme);
+    expect(fromTheme).toEqual({ ...own, path: theme.path, opacity: 40, anchor: "top", scope: "window" });
+    const mine = { ...own, path: "/Users/me/wall.png" };
+    expect(effectiveBackgroundImage(mine, theme)).toEqual(mine);
+  });
+
+  it("turns a theme's glass on over the theme's own image", () => {
+    const root = document.createElement("div");
+    applyThemeAppearance(
+      validateSettings({}),
+      { glass: { enabled: true }, backgroundImage: { path: "/p/bg.jpg" } },
+      root,
+    );
+    expect(root.dataset.glass).toBe("");
+    expect(root.style.getPropertyValue("--background-image-opacity")).toBe("0.15");
+    applyThemeAppearance(validateSettings({}), undefined, root);
+    expect(root.dataset.glass).toBeUndefined();
+    expect(root.style.getPropertyValue("--background-image-opacity")).toBe("");
   });
 
   it("clamps stored values into range", () => {

@@ -16,9 +16,14 @@ import { setDragRequiresAlt } from "@/ui";
 import { setCompactMode } from "@/ui/density";
 import { setTreeStickyScroll } from "@/ui/treeStickyScroll";
 import { ZOOM_LIMITS } from "@/platform/zoom";
-import type { ThemeGlass } from "@/bindings";
+import type { ThemeAppearance } from "@/platform/themes";
 import { DEFAULT_SETTINGS, validateSettings, type ValidSettings } from "./model/schema";
-import { effectiveGlass, type BackgroundImageValid, type GlassSettingsValid } from "./model/behaviorSchema";
+import {
+  effectiveBackgroundImage,
+  effectiveGlass,
+  type BackgroundImageValid,
+  type GlassSettingsValid,
+} from "./model/behaviorSchema";
 
 const FONT_VARS = [
   ["--fs-ui", 0],
@@ -51,21 +56,23 @@ export function applyGlassAppearance(glass: GlassSettingsValid, root: HTMLElemen
   root.style.setProperty("--glass-saturation", `${glass.saturation}%`);
 }
 
-/** Appearance › Glass as in effect: the user's or the selected theme's, and only over a background image. */
-export function applySettingsGlass(
+/** The background image and glass in effect: the user's, or the selected theme's. Glass needs an image. */
+export function applyThemeAppearance(
   s: ValidSettings,
-  themeGlass: ThemeGlass | undefined,
+  theme: ThemeAppearance | undefined,
   root: HTMLElement = document.documentElement,
 ): void {
-  const glass = effectiveGlass(s.appearance.glass, themeGlass);
-  applyGlassAppearance({ ...glass, enabled: glass.enabled && !!s.appearance.backgroundImage.path }, root);
+  const image = effectiveBackgroundImage(s.appearance.backgroundImage, theme?.backgroundImage);
+  applyBackgroundImage(image, root);
+  const glass = effectiveGlass(s.appearance.glass, theme?.glass);
+  applyGlassAppearance({ ...glass, enabled: glass.enabled && !!image.path }, root);
 }
 
-/** Root attributes and CSS variables for the Appearance options; `themeGlass` is the selected theme's. */
+/** Root attributes and CSS variables for the Appearance options; `theme` is the selected theme's. */
 export function applyAppearanceOptions(
   s: ValidSettings,
   root: HTMLElement = document.documentElement,
-  themeGlass?: ThemeGlass,
+  theme?: ThemeAppearance,
 ): void {
   const a = s.appearance;
   // "Use custom font": family + size; otherwise the theme's.
@@ -103,9 +110,7 @@ export function applyAppearanceOptions(
   root.dataset.aaEditor = a.editorAntialiasing;
   applyZoom(a.zoom, root);
   applySmoothScrolling(a.smoothScrolling);
-  applyBackgroundImage(a.backgroundImage, root);
-  // Glass shows the background image through the surfaces; without one it stays off.
-  applySettingsGlass(s, themeGlass, root);
+  applyThemeAppearance(s, theme, root);
 }
 
 // ---------------------------------------------------------------------------
