@@ -174,6 +174,8 @@ The table lists every built-in language definition. Server and debugger names in
 | Scala               | `scala`            | `.scala`, `.sc`, `.sbt`, `.mill`                                                               | Yes          | Yes         | metals                                                                                            | —                                     |
 | SCSS                | `scss`             | `.scss`                                                                                        | Yes          | —           | **vscode-css-language-server** + **stylelint**                                                    | —                                     |
 | ShaderLab           | `shaderlab`        | `.shader`                                                                                      | Yes          | —           | —                                                                                                 | —                                     |
+| USS                 | `uss`              | `.uss`                                                                                         | Yes          | —           | —                                                                                                 | —                                     |
+| UXML                | `uxml`             | `.uxml`                                                                                        | Yes          | Yes         | —                                                                                                 | —                                     |
 | Shell Script        | `shellscript`      | `.sh`, `.bash`, `.zsh`, `.ksh`, `.ash`, …                                                      | Yes          | Yes         | **bash-language-server**                                                                          | **bash-debug**                        |
 | Slint               | `slint`            | `.slint`                                                                                       | Yes          | —           | **slint-lsp**                                                                                     | —                                     |
 | SQL                 | `sql`              | `.sql`, `.ddl`, `.dml`, `.psql`, `.pgsql`, …                                                   | Yes          | —           | **sqls**                                                                                          | —                                     |
@@ -203,6 +205,7 @@ Notes:
 - **GDScript**: the language server and debugger are the Godot editor itself; see [Godot](/en/languages/godot).
 - **Arduino**: needs Arduino IDE 2 (Arduino Language Server, Arduino CLI and clangd).
 - **ShaderLab and HLSL**: completion, hover, `#include` navigation and the Structure view come from the built-in language data; no language server is started.
+- **USS and UXML**: property/element completion, hover and the Structure view come from the built-in language data; no language server is started.
 - **Vue**: the Vue server and vtsls run together; vtsls handles the TypeScript part.
 
 ## Run, test and debug
