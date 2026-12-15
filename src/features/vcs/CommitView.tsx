@@ -863,7 +863,12 @@ function usePreviewDiff(tree: PreviewTree, path: string | null | undefined) {
   const files = useChangesPreview((s) => s.files[tree]);
   const status = useVcs((s) => s.status);
   const [moved, setMoved] = useState<DiffData | null>(null);
-  const data = useMemo(() => (path ? previewDiffData(path, files, moved, status) : null), [path, files, moved, status]);
+  const data = useMemo(() => {
+    if (!path) return null;
+    // A commit can leave the shared selection pointing at a file with no remaining changes.
+    if (tree === "commit" && !status.some((file) => file.path === path)) return null;
+    return previewDiffData(path, files, moved, status);
+  }, [tree, path, files, moved, status]);
   const onNeighbour = useCallback(
     (next: DiffData) => {
       setMoved(next);

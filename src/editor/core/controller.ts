@@ -345,6 +345,7 @@ export class EditorController implements SlotHost {
   /** Caret explicitly placed by a user click/navigation, protected from passive `shownLine` scroll overwrites. */
   private pinnedNavCaret: { slot: EditorSlot; line: number } | null = null;
   activeSlot: EditorSlot | null = null;
+  private lastTextTabId: string | null = null;
   private previousPane: string | null = null;
   private statusScheduled = false;
   private disposers: Array<() => void> = [];
@@ -616,6 +617,7 @@ export class EditorController implements SlotHost {
     this.pinnedNavCaret = null;
     for (const slot of this.slots.values()) slot.dispose();
     this.slots.clear();
+    this.lastTextTabId = null;
     clearBreadcrumbOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
@@ -648,6 +650,7 @@ export class EditorController implements SlotHost {
     for (const [id, slot] of this.slots) {
       if (!live.has(id)) {
         this.slots.delete(id);
+        if (this.lastTextTabId === id) this.lastTextTabId = null;
         if (this.activeSlot === slot) this.setActiveSlot(null);
         // Remember the view state of a file that loses its last tab, so
         // reopening it can come back where it was (IDEA's editor history).
@@ -958,6 +961,7 @@ export class EditorController implements SlotHost {
     const changed = slot !== this.activeSlot;
     if (changed) this.pinnedNavCaret = null;
     this.activeSlot = slot;
+    if (slot) this.lastTextTabId = slot.tabId;
     _setActiveEditor(slot?.handle ?? null);
     if (changed) {
       _emitEditorEvent({
@@ -2634,6 +2638,11 @@ export class EditorController implements SlotHost {
     if (!model || model.closed || model.virtual || isUntitledUri(path)) return null;
     await model.sync.whenIdle();
     return this.manager.backend.copyAs(model.doc, target);
+  }
+
+  lastTextEditor() {
+    const slot = this.lastTextTabId ? this.slots.get(this.lastTextTabId) : null;
+    return slot ? { path: slot.model.path, state: slot.currentState() } : null;
   }
 
   activeCursor() {

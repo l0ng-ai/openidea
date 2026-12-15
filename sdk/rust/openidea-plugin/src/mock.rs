@@ -201,6 +201,7 @@ struct State {
     maven_dependencies: BTreeMap<String, Vec<MavenDependencyNode>>,
     maven_reloads: u32,
     maven_runs: Vec<MavenRunRequest>,
+    project_structure: Option<ProjectStructure>,
     sdks: Vec<SdkInfo>,
     artifacts: Vec<ArtifactInfo>,
     blame: BTreeMap<String, Vec<BlameLine>>,
@@ -225,6 +226,7 @@ struct State {
     children: BTreeMap<u64, ChildState>,
     next_child: u64,
     refreshed: Vec<String>,
+    line_marker_refreshes: Vec<(String, Option<String>)>,
     project_view_refreshes: Vec<(String, Option<String>)>,
     project_view_selections: Vec<(String, String, bool)>,
     view_messages: Vec<(String, String)>,
@@ -340,6 +342,7 @@ const ALL: &[&str] = &[
     "vcs.write",
     "build.read",
     "build.run",
+    "project.structure",
     "storage",
     "secrets",
     "events",
@@ -468,6 +471,11 @@ impl MockHost {
     /// [`crate::host::run_maven`] requests recorded.
     pub fn maven_runs(&self) -> Vec<MavenRunRequest> {
         self.state.borrow().maven_runs.clone()
+    }
+    /// The Project Structure last set with [`crate::Project::set_structure`]; `None` before the
+    /// first call or after an empty one.
+    pub fn project_structure(&self) -> Option<ProjectStructure> {
+        self.state.borrow().project_structure.clone()
     }
     /// Simulates Restricted Mode for new VCS read APIs.
     pub fn set_restricted(&self, restricted: bool) {
@@ -818,6 +826,11 @@ impl MockHost {
     /// Active stripe badges set with [`crate::host::set_view_badge`], by view id.
     pub fn view_badges(&self) -> BTreeMap<String, String> {
         self.state.borrow().view_badges.clone()
+    }
+
+    /// Project roots and optional paths passed to [`crate::Project::refresh_line_markers`], in order.
+    pub fn line_marker_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().line_marker_refreshes.clone()
     }
 
     pub fn project_view_refreshes(&self) -> Vec<(String, Option<String>)> {
@@ -2150,6 +2163,11 @@ pub mod current {
             }
             Ok(Document { version: e.version, text: e.text.clone() })
         })
+    }
+
+    pub fn project_refresh_line_markers(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.line_marker_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
     }
 
     pub fn project_apply_document_edits(
@@ -3651,6 +3669,16 @@ pub mod current {
                 return Err(Error::Denied("project is not trusted".into()));
             }
             Ok(s.sdks.iter().filter(|sdk| kind.is_none_or(|k| sdk.kind == k)).cloned().collect())
+        })
+    }
+    pub fn set_project_structure(_project: &ProjectRes, structure: &ProjectStructure) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.structure")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.project_structure = (*structure != ProjectStructure::default()).then(|| structure.clone());
+            Ok(())
         })
     }
     pub fn build_artifacts(_project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
@@ -5175,6 +5203,20 @@ mod project_ui_tests {
         for path in ["relative", "C:relative", "/bad\npath", ""] {
             assert!(host::open_project(path, false).is_err());
         }
+    }
+
+    #[test]
+    fn project_structure_is_recorded_and_needs_its_capability() {
+        let mock = MockHost::install().with_capabilities(&["project.read"]);
+        let proj = mock.invocation().project().unwrap();
+        let structure = crate::ProjectStructure { excluded: vec!["bazel-out".into()], ..Default::default() };
+        assert!(matches!(proj.set_structure(&structure), Err(Error::Denied(c)) if c == "project.structure"));
+        let mock = MockHost::install().with_capabilities(&["project.structure"]);
+        let proj = mock.invocation().project().unwrap();
+        proj.set_structure(&structure).unwrap();
+        assert_eq!(mock.project_structure(), Some(structure));
+        proj.set_structure(&Default::default()).unwrap();
+        assert_eq!(mock.project_structure(), None);
     }
 
     #[test]

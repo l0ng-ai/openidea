@@ -2026,6 +2026,40 @@ fn theme_frame_follows_the_selection() {
 }
 
 #[test]
+fn theme_background_image_resolves_inside_the_package() {
+    let f = fixture(Limits::default());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("t/img")).unwrap();
+    std::fs::write(
+        dir.path().join("plugin.toml"),
+        "id = \"glassy\"\nname = \"G\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.0\"\n\
+         [[contributes.themes]]\npath = \"t/g.json\"\n",
+    )
+    .unwrap();
+    let theme = |image: &str| {
+        format!(
+            r#"{{"id":"g","name":"G","kind":"dark","tokens":{{}},"glass":{{}},"backgroundImage":{{"path":"{image}","opacity":40}}}}"#
+        )
+    };
+    std::fs::write(dir.path().join("t/img/bg.png"), b"\x89PNG dummy").unwrap();
+    // Relative to the package, not to the theme file.
+    std::fs::write(dir.path().join("t/g.json"), theme("t/img/bg.png")).unwrap();
+    f.install(dir.path());
+    let item = f.host.ui_items("themes").into_iter().find(|i| i.plugin_id == "glassy").unwrap();
+    let image = &item.decl["backgroundImage"];
+    let path = std::path::PathBuf::from(image["path"].as_str().unwrap());
+    assert!(path.is_absolute() && path.ends_with("t/img/bg.png"), "{path:?}");
+    assert!(path.starts_with(f.plugins_dir.canonicalize().unwrap()), "{path:?}");
+    assert_eq!(image["opacity"], 40);
+
+    for (image, why) in [("../outside.png", "outside"), ("t/img/missing.png", "no such file"), ("t/g.json", "image")] {
+        std::fs::write(dir.path().join("t/g.json"), theme(image)).unwrap();
+        let err = f.host.install_from_dir(dir.path(), &Consent::all()).unwrap_err().message;
+        assert!(err.contains(why), "{image}: {err}");
+    }
+}
+
+#[test]
 fn theme_with_broken_editor_scheme_is_rejected() {
     let f = fixture(Limits::default());
     let dir = tempfile::tempdir().unwrap();
@@ -3456,6 +3490,87 @@ fn conditional_and_grouped_views_need_api_1_3() {
     assert_eq!(view.decl["when"], "workspaceContains:pom.xml || plugin.hello.ready");
     f.host.set_enabled("hello", false).unwrap();
     assert!(f.host.ui_items("views").is_empty());
+}
+
+#[test]
+fn change_review_binds_snapshots_and_activation_to_the_live_mount() {
+    use ide_plugin::review::{ReviewReply as Reply, ReviewRequest as Request, ReviewTarget};
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("change-review"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let call = |window: &str, id: &str, request| {
+        f.host.review("change-review", "changes", id.into(), request, f.host.review_window(window)?, f.project.clone())
+    };
+    let open = |window| {
+        let Reply::Mounted(id) = call(window, "", Request::Open).unwrap() else { panic!("missing mount") };
+        assert!(matches!(call(window, &id, Request::Render).unwrap(), Reply::Model(_)));
+        id
+    };
+    let a = open("main");
+    let b = open("second");
+    assert_ne!(a, b);
+    assert!(call("second", &a, Request::Render).is_err());
+    let pair = |n| ReviewTarget { row_key: "config".into(), comparison_key: format!("config:1-{n}") };
+    let preview = |window, id, n| {
+        let Reply::Diff(diff) = call(window, id, Request::Preview(pair(n))).unwrap() else { panic!("missing preview") };
+        assert_eq!(diff.right, Some(format!("timeout = {n}0\n")));
+        diff
+    };
+    preview("main", &a, 2);
+    for event in [
+        ide_plugin::ViewEvent::DeleteRows { rows: vec![0] },
+        ide_plugin::ViewEvent::Button { id: "undeclared".into() },
+        ide_plugin::ViewEvent::Activate { key: "config".into() },
+    ] {
+        assert!(call("main", &a, Request::Tree(event)).is_err());
+    }
+    call("main", &a, Request::Tree(ide_plugin::ViewEvent::Button { id: "pair".into() })).unwrap();
+    call("main", &a, Request::Render).unwrap();
+    assert!(call("main", &a, Request::Preview(pair(2))).is_err());
+    assert!(call("main", &a, Request::Activate(pair(2))).is_err());
+    assert!(call("main", &a, Request::Locate(pair(2).comparison_key)).is_err());
+    let current = preview("main", &a, 3);
+    let Reply::Opened { diff, .. } = call("main", &a, Request::Activate(pair(3))).unwrap() else {
+        panic!("missing Diff")
+    };
+    assert_eq!(diff, current);
+    preview("second", &b, 2);
+    call("main", &a, Request::Close).unwrap();
+    assert!(call("main", &a, Request::Activate(pair(3))).is_err());
+    preview("second", &b, 2);
+    f.host.forget_client("second");
+    assert!(call("second", &b, Request::Render).is_err());
+}
+
+#[test]
+fn change_review_rejects_queued_opens_after_teardown_and_rebinds_on_reload() {
+    use ide_plugin::review::{ReviewReply, ReviewRequest};
+    let f = fixture(Limits::default());
+    f.install(&sample("change-review"));
+    let window = || f.host.review_window("main").unwrap();
+    let open =
+        |scope| f.host.review("change-review", "changes", String::new(), ReviewRequest::Open, scope, f.project.clone());
+    let queued = window();
+    f.host.forget_client("main");
+    assert!(f.host.review_window("main").is_err());
+    f.host.reopen_client("main");
+    assert!(open(queued).is_err());
+    let queued = window();
+    f.host.project_closed(&f.project, "main");
+    assert!(open(queued).is_err());
+
+    let generation = || {
+        f.host.list(None).ui.into_iter().find(|c| c.plugin_id == "change-review" && c.key == "changes").unwrap().decl["reviewGeneration"].as_str().unwrap().to_owned()
+    };
+    let before = generation();
+    let ReviewReply::Mounted(old) = open(window()).unwrap() else { panic!("missing mount") };
+    assert_eq!(generation(), before);
+    f.host.reload("change-review").unwrap();
+    assert_ne!(generation(), before);
+    assert!(
+        f.host.review("change-review", "changes", old, ReviewRequest::Render, window(), f.project.clone()).is_err()
+    );
+    assert!(matches!(open(window()).unwrap(), ReviewReply::Mounted(_)));
 }
 
 #[test]
@@ -8950,6 +9065,64 @@ fn line_markers_too_late_from_one_provider_keep_the_others() {
         assert_eq!(markers.len(), 4);
         assert!(markers.iter().all(|(id, _)| id == "on-time"));
     });
+}
+
+#[test]
+fn line_markers_refresh_from_a_timer_and_a_window_command_in_every_window() {
+    let f = fixture(Limits::default());
+    f.install(&sample("timers"));
+    let doc = ide_plugin::ProviderDocument { language: "plaintext".into(), ..markers_doc(&f) };
+    // A timer armed during activation has no invoking window.
+    f.run("timers", "arm-on-activate", Some("markers:markers.txt 300")).unwrap();
+    f.host.reload("timers").unwrap();
+    f.run("timers", "fired", None).unwrap();
+    assert!(eventually(|| f.host.provide_line_markers(&doc) == (vec![], vec![])));
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
+    assert!(f.host.wait_events(Duration::from_secs(10)));
+    let refreshed = |file: Option<&Path>| {
+        f.events.lock().iter().any(|(client, event)| {
+            let PluginEvent::LineMarkersChanged { plugin_id, root, path, languages } = event else { return false };
+            client.is_none()
+                && plugin_id == "timers"
+                && root == &f.project
+                && path.as_deref() == file
+                && languages == &["plaintext"]
+                && remote_host::forwarded(event)
+        })
+    };
+    assert!(refreshed(Some(&doc.path)));
+    assert!(eventually(|| f.host.provide_line_markers(&doc).0.len() == 1));
+    f.run("timers", "refresh-markers", None).unwrap();
+    assert!(refreshed(None));
+    assert!(eventually(|| f.host.provide_line_markers(&doc) == (vec![], vec![])));
+}
+
+#[test]
+fn line_marker_refresh_requires_a_provider_a_relative_path_and_project_trust() {
+    let f = fixture(Limits::default());
+    for (id, from, to) in [("no-provider", "line-markers", "definition"), ("old-api", "^1.24", "^1.23")] {
+        let pkg = f._tmp.path().join(id);
+        copy_dir(&sample("timers"), &pkg);
+        let manifest = pkg.join("plugin.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("id = \"timers\"", &format!("id = \"{id}\"")).replace(from, to);
+        std::fs::write(&manifest, text).unwrap();
+        f.install(&pkg);
+    }
+    f.install(&sample("timers"));
+    let rejected = |plugin, path| f.host.run_command(plugin, "refresh-markers", path, f.inv()).unwrap_err();
+    assert!(rejected("old-api", None).message.contains("new in plugin API 1.24"));
+    let err = rejected("no-provider", None);
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert!(err.message.contains("line-markers"));
+    for path in ["", "../other", "/absolute"] {
+        assert_eq!(rejected("timers", Some(path)).kind, ErrorKind::InvalidInput);
+    }
+    let mut untrusted = TestWorkspace::new(&f.project);
+    Arc::get_mut(&mut untrusted).unwrap().trusted = false;
+    f.host.set_workspace(Some(untrusted));
+    assert_eq!(rejected("timers", None).kind, ErrorKind::PermissionDenied);
+    assert!(!f.events.lock().iter().any(|(_, event)| matches!(event, PluginEvent::LineMarkersChanged { .. })));
 }
 
 /// A disabled plugin's languages don't make a save ask for line markers again.

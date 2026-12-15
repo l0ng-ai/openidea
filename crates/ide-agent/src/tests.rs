@@ -6910,6 +6910,86 @@ async fn turn_changed(mgr: &AgentManager, id: &str) -> Vec<(String, ide_vcs::Cha
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn command_writes_preview_live_then_stay_with_their_turn() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    repo.write("a.txt", "mine\n");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("write a file"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let id = &task.id;
+    wait_for(&mgr, id, AgentStatus::NeedsInput).await;
+    let handle = mgr.task(id).unwrap();
+    let previews = || {
+        let entries = mgr.entries(id, None).unwrap();
+        let AgentEntry::User { turn_diffs, .. } = &entries[0] else { panic!() };
+        turn_diffs.clone()
+    };
+    repo.write("a.txt", "mine\ncommand\n");
+    repo.write("edit.txt", "native\n");
+    repo.write("binary", "skip\0me");
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"edit", "kind":"edit",
+        "status":"completed", "content":[{"type":"diff","path":"edit.txt","oldText":"","newText":"native\n"}]}),
+    );
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"run", "kind":"execute",
+        "title":"Run python3", "status":"completed"}),
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while previews().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let live = previews();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].path.0, task.cwd.0.join("a.txt"));
+    assert_eq!((live[0].added, live[0].removed), (1, 0));
+    assert!(live[0].preview.as_ref().unwrap().patch.contains("+command"));
+    assert_eq!(live[0].after_tool_id.as_deref(), Some("run"));
+    repo.write("a.txt", "mine\nupdated\n");
+    repo.write("song.txt", "lyrics\n");
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"later", "kind":"execute",
+        "title":"Run python3", "status":"completed"}),
+    );
+    handle.refresh_turn_previews(handle.shared.shutdown_epoch()).await;
+    assert_eq!(previews().len(), 2);
+    // A later batch sorts before both existing cards and exceeds the preview limit.
+    for i in 0..5 {
+        repo.write(&format!("0-{i}.txt"), "more\n");
+    }
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"batch", "kind":"execute",
+        "title":"Run generator", "status":"completed"}),
+    );
+    mgr.cancel(id, None).unwrap();
+    wait_for(&mgr, id, AgentStatus::Ready).await;
+    let settled = previews();
+    assert_eq!(settled.len(), 4);
+    assert_eq!(settled[0].after_tool_id.as_deref(), Some("run"));
+    assert!(settled[0].preview.as_ref().unwrap().patch.contains("+updated"));
+    assert_eq!(settled[1].after_tool_id.as_deref(), Some("later"));
+    assert!(settled[1].preview.as_ref().unwrap().patch.contains("+lyrics"));
+    one_turn(&mgr, id, Some("more"), || repo.write("song.txt", "later\n")).await;
+    assert_eq!(previews(), settled);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_task_lists_what_it_changed_in_a_nested_repository() {
     let tmp = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(tmp.path()).unwrap();

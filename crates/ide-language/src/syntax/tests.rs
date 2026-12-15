@@ -1973,6 +1973,56 @@ fn spelling_regions_cover_declared_names_only() {
 }
 
 #[test]
+fn spelling_keeps_prose_around_code_in_literals() {
+    for (id, src) in [
+        (
+            "typescript",
+            r#"import a from 'pkgname'; export * from 'pkgname'; const key = require("pkgname"); const b = import('pkgname'); const t = `mesage ${xyzzy.foo()} wrng`;"#,
+        ),
+        ("tsx", r#"const b = {"pkgname": "mesage wrng"};"#),
+        ("python", r#"t = f"mesage {xyzzy.foo():>10} wrng""#),
+        ("go", "package p\nimport \"pkgname\"\ntype T struct { Key string `json:\"xyzzy\"` }\nvar t = \"mesage wrng\""),
+        ("csharp", r#"class Test { string t = $"mesage {xyzzy.foo()} wrng"; }"#),
+        ("kotlin", r#"val t = "mesage ${xyzzy.foo()} wrng""#),
+        ("java", r#"@SuppressWarnings("pkgname") class Test { String s = "mesage wrng"; }"#),
+        ("rust", r#"fn run() { println!("mesage {xyzzy:?} wrng"); }"#),
+        ("cpp", "#include \"pkgname.h\"\nconst char* s = \"mesage wrng\";"),
+        ("json", r#"{"pkgname": "mesage wrng"}"#),
+    ] {
+        let parts = syntax().spelling_regions(&lang(id), src).unwrap();
+        let strings: String =
+            parts.iter().filter(|r| r.kind == SpellingKind::String).map(|r| &src[r.start..r.end]).collect();
+        assert!(strings.contains("mesage") && strings.contains("wrng"), "{id}: {strings}");
+        assert!(!strings.contains("pkgname") && !strings.contains("xyzzy"), "{id}: {strings}");
+    }
+}
+
+#[test]
+fn spelling_skips_exact_code_references_only_in_comments() {
+    let src = "// frobnitz, getWidget and missingSymbol; frobnitzes.\nfn getWidget() { frobnitz(); }\n// mesage mesage";
+    let parts = syntax().spelling_regions(&lang("rust"), src).unwrap();
+    let comments: String =
+        parts.iter().filter(|r| r.kind == SpellingKind::Comment).map(|r| &src[r.start..r.end]).collect();
+    assert_eq!(comments, "// ,  and missingSymbol; frobnitzes.// mesage mesage");
+    assert!(parts.iter().any(|r| r.kind == SpellingKind::Name && &src[r.start..r.end] == "getWidget"));
+}
+
+#[test]
+fn spelling_keeps_descriptions_outside_documentation_markup() {
+    for (id, src) in [
+        ("java", "/** {@link xyzzy} <code>xyzzy()</code> @param xyzzy mesage */ class A {}"),
+        ("javascript", "/** @param {xyzzy} xyzzy mesage [text](xyzzy) */"),
+        ("python", "def run():\n    \"\"\"See :py:func:`xyzzy` mesage\"\"\"\n"),
+        ("rust", "// `xyzzy` and https://xyzzy.org and a@xyzzy.org mesage"),
+        ("rust", "/// ```rust\n/// xyzzy();\n/// ```\n/// mesage\nfn run() {}"),
+    ] {
+        let parts = syntax().spelling_regions(&lang(id), src).unwrap();
+        let prose: String = parts.iter().map(|r| &src[r.start..r.end]).collect();
+        assert!(prose.contains("mesage") && !prose.contains("xyzzy"), "{id}: {prose}");
+    }
+}
+
+#[test]
 fn spelling_regions_mark_raw_strings() {
     let py = r#"a = r"\user" + R'\mesage' + fr"\wrd" + rb"\foo" + "\user""#;
     let found: Vec<(&str, bool)> = syntax()

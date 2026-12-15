@@ -24,6 +24,7 @@ export const DEFAULT_TOOLCHAIN: ToolchainValid = {
   cCompiler: "",
   cxxCompiler: "",
   debugger: "",
+  environmentFile: "",
 };
 
 const TOOLCHAIN_KINDS: ToolchainKind[] = ["system", "mingw", "visualStudio"];
@@ -43,6 +44,7 @@ export function validateToolchains(raw: unknown): ToolchainValid[] {
       cCompiler: string(t.cCompiler),
       cxxCompiler: string(t.cxxCompiler),
       debugger: string(t.debugger),
+      environmentFile: string(t.environmentFile),
     }));
 }
 

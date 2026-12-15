@@ -2595,7 +2595,11 @@ impl Project {
             &settings.languages.android.build_variants,
             &sbt,
         );
-        linked_roots(&self.root, &settings, &detected)
+        let mut roots = linked_roots(&self.root, &settings, &detected);
+        // The windows see what plugins contribute as detected roots: their settings leave it out,
+        // and a folder is unmarked there as a detected one is.
+        roots.detected.extend(self.settings.contributed_roots());
+        roots
     }
 
     /// Where the Maven / Gradle tool windows cache what the build tools reported.

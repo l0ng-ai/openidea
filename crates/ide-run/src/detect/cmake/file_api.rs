@@ -27,7 +27,7 @@ pub enum TargetKind {
 }
 
 impl TargetKind {
-    fn parse(value: &str) -> Option<Self> {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
         Some(match value {
             "EXECUTABLE" => Self::Executable,
             "STATIC_LIBRARY" => Self::StaticLibrary,

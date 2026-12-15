@@ -317,6 +317,14 @@ pub enum PluginEvent {
     ExecuteCommand { request_id: String, id: String, arg: Option<String>, chain: Vec<String> },
     /// Cached document associations were disposed (reload, disable or failure).
     DocumentIndexesChanged,
+    /// The plugin's line markers may have changed in one file or throughout the project.
+    #[serde(rename_all = "camelCase")]
+    LineMarkersChanged {
+        plugin_id: String,
+        root: ide_core::IpcPath,
+        path: Option<ide_core::IpcPath>,
+        languages: Vec<String>,
+    },
     /// The routes `plugin_id` reports for the project `root` may have changed:
     /// ask `plugin_endpoints` again.
     #[serde(rename_all = "camelCase")]
@@ -468,6 +476,7 @@ impl PluginEvent {
             Self::WindowRequest { plugin_id, .. }
             | Self::ContentTabReply { plugin_id, .. }
             | Self::OpenDiff { plugin_id, .. }
+            | Self::LineMarkersChanged { plugin_id, .. }
             | Self::DecorationsChanged { plugin_id, .. }
             | Self::ConsoleRulesChanged { plugin_id, .. }
             | Self::OpenDatabaseConsole { plugin_id, .. }

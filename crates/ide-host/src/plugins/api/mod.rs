@@ -191,6 +191,18 @@ pub trait PluginWorkspace: Send + Sync {
     fn artifacts(&self, _root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
         Ok(Vec::new())
     }
+    /// Replaces the Project Structure `plugin` contributes to the project at `root` and applies
+    /// it (API 1.24).
+    fn set_project_structure(
+        &self,
+        _plugin: &str,
+        _root: &Path,
+        _structure: ide_core::settings::ProjectStructureSettings,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("no project is open".into()))
+    }
+    /// Removes the Project Structure `plugin` contributes from every open project.
+    fn clear_project_structure(&self, _plugin: &str) {}
     /// Current index of the project rooted at `root`; never reads disk or calls LSP.
     fn symbols(
         &self,
@@ -867,6 +879,7 @@ pub(super) struct Shared {
     pub ledger: Arc<Mutex<Ledger>>,
     pub project_pins: ProjectPins,
     pub event_editors: RwLock<HashMap<String, ide_plugin::EditorContext>>,
+    providers: Arc<super::providers::Providers>,
     /// Validated UI declarations (settings schemas, declared views).
     pub ui: Arc<ide_extension::UiStore>,
     /// Extension points plugins declare and what was contributed to them.
@@ -915,9 +928,11 @@ impl Shared {
         pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>,
         ui: Arc<ide_extension::UiStore>,
         ledger: Arc<Mutex<Ledger>>,
+        providers: Arc<super::providers::Providers>,
         registry: Arc<ide_extension::ExtensionRegistry>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            providers,
             ui,
             registry,
             locale: RwLock::new("en".into()),
@@ -2472,8 +2487,8 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<String, HostError> {
-        super::execution::label(&key, 128)?;
-        super::execution::label(&title, 256)?;
+        ide_plugin::validate_label(&key, 128)?;
+        ide_plugin::validate_label(&title, 256)?;
         let root =
             self.shared.project_of(client).ok_or_else(|| HostError::Invalid("no project in this window".into()))?;
         if !self.shared.workspace().is_some_and(|w| w.trusted(&root)) {
@@ -2583,10 +2598,7 @@ impl HostApi for PluginApi {
         Ok(())
     }
     fn open_diff(&self, client: &str, diff: ide_plugin::FileDiff, file_name: Option<String>) -> Result<(), HostError> {
-        super::execution::validate_file_diff(&diff)?;
-        if let Some(name) = &file_name {
-            super::execution::label(name, 256)?;
-        }
+        ide_plugin::validate_file_diff(&diff, file_name.as_deref())?;
         self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name });
         Ok(())
     }
@@ -3125,23 +3137,27 @@ impl HostApi for PluginApi {
     }
 
     fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError> {
-        let client = from_window(client, "reveal a view")?;
         // A tool window comes to the front; a dialog (API 1.18) opens only from interactive calls.
         let is_view = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
-        let is_dialog = self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).iter().any(|i| i.key == view);
+        let dialog =
+            self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).into_iter().find(|i| i.key == view);
         if !is_view {
-            if is_dialog && !allow_dialogs {
+            if dialog.is_some() && !allow_dialogs {
                 return Err(HostError::Invalid(format!(
                     "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
                 )));
             }
-            if !is_dialog {
+            if dialog.is_none() {
                 return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
             }
         }
+        // A modeless dialog (API 1.24) may also open from a background event, in one window.
+        if client.is_none() && !dialog.is_some_and(|d| d.decl["modeless"] == true) {
+            from_window(client, "reveal a view")?;
+        }
         self.shared
             .sink
-            .emit(Some(client), PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
         Ok(())
     }
 
@@ -3320,6 +3336,26 @@ impl HostApi for PluginApi {
 
     fn buffer_text(&self, path: &Path) -> Option<String> {
         self.shared.workspace()?.buffer_text(path)
+    }
+
+    fn refresh_line_markers(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError> {
+        let languages = self.shared.providers.languages_for(super::ProviderKind::LineMarkers, Some(self.id()));
+        if languages.is_empty() {
+            return Err(HostError::Invalid("the plugin declares no line-markers provider".into()));
+        }
+        if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        self.shared.sink.emit(
+            None,
+            PluginEvent::LineMarkersChanged {
+                plugin_id: self.id().into(),
+                root: root.into(),
+                path: path.map(Into::into),
+                languages,
+            },
+        );
+        Ok(())
     }
 
     fn document(&self, path: &Path) -> Option<(u64, String)> {
@@ -3635,6 +3671,27 @@ impl HostApi for PluginApi {
             return Err(HostError::Denied("project is not trusted".into()));
         }
         workspace.artifacts(root)
+    }
+
+    fn set_project_structure(
+        &self,
+        root: &Path,
+        structure: ide_plugin::StructureContribution,
+    ) -> Result<(), HostError> {
+        self.require_api("`project-structure.set`", 24)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let structure = super::project_structure::checked(structure, || {
+            Ok(workspace
+                .sdks(root, Some("jdk"))?
+                .into_iter()
+                .flat_map(|jdk| [Some(jdk.path), jdk.home])
+                .flatten()
+                .collect())
+        })?;
+        workspace.set_project_structure(self.id(), root, structure)
     }
 
     fn build_maven_projects(&self, root: &Path) -> Result<Vec<ide_plugin::MavenProjectInfo>, HostError> {

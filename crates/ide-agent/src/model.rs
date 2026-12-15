@@ -622,6 +622,10 @@ pub struct AgentToolDiff {
     #[serde(default)]
     #[specta(optional)]
     pub preview: Option<AgentDiffPreview>,
+    /// Display position for an observed workspace change, not attribution to a tool.
+    #[serde(default)]
+    #[specta(optional)]
+    pub after_tool_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -868,6 +872,10 @@ pub enum AgentEntry {
         /// Token counts reported for the turn this message started, when available.
         #[serde(default)]
         turn_tokens: Option<AgentTokens>,
+        /// Checkout changes without an edit event, relative to this prompt's checkpoint.
+        #[serde(default)]
+        #[specta(optional)]
+        turn_diffs: Vec<AgentToolDiff>,
     },
     Agent {
         text: String,

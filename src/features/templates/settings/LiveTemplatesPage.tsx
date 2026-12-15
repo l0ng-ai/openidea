@@ -15,6 +15,7 @@ import {
   useLiveTemplates,
 } from "../live/store";
 import { BUILTIN_IDS } from "../live/builtins";
+import { TemplateFunctionsHint, TemplateVariablesTable } from "./TemplateVariables";
 import styles from "./Settings.module.css";
 import { tx } from "@/platform/i18n";
 import { useSettingsPageFocus } from "@/workbench/contributions";
@@ -347,64 +348,8 @@ function TemplateEditor({
           label="Also expand in comments and strings"
         />
       </div>
-      {vars.length > 0 && (
-        <table className={clsx(styles.table, styles.liveVariables)}>
-          <thead>
-            <tr>
-              <th>
-                <T>Variable</T>
-              </th>
-              <th>
-                <T>Expression</T>
-              </th>
-              <th>
-                <T>Default value</T>
-              </th>
-              <th>
-                <T>Skip if defined</T>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {vars.map((v) => (
-              <tr key={v.name}>
-                <td>{v.name}</td>
-                <td>
-                  <Input
-                    mono
-                    value={v.expression ?? ""}
-                    placeholder="className()"
-                    onChange={(e) => setVar(v.name, { expression: e.target.value || undefined })}
-                    aria-label={tx`${v.name} expression`}
-                  />
-                </td>
-                <td>
-                  <Input
-                    mono
-                    value={v.defaultValue ?? ""}
-                    placeholder='"value"'
-                    onChange={(e) => setVar(v.name, { defaultValue: e.target.value || undefined })}
-                    aria-label={tx`${v.name} default value`}
-                  />
-                </td>
-                <td>
-                  <Checkbox
-                    checked={!!v.skipIfDefined}
-                    onChange={(c) => setVar(v.name, { skipIfDefined: c })}
-                    aria-label={tx`Skip ${v.name} if defined`}
-                  />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <div className={styles.hint}>
-        <T>Functions:</T> <code>className()</code> <code>methodName()</code> <code>fileName()</code>{" "}
-        <code>fileNameWithoutExtension()</code> <code>date(&quot;yyyy-MM-dd&quot;)</code> <code>time()</code>{" "}
-        <code>user()</code> <code>clipboard()</code> <code>complete()</code> <code>suggestVariableName()</code>{" "}
-        <code>commentStart()</code> <code>capitalize(…)</code> <code>camelCase(…)</code> <code>snakeCase(…)</code>
-      </div>
+      <TemplateVariablesTable variables={vars} onChange={setVar} />
+      <TemplateFunctionsHint />
       {BUILTIN_IDS.has(t.id) && isModifiedBuiltin(t.id) && (
         <div className={styles.buttons}>
           <Button size="small" onClick={() => resetTemplate(t.id)}>

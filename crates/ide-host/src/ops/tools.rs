@@ -39,12 +39,17 @@ fn tools(host: &Host, window: &str) -> IdeResult<Tools> {
         found.insert("gh".to_owned(), gh);
     }
     let runtime = ide_sdk::apply::tool_install_environment(&root, &settings);
+    // Debugging finds lldb-dap in Xcode's toolchain and as Debian's `lldb-dap-18`, off the PATH.
+    let lookup_dir = if root.as_os_str().is_empty() { std::env::temp_dir() } else { root.clone() };
     let work_dir = (!root.as_os_str().is_empty()).then_some(root);
     Ok(Tools::new(&data)
         .with_downloads(settings.tool_downloads.clone())
         .with_runtime(runtime.commands, runtime.env)
         .with_custom_paths(custom)
         .with_found_paths(found)
+        .with_locator(move |command| {
+            (command == "lldb-dap").then(|| ide_dap::adapter::resolve_binary(command, &lookup_dir)).flatten()
+        })
         .with_work_dir(work_dir))
 }
 

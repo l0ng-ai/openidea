@@ -1,0 +1,64 @@
+package openidea:plugin@1.24.0;
+
+/// Project Structure a plugin contributes (API 1.24), for a build tool that knows the
+/// project model (Bazel, Buck, Pants): roots, excluded folders, libraries and module JDKs.
+/// Requires `project.structure`; trusted projects only. A contribution belongs to the
+/// plugin: it is kept in memory, never written to `.openidea/settings.toml`, merged under
+/// the user's own Project Structure (a folder the user marked keeps the user's mark, an
+/// `unmarked` folder stays unmarked, a user library or module of the same name wins), and
+/// removed when the plugin is disabled or uninstalled. Applied without a reopen: roots, the
+/// index, External Libraries and the language servers follow.
+interface project-structure {
+    use types.{error};
+    use workspace.{project};
+
+    record library {
+        /// Unique within the contribution.
+        name: string,
+        /// Jars or class folders, absolute or project-relative.
+        classes: list<string>,
+        /// Source jars or folders.
+        sources: list<string>,
+        javadocs: list<string>,
+        /// `compile` (also when empty), `test`, `runtime` or `provided`; anything else is `invalid`.
+        scope: string,
+    }
+
+    record module-settings {
+        /// The module's folder relative to the project root; `.` for the root.
+        path: string,
+        /// The path of a JDK `build.sdks(kind: "jdk")` lists, else `invalid`.
+        jdk: option<string>,
+        /// `8`, `11`, `17`, `21`, …
+        language-level: option<string>,
+        /// What the module depends on, in classpath order.
+        dependencies: list<module-dependency>,
+    }
+
+    record module-dependency {
+        /// `module` (`target` is another module's path) or `library` (`target` is a library
+        /// name); anything else is `invalid`.
+        kind: string,
+        target: string,
+        /// `compile` (also when empty), `test`, `runtime` or `provided`; anything else is `invalid`.
+        scope: string,
+        /// Whether modules depending on this one see it too.
+        exported: bool,
+    }
+
+    record structure {
+        /// Project-relative, `/`-separated folders.
+        source-roots: list<string>,
+        test-roots: list<string>,
+        resource-roots: list<string>,
+        test-resource-roots: list<string>,
+        excluded: list<string>,
+        libraries: list<library>,
+        modules: list<module-settings>,
+    }
+
+    /// Replaces this plugin's contribution for `project` and applies it. An empty
+    /// `structure` clears it. A folder leaving the project, a duplicate library name,
+    /// an unknown scope or JDK is `invalid` and changes nothing.
+    set: func(project: borrow<project>, structure: structure) -> result<_, error>;
+}

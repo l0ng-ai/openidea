@@ -56,6 +56,7 @@ export function activate(): void | (() => void) {
     openInWindow: (input) => ctrl.openInWindow(input),
     openUntitled: (options) => ctrl.openUntitled(options),
     activePath: () => ctrl.activePath(),
+    lastTextEditor: () => ctrl.lastTextEditor(),
     activeCursor: () => ctrl.activeCursor(),
     saveAll: (opts) => ctrl.saveAll(opts),
     copyAs: (path, target) => ctrl.copyAs(path, target),

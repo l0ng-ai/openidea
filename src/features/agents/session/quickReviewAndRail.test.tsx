@@ -1,12 +1,15 @@
 import type { AgentEntry, AgentTask } from "@/bindings";
+import * as AgentSettings from "@/platform/agentSettings";
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { useState, type PropsWithChildren } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as MarkdownMod from "../Markdown";
 import { useAgents } from "../store";
 import * as ChangesTabMod from "./ChangesTab";
 import { fragmentLine, parsePreview } from "./EditPreview";
+import { OpenFolds } from "./Folds";
 import { Stream } from "./Stream";
-import { ToolEntry } from "./toolEntries";
+import { EditCards, ToolEntry } from "./toolEntries";
 
 function makeTask(overrides: Partial<AgentTask> = {}): AgentTask {
   return {
@@ -46,6 +49,59 @@ describe("Edit card quick review", () => {
     endedMs: 1200,
   };
 
+  it("honours expanded tool output for edits with a preview", () => {
+    vi.spyOn(AgentSettings, "useAgentSettings").mockReturnValue({
+      ...AgentSettings.DEFAULT_AGENT_SETTINGS,
+      expandToolOutput: true,
+    });
+    const preview = { numbered: true, truncated: false, patch: "@@ -0,0 +1 @@\n+hello\n" };
+    const entry = { ...editEntry, diffs: [{ ...editEntry.diffs[0]!, preview }], output: "Edit complete" };
+    render(<ToolEntry task={makeTask()} entry={entry} />);
+    expect(screen.getByText("Edit complete")).toBeTruthy();
+  });
+
+  it("keeps live output visible without opening a preview by itself", () => {
+    const preview = { numbered: true, truncated: false, patch: "@@ -0,0 +1 @@\n+hello\n" };
+    const entry = { ...editEntry, status: "running" as const, diffs: [{ ...editEntry.diffs[0]!, preview }] };
+    const task = makeTask();
+    const { rerender } = render(<ToolEntry task={task} entry={{ ...entry, output: null }} />);
+    expect(screen.queryByText("hello")).toBeNull();
+    rerender(<ToolEntry task={task} entry={{ ...entry, output: "Editing" }} />);
+    expect(screen.getByText("Editing")).toBeTruthy();
+  });
+
+  it("remembers the reader's choice when a preview updates or its row remounts", () => {
+    function RememberFolds({ children }: PropsWithChildren) {
+      const [folds] = useState(() => new Map<string, boolean>());
+      return <OpenFolds.Provider value={folds}>{children}</OpenFolds.Provider>;
+    }
+    const task = makeTask();
+    const card = (text: string) => (
+      <EditCards
+        key={text}
+        task={task}
+        entryIndex={2}
+        diffs={[
+          {
+            path: "song.txt",
+            added: 1,
+            removed: 0,
+            preview: { numbered: true, truncated: false, patch: `@@ -0,0 +1 @@\n+${text}\n` },
+          },
+        ]}
+      />
+    );
+    const { rerender } = render(card("first"), { wrapper: RememberFolds });
+    const toggle = () => fireEvent.click(screen.getByText("song.txt").closest("summary")!);
+    expect(screen.queryByText("first")).toBeNull();
+    toggle();
+    rerender(card("second"));
+    expect(screen.getByText("second")).toBeTruthy();
+    toggle();
+    rerender(card("third"));
+    expect(screen.queryByText("third")).toBeNull();
+  });
+
   it("shows per-file previews without tool output and opens the exact new-side line", () => {
     const open = vi.spyOn(MarkdownMod, "openPathLink").mockImplementation(() => {});
     const diff = vi.spyOn(ChangesTabMod, "openChangeDiff").mockResolvedValue();
@@ -73,6 +129,9 @@ describe("Edit card quick review", () => {
     };
     const task = makeTask();
     render(<ToolEntry task={task} entry={entry} />);
+    expect(screen.queryByText("new")).toBeNull();
+    fireEvent.click(screen.getByText("a.txt").closest("summary")!);
+    fireEvent.click(screen.getByText("b.txt").closest("summary")!);
     fireEvent.click(screen.getByText("new"));
     fireEvent.click(screen.getByText("old"));
     fireEvent.click(screen.getByText("later"));
@@ -95,6 +154,7 @@ describe("Edit card quick review", () => {
       diffs: [{ path: "a.txt", added: 10, removed: 0, preview: { numbered: false, truncated: false, patch } }],
     };
     render(<ToolEntry task={makeTask()} entry={entry} />);
+    fireEvent.click(screen.getByText("a.txt").closest("summary")!);
     expect(screen.queryByText("change9")).toBeNull();
     expect(screen.queryByTitle(/Open at line/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show more" }));

@@ -1298,6 +1298,7 @@ struct Task {
     force_resume_now: AtomicBool,
     /// Notified on browser `online`, explicit Stop, Resume Now, or recovery window edits.
     network_poke: tokio::sync::Notify,
+    preview_requested: tokio::sync::Notify,
     /// Sliding-window timestamps of automatic resumes to guard against crash/retry loops.
     auto_resume_times: Mutex<VecDeque<f64>>,
     /// The agent reported something for the current turn.
@@ -5786,6 +5787,7 @@ impl Task {
             auto_resume_on_close: AtomicBool::new(false),
             force_resume_now: AtomicBool::new(false),
             network_poke: tokio::sync::Notify::new(),
+            preview_requested: tokio::sync::Notify::new(),
             auto_resume_times: Mutex::new(VecDeque::new()),
             turn_started: AtomicBool::new(false),
             turns: AtomicU64::new(0),
@@ -5865,6 +5867,94 @@ impl Task {
             s.history.turns.push(turn);
         }
         self.persist_soon_for_epoch(epoch);
+    }
+
+    // Commands can write without reporting a patch. Keep the net result on the turn:
+    // concurrent commands and the user can all be changing the same checkout.
+    async fn refresh_turn_previews(self: &Arc<Self>, epoch: u64) {
+        let (cwd, Some(start), dir) = self.last_turn() else { return };
+        let (index, reported, anchor, previous) = {
+            let s = self.state.lock();
+            let entries = &s.history.conversation.main.entries;
+            let Some(index) = running_turn(entries) else { return };
+            let mut reported = BTreeSet::new();
+            let mut anchor = None;
+            for entry in &entries[index..] {
+                if let AgentEntry::Tool { id, kind, diffs, status, .. } = entry {
+                    if may_write_files(kind)
+                        && diffs.is_empty()
+                        && matches!(status, AgentToolStatus::Completed | AgentToolStatus::Failed)
+                    {
+                        anchor = Some(id);
+                    }
+                    if *status != AgentToolStatus::Failed {
+                        reported.extend(diffs.iter().map(|d| worktree::normalize_path_key(cwd.join(&d.path.0))));
+                    }
+                }
+            }
+            if anchor.is_none() || start.changed.as_ref().is_some_and(BTreeSet::is_empty) {
+                drop(s);
+                self.set_turn_previews(index, Vec::new(), None, epoch);
+                return;
+            }
+            let AgentEntry::User { turn_diffs, .. } = &entries[index] else { return };
+            let previous: Vec<_> = turn_diffs.iter().map(|diff| diff.path.0.clone()).collect();
+            (index, reported, anchor.cloned(), previous)
+        };
+        let read = read_changes(&self.shared, cwd.clone(), move |wc| {
+            let live;
+            let changed = if let Some(changed) = &start.changed {
+                changed
+            } else {
+                live = match wc {
+                    Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
+                    None => worktree::changed_in_turn(&cwd, &start)?.1,
+                };
+                &live
+            };
+            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous)
+        })
+        .await;
+        if let Ok(diffs) = read {
+            self.set_turn_previews(index, diffs, anchor, epoch);
+        }
+    }
+
+    fn set_turn_previews(
+        self: &Arc<Self>,
+        index: usize,
+        mut diffs: Vec<AgentToolDiff>,
+        anchor: Option<String>,
+        epoch: u64,
+    ) {
+        let mut s = self.state.lock();
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        let Some(AgentEntry::User { turn_diffs, .. }) = s.history.conversation.main.entries.get_mut(index) else {
+            return;
+        };
+        // Keep each file where it first appeared, even if a later command changes it again.
+        for diff in &mut diffs {
+            diff.after_tool_id = turn_diffs
+                .iter()
+                .find(|old| old.path == diff.path)
+                .and_then(|old| old.after_tool_id.clone())
+                .or_else(|| anchor.clone());
+        }
+        if *turn_diffs != diffs {
+            *turn_diffs = diffs;
+            drop(s);
+            self.mark_dirty([(None, index)]);
+        }
+    }
+
+    async fn stream_turn_previews(self: &Arc<Self>, epoch: u64) {
+        loop {
+            self.preview_requested.notified().await;
+            self.refresh_turn_previews(epoch).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
@@ -6316,6 +6406,7 @@ impl Task {
                         recovery: None,
                         retry_attempt: None,
                         turn_tokens: None,
+                        turn_diffs: Vec::new(),
                     });
                 }
                 if in_flight {
@@ -6714,7 +6805,10 @@ impl Task {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
-            let mut result = self.turn(&prompt, epoch).await;
+            let mut result = tokio::select! {
+                result = self.turn(&prompt, epoch) => result,
+                () = self.stream_turn_previews(epoch) => unreachable!(),
+            };
             if self.shared.shut_down_since(epoch) {
                 return;
             }
@@ -6723,6 +6817,7 @@ impl Task {
                 return;
             }
             self.record_turn_changes(epoch).await;
+            self.refresh_turn_previews(epoch).await;
             if self.shared.shut_down_since(epoch) {
                 return;
             }
@@ -7462,6 +7557,7 @@ impl Task {
             recovery: None,
             retry_attempt: None,
             turn_tokens: None,
+            turn_diffs: Vec::new(),
         });
         Ok(())
     }
@@ -7499,6 +7595,7 @@ impl Task {
                 recovery,
                 retry_attempt,
                 turn_tokens: None,
+                turn_diffs: Vec::new(),
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -8855,6 +8952,7 @@ impl Task {
                     recovery: None,
                     retry_attempt: None,
                     turn_tokens: None,
+                    turn_diffs: Vec::new(),
                 })
             }
         };
@@ -8864,7 +8962,22 @@ impl Task {
     fn apply(self: &Arc<Self>, session: Option<&str>, kind: &str, update: &Value, epoch: u64) {
         // Output again: the retried request went through.
         self.set_retry(None);
-        let applied = self.state.lock().history.conversation.apply(session, update, now_ms());
+        let applied = {
+            let mut s = self.state.lock();
+            let conversation = &mut s.history.conversation;
+            let applied = conversation.apply(session, update, now_ms());
+            if applied.iter().any(|(owner, index)| {
+                let Some(AgentEntry::Tool { kind, status, .. }) = conversation.main.entries.get(*index) else {
+                    return false;
+                };
+                owner.is_none()
+                    && may_write_files(kind)
+                    && matches!(status, AgentToolStatus::Completed | AgentToolStatus::Failed)
+            }) {
+                self.preview_requested.notify_one();
+            }
+            applied
+        };
         self.mark_dirty(applied);
         // A subagent that stopped working no longer waits for what it asked.
         if kind == "subagent_update"
@@ -9859,6 +9972,10 @@ fn turn_starts(entries: &[AgentEntry]) -> Vec<usize> {
         .filter(|(_, e)| matches!(e, AgentEntry::User { steered: false, .. }))
         .map(|(i, _)| i)
         .collect()
+}
+
+fn may_write_files(kind: &str) -> bool {
+    matches!(kind, "execute" | "other" | "edit" | "delete" | "move")
 }
 
 /// The turn running now: the last message that started one, until the turn ends.

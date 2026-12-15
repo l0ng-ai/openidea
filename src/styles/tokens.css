@@ -45,6 +45,10 @@ html[data-os="windows"] {
     "Microsoft JhengHei", "Yu Gothic UI", Meiryo, "Malgun Gothic", var(--ui-system-fonts);
 }
 :root {
+  /* Appearance › Glass. Solidity 0 is translucent, 1 is opaque. */
+  --glass-ui-alpha: 0.48;
+  --glass-popup-alpha: 0.7;
+  --glass-filter: blur(var(--glass-blur, 24px)) saturate(var(--glass-saturation, 180%));
   /* Spacing scale on a 4px grid: --space-N = N * 4px. Used for gap. */
   --space-0-5: 2px;
   --space-1: 4px;

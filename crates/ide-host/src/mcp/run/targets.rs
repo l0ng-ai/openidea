@@ -362,8 +362,8 @@ re!(PHP_CLASS, r"^\s*(?:final\s+|abstract\s+|readonly\s+)*class\s+(\w+)(?:\s+ext
 re!(PHP_TEST_CLASS, r"Test$|TestCase$");
 re!(PHP_ABSTRACT, r"^\s*abstract\b");
 re!(PHP_TEST_MARK, r"#\[\s*(?:\\?PHPUnit\\Framework\\Attributes\\)?Test\s*[\],(]|@test\b");
-re!(PHP_PUBLIC_FUNCTION, r"^\s*public\s+(?:static\s+)?function\s+(\w+)\s*\(");
-re!(PHP_MEMBER, r"^\s*(?:public|private|protected)\b");
+re!(PHP_PUBLIC_FUNCTION, r"^\s*(?:(?:final|static)\s+)*public\s+(?:(?:final|static)\s+)*function\s+(\w+)\s*\(");
+re!(PHP_MEMBER, r"^\s*(?:(?:final|static)\s+)*(?:public|private|protected|function|const)\b");
 
 /// PHPUnit: classes named `*Test` / extending `TestCase`, and `test*` methods or `#[Test]` / `@test` ones.
 fn phpunit_targets(lines: &[&str]) -> Vec<Target> {
@@ -1397,6 +1397,53 @@ mod tests {
         let ts = detect(capitalized, rel);
         let c = target_config(root, &ts[1], rel, &configs, capitalized).unwrap();
         assert_eq!(c.args, ["--filter", "/(CalcTest::Subtracts( with data set .*)?)$/", rel]);
+    }
+
+    #[test]
+    fn phpunit_final_methods_keep_their_test_markers() {
+        let src = [
+            "<?php",
+            "class CalcTest {",
+            "    #[Test]",
+            "    final public function adds() {}",
+            "    public function helper() {}",
+            "    /** @test */",
+            "    public final function subtracts() {}",
+            "    static final public function testMultiply()",
+            "    {",
+            "    }",
+            "    #[\\PHPUnit\\Framework\\Attributes\\Test]",
+            "    public static final function divides() {}",
+            "    #[Test]",
+            "    final protected function hidden() {}",
+            "    public function other() {}",
+            "    /** @test */",
+            "    static private function testPrivate() {}",
+            "    public function another() {}",
+            "    #[Test]",
+            "    final function implicit() {}",
+            "    public function afterImplicit() {}",
+            "    /** @test */",
+            "    final const RATE = 1;",
+            "    public function afterConstant() {}",
+            "}",
+        ]
+        .join("\r\n");
+        let rel = "tests/CalcTest.php";
+        let targets = detect(&src, rel);
+        assert_eq!(
+            pick(&targets),
+            [
+                (1, Kind::Suite, "CalcTest".into()),
+                (3, Kind::Test, "CalcTest/adds".into()),
+                (6, Kind::Test, "CalcTest/subtracts".into()),
+                (7, Kind::Test, "CalcTest/testMultiply".into()),
+                (11, Kind::Test, "CalcTest/divides".into()),
+            ]
+        );
+        let configs = [phpunit("vendor/bin/phpunit", &[])];
+        let run = target_config(Path::new("/p"), &targets[1], rel, &configs, &src).unwrap();
+        assert_eq!(run.args, ["--filter", "/(CalcTest::adds( with data set .*)?)$/", rel]);
     }
 
     #[test]
