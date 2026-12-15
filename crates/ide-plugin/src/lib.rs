@@ -10,6 +10,7 @@
 
 mod actor;
 pub mod indexing;
+mod limiter;
 mod runtime;
 mod sandbox;
 pub mod search;
