@@ -317,3 +317,17 @@ async fn paired_mobile_device_cannot_escalate_to_desktop_role_on_reconnect() {
     conn2.close(0u32.into(), b"bye");
     host.listener.close().await;
 }
+
+#[tokio::test]
+async fn re_pairing_a_known_desktop_completes_the_new_request() {
+    let host = desktop().await;
+    let laptop = endpoint(vec![]).await;
+    for _ in 0..2 {
+        let (ticket, _, id) = host.listener.tracked_ticket(Duration::from_secs(60)).await;
+        assert!(host.listener.paired_device(id).is_none());
+        let (conn, _) = connect_desktop(&laptop, ticket.addr, "MacBook", Some(&ticket.code)).await.unwrap();
+        assert_eq!(host.listener.paired_device(id).unwrap().id, laptop.id().to_string());
+        conn.close(0u32.into(), b"done");
+    }
+    assert_eq!(host.listener.devices().len(), 1);
+}

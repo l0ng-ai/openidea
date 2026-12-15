@@ -122,17 +122,16 @@ Build on, or cross-compile for, the host's platform, then point `OPENIDEA_SERVER
 
 The flags are meant for the desktop app, but `--version` is handy for checking an installed build.
 
-| Flag / Subcommand                      | Meaning                                                                                                                          |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `--version`                            | Print the server version and protocol version, then exit.                                                                        |
-| `--serve [--replace]`                  | Run the shared host daemon in idle foreground standby for [P2P (iroh)](/en/guide/remote/p2p) connections (zero projects loaded). |
-| `pair [--timeout <sec>] [--no-qr]`     | Print a one-time `openidea-pair:…` code and terminal QR code to pair a desktop or mobile peer, then wait until paired.           |
-| `devices [list \| revoke <id>]`        | List paired P2P devices (with role and online status) or revoke a device immediately.                                            |
-| `service <install\|uninstall\|status>` | Install, uninstall, or inspect the per-user OS boot service (`systemd --user` on Linux, `launchd` LaunchAgent on macOS).         |
-| `--attach <project>`                   | Start or attach to the host's persistent daemon and bridge stdin / stdout to its Unix socket.                                    |
-| `--stdio`                              | Serve a single desktop client directly over stdin / stdout and exit on EOF. Logs go to stderr.                                   |
-| `--mcp-stdio [--project <dir>]`        | Relay stdio MCP traffic to the running `openidea-server` MCP server on this host.                                                |
-| `--connect <host> <port>`              | Relay one TCP connection to `<host>:<port>` over stdin / stdout. Used for port forwarding into dev containers.                   |
+| Flag / Subcommand                  | Meaning                                                                                                                          |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `--version`                        | Print the server version and protocol version, then exit.                                                                        |
+| `--serve [--replace]`              | Run the shared host daemon in idle foreground standby for [P2P (iroh)](/en/guide/remote/p2p) connections (zero projects loaded). |
+| `pair [--timeout <sec>] [--no-qr]` | Print a one-time `openidea-pair:…` code and terminal QR code to pair a desktop or mobile peer, then wait until paired.           |
+| `devices [list \| revoke <id>]`    | List paired P2P devices (with role and online status) or revoke a device immediately.                                            |
+| `--attach <project>`               | Start or attach to the host's persistent daemon and bridge stdin / stdout to its Unix socket.                                    |
+| `--stdio`                          | Serve a single desktop client directly over stdin / stdout and exit on EOF. Logs go to stderr.                                   |
+| `--mcp-stdio [--project <dir>]`    | Relay stdio MCP traffic to the running `openidea-server` MCP server on this host.                                                |
+| `--connect <host> <port>`          | Relay one TCP connection to `<host>:<port>` over stdin / stdout. Used for port forwarding into dev containers.                   |
 
 ```bash
 ls ~/.openidea/server/*/*/openidea-server

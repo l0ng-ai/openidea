@@ -429,6 +429,7 @@ pub struct Session {
 pub type SessionHandler = Arc<dyn Fn(Session) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 struct Pending {
+    id: u64,
     code: [u8; 16],
     expires: Instant,
 }
@@ -437,6 +438,7 @@ struct Shared {
     store: DeviceStore,
     desktop: String,
     pending: Mutex<Option<Pending>>,
+    paired: Mutex<Option<(u64, Device)>>,
     /// Connected phones by device id.
     online: Mutex<HashMap<String, Connection>>,
     handler: SessionHandler,
@@ -445,14 +447,11 @@ struct Shared {
 
 impl Shared {
     /// Uses up the pairing code when `code` matches it in time.
-    fn redeem(&self, code: &str) -> bool {
-        let Ok(given) = URL_SAFE_NO_PAD.decode(code) else { return false };
+    fn redeem(&self, code: &str) -> Option<u64> {
+        let given = URL_SAFE_NO_PAD.decode(code).ok()?;
         let mut pending = self.pending.lock();
         let valid = pending.as_ref().is_some_and(|p| p.expires > Instant::now() && constant_time_eq(&p.code, &given));
-        if valid {
-            *pending = None;
-        }
-        valid
+        if valid { pending.take().map(|p| p.id) } else { None }
     }
 }
 
@@ -485,6 +484,7 @@ impl Listener {
             store,
             desktop,
             pending: Mutex::new(None),
+            paired: Mutex::new(None),
             online: Mutex::new(HashMap::new()),
             handler,
             on_change,
@@ -505,21 +505,32 @@ impl Listener {
         Self { endpoint, shared }
     }
 
-    /// A new ticket valid for `ttl`; any earlier one stops working.
+    /// A ticket valid for `ttl`, reusing the current one until it expires.
     pub async fn ticket(&self, ttl: Duration) -> (Ticket, Duration) {
+        let (ticket, left, _) = self.tracked_ticket(ttl).await;
+        (ticket, left)
+    }
+
+    pub fn paired_device(&self, id: u64) -> Option<Device> {
+        self.shared.paired.lock().as_ref().filter(|(request, _)| *request == id).map(|(_, d)| d.clone())
+    }
+
+    pub async fn tracked_ticket(&self, ttl: Duration) -> (Ticket, Duration, u64) {
         // Without the relay (offline, or a firewall) the address still has the direct ones.
         let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint.online()).await;
-        let (code, expires) = {
+        let (code, expires, id) = {
             let mut pending = self.shared.pending.lock();
             match pending.as_ref() {
                 // Asked again while the shown code still works (a second dialog, a re-render): the same code.
-                Some(p) if p.expires > Instant::now() => (p.code, p.expires),
+                Some(p) if p.expires > Instant::now() => (p.code, p.expires, p.id),
                 _ => {
                     let mut code = [0u8; 16];
                     getrandom::fill(&mut code).expect("system randomness");
                     let expires = Instant::now() + ttl;
-                    *pending = Some(Pending { code, expires });
-                    (code, expires)
+                    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    *pending = Some(Pending { id, code, expires });
+                    (code, expires, id)
                 }
             }
         };
@@ -529,7 +540,7 @@ impl Listener {
             addr: self.endpoint.addr(),
             code: URL_SAFE_NO_PAD.encode(code),
         };
-        (ticket, expires.saturating_duration_since(Instant::now()))
+        (ticket, expires.saturating_duration_since(Instant::now()), id)
     }
 
     /// Stops the current ticket from pairing anything.
@@ -603,9 +614,10 @@ async fn accept(shared: Arc<Shared>, connection: Connection) {
         let _ = send.finish();
         return;
     };
+    let receipt = hello.code.as_deref().and_then(|code| shared.redeem(code));
     let device = if let Some(known) = shared.store.get(&id) {
         known
-    } else if hello.code.as_deref().is_some_and(|code| shared.redeem(code)) {
+    } else if receipt.is_some() {
         let device = Device { id: id.clone(), name: hello.name.clone(), paired_at: now_secs(), role: hello.role };
         if let Err(e) = shared.store.add(device.clone()) {
             tracing::warn!("cannot save the paired device: {e}");
@@ -622,6 +634,9 @@ async fn accept(shared: Arc<Shared>, connection: Connection) {
     let welcome = Welcome { ok: true, desktop: shared.desktop.clone(), error: None };
     if write_line(&mut send, &welcome).await.is_err() {
         return;
+    }
+    if let Some(request) = receipt {
+        *shared.paired.lock() = Some((request, device.clone()));
     }
     // One connection per device: a reconnect replaces the one it left behind.
     if let Some(old) = shared.online.lock().insert(id.clone(), connection.clone()) {

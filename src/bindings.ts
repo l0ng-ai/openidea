@@ -2345,7 +2345,7 @@ export const commands = {
 	 *  dev container, whose project folder is the container's own) in this window (installs /
 	 *  starts the server as needed).
 	 */
-	remoteConnect: (target: RemoteTarget, path: string, replace: boolean, onProgress: Channel<RemoteProgress>) => typedError<RemoteProject_Serialize, IdeError>(__TAURI_INVOKE("remote_connect", { target, path, replace, onProgress })),
+	remoteConnect: (target: RemoteTarget, path: string, replace: boolean, switching: boolean, onProgress: Channel<RemoteProgress>) => typedError<RemoteProject_Serialize, IdeError>(__TAURI_INVOKE("remote_connect", { target, path, replace, switching, onProgress })),
 	/**  The remote session of this window (a settings window: its parent's), if any. */
 	remoteCurrent: () => __TAURI_INVOKE<{
 	target: RemoteTarget,
@@ -2422,12 +2422,6 @@ export const commands = {
 	remoteReadBytes: (connection: FsConnection, path: string, maxBytes: number) => typedError<string, IdeError>(__TAURI_INVOKE("remote_read_bytes", { connection, path, maxBytes })),
 	remoteRename: (connection: FsConnection, from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_rename", { connection, from, to })),
 	remoteResolveRoot: (connection: FsConnection, path: string) => typedError<string, IdeError>(__TAURI_INVOKE("remote_resolve_root", { connection, path })),
-	/**  Installs and starts the per-user `openidea-server --serve` boot service on the connected SSH or P2P host. */
-	remoteServiceInstall: () => typedError<ServerServiceStatus, IdeError>(__TAURI_INVOKE("remote_service_install")),
-	/**  Checks whether the remote host has the idle-lightweight `openidea-server --serve` boot service installed. */
-	remoteServiceStatus: () => typedError<ServerServiceStatus, IdeError>(__TAURI_INVOKE("remote_service_status")),
-	/**  Uninstalls the per-user `openidea-server --serve` boot service from the connected SSH or P2P host. */
-	remoteServiceUninstall: () => typedError<ServerServiceStatus, IdeError>(__TAURI_INVOKE("remote_service_uninstall")),
 	/**
 	 *  Stops this window's remote project on its `openidea-server`, terminating its terminals, runs,
 	 *  language servers and agent sessions, then disconnects. The server exits when it has nothing
@@ -19176,8 +19170,6 @@ export type ServerInfo = {
 	label?: string | null,
 };
 
-export type ServerPlatform = "macos" | "linux" | "windows" | "other";
-
 /**
  *  A refactoring checked by the server (Change Signature, Move, Extract Interface): problems to show, the edit when
  *  none is fatal, and the token that confirms going on despite warnings.
@@ -19186,16 +19178,6 @@ export type ServerRefactored = {
 	problems: RefactoringProblem[],
 	edit: WorkspaceEdit | null,
 	confirmation: string | null,
-};
-
-export type ServerServiceStatus = {
-	platform: ServerPlatform,
-	supported: boolean,
-	installed: boolean,
-	running: boolean,
-	unitPath: string | null,
-	linuxLingerEnabled: boolean | null,
-	hint: string | null,
 };
 
 export type ServerStatus = "starting" | "ready" | "busy" | "crashed" | "stopped" | "missing" | 

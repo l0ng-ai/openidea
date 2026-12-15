@@ -37,32 +37,11 @@ You can set up a P2P host through either of two paths:
     links the P2P host to that SSH configuration automatically.
 
   </Step>
-  <Step title="Optional: opt into idle standby on host boot">
-    To keep the host reachable after reboots without keeping projects loaded in RAM, click **`SSH: <host>` → Remote
-    Development Settings…** and click **Install Boot Service** under **Start backend on host boot**. On Linux with
-    `loginctl enable-linger`, the service starts before login; on macOS, the per-user LaunchAgent starts automatically
-    after you log in.
-
-    <Frame caption="Settings › Tools › Remote Development: opt-in boot service and P2P pairing">
-      <img
-        className="block dark:hidden"
-        src="/images/remote-p2p/settings-boot-service-light.webp"
-        alt="Settings Tools Remote Development showing Start backend on host boot and P2P pairing in Islands Light"
-      />
-      <img
-        className="hidden dark:block"
-        src="/images/remote-p2p/settings-boot-service-dark.webp"
-        alt="Settings Tools Remote Development showing installed boot service and Linked SSH host in Islands Dark"
-      />
-    </Frame>
-
-  </Step>
   <Step title="Switch between SSH and P2P live">
     Click the bottom-left **`SSH: <host>`** status bar badge and choose **Switch to P2P (`<host>`)**. OpenIDEA probes
-    whether direct UDP hole punching succeeds while keeping your SSH session live: if direct P2P connects, it switches
-    immediately; if NAT or firewall rules require a relay, OpenIDEA prompts you to **Keep SSH** or **Continue over
-    Relay**. Both transports attach to the same running `openidea-server` host daemon, preserving open editor tabs,
-    terminals, language servers, and agent sessions.
+    for a direct UDP connection while keeping SSH connected. If the connection needs a relay, choose **Keep SSH**
+    or **Continue over Relay**. OpenIDEA checks for unsaved work before switching and restores the editor layout.
+    Both connections must reach the same running `openidea-server` process.
 
     <Frame caption="Status bar remote menu on an SSH window offering 1-click Switch to P2P">
       <img
@@ -98,22 +77,9 @@ needed** — both machines only need outbound internet access.
     ```
 
   </Step>
-  <Step title="Start the idle standby service on the remote host">
-    Install the per-user boot service so `openidea-server --serve` runs in lightweight standby (zero projects or
-    language servers loaded until a client connects):
-
-    ```bash
-    ~/.local/bin/openidea-server service install
-    ```
-
-    - **Linux (`systemd --user`):** On headless machines, also run `sudo loginctl enable-linger $USER` so the user
-      service starts automatically on boot before login.
-    - **macOS (`launchd`):** Registers a per-user LaunchAgent at
-      `~/Library/LaunchAgents/ai.l0ng.openidea.server.plist`, which starts automatically when your user account logs in
-      after a reboot (pre-login startup is not supported by per-user LaunchAgents).
-    - **Containers without systemd (e.g. Coder):** Start `~/.local/bin/openidea-server --serve` from your container
-      startup script.
-
+  <Step title="Start the server in the foreground">
+    Run `~/.local/bin/openidea-server --serve` in one terminal and leave it open. Run the pairing command in a second terminal.
+    The server opens no projects until you connect. After a reboot, run the same command again. You can also use it as your container's startup command.
   </Step>
   <Step title="Generate a one-time pairing code">
     On the remote host, run:
@@ -155,11 +121,11 @@ needed** — both machines only need outbound internet access.
 ## Switching from P2P back to SSH
 
 When you return to a local network, connect to a corporate VPN, or need SFTP file transfers, you can switch a live P2P
-window back to SSH without losing your open project state:
+window back to SSH. The SSH configuration must reach the same running server.
 
 1. Click the bottom-left **`P2P: <host>`** status bar badge.
 2. Choose **Switch to SSH (`<config>`)** (if already linked via Path A or **Settings › Tools › Remote Development ›
-   Linked SSH host**), or pick any SSH configuration from the **Switch to SSH** submenu to link and switch in one step.
+   Linked SSH host**), or pick an SSH configuration for the same running server from the **Switch to SSH** submenu to link and switch in one step.
 
 <Frame caption="Status bar remote menu on a P2P window offering 1-click Switch to SSH">
   <img
@@ -186,13 +152,11 @@ along with the current round-trip time (RTT).
 - **Custom relay server:** Set `OPENIDEA_IROH_RELAY_URL=https://relay.example.com` on both `openidea-server` and
   OpenIDEA Desktop to route relay fallback traffic through your own iroh relay.
 
-## Managing paired devices and boot service
+## Managing paired devices
 
 Run these subcommands on the remote host to inspect or revoke access:
 
 ```bash
 openidea-server devices list              # show paired Desktop/Mobile peers and online status
 openidea-server devices revoke <id>       # disconnect immediately and remove device key
-openidea-server service status            # check systemd/launchd registration and linger state
-openidea-server service uninstall         # stop and remove the boot service
 ```

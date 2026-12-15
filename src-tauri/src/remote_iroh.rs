@@ -360,12 +360,15 @@ impl RemoteIroh {
         let label = self.store.get(host_id).map(|h| h.name).unwrap_or_else(|| host_id.to_owned());
         let result = tokio::time::timeout(BROWSE_TIMEOUT, async {
             let (_conn, _host_name, send, recv) = self.open_rpc(host_id).await?;
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let client = format!("desktop-browse-{}-{seq}", self.endpoint().await?.id());
             let peer = Peer::connect(recv, send, Arc::new(BrowseHandler));
             let res = async {
                 let _: serde_json::Value = peer
                     .request(
                         "initialize",
-                        serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": "desktop-browse" }),
+                        serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": client }),
                         None,
                     )
                     .await
@@ -556,58 +559,6 @@ pub fn iroh_link_ssh(
     state.iroh.link_ssh(&host_id, ssh_config)
 }
 
-async fn invoke_remote_service(
-    window: &Window,
-    state: &AppState,
-    cmd: &str,
-) -> IdeResult<ide_host::server_boot::ServerServiceStatus> {
-    let conn = state
-        .remote_dev
-        .get(AppState::owner_window(window.label()))
-        .ok_or_else(|| IdeError::unavailable("This window is not connected to a remote host"))?;
-    match conn.target {
-        crate::remote_dev::RemoteTarget::Ssh { .. } | crate::remote_dev::RemoteTarget::Iroh { .. } => {}
-        _ => {
-            return Err(IdeError::invalid("The boot service is only available on SSH and P2P remote hosts."));
-        }
-    }
-    let val = conn.invoke(crate::remote_dev::SERVER_WINDOW, cmd.to_owned(), serde_json::json!({})).await?;
-    serde_json::from_value(val).map_err(|e| IdeError::internal(format!("invalid service status: {e}")))
-}
-
-/// Checks whether the remote host has the idle-lightweight `openidea-server --serve` boot service installed.
-#[desktop_command(trust = always)]
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_service_status(
-    window: Window,
-    state: State<'_, AppState>,
-) -> IdeResult<ide_host::server_boot::ServerServiceStatus> {
-    invoke_remote_service(&window, &state, "server_service_status").await
-}
-
-/// Installs and starts the per-user `openidea-server --serve` boot service on the connected SSH or P2P host.
-#[desktop_command(trust = trusted)]
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_service_install(
-    window: Window,
-    state: State<'_, AppState>,
-) -> IdeResult<ide_host::server_boot::ServerServiceStatus> {
-    invoke_remote_service(&window, &state, "server_service_install").await
-}
-
-/// Uninstalls the per-user `openidea-server --serve` boot service from the connected SSH or P2P host.
-#[desktop_command(trust = trusted)]
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_service_uninstall(
-    window: Window,
-    state: State<'_, AppState>,
-) -> IdeResult<ide_host::server_boot::ServerServiceStatus> {
-    invoke_remote_service(&window, &state, "server_service_uninstall").await
-}
-
 ide_command::desktop_domain!(
     iroh_bootstrap_list,
     iroh_forget_host,
@@ -616,10 +567,7 @@ ide_command::desktop_domain!(
     iroh_link_status,
     iroh_pair_current_ssh,
     iroh_pair_host,
-    iroh_probe_host,
-    remote_service_install,
-    remote_service_status,
-    remote_service_uninstall
+    iroh_probe_host
 );
 
 #[cfg(test)]

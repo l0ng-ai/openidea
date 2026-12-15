@@ -980,6 +980,11 @@ async fn open_request<T: serde::de::DeserializeOwned>(
         .map_err(ide_host::rpc::error_from_reply)
 }
 
+async fn host_instance(peer: &Peer) -> IdeResult<String> {
+    let call = Invoke { window: SERVER_WINDOW.into(), cmd: "host_instance".into(), args: serde_json::json!({}) };
+    open_request(peer, "invoke", call, OPEN_TIMEOUT).await
+}
+
 async fn attach_ssh(
     session: &ide_ssh::Session,
     bin: &str,
@@ -1083,6 +1088,7 @@ pub async fn remote_connect(
     target: RemoteTarget,
     mut path: String,
     replace: bool,
+    switching: bool,
     on_progress: Channel<RemoteProgress>,
 ) -> IdeResult<RemoteProject> {
     let progress: Arc<Progress> = Arc::new(move |stage, fraction| {
@@ -1093,6 +1099,22 @@ pub async fn remote_connect(
     // A later connect or a disconnect supersedes this attempt, so it cannot replace
     // the connection that one published — or put one back after it was dropped.
     let attempt = state.remote_dev.begin(&label);
+    let expected = if switching {
+        let current = state.remote_dev.get(&label).ok_or_else(IdeError::cancelled)?;
+        if replace
+            || current.root != path
+            || !matches!(
+                (&current.target, &target),
+                (RemoteTarget::Ssh { .. }, RemoteTarget::Iroh { .. })
+                    | (RemoteTarget::Iroh { .. }, RemoteTarget::Ssh { .. })
+            )
+        {
+            return Err(IdeError::invalid("Invalid remote transport switch"));
+        }
+        Some(host_instance(&current.peer).await?)
+    } else {
+        None
+    };
     let _in_flight = state.remote_dev.track_in_flight(&label);
     let channels: Channels = Arc::default();
     let connection_slot: Arc<std::sync::OnceLock<std::sync::Weak<Connection>>> = Arc::default();
@@ -1138,7 +1160,8 @@ pub async fn remote_connect(
         }
         RemoteTarget::Iroh { host: host_id } => {
             progress(RemoteStage::Starting, None);
-            let (conn, name, send, recv) = state.iroh.open_rpc(host_id).await?;
+            let (conn, name, send, recv) =
+                tokio::time::timeout(OPEN_TIMEOUT, state.iroh.open_rpc(host_id)).await.map_err(open_timeout)??;
             iroh_conn = Some(conn);
             let peer = Peer::connect(recv, send, handler);
             (peer, None, name.clone(), format!("P2P: {name}"))
@@ -1146,6 +1169,13 @@ pub async fn remote_connect(
     };
     let client = format!("{}.{label}", desktop_id(&state));
     let info = initialize_server(&peer, &client, &host, &tail).await?;
+    if let Some(expected) = expected {
+        let actual = host_instance(&peer).await.inspect_err(|_| peer.kill())?;
+        if actual != expected {
+            peer.kill();
+            return Err(IdeError::invalid("SSH and P2P connections must use the same running OpenIDEA server."));
+        }
+    }
     let commands: Vec<String> = crate::commands::routed().into_iter().map(str::to_owned).collect();
     let root = if path.trim().is_empty() || path.trim() == "~" {
         info.home.clone()

@@ -342,11 +342,11 @@ export function provideBackendBusyPrompt(value: (target: RemoteTarget) => Promis
 /** Connects; when another build's backend still holds the project, stops it once the user agrees. */
 async function connectOrReplace(target: RemoteTarget, path: string, onProgress: Channel<RemoteProgress>) {
   try {
-    return await call(commands.remoteConnect(target, path, false, onProgress));
+    return await call(commands.remoteConnect(target, path, false, false, onProgress));
   } catch (e) {
     const busy = e instanceof IpcError && e.data?.type === "remoteBackendBusy";
     if (!busy || !backendBusyPrompt || !(await backendBusyPrompt(target))) throw e;
-    return await call(commands.remoteConnect(target, path, true, onProgress));
+    return await call(commands.remoteConnect(target, path, true, false, onProgress));
   }
 }
 
@@ -441,7 +441,7 @@ export async function switchRemoteTransport(nextTarget: RemoteTarget): Promise<v
   const previousLocation = remoteLocation(session.target, session.root);
   useRemote.setState({ reconnecting: true });
   try {
-    const r = await connectOrReplace(nextTarget, session.root, new Channel<RemoteProgress>());
+    const r = await call(commands.remoteConnect(nextTarget, session.root, false, true, new Channel<RemoteProgress>()));
     transportSwitchSource = previousLocation;
     try {
       await attachRemote(r, session.root);

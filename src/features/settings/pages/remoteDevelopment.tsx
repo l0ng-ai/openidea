@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { tx, useTx } from "@/platform/i18n";
-import { call, commands, type IrohHostInfo, type ServerServiceStatus } from "@/platform/ipc";
-import { localGlobalSettings, targetName, useRemote } from "@/platform/remote";
+import { call, commands, type IrohHostInfo } from "@/platform/ipc";
+import { localGlobalSettings, useRemote } from "@/platform/remote";
 import { DEFAULT_REMOTE_IDLE_MINUTES, MAX_REMOTE_IDLE_MINUTES, formatIdleDuration } from "@/platform/remoteIdle";
 import { sshLabel, type SshConfigValid, validateRemote } from "@/platform/remoteSettings";
 import { Button, Input, Select } from "@/ui";
@@ -132,93 +132,6 @@ function IdleTimeout() {
       </Row>
       {!disabled && value === "custom" && <CustomDuration minutes={minutes} setMinutes={custom} />}
     </>
-  );
-}
-
-function BootService() {
-  const tr = useTx();
-  const session = useRemote((s) => s.session);
-  const disconnected = useRemote((s) => s.lost !== null);
-  const eligible =
-    Boolean(session && !disconnected) && (session?.target.kind === "ssh" || session?.target.kind === "iroh");
-  const host = session?.host;
-  const targetKey = eligible && session ? `${session.target.kind}:${targetName(session.target)}:${session.host}` : null;
-  const [statusEntry, setStatusEntry] = useState<{ key: string; value: ServerServiceStatus } | null>(null);
-  const [errorEntry, setErrorEntry] = useState<{ key: string; value: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!targetKey) return;
-    let live = true;
-    void call(commands.remoteServiceStatus())
-      .then((res) => {
-        if (live) {
-          setStatusEntry({ key: targetKey, value: res });
-          setErrorEntry(null);
-        }
-      })
-      .catch((e: unknown) => {
-        if (live) setErrorEntry({ key: targetKey, value: e instanceof Error ? e.message : String(e) });
-      });
-    return () => {
-      live = false;
-    };
-  }, [targetKey]);
-
-  const activeStatus = targetKey && statusEntry?.key === targetKey ? statusEntry.value : null;
-  const activeError = targetKey && errorEntry?.key === targetKey ? errorEntry.value : null;
-
-  const toggle = async () => {
-    if (!targetKey || !activeStatus) return;
-    setBusy(true);
-    setErrorEntry(null);
-    try {
-      const next = activeStatus.installed
-        ? await call(commands.remoteServiceUninstall())
-        : await call(commands.remoteServiceInstall());
-      setStatusEntry({ key: targetKey, value: next });
-    } catch (e) {
-      setErrorEntry({ key: targetKey, value: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const statusText = !eligible
-    ? tr("Unavailable")
-    : !activeStatus
-      ? tr("Checking…")
-      : !activeStatus.supported
-        ? tr("Manual startup required")
-        : activeStatus.installed && activeStatus.running
-          ? tr("Installed (running)")
-          : activeStatus.installed
-            ? tr("Installed (starts on boot)")
-            : tr("Not installed");
-
-  const hint = !session
-    ? tr("Open Settings in an SSH or P2P remote window to opt into idle standby on host boot.")
-    : disconnected
-      ? tr("Reconnect to the remote host to configure its boot service.")
-      : !eligible
-        ? tr("The boot service applies only to SSH and P2P remote hosts.")
-        : activeError
-          ? activeError
-          : activeStatus?.hint
-            ? activeStatus.hint
-            : activeStatus?.unitPath
-              ? tr`Runs openidea-server --serve in idle standby with zero projects loaded (${activeStatus.unitPath}).`
-              : tr`Opt-in: registers a per-user login/boot service on ${host} so P2P connections survive reboots with zero projects loaded until you connect.`;
-
-  return (
-    <Row label="Start backend on host boot" hint={hint} disabled={!eligible}>
-      <span>{statusText}</span>
-      {eligible && activeStatus?.supported && (
-        <Button disabled={busy} onClick={() => void toggle()}>
-          {activeStatus.installed ? tr("Uninstall Boot Service") : tr("Install Boot Service")}
-        </Button>
-      )}
-    </Row>
   );
 }
 
@@ -371,18 +284,7 @@ export const REMOTE_DEVELOPMENT_PAGE: PageSpec = {
   title: "Remote Development",
   group: TOOLS_GROUP,
   order: 604,
-  keywords: [
-    "SSH",
-    "WSL",
-    "dev container",
-    "P2P",
-    "iroh",
-    "boot service",
-    "pairing",
-    "disconnect",
-    "shutdown",
-    "idle timeout",
-  ],
+  keywords: ["SSH", "WSL", "dev container", "P2P", "iroh", "pairing", "disconnect", "shutdown", "idle timeout"],
   sections: [
     {
       title: "Remote backend",
@@ -402,12 +304,6 @@ export const REMOTE_DEVELOPMENT_PAGE: PageSpec = {
             { value: "keep", label: "Keep backend running" },
             { value: "stop", label: "Stop backend" },
           ],
-        },
-        {
-          kind: "custom",
-          label: "Start backend on host boot",
-          keywords: ["Boot service", "P2P", "iroh", "systemd", "launchd", "standby"],
-          component: BootService,
         },
         {
           kind: "custom",

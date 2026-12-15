@@ -3,7 +3,7 @@
 //! * Desktop peers (`PeerRole::Desktop`) connect via a multiplexed QUIC connection (`ide_pair`)
 //!   with full desktop remote-development access (`ClientKind::Pending` -> `initialize`).
 //! * Mobile peers (`PeerRole::Mobile`) connect scoped to their own windows (`ClientKind::Phone`).
-//! * When running in `--serve` mode (e.g. OS boot service), the iroh listener starts immediately
+//! * When running in `--serve` mode, the iroh listener starts immediately
 //!   at boot with zero projects opened and keeps the daemon alive while idle.
 
 use crate::Host;
@@ -34,6 +34,7 @@ pub struct PhoneHost {
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostPairingTicket {
+    pub request_id: u64,
     pub ticket: String,
     pub host: String,
     pub endpoint_id: String,
@@ -83,17 +84,11 @@ impl HostPhones {
         })
     }
 
-    /// Enables always-on idle-lightweight boot service mode (`openidea-server --serve`):
+    /// Enables foreground mode (`openidea-server --serve`):
     /// binds the iroh listener immediately on startup and keeps the daemon alive even with
     /// zero open projects or zero paired devices yet.
     pub fn enable_serve_mode(&self) {
         self.always_serve.store(true, Ordering::Relaxed);
-    }
-
-    /// Disables the always-on `--serve` keep-alive override so normal idle shutdown resumes
-    /// once active windows disconnect.
-    pub fn disable_serve_mode(&self) {
-        self.always_serve.store(false, Ordering::Relaxed);
     }
 
     /// Serves peers with `dispatcher` from now on, and starts accepting them immediately
@@ -156,13 +151,18 @@ impl HostPhones {
     /// Issues a one-time `openidea-pair:…` ticket for pairing a desktop or mobile client directly.
     pub async fn start_pairing(&self, ttl: Duration) -> IdeResult<HostPairingTicket> {
         let listener = self.listener().await?;
-        let (ticket, left) = listener.ticket(ttl).await;
+        let (ticket, left, request_id) = listener.tracked_ticket(ttl).await;
         Ok(HostPairingTicket {
+            request_id,
             ticket: ticket.encode(),
             host: ticket.desktop,
             endpoint_id: listener.endpoint().id().to_string(),
             expires_in_secs: left.as_secs(),
         })
+    }
+
+    pub fn paired_device(&self, request_id: u64) -> Option<ide_pair::Device> {
+        self.listener.get()?.paired_device(request_id)
     }
 
     /// Cancels any active pairing ticket.

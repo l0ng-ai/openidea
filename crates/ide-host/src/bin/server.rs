@@ -30,7 +30,6 @@ usage:
   openidea-server --serve [--replace]
   openidea-server pair [--timeout <sec>] [--no-qr]
   openidea-server devices [list | revoke <device-id>]
-  openidea-server service <install | uninstall | status>
   openidea-server --web [options] [<project>]
   openidea-server --stdio
   openidea-server --attach <project-path>
@@ -182,10 +181,6 @@ fn main() {
     }
 
     let base = server_home();
-    if args.first().is_some_and(|a| a == "service") {
-        let code = run_service_cli(&base, &args[1..]);
-        std::process::exit(code);
-    }
     #[cfg(unix)]
     if args.first().is_some_and(|a| a == "pair" || a == "--pair") {
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
@@ -444,7 +439,7 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
             inherit_trust(&host);
             tracing::info!("openidea-server {} daemon ready at {}", env!("CARGO_PKG_VERSION"), socket.display());
             let mut dispatcher = build_dispatcher(&plugins, plugin_languages);
-            add_daemon_commands(&mut dispatcher, &phones, &recent, &base);
+            add_daemon_commands(&mut dispatcher, &phones, &recent);
             let shutdown = ide_core::CancellationToken::new();
             if serve_mode {
                 let stop = shutdown.clone();
@@ -491,7 +486,6 @@ fn add_daemon_commands(
     dispatcher: &mut Dispatcher,
     phones: &Arc<ide_host::phones::HostPhones>,
     recent: &Arc<ide_workspace::RecentProjects>,
-    base: &std::path::Path,
 ) {
     use ide_core::IdeError;
     let denied = || IdeError::new(ide_core::error::ErrorKind::PermissionDenied, "a phone cannot do this");
@@ -530,6 +524,16 @@ fn add_daemon_commands(
             phones.start_pairing(std::time::Duration::from_secs(secs)).await
         }
     });
+    let results = phones.clone();
+    dispatcher.add("pair_result", TrustClass::Always, move |c| {
+        let phones = results.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            Ok(phones.paired_device(c.arg("requestId")?))
+        }
+    });
     let cancelling = phones.clone();
     dispatcher.add("pair_cancel", TrustClass::Always, move |c| {
         let phones = cancelling.clone();
@@ -558,58 +562,10 @@ fn add_daemon_commands(
             .await
             .map_err(|e| IdeError::internal(e.to_string()))?
     });
-    dispatcher.add("server_service_status", TrustClass::Always, move |_| async move {
-        let exe = std::env::current_exe().map_err(|e| IdeError::internal(e.to_string()))?;
-        let home = dirs::home_dir().unwrap_or_default();
-        tokio::task::spawn_blocking(move || ide_host::server_boot::status(&exe, &home))
-            .await
-            .map_err(|e| IdeError::internal(e.to_string()))?
-    });
-    let service_lock = Arc::new(tokio::sync::Mutex::new(()));
-    let service_base = base.to_path_buf();
-    let service_phones = phones.clone();
-    let install_lock = service_lock.clone();
-    dispatcher.add("server_service_install", TrustClass::Always, move |c| {
-        let base = service_base.clone();
-        let phones = service_phones.clone();
-        let lock = install_lock.clone();
-        async move {
-            if ide_pair::scope_of(&c.window).is_some() {
-                return Err(denied());
-            }
-            let _guard = lock.lock().await;
-            let exe = std::env::current_exe().map_err(|e| IdeError::internal(e.to_string()))?;
-            let home = dirs::home_dir().unwrap_or_default();
-            let status = tokio::task::spawn_blocking(move || ide_host::server_boot::install(&exe, &base, &home, false))
-                .await
-                .map_err(|e| IdeError::internal(e.to_string()))??;
-            if status.supported && status.installed {
-                phones.enable_serve_mode();
-            }
-            Ok(status)
-        }
-    });
-    let uninstall_phones = phones.clone();
-    dispatcher.add("server_service_uninstall", TrustClass::Always, move |c| {
-        let phones = uninstall_phones.clone();
-        let lock = service_lock.clone();
-        async move {
-            if ide_pair::scope_of(&c.window).is_some() {
-                return Err(denied());
-            }
-            let _guard = lock.lock().await;
-            let exe = std::env::current_exe().map_err(|e| IdeError::internal(e.to_string()))?;
-            let home = dirs::home_dir().unwrap_or_default();
-            // Do not pass `--now` / `bootout` while running inside the managed daemon itself,
-            // which would terminate the daemon mid-RPC before removing the unit file or replying.
-            let status = tokio::task::spawn_blocking(move || ide_host::server_boot::uninstall(&exe, &home, false))
-                .await
-                .map_err(|e| IdeError::internal(e.to_string()))??;
-            if !status.installed {
-                phones.disable_serve_mode();
-            }
-            Ok(status)
-        }
+    let instance = uuid::Uuid::new_v4().to_string();
+    dispatcher.add("host_instance", TrustClass::Always, move |_| {
+        let instance = instance.clone();
+        async move { Ok(instance) }
     });
     let listing = recent.clone();
     dispatcher.add("recent_projects", TrustClass::Always, move |_| {
@@ -631,47 +587,6 @@ fn add_daemon_commands(
         dispatcher.add("languages", TrustClass::Always, |c| async move {
             Ok(c.host.languages.all().iter().map(ide_language::LanguageInfo::from).collect::<Vec<_>>())
         });
-    }
-}
-
-fn run_service_cli(base: &std::path::Path, args: &[String]) -> i32 {
-    let exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("cannot locate openidea-server binary: {e}");
-            return 1;
-        }
-    };
-    let home = dirs::home_dir().unwrap_or_default();
-    let res = match args.first().map(String::as_str) {
-        Some("install") => ide_host::server_boot::install(&exe, base, &home, true),
-        Some("uninstall") => ide_host::server_boot::uninstall(&exe, &home, true),
-        Some("status") | None => ide_host::server_boot::status(&exe, &home),
-        _ => {
-            eprintln!("usage: openidea-server service <install | uninstall | status>");
-            return 2;
-        }
-    };
-    match res {
-        Ok(st) => {
-            println!("Platform:  {:?}", st.platform);
-            println!("Installed: {}", if st.installed { "yes" } else { "no" });
-            println!("Running:   {}", if st.running { "yes" } else { "no" });
-            if let Some(path) = st.unit_path {
-                println!("Unit file: {path}");
-            }
-            if let Some(linger) = st.linux_linger_enabled {
-                println!("Linger:    {}", if linger { "enabled" } else { "disabled" });
-            }
-            if let Some(hint) = st.hint {
-                println!("\n{hint}");
-            }
-            0
-        }
-        Err(e) => {
-            eprintln!("error: {}", e.message);
-            1
-        }
     }
 }
 
@@ -737,12 +652,6 @@ async fn run_pair_cli(base: &std::path::Path, args: &[String]) -> i32 {
             return 1;
         }
     };
-    let before: Vec<ide_host::phones::PairedPeerInfo> = peer
-        .request("invoke", serde_json::json!({ "window": "cli", "cmd": "pair_devices", "args": {} }), None)
-        .await
-        .unwrap_or_default();
-    let before_ids: std::collections::HashSet<String> = before.into_iter().map(|d| d.id).collect();
-
     let ticket: ide_host::phones::HostPairingTicket = match peer
         .request(
             "invoke",
@@ -788,11 +697,17 @@ async fn run_pair_cli(base: &std::path::Path, args: &[String]) -> i32 {
                 return 130;
             }
             _ = tick.tick() => {
-                let current: Vec<ide_host::phones::PairedPeerInfo> = peer
-                    .request("invoke", serde_json::json!({ "window": "cli", "cmd": "pair_devices", "args": {} }), None)
-                    .await
-                    .unwrap_or_default();
-                if let Some(new_dev) = current.into_iter().find(|d| !before_ids.contains(&d.id)) {
+                let result = peer.request::<_, Option<ide_pair::Device>>("invoke", serde_json::json!({
+                    "window": "cli", "cmd": "pair_result", "args": { "requestId": ticket.request_id }
+                }), None).await;
+                let current = match result {
+                    Ok(device) => device,
+                    Err(error) => {
+                        eprintln!("error waiting for pairing: {error:?}");
+                        return 1;
+                    }
+                };
+                if let Some(new_dev) = current {
                     println!("Paired '{}' ({:?}, id: {}).", new_dev.name, new_dev.role, new_dev.id);
                     peer.kill();
                     return 0;

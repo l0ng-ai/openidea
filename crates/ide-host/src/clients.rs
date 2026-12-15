@@ -191,7 +191,7 @@ impl Clients {
 }
 
 fn is_utility_client(name: &str) -> bool {
-    name == "desktop-browse" || name.starts_with("cli-") || name.ends_with("-plugin-sync")
+    name.starts_with("desktop-browse-") || name.starts_with("cli-") || name.ends_with("-plugin-sync")
 }
 
 impl PeerHandle for Clients {
@@ -264,7 +264,7 @@ mod tests {
 
         clients.add(main_peer.clone(), ClientKind::Desktop(Some("desk1.main".into())));
         clients.add(sync_peer.clone(), ClientKind::Desktop(Some("desk1.main-plugin-sync".into())));
-        clients.add(browse_peer.clone(), ClientKind::Desktop(Some("desktop-browse".into())));
+        clients.add(browse_peer.clone(), ClientKind::Desktop(Some("desktop-browse-1".into())));
 
         let current = clients.current().expect("current peer");
         current.notify("ping", serde_json::json!({})).unwrap();

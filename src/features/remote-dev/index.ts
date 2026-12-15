@@ -4,7 +4,7 @@
  * to it (platform/remote.ts).
  */
 import { executeAction, registerActions } from "@/platform/actions";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, type RemoteTarget } from "@/platform/ipc";
 import {
   disconnectRemote,
   provideBackendBusyPrompt,
@@ -75,6 +75,24 @@ function trackPortsWindow(): () => void {
     unsubscribe();
     off?.();
   };
+}
+
+async function switchTransport(target: RemoteTarget) {
+  const { session, reconnecting } = useRemote.getState();
+  if (!session || reconnecting || !(await confirmLeaveProject(false))) return;
+  try {
+    if (session !== useRemote.getState().session) {
+      maybeEditorService()?.cancelClose?.();
+      return;
+    }
+    await switchRemoteTransport(target);
+  } catch (error) {
+    maybeEditorService()?.cancelClose?.();
+    throw error;
+  }
+  if (session.target.kind === "iroh" && target.kind === "ssh") {
+    await call(commands.irohLinkSsh(session.target.host, target.config));
+  }
 }
 
 export function activate(): () => void {
@@ -153,9 +171,9 @@ export function activate(): () => void {
       {
         id: "remote.settings",
         title: "Remote Development Settings…",
-        description: "Configure boot service, idle timeout, and P2P pairing.",
+        description: "Configure idle timeout and P2P pairing.",
         category: "File",
-        keywords: ["remote", "settings", "p2p", "iroh", "boot", "service", "pairing", "ssh"],
+        keywords: ["remote", "settings", "p2p", "iroh", "pairing", "ssh"],
         when: "projectRemote",
         run: () => void executeAction("file.settings", "tools.remoteDevelopment"),
       },
@@ -248,7 +266,7 @@ export function activate(): () => void {
               if (choice.button !== "relay") return;
             }
           }
-          await switchRemoteTransport({ kind: "iroh", host: hostId });
+          await switchTransport({ kind: "iroh", host: hostId });
         },
       },
       {
@@ -274,32 +292,7 @@ export function activate(): () => void {
             });
             return;
           }
-          if (session?.target.kind === "iroh") {
-            await call(commands.irohLinkSsh(session.target.host, sshId)).catch(() => {});
-          }
-          await switchRemoteTransport({ kind: "ssh", config: sshId });
-        },
-      },
-      {
-        id: "remote.installBootService",
-        title: "Install Remote Boot Service",
-        description: "Registers openidea-server --serve to start in idle standby when the remote host boots.",
-        category: "File",
-        keywords: ["remote", "boot", "service", "systemd", "launchd", "p2p", "iroh"],
-        when: "projectRemote && !remoteConnectionLost",
-        run: async () => {
-          await call(commands.remoteServiceInstall());
-        },
-      },
-      {
-        id: "remote.uninstallBootService",
-        title: "Uninstall Remote Boot Service",
-        description: "Stops and removes the openidea-server --serve boot service on the remote host.",
-        category: "File",
-        keywords: ["remote", "boot", "service", "systemd", "launchd", "uninstall"],
-        when: "projectRemote && !remoteConnectionLost",
-        run: async () => {
-          await call(commands.remoteServiceUninstall());
+          await switchTransport({ kind: "ssh", config: sshId });
         },
       },
       {
