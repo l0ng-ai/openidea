@@ -680,6 +680,9 @@ impl DataSource {
         if !u.user.is_empty() {
             s.user = u.user;
         }
+        let jdbc = self.url.trim_start().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("jdbc:"));
+        let explicit_ssl =
+            u.params.iter().any(|(k, _)| k.eq_ignore_ascii_case("sslmode") || k.eq_ignore_ascii_case("ssl-mode"));
         let mut properties = Vec::new();
         for (k, v) in u.params {
             if s.driver == DbDriver::Snowflake && s.snowflake_url_parameter(&k, &v) {
@@ -698,6 +701,58 @@ impl DataSource {
                 "sslrootcert" | "ssl-ca" | "sslca" => s.ssl_ca_file = v,
                 "sslcert" | "ssl-cert" => s.ssl_cert_file = v,
                 "sslkey" | "ssl-key" => s.ssl_key_file = v,
+                "usessl" if s.driver == DbDriver::Mysql => {
+                    if !explicit_ssl {
+                        match v.to_ascii_lowercase().as_str() {
+                            "false" => s.ssl = DbSslMode::Disable,
+                            "true" => s.ssl = DbSslMode::Require,
+                            _ => {}
+                        }
+                    }
+                }
+                "ssl" if s.driver == DbDriver::Postgres => {
+                    if !explicit_ssl && (v.is_empty() || v.eq_ignore_ascii_case("true")) {
+                        s.ssl = DbSslMode::VerifyFull;
+                    }
+                }
+                "servertimezone" if s.driver == DbDriver::Mysql => {
+                    // sqlx interpolates the zone into its connection SET statement.
+                    if s.options.time_zone.is_empty()
+                        && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"_/:+-".contains(&b))
+                    {
+                        s.options.time_zone = if v.eq_ignore_ascii_case("UTC") { "+00:00".into() } else { v };
+                    }
+                }
+                "characterencoding" if s.driver == DbDriver::Mysql => {
+                    let charset = match v.to_ascii_lowercase().as_str() {
+                        "utf8" | "utf-8" | "utf8mb4" => "utf8mb4",
+                        "iso-8859-1" | "latin1" | "windows-1252" => "latin1",
+                        "us-ascii" | "ascii" => "ascii",
+                        _ => continue,
+                    };
+                    properties.push(DbProperty { name: "charset".into(), value: charset.into() });
+                }
+                // JDBC client flags must not become SET SESSION, ALTER SESSION or server
+                // startup parameters. Native URLs and explicit Advanced properties keep
+                // accepting driver-specific settings.
+                _ if jdbc => {
+                    let name = match (s.driver, k.to_ascii_lowercase().as_str()) {
+                        (_, "connect_timeout" | "statement_cache_capacity") => k,
+                        (DbDriver::Mysql, "charset" | "collation") => k,
+                        (DbDriver::Mysql, "connectioncollation") => "collation".into(),
+                        (DbDriver::Postgres, "applicationname" | "application_name") => "application_name".into(),
+                        (DbDriver::Postgres, "currentschema" | "search_path") => "search_path".into(),
+                        (DbDriver::Postgres, "connecttimeout") => "connect_timeout".into(),
+                        (DbDriver::Postgres, "statement_timeout" | "timezone") => k,
+                        (
+                            DbDriver::Clickhouse,
+                            "use_http_session" | "http_read_timeout" | "max_threads" | "max_execution_time",
+                        ) => k,
+                        (DbDriver::Snowflake, "query_tag") => k,
+                        _ => continue,
+                    };
+                    properties.push(DbProperty { name, value: v });
+                }
                 _ => properties.push(DbProperty { name: k, value: v }),
             }
         }
@@ -1204,6 +1259,76 @@ mod tests {
         assert_eq!((u.user.as_str(), u.password.as_deref()), ("scott", Some("tiger")));
         assert_eq!(parse_url("oracledb://hr@db.local/hrdb").unwrap().driver, Some(DbDriver::Oracle));
         assert!(parse_url("postgres://h:99999/db").is_err());
+    }
+
+    #[test]
+    fn mysql_jdbc_options_are_not_session_variables() {
+        let source = DataSource {
+            driver: DbDriver::Mysql,
+            url_only: true,
+            url: "jdbc:mysql://localhost/shop?characterEncoding=utf8&useUnicode=true&useSSL=false\
+                  &serverTimezone=UTC&allowPublicKeyRetrieval=true&zeroDateTimeBehavior=CONVERT_TO_NULL\
+                  &autoReconnect=true&rewriteBatchedStatements=true&otherDriverFlag=x"
+                .into(),
+            properties: vec![DbProperty { name: "sql_mode".into(), value: "ANSI".into() }],
+            ..Default::default()
+        };
+        let r = source.resolved().unwrap();
+        assert_eq!(r.ssl, DbSslMode::Disable);
+        assert_eq!(r.options.time_zone, "+00:00");
+        assert_eq!(
+            r.properties,
+            [DbProperty { name: "charset".into(), value: "utf8mb4".into() }, source.properties[0].clone(),]
+        );
+
+        let r = DataSource {
+            url: "jdbc:mysql://h/db?sslMode=VERIFY_IDENTITY&useSSL=false&characterEncoding=UTF-8\
+                  &connectionCollation=utf8mb4_bin&serverTimezone=Asia%2FShanghai"
+                .into(),
+            ..source
+        }
+        .resolved()
+        .unwrap();
+        assert_eq!(r.ssl, DbSslMode::VerifyFull);
+        assert_eq!(r.options.time_zone, "Asia/Shanghai");
+        assert_eq!(r.properties[0].value, "utf8mb4");
+        assert_eq!(r.properties[1], DbProperty { name: "collation".into(), value: "utf8mb4_bin".into() });
+    }
+
+    #[test]
+    fn postgres_jdbc_options_do_not_become_server_parameters() {
+        let source = DataSource {
+            driver: DbDriver::Postgres,
+            url_only: true,
+            url: "jdbc:postgresql://h/db?ApplicationName=ide&currentSchema=shop&sslmode=require\
+                  &prepareThreshold=0&reWriteBatchedInserts=true&socketTimeout=20"
+                .into(),
+            ..Default::default()
+        };
+        let r = source.resolved().unwrap();
+        assert_eq!(r.ssl, DbSslMode::Require);
+        assert_eq!(
+            r.properties,
+            [
+                DbProperty { name: "application_name".into(), value: "ide".into() },
+                DbProperty { name: "search_path".into(), value: "shop".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn jdbc_options_are_only_forwarded_to_a_jdbc_driver() {
+        for (driver, url) in [
+            (DbDriver::Oracle, "jdbc:oracle:thin:@//host:1521/db?oracle.jdbc.ReadTimeout=5000"),
+            (DbDriver::Clickhouse, "jdbc:clickhouse://host/db?socket_timeout=5000"),
+            (DbDriver::Snowflake, "jdbc:snowflake://host/db?CLIENT_SESSION_KEEP_ALIVE=true"),
+            (DbDriver::SqlServer, "jdbc:sqlserver://host/db?loginTimeout=30"),
+        ] {
+            let s = DataSource { driver, url_only: true, url: url.into(), ..Default::default() };
+            assert!(s.resolved().unwrap().properties.is_empty());
+            let jdbc = DataSource { driver: DbDriver::Jdbc, ..s };
+            assert_eq!(jdbc.resolved().unwrap(), jdbc);
+        }
     }
 
     #[test]
