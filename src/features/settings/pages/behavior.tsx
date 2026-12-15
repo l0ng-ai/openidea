@@ -18,7 +18,16 @@ import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
 import { NOTIFICATION_GROUPS } from "@/workbench/notificationStore";
-import { ColorSwatches, FormGroup, NumberInput, Row, SearchLabel, Select, Toggle } from "../components/Form";
+import {
+  ColorSwatches,
+  FormGroup,
+  NumberInput,
+  Row,
+  SearchLabel,
+  Select,
+  SettingToggle,
+  Toggle,
+} from "../components/Form";
 import { useLabelMatch, useSearchQuery, useSetting } from "../components/context";
 import {
   IDLE_LIMITS,
@@ -393,6 +402,19 @@ function ProjectWindowToggles() {
     <Grid
       left={<BoundToggle k="appearance.showProjectTabs" label="Show project window tabs" />}
       right={<BoundToggle k="appearance.showProjectWindowRail" label="Show open project windows in the sidebar" />}
+    />
+  );
+}
+
+/** Only macOS returns the last window to Welcome; on Windows and Linux closing it exits the app. */
+function CloseWithoutWelcomeOption() {
+  const mac = usePlatform((s) => s.os === "macos");
+  if (!mac) return null;
+  return (
+    <SettingToggle
+      k="general.closeWithoutWelcome"
+      label="Close the window instead of showing the Welcome screen"
+      hint="When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock."
     />
   );
 }
@@ -1249,10 +1271,9 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
         title: "Exit",
         options: [
           {
-            kind: "toggle",
-            key: "general.closeWithoutWelcome",
+            kind: "custom",
             label: "Close the window instead of showing the Welcome screen",
-            hint: "When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock.",
+            component: CloseWithoutWelcomeOption,
           },
           {
             kind: "toggle",
