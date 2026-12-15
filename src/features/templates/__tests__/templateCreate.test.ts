@@ -3,6 +3,7 @@ import { createFromTemplate } from "../files/create";
 import { renderFileTemplate, type FileTemplate } from "../files/model";
 import { BUILTIN_FILE_TEMPLATES } from "../files/builtins";
 import { activate as activateTemplates } from "../index";
+import { getAction } from "@/platform/actions";
 import { menuGroupItems } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 
@@ -209,6 +210,16 @@ describe("built-in Unity assembly templates", () => {
   it("lists both in the New menu with the JSON icon", () => {
     const dispose = activateTemplates();
     try {
+      useProject.setState({ project: { root: "/p" } as never });
+      for (const id of ["asmdef", "asmref"]) {
+        expect(getAction(`templates.new.${id}`)).toBeUndefined();
+        expect(menuGroupItems("new", { paths: ["/p"] })).not.toContainEqual(
+          expect.objectContaining({ action: `templates.new.${id}` }),
+        );
+      }
+      useProject.setState({ project: { root: "/p", unity: {} } as never });
+      expect(getAction("templates.new.asmdef")).toBeDefined();
+      expect(getAction("templates.new.asmref")).toBeDefined();
       const actions = menuGroupItems("new", { paths: ["/p"] }).filter((i) => i.kind === "action");
       for (const [id, label] of [
         ["asmdef", "Unity Assembly Definition"],

@@ -1,4 +1,5 @@
 /** Built-in file templates for the "New ▸" menu, with the includes and code templates they `#parse`. */
+import { ASMDEF_BODY, ASMREF_BODY } from "../assemblyTemplates";
 import type { FileTemplate, TemplateFragment } from "./model";
 
 /** Includes tab: fragments file templates pull in with `#parse("…")`. */
@@ -92,29 +93,6 @@ export const BUILTIN_CODE_TEMPLATES: readonly TemplateFragment[] = [
     body: "def test_$NAME$():\n    $END$\n",
   },
 ];
-
-/** Unity assembly definition: standard fields, named after the file. */
-const ASMDEF_BODY = `{
-  "name": "$NAME$",
-  "rootNamespace": "",
-  "references": [$END$],
-  "includePlatforms": [],
-  "excludePlatforms": [],
-  "allowUnsafeCode": false,
-  "overrideReferences": false,
-  "precompiledReferences": [],
-  "autoReferenced": true,
-  "defineConstraints": [],
-  "versionDefines": [],
-  "noEngineReferences": false
-}
-`;
-
-/** Unity assembly reference: references an assembly by name (`$NAME$` by default). */
-const ASMREF_BODY = `{
-  "reference": "$NAME$"$END$
-}
-`;
 
 export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
   {

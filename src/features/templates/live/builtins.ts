@@ -1,4 +1,5 @@
 /** Built-in live templates (IDEA-style sets for the major languages). */
+import { ASMDEF_BODY, ASMREF_BODY } from "../assemblyTemplates";
 import type { LiveTemplate, TemplateVariable } from "./model";
 
 export const TS_LANGS = ["typescript", "typescriptreact", "javascript", "javascriptreact", "vue", "svelte"];
@@ -15,6 +16,22 @@ const v = (name: string, expression?: string, defaultValue?: string, skipIfDefin
 function group(name: string, key: string, contexts: string[], defs: Def[]): LiveTemplate[] {
   return defs.map((d) => ({ ...d, id: `${key}.${d.id ?? d.abbrev}`, group: name, contexts }));
 }
+
+const unityJson = Object.entries({ asmdef: ASMDEF_BODY, asmref: ASMREF_BODY }).flatMap(([abbrev, body]) =>
+  group(
+    "Unity JSON",
+    "unity.json",
+    [`unity-${abbrev}`],
+    [
+      {
+        abbrev,
+        description: `.${abbrev}`,
+        body: body.trimEnd(),
+        variables: [v("NAME", "fileNameWithoutExtension()", '"Assembly"')],
+      },
+    ],
+  ),
+);
 
 const rust = group(
   "Rust",
@@ -527,31 +544,6 @@ const kotlin = group(
   ],
 );
 
-/** Unity assembly definition and reference JSON, for JSON with Comments files. */
-const unityJson = group(
-  "Unity JSON",
-  "unity.json",
-  ["jsonc"],
-  [
-    {
-      abbrev: "asmdef",
-      description: "Unity assembly definition",
-      body:
-        '{\n  "name": "$NAME$",\n  "rootNamespace": "",\n  "references": [$END$],\n' +
-        '  "includePlatforms": [],\n  "excludePlatforms": [],\n  "allowUnsafeCode": false,\n' +
-        '  "overrideReferences": false,\n  "precompiledReferences": [],\n  "autoReferenced": true,\n' +
-        '  "defineConstraints": [],\n  "versionDefines": [],\n  "noEngineReferences": false\n}',
-      variables: [v("NAME", "fileNameWithoutExtension()", '"Assembly"')],
-    },
-    {
-      abbrev: "asmref",
-      description: "Unity assembly reference",
-      body: '{\n  "reference": "$NAME$"$END$\n}',
-      variables: [v("NAME", "fileNameWithoutExtension()", '"Assembly"')],
-    },
-  ],
-);
-
 const method = (abbrev: string, modifiers: string): Def => ({
   abbrev,
   description: `${modifiers} function`,
@@ -779,6 +771,7 @@ const sqlCode = group(
 );
 
 export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
+  ...unityJson,
   ...rust,
   ...ts,
   ...reactComponents(false),
@@ -790,7 +783,6 @@ export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
   ...cpp,
   ...java,
   ...kotlin,
-  ...unityJson,
   ...php,
   ...sqlQuery,
   ...sqlStatement,
