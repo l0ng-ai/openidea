@@ -692,6 +692,15 @@ describe("multiple carets", () => {
     expect(v.state.selection.main.head).toBe(0);
   });
 
+  it("keeps the main caret when removing a caret before or after it", () => {
+    const start = EditorSelection.create(
+      [EditorSelection.cursor(1), EditorSelection.cursor(5), EditorSelection.cursor(9)],
+      1,
+    );
+    expect(toggleCaret(start, 1, 1).main.head).toBe(5);
+    expect(toggleCaret(start, 9, 9).main.head).toBe(5);
+  });
+
   it("⌥⇧click toggles a caret", () => {
     const start = EditorSelection.create([EditorSelection.cursor(1), EditorSelection.cursor(5)]);
     expect(toggleCaret(start, 3, 3).ranges.map((r) => r.head)).toEqual([1, 3, 5]);
