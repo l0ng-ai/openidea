@@ -38,6 +38,7 @@ export async function withEditorsFollowing<T>(
   const active = editor?.activePath() ?? null;
   // The selection the agent sees: closing the tab for the move drops it, so it is carried over to the reopened file.
   const context = editor ? contextEditor() : null;
+  const contextText = context?.state.doc.toString();
   const range = context?.state.selection.main;
   const selected = context && range && !range.empty ? offsetsToRange(context.state.doc, range.from, range.to) : null;
   const { result, applied } = await trackFileMove(root, async () => {
@@ -60,14 +61,19 @@ export async function withEditorsFollowing<T>(
   // active tab's close counts as superseded and stays in the background.
   // oxlint-disable-next-line no-await-in-loop -- queued closes must finish before any open starts
   for (const p of open) await editor.closePath?.(p).catch(() => false);
-  const ordered = active && open.includes(active) ? [...open.filter((p) => p !== active), active] : open;
+  // The last text editor opened is the agent's context while a chat tab is active, so the file that was
+  // the context goes last (the active file already does).
+  const last = active && open.includes(active) ? active : context && open.includes(context.path) ? context.path : null;
+  const ordered = last ? [...open.filter((p) => p !== last), last] : open;
   for (const p of ordered) {
     const selection =
       p === context?.path && selected
         ? { ...selected.start, endLine: selected.end.line, endCol: selected.end.col }
         : undefined;
+    // The refactoring may edit the moved file itself (a renamed class): the range then points elsewhere.
+    const selectionIfText = selection ? contextText : undefined;
     // oxlint-disable-next-line no-await-in-loop -- opens follow closes; the active tab is deliberately last
-    await editor.openFile(movedPath(p, applied), { focus: false, selection }).catch(() => {});
+    await editor.openFile(movedPath(p, applied), { focus: false, selection, selectionIfText }).catch(() => {});
   }
   if (active && !open.includes(active)) await editor.openFile(active, { focus: false }).catch(() => {});
   return result;

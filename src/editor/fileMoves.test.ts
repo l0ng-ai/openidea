@@ -71,3 +71,31 @@ it("keeps the selection the agent sees when its file is renamed under an agent t
   expect(contextEditor()?.path).toBe("/p/b.ts");
   expect(contextEditor()?.state.selection.main).toMatchObject({ from: 1, to: 6 });
 });
+
+it("opens without a selection when the refactoring changed the moved file", async () => {
+  const { controller, backend } = setup({ "/p/a.ts": "abc\ndef" });
+  await controller.openFile("/p/a.ts", { selection: { line: 0, col: 1, endLine: 1, endCol: 2 } });
+  await controller.openInput({ kind: "agent-session", key: "first" });
+  backend.files.set("/p/b.ts", "class Renamed {}\nabc\ndef");
+  backend.files.delete("/p/a.ts");
+  await editorsFollowAppliedMoves([{ from: "/p/a.ts", to: "/p/b.ts" }]);
+  await controller.openInput({ kind: "agent-session", key: "second" });
+  expect(contextEditor()?.path).toBe("/p/b.ts");
+  expect(contextEditor()?.state.selection.main.empty).toBe(true);
+});
+
+it("keeps the agent's file as the context when a folder with several open files is renamed", async () => {
+  const { controller, backend } = setup({ "/p/dir/a.ts": "a", "/p/dir/b.ts": "b" });
+  await controller.openFile("/p/dir/a.ts", { focus: false, preview: false });
+  await controller.openFile("/p/dir/b.ts", { focus: false, preview: false });
+  await controller.openFile("/p/dir/a.ts", { focus: false, preview: false });
+  await controller.openInput({ kind: "agent-session", key: "first" });
+  expect(contextEditor()?.path).toBe("/p/dir/a.ts");
+  for (const n of ["a", "b"]) {
+    backend.files.set(`/p/new/${n}.ts`, backend.files.get(`/p/dir/${n}.ts`)!);
+    backend.files.delete(`/p/dir/${n}.ts`);
+  }
+  await editorsFollowAppliedMoves([{ from: "/p/dir", to: "/p/new" }]);
+  await controller.openInput({ kind: "agent-session", key: "second" });
+  expect(contextEditor()?.path).toBe("/p/new/a.ts");
+});

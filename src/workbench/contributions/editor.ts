@@ -446,6 +446,8 @@ export interface EditorDropTarget {
 export interface OpenOptions {
   /** Select / reveal this range (0-based line, UTF-16 col). */
   selection?: { line: number; col: number; endLine?: number; endCol?: number };
+  /** Apply `selection` only when the opened document's text equals this (the file may have changed since the range was taken). */
+  selectionIfText?: string;
   /** How `selection` is scrolled to: centred (default), or `"visible"` — left where it is when already on screen. */
   scroll?: "center" | "visible";
   /** Preview tab (replaced by the next preview), like IDEA's preview tab. */

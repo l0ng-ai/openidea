@@ -1738,7 +1738,8 @@ export class EditorController implements SlotHost {
       if (
         o.selection &&
         this.selectionRequests.get(tabId) === generation.sequence &&
-        generation.activation === this.activationGeneration
+        generation.activation === this.activationGeneration &&
+        (o.selectionIfText === undefined || slot.currentState().doc.toString() === o.selectionIfText)
       ) {
         const state = slot.currentState();
         const toOffset = (line: number, col: number) => {
