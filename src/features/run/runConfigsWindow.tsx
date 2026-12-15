@@ -127,6 +127,19 @@ export function activateRunConfigsWindow(parent: string): () => void {
   };
 }
 
+async function notifyClosed(parent: string, saved: boolean): Promise<void> {
+  try {
+    await emitTo<RunConfigsClosedPayload>(parent, RUN_CONFIGS_CLOSED, { saved });
+  } catch (err) {
+    logError("cannot notify parent that Run/Debug Configurations window closed", err);
+    try {
+      await emitTo<RunConfigsClosedPayload>(parent, RUN_CONFIGS_CLOSED, { saved });
+    } catch (retryErr) {
+      logError("retry failed notifying parent that Run/Debug Configurations window closed", retryErr);
+    }
+  }
+}
+
 export function RunConfigsWindow() {
   useApplyTheme();
   const tx = useTx();
@@ -154,9 +167,7 @@ export function RunConfigsWindow() {
     try {
       if (parent && !closedSentRef.current && win) {
         closedSentRef.current = true;
-        await emitTo<RunConfigsClosedPayload>(parent, RUN_CONFIGS_CLOSED, {
-          saved: savedAnyRef.current,
-        }).catch(() => {});
+        await notifyClosed(parent, savedAnyRef.current);
       }
       if (win) await win.destroy();
     } catch (e) {
