@@ -125,6 +125,11 @@ export interface LogTab {
   target: string;
   repo?: string | null;
   repositories?: string[];
+  /**
+   * The repository a branch tab was opened for, when the tab covers every repository with the
+   * Paths filter preset to it: opening that branch again selects the tab.
+   */
+  branchRepo?: string;
   location?: "toolWindow" | "editor";
   readOnly?: boolean;
   comparison?: { from: string; to: string };
@@ -356,7 +361,9 @@ export function renameBranchInLogFilters(repo: string, from: string, to: string)
     if (next) setViewState(id, { filters: next });
   }
   const follows = (t: LogTab) =>
-    t.kind === "branch" && t.target === from && !(tabRoots(t).length && tabRoots(t).every(other));
+    t.kind === "branch" &&
+    t.target === from &&
+    !(t.branchRepo ? other(t.branchRepo) : tabRoots(t).length && tabRoots(t).every(other));
   if (s.logTabs.some(follows))
     useGitLog.setState((l) => ({ logTabs: l.logTabs.map((t) => (follows(t) ? { ...t, target: to } : t)) }));
   if (shown) void reloadLog();
@@ -554,6 +561,12 @@ export function openLogTab(
           active?.repositories?.find((repo) => target === repo || target.startsWith(`${repo}/`)) ??
           (active?.repo && target.startsWith(`${active.repo}/`) ? active.repo : null))
         : (active?.repo ?? (kind === "log" ? null : currentRepoRoot()));
+  // In a project of several repositories a branch tab keeps all of them in the Paths filter,
+  // preset to the branch's repository, so clearing filters shows the others.
+  const branchRepo =
+    kind === "branch" && !repositories?.length && !active?.readOnly && repo && useVcs.getState().roots.length > 1
+      ? repo
+      : undefined;
   const existing =
     kind !== "log" &&
     kind !== "update" &&
@@ -565,7 +578,7 @@ export function openLogTab(
           (kind === "external" && repositories?.length
             ? JSON.stringify([...(t.repositories ?? (t.repo ? [t.repo] : []))].sort()) ===
               JSON.stringify([...repositories].sort())
-            : t.target === target && t.repo === repo),
+            : t.target === target && (branchRepo ? t.branchRepo === branchRepo : !t.branchRepo && t.repo === repo)),
       );
   if (existing) {
     selectGitTab(existing.id);
@@ -577,7 +590,11 @@ export function openLogTab(
       ? { ...useGitLog.getState().filters, ...initialFilters }
       : {
           ...emptyFilters(),
-          ...(kind === "history" ? { path: target } : kind === "branch" ? { branches: [target] } : {}),
+          ...(kind === "history"
+            ? { path: target }
+            : kind === "branch"
+              ? { branches: [target], ...(branchRepo ? { repositories: [branchRepo] } : {}) }
+              : {}),
           ...initialFilters,
         };
   const view = freshView(filters);
@@ -590,8 +607,9 @@ export function openLogTab(
         id,
         kind,
         target,
-        repo: repositories?.length ? null : repo,
+        repo: repositories?.length || branchRepo ? null : repo,
         repositories,
+        ...(branchRepo ? { branchRepo } : {}),
         location,
         readOnly: kind === "external" || active?.readOnly === true,
       },
