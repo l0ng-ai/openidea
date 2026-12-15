@@ -48,6 +48,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use crate::wit_host::execution_configurations_bindings::exports::openidea::plugin::execution_configurations as wit_exec;
 use crate::wit_host::execution_configurations_bindings::openidea::plugin::launch_configurations as wit_exec_launch;
+use crate::wit_host::hover_append_bindings::exports::openidea::plugin::hover_append_provider as wit_ha;
 use crate::wit_host::launch_configurations_bindings::exports::openidea::plugin::launch_configurations as wit_launch;
 use crate::wit_host::run_configurations_bindings::exports::openidea::plugin::run_configurations as wit_configs;
 use crate::wit_host::test_results_bindings::exports::openidea::plugin::test_results as wit_tests;
@@ -1253,6 +1254,7 @@ struct Exports {
     details: Option<wit_detail::Guest>,
     diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest>,
     hover: Option<wit_hover::Guest>,
+    hover_append: Option<wit_ha::Guest>,
     commit_checks: Option<wit_cc::Guest>,
     inlay: Option<wit_inlay::Guest>,
     syntax_decorations: Option<wit_syn::Guest>,
@@ -1447,6 +1449,7 @@ impl Runtime {
         let detail_indices = wit_detail::GuestIndices::new(&pre).ok();
         use crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider as wit_diag;
         let diagnostics_indices = wit_diag::GuestIndices::new(&pre).ok();
+        let hover_append_indices = wit_ha::GuestIndices::new(&pre).ok();
         let hover_indices = wit_hover::GuestIndices::new(&pre).ok();
         let commit_check_indices = wit_cc::GuestIndices::new(&pre).ok();
         let inlay_indices = wit_inlay::GuestIndices::new(&pre).ok();
@@ -1518,6 +1521,7 @@ impl Runtime {
             Some(i) => Some(i.load(&mut store, &instance).map_err(api_hint)?),
             None => None,
         };
+        let hover_append = hover_append_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let hover = match hover_indices {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
             None => None,
@@ -1565,6 +1569,7 @@ impl Runtime {
                 details,
                 diagnostics,
                 hover,
+                hover_append,
                 commit_checks,
                 inlay,
                 syntax_decorations,
@@ -2331,6 +2336,26 @@ impl Runtime {
             e.diagnostics.as_ref().expect("checked").call_diagnostics(store, &d)
         })?;
         Ok(crate::wit_host::diagnostics_from_wit(items, &self.store.data().plugin_id))
+    }
+
+    /// Slow-path augmentation of native documentation; never called on edit paths.
+    pub fn provide_hover_append(
+        &mut self,
+        language: &str,
+        kind: &str,
+        value: &str,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<Option<String>, CallError> {
+        if !self.store.data().granted.iter().any(|grant| grant.covers(&Capability::CodeSemantics)) {
+            return Ok(None);
+        }
+        if self.exports.hover_append.is_none() {
+            return Err(CallError::missing_export("hover-append-provider"));
+        }
+        let d = wit_ha::Documentation { language: language.into(), kind: kind.into(), value: value.into() };
+        self.call(invocation, timeout, |e, store| e.hover_append.as_ref().expect("checked").call_append(store, &d))
+            .map(|result| result.filter(|value| !value.trim().is_empty() && value.len() <= (16 << 10)))
     }
 
     pub fn provide_hover(

@@ -1456,6 +1456,8 @@ export const commands = {
 	contents: Markup,
 	range: Range | null,
 } | null, IdeError>(__TAURI_INVOKE("lsp_hover", { request, doc, pos })),
+	/**  Requests bounded background contributions for a mounted mouse tooltip. */
+	lspHoverAppend: (request: RequestId, doc: DocId, revision: number, markup: Markup) => typedError<string[], IdeError>(__TAURI_INVOKE("lsp_hover_append", { request, doc, revision, markup })),
 	/**
 	 *  Refines the implementations `targets` of the method at `pos` to their declarations (Java
 	 *  dependencies' class files point at the start of the class). Cancel with
@@ -1503,6 +1505,11 @@ export const commands = {
 	 *  language server runs: the question waits in that process, a remote project's server included.
 	 */
 	lspMessageRequestAnswer: (id: number, choice: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_message_request_answer", { id, choice })),
+	/**
+	 *  Mouse quick documentation and, when relevant, the original unmerged
+	 *  markup and its document revision for a later hover append request.
+	 */
+	lspMouseHover: (request: RequestId, doc: DocId, pos: Pos) => typedError<[Hover | null, [number, Markup] | null], IdeError>(__TAURI_INVOKE("lsp_mouse_hover", { request, doc, pos })),
 	/**  Checks the chosen move of `kind` and computes its edit (java-analyzer's `move`). */
 	lspMoveEdit: (request: RequestId, doc: DocId, pos: Pos, kind: MoveKind, destination: MoveChoice) => typedError<ServerRefactored, IdeError>(__TAURI_INVOKE("lsp_move_edit", { request, doc, pos, kind, destination })),
 	/**  What can move at `pos` and where it can go (java-analyzer's `moveInfo`). */

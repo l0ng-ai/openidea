@@ -491,26 +491,106 @@ pub async fn lsp_hover(
     doc: DocId,
     pos: Pos,
 ) -> IdeResult<Option<Hover>> {
-    let lsp = host.project(window)?.lsp.clone();
-    let (target, cancel) = begin_position_request(host, window, request, doc, pos).await?;
-    let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Hover) else {
-        let result = lsp.hover(target, pos, cancel).await;
-        host.end_request(request);
-        return result;
+    Ok(hover_at(host, window, request, doc, pos, false).await?.0)
+}
+
+const MAX_HOVER_APPEND_INPUT: usize = 16 << 10;
+
+/// Mouse quick documentation and, when relevant, the original unmerged
+/// markup and its document revision for a later hover append request.
+#[command(trust = trusted)]
+pub async fn lsp_mouse_hover(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+) -> IdeResult<(Option<Hover>, Option<(u32, Markup)>)> {
+    hover_at(host, window, request, doc, pos, true).await
+}
+
+async fn hover_at(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+    allow_append: bool,
+) -> IdeResult<(Option<Hover>, Option<(u32, Markup)>)> {
+    let project = host.project(window)?;
+    let lsp = project.lsp.clone();
+    let revision = if allow_append
+        && let Some(plugins) = editor_providers(ProviderKind::HoverAppend)
+        && let Ok((path, revision)) = project.documents.identity(doc)
+        && let Ok(language) = project.documents.language(doc)
+        && plugins.has_hover_append(&path, &language.0)
+    {
+        Some(revision)
+    } else {
+        None
     };
-    let (result, hovers) =
-        tokio::join!(lsp.hover(target, pos, cancel), plugin_call(move || plugins.provide_hover(&d, pos)));
+    let (target, cancel) = begin_position_request(host, window, request, doc, pos).await?;
+    // The append provider is selected for the outer document's language.
+    // Don't hand it documentation from an injected language's virtual file.
+    let revision = revision.filter(|_| target == doc);
+    let (result, hovers) = if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Hover) {
+        tokio::join!(lsp.hover(target, pos, cancel), plugin_call(move || plugins.provide_hover(&d, pos)))
+    } else {
+        (lsp.hover(target, pos, cancel).await, None)
+    };
     host.end_request(request);
     let hovers = hovers.unwrap_or_default();
-    if hovers.is_empty() {
-        return result;
-    }
     let server = match result {
         Ok(server) => server,
-        Err(e) if matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable) => None,
+        Err(e) if !hovers.is_empty() && matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable) => None,
         Err(e) => return Err(e),
     };
-    Ok(crate::plugins::merge_hover(server, hovers))
+    let original = revision.and_then(|revision| {
+        server.as_ref().and_then(|hover| {
+            let markup = &hover.contents;
+            (markup.value.len() <= MAX_HOVER_APPEND_INPUT && !markup.value.trim().is_empty())
+                .then(|| (revision, markup.clone()))
+        })
+    });
+    Ok((crate::plugins::merge_hover(server, hovers), original))
+}
+
+/// Requests bounded background contributions for a mounted mouse tooltip.
+#[command(trust = trusted)]
+pub async fn lsp_hover_append(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    revision: u32,
+    markup: Markup,
+) -> IdeResult<Vec<String>> {
+    if markup.value.len() > MAX_HOVER_APPEND_INPUT
+        || markup.value.trim().is_empty()
+        || !matches!(markup.kind.as_str(), "markdown" | "plaintext")
+    {
+        return Ok(Vec::new());
+    }
+    let Some(plugins) = editor_providers(ProviderKind::HoverAppend) else {
+        return Ok(Vec::new());
+    };
+    let project = host.project(window)?;
+    let (path, current_revision) = project.documents.identity(doc)?;
+    if current_revision != revision {
+        return Ok(Vec::new());
+    }
+    let language = project.documents.language(doc)?;
+    let invocation = ide_plugin::Invocation {
+        workspace_root: Some(project.root.clone()),
+        client: Some(window.to_owned()),
+        ..Default::default()
+    };
+    let cancel = host.begin_project_request(window, request);
+    let answers = plugin_call(move || plugins.provide_hover_append(&path, &language.0, markup, invocation, &cancel))
+        .await
+        .unwrap_or_default();
+    host.end_request(request);
+    if project.documents.version(doc).is_ok_and(|current| current == revision) { Ok(answers) } else { Ok(Vec::new()) }
 }
 
 #[command(trust = trusted)]
@@ -4502,6 +4582,8 @@ ide_command::domain!(
     lsp_move_info,
     lsp_move_edit,
     lsp_hover,
+    lsp_hover_append,
+    lsp_mouse_hover,
     lsp_implementation_locations,
     lsp_file_references,
     lsp_spring_bean_markers,

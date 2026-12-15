@@ -53,3 +53,28 @@ fn the_kind_needs_plugin_api_1_3() {
     let err = host.install_from_dir(&pkg, &Consent::all()).unwrap_err();
     assert!(err.message.contains("new in plugin API 1.3"), "{}", err.message);
 }
+
+#[test]
+fn deferred_hover_requires_grant_and_preserves_the_existing_provider() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = host(temp.path());
+    let fixture = fixture_dir().with_file_name("hover-append");
+    host.install_from_dir(&fixture, &Consent::all()).unwrap();
+
+    let doc = doc(temp.path(), "java", "class Widget {}");
+    let markup = ide_lsp::types::Markup { kind: "markdown".into(), value: "Creates a widget.".into() };
+    let cancel = ide_core::CancellationToken::new();
+    let run = |language, cancel: &ide_core::CancellationToken| {
+        host.provide_hover_append(&doc.path, language, markup.clone(), ide_plugin::Invocation::default(), cancel)
+    };
+
+    assert_eq!(host.provide_hover(&doc, Pos::new(0, 6))[0].markdown, "Immediate fixture content");
+    assert_eq!(run("java", &cancel), ["Delayed documentation fixture"]);
+    assert!(run("php", &cancel).is_empty());
+    let closed = ide_core::CancellationToken::new();
+    closed.cancel();
+    assert!(run("java", &closed).is_empty());
+
+    host.set_capability("test.hover-append", "code.semantics", false).unwrap();
+    assert!(run("java", &cancel).is_empty());
+}

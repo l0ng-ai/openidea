@@ -61,8 +61,8 @@ function escapeHtml(s: string): string {
 }
 
 /** Sanitized HTML; plain text while the Markdown parser is still loading. */
-export function markupToHtml(m: Markup): string {
-  if (m.kind === "markdown" && parser) return parser.markdownToSafeHtml(m.value);
+export function markupToHtml(m: Markup, passive = false): string {
+  if (m.kind === "markdown" && parser) return parser.markdownToSafeHtml(m.value, passive);
   if (m.kind === "markdown") void loadMarkdown().catch(() => {});
   return plainHtml(m.value);
 }
@@ -279,15 +279,16 @@ export function renderMarkup(
   fallbackLanguage: string | null = null,
   onLink?: DocLinkHandler,
   prepareSignature?: PrepareSignature,
+  passive = false,
 ): HTMLElement {
   const dom = document.createElement("div");
   dom.className = `cm-lsp-markdown ${selectableText}`;
-  dom.innerHTML = markupToHtml(m);
+  dom.innerHTML = markupToHtml(m, passive);
   highlightBlocks(dom, fallbackLanguage, prepareSignature);
   if (m.kind === "markdown" && !parser) {
     void loadMarkdown()
       .then(() => {
-        dom.innerHTML = markupToHtml(m);
+        dom.innerHTML = markupToHtml(m, passive);
         highlightBlocks(dom, fallbackLanguage, prepareSignature);
       })
       .catch(() => {});

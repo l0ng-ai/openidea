@@ -153,6 +153,14 @@ pub(crate) mod completion_list_bindings {
     });
 }
 
+/// The optional deferred hover export, bound independently of the base world.
+pub(crate) mod hover_append_bindings {
+    wasmtime::component::bindgen!({
+        world: "hover-append-exports",
+        path: "../../wit",
+    });
+}
+
 /// The optional `completion-resolve-provider` export (API 1.21), bound on its own when present.
 pub(crate) mod completion_resolve_bindings {
     wasmtime::component::bindgen!({
