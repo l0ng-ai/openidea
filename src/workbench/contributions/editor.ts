@@ -467,6 +467,8 @@ export interface EditorDropTarget {
 export interface OpenOptions {
   /** Select / reveal this range (0-based line, UTF-16 col). */
   selection?: { line: number; col: number; endLine?: number; endCol?: number };
+  /** Restore a selection after a move only if the reopened text still matches this snapshot. */
+  selectionDoc?: EditorState["doc"];
   /** How `selection` is scrolled to: centred (default), or `"visible"` — left where it is when already on screen. */
   scroll?: "center" | "visible";
   /** Preview tab (replaced by the next preview), like IDEA's preview tab. */
