@@ -5,7 +5,8 @@ import userEvent from "@testing-library/user-event";
 const mocks = vi.hoisted(() => ({
   respond: vi.fn(async () => ({ status: "ok", data: null })),
   respondValue: vi.fn(async () => ({ status: "ok", data: null })),
-  open: vi.fn(),
+  opened: [] as string[],
+  open: vi.fn(async (_path: string, _options?: unknown): Promise<void> => undefined),
   openPaths: vi.fn((): string[] => []),
   activeInput: vi.fn((): { path: string } | undefined => undefined),
   execute: vi.fn(async (_id: string, _arg?: unknown): Promise<unknown> => undefined),
@@ -20,6 +21,7 @@ vi.mock("@/platform/ipc", async (original) => ({
 }));
 vi.mock("@/workbench/contributions", () => ({
   editorService: () => ({ openFile: mocks.open, openPaths: mocks.openPaths, activeInput: mocks.activeInput }),
+  opensExternally: (path: string) => path.endsWith(".pdf"),
 }));
 import { McpConfirmHost } from "./ConfirmDialog";
 import { answerConfirm, denyAll, dropConfirm, handleMcpRequest, useMcpConfirms } from "./requests";
@@ -34,7 +36,12 @@ const confirm = {
 } as const;
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.openPaths.mockReturnValue([]);
+  mocks.opened = [];
+  // A window that works: the file ends up in a tab.
+  mocks.open.mockImplementation(async (path) => {
+    mocks.opened.push(path);
+  });
+  mocks.openPaths.mockImplementation(() => [...mocks.opened]);
   mocks.activeInput.mockReturnValue(undefined);
   useMcpConfirms.setState({ queue: [] });
 });
@@ -193,6 +200,16 @@ describe("MCP confirmations", () => {
     mocks.activeInput.mockReturnValue({ path: "/project/other.ts" });
     await handleMcpRequest(15, { type: "openFile", path: "/project/a.ts", line: 1, column: 1, preview: true });
     expect(mocks.respondValue).toHaveBeenCalledWith(15, true, null, '{"alreadyOpen":true,"preview":false}');
+  });
+  it("answers with an error when the open request ends without a tab for the file", async () => {
+    // A preview open that a later open replaced resolves without opening anything.
+    mocks.open.mockImplementation(async () => undefined);
+    await handleMcpRequest(16, { type: "openFile", path: "/project/a.ts", line: 1, column: 1, preview: true });
+    expect(mocks.respond).toHaveBeenCalledWith(16, false, expect.stringContaining("/project/a.ts was not opened"));
+    expect(mocks.respondValue).not.toHaveBeenCalled();
+    // A file that another application took has no tab and still counts as opened.
+    await handleMcpRequest(17, { type: "openFile", path: "/project/a.pdf", line: null, column: null });
+    expect(mocks.respondValue).toHaveBeenCalledWith(17, true, null, '{"alreadyOpen":false,"preview":false}');
   });
   it("starts an agent command in the Run tool window and says whether it started", async () => {
     const target = { kind: "container", id: "a".repeat(64) } as const;

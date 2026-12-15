@@ -2,7 +2,7 @@
 import { create } from "zustand";
 import { executeActionOrThrow } from "@/platform/actions";
 import { call, commands, type McpUiRequest } from "@/platform/ipc";
-import { editorService } from "@/workbench/contributions";
+import { editorService, opensExternally } from "@/workbench/contributions";
 
 type Confirm = Extract<McpUiRequest, { type: "confirm" }> & { id: number; error?: string };
 export const useMcpConfirms = create<{ queue: Confirm[] }>(() => ({ queue: [] }));
@@ -130,6 +130,10 @@ export async function handleMcpRequest(
       focus: focus ?? true,
       preview: preview ?? false,
     });
+    // A preview open that a later open replaced, or an open that found no pane, ends without an error;
+    // only a file that did not reach a tab (and is not handed to another application) is a failure.
+    const shown = editor().openPaths?.().includes(path) || editor().activeInput?.()?.path === path;
+    if (!shown && !opensExternally(path)) throw new Error(`${path} was not opened: another request replaced it`);
     // The tab's real state: preview tabs can be off in settings, or the file may sit in a regular tab.
     const inPreview = editor().activeInput?.({ previewOnly: true })?.path === path;
     await respondValue(id, true, null, JSON.stringify({ alreadyOpen, preview: inPreview }));

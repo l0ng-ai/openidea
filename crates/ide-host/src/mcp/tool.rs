@@ -150,7 +150,6 @@ impl Call {
     pub fn opt_bool(&self, name: &str) -> IdeResult<Option<bool>> {
         self.args
             .get(name)
-            .filter(|v| !v.is_null())
             .map(|v| v.as_bool().ok_or_else(|| IdeError::invalid(format!("{name} must be a boolean"))))
             .transpose()
     }

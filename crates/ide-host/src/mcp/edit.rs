@@ -421,6 +421,22 @@ async fn apply_op(call: &Call, op: FileOp, notes: &mut Vec<String>) -> IdeResult
 
 // --- the editor ------------------------------------------------------------------------
 
+/// UTF-16 length of every line of a text, as the editor counts lines: `a\n` has two.
+struct LineLengths(Vec<u32>);
+
+impl LineLengths {
+    fn of(text: &str) -> Self {
+        Self(text.split('\n').map(|l| l.encode_utf16().count() as u32).collect())
+    }
+
+    /// The position the editor ends up at: the line and the column it keeps (1-based, the end
+    /// of the line included).
+    fn clamp(&self, line: u32, column: u32) -> (u32, u32) {
+        let line = line.clamp(1, self.0.len() as u32);
+        (line, column.min(self.0[line as usize - 1] + 1))
+    }
+}
+
 fn open_file_in_editor() -> Tool {
     Tool::new(
         "open_file_in_editor",
@@ -461,6 +477,7 @@ Without endLine, endColumn, focus and preview the answer is [success]; with any 
             if end_line.is_some() && line.is_none() {
                 return Err(IdeError::invalid("`endLine` needs `line`: it ends the range that `line` starts"));
             }
+            let mut lines = None;
             if let Some(line) = line {
                 let start = (line, column.unwrap_or(1));
                 if end_line.is_some_and(|end| (end, end_column.unwrap_or(1)) < start) {
@@ -474,33 +491,45 @@ Without endLine, endColumn, focus and preview the answer is [success]; with any 
                 // no lines to count: its viewer or the clamp decides.
                 let project = call.project().clone();
                 let counted = path.clone();
-                let text = call
+                let texts = call
                     .host()
-                    .blocking(move || -> IdeResult<Option<String>> {
+                    .blocking(move || -> IdeResult<Vec<String>> {
+                        // The window's editor may be ahead of the host's buffer (edits sync with a
+                        // delay) or behind it, so both the buffer and the disk count.
+                        let mut texts = Vec::new();
                         if let Some(open) = project.documents.text_of(&counted) {
-                            return Ok(Some(open));
+                            texts.push(open);
                         }
-                        let loaded = project.documents.load_file(&counted)?;
-                        Ok((!loaded.binary).then(|| ide_text::normalize_line_endings(&loaded.text).into_owned()))
+                        if let Ok(loaded) = project.documents.load_file(&counted)
+                            && !loaded.binary
+                        {
+                            texts.push(ide_text::normalize_line_endings(&loaded.text).into_owned());
+                        }
+                        Ok(texts)
                     })
                     .await
-                    .ok()
-                    .flatten();
-                if let Some(text) = text {
+                    .unwrap_or_default();
+                // The longer text is the one a position must fit into to be possibly valid; on a tie the buffer, which the window shows.
+                if let Some(text) = texts.into_iter().rev().max_by_key(|t| t.matches('\n').count()) {
                     // One more than the newlines, as the editor counts: `a\n` has two lines.
-                    let lines = text.matches('\n').count() as u32 + 1;
-                    if line > lines {
+                    let counted = LineLengths::of(&text);
+                    if line as usize > counted.0.len() {
                         return Err(IdeError::invalid(format!(
-                            "`line` {line} is past the end of {shown}, which has {lines} lines"
+                            "`line` {line} is past the end of {shown}, which has {} lines",
+                            counted.0.len()
                         )));
                     }
-                    // The end is exclusive, so the start of the line after the last one is valid.
-                    if end_line.is_some_and(|end| end > lines + 1) {
+                    // The end is exclusive, so the end of the last line is `endLine` = its number
+                    // with a column past its length, which the editor clamps.
+                    if end_line.is_some_and(|end| end as usize > counted.0.len()) {
                         return Err(IdeError::invalid(format!(
-                            "`endLine` {} is past the end of {shown}, which has {lines} lines",
-                            end_line.unwrap_or_default()
+                            "`endLine` {} is past the end of {shown}, which has {} lines; to select up to the end of the last line pass endLine {} with a large endColumn",
+                            end_line.unwrap_or_default(),
+                            counted.0.len(),
+                            counted.0.len()
                         )));
                     }
+                    lines = Some(counted);
                 }
             }
             let reply_wanted = end_line.is_some() || end_column.is_some() || focus.is_some() || preview.is_some();
@@ -530,16 +559,18 @@ Without endLine, endColumn, focus and preview the answer is [success]; with any 
                     }
                 }
             }
-            if let Some(line) = line {
-                let start_column = column.unwrap_or(1);
+            // Without lines to clamp against (binary, unreadable) the window's viewer decides what
+            // is shown, so the answer claims no selection.
+            if let (Some(line), Some(lines)) = (line, lines) {
+                let (start_line, start_column) = lines.clamp(line, column.unwrap_or(1));
                 let (end_line, end_column) = match end_line {
-                    Some(end) => (end, end_column.unwrap_or(1)),
-                    None => (line, start_column),
+                    Some(end) => lines.clamp(end, end_column.unwrap_or(1)),
+                    None => (start_line, start_column),
                 };
                 reply.insert(
                     "selection".into(),
                     serde_json::json!({
-                        "startLine": line, "startColumn": start_column, "endLine": end_line, "endColumn": end_column,
+                        "startLine": start_line, "startColumn": start_column, "endLine": end_line, "endColumn": end_column,
                     }),
                 );
             }

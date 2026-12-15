@@ -4615,16 +4615,21 @@ async fn open_file_in_editor_rejects_bad_positions_without_asking() {
         ),
         (json!({"filePath":"src/a.txt","line":3,"endLine":2}), "ends before it starts"),
         (json!({"filePath":"src/a.txt","line":2,"column":5,"endLine":2,"endColumn":4}), "ends before it starts"),
+        (
+            json!({"filePath":"src/a.txt","line":1,"endLine":4}),
+            "`endLine` 4 is past the end of src/a.txt, which has 3 lines",
+        ),
         (json!({"filePath":"src/a.txt","line":1,"focus":"no"}), "focus must be a boolean"),
+        (json!({"filePath":"src/a.txt","line":1,"focus":null}), "focus must be a boolean"),
         (json!({"filePath":"src/a.txt","line":1,"preview":1}), "preview must be a boolean"),
     ] {
         let error = h.error("open_file_in_editor", args.clone()).await;
         assert!(error.contains(expected), "{args}: {error}");
     }
     assert_eq!(open_file_requests(&h), 0, "the window was never asked");
-    // The last line and the end just after it are valid, and so is an empty range.
+    // The last line, the end of it and an empty range are valid.
     for args in [
-        json!({"filePath":"src/a.txt","line":3,"endLine":4}),
+        json!({"filePath":"src/a.txt","line":3,"endLine":3,"endColumn":99}),
         json!({"filePath":"src/a.txt","line":2,"column":3,"endLine":2,"endColumn":3}),
     ] {
         h.events.lock().unwrap().clear();
@@ -4652,6 +4657,56 @@ async fn open_file_in_editor_counts_lines_of_the_unsaved_buffer() {
     assert!(error.contains("which has 6 lines"), "{error}");
 }
 
+async fn open_file_selection(h: &Harness, args: Value) -> Value {
+    let (text, _) = open_file_answered(h, args, Some(r#"{"alreadyOpen":false,"preview":false}"#)).await;
+    serde_json::from_str::<Value>(&text).unwrap()["selection"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_file_in_editor_reports_the_selection_the_editor_keeps() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    // No newline at the end: the last line is `def`, and there is no line 3.
+    std::fs::write(h.root.join("src/nonl.txt"), "abc\ndef").unwrap();
+    for args in [
+        json!({"filePath":"src/nonl.txt","line":1,"endLine":3}),
+        json!({"filePath":"src/nonl.txt","line":1,"endLine":3,"endColumn":99}),
+    ] {
+        let error = h.error("open_file_in_editor", args).await;
+        assert!(error.contains("`endLine` 3 is past the end of src/nonl.txt, which has 2 lines"), "{error}");
+    }
+    assert_eq!(open_file_requests(&h), 0);
+    // The end of the last line: its number and a column past its end, clamped to just after `def`.
+    let selection =
+        open_file_selection(&h, json!({"filePath":"src/nonl.txt","line":1,"endLine":2,"endColumn":99})).await;
+    assert_eq!(selection, json!({"startLine":1,"startColumn":1,"endLine":2,"endColumn":4}));
+    // A column past the line is clamped, as the editor does, in the start and in a caret.
+    h.events.lock().unwrap().clear();
+    let selection =
+        open_file_selection(&h, json!({"filePath":"src/nonl.txt","line":1,"column":99,"focus":false})).await;
+    assert_eq!(selection, json!({"startLine":1,"startColumn":4,"endLine":1,"endColumn":4}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_file_in_editor_does_not_reject_by_a_buffer_shorter_than_the_disk() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let p = h.host.project("main").unwrap();
+    let doc = p.documents.open(&h.root.join("src/a.txt")).unwrap();
+    let len = p.documents.text_of(&h.root.join("src/a.txt")).unwrap().chars().count() as u32;
+    // The host's buffer holds one empty line while the disk has three: the window may still show the
+    // disk's text, so line 3 is not refused.
+    p.documents
+        .edit(doc.id, doc.version, ChangeSet { changes: vec![TextChange { from: 0, to: len, insert: "".into() }] })
+        .unwrap();
+    let (_, request) = open_file_answered(&h, json!({"filePath":"src/a.txt","line":3}), None).await;
+    assert!(matches!(request, McpUiRequest::OpenFile { line: Some(3), .. }));
+    let error = h.error("open_file_in_editor", json!({"filePath":"src/a.txt","line":4})).await;
+    assert!(error.contains("which has 3 lines"), "{error}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn open_file_in_editor_skips_the_line_check_for_a_file_without_text() {
     let h = Harness::new();
@@ -4661,6 +4716,11 @@ async fn open_file_in_editor_skips_the_line_check_for_a_file_without_text() {
     std::fs::write(h.root.join("src/blob.bin"), blob).unwrap();
     let (_, request) = open_file_answered(&h, json!({"filePath":"src/blob.bin","line":50}), None).await;
     assert!(matches!(request, McpUiRequest::OpenFile { line: Some(50), .. }));
+    // The viewer decides what is shown, so the answer claims no selection.
+    h.events.lock().unwrap().clear();
+    let (text, _) = open_file_answered(&h, json!({"filePath":"src/blob.bin","line":50,"focus":false}), None).await;
+    let reply: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(reply, json!({"filePath":"src/blob.bin"}));
 }
 
 #[tokio::test(flavor = "multi_thread")]
