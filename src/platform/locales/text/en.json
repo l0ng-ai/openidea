@@ -6091,6 +6091,7 @@
   "The container's libraries have not been copied yet.": "The container's libraries have not been copied yet.",
   "The conversation history could not be loaded for the next agent.": "The conversation history could not be loaded for the next agent.",
   "The coordinator adds members as the work needs them. They appear here.": "The coordinator adds members as the work needs them. They appear here.",
+  "The coverage report is too large to read.": "The coverage report is too large to read.",
   "The current branch changed before rebase": "The current branch changed before rebase",
   "The current branch changed during rebase": "The current branch changed during rebase",
   "The current line has no committed revision": "The current line has no committed revision",
