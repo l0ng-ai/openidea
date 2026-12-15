@@ -63,7 +63,9 @@ impl Fixture {
     fn short(&self, found: Found) -> Vec<String> {
         found
             .into_iter()
-            .map(|(p, r)| format!("{}:{}", p.strip_prefix(&self.root).unwrap().display(), r.start.line))
+            .map(|(p, r)| {
+                format!("{}:{}", p.strip_prefix(&self.root).unwrap().to_string_lossy().replace('\\', "/"), r.start.line)
+            })
             .collect()
     }
 
