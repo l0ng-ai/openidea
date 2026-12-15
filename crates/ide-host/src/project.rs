@@ -74,6 +74,8 @@ pub struct Project {
     pub documents: Arc<Documents>,
     pub(crate) plugin_diagnostics: Arc<crate::plugins::diagnostics::Diagnostics>,
     pub history: Arc<LocalHistory>,
+    /// Android resource files parsed by earlier queries; empty without Android modules.
+    pub(crate) android_resources: Mutex<ide_build::android_resources::ResourceIndex>,
     /// Undo stack of file move / rename refactorings.
     pub moves: FileMoves,
     /// Per refactoring in [`Self::moves`], where it put Git index entries: its undo moves only these back.
@@ -1206,6 +1208,7 @@ impl Host {
             settings,
             documents,
             history,
+            android_resources: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -1706,6 +1709,7 @@ impl Host {
             settings,
             documents,
             history,
+            android_resources: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
