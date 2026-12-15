@@ -638,6 +638,7 @@ struct GradleCompileCp {
     classpath: Vec<String>,
     #[serde(default)]
     src_dirs: Vec<String>,
+    encoding: Option<String>,
     release: Option<u32>,
 }
 
@@ -759,7 +760,7 @@ pub fn gradle_compile_file_plan(
         &module_dir,
         &out_dir,
         &classpath,
-        encoding,
+        cp.encoding.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(encoding),
         &sources,
         release,
         file,
@@ -1352,9 +1353,12 @@ done
         assert!(step.args.iter().any(|a| a == "-implicit:none"), "{:?}", step.args);
 
         let test_file = root.join("app/src/test/java/demo/AppTest.java");
-        let test_plan = gradle_compile_file_plan(root, &model, &test_file, "UTF-8", &cache, &cancel).unwrap();
+        let probe = fs::read_to_string(&wrapper).unwrap();
+        fs::write(&wrapper, probe.replace(r#""release":17"#, r#""release":17,"encoding":"ISO-8859-15""#)).unwrap();
+        let test_plan = gradle_compile_file_plan(root, &model, &test_file, "GBK", &cache, &cancel).unwrap();
         assert_eq!(test_plan.title, "Compile AppTest.java");
         let test_step = &test_plan.steps[0];
+        assert!(test_step.args.windows(2).any(|w| w == ["-encoding", "ISO-8859-15"]));
         let args = fs::read_to_string(root.join("gradle_args.txt")).unwrap();
         assert!(args.lines().any(|a| a == "-Popenidea.scope=test"), "{args}");
         assert!(
