@@ -12,19 +12,30 @@ interface Session {
   revision: number;
   saved: TaskOrganize;
   pending: Change[];
+  /** How many of `pending` the request in flight carries. */
+  sending: number;
   busy: boolean;
 }
 
 let active: Session | undefined;
+/**
+ * Edits of a project's list the window had not sent when it left the project (the host takes
+ * writes only for the window's open project): sent over the host's list when it comes back.
+ */
+const unsent = new Map<string, Change[]>();
 
 export function stopOrganizationSync() {
+  const left = active?.pending.slice(active.sending);
+  if (active && left?.length) unsent.set(active.root, left);
   active = undefined;
 }
 
 export function startOrganizationSync(root: string | undefined) {
   if (!root || typeof commands.agentOrganize !== "function") return;
   const saved = useAgents.getState().organize;
-  const session: Session = { root, saved, revision: -1, pending: [], busy: false };
+  const pending = unsent.get(root) ?? [];
+  unsent.delete(root);
+  const session: Session = { root, saved, revision: -1, pending, sending: 0, busy: false };
   active = session;
   return sync(session);
 }
@@ -59,6 +70,7 @@ async function sync(session: Session) {
   try {
     do {
       const count = session.pending.length;
+      session.sending = count;
       const next = session.pending.reduce((list, edit) => edit(list), session.saved);
       const list = pruneOrganize(next, useAgents.getState().tasks.values());
       // An empty list is what the host itself sent, cached: seeding it would replace another
@@ -74,6 +86,7 @@ async function sync(session: Session) {
           !count && empty ? null : { ...list, order: list.order ?? {} },
         ),
       );
+      session.sending = 0;
       if (active !== session) return;
       if (accepted) session.pending.splice(0, count);
       receiveOrganization(revision, saved);
