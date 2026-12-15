@@ -11,7 +11,7 @@ pub mod output;
 pub mod framing {
     use crate::output::trim_line_end as trim_line;
     use std::io::{Error, ErrorKind};
-    use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+    use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite};
 
     /// Upper bound for one message body; anything larger is treated as a corrupt stream.
     pub const MAX_MESSAGE_LEN: usize = 256 * 1024 * 1024;
@@ -113,12 +113,7 @@ pub mod framing {
 
     /// Writes one framed message and flushes once.
     pub async fn write_message<W: AsyncWrite + Unpin>(writer: &mut W, body: &[u8]) -> std::io::Result<()> {
-        let header = format!("Content-Length: {}\r\n\r\n", body.len());
-        let mut buf = Vec::with_capacity(header.len() + body.len());
-        buf.extend_from_slice(header.as_bytes());
-        buf.extend_from_slice(body);
-        writer.write_all(&buf).await?;
-        writer.flush().await
+        super::Framing::ContentLength.write(writer, body, None).await
     }
 
     /// Reads one newline-terminated message, skipping blank lines.
@@ -142,11 +137,7 @@ pub mod framing {
 
     /// Writes one message followed by `\n` and flushes once.
     pub async fn write_line_message<W: AsyncWrite + Unpin>(writer: &mut W, body: &[u8]) -> std::io::Result<()> {
-        let mut buf = Vec::with_capacity(body.len() + 1);
-        buf.extend_from_slice(body);
-        buf.push(b'\n');
-        writer.write_all(&buf).await?;
-        writer.flush().await
+        super::Framing::Lines.write(writer, body, None).await
     }
 }
 
@@ -373,10 +364,44 @@ impl Framing {
         }
     }
 
-    async fn write<W: AsyncWrite + Unpin>(self, writer: &mut W, body: &[u8]) -> std::io::Result<()> {
-        match self {
-            Framing::ContentLength => framing::write_message(writer, body).await,
-            Framing::Lines => framing::write_line_message(writer, body).await,
+    async fn write<W: AsyncWrite + Unpin>(
+        self,
+        writer: &mut W,
+        body: &[u8],
+        write_timeout: Option<std::time::Duration>,
+    ) -> std::io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        use tokio::time::timeout;
+
+        let buf = match self {
+            Framing::ContentLength => {
+                let header = format!("Content-Length: {}\r\n\r\n", body.len());
+                let mut buf = Vec::with_capacity(header.len() + body.len());
+                buf.extend_from_slice(header.as_bytes());
+                buf.extend_from_slice(body);
+                buf
+            }
+            Framing::Lines => {
+                let mut buf = Vec::with_capacity(body.len() + 1);
+                buf.extend_from_slice(body);
+                buf.push(b'\n');
+                buf
+            }
+        };
+        if let Some(limit) = write_timeout {
+            // A large frame can take many timeout intervals on a slow link.
+            let mut remaining = buf.as_slice();
+            while !remaining.is_empty() {
+                let n = timeout(limit, writer.write(remaining)).await??;
+                if n == 0 {
+                    return Err(std::io::ErrorKind::WriteZero.into());
+                }
+                remaining = &remaining[n..];
+            }
+            timeout(limit, writer.flush()).await?
+        } else {
+            writer.write_all(&buf).await?;
+            writer.flush().await
         }
     }
 }
@@ -573,7 +598,7 @@ impl Peer {
     }
 
     /// Persistent server connection. Disconnect if its outbound queue fills or
-    /// a frame cannot be written in time, even when the reader remains open.
+    /// a write or flush makes no progress for `write_timeout`.
     pub fn connect_bounded<R, W>(
         reader: R,
         writer: W,
@@ -639,13 +664,11 @@ impl Peer {
                             continue;
                         }
                     };
-                    let write = framing.write(&mut writer, &body);
-                    let result = if let Some(timeout) = write_timeout {
+                    let write = framing.write(&mut writer, &body, write_timeout);
+                    let result = if write_timeout.is_some() {
                         tokio::select! {
                             _ = kill.cancelled() => return,
-                            result = tokio::time::timeout(timeout, write) => {
-                                result.unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
-                            }
+                            result = write => result,
                         }
                     } else {
                         write.await
