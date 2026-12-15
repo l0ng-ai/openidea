@@ -1302,10 +1302,10 @@
   gap: var(--space-0-5);
 }
 .questionRecordInlinePrompt {
+  min-width: 0;
   padding-block: var(--space-0-5);
   color: var(--fg-muted);
   line-height: 1.4;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .questionRecordFold {
@@ -1387,7 +1387,7 @@
   overflow-wrap: anywhere;
 }
 .questionRecordPrompt {
-  white-space: pre-wrap;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 .questionRecordAnswer {
@@ -2025,6 +2025,7 @@
   flex-direction: column;
   gap: var(--space-0-5);
   min-width: 0;
+  min-inline-size: 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -2036,6 +2037,46 @@
   font-weight: 600;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.questionPrompt {
+  margin-bottom: var(--space-1-5);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--fg);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.questionPrompt > .questionTag {
+  display: inline-block;
+  margin-bottom: var(--space-1-5);
+}
+.questionPrompt > .markdown {
+  min-width: 0;
+}
+.questionPrompt > .markdown :global(:is(th, td)) {
+  border-color: var(--border-strong);
+}
+.questionPrompt > .markdown :global(th) {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+/* Short single-paragraph prompts keep the compact inline badge + bold lead style. */
+.questionPrompt:has(> .markdown > :global(p:only-child)) {
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+.questionPrompt:has(> .markdown > :global(p:only-child)) > .questionTag {
+  display: inline;
+  margin-bottom: 0;
+}
+.questionPrompt:has(> .markdown > :global(p:only-child)) > .markdown,
+.questionPrompt:has(> .markdown > :global(p:only-child)) > .markdown > :global(p:only-child) {
+  display: inline;
+  transform: none;
+}
+.questionPrompt:has(> .markdown > :global(p:only-child)) > .markdown :global(code) {
+  font-weight: 400;
 }
 .questionTag {
   margin: 0 var(--space-2) 0 0;
