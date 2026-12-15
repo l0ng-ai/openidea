@@ -166,6 +166,10 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = ide_run::run_interrupt_helper() {
+        std::process::exit(code);
+    }
     let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.get(1).map(String::as_str) == Some(ide_mcp::SWARM_STDIO_FLAG) {
         std::process::exit(ide_mcp::stdio::run_swarm());
