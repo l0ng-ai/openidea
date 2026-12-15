@@ -586,8 +586,7 @@ fn escape_filter(s: &str) -> String {
 }
 
 /// `--filter` pattern for a PHPUnit class (`[class]`) or method (`[class, method]`): PHPUnit
-/// matches `Class::method with data set …`, and a class selects every method by its name. Unlike
-/// the editor's filter, a method named with a capital letter is still a method here.
+/// matches `Class::method with data set …`, and a class selects every method by its name.
 fn phpunit_filter(path: &[String]) -> String {
     let part = match path {
         [class, method] => format!("{}::{}( with data set .*)?", escape_filter(class), escape_filter(method)),

@@ -179,7 +179,7 @@ const isTestName = (name: string, parent: string) =>
  * `--filter` pattern selecting the tests at `paths` (`[suite, class, method]`, a data set under its method).
  * PHPUnit matches `Class::method with data set …`; a class or suite node selects by its name.
  */
-export function phpunitFilter(paths: readonly (readonly string[])[]): string {
+export function phpunitFilter(paths: readonly (readonly string[])[], kind?: "test" | "suite" | "leaf"): string {
   const parts = new Set<string>();
   for (const path of paths) {
     const last = path[path.length - 1] ?? "";
@@ -187,7 +187,9 @@ export function phpunitFilter(paths: readonly (readonly string[])[]): string {
     const method = last.replace(/ with data set .*$/, "");
     // A data set sits under a node named after its method (the data-provider suite).
     const cls = path[path.length - (dataSet ? 3 : 2)];
-    if (cls && isTestName(method, cls))
+    // A setUpBeforeClass failure appears as a leaf named after its class.
+    const ambiguous = kind === undefined || (kind === "leaf" && !dataSet && method === cls);
+    if (cls && (ambiguous ? isTestName(method, cls) : kind !== "suite"))
       parts.add(`${escapePattern(cls)}::${escapePattern(method)}( with data set .*)?`);
     else parts.add(`${escapePattern(last)}::.*`);
   }
