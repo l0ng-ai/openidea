@@ -2085,6 +2085,33 @@ edit-path budget, and shows the server's hover first, then each plugin's
 below a rule. `range`, when given, is the text the hover describes (used when
 the server names none). At most 64 KiB of Markdown per plugin.
 
+#### Deferred mouse-hover documentation
+
+Use the opt-in `hover-append` provider (API 1.24) for work that may take longer
+than the edit-path budget, such as translating documentation. It runs only
+after the original mouse tooltip is visible; the existing `hover` provider and
+explicit Quick Documentation (F1) are unchanged.
+
+```toml
+[capabilities]
+optional = ["code.semantics"]
+
+[[contributes.providers]]
+kinds = ["hover-append"]
+languages = ["java"]
+```
+
+Register with `register_plugin!(MyPlugin, hover_append)` and implement
+`openidea_plugin::hover_append::HoverAppendProvider`. The callback receives up
+to 16 KiB of unmerged language-server markup and its language, not the editor
+buffer, file path or other providers' hover content. Return up to 16 KiB of
+Markdown to append, or `None`. Only enabled plugins with the
+`code.semantics` grant in a trusted project are called (up to four providers).
+Network calls still need the corresponding network grants. Provide an
+explicit opt-in of your own before sending documentation to a service.
+The host bounds the background call and drops results for closed or stale hovers.
+See the `hover-append` fixture for a plugin combining both exports.
+
 #### Diagnostics while typing
 
 The `diagnostics` kind (API 1.3) checks unsaved documents in its declared
