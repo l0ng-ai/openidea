@@ -129,16 +129,16 @@ impl TryFrom<wit::Review> for ReviewModel {
                     {
                         return Err(invalid("invalid review file or duplicate comparison"));
                     }
-                    use wit::ChangeStatus as S;
-                    let status = match f.status {
-                        S::Added => ReviewStatus::Added,
-                        S::Modified => ReviewStatus::Modified,
-                        S::Deleted => ReviewStatus::Deleted,
-                        S::Renamed => ReviewStatus::Renamed,
-                        S::Copied => ReviewStatus::Copied,
-                        S::Untracked => ReviewStatus::Untracked,
-                        S::Conflicted => ReviewStatus::Conflicted,
-                        S::TypeChanged => ReviewStatus::TypeChanged,
+                    let status = match f.status.as_str() {
+                        "added" => ReviewStatus::Added,
+                        "deleted" => ReviewStatus::Deleted,
+                        "renamed" => ReviewStatus::Renamed,
+                        "copied" => ReviewStatus::Copied,
+                        "untracked" => ReviewStatus::Untracked,
+                        "conflicted" => ReviewStatus::Conflicted,
+                        "type-changed" => ReviewStatus::TypeChanged,
+                        // `modified`, and statuses added after this IDE.
+                        _ => ReviewStatus::Modified,
                     };
                     (f.item, Some(ReviewFile { name: f.file_name, comparison_key: f.comparison_key, status }))
                 }
@@ -186,7 +186,7 @@ impl TryFrom<wit::Review> for ReviewModel {
         if model.status.as_ref().is_some_and(|s| s.len() > 4096) {
             return Err(invalid("review status too long"));
         }
-        Ok(Self { rows, toolbar, status: model.status, directory: matches!(model.grouping, wit::Grouping::Directory) })
+        Ok(Self { rows, toolbar, status: model.status, directory: model.grouping != "flat" })
     }
 }
 
@@ -255,9 +255,7 @@ impl Mount {
                 wit::Event::Tree(event_to_wit_view(e))
             }
             R::Activate(t) => wit::Event::Tree(event_to_wit_view(ViewEvent::Activate { key: t.row_key })),
-            R::GroupByDirectory(on) => {
-                wit::Event::SetGrouping(if on { wit::Grouping::Directory } else { wit::Grouping::Flat })
-            }
+            R::GroupByDirectory(on) => wit::Event::SetGrouping(if on { "directory" } else { "flat" }.into()),
             R::ExpandAll => wit::Event::ExpandAll,
             R::CollapseAll => wit::Event::CollapseAll,
             R::Locate(key) if valid(&key) => wit::Event::Locate(key),
@@ -365,6 +363,10 @@ impl Runtime {
                     wit::PreviewBody::Message(text) if text.len() <= 4096 => Ok(ReviewReply::Message(text)),
                     wit::PreviewBody::Message(_) => Err(invalid("review message too long")),
                     wit::PreviewBody::Diff(diff) => Ok(ReviewReply::Diff(diff.into())),
+                    wit::PreviewBody::Other(e) => Ok(ReviewReply::Message(format!(
+                        "This preview needs a newer version of OpenIDEA ({}).",
+                        e.kind.chars().take(64).collect::<String>()
+                    ))),
                 }
             }
             event => {

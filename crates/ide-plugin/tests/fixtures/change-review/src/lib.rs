@@ -95,9 +95,7 @@ mod review {
                     expanded: !self.collapsed.get(),
                 }));
             }
-            for (key, name, status) in
-                [("config", "config.toml", ChangeStatus::Conflicted), ("notes", "notes.md", ChangeStatus::Added)]
-            {
+            for (key, name, status) in [("config", "config.toml", "conflicted"), ("notes", "notes.md", "added")] {
                 rows.push(Row::File(File {
                     item: TreeItem {
                         key: key.into(),
@@ -109,13 +107,13 @@ mod review {
                         expanded: false,
                     },
                     file_name: format!("src/{name}"),
-                    status,
+                    status: status.into(),
                     comparison_key: self.target(key)?.comparison_key,
                 }));
             }
             Ok(Review {
                 rows,
-                grouping: if self.flat.get() { Grouping::Flat } else { Grouping::Directory },
+                grouping: if self.flat.get() { "flat" } else { "directory" }.into(),
                 toolbar: vec![Button {
                     id: "pair".into(),
                     label: if self.third.get() { "Stage 1 → 2" } else { "Stage 1 → 3" }.into(),
@@ -137,13 +135,15 @@ mod review {
                 Event::Tree(ViewEvent::Select(_)) => {}
                 Event::Tree(ViewEvent::Collapse(_)) | Event::CollapseAll => self.collapsed.set(true),
                 Event::Tree(ViewEvent::Expand(_)) | Event::ExpandAll => self.collapsed.set(false),
-                Event::SetGrouping(mode) => self.flat.set(mode == Grouping::Flat),
+                Event::SetGrouping(mode) => self.flat.set(mode == "flat"),
                 Event::Locate(key) => {
                     if key != self.target("config")?.comparison_key && key != "notes:added" {
                         return Err(Error::NotFound(key));
                     }
                     self.collapsed.set(false);
                 }
+                // Events added after this plugin was built.
+                Event::Other(_) => {}
                 _ => return Err(Error::Invalid("unexpected review event".into())),
             }
             Ok(())

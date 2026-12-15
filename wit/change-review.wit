@@ -1,21 +1,18 @@
 package openidea:plugin@1.24.0;
 
 interface change-review-types {
+    use types.{extension};
     use view-types.{button, tree-item, view-event};
     use views.{file-diff};
-
-    enum change-status {
-        added, modified, deleted, renamed, copied, untracked, conflicted,
-        type-changed,
-    }
-
-    enum grouping { directory, flat }
 
     record file {
         item: tree-item,
         /// Display and syntax hint only.
         file-name: string,
-        status: change-status,
+        /// `added`, `modified`, `deleted`, `renamed`, `copied`, `untracked`,
+        /// `conflicted` or `type-changed`; a status this IDE doesn't know shows
+        /// as `modified`.
+        status: string,
         /// Unique in this view instance. Stable through reordering or regrouping.
         /// A different source, stage pair or snapshot gets a different key.
         comparison-key: string,
@@ -30,7 +27,12 @@ interface change-review-types {
         comparison-key: string,
     }
 
-    variant preview-body { message(string), diff(file-diff) }
+    variant preview-body {
+        message(string),
+        diff(file-diff),
+        /// A body added after 1.24; an IDE that doesn't know it says so in the preview.
+        other(extension),
+    }
 
     record preview {
         target: target,
@@ -40,7 +42,8 @@ interface change-review-types {
     record review {
         /// Parent before child. Row keys are unique within this instance.
         rows: list<row>,
-        grouping: grouping,
+        /// `directory` or `flat`; anything else groups by directory.
+        grouping: string,
         /// Additional plugin buttons such as Refresh or a conflict pair selector.
         toolbar: list<button>,
         status: option<string>,
@@ -51,13 +54,16 @@ interface change-review-types {
         /// and button for a currently declared, enabled toolbar button.
         /// The host filters before dispatch. Reject any other case as invalid.
         tree(view-event),
-        set-grouping(grouping),
+        /// `directory` or `flat`.
+        set-grouping(string),
         expand-all,
         collapse-all,
         /// Exact comparison-key from a Diff opened by this instance.
         /// Expose the matching row and its ancestors on the next render, or
         /// return not-found. The host selects only an exact key match.
         locate(string),
+        /// An event added after 1.24. Ignore kinds you don't know.
+        other(extension),
     }
 }
 

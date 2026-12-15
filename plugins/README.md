@@ -2715,6 +2715,13 @@ keys. The row key tracks selection. The comparison key identifies the exact
 pair of immutable snapshots, so keep it stable across regrouping and change
 it when either side changes.
 
+A file's `status` is `added`, `modified`, `deleted`, `renamed`, `copied`,
+`untracked`, `conflicted` or `type-changed`; the review's `grouping` and
+`set-grouping` are `directory` or `flat`. These are strings so later IDEs can
+add values: an IDE shows a status it doesn't know as `modified`. Events and
+preview bodies added later arrive as `other(extension)`; ignore kinds you
+don't know.
+
 On activation, call `change-review-views.open-diff` with that target and
 literal sides. A missing side represents an addition or deletion. The IDE
 opens the read-only Diff in the originating window. For Locate, reveal the
