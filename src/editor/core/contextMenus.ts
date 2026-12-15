@@ -2,7 +2,9 @@
  * Editor and editor-tab context menu builders extracted from `EditorController`.
  */
 import { EditorSelection } from "@codemirror/state";
+import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
+import { pathToCopy } from "@/platform/copyPath";
 import { editorPrefs } from "@/platform/editorSettings";
 import { FILE_COLOR_NAMES, ownFileColor } from "@/platform/fileColors";
 import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@/platform/fileManager";
@@ -19,6 +21,7 @@ import { documentLifecycle } from "./model/customDocuments";
 import { useDocMeta } from "./model/document";
 import type { EditorSlot } from "./model/slot";
 import { paneIds, reopenClosed, type SplitEdge, type Tab, type TabsState } from "./model/tabs";
+import { openCopyPathChooser } from "./copyPathChooser";
 import { selectedLineContext, selectedLines } from "./selectedLines";
 import { isMaximizedInSplit } from "./splitSizes";
 
@@ -281,41 +284,8 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
             : []),
           {
             label: "Copy Path/Reference…",
-            submenu: [
-              { kind: "action", action: "project.copyAbsolutePath", arg: path, label: "Absolute Path" },
-              ...(current
-                ? ([
-                    {
-                      kind: "action",
-                      action: "editor.copyAbsolutePathWithLineNumber",
-                      label: "Absolute Path with line number",
-                    },
-                  ] as MenuItem[])
-                : []),
-              { kind: "action", action: "project.copyFileName", arg: path, label: "File Name" },
-              ...(inProject
-                ? ([
-                    {
-                      kind: "action",
-                      action: "project.copyRelativePath",
-                      arg: path,
-                      label: "Path From Content Root",
-                    },
-                    ...(current
-                      ? ([
-                          {
-                            kind: "action",
-                            action: "editor.copyPathWithLineNumber",
-                            label: "Path with line number",
-                          },
-                        ] as MenuItem[])
-                      : []),
-                  ] as MenuItem[])
-                : []),
-              // The links the project view and the editor chooser offer (features/vcs: GitHub Link).
-              { kind: "separator" },
-              ...menuGroupItems("copyPath", { paths: [path] }),
-            ],
+            // The same chooser as the editor and the Project view: each way to copy with its text.
+            run: () => openTabCopyPathChooser(path, inProject, current),
           },
           { kind: "separator" },
         ] as MenuItem[])
@@ -415,6 +385,38 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
  * File Color submenu of a file tab: the project view's File Color rows as action items carrying
  * the path (features/project-tree owns the model and the titles), so both menus agree.
  */
+/**
+ * Copy Path/Reference… on a tab. The active text editor's chooser also offers the line-number
+ * rows and the reference at the caret; any other tab gets the file's rows.
+ */
+function openTabCopyPathChooser(path: string, inProject: boolean, current: boolean) {
+  const editorChooser = getAction("editor.copyPathReference");
+  if (current && editorChooser && isActionEnabled(editorChooser)) {
+    void executeAction("editor.copyPathReference");
+    return;
+  }
+  const row = (id: string, label: string, preview: string | null) => ({
+    id,
+    label,
+    preview,
+    run: () => void executeAction(id, path),
+  });
+  openCopyPathChooser(
+    "center",
+    [
+      row("project.copyAbsolutePath", "Absolute Path", pathToCopy("absolute", path)),
+      row("project.copyFileName", "File Name", pathToCopy("name", path)),
+      ...(inProject
+        ? [
+            row("project.copyRelativePath", "Path From Content Root", pathToCopy("relative", path)),
+            row("project.copySourceRootPath", "Path From Source Root", pathToCopy("source", path)),
+          ]
+        : []),
+    ],
+    { paths: [path] },
+  );
+}
+
 function fileColorMenuItems(path: string): MenuItem[] {
   const { project, settings } = useProject.getState();
   const current = project ? ownFileColor(relativePath(project.root, path), false, settings)?.toLowerCase() : null;

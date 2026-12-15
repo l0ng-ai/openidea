@@ -9,7 +9,7 @@ import { FontPicker } from "../components/FontPicker";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { shortcutLabel } from "@/platform/keymap";
-import { usePlatform } from "@/platform/platformInfo";
+import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
 import type { LocalDataInfo } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
@@ -18,7 +18,16 @@ import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
 import { NOTIFICATION_GROUPS } from "@/workbench/notificationStore";
-import { ColorSwatches, FormGroup, NumberInput, Row, SearchLabel, Select, Toggle } from "../components/Form";
+import {
+  ColorSwatches,
+  FormGroup,
+  NumberInput,
+  Row,
+  SearchLabel,
+  Select,
+  SettingToggle,
+  Toggle,
+} from "../components/Form";
 import { useLabelMatch, useSearchQuery, useSetting } from "../components/context";
 import {
   IDLE_LIMITS,
@@ -431,6 +440,19 @@ function ProjectWindowToggles() {
   );
 }
 
+/** Only macOS returns the last window to Welcome; on Windows and Linux closing it exits the app. */
+function CloseWithoutWelcomeOption() {
+  const mac = usePlatform((s) => s.os === "macos");
+  if (!mac) return null;
+  return (
+    <SettingToggle
+      k="general.closeWithoutWelcome"
+      label="Close the window instead of showing the Welcome screen"
+      hint="When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock."
+    />
+  );
+}
+
 function UiOptionsGrid() {
   const supportsMnemonics = usePlatform((s) => s.os === "windows" || s.os === "linux");
   return (
@@ -473,15 +495,24 @@ function UiOptionsGrid() {
   );
 }
 
+/** Smooth scrolling's hint; on Wayland WebKitGTK 2.54+ animates wheel scrolling itself and ignores the setting. */
+export function smoothScrollingHint(wayland: boolean, webkitVersion: string | null): string {
+  if (wayland && webkitGtkAtLeast(webkitVersion, 2, 54))
+    return "Animates each mouse wheel step. On Wayland with WebKitGTK 2.54 and newer, WebKit animates wheel scrolling itself and ignores this setting.";
+  return "Animates each mouse wheel step. Turn it off if scrolling stutters";
+}
+
 /** Linux (with desktop) only: WebKitGTK's wheel animation */
 function SmoothScrollingRow() {
   const linux = usePlatform((s) => s.os === "linux");
+  const wayland = usePlatform((s) => s.wayland);
+  const webkitVersion = usePlatform((s) => s.webkitVersion);
   if (!isTauri() || !linux) return null;
   return (
     <BoundToggle
       k="appearance.smoothScrolling"
       label="Smooth scrolling"
-      hint="Animates each mouse wheel step. Turn it off if scrolling stutters"
+      hint={smoothScrollingHint(wayland, webkitVersion)}
     />
   );
 }
@@ -1300,10 +1331,9 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
         title: "Exit",
         options: [
           {
-            kind: "toggle",
-            key: "general.closeWithoutWelcome",
+            kind: "custom",
             label: "Close the window instead of showing the Welcome screen",
-            hint: "When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock.",
+            component: CloseWithoutWelcomeOption,
           },
           {
             kind: "toggle",

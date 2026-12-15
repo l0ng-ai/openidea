@@ -340,6 +340,23 @@ describe("find in selection", () => {
       expect(sel(v)).toEqual([2, 2]);
     });
 
+    it("whole-file replace next advances past a zero-width match at a line start", () => {
+      const v = make("a\nb\nc", { search: "^", regexp: true, replace: "> " });
+      v.dispatch({ selection: EditorSelection.cursor(0) });
+      expect(replaceNext(v)).toBe(true);
+      expect(replaceNext(v)).toBe(true);
+      expect(replaceNext(v)).toBe(true);
+      expect(v.state.doc.toString()).toBe("> a\n> b\n> c");
+      // Wraps to the first line's `^`.
+      expect(sel(v)).toEqual([0, 0]);
+
+      const ends = make("a\nb\nc", { search: "$", regexp: true, replace: ";" });
+      ends.dispatch({ selection: EditorSelection.cursor(0) });
+      // The caret starts off a match, so the first click only selects one.
+      for (let i = 0; i < 4; i++) expect(replaceNext(ends)).toBe(true);
+      expect(ends.state.doc.toString()).toBe("a;\nb;\nc;");
+    });
+
     it("replace next inserts at the caret's match and moves to the next one", () => {
       const v = make(lines, { search: "^", regexp: true, replace: "// " }, scope);
       v.dispatch({ selection: EditorSelection.cursor(2) });

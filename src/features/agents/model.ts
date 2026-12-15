@@ -51,6 +51,8 @@ export const POLICY_PAGE = "agents.policy";
 export const sessionKey = (task: string) => `agent:${task}`;
 export const compareKey = (batchId: string) => `agent-compare:${batchId}`;
 /** A task's Changes editor tab: its changed files and their diffs. */
+export const USAGE_KIND = "agent-usage";
+export const usageKey = (task: string) => `agent-usage:${task}`;
 export const CHANGES_KIND = "agent-changes";
 export const changesKey = (task: string) => `agent-changes:${task}`;
 

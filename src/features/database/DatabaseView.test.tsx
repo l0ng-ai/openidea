@@ -6,7 +6,7 @@ import { setContext } from "@/platform/context";
 import { setLocale } from "@/platform/i18n";
 import { commands } from "@/platform/ipc";
 import { registerDatabaseTreeActions } from "./treeActions";
-import { schemasKey, tablesKey, useDatabase } from "./store";
+import { detailsKey, schemasKey, tablesKey, useDatabase } from "./store";
 import { databaseKey, schemaNodeKey, treeIdentifier } from "./model";
 import { tableInput } from "./tableInput";
 import { useEditorRegistry } from "@/editor/api";
@@ -247,6 +247,43 @@ describe("table comments", () => {
       showTableComments: false,
       showTableSizes: false,
     });
+  });
+});
+
+describe("column defaults", () => {
+  it("shows a column's default after its type and omits it when the column has none", () => {
+    useDatabase.setState({
+      tables: {
+        [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "orders", kind: "table" }] },
+      },
+      details: {
+        [detailsKey("pg", "public", "orders")]: {
+          status: "ok",
+          value: {
+            columns: [
+              { name: "status", dataType: "varchar(16)", nullable: false, default: "'new'", primaryKey: false },
+              { name: "note", dataType: "text", nullable: true, default: null, primaryKey: false },
+            ],
+            indexes: [],
+            foreignKeys: [],
+            triggers: [],
+          },
+        },
+      },
+      treeExpanded: new Set([
+        "pg",
+        "pg/public",
+        "pg/public/tables",
+        "pg/public/tables/orders",
+        "pg/public/tables/orders/columns",
+      ]),
+    });
+    render(<DatabaseView />);
+    const status = screen.getByText("status").closest('[role="treeitem"]')!;
+    expect(status).toHaveTextContent("varchar(16) = 'new'");
+    const note = screen.getByText("note").closest('[role="treeitem"]')!;
+    expect(note).toHaveTextContent("text");
+    expect(note).not.toHaveTextContent("=");
   });
 });
 

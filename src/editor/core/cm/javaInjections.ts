@@ -7,6 +7,8 @@
  * An annotation counts only by its resolved name: written fully qualified, or by a simple name the file
  * imports (the class itself or its package with `.*`), so a project's own `@Query` keeps a plain string.
  * Escape sequences stay outside the embedded text and keep the Java string's colours.
+ *
+ * A `// language=…` comment (`languageComments.ts`) names the language of the literal after it.
  */
 import { LanguageSupport, LRLanguage, StreamLanguage, type StringStream } from "@codemirror/language";
 import { java } from "@codemirror/lang-java";
@@ -19,6 +21,13 @@ import {
   type SyntaxNodeRef,
 } from "@lezer/common";
 import { SQLDialect, StandardSQL } from "@codemirror/lang-sql";
+import {
+  commentInjection,
+  languageIdCompletion,
+  LANGUAGE_IDS,
+  type CommentHost,
+  type LanguageResolver,
+} from "./languageComments";
 
 /** `SQL`: JPQL unless `nativeQuery = true`; `Native SQL`: always SQL. */
 type Embedded = "SQL" | "Native SQL" | "SpEL" | "SpEL template";
@@ -216,6 +225,16 @@ const JPQL_KEYWORDS =
 
 let parsers: Record<Embedded | "JPQL", Parser> | null = null;
 
+function embeddedParsers(): Record<Embedded | "JPQL", Parser> {
+  return (parsers ??= {
+    SQL: StandardSQL.language.parser,
+    "Native SQL": StandardSQL.language.parser,
+    JPQL: SQLDialect.define({ keywords: JPQL_KEYWORDS, types: "", builtin: "" }).language.parser,
+    SpEL: spel(false),
+    "SpEL template": spel(true),
+  });
+}
+
 /** Whether `@Query(…)` has `nativeQuery = true`. */
 function nativeQuery(args: SyntaxNode, input: Input): boolean {
   return args
@@ -252,24 +271,46 @@ export function javaInjection() {
     for (const literal of literals(value)) contentRanges(literal, input, overlay);
     if (!overlay.length) return null;
     if (language === "Native SQL" && /^\s*<script>/.test(input.read(overlay[0]!.from, overlay[0]!.to))) return null;
-    parsers ??= {
-      SQL: StandardSQL.language.parser,
-      "Native SQL": StandardSQL.language.parser,
-      JPQL: SQLDialect.define({ keywords: JPQL_KEYWORDS, types: "", builtin: "" }).language.parser,
-      SpEL: spel(false),
-      "SpEL template": spel(true),
-    };
     // ponytail: the mount is per attribute, so toggling `nativeQuery` restyles the query once it is edited.
     const jpql = language === "SQL" && !nativeQuery(annotation.getChild("AnnotationArgumentList")!, input);
-    return { parser: parsers[jpql ? "JPQL" : language], overlay };
+    return { parser: embeddedParsers()[jpql ? "JPQL" : language], overlay };
   };
 }
 
-/** `java()` that also parses the embedded languages of Spring annotation strings. */
-export function javaWithInjections(): LanguageSupport {
+/** IDEA's ids for the embedded languages Java strings have here only, by lowercase id. */
+const OWN_IDS: Record<string, "JPQL" | "SpEL"> = { jpaql: "JPQL", jpql: "JPQL", hql: "JPQL", spel: "SpEL" };
+
+const JAVA_COMMENTS: CommentHost = {
+  targets: new Set([
+    "FieldDeclaration",
+    "ConstantDeclaration",
+    "LocalVariableDeclaration",
+    "ExpressionStatement",
+    "ReturnStatement",
+    "StringLiteral",
+    "TextBlock",
+  ]),
+  literals: new Set(["StringLiteral", "TextBlock"]),
+  joins: new Set(["BinaryExpression", "ParenthesizedExpression"]),
+  opaque: new Set(["Block", "ClassBody", "InterfaceBody", "EnumBody", "LambdaExpression"]),
+  content: (literal, input) => {
+    const out: { from: number; to: number }[] = [];
+    contentRanges(literal, input, out);
+    return out;
+  },
+  own: (id) => (OWN_IDS[id] ? embeddedParsers()[OWN_IDS[id]] : null),
+};
+
+/** `java()` that also parses the embedded languages of Spring annotation strings and `language=` comments. */
+export function javaWithInjections(resolve: LanguageResolver = () => null): LanguageSupport {
   const base = java();
+  const comments = commentInjection(JAVA_COMMENTS, resolve);
+  const annotations = javaInjection();
   const language = (base.language as LRLanguage).configure({
-    wrap: parseMixed(javaInjection()),
+    wrap: parseMixed((ref, input) => comments(ref, input) ?? annotations(ref, input)),
   });
-  return new LanguageSupport(language, base.support);
+  return new LanguageSupport(language, [
+    base.support,
+    language.data.of({ openideaCompletion: languageIdCompletion([...LANGUAGE_IDS, "JPAQL", "HQL", "SpEL"]) }),
+  ]);
 }

@@ -672,7 +672,7 @@ export function viewerBase(opts: {
     // Add Selection for Next Occurrence, Clone Caret: several carets, as in the editor.
     EditorState.allowMultipleSelections.of(true),
     occurrenceSearch,
-    richTextCopyExtension(false),
+    richTextCopyExtension(editorPrefs().general.richTextCopy),
     // Non-editable revision panes still need keyboard selection and copy.
     opts.readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
   ];

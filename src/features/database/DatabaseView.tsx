@@ -677,7 +677,7 @@ export function DatabaseView() {
         return d ? String(groupSize(d, n.group)) : undefined;
       }
       case "column":
-        return n.column.dataType;
+        return n.column.default ? `${n.column.dataType} = ${n.column.default}` : n.column.dataType;
       case "key":
         return `(${n.columns.join(", ")})`;
       case "foreignKey":

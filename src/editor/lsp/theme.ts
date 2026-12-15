@@ -332,6 +332,12 @@ export const lspTheme = EditorView.theme({
   },
   // With documentation the doc view pads its own body and keeps its toolbar at the bottom.
   ".cm-lsp-hover.cm-lsp-hover-doc": { padding: "0" },
+  ".cm-lsp-hover-doc > .cm-lsp-hover-append": {
+    borderTop: "1px solid var(--border-popup)",
+    maxHeight: "min(11rem, 26vh)",
+    overflow: "auto",
+    padding: "var(--space-2)",
+  },
   ".cm-lsp-hover-doc > .cm-lsp-hover-diagnostics": {
     padding: "10px 14px",
     borderBottom: "1px solid var(--border-popup)",

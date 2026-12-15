@@ -536,14 +536,22 @@ fn setup_host_and_repo(base: &Path) -> (Arc<Host>, PathBuf) {
     (host, root)
 }
 
+/// Generous deadline: these tests start real mock ACP services, and slow Windows CI runners
+/// can take more than the old fixed 8 s.
+const WAIT_UNTIL_TIMEOUT: Duration = Duration::from_secs(45);
+
 async fn wait_until(desc: &str, mut cond: impl FnMut() -> bool) {
-    for _ in 0..400 {
+    let deadline = tokio::time::Instant::now() + WAIT_UNTIL_TIMEOUT;
+    loop {
         if cond() {
             return;
         }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("timed out waiting for {desc}");
+    panic!("timed out after {WAIT_UNTIL_TIMEOUT:?} waiting for {desc}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

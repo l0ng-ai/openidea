@@ -411,7 +411,7 @@ export const commands = {
 	analysisLocateDuplicates: (request: RequestId, scope: SearchScope, options: DuplicateOptions) => typedError<DuplicatesReport, IdeError>(__TAURI_INVOKE("analysis_locate_duplicates", { request, scope, options })),
 	/**
 	 *  Debug (E1): with `activity`, starts `application_id` on `serial` waiting for a debugger
-	 *  (`am start -D`); else attaches to its running process (`pid`, or the one named after it).
+	 *  (`am start -D`); else attaches to its running process (`pid`, or one of the app's).
 	 *  Waits for the app's VM in `adb jdwp` and forwards a local port to it, which the JDWP debug
 	 *  adapter attaches to. Cancelling the request (Stop while waiting) stops an app it started.
 	 *  `stop_app`: the session's end force-stops the app though this didn't start it (a run did).
@@ -1483,6 +1483,8 @@ export const commands = {
 	contents: Markup,
 	range: Range | null,
 } | null, IdeError>(__TAURI_INVOKE("lsp_hover", { request, doc, pos })),
+	/**  Requests bounded background contributions for a mounted mouse tooltip. */
+	lspHoverAppend: (request: RequestId, doc: DocId, revision: number, markup: Markup) => typedError<string[], IdeError>(__TAURI_INVOKE("lsp_hover_append", { request, doc, revision, markup })),
 	/**
 	 *  Refines the implementations `targets` of the method at `pos` to their declarations (Java
 	 *  dependencies' class files point at the start of the class). Cancel with
@@ -1530,6 +1532,11 @@ export const commands = {
 	 *  language server runs: the question waits in that process, a remote project's server included.
 	 */
 	lspMessageRequestAnswer: (id: number, choice: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_message_request_answer", { id, choice })),
+	/**
+	 *  Mouse quick documentation and, when relevant, the original unmerged
+	 *  markup and its document revision for a later hover append request.
+	 */
+	lspMouseHover: (request: RequestId, doc: DocId, pos: Pos) => typedError<[Hover | null, [number, Markup] | null], IdeError>(__TAURI_INVOKE("lsp_mouse_hover", { request, doc, pos })),
 	/**  Checks the chosen move of `kind` and computes its edit (java-analyzer's `move`). */
 	lspMoveEdit: (request: RequestId, doc: DocId, pos: Pos, kind: MoveKind, destination: MoveChoice) => typedError<ServerRefactored, IdeError>(__TAURI_INVOKE("lsp_move_edit", { request, doc, pos, kind, destination })),
 	/**  What can move at `pos` and where it can go (java-analyzer's `moveInfo`). */
@@ -2129,6 +2136,11 @@ export const commands = {
 	pluginSetEnabled: (id: string, enabled: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_enabled", { id, enabled })),
 	/**  Sets the marketplace index URL (an `https://…/index.json` or a local path; `None` for the default). */
 	pluginSetMarketUrl: (url: string | null) => __TAURI_INVOKE<void>("plugin_set_market_url", { url }),
+	/**
+	 *  Sets or clears a per-project enablement override for `id` in this window's project.
+	 *  When `only_this_project` is true, disables `id` globally and enables it exclusively for this project.
+	 */
+	pluginSetProjectEnabled: (id: string, enabled: boolean | null, onlyThisProject: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_project_enabled", { id, enabled, onlyThisProject })),
 	/**
 	 *  Stores a plugin secret (`None` or empty deletes it). The value never goes back to the UI or the plugin.
 	 *  The keychain call takes up to hundreds of milliseconds, so it runs on the blocking pool.
@@ -10710,6 +10722,8 @@ export type EditorLaunch_Deserialize = {
 	column?: number | null,
 	endLine?: number | null,
 	endColumn?: number | null,
+	/**  Echoed in the window's ready report, so the opener ignores a report of an earlier request. */
+	request?: string | null,
 };
 
 /**
@@ -10724,6 +10738,8 @@ export type EditorLaunch_Serialize = {
 	column?: number | null,
 	endLine?: number | null,
 	endColumn?: number | null,
+	/**  Echoed in the window's ready report, so the opener ignores a report of an earlier request. */
+	request?: string | null,
 };
 
 export type EditorSettings = EditorSettings_Serialize | EditorSettings_Deserialize;
@@ -16604,6 +16620,11 @@ export type PluginEvent_Deserialize =
  */
 ({ type: "endpointsChanged"; pluginId: string; root: IpcPath }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**
+ *  The dynamic run configurations `plugin_id` exports for `root` changed:
+ *  reload `run_configs`.
+ */
+({ type: "runConfigurationsChanged"; pluginId: string; root: IpcPath }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**
  *  The marketplace offers newer versions of installed plugins (announced
  *  once per set of versions).
  */
@@ -16744,6 +16765,11 @@ export type PluginEvent_Serialize =
  */
 ({ type: "endpointsChanged"; pluginId: string; root: IpcPath }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**
+ *  The dynamic run configurations `plugin_id` exports for `root` changed:
+ *  reload `run_configs`.
+ */
+({ type: "runConfigurationsChanged"; pluginId: string; root: IpcPath }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**
  *  The marketplace offers newer versions of installed plugins (announced
  *  once per set of versions).
  */
@@ -16877,7 +16903,12 @@ export type PluginInfo = {
 	source: PluginSource,
 	/**  Package directory. */
 	path: IpcPath,
+	/**  Effective enablement in the requesting window's project (or globally when no project is open). */
 	enabled: boolean,
+	/**  Global enablement, before any per-project override. */
+	globalEnabled?: boolean,
+	/**  Explicit per-project override for the requesting window's project (`None` inherits `global_enabled`). */
+	projectOverride?: boolean | null,
 	status: PluginStatus,
 	error: string | null,
 	hasCode: boolean,

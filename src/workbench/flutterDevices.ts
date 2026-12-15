@@ -99,6 +99,19 @@ export function flutterDeviceFor(rc: RunConfig): string | null {
   return pinnedFlutterDevice(rc) ?? currentFlutterDevice()?.id ?? null;
 }
 
+/**
+ * Which device a run of `rc` occupies; null for anything but a Flutter run. Two runs of one
+ * configuration on different devices are not the same instance, so they run side by side.
+ */
+export function flutterInstanceKey(rc: RunConfig): string | null {
+  return rc.kind === "flutter" ? flutterDeviceFor(rc) : null;
+}
+
+/** `a` and `b` would be the same instance of one configuration: one id, and for Flutter one device. */
+export function sameRunInstance(a: RunConfig, b: RunConfig): boolean {
+  return a.id === b.id && flutterInstanceKey(a) === flutterInstanceKey(b);
+}
+
 /** What `flutter -d <query>` matches: an id or name, in full or by its start. */
 export function matchFlutterDevice(query: string, devices: readonly FlutterDevice[]): FlutterDevice | null {
   const q = query.toLowerCase();

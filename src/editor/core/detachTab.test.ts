@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorController, useTabs } from "./controller";
+import { EditorController, fileKey, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
 import { initialTabsState } from "./model/tabs";
 import { useProject } from "@/platform/project";
@@ -39,7 +39,13 @@ beforeEach(() => {
     status: "ok",
     data: { kind: "opened", label: "second" },
   });
-  vi.spyOn(light, "openLightweightEditor").mockResolvedValue("editor-main-1");
+  // Like the window: it reports the document it opened the file in.
+  vi.spyOn(light, "openLightweightEditor").mockImplementation(async (launch) => ({
+    label: "editor-main-1",
+    path: launch.path ?? "",
+    ok: true,
+    ...(launch.path ? { doc: ctrl.manager.get(launch.path)?.doc } : {}),
+  }));
 });
 afterEach(() => {
   ctrl?.stop();
@@ -65,7 +71,6 @@ describe("detachTab", () => {
     expect(light.openLightweightEditor).toHaveBeenCalledWith(
       { input: JSON.stringify({ kind: "chat", key: "chat:1", data: { id: 1 } }) },
       null,
-      "chat:1",
     );
   });
 
@@ -90,6 +95,53 @@ describe("detachTab", () => {
       null,
     );
     await vi.waitFor(() => expect(ctrl.manager.get(path)).toBeUndefined());
+  });
+
+  it("keeps unsaved changes when the lightweight editor opens another document at the tab's path", async () => {
+    useProject.setState({
+      project: { root: "/p", workspace: { projects: ["/p"] } } as never,
+      settings: { files: { autoSave: false } } as never,
+    });
+    const [t1, t2, link] = ["/p/t1.txt", "/p/t2.txt", "/p/link.txt"];
+    const backend = createMemoryBackend({ [t1]: "one\n", [t2]: "two\n" });
+    const open = backend.open.bind(backend);
+    // The host resolves the symlink to its current target.
+    let target = t1;
+    vi.spyOn(backend, "open").mockImplementation((p) => open(p === link ? target : p));
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openFile(t1, { focus: false });
+    await ctrl.openFile(link, { focus: false });
+    const [pane, id] = current();
+    const slot = ctrl.slotFor(id)!;
+    const model = slot.model;
+    await ctrl.closeInput(fileKey(t1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    slot.dispatchLocal({ changes: { from: 0, insert: "edited " } });
+    target = t2;
+    // Like the window: it opens the tab's path and reports the document it got.
+    vi.mocked(light.openLightweightEditor).mockImplementation(async (launch) => ({
+      label: "editor-main-1",
+      path: launch.path!,
+      ok: true,
+      doc: (await backend.open(launch.path!)).id,
+    }));
+    expect(await ctrl.detachTab(pane, id)).toBe(true);
+    expect(hasTab(id)).toBe(false);
+    // Past the release, which waits for the typed text to reach the host before it closes.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await model.sync.whenIdle();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(backend.docs.get(model.doc)?.refs).toBe(1);
+    expect(ctrl.manager.byId.get(model.doc)).toBe(model);
+    expect(model.getMeta().dirty).toBe(true);
+    // Kept without a tab under its own path only: the link is looked up again when opened.
+    expect(ctrl.manager.get(link)).toBeUndefined();
+    await ctrl.manager.saveAll("explicit");
+    expect(backend.files.get(t1)).toBe("edited one\n");
+    await ctrl.openFile(link, { focus: false });
+    expect(ctrl.activeSlot!.model).not.toBe(model);
+    expect(ctrl.activeSlot!.currentState().doc.toString()).toBe("two\n");
   });
 
   it("keeps the tab when the lightweight editor fails to open", async () => {

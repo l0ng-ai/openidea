@@ -43,6 +43,10 @@ export function SqlFilterInput({
   const [caret, setCaret] = useState(0);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  useLayoutEffect(() => {
+    if (open) optionRefs.current[active]?.scrollIntoView?.({ block: "nearest" });
+  }, [open, active]);
   const prefix = `SELECT * FROM ${quoteIdent(schema, driver)}.${quoteIdent(table, driver)} ${kind === "where" ? "WHERE" : "ORDER BY"} `;
   const model = useMemo<DbCompletion>(
     () => ({
@@ -73,9 +77,9 @@ export function SqlFilterInput({
   );
   if (kind === "order")
     candidates.push(...["ASC", "DESC"].map((label) => ({ label, kind: "keyword" as const, boost: 0 })));
-  const options = candidates
-    .filter((c, i, a) => c.label.toLowerCase().startsWith(typed) && a.findIndex((v) => v.label === c.label) === i)
-    .slice(0, 30);
+  const options = candidates.filter(
+    (c, i, a) => c.label.toLowerCase().startsWith(typed) && a.findIndex((v) => v.label === c.label) === i,
+  );
   const choose = (item: (typeof options)[number]) => {
     const replacement = kind === "order" && item.kind === "column" ? item.label : (item.insert ?? item.label);
     const next = value.slice(0, from) + replacement + value.slice(caret);
@@ -88,7 +92,7 @@ export function SqlFilterInput({
   };
   return (
     <>
-      <div className={styles.sqlInputWrap}>
+      <div className={styles.sqlInputWrap} data-sql-filter={kind}>
         <div ref={highlightRef} className={styles.sqlHighlight} aria-hidden="true">
           <SqlHighlight text={value} />
         </div>
@@ -111,6 +115,13 @@ export function SqlFilterInput({
             setOpen(shouldAutoCompleteSql(analyze(prefix + e.target.value, prefix.length + pos, driver)));
           }}
           onClick={(e) => setCaret(e.currentTarget.selectionStart ?? value.length)}
+          onFocus={(e) => {
+            setCaret(e.currentTarget.selectionStart ?? value.length);
+            if (!value) {
+              setActive(0);
+              setOpen(true);
+            }
+          }}
           onBlur={onBlur}
           onKeyDown={(e) => {
             if (!e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -186,6 +197,9 @@ export function SqlFilterInput({
               role="option"
               aria-selected={i === active}
               key={`${c.kind}:${c.label}`}
+              ref={(el) => {
+                optionRefs.current[i] = el;
+              }}
               className={styles.sqlCompletionOption}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => choose(c)}

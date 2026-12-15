@@ -5,6 +5,7 @@ import { resolveThemeId } from "@/workbench/theme";
 import { useCompactMode } from "@/ui/density";
 import { useTreeStickyScroll } from "@/ui/treeStickyScroll";
 import { applyAppearanceOptions, nextZoom, SMALL_TREE_INDENT } from "../appearanceRuntime";
+import { smoothScrollingHint } from "../pages/behavior";
 import { validateSettings } from "../model/schema";
 import { validateGeneralExtras, validateAppearanceExtras, validateNotifications } from "../model/behaviorSchema";
 
@@ -13,6 +14,17 @@ describe("appearance & behavior settings", () => {
     expect(validateSettings({}).general.autoCheckUpdates).toBe(true);
     expect(validateSettings({ general: { autoCheckUpdates: false } }).general.autoCheckUpdates).toBe(false);
     expect(validateSettings({ general: { autoCheckUpdates: "off" } }).general.autoCheckUpdates).toBe(true);
+  });
+
+  it("notes that Wayland with WebKitGTK 2.54 or newer ignores Smooth scrolling", () => {
+    const base = smoothScrollingHint(false, "2.54.4");
+    expect(base).toBe("Animates each mouse wheel step. Turn it off if scrolling stutters");
+    expect(smoothScrollingHint(true, "2.54.4")).toContain("ignores this setting");
+    expect(smoothScrollingHint(true, "2.54")).toContain("ignores this setting");
+    expect(smoothScrollingHint(true, "2.60.0")).toContain("ignores this setting");
+    expect(smoothScrollingHint(true, "2.50.4")).toBe(base);
+    expect(smoothScrollingHint(true, null)).toBe(base);
+    expect(smoothScrollingHint(false, "2.54.4")).toBe(base);
   });
 
   it("steps zoom within 50–300%", () => {

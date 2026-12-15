@@ -153,6 +153,14 @@ pub(crate) mod completion_list_bindings {
     });
 }
 
+/// The optional deferred hover export, bound independently of the base world.
+pub(crate) mod hover_append_bindings {
+    wasmtime::component::bindgen!({
+        world: "hover-append-exports",
+        path: "../../wit",
+    });
+}
+
 /// The optional `completion-resolve-provider` export (API 1.21), bound on its own when present.
 pub(crate) mod completion_resolve_bindings {
     wasmtime::component::bindgen!({
@@ -3904,6 +3912,26 @@ impl bindings::openidea::plugin::run::Host for StoreData {
                 config_id,
                 &self.cancel.token(),
                 self.remaining(),
+            )
+            .map_err(to_wit))
+    }
+
+    fn refresh_configurations(&mut self, project: Option<Resource<ProjectRes>>) -> Fallible<()> {
+        if self.in_run_configurations {
+            return Ok(Err(wit::Error::Invalid(
+                "run.refresh-configurations cannot be called while listing run configurations".into(),
+            )));
+        }
+        let explicit_root = match project {
+            Some(res) => Some(self.table.get(&res)?.root.clone()),
+            None => None,
+        };
+        Ok(self
+            .host
+            .refresh_run_configurations(
+                self.invocation.client.as_deref(),
+                explicit_root.as_deref(),
+                self.invocation.workspace_root.as_deref(),
             )
             .map_err(to_wit))
     }
