@@ -48,6 +48,10 @@ export interface EditorReadyResult {
   path: string;
   ok: boolean;
   error?: string;
+  /** The document the window opened the file in. */
+  doc?: number;
+  /** The launch's `request`. */
+  request?: string;
 }
 
 export interface AuxCloseResult {

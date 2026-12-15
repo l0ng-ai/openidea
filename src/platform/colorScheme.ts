@@ -472,7 +472,7 @@ const SCHEME_LANGUAGES = {
 const SCHEME_LANGUAGE_SCOPES = { ...SCHEME_LANGUAGES, python: "Python" } as const;
 /** `data-language` of the editors a page styles, where they are not the page's own name. */
 const SCHEME_EDITORS: Record<string, readonly string[]> = {
-  [JS]: ["JavaScript", "JSX", "TypeScript", "TSX", "Angular TypeScript"],
+  [JS]: ["JavaScript", "JSX", "TypeScript", "TSX", "Angular TypeScript", "Svelte"],
   "C/C++": ["C", "C++"],
 };
 
@@ -616,6 +616,21 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     ...syn(`php.${id}`, name!, ["PHP"], token!, id === "staticField" ? { defaultItalic: true } : {}),
     language: "PHP",
   })),
+  // PHP-specific roles inherit the broader role until the scheme distinguishes them.
+  ...(
+    [
+      ["namedArgument", "Identifiers › Named argument", "php-named-argument", "param"],
+      ["this", "Identifiers › $this", "php-this", "param"],
+      ["promotedProperty", "Identifiers › Promoted property", "php-promoted-property", "param"],
+      ["enumCase", "Classes › Enum case", "php-enum-case", "constant"],
+      ["classConstant", "Identifiers › Class constant", "php-class-constant", "constant"],
+      ["cast", "Braces and Operators › Cast", "php-cast", "builtin-type"],
+      ["attributeBracket", "Attributes › Attribute brackets", "php-attribute-bracket", "decorator"],
+    ] as const
+  ).map(([id, name, token, inherit]) => ({
+    ...syn(`php.${id}`, name, ["PHP"], token, { inherit, defaultItalic: inherit === "constant" }),
+    language: "PHP",
+  })),
 ];
 
 // --- scheme base values ------------------------------------------------------
@@ -626,12 +641,16 @@ const SCHEME_VARS = new Set<string>([
   // Font style of token-less attributes (`overrideDeclarations` writes them for custom schemes too).
   ...ATTRIBUTES.flatMap((a) => {
     const base = a.fg ?? a.effect;
-    return !a.token && a.fontStyle && base ? [`${base}-bold`, `${base}-italic`, `${a.effect ?? base}-effect`] : [];
+    return !a.token && a.fontStyle && base
+      ? [`${base}-bold`, `${base}-italic`, `${a.effect ?? base}-effect`, `${a.effect ?? base}-effect-thickness`]
+      : [];
   }),
   "--syn-comment-style",
   "--syn-doc-comment-tag-effect",
   "--editor-error-decoration",
+  "--editor-error-decoration-thickness",
   "--editor-warning-decoration",
+  "--editor-warning-decoration-thickness",
   "--editor-warning-background",
   "--border-gutter",
   "--border-indent-guide-active",
@@ -872,10 +891,27 @@ export function boldWeight(bold: boolean): string {
 
 export const EFFECT_CSS: Record<string, (c: string) => string> = {
   underline: (c) => `underline ${c}`,
+  boldUnderline: (c) => `underline ${c}`,
+  boldDotted: (c) => `underline dotted ${c}`,
   wave: (c) => `underline wavy ${c}`,
   strikeout: (c) => `line-through ${c}`,
   none: () => "none",
 };
+
+/**
+ * The line weight of an effect, for `text-decoration-thickness`. WebKit before Safari 26.2 rejects a
+ * `text-decoration` shorthand that carries a thickness, so the weight travels in its own variable,
+ * `<effect variable>-thickness`, which every renderer of an effect reads after the shorthand.
+ */
+const EFFECT_THICKNESS: Record<string, string> = { boldUnderline: "2px", boldDotted: "2px" };
+
+/** An effect variable and its thickness. Both are always written: an `auto` resets a bold value set below. */
+function effectDeclarations(name: string, effect: string, color: string): Array<[string, string]> {
+  return [
+    [name, EFFECT_CSS[effect]?.(color) ?? "none"],
+    [`${name}-thickness`, EFFECT_THICKNESS[effect] ?? "auto"],
+  ];
+}
 
 /** Explicitly removes a scheme colour; unlike an unset field, this must survive as an override. */
 export const CLEAR_COLOR = "transparent";
@@ -907,9 +943,8 @@ export function overrideDeclarations(
     if (attr.effect && (setOrCleared(o.effectColor) || o.effect)) {
       const style = o.effect ?? attr.defaultEffect ?? "wave";
       const color = setOrCleared(o.effectColor) ? o.effectColor! : `var(${attr.effect})`;
-      const decoration = EFFECT_CSS[style]?.(color) ?? "none";
-      if (attr.id === "error") out.push(["--editor-error-decoration", decoration]);
-      if (attr.id === "warning") out.push(["--editor-warning-decoration", decoration]);
+      if (attr.id === "error") out.push(...effectDeclarations("--editor-error-decoration", style, color));
+      if (attr.id === "warning") out.push(...effectDeclarations("--editor-warning-decoration", style, color));
     }
     if (attr.token) {
       const t = attr.token;
@@ -920,10 +955,13 @@ export function overrideDeclarations(
       }
       if (setOrCleared(o.background)) out.push([`--syn-${t}-bg`, o.background]);
       if (o.effect)
-        out.push([
-          `--syn-${t}-effect`,
-          EFFECT_CSS[o.effect]?.(setOrCleared(o.effectColor) ? o.effectColor! : "currentColor") ?? "none",
-        ]);
+        out.push(
+          ...effectDeclarations(
+            `--syn-${t}-effect`,
+            o.effect,
+            setOrCleared(o.effectColor) ? o.effectColor! : "currentColor",
+          ),
+        );
     } else if (attr.fontStyle) {
       // Token-less attributes whose renderer applies font style (the Git blame segments)
       // carry it on `--<fg>-*`, mirroring the token scheme's `--syn-<token>-*` family.
@@ -932,12 +970,13 @@ export function overrideDeclarations(
         if (o.bold !== undefined) out.push([`${base}-bold`, boldWeight(o.bold)]);
         if (o.italic !== undefined) out.push([`${base}-italic`, o.italic ? "italic" : "normal"]);
         if (o.effect)
-          out.push([
-            `${attr.effect ?? base}-effect`,
-            EFFECT_CSS[o.effect]?.(
+          out.push(
+            ...effectDeclarations(
+              `${attr.effect ?? base}-effect`,
+              o.effect,
               setOrCleared(o.effectColor) ? o.effectColor! : attr.effect ? `var(${attr.effect})` : "currentColor",
-            ) ?? "none",
-          ]);
+            ),
+          );
       }
     }
   }
@@ -1036,11 +1075,13 @@ export function resolvedSchemeTokens(
 const hexIn = (value: string | undefined): string | undefined =>
   value?.match(/#(?:[0-9a-f]{3}|[0-9a-f]{6})\b/i)?.[0]?.toLowerCase();
 
-const effectFromCss = (value: string | undefined): TextAttributesOverride["effect"] => {
+/** The effect a scheme's CSS draws; `thickness` is its `-thickness` companion, which tells a bold line apart. */
+const effectFromCss = (value: string | undefined, thickness?: string): TextAttributesOverride["effect"] => {
   if (!value) return undefined;
   if (/line-through/i.test(value)) return "strikeout";
   if (/wavy/i.test(value)) return "wave";
-  if (/underline/i.test(value)) return "underline";
+  if (/dotted/i.test(value)) return "boldDotted";
+  if (/underline/i.test(value)) return thickness && thickness !== "auto" ? "boldUnderline" : "underline";
   if (/none/i.test(value)) return "none";
   return undefined;
 };
@@ -1099,8 +1140,21 @@ export function resolvedAttribute(
       : undefined;
   const vars = resolvedSchemeTokens(id, customs, redGreen, inherited, themeTokens);
   if (attr.language) {
+    // Match the PHP editor's language-scoped aliases before applying its own overrides.
+    if (attr.language === "PHP") {
+      for (const role of ["variable", "function-call"]) {
+        const color = vars.get(`--syn-php-${role}`);
+        if (color) vars.set(`--syn-${role}`, color);
+      }
+    }
     const scoped = overrideDeclarations(custom?.attributes, attr.language);
     for (const [key, value] of scoped) vars.set(key, value);
+    // Pending edits of the page's other attributes, so an inheriting attribute shows the parent
+    // colour the page shows; the attribute's own edit stays its value, not its base.
+    if (attr.inherit && baseOverrides) {
+      for (const [key, value] of overrideDeclarations(baseOverrides, attr.language))
+        if (key !== attr.fg && !key.startsWith(`${attr.fg}-`)) vars.set(key, value);
+    }
     if (attr.language === "Python")
       for (const [key, fallback] of pythonFallbacks(
         id,
@@ -1121,7 +1175,8 @@ export function resolvedAttribute(
   const background = attr.bg ? vars.get(attr.bg) : token ? syn("-bg") : undefined;
   const stripe = attr.stripe ? vars.get(attr.stripe) : undefined;
   const effectCss = attr.effect ? vars.get(attr.effect) : token ? syn("-effect") : undefined;
-  const effect = own?.effect ?? effectFromCss(effectCss) ?? attr.defaultEffect;
+  const effectThickness = !attr.effect && token ? syn("-effect-thickness") : undefined;
+  const effect = own?.effect ?? effectFromCss(effectCss, effectThickness) ?? attr.defaultEffect;
   const out: TextAttributesOverride = {};
   if (isHexColor(foreground)) out.foreground = foreground.toLowerCase();
   if (isHexColor(background)) out.background = background.toLowerCase();

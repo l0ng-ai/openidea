@@ -3,6 +3,8 @@
  * keymap. Same action ids as `intellij-macos`; actions IDEA leaves unbound
  * there stay unbound here.
  */
+const jumpToSource = ["F4"];
+
 export const intellijWindows: Record<string, string[]> = {
   "editor.addOrRemoveCaret": ["Alt+Shift+Button1"],
   "editor.createRectangularSelectionOnMouseDrag": ["Alt+Button1", "Button2"],
@@ -29,6 +31,8 @@ export const intellijWindows: Record<string, string[]> = {
   "navigate.prevError": ["Shift+F2"],
   "navigate.callHierarchy": ["Ctrl+Alt+H"],
   "navigate.typeHierarchy": ["Ctrl+H"],
+  // Shared with Shelve Silently, which only takes it in the Commit and Git tool windows.
+  "navigate.methodHierarchy": ["Ctrl+Shift+H"],
   "navigate.toggleBookmark": ["F11"],
   "navigate.showBookmarks": ["Shift+F11"],
   "navigate.toggleBookmarkWithMnemonic": ["Ctrl+F11"],
@@ -299,7 +303,8 @@ export const intellijWindows: Record<string, string[]> = {
   "project.cut": ["Ctrl+X", "Shift+Delete"],
   "project.paste": ["Ctrl+V", "Shift+Insert"],
   "project.copyAbsolutePath": ["Ctrl+Shift+C"],
-  "project.open": ["F4"],
+  "view.jumpToSource": jumpToSource,
+  "project.open": jumpToSource,
   "project.quickPreview": ["Space"],
   "project.openInRightSplit": ["Shift+Enter"],
   "project.findUsages": ["Alt+F7"],
@@ -394,7 +399,7 @@ export const intellijWindows: Record<string, string[]> = {
   "debug.toggleTemporaryBreakpoint": ["Ctrl+Alt+Shift+F8"],
   "debug.attachToProcess": ["Ctrl+Alt+F5"],
   "debug.setValue": ["F2"],
-  "debug.jumpToSource": ["F4"],
+  "debug.jumpToSource": jumpToSource,
   "debug.evaluate": ["Alt+F8"],
   "debug.quickEvaluate": ["Ctrl+Alt+F8", "Alt+Button1"],
   "debug.browseConsoleHistory": ["Ctrl+Alt+E"],
@@ -458,7 +463,7 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.resetFontSizeAll": [],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
-  "diff.jumpToSource": ["F4"],
+  "diff.jumpToSource": jumpToSource,
   "diff.applyLeftSide": ["Ctrl+Alt+R"],
   "diff.applyRightSide": ["Ctrl+Alt+A"],
   "diff.nextFile": ["Alt+Shift+Right"],
@@ -488,6 +493,7 @@ export const intellijWindows: Record<string, string[]> = {
   "image.copyImage": [],
   "image.showColorPicker": [],
   "markdown.editorOnly": [],
+  "markdown.livePreview": [],
   "markdown.editorAndPreview": [],
   "markdown.previewOnly": [],
   // HTTP Client / Database console: run the request or statement at the caret.
@@ -525,6 +531,7 @@ export const intellijWindows: Record<string, string[]> = {
   "db.revertSelected": ["Ctrl+Alt+Z"],
   "db.copyAggregationResult": ["Ctrl+Shift+C"],
   "db.exportData": [],
+  "db.goToRelatedRows": [],
   "db.editCell": [],
   "db.showToolWindow": [],
   "agents.newTask": ["Ctrl+Alt+Shift+I"],
@@ -587,7 +594,7 @@ export const intellijWindows: Record<string, string[]> = {
   // selection keys, so these win while the popup is open.
   "find.popup.nextResult": ["F3", "Ctrl+L"],
   "find.popup.previousResult": ["Shift+F3", "Ctrl+Shift+L"],
-  "find.popup.openResult": ["F4"],
+  "find.popup.openResult": jumpToSource,
   "find.popup.recentSearches": ["Alt+Down"],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.
   "find.openInWindow": ["Alt+F7"],

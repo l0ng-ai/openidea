@@ -52,6 +52,8 @@ const CLOSE_COMMAND: &str = "mobile_close_project";
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Mobile {
+    /// The user's settings (`settings.toml`), read for the pairing relays.
+    config_dir: PathBuf,
     key_file: PathBuf,
     devices_file: PathBuf,
     /// The hosts each phone may reach directly, and the access still to take back ([`HostGrants`]).
@@ -75,6 +77,7 @@ struct Remote {
 impl Mobile {
     pub fn new(config_dir: &std::path::Path, data_dir: &std::path::Path) -> Self {
         Self {
+            config_dir: config_dir.to_path_buf(),
             key_file: data_dir.join("mobile").join("endpoint.key"),
             devices_file: config_dir.join("mobile-devices.json"),
             hosts_file: config_dir.join("mobile-hosts.json"),
@@ -108,8 +111,12 @@ impl Mobile {
     async fn listener(&self, app: &AppHandle) -> IdeResult<&Listener> {
         self.listener
             .get_or_try_init(|| async {
-                let endpoint =
-                    ide_pair::bind_desktop(&self.key_file).await.map_err(|e| IdeError::internal(e.to_string()))?;
+                let relays = ide_pair::configured_relays(
+                    &ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile.relay_urls,
+                );
+                let endpoint = ide_pair::bind_desktop(&self.key_file, &relays)
+                    .await
+                    .map_err(|e| IdeError::internal(e.to_string()))?;
                 let store = DeviceStore::load(&self.devices_file);
                 let serving = app.clone();
                 let handler: SessionHandler = Arc::new(move |session| Box::pin(serve(serving.clone(), session)));
@@ -157,6 +164,7 @@ async fn serve(app: AppHandle, session: Session) {
     dispatcher.add("languages", TrustClass::Always, |c| async move {
         Ok(c.host.languages.all().iter().map(LanguageInfo::from).collect::<Vec<_>>())
     });
+    add_font_commands(&mut dispatcher);
     let listing = app.clone();
     dispatcher.add(PROJECTS_COMMAND, TrustClass::Always, move |_| {
         let app = listing.clone();
@@ -235,6 +243,27 @@ async fn serve(app: AppHandle, session: Session) {
         }
     }
     state.mobile.projects_changed();
+}
+
+/// Exposes the desktop's installed font catalog and user font bytes to a paired phone.
+/// `user_font_data` returns the same binary bundle as the desktop IPC command, base64-encoded
+/// so it crosses JSON-RPC cleanly.
+fn add_font_commands(dispatcher: &mut Dispatcher) {
+    dispatcher.add("system_font_families", TrustClass::Always, |c| async move {
+        let refresh = c.arg::<Option<bool>>("refresh")?.unwrap_or(false);
+        tokio::task::spawn_blocking(move || ide_fonts::families(refresh).to_vec())
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))
+    });
+    dispatcher.add("user_font_data", TrustClass::Always, |c| async move {
+        let family = c.arg::<String>("family")?;
+        let bytes = tokio::task::spawn_blocking(move || ide_fonts::user_font_data(&family))
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?
+            .map_err(|e| IdeError::invalid(e.to_string()))?;
+        use base64::Engine as _;
+        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    });
 }
 
 /// The location of the project `window` shows: a local folder, or `ssh://…` / `wsl://…` through
@@ -535,32 +564,46 @@ async fn phone_command(peer: &Peer, cmd: &str, args: Value) -> IdeResult<Value> 
     peer.request("invoke", call, None).await.map_err(rpc::error_from_reply)
 }
 
-/// Lets the phone reach an SSH host without opening a project in a desktop window.
+/// Lets the phone reach an SSH or P2P host without opening a project in a desktop window.
 async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResult<AllowedHost> {
     let state = app.state::<AppState>();
     let (target, _) = crate::remote_dev::parse_remote_location(location)
         .ok_or_else(|| IdeError::invalid(format!("{location} is not a remote project")))?;
     // WSL and dev containers run on this computer: without it there is nothing to reach.
-    let crate::remote_dev::RemoteTarget::Ssh { config } = &target else {
-        return Err(IdeError::invalid("only an SSH host can be reached without the computer"));
-    };
+    if !matches!(&target, crate::remote_dev::RemoteTarget::Ssh { .. } | crate::remote_dev::RemoteTarget::Iroh { .. }) {
+        return Err(IdeError::invalid("only an SSH or P2P host can be reached without the computer"));
+    }
     let device = scope_of(window).and_then(|scope| state.mobile.devices.lock().get(scope).cloned());
     let Some((id, name)) = device else { return Err(IdeError::unavailable("this phone is not connected")) };
     let key = host_key(&target);
-    let existing =
-        state.remote_dev.all().into_iter().filter(|(_, c)| c.target == target).find_map(|(_, c)| c.host_peer());
-    let peer = match existing {
-        Some(peer) => peer,
-        None => {
+    let existing = state
+        .remote_dev
+        .all()
+        .into_iter()
+        .filter(|(_, c)| c.target == target)
+        .find_map(|(_, c)| c.host_peer().map(|peer| (peer, c.host.clone())));
+    let (peer, host_name) = match (existing, &target) {
+        (Some((peer, _)), crate::remote_dev::RemoteTarget::Ssh { config }) => (peer, config.clone()),
+        (Some((peer, host)), crate::remote_dev::RemoteTarget::Iroh { .. }) => (peer, host),
+        (None, crate::remote_dev::RemoteTarget::Ssh { config }) => {
             let peer =
                 tokio::time::timeout(REMOTE_CONNECT_TIMEOUT, crate::remote_dev::attach_for_phone(&state, config))
                     .await
                     .map_err(|_| IdeError::unavailable("Timed out connecting to the SSH host"))??;
             revoke_pending(&state.mobile, &key, &peer).await;
-            peer
+            (peer, config.clone())
         }
+        (None, crate::remote_dev::RemoteTarget::Iroh { host }) => {
+            let (peer, host_name) =
+                tokio::time::timeout(REMOTE_CONNECT_TIMEOUT, crate::remote_dev::attach_for_phone_iroh(&state, host))
+                    .await
+                    .map_err(|_| IdeError::unavailable("Timed out connecting to the P2P host"))??;
+            revoke_pending(&state.mobile, &key, &peer).await;
+            (peer, host_name)
+        }
+        _ => unreachable!(),
     };
-    // The phone can be unpaired while SSH connects or installs the server.
+    // The phone can be unpaired while the remote host connects or installs the server.
     let paired = || state.mobile.listener.get().is_some_and(|l| l.devices().iter().any(|(d, _)| d.id == id));
     if !paired() {
         return Err(IdeError::cancelled());
@@ -580,8 +623,8 @@ async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResu
         revoke_pending(&state.mobile, &key, &peer).await;
         return Err(IdeError::cancelled());
     }
-    tracing::info!(device = %name, host = %config, "a phone may reach the host directly");
-    Ok(AllowedHost { name: config.clone(), addr: reply.get("addr").cloned().unwrap_or(Value::Null) })
+    tracing::info!(device = %name, host = %host_name, "a phone may reach the host directly");
+    Ok(AllowedHost { name: host_name, addr: reply.get("addr").cloned().unwrap_or(Value::Null) })
 }
 
 /// Takes back device `id`'s access to the hosts it may reach directly: now on the connected ones,

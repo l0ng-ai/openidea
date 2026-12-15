@@ -78,7 +78,25 @@ impl Drop for DaemonGuard {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut reply = [0];
             if stream.write_all(test_build()).and_then(|_| stream.read_exact(&mut reply)).is_ok() && reply == *b"A" {
-                let request = r#"{"jsonrpc":"2.0","id":1,"method":"shutdown"}"#;
+                // Without `initialize` the connection stays pending, where `shutdown` has no effect.
+                let request = json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": { "version": rpc::PROTOCOL_VERSION },
+                })
+                .to_string();
+                let _ = write!(stream, "Content-Length: {}\r\n\r\n{request}", request.len());
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") && stream.read_exact(&mut reply).is_ok() {
+                    header.push(reply[0]);
+                }
+                let length = String::from_utf8_lossy(&header)
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length:")?.trim().parse().ok())
+                    .unwrap_or(0);
+                let _ = std::io::copy(&mut (&mut stream).take(length), &mut std::io::sink());
+                let request = r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#;
                 let _ = write!(stream, "Content-Length: {}\r\n\r\n{request}", request.len());
                 let _ = std::io::copy(&mut stream, &mut std::io::sink());
             }
@@ -101,6 +119,50 @@ fn attach_client(home: &Path, server_home: &Path, attach_arg: &str, idle_seconds
     let env = server_env(home, server_home, idle_seconds);
     let peer = Peer::spawn(SERVER, &args, home, &env, client.clone(), Box::new(|line| eprintln!("{line}"))).unwrap();
     (peer, client)
+}
+
+#[tokio::test]
+async fn a_client_that_stops_reading_cannot_block_another_open_or_stay_after_stdin_eof() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, BufReader};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let root = home.join("demo");
+    std::fs::create_dir(&root).unwrap();
+    let server_home = home.join("s");
+    let _guard = DaemonGuard(ide_host::daemon::host_paths(&server_home).unwrap().socket);
+    let mut slow = tokio::process::Command::new(SERVER)
+        .args(["--attach", "~/demo"])
+        .envs(server_env(home, &server_home, 60))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = slow.stdin.take().unwrap();
+    let mut output = BufReader::new(slow.stdout.take().unwrap());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"client":"slow"}});
+        ide_jsonrpc::framing::write_message(&mut input, init.to_string().as_bytes()).await.unwrap();
+        ide_jsonrpc::framing::read_message(&mut output).await.unwrap().unwrap();
+        // The echoed string id fills both the stdout pipe and the daemon socket.
+        let large = json!({"jsonrpc":"2.0","id":"x".repeat(2 * 1024 * 1024),"method":"commands"});
+        ide_jsonrpc::framing::write_message(&mut input, large.to_string().as_bytes()).await.unwrap();
+        output.read_u8().await.unwrap();
+    })
+    .await
+    .expect("the first reply never started");
+
+    let (other, _) = attach_client(home, &server_home, "~/demo", 60);
+    initialize(&other).await;
+    let project = invoke(&other, "open_project", json!({"path":root})).await.unwrap();
+    assert_eq!(project["name"], "demo");
+    drop(input);
+    let status =
+        tokio::time::timeout(Duration::from_secs(4), slow.wait()).await.expect("attach ignored stdin EOF").unwrap();
+    assert!(status.success());
+    shutdown(&other).await;
 }
 
 async fn ssh_server(home: &Path, server_home: &Path, project: &Path) -> Arc<ide_ssh::Session> {

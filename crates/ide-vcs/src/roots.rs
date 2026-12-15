@@ -23,6 +23,8 @@ fn not_searched(path: &Path, skip: &dyn Fn(&Path) -> bool) -> bool {
 
 /// Walks folders up to [`MAX_DEPTH`] levels below `root`, passing the parent's context to
 /// `visit`. A visit can prune the folder or return the context for its children.
+/// Directory symlinks are visited as candidate roots without descending into their children,
+/// avoiding symlink cycles and external subtree crawls.
 fn walk_nested<C: Copy>(
     root: &Path,
     skip: &dyn Fn(&Path) -> bool,
@@ -33,20 +35,56 @@ fn walk_nested<C: Copy>(
     while let Some((dir, depth, context)) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let Ok(ft) = entry.file_type() else { continue };
+            let is_symlink = ft.is_symlink();
+            if !ft.is_dir() && !is_symlink {
                 continue;
             }
             let path = entry.path();
-            if not_searched(&path, skip) {
+            if not_searched(&path, skip) || (is_symlink && !path.is_dir()) {
                 continue;
             }
             if let Some(child_context) = visit(&path, context)
+                && !is_symlink
                 && depth + 1 < MAX_DEPTH
             {
                 stack.push((path, depth + 1, child_context));
             }
         }
     }
+}
+
+/// Drops duplicate repositories pointing to the same canonical worktree, preferring non-symlink
+/// roots over symlinked ones and breaking ties lexicographically by root path.
+fn deduplicate_repos(mut repos: Vec<Arc<Repo>>) -> Vec<Arc<Repo>> {
+    let priority = |root: &Path, canon: &Path| -> u8 {
+        if root.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+            2
+        } else if canon != root {
+            1
+        } else {
+            0
+        }
+    };
+    let mut entries: Vec<(Arc<Repo>, PathBuf, u8)> = repos
+        .drain(..)
+        .map(|repo| {
+            let root = repo.root();
+            let canon = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+            let rank = priority(root, &canon);
+            (repo, canon, rank)
+        })
+        .collect();
+    entries.sort_by(|(a, _, rank_a), (b, _, rank_b)| rank_a.cmp(rank_b).then_with(|| a.root().cmp(b.root())));
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for (repo, canon, _) in entries {
+        if seen.insert(canon) {
+            out.push(repo);
+        }
+    }
+    out.sort_by(|a, b| a.root().cmp(b.root()));
+    out
 }
 
 /// Folders below `root` holding one of `markers` (a working copy's `.svn`), searched like
@@ -119,7 +157,7 @@ impl Repos {
                 }
             }
         }
-        repos.sort_by(|a, b| a.root().cmp(b.root()));
+        let repos = deduplicate_repos(repos);
         let primary = (!repos.is_empty()).then_some(0);
         Ok(Self { repos, primary })
     }
@@ -231,9 +269,8 @@ impl Repos {
         self.repos.iter().map(|r| r.root().to_path_buf()).collect()
     }
 
-    fn new(mut repos: Vec<Repo>, project_root: &Path) -> Self {
-        repos.sort_by(|a, b| a.root().cmp(b.root()));
-        let repos: Vec<Arc<Repo>> = repos.into_iter().map(Arc::new).collect();
+    fn new(repos: Vec<Repo>, project_root: &Path) -> Self {
+        let repos = deduplicate_repos(repos.into_iter().map(Arc::new).collect());
         let roots: Vec<&Path> = repos.iter().map(|r| r.root()).collect();
         let primary = innermost(&roots, project_root, false).or((!repos.is_empty()).then_some(0));
         Self { repos, primary }
@@ -795,6 +832,88 @@ mod tests {
         assert_eq!(repos.all().len(), 2);
         assert_eq!(repos.primary().unwrap().root(), root.join("a"), "the first when none contains the project root");
         assert!(repos.for_path(&root.join("c.txt")).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discovers_symlinked_repositories_without_recursing_or_duplicating() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let real = base.join("real");
+        let (api, web, container, inside) =
+            (real.join("api"), real.join("web"), real.join("container"), real.join("container/deep"));
+        git_init(&api);
+        std::fs::write(api.join("main.rs"), "fn main() {}\n").unwrap();
+        git(&api, &["add", "."]);
+        git(&api, &["commit", "-qm", "init"]);
+        std::fs::write(api.join("main.rs"), "fn main() { println!(\"hi\"); }\n").unwrap();
+        std::fs::write(api.join("extra.txt"), "untracked\n").unwrap();
+
+        git_init(&web);
+        std::fs::write(web.join("index.html"), "<h1>v1</h1>\n").unwrap();
+        git(&web, &["add", "."]);
+        git(&web, &["commit", "-qm", "init"]);
+        std::fs::write(web.join("index.html"), "<h1>v2</h1>\n").unwrap();
+
+        // A non-repo directory containing a nested repo: linking to `container` must not crawl into `deep`.
+        git_init(&inside);
+
+        let workspace = base.join("workspace");
+        std::fs::create_dir_all(workspace.join("group")).unwrap();
+        symlink(&api, workspace.join("api")).unwrap();
+        // A second symlink to the same repository: deduplicated deterministically.
+        symlink(&api, workspace.join("api-alias")).unwrap();
+        // A symlink nested below a real folder inside the workspace.
+        symlink(&web, workspace.join("group/web")).unwrap();
+        // A symlink to a non-repo container: not descended into.
+        symlink(&container, workspace.join("linked-container")).unwrap();
+        // A circular symlink back to the workspace and a dangling symlink: ignored safely.
+        symlink(&workspace, workspace.join("self-loop")).unwrap();
+        symlink(base.join("does-not-exist"), workspace.join("dangling")).unwrap();
+        // A real repository inside the workspace plus a symlink to it: the real path wins.
+        let local = workspace.join("local");
+        git_init(&local);
+        symlink(&local, workspace.join("a-local-link")).unwrap();
+
+        let repos = Repos::discover(&workspace, &|_| false).unwrap();
+        let found: Vec<&Path> = repos.all().iter().map(|r| r.root()).collect();
+        assert_eq!(found, [workspace.join("api").as_path(), &workspace.join("group/web"), &local]);
+
+        let status = repos.status().unwrap();
+        let paths: BTreeSet<String> = status
+            .iter()
+            .map(|f| f.path.0.strip_prefix(&workspace).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(
+            paths,
+            BTreeSet::from(["api/extra.txt".into(), "api/main.rs".into(), "group/web/index.html".into()])
+        );
+        assert_eq!(repos.for_path(&workspace.join("api/main.rs")).unwrap().root(), workspace.join("api"));
+        assert_eq!(
+            repos.for_path(&workspace.join("group/web/index.html")).unwrap().root(),
+            workspace.join("group/web")
+        );
+
+        // A symlink to a linked git worktree is discovered too.
+        let wt = real.join("api-wt");
+        git(&api, &["worktree", "add", "-q", "-b", "feature", wt.to_str().unwrap()]);
+        symlink(&wt, workspace.join("api-wt")).unwrap();
+        let repos = Repos::discover(&workspace, &|_| false).unwrap();
+        let found: Vec<&Path> = repos.all().iter().map(|r| r.root()).collect();
+        assert_eq!(
+            found,
+            [workspace.join("api").as_path(), &workspace.join("api-wt"), &workspace.join("group/web"), &local,]
+        );
+
+        // `discover_unignored` skips symlinked repositories matched by the enclosing repo's `.gitignore`.
+        git_init(&workspace);
+        std::fs::write(workspace.join(".gitignore"), "api-wt\n").unwrap();
+        let unignored = Repos::discover_unignored(&workspace, &|_| false).unwrap();
+        let found: Vec<&Path> = unignored.all().iter().map(|r| r.root()).collect();
+        assert!(!found.contains(&workspace.join("api-wt").as_path()), "{found:?}");
+        assert!(found.contains(&workspace.join("api").as_path()), "{found:?}");
     }
 
     #[test]

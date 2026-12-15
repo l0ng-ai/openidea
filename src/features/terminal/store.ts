@@ -86,8 +86,8 @@ export function refitSessions() {
   for (const session of sessions.values()) session.refit();
 }
 
-export function sessionForTerminalId(id: number): TerminalSession | undefined {
-  return allSessions().find((s) => s.terminalId === id);
+export function sessionForTerminalId(id: number, desktop = false): TerminalSession | undefined {
+  return allSessions().find((s) => s.terminalId === id && !!s.desktopPty === desktop);
 }
 
 /**
@@ -146,6 +146,7 @@ function createSession(
   command?: SessionOptions["command"],
   fallbackRoot?: string,
   attachTerminalId?: number | null,
+  attachDesktopPty = false,
 ): TerminalSession {
   const key = `s${++seq}`;
   const session = new TerminalSession({
@@ -154,6 +155,7 @@ function createSession(
     command,
     fallbackRoot,
     attachTerminalId,
+    attachDesktopPty,
     ...sessionOwner(),
   });
   sessions.set(key, session);
@@ -206,8 +208,8 @@ const APP_TITLE_MAX = 30;
  */
 function appTitle(tab: TerminalTab, sessions?: Record<string, SessionSnapshot>): string | null {
   const s = sessions?.[tab.session];
-  const when = workflowSettings().terminal.appTitleAsTabName;
-  if (!s?.appTitle || when === "off") return null;
+  const { appTitleAsTabName: when, keepSshTabName } = workflowSettings().terminal;
+  if (!s?.appTitle || when === "off" || (s.ssh && keepSshTabName)) return null;
   return when === "always" || s.commandRunning ? s.appTitle : null;
 }
 
@@ -758,6 +760,7 @@ function capture(): StoredTerminals {
             group: t.group,
             shell: t.shell,
             ...(terminalId !== null ? { terminalId } : {}),
+            ...(sessions.get(t.session)?.desktopPty ? { desktopPty: true } : {}),
           },
         ]
       : [];
@@ -823,6 +826,7 @@ function restore(saved: StoredTerminals, root: string, remote: boolean) {
       // A saved directory may have been deleted since the last run: start in the project root then.
       root,
       attachId,
+      attachId !== null && savedTab.desktopPty,
     );
     if (attachId !== null) toAttach.push(session);
     const id = `t${seq}`;
@@ -855,12 +859,15 @@ function restore(saved: StoredTerminals, root: string, remote: boolean) {
 function claimedTerminals(): Set<number> {
   const claimed = new Set<number>();
   for (const s of sessions.values()) {
+    if (boundRemote && s.desktopPty) continue;
     const id = s.persistedTerminalId ?? s.state.terminalId;
     if (id != null) claimed.add(id);
   }
   for (const tab of maybeEditorService()?.openTabs?.() ?? []) {
     if (tab.input.kind === CLI_KIND) {
-      const tid = cliData(tab.input)?.terminalId;
+      const data = cliData(tab.input);
+      if (boundRemote && data?.desktopPty) continue;
+      const tid = data?.terminalId;
       if (tid != null) claimed.add(tid);
     }
   }

@@ -255,7 +255,9 @@ export const openideaTheme = EditorView.theme({
     cursor: "text",
   },
   // The right side also leaves room for the floating corner widgets (core/cm/cornerInset.ts).
-  ".cm-line": {
+  // Direct child path only so nested TextFields inside `.cm-lineInlay` widgets (e.g. inline PR
+  // review comments) do not inherit the host editor's line padding or corner inset (#10221).
+  "> .cm-scroller > .cm-content > .cm-line": {
     [LINE_INSET_VAR]: `${LINE_INSET}px`,
     padding: `0 calc(16px + var(--cm-corner-inset, 0px)) 0 var(${LINE_INSET_VAR})`,
   },

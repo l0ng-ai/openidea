@@ -35,6 +35,8 @@ export const BACKGROUND_IMAGE_ANCHORS = [
 ] as const;
 export type BackgroundImageAnchor = (typeof BACKGROUND_IMAGE_ANCHORS)[number];
 
+export type BackgroundImageScope = "surfaces" | "window";
+
 /** Appearance › Background Image; an empty `path` shows no image. */
 export interface BackgroundImageValid {
   path: string;
@@ -42,6 +44,7 @@ export interface BackgroundImageValid {
   opacity: number;
   fill: BackgroundImageFill;
   anchor: BackgroundImageAnchor;
+  scope: BackgroundImageScope;
 }
 export type PresentationAssistantSize = "small" | "medium" | "large";
 export const PRESENTATION_ASSISTANT_POSITIONS = [
@@ -85,6 +88,14 @@ export interface AppearanceExtras {
   compactMode: boolean;
   /** IDEA "Use smaller indents in trees": tool window trees indent less per level. */
   smallTreeIndents: boolean;
+  /**
+   * Trees that opt in (the Project view) keep the folders containing the top row pinned while scrolling.
+   */
+  treeStickyScroll: boolean;
+  /**
+   * Most folders the sticky stack holds, within `TREE_STICKY_MAX_ROWS`.
+   */
+  treeStickyScrollMaxRows: number;
   /** IDEA "Smooth scrolling" (Linux: WebKitGTK animates each mouse wheel step). */
   smoothScrolling: boolean;
   fullPathInTitle: boolean;
@@ -176,6 +187,10 @@ export interface NotificationsValid {
 
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
 export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
+/**
+ * Range of the "Maximum number of folders" setting for sticky folders in trees.
+ */
+export const TREE_STICKY_MAX_ROWS = { min: 1, max: 20 } as const;
 
 export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   syncWithOs: false,
@@ -193,6 +208,8 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   differentToolWindowBackground: false,
   compactMode: false,
   smallTreeIndents: false,
+  treeStickyScroll: false,
+  treeStickyScrollMaxRows: 5,
   smoothScrolling: true,
   fullPathInTitle: false,
   projectTabsFitNames: false,
@@ -218,7 +235,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   showProjectTabs: true,
   showProjectWindowRail: false,
   navigationBar: "statusBar",
-  backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center" },
+  backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center", scope: "surfaces" },
   presentationAssistant: {
     enabled: false,
     size: "medium",
@@ -288,6 +305,8 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     differentToolWindowBackground: b("differentToolWindowBackground"),
     compactMode: b("compactMode"),
     smallTreeIndents: b("smallTreeIndents"),
+    treeStickyScroll: b("treeStickyScroll"),
+    treeStickyScrollMaxRows: int(a.treeStickyScrollMaxRows, d.treeStickyScrollMaxRows, TREE_STICKY_MAX_ROWS),
     smoothScrolling: b("smoothScrolling"),
     fullPathInTitle: b("fullPathInTitle"),
     projectTabsFitNames: b("projectTabsFitNames"),
@@ -344,6 +363,7 @@ function validateBackgroundImage(raw: unknown): BackgroundImageValid {
     opacity: int(b.opacity, d.opacity, { min: 0, max: 100 }),
     fill: oneOf(b.fill, ["scale", "plain", "tile"], d.fill),
     anchor: oneOf(b.anchor, BACKGROUND_IMAGE_ANCHORS, d.anchor),
+    scope: oneOf(b.scope, ["surfaces", "window"] as const, d.scope),
   };
 }
 

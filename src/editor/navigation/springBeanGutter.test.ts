@@ -51,6 +51,7 @@ import { iconAreaExtension } from "@/editor/core/cm/iconArea";
 import type { SpringBeanMarker, SpringBeanTarget } from "@/platform/ipc";
 import { foregroundStarted } from "@/editor/lsp/foreground";
 import { useProject } from "@/platform/project";
+import { viewShown } from "@/editor/api";
 import { beanTooltip, springBeanGutter } from "./springBeanGutter";
 
 // The acceptance fixture: one interface with two implementations and `@Qualifier`, constructor
@@ -215,6 +216,22 @@ describe("spring bean gutter", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(buttons()).toHaveLength(1);
     expect(ipc.cancelRequest).toHaveBeenCalled();
+  });
+
+  it("keeps an answer that comes back while its tab is switched away", async () => {
+    let late!: (v: unknown) => void;
+    ipc.lspSpringBeanMarkers.mockReturnValueOnce(new Promise((r) => (late = r)));
+    open();
+    await vi.waitFor(() => expect(ipc.lspSpringBeanMarkers).toHaveBeenCalledOnce(), { timeout: 2000 });
+    const parent = view!.dom.parentElement!;
+    view!.dom.remove();
+    late(answer(MARKERS));
+    await new Promise((r) => setTimeout(r, 50));
+    parent.appendChild(view!.dom);
+    view!.dispatch({ effects: viewShown.of(null) });
+    expect(buttons()).toHaveLength(4);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(ipc.lspSpringBeanMarkers).toHaveBeenCalledOnce();
   });
 
   it("drops an answer already on its way when the server says markers changed", async () => {

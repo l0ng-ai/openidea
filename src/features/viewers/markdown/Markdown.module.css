@@ -26,10 +26,12 @@
 .mode-split .editor :global(.cm-lineWrapping .cm-line) {
   padding-right: var(--cm-overview-width, 0px);
 }
-.mode-preview > :global([data-group]) > :global([data-panel]:first-child) {
+.mode-preview > :global([data-group]) > :global([data-panel]:first-child),
+.mode-live > :global([data-group]) > :global([data-panel]:first-child) {
   display: none !important;
 }
-.mode-preview > :global([data-group]) > :global([data-panel]:last-child) {
+.mode-preview > :global([data-group]) > :global([data-panel]:last-child),
+.mode-live > :global([data-group]) > :global([data-panel]:last-child) {
   flex-grow: 1 !important;
 }
 
@@ -80,6 +82,34 @@
   font-size: calc(var(--markdown-preview-font-size, 14px) + var(--markdown-font-zoom, 0px));
   line-height: 1.6;
   overflow-wrap: break-word;
+}
+.previewStatus {
+  position: absolute;
+  inset: 16px auto auto 28px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--bg-editor, var(--bg-app));
+  color: var(--fg-editor, var(--fg));
+}
+/* All text remains in the document for native find, selection and accessibility.
+   Only large previews opt in; unsupported WebViews keep their normal layout. */
+@supports (content-visibility: auto) {
+  .preview > :global([data-preview-blocks]) > :global([data-preview-contained]) {
+    /* Navigation temporarily makes a target visible; keep the same margin/layout rules. */
+    contain: layout style paint;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto var(--preview-block-height, 8em);
+  }
+}
+@media print {
+  .preview > :global([data-preview-blocks]) > :global([data-preview-contained]) {
+    contain: none;
+    content-visibility: visible;
+    contain-intrinsic-block-size: none;
+  }
 }
 /* Offscreen blocks keep their last settled width between resize events. Their SVGs stay painted. */
 .preview > :global([data-preview-blocks]) > :global([data-line]:not([data-in-viewport])) {

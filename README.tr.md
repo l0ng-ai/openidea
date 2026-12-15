@@ -10,13 +10,15 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · Türkçe · <a href="README.ru.md">Русский</a>
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · Türkçe · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>İndir</b></a>
   &nbsp;·&nbsp;
-  <a href="https://openidea.sh">Belgeler</a>
+  <a href="https://openidea.sh">Web sitesi</a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh/en/introduction">Belgeler</a>
   &nbsp;·&nbsp;
   <a href="#performans-karşılaştırması">Performans</a>
   &nbsp;·&nbsp;

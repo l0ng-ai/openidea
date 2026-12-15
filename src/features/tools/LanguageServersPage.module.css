@@ -204,6 +204,23 @@
   background: color-mix(in srgb, var(--success) 18%, transparent);
   color: var(--success);
 }
+.tableMain:has(.warnTag) {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: var(--h-row);
+  padding-block: var(--space-1);
+  row-gap: var(--space-1);
+}
+.warnTag {
+  order: 1;
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--fg-strong);
+  font-size: var(--fs-small);
+  background: color-mix(in srgb, var(--warning) 18%, transparent);
+  border-radius: var(--radius-small);
+}
 .lead {
   display: flex;
   flex: none;

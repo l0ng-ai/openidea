@@ -56,6 +56,8 @@ import {
   registerNavigationActions,
   springAopGutter,
   springEventGutter,
+  recursionGutter,
+  lambdaGutter,
   springBeanGutter,
 } from "@/editor/navigation";
 import {
@@ -186,6 +188,8 @@ export function activate(): () => void {
     registerEditorContribution({ id: "lsp.springBeans", order: 58, extensions: springBeanGutter }),
     registerEditorContribution({ id: "lsp.springAop", order: 59, extensions: springAopGutter }),
     registerEditorContribution({ id: "lsp.springEvents", order: 60, extensions: springEventGutter }),
+    registerEditorContribution({ id: "lsp.recursiveCalls", order: 61, extensions: recursionGutter }),
+    registerEditorContribution({ id: "lsp.lambdas", order: 62, extensions: lambdaGutter }),
     // After the templates (order 90): live template / postfix expansion keeps ⇥ first.
     registerEditorContribution({ id: "lsp.parameterTab", order: 95, extensions: () => parameterTabKeys }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),

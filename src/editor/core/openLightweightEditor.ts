@@ -5,28 +5,29 @@ import { call, commands, type EditorLaunch } from "@/platform/ipc";
 
 const READY_MS = 30_000;
 
-/** Opens a lightweight editor window; resolves to its label once it shows the file or tab. */
+/** Opens a lightweight editor window; resolves to its report once it shows the file or tab. */
 export async function openLightweightEditor(
   launch: EditorLaunch,
   background: string | null,
-  /** What the window reports as shown: the file, or the key of the launch's tab. */
-  target = launch.path,
-): Promise<string> {
+): Promise<EditorReadyResult> {
+  const request = crypto.randomUUID();
   const parent = getCurrentWindow();
   let off: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await new Promise<string>((resolve, reject) => {
+    return await new Promise<EditorReadyResult>((resolve, reject) => {
       timer = setTimeout(() => reject(new Error(tx("Timed out opening the editor window"))), READY_MS);
       void parent
         .listen<EditorReadyResult>(EDITOR_READY, ({ payload }) => {
-          if (payload.path && payload.path !== target) return;
-          if (payload.ok) resolve(payload.label);
+          // A window of an earlier request that timed out can still report. A window that failed
+          // before reading its launch has no request to echo.
+          if (payload.request && payload.request !== request) return;
+          if (payload.ok) resolve(payload);
           else reject(new Error(payload.error || tx("Could not open the editor window")));
         })
         .then((unlisten) => {
           off = unlisten;
-          return call(commands.windowOpenEditor(launch, background));
+          return call(commands.windowOpenEditor({ ...launch, request }, background));
         })
         .catch(reject);
     });

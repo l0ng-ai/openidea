@@ -244,11 +244,20 @@ function EntryView({
     case "permission":
       // An open AskUserQuestion is the card itself, scrolling with the conversation; answered,
       // the record stays. Permission forms and plain approvals wait above the composer.
-      if (entry.chosen) return <PermissionLine task={task} entry={entry} />;
+      if (entry.chosen) return <PermissionLine task={task} entry={entry} onDiagramDrawn={onDiagramDrawn} />;
       if (!entry.questions?.length) return null;
-      return <QuestionForm key={entry.id} task={task} entry={entry} questions={entry.questions} drafts={drafts} />;
+      return (
+        <QuestionForm
+          key={entry.id}
+          task={task}
+          entry={entry}
+          questions={entry.questions}
+          drafts={drafts}
+          onDiagramDrawn={onDiagramDrawn}
+        />
+      );
     case "question":
-      if (entry.chosen) return <QuestionRecord task={task} entry={entry} />;
+      if (entry.chosen) return <QuestionRecord task={task} entry={entry} onDiagramDrawn={onDiagramDrawn} />;
       return (
         <div className={clsx(styles.permissionLine, styles.permissionAsking)}>
           <Icon name="warning" size={14} />

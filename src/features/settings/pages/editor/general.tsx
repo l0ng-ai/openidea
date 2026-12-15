@@ -7,7 +7,7 @@
  */
 import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
-import { MAX_CODE_INSIGHT_FILE_SIZE_MB } from "@/platform/editorSettings";
+import { MAX_CODE_INSIGHT_FILE_SIZE_MB, OPT_IN_GUTTER_ICON_GROUPS, gutterIconGroupOn } from "@/platform/editorSettings";
 import { commands, isTauri } from "@/platform/ipc";
 import { Checkbox, Icon, Radio, type IconName } from "@/ui";
 import { Row, SearchLabel, Select } from "../../components/Form";
@@ -761,6 +761,8 @@ const GUTTER_OPTIONS: ReadonlyArray<{ id: string; label: string; icon?: IconName
     icon: "file-http",
     keywords: ["Spring", "HTTP", "API"],
   },
+  { id: "recursion", label: "Recursive call", icon: "gutter-recursive", keywords: ["recursion", "recursive"] },
+  { id: "lambda", label: "Lambda", icon: "gutter-lambda", keywords: ["lambda", "functional interface"] },
 ];
 
 const GUTTER = editorPage({
@@ -783,7 +785,8 @@ const GUTTER = editorPage({
 });
 
 function GutterIconList() {
-  const [disabled, set] = useSetting<string[]>(`${P}.gutterIconsDisabled`);
+  const [disabled, setDisabled] = useSetting<string[]>(`${P}.gutterIconsDisabled`);
+  const [enabled, setEnabled] = useSetting<string[]>(`${P}.gutterIconsEnabled`);
   const [master] = useSetting<boolean>(`${P}.showGutterIcons`);
   const query = useSearchQuery();
   return (
@@ -801,10 +804,14 @@ function GutterIconList() {
             </span>
             <Checkbox
               className={styles.gutterIconChoice}
-              checked={!disabled.includes(id)}
+              checked={gutterIconGroupOn({ gutterIconsDisabled: disabled, gutterIconsEnabled: enabled }, id)}
               disabled={!master}
               label={<SearchLabel text={label} />}
-              onChange={(on) => set(on ? disabled.filter((x) => x !== id) : [...disabled, id])}
+              onChange={(on) => {
+                const optIn = OPT_IN_GUTTER_ICON_GROUPS.includes(id);
+                const [list, set] = optIn ? [enabled, setEnabled] : [disabled, setDisabled];
+                set(on === optIn ? [...list, id] : list.filter((x) => x !== id));
+              }}
             />
           </li>
         );

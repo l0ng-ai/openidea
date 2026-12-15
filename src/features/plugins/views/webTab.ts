@@ -12,6 +12,7 @@ import { create } from "zustand";
 import type { TabBadge, WebTab, WebTabPatch } from "@/bindings";
 import { ICON_NAMES, registerExternalIcons } from "@/ui";
 import { notifyTabTitlesChanged } from "@/workbench/contributions";
+import { normalizeViewBadge } from "./viewStore";
 
 export const PLUGIN_WEB_TAB_EDITOR_KIND = "pluginWebTab";
 
@@ -96,6 +97,7 @@ export interface PluginWebTabInputData {
   icon?: string | null;
   params?: string | null;
   badge?: TabBadge | null;
+  badgeText?: string | null;
   badgeTooltip?: string | null;
 }
 
@@ -109,6 +111,7 @@ export interface WebTabState {
   iconData: string | null;
   params: string | null;
   badge: TabBadge | null;
+  badgeText: string | null;
   badgeTooltip: string | null;
 }
 
@@ -187,6 +190,9 @@ export function webTabInputData(pluginId: string, tab: WebTab): PluginWebTabInpu
 /** Inserts or updates live metadata for a tab being opened. */
 export function upsertWebTab(pluginId: string, tab: WebTab, iconSvg: string | null = null): WebTabState {
   const inputKey = webTabInputKey(pluginId, tab.tabId, tab.key);
+  const existing = useWebTabs.getState().tabs[inputKey];
+  const nextBadge = tab.badge ?? null;
+  const keepBadgeText = nextBadge && nextBadge !== "none" ? (existing?.badgeText ?? null) : null;
   const next: WebTabState = {
     pluginId,
     tabId: tab.tabId,
@@ -196,7 +202,8 @@ export function upsertWebTab(pluginId: string, tab: WebTab, iconSvg: string | nu
     iconSvg: iconSvg ?? null,
     iconData: tab.iconData ?? null,
     params: tab.params ?? null,
-    badge: tab.badge ?? null,
+    badge: nextBadge,
+    badgeText: keepBadgeText,
     badgeTooltip: tab.badgeTooltip ?? null,
   };
   if (next.iconSvg) registerWebTabSvgIcon(pluginId, next.iconSvg);
@@ -220,6 +227,7 @@ export function ensureWebTabState(inputKey: string, data: PluginWebTabInputData)
     iconData: null,
     params: optString(data.params),
     badge: optTabBadge(data.badge),
+    badgeText: normalizeViewBadge(optString(data.badgeText)),
     badgeTooltip: optString(data.badgeTooltip),
   };
   useWebTabs.setState((s) => (s.tabs[inputKey] ? s : { tabs: { ...s.tabs, [inputKey]: state } }));
@@ -261,8 +269,14 @@ export function patchWebTab(
     if (patch.params != null) {
       next.params = patch.params === "" ? null : patch.params;
     }
+    if (patch.badgeText != null) {
+      next.badgeText = patch.badgeText === "" ? null : normalizeViewBadge(patch.badgeText);
+    }
     if (patch.badge != null) {
       next.badge = patch.badge;
+      if (patch.badge === "none") {
+        next.badgeText = null;
+      }
     }
     if (patch.badgeTooltip != null) {
       next.badgeTooltip = patch.badgeTooltip === "" ? null : patch.badgeTooltip;

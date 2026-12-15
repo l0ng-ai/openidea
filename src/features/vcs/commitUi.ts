@@ -50,24 +50,41 @@ export function openCommit(preferredList: string | null = null) {
  * for either commit interface; otherwise the modal dialog keeps its Local Changes rule.
  */
 export function commitFromContext({ arg }: Pick<ActionContext, "arg"> = {}) {
-  const explicit = pathArgs(arg);
+  const explicit = parsePathArgs(arg);
   const fromLocalChanges = !!(document.activeElement as HTMLElement | null)?.closest?.('[data-changes-tree="local"]');
-  const selection = (explicit.length ? explicit : fromLocalChanges ? useCommit.getState().selection : []).map(
-    stripSlash,
-  );
+  const selection = (explicit ?? (fromLocalChanges ? useCommit.getState().selection : [])).map(stripSlash);
   const { status } = useVcs.getState();
   const modal = isModalCommit();
-  if (explicit.length || modal)
-    useCommit.setState({ checks: selection.length ? includeOnly(status, selection) : new Map() });
+  if (explicit !== null || modal)
+    useCommit.setState({ checks: explicit !== null || selection.length ? includeOnly(status, selection) : new Map() });
   const first = modal ? firstSelectedChange(status, selection) : undefined;
   openCommit(first ? listOf(useChangelists.getState().state, relOf(first.path)) : null);
 }
 
-/** Explicit Project view paths; keyboard and toolbar invocations have no scope of their own. */
-function pathArgs(arg: unknown): string[] {
-  return (Array.isArray(arg) ? arg : [arg]).filter(
-    (path): path is string => typeof path === "string" && path.length > 0,
-  );
+/**
+ * Explicit paths from the Project view or a plugin (`host::execute_command("vcs.commit", arg)`).
+ * Plugins pass a single string, so a JSON array string (`["a.rs","b.rs"]`) is parsed into an exact
+ * list of paths (including `[]` to uncheck all changes); non-JSON strings stay a single path.
+ * Returns `null` when no explicit scope was supplied.
+ */
+export function parsePathArgs(arg: unknown): string[] | null {
+  if (Array.isArray(arg)) {
+    const paths = arg.filter((path): path is string => typeof path === "string" && path.length > 0);
+    return paths.length ? paths : null;
+  }
+  if (typeof arg !== "string" || arg.length === 0) return null;
+  const trimmed = arg.trim();
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed) && parsed.every((p) => typeof p === "string")) {
+        return parsed.filter((path) => path.length > 0);
+      }
+    } catch {
+      // Not a JSON array; treat as a literal path below.
+    }
+  }
+  return [arg];
 }
 
 function firstSelectedChange(status: readonly FileStatus[], paths: readonly string[]): FileStatus | undefined {

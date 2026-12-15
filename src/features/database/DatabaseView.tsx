@@ -595,14 +595,17 @@ export function DatabaseView() {
     if (n.kind !== "table") return undefined;
     const comment = st.showTableComments ? n.table.comment?.trim() : undefined;
     const size = tableSize(n);
+    if (!size) return comment || undefined;
+    const data = sizeText(size.dataBytes, sizeFormat);
     const breakdown =
-      size &&
-      formatMessage(
-        sourceOf(n.id)?.driver === "postgres"
-          ? t("Data (including TOAST) {data} · Indexes {indexes}")
-          : t("Data {data} · Indexes {indexes}"),
-        { data: sizeText(size.dataBytes, sizeFormat), indexes: sizeText(size.indexBytes, sizeFormat) },
-      );
+      size.indexBytes === null
+        ? formatMessage(t("Data {data}"), { data })
+        : formatMessage(
+            sourceOf(n.id)?.driver === "postgres"
+              ? t("Data (including TOAST) {data} · Indexes {indexes}")
+              : t("Data {data} · Indexes {indexes}"),
+            { data, indexes: sizeText(size.indexBytes, sizeFormat) },
+          );
     return [comment, breakdown].filter(Boolean).join("\n") || undefined;
   };
 
@@ -674,7 +677,7 @@ export function DatabaseView() {
         return d ? String(groupSize(d, n.group)) : undefined;
       }
       case "column":
-        return n.column.dataType;
+        return n.column.default ? `${n.column.dataType} = ${n.column.default}` : n.column.dataType;
       case "key":
         return `(${n.columns.join(", ")})`;
       case "foreignKey":

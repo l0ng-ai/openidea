@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod analysis;
+pub mod android_resources;
 pub mod assembly;
 pub mod bdd;
 pub mod build;
@@ -113,6 +114,7 @@ ide_command::domains!(
     http: crate::ops::http,
     ios: crate::ops::ios,
     java: crate::ops::java,
+    java_bytecode: crate::ops::java::bytecode,
     jvm_icons: crate::ops::jvm_icons,
     lsp: crate::ops::lsp,
     mcp: crate::mcp::service,
@@ -148,6 +150,7 @@ ide_command::domains!(
     unity: crate::ops::unity,
     vcs: crate::ops::vcs,
     vcs_commands: crate::ops::vcs::commands,
+    vcs_p4: crate::ops::vcs::p4,
     web: crate::ops::web,
     xcode_bsp: crate::ops::xcode_bsp,
     xcode_clean: crate::ops::xcode_clean,

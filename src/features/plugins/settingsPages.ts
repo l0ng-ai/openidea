@@ -17,7 +17,7 @@ import { defineUiPoint } from "./projection";
 import { refreshRunTargets, startRunTargets } from "./runTargets";
 import { projectSettings, type SettingsDecl } from "./settings";
 import { refreshPlugins, setActivePluginTheme, SETTINGS_PAGE_ID } from "./store";
-import { syncPluginProjection, trackPluginTheme } from "./themeRuntime";
+import { providePluginThemePreviews, syncPluginProjection, trackPluginTheme } from "./themeRuntime";
 
 export function registerPluginsPage(): () => void {
   // Plugins are installed and managed on the desktop a phone is paired with.
@@ -126,6 +126,7 @@ export function activateSettingsPages(): () => void {
     startRunTargets(false),
     syncPluginProjection(),
     trackPluginTheme(),
+    providePluginThemePreviews(),
     trackIconTheme(),
   ];
   void refreshPlugins();

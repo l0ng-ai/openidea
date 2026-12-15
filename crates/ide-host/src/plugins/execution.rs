@@ -396,17 +396,20 @@ impl PluginHost {
         if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
             return;
         }
+        let plugins = self.plugins.read();
         let owners: std::collections::BTreeSet<_> = self
             .ui
             .items("runConfigurations", None)
             .into_iter()
             .filter(|d| {
-                d.decl["files"]
-                    .as_array()
-                    .is_some_and(|files| files.iter().filter_map(|f| f.as_str()).any(|f| root.join(f).is_file()))
+                plugins.get(&d.plugin_id).is_some_and(|p| p.dev_root.as_deref().is_none_or(|r| r == root))
+                    && d.decl["files"]
+                        .as_array()
+                        .is_some_and(|files| files.iter().filter_map(|f| f.as_str()).any(|f| root.join(f).is_file()))
             })
             .map(|d| d.plugin_id)
             .collect();
+        drop(plugins);
         self.shared.run_configurations.write().retain(|(p, r), _| r != root || owners.contains(p));
         for plugin in owners {
             let project = root.to_path_buf();

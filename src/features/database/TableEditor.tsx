@@ -18,6 +18,8 @@ import {
 import { Button, EmptyState, Icon, IconButton, Select, Spinner, Toolbar, showContextMenu, type MenuItem } from "@/ui";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { SqlFilterInput } from "./SqlFilterInput";
+import { FilterHistoryMenu } from "./FilterHistoryMenu";
+import { clearHistory, historyEntries, recordHistory, removeHistory, type FilterHistoryKind } from "./filterHistory";
 import { ColumnsPopup } from "./ColumnsPopup";
 import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type DataPanel } from "./DataView";
 import { tableTarget, type ExportData, type ExportFormat } from "./export";
@@ -131,6 +133,19 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const [extractor, setExtractor] = useState<ExportFormat>("csv");
   // The ORDER BY field while it's being edited; it shows the sort otherwise.
   const [orderDraft, setOrderDraft] = useState<string | null>(null);
+  const [whereHistory, setWhereHistory] = useState<string[]>(() => historyEntries(ref, "where"));
+  const [orderHistory, setOrderHistory] = useState<string[]>(() => historyEntries(ref, "order"));
+  const [historyOpen, setHistoryOpen] = useState<FilterHistoryKind | null>(null);
+  const whereField = useRef<HTMLLabelElement>(null);
+  const orderField = useRef<HTMLLabelElement>(null);
+  const focusField = (kind: FilterHistoryKind) =>
+    (kind === "where" ? whereField : orderField).current?.querySelector<HTMLInputElement>("input")?.focus();
+  const pickHistory = (kind: FilterHistoryKind, entry: string) => {
+    if (kind === "where") setFilterText(entry);
+    else setOrderDraft(entry);
+    setHistoryOpen(null);
+    focusField(kind);
+  };
   // The page for the current parameters (`key`); stale while loading.
   const [loadedPage, setLoadedPage] = useState<{ key: string; page: DbTablePage | null; error: string | null } | null>(
     null,
@@ -307,7 +322,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   useEffect(() => {
     if (hasPage && ref.catalog === undefined) void loadCompletion(ref.id);
   }, [hasPage, ref.id, ref.catalog]);
-  const relatedMenu = (rows: number[]): MenuItem[] => {
+  const relatedEntries = (rows: number[]): MenuItem[] => {
     const row = rows.length === 1 ? rows[0]! : -1;
     if (!page || row < 0 || row >= loaded) return [];
     const model = ref.catalog === undefined ? useDatabase.getState().completion[ref.id] : undefined;
@@ -331,18 +346,30 @@ export function TableEditor({ input }: { input: EditorInput }) {
     const referenced = found.filter((r) => r.direction === "referenced");
     const referencing = found.filter((r) => r.direction === "referencing");
     return [
-      {
-        label: "Go to Related Rows",
-        submenu: [
-          ...(referenced.length
-            ? [{ kind: "header", label: "Referenced Rows" } as const, ...referenced.map(entry)]
-            : []),
-          ...(referencing.length
-            ? [{ kind: "header", label: "Referencing Rows" } as const, ...referencing.map(entry)]
-            : []),
-        ],
-      },
+      ...(referenced.length ? [{ kind: "header", label: "Referenced Rows" } as const, ...referenced.map(entry)] : []),
+      ...(referencing.length
+        ? [{ kind: "header", label: "Referencing Rows" } as const, ...referencing.map(entry)]
+        : []),
     ];
+  };
+  const relatedMenu = (rows: number[]): MenuItem[] => {
+    const submenu = relatedEntries(rows);
+    if (!submenu.length) return [];
+    return [{ label: "Go to Related Rows", shortcut: shortcutLabel("db.goToRelatedRows"), submenu }];
+  };
+  // A selected row can have scrolled out of the virtualized grid.
+  const relatedPopup = (rows: number[]) => {
+    if (rows.length !== 1) return null;
+    const cell = viewRef.current?.querySelector('[role="gridcell"][aria-selected="true"]');
+    if (!cell) return null;
+    const items = relatedEntries(rows);
+    return items.some((item) => "run" in item && !item.disabled) ? { cell, items } : null;
+  };
+  const showRelated = (rows: number[]) => {
+    const popup = relatedPopup(rows);
+    if (!popup) return;
+    const { left, bottom } = popup.cell.getBoundingClientRect();
+    showContextMenu({ x: left, y: bottom }, popup.items, { owner: popup.cell, title: "Go to Related Rows" });
   };
   const reloadPage = () => discardingEdits(edits, reload);
   const previousPage = () => showRows({ offset: Math.max(0, offset - limit) });
@@ -378,6 +405,12 @@ export function TableEditor({ input }: { input: EditorInput }) {
     const r = viewRef.current?.getBoundingClientRect();
     if (page && r) setColumnsAt({ x: r.left + r.width / 2, y: r.top + 48 });
   };
+  const focusGrid = () => viewRef.current?.querySelector<HTMLElement>("[data-db-cell-grid]")?.focus();
+  handle.editFilter = (kind) => {
+    const input = viewRef.current?.querySelector<HTMLInputElement>(`[data-sql-filter="${kind}"] input`);
+    input?.focus();
+    input?.select();
+  };
   const addRow = () => setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
   const showDdl = async () => {
     setDdlBusy(true);
@@ -404,6 +437,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
     previousPage: { enabled: () => canPrevious, run: previousPage },
     nextPage: { enabled: () => canNext, run: nextPage },
     addRow: { enabled: () => rowsEditable, run: addRow },
+    relatedRows: { enabled: (rows) => !!relatedPopup(rows), run: showRelated },
     exportData: {
       enabled: () => !!page,
       run: () => {
@@ -508,7 +542,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
         <PanelToggle panel={panel} onChange={setPanel} />
       </Toolbar>
       <div className={styles.filterBar}>
-        <label className={styles.filterField}>
+        <label className={styles.filterField} ref={whereField}>
           <Icon name="filter" size={14} />
           <span aria-hidden="true">WHERE</span>
           <SqlFilterInput
@@ -520,11 +554,36 @@ export function TableEditor({ input }: { input: EditorInput }) {
             value={filterText}
             onChange={setFilterText}
             onKeyDown={(e) => {
-              if (e.key === "Enter") showRows({ offset: 0, filter: filterText.trim() });
+              if (e.key === "Escape") {
+                if (historyOpen) setHistoryOpen(null);
+                else focusGrid();
+                return;
+              }
+              if (e.key === "ArrowDown" && !e.ctrlKey && !e.metaKey) {
+                if (whereHistory.length) {
+                  e.preventDefault();
+                  setHistoryOpen("where");
+                }
+                return;
+              }
+              if (e.key === "Enter") {
+                const query = filterText.trim();
+                if (query) setWhereHistory(recordHistory(ref, "where", query));
+                setHistoryOpen(null);
+                showRows({ offset: 0, filter: query });
+              }
             }}
           />
+          <IconButton
+            icon="search-history"
+            size="small"
+            title="Filter History"
+            pressed={historyOpen === "where"}
+            disabled={!whereHistory.length}
+            onClick={() => setHistoryOpen(historyOpen === "where" ? null : "where")}
+          />
         </label>
-        <label className={styles.filterField}>
+        <label className={styles.filterField} ref={orderField}>
           <Icon name="db-sort" size={14} />
           <span aria-hidden="true">ORDER BY</span>
           <SqlFilterInput
@@ -538,16 +597,69 @@ export function TableEditor({ input }: { input: EditorInput }) {
             onChange={setOrderDraft}
             onBlur={() => !orderInvalid && setOrderDraft(null)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") setOrderDraft(null);
+              if (e.key === "Escape") {
+                if (historyOpen) setHistoryOpen(null);
+                else {
+                  setOrderDraft(null);
+                  focusGrid();
+                }
+                return;
+              }
+              if (e.key === "ArrowDown" && !e.ctrlKey && !e.metaKey) {
+                if (orderHistory.length) {
+                  e.preventDefault();
+                  setHistoryOpen("order");
+                }
+                return;
+              }
               if (e.key !== "Enter" || orderDraft === null) return;
               const next = parseOrderBy(orderDraft, names);
               if (!next) return;
+              const text = orderDraft.trim();
+              if (text) setOrderHistory(recordHistory(ref, "order", text));
+              setHistoryOpen(null);
               showRows({ offset: 0, sort: next });
               setOrderDraft(null);
             }}
           />
+          <IconButton
+            icon="search-history"
+            size="small"
+            title="Order by History"
+            pressed={historyOpen === "order"}
+            disabled={!orderHistory.length}
+            onClick={() => setHistoryOpen(historyOpen === "order" ? null : "order")}
+          />
         </label>
       </div>
+      {historyOpen === "where" && (
+        <FilterHistoryMenu
+          anchor={whereField}
+          label="Filter History"
+          entries={whereHistory}
+          onPick={(entry) => pickHistory("where", entry)}
+          onRemove={(entry) => setWhereHistory(removeHistory(ref, "where", entry))}
+          onClear={() => {
+            setWhereHistory(clearHistory(ref, "where"));
+            setHistoryOpen(null);
+          }}
+          onClose={() => setHistoryOpen(null)}
+        />
+      )}
+      {historyOpen === "order" && (
+        <FilterHistoryMenu
+          anchor={orderField}
+          label="Order by History"
+          entries={orderHistory}
+          onPick={(entry) => pickHistory("order", entry)}
+          onRemove={(entry) => setOrderHistory(removeHistory(ref, "order", entry))}
+          onClear={() => {
+            setOrderHistory(clearHistory(ref, "order"));
+            setHistoryOpen(null);
+          }}
+          onClose={() => setHistoryOpen(null)}
+        />
+      )}
       {page && !editable && (
         <div className={styles.notice}>
           {source?.driver === "jdbc"

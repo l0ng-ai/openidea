@@ -126,8 +126,14 @@ async fn completion_answer(
 
     let lsp = project.lsp.clone();
     let (target, cancel) = begin_position_request(host, window, request, doc, pos).await?;
-    let result = lsp.completion(target, pos, trigger.clone(), cancel).await;
+    let resources = super::android_resources::completions(host, window, doc, pos, cancel.clone()).await;
+    let mut result = lsp.completion(target, pos, trigger.clone(), cancel).await;
     host.end_request(request);
+    if !resources.is_empty() {
+        let mut list = result.unwrap_or(CompletionList { is_incomplete: false, items: Vec::new() });
+        list.items.extend(resources);
+        result = Ok(list);
+    }
     // Plugin providers (`[[contributes.providers]]`) add theirs.
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Completion) else { return result };
     let answer = plugin_call(move || plugins.provide_completion_for_editor(&d, pos, trigger.as_deref(), None))
@@ -270,7 +276,7 @@ fn merge_language_highlights(
 
 /// Items from plugins (and the host's own Ruff Optimize Imports) carry no server: commands don't apply, and a code
 /// action is resolved by the plugin named in its `data` ([`PluginActionRef`]).
-const PLUGIN_SERVER: ServerId = ServerId(0);
+pub(crate) const PLUGIN_SERVER: ServerId = ServerId(0);
 
 /// `data` of a plugin's code action whose edits it computes when picked.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -491,26 +497,106 @@ pub async fn lsp_hover(
     doc: DocId,
     pos: Pos,
 ) -> IdeResult<Option<Hover>> {
-    let lsp = host.project(window)?.lsp.clone();
-    let (target, cancel) = begin_position_request(host, window, request, doc, pos).await?;
-    let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Hover) else {
-        let result = lsp.hover(target, pos, cancel).await;
-        host.end_request(request);
-        return result;
+    Ok(hover_at(host, window, request, doc, pos, false).await?.0)
+}
+
+const MAX_HOVER_APPEND_INPUT: usize = 16 << 10;
+
+/// Mouse quick documentation and, when relevant, the original unmerged
+/// markup and its document revision for a later hover append request.
+#[command(trust = trusted)]
+pub async fn lsp_mouse_hover(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+) -> IdeResult<(Option<Hover>, Option<(u32, Markup)>)> {
+    hover_at(host, window, request, doc, pos, true).await
+}
+
+async fn hover_at(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+    allow_append: bool,
+) -> IdeResult<(Option<Hover>, Option<(u32, Markup)>)> {
+    let project = host.project(window)?;
+    let lsp = project.lsp.clone();
+    let revision = if allow_append
+        && let Some(plugins) = editor_providers(ProviderKind::HoverAppend)
+        && let Ok((path, revision)) = project.documents.identity(doc)
+        && let Ok(language) = project.documents.language(doc)
+        && plugins.has_hover_append(&path, &language.0)
+    {
+        Some(revision)
+    } else {
+        None
     };
-    let (result, hovers) =
-        tokio::join!(lsp.hover(target, pos, cancel), plugin_call(move || plugins.provide_hover(&d, pos)));
+    let (target, cancel) = begin_position_request(host, window, request, doc, pos).await?;
+    // The append provider is selected for the outer document's language.
+    // Don't hand it documentation from an injected language's virtual file.
+    let revision = revision.filter(|_| target == doc);
+    let (result, hovers) = if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Hover) {
+        tokio::join!(lsp.hover(target, pos, cancel), plugin_call(move || plugins.provide_hover(&d, pos)))
+    } else {
+        (lsp.hover(target, pos, cancel).await, None)
+    };
     host.end_request(request);
     let hovers = hovers.unwrap_or_default();
-    if hovers.is_empty() {
-        return result;
-    }
     let server = match result {
         Ok(server) => server,
-        Err(e) if matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable) => None,
+        Err(e) if !hovers.is_empty() && matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable) => None,
         Err(e) => return Err(e),
     };
-    Ok(crate::plugins::merge_hover(server, hovers))
+    let original = revision.and_then(|revision| {
+        server.as_ref().and_then(|hover| {
+            let markup = &hover.contents;
+            (markup.value.len() <= MAX_HOVER_APPEND_INPUT && !markup.value.trim().is_empty())
+                .then(|| (revision, markup.clone()))
+        })
+    });
+    Ok((crate::plugins::merge_hover(server, hovers), original))
+}
+
+/// Requests bounded background contributions for a mounted mouse tooltip.
+#[command(trust = trusted)]
+pub async fn lsp_hover_append(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    revision: u32,
+    markup: Markup,
+) -> IdeResult<Vec<String>> {
+    if markup.value.len() > MAX_HOVER_APPEND_INPUT
+        || markup.value.trim().is_empty()
+        || !matches!(markup.kind.as_str(), "markdown" | "plaintext")
+    {
+        return Ok(Vec::new());
+    }
+    let Some(plugins) = editor_providers(ProviderKind::HoverAppend) else {
+        return Ok(Vec::new());
+    };
+    let project = host.project(window)?;
+    let (path, current_revision) = project.documents.identity(doc)?;
+    if current_revision != revision {
+        return Ok(Vec::new());
+    }
+    let language = project.documents.language(doc)?;
+    let invocation = ide_plugin::Invocation {
+        workspace_root: Some(project.root.clone()),
+        client: Some(window.to_owned()),
+        ..Default::default()
+    };
+    let cancel = host.begin_project_request(window, request);
+    let answers = plugin_call(move || plugins.provide_hover_append(&path, &language.0, markup, invocation, &cancel))
+        .await
+        .unwrap_or_default();
+    host.end_request(request);
+    if project.documents.version(doc).is_ok_and(|current| current == revision) { Ok(answers) } else { Ok(Vec::new()) }
 }
 
 #[command(trust = trusted)]
@@ -755,8 +841,9 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
         reconcile_targets(&project, &mut targets);
         // A click lands the editor on the working copy, so the servers go back
         // with it before anything else is analysed: a held revision poisons
-        // the diagnostics of every file that references this one.
-        if exact && !targets.is_empty() {
+        // the diagnostics of every file that references this one. A click
+        // without an answer goes back too: it stays on the diff.
+        if exact {
             project.lsp.restore_revision_path(&path, false, None);
         }
         return Ok(targets);
@@ -772,11 +859,10 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
         // The flip exists only to answer this click. With targets in hand the
         // editor leaves the diff for the working copy, so the servers follow
         // it back at once — the same tab would otherwise be analysed against
-        // the revision's text it does not show. A query without targets keeps
-        // the session for the diff's own hovers.
-        if !targets.is_empty() {
-            project.lsp.restore_revision_path(&path, false, None);
-        }
+        // the revision's text it does not show. A click without an answer
+        // goes back too: it stays on the diff, and a held revision poisons
+        // the diagnostics of every file that references this one.
+        project.lsp.restore_revision_path(&path, false, None);
         return Ok(targets);
     }
 
@@ -840,6 +926,91 @@ async fn mapped_working_goto(project: &crate::Project, doc: DocId, path: &Path, 
     Ok(targets)
 }
 
+/// A revision's hits in the file itself carry the revision's line numbers,
+/// while the editor opens the working copy: translate them through the file's
+/// own diff, as [`revision_targets`] does for a jump.
+fn map_revision_references(refs: &mut References, revision: &str, working: &str, path: &Path) {
+    // One diff of the file's two texts, shared by every hit: re-running it per
+    // location would diff the whole file again for each result.
+    let lines = LineMap::new(revision, working);
+    fn one(location: &mut Location, lines: &LineMap, path: &Path) {
+        if location.path.as_ref() != path {
+            return;
+        }
+        let line = lines.map(location.range.start.line);
+        let delta = i64::from(line) - i64::from(location.range.start.line);
+        location.range.start.line = line;
+        location.range.end.line = (i64::from(location.range.end.line) + delta).max(0) as u32;
+    }
+    for location in &mut refs.locations {
+        one(location, &lines, path);
+    }
+    for hit in &mut refs.classified {
+        one(&mut hit.location, &lines, path);
+    }
+}
+
+/// Find Usages inside a Git revision's blob: the blob's text is swapped onto
+/// the working document (see [`revision_targets`]), so the servers answer as if
+/// the file already read that way. The working document not being open leaves
+/// nothing to swap and no results; the ordinary path would only ask the servers
+/// with a URI they reject.
+#[allow(clippy::too_many_arguments)]
+async fn revision_references(
+    host: &Host,
+    window: &str,
+    uri: &str,
+    pos: Pos,
+    include_declaration: bool,
+    project_wide: bool,
+    libraries: bool,
+    cancel: CancellationToken,
+    on_partial: &super::Channel<References>,
+) -> IdeResult<References> {
+    let project = host.project(window)?;
+    let path = crate::ops::vcs::revision_blob_path(uri)?;
+    let Some(target) = project.documents.by_path(&path) else {
+        return Ok(References::default());
+    };
+    // The pane already holds the blob's text as an open document: exactly what
+    // it shows, decoded the way its encoding was reloaded. Reading it here (as
+    // [`revision_targets`] does) keeps the search on the text the user sees.
+    let Some(revision) = project.documents.text_of(std::path::Path::new(uri)).filter(|t| !t.is_empty()) else {
+        return Ok(References::default());
+    };
+    let working = working_text(&project, &path);
+    let partial = |mut refs: References| {
+        if let Some(working) = &working {
+            map_revision_references(&mut refs, &revision, working, &path);
+        }
+        let _ = on_partial.send(refs);
+    };
+    let outcome = project
+        .lsp
+        .revision_references(
+            target,
+            &revision,
+            pos,
+            include_declaration,
+            project_wide,
+            libraries,
+            cancel,
+            Some(&partial),
+        )
+        .await;
+    // The search is over, with or without an answer: the working copy goes
+    // back at once, as a click's jump does, instead of leaving the servers
+    // on the revision until the next request or edit needs it. `check_busy`
+    // keeps a concurrent revision search on its text — the last one out
+    // restores.
+    project.lsp.restore_revision_path(&path, true, None);
+    let mut result = outcome?;
+    if let Some(working) = &working {
+        map_revision_references(&mut result, &revision, working, &path);
+    }
+    Ok(result)
+}
+
 #[command(trust = trusted)]
 pub async fn lsp_goto(
     host: &Host,
@@ -854,6 +1025,12 @@ pub async fn lsp_goto(
         && let Some(uri) = is_revision_document(host, window, doc)
     {
         return revision_targets(host, window, &uri, pos, exact).await;
+    }
+    // `R.string.x` and `@string/x` are declared in `res/`, not in a generated class.
+    if kind == GotoKind::Definition
+        && let Some(found) = super::android_resources::definition(host, window, doc, pos).await
+    {
+        return Ok(found);
     }
     let target = position_document(host, window, doc, pos).await?;
     // ⌘B on a declaration shows its usages, also when a plugin's index links the name elsewhere
@@ -1398,6 +1575,10 @@ pub(super) async fn virtual_document_content(
         let document = crate::ops::vcs::revision_virtual_document(host, window, uri, None).await?;
         return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
     }
+    if crate::ops::java::bytecode::is_bytecode_uri(uri) {
+        let document = crate::ops::java::bytecode::bytecode_virtual_document(host, window, uri).await?;
+        return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
+    }
     host.project(window)?.lsp.virtual_document_with_provider(uri).await
 }
 
@@ -1592,6 +1773,32 @@ pub async fn lsp_references(
     libraries: bool,
     on_partial: super::Channel<References>,
 ) -> IdeResult<References> {
+    // The revision pane's document: its `git-revision:` URI never reaches the
+    // servers (they reject it), so the search runs through the working copy
+    // swapped to the blob's text instead — the same isolation as a jump.
+    if let Some(uri) = is_revision_document(host, window, doc) {
+        let cancel = host.begin_request(request);
+        let result = revision_references(
+            host,
+            window,
+            &uri,
+            pos,
+            include_declaration,
+            project_wide,
+            libraries,
+            cancel,
+            &on_partial,
+        )
+        .await;
+        host.end_request(request);
+        return result;
+    }
+    // An Android resource: its uses in code and XML, which no language server sees together.
+    if let Some(locations) =
+        super::android_resources::references(host, window, request, doc, pos, include_declaration).await?
+    {
+        return Ok(References { locations, ..Default::default() });
+    }
     // Java: without `libraries`, the dependencies and the JDK are not searched.
     let project = host.project(window)?;
     let lsp = project.lsp.clone();
@@ -3201,6 +3408,22 @@ pub async fn lsp_resolve_command(
 }
 
 #[command(trust = trusted)]
+pub async fn lsp_resolve_enum(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    server: ServerId,
+    query: EnumQuery,
+) -> IdeResult<Vec<FormEnumEntry>> {
+    // Lists a lazyEnum form field's entries for the user's query; never applies edits.
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = lsp.resolve_enum(doc, server, query, cancel).await;
+    host.end_request(request);
+    result
+}
+#[command(trust = trusted)]
 pub async fn lsp_execute_code_action(
     host: &Host,
     window: &str,
@@ -4317,6 +4540,30 @@ mod revision_tests {
         // Beyond either end: not shared — the switch is the safe answer.
         assert!(!super::shared_line(head, "a\nb\n", 9));
     }
+
+    #[test]
+    fn revision_hits_map_onto_the_working_copy() {
+        use super::*;
+        let revision = "a\nb\nc\n";
+        let working = "a\nX\nb\nc\n";
+        let path = std::path::PathBuf::from("C:/repo/src/Main.java");
+        let mut refs = References::default();
+        refs.locations.push(Location {
+            path: path.clone().into(),
+            range: Range { start: Pos::new(1, 0), end: Pos::new(1, 3) },
+            uri: None,
+        });
+        refs.locations.push(Location {
+            path: std::path::PathBuf::from("C:/repo/src/Other.java").into(),
+            range: Range { start: Pos::new(1, 0), end: Pos::new(1, 3) },
+            uri: None,
+        });
+        map_revision_references(&mut refs, revision, working, &path);
+        // Line 1 ("b") moved down by the inserted line; the other file's hit stands.
+        assert_eq!(refs.locations[0].range.start.line, 2);
+        assert_eq!(refs.locations[0].range.end.line, 2);
+        assert_eq!(refs.locations[1].range.start.line, 1);
+    }
 }
 
 ide_command::domain!(
@@ -4357,6 +4604,8 @@ ide_command::domain!(
     lsp_move_info,
     lsp_move_edit,
     lsp_hover,
+    lsp_hover_append,
+    lsp_mouse_hover,
     lsp_implementation_locations,
     lsp_file_references,
     lsp_spring_bean_markers,
@@ -4384,6 +4633,7 @@ ide_command::domain!(
     lsp_resolve_class_file,
     lsp_resolve_code_action,
     lsp_resolve_command,
+    lsp_resolve_enum,
     lsp_resolve_completion,
     lsp_restart,
     lsp_restore_revision,

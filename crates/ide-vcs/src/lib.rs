@@ -134,7 +134,7 @@ pub struct LineHunk {
     pub old_text: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BlameLine {
     pub commit: String,
@@ -241,7 +241,7 @@ pub struct BlockRevision {
     pub after_line: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Commit {
     pub id: String,
@@ -1594,17 +1594,12 @@ impl Repo {
     pub fn log_users(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
         // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
-        // covers all name variants of the same person.
+        // covers all name variants of the same person. Newest first: the filter names a person
+        // by the identity they last committed with.
         let [c, utf8] = cli::UTF8_LOG_OUTPUT;
-        let out = cli::run(self.root(), &[c, utf8, "log", "--all", "--format=%aN <%aE>"], None)?;
-        Ok(out
-            .stdout_str()
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect())
+        let out = cli::run(self.root(), &[c, utf8, "log", "--all", "--date-order", "--format=%aN <%aE>"], None)?;
+        let mut seen = std::collections::HashSet::new();
+        Ok(out.stdout_str().lines().filter(|line| !line.is_empty() && seen.insert(*line)).map(str::to_string).collect())
     }
     pub fn log_details(&self, revision: &str) -> IdeResult<LogDetails> {
         self.log_details_cancellable(revision, &CancellationToken::new())
@@ -2696,6 +2691,15 @@ impl Repo {
     }
     /// A binary-safe patch of the selected files between two revisions.
     pub fn create_revisions_patch(&self, before: &str, after: &str, paths: &[PathBuf]) -> IdeResult<String> {
+        self.create_comparison_patch(Some(before), Some(after), paths)
+    }
+    /// A file comparison patch, optionally against the working tree on either side.
+    pub fn create_comparison_patch(
+        &self,
+        before: Option<&str>,
+        after: Option<&str>,
+        paths: &[PathBuf],
+    ) -> IdeResult<String> {
         let _scope = self.execution_scope();
         patch::revisions_patch(self, before, after, paths)
     }

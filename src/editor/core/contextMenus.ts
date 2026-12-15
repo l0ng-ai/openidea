@@ -71,6 +71,11 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
         }),
       ).catch(console.warn),
   }));
+  const copyPasteSpecialItems = menuGroupItems("copyPasteSpecial", {
+    paths: [slot.model.path],
+    text: view.state.doc.toString(),
+    line: caretLine,
+  });
   const items: MenuItem[] = [
     { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
     ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
@@ -134,6 +139,7 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
               : []),
         { kind: "action", action: "code.pasteAsPlainText" },
         { kind: "action", action: "code.pasteFromHistory" },
+        ...(copyPasteSpecialItems.length ? ([{ kind: "separator" }, ...copyPasteSpecialItems] as MenuItem[]) : []),
       ],
     },
     { kind: "action", action: "editor.toggleColumnSelection", label: "Column Selection Mode" },
@@ -156,6 +162,7 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
         { kind: "separator" },
         { kind: "action", action: "navigate.callHierarchy", label: "Call Hierarchy" },
         { kind: "action", action: "navigate.typeHierarchy", label: "Type Hierarchy" },
+        { kind: "action", action: "navigate.methodHierarchy", label: "Method Hierarchy" },
       ],
     },
     { kind: "separator" },
@@ -236,6 +243,7 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
 /** Context menu of a tab (IDEA's EditorTabPopupMenu). */
 export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab): MenuItem[] {
   const path = tab.input.kind === "virtual" ? undefined : tab.input.path;
+  const phone = useFormFactor.getState().formFactor === "phone";
   const state = host.tabsState();
   const tabs = state.panes[paneId]?.tabs ?? [];
   const index = tabs.findIndex((t) => t.id === tab.id);
@@ -326,28 +334,32 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
           { kind: "separator" },
         ] as MenuItem[])
       : []),
-    {
-      label: "Split Right",
-      icon: "split",
-      shortcut: shortcutLabel("editor.splitRight"),
-      run: activateThen(() => host.split(paneId, "row")),
-    },
-    {
-      label: "Split and Move Right",
-      shortcut: shortcutLabel("editor.splitAndMoveRight"),
-      run: () => host.moveTabToSplit(paneId, tab.id, paneId, "right"),
-    },
-    {
-      label: "Split Down",
-      icon: "split-horizontal",
-      shortcut: shortcutLabel("editor.splitDown"),
-      run: activateThen(() => host.split(paneId, "column")),
-    },
-    {
-      label: "Split and Move Down",
-      shortcut: shortcutLabel("editor.splitAndMoveDown"),
-      run: () => host.moveTabToSplit(paneId, tab.id, paneId, "bottom"),
-    },
+    ...(phone
+      ? []
+      : ([
+          {
+            label: "Split Right",
+            icon: "split",
+            shortcut: shortcutLabel("editor.splitRight"),
+            run: activateThen(() => host.split(paneId, "row")),
+          },
+          {
+            label: "Split and Move Right",
+            shortcut: shortcutLabel("editor.splitAndMoveRight"),
+            run: () => host.moveTabToSplit(paneId, tab.id, paneId, "right"),
+          },
+          {
+            label: "Split Down",
+            icon: "split-horizontal",
+            shortcut: shortcutLabel("editor.splitDown"),
+            run: activateThen(() => host.split(paneId, "column")),
+          },
+          {
+            label: "Split and Move Down",
+            shortcut: shortcutLabel("editor.splitAndMoveDown"),
+            run: () => host.moveTabToSplit(paneId, tab.id, paneId, "bottom"),
+          },
+        ] as MenuItem[])),
     ...(split
       ? ([
           { label: "Move to Opposite Group", run: () => host.moveToOpposite(paneId, tab.id) },
@@ -364,9 +376,10 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
     { kind: "separator" },
     { label: tab.pinned ? "Unpin Tab" : "Pin Tab", icon: "pin", run: () => host.togglePin(paneId, tab.id) },
     ...(tab.preview ? ([{ label: "Keep Tab Open", run: () => host.keepTab(paneId, tab.id) }] as MenuItem[]) : []),
-    ...(useContributions.getState().editorKinds.get(tab.input.kind)?.openInWindow ||
-    (tab.input.path &&
-      (tab.input.kind === "file" || documentLifecycle(tab.input, useContributions.getState().editorKinds)))
+    ...(!phone &&
+    (useContributions.getState().editorKinds.get(tab.input.kind)?.openInWindow ||
+      (tab.input.path &&
+        (tab.input.kind === "file" || documentLifecycle(tab.input, useContributions.getState().editorKinds))))
       ? ([{ label: "Open in New Window", run: () => void host.detachTab(paneId, tab.id) }] as MenuItem[])
       : []),
     { kind: "action", action: "file.settings", arg: "editor.general.editorTabs", label: "Configure Editor Tabs…" },

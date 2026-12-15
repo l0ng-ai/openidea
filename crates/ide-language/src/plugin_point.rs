@@ -76,6 +76,10 @@ impl PluginLanguages {
     /// program is granted are pinned to the approved file, the others are
     /// left out.
     pub fn effective(&self) -> Vec<LanguageConfig> {
+        self.effective_for(|_| true)
+    }
+
+    pub(crate) fn effective_for(&self, enabled: impl Fn(&str) -> bool) -> Vec<LanguageConfig> {
         let policy = self.policy.read().clone();
         let pin = |plugin: &str, program: &str| {
             policy.as_ref().and_then(|p| p(plugin, &Capability::Process(program.to_owned())))
@@ -83,6 +87,7 @@ impl PluginLanguages {
         self.items
             .read()
             .iter()
+            .filter(|(_, plugin, _)| enabled(plugin))
             .map(|(_, plugin, cfg)| {
                 let mut cfg = cfg.clone();
                 cfg.language_servers.retain_mut(|s| {

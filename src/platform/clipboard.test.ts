@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commands } from "./ipc";
+import { setMachineRoute } from "./tauriCore";
 import { usePlatform } from "./platformInfo";
 import {
   pasteClipboardFiles,
@@ -34,6 +35,21 @@ const cases = [
 ];
 
 describe("clipboard text", () => {
+  it("reads and writes on the phone without sending clipboard commands to the paired computer", async () => {
+    const route = vi.fn(() => null);
+    const writeText = vi.fn();
+    vi.stubGlobal("navigator", { clipboard: { writeText, readText: async () => "local" } });
+    setMachineRoute(route);
+    try {
+      await writeClipboardText("copy");
+      expect(writeText).toHaveBeenCalledWith("copy");
+      expect(await readClipboardText()).toBe("local");
+      expect(route).not.toHaveBeenCalled();
+    } finally {
+      setMachineRoute(null);
+    }
+  });
+
   it.each(cases)("$name", async ({ text, paths, expected, calls }) => {
     const list = vi.spyOn(commands, "clipboardFileList");
     if (paths) list.mockResolvedValue({ status: "ok", data: paths });

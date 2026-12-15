@@ -608,6 +608,9 @@ pub fn set_settings(
         || key.starts_with("editor.codeStyle.")
         || key == "editor.inlay"
         || key.starts_with("editor.inlay.")
+        // The project encoding is java-analyzer's `encoding`.
+        || key == "editor.encodings"
+        || key == "editor.encodings.project"
         || key == "inspections"
         || key.starts_with("inspections.")
         || key == "files"
@@ -646,7 +649,9 @@ pub fn set_settings(
         || "languages.java.maven.linkedProjects".starts_with(key)
         || "languages.java.gradle.linkedProjects".starts_with(key)
         // The selected Android build variants decide which source sets are roots.
-        || crate::android_env::affects_setting(key, "languages.android.buildVariants");
+        || crate::android_env::affects_setting(key, "languages.android.buildVariants")
+        // The linked sbt builds decide the index scope and the watchers.
+        || "languages.sbt.linkedProjects".starts_with(key);
     // Content roots and excludes (files.exclude, ignored names, excluded folders) reach the
     // index and the watchers without reopening the project (the rescan runs in the background).
     if roots_changed || key == "files" || key.starts_with("files.") {

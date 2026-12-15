@@ -25,11 +25,14 @@ import { useFilePresentation } from "@/ui/filePresentation";
 import { ENCODING_CHOICES, useEditorPrefs } from "@/platform/editorSettings";
 import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import {
+  bytecodeOf,
+  bytecodePackage,
   gitRevisionOf,
   isUntitledUri,
   isVirtualUri,
   invalidateVirtualDocument,
   untitledTitle,
+  virtualName,
 } from "@/platform/virtualDocs";
 import { editorController, isTextInput, useEditorStatus, useGotoLine, useTabs } from "../controller";
 import { useBreadcrumbOverrides } from "../breadcrumbs";
@@ -123,6 +126,16 @@ function pathCrumbs(
         return { label, icon: "folder", title: parts.slice(0, i + 1).join("/"), nav: { kind: "dir", path: at, label } };
       }),
       { label: file, icon: fileIconName(file), title: revision.path },
+    ];
+  }
+  // Show Bytecode's javap output: the class's package, then the document.
+  const bytecode = bytecodeOf(path);
+  if (bytecode) {
+    const pkg = bytecodePackage(bytecode.binaryName);
+    const file = virtualName(path);
+    return [
+      ...(pkg ? [{ label: pkg, icon: "package", title: pkg }] : []),
+      { label: file, icon: fileIconName(file), title: bytecode.classFile },
     ];
   }
   const target = dir ? path : dirname(path);

@@ -105,5 +105,15 @@ describe("mergedBranchMenu", () => {
       ),
     );
     expect(items.filter((label) => label === "Delete")).toHaveLength(1);
+    expect(items).toContain("Copy Branch Name");
+  });
+
+  it("offers Copy Branch Name for local, current, and remote branches (#9903)", () => {
+    const localItems = labels(commonBranchMenu(common("feature/a"), roots, "main"));
+    expect(localItems).toContain("Copy Branch Name");
+    const currentItems = labels(commonBranchMenu(common("main", { current: true }), roots, "main"));
+    expect(currentItems).toContain("Copy Branch Name");
+    const remoteItems = labels(commonBranchMenu(common("origin/feature/a", { remote: true }), roots, "main"));
+    expect(remoteItems).toContain("Copy Branch Name");
   });
 });

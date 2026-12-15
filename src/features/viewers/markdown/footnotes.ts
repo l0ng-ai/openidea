@@ -15,7 +15,7 @@ const DEFINITION = /^ {0,3}\[\^([^\]\s]+)\]:[ \t]*(.*)(?:\n|$)/;
 const CONTINUATION = /^(?:[ \t]*\n)*(?: {4}|\t)(.*)(?:\n|$)/;
 const REFERENCE = /^\[\^([^\]\s]+)\]/;
 
-export function footnoteExtension(anchorPrefix: string): MarkedExtension {
+export function footnoteExtension(anchorPrefix: string, blockStarts = true): MarkedExtension {
   const documents = new WeakMap<Lexer, { notes: Map<string, Footnote>; count: number }>();
   const noteId = (note: Footnote) => `${anchorPrefix}footnote:${note.number}`;
   const refId = (note: Footnote, index: number) => `${noteId(note)}:${index}`;
@@ -25,6 +25,7 @@ export function footnoteExtension(anchorPrefix: string): MarkedExtension {
         name: "footnoteDefinition",
         level: "block",
         start(src) {
+          if (!blockStarts) return undefined;
           return /^ {0,3}\[\^[^\]\s]+\]:/m.exec(src)?.index;
         },
         tokenizer(src): Footnote | Tokens.Space | undefined {

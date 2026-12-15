@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Location } from "@/bindings";
 import { registerAction } from "@/platform/actions";
@@ -21,10 +21,11 @@ vi.mock("@/workbench/contributions", async (orig) => {
 });
 
 const { LspPopups, DocumentationWindow } = await import("./Popups");
-const { closePopup, openPopup, updatePopup, useLspPopup } = await import("./popupStore");
+const { closePopup, focusPopup, openPopup, updatePopup, useLspPopup } = await import("./popupStore");
 const { useDocWindow, hoverDoc, pushHistory, stepHistory, hoverCandidates } = await import("./docs");
 const { mountHoverDoc } = await import("./DocView");
 const { hoverSource } = await import("./hover");
+import type { ListPopupItem, ListPreview, LspPopup } from "./popupStore";
 import { registerImportsOnPasteActions } from "./importsOnPaste";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -227,6 +228,168 @@ describe("list popup", () => {
       vi.useRealTimers();
     }
   });
+
+  describe("preview panel while moving between rows", () => {
+    const UNAVAILABLE = "Preview isn't available for this action";
+    const row = (id: string) => ({ id, label: `Action ${id}`, run: vi.fn() });
+    const text = (value: string): ListPreview => ({ kind: "text", text: value });
+    const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const move = (key: "ArrowDown" | "ArrowUp") => fireEvent.keyDown(screen.getByRole("listbox"), { key });
+    const panel = () => screen.queryByRole("region", { name: "Preview" });
+    const width = () => screen.getByRole("dialog", { name: "Intentions" }).style.width;
+    const open = (popup: Partial<Extract<LspPopup, { kind: "list" }>>) => {
+      openPopup({
+        kind: "list",
+        anchor: { x: 0, y: 0 },
+        title: "Intentions",
+        items: [row("a"), row("b")],
+        hasPreview: (item) => !item.id.startsWith("local"),
+        ...popup,
+      });
+      render(<LspPopups />);
+    };
+
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("keeps the previous preview and the width until the next preview is ready", async () => {
+      open({ preview: async (item) => text(`preview ${item.id}`) });
+      const opened = width();
+      await tick(200);
+      expect(panel()).toHaveTextContent("preview a");
+      expect(panel()).not.toHaveAttribute("aria-busy");
+
+      move("ArrowDown");
+      expect(panel()).toHaveTextContent("preview a");
+      expect(panel()).toHaveAttribute("aria-busy", "true");
+      expect(width()).toBe(opened);
+      await tick(200);
+      expect(panel()).toHaveTextContent("preview b");
+      expect(panel()).not.toHaveAttribute("aria-busy");
+      expect(width()).toBe(opened);
+    });
+
+    it("shows a loading hint over the previous preview only when the next one is slow", async () => {
+      open({ preview: (item) => (item.id === "a" ? Promise.resolve(text("preview a")) : new Promise(() => {})) });
+      await tick(200);
+      move("ArrowDown");
+      await tick(200);
+      expect(screen.queryByRole("status")).toBeNull();
+      await tick(500);
+      expect(screen.getByRole("status", { name: "Loading preview…" })).toBeInTheDocument();
+      expect(panel()).toHaveTextContent("preview a");
+    });
+
+    it("shows no empty panel while the first preview loads", async () => {
+      open({ preview: () => new Promise(() => {}) });
+      await tick(200);
+      expect(panel()).toBeNull();
+      await tick(500);
+      expect(panel()).toContainElement(screen.getByRole("status", { name: "Loading preview…" }));
+    });
+
+    it("never opens the panel for rows without a preview", async () => {
+      const preview = vi.fn(async () => text("preview"));
+      open({ items: [row("local1"), row("local2")], preview });
+      const closed = width();
+      await tick(200);
+      move("ArrowDown");
+      expect(panel()).toBeNull();
+      await tick(200);
+      expect(panel()).toBeNull();
+      expect(width()).toBe(closed);
+      expect(preview).not.toHaveBeenCalled();
+    });
+
+    it("keeps the open panel on a row without a preview and says so", async () => {
+      open({ items: [row("a"), row("local")], preview: async () => text("preview a") });
+      const opened = width();
+      await tick(200);
+      move("ArrowDown");
+      expect(panel()).toHaveTextContent(UNAVAILABLE);
+      expect(panel()).not.toHaveAttribute("aria-busy");
+      expect(width()).toBe(opened);
+      fireEvent.keyDown(screen.getByRole("listbox"), { key: "z" });
+      expect(panel()).toBeNull();
+      expect(width()).toBe(opened);
+    });
+
+    it("shows a row's preview again at once, without asking for it twice", async () => {
+      const preview = vi.fn(async (item: ListPopupItem) => text(`preview ${item.id}`));
+      open({ preview });
+      await tick(200);
+      move("ArrowDown");
+      await tick(200);
+      move("ArrowUp");
+      expect(panel()).toHaveTextContent("preview a");
+      expect(panel()).not.toHaveAttribute("aria-busy");
+      await tick(200);
+      expect(preview).toHaveBeenCalledTimes(2);
+    });
+
+    it("ignores a late answer for a row already left", async () => {
+      const answers = new Map<string, (preview: ListPreview) => void>();
+      const signals = new Map<string, AbortSignal>();
+      open({
+        preview: (item, signal) => {
+          signals.set(item.id, signal);
+          return new Promise((resolve) => answers.set(item.id, resolve));
+        },
+      });
+      await tick(200);
+      move("ArrowDown");
+      expect(signals.get("a")!.aborted).toBe(true);
+      await tick(200);
+      answers.get("b")!(text("preview b"));
+      await tick(0);
+      answers.get("a")!(text("preview a"));
+      await tick(0);
+      expect(panel()).toHaveTextContent("preview b");
+      move("ArrowUp");
+      expect(panel()).toHaveAttribute("aria-busy", "true");
+    });
+
+    it("asks again after a failure", async () => {
+      const preview = vi.fn(async (item: ListPopupItem) => {
+        if (item.id === "a" && preview.mock.calls.length === 1) throw new Error("boom");
+        return text(`preview ${item.id}`);
+      });
+      open({ preview });
+      await tick(200);
+      expect(panel()).toHaveTextContent("Could not load the preview");
+      move("ArrowDown");
+      await tick(200);
+      move("ArrowUp");
+      await tick(200);
+      expect(panel()).toHaveTextContent("preview a");
+    });
+
+    it("drops cached previews when the items are replaced, even under the same id", async () => {
+      let version = 1;
+      const preview = vi.fn(async (item: ListPopupItem) => text(`preview ${item.id}${version}`));
+      open({ preview });
+      await tick(200);
+      expect(panel()).toHaveTextContent("preview a1");
+      version = 2;
+      act(() => updatePopup("list", { items: [row("a"), row("b")] }));
+      expect(panel()).toHaveAttribute("aria-busy", "true");
+      await tick(200);
+      expect(panel()).toHaveTextContent("preview a2");
+    });
+
+    it("drops cached previews when the document they were computed from changes", async () => {
+      let doc = 1;
+      open({ preview: async (item) => text(`preview ${item.id}${doc}`), previewSource: () => doc });
+      await tick(200);
+      move("ArrowDown");
+      await tick(200);
+      doc = 2;
+      move("ArrowUp");
+      expect(panel()).toHaveAttribute("aria-busy", "true");
+      await tick(200);
+      expect(panel()).toHaveTextContent("preview a2");
+    });
+  });
 });
 
 describe("documentation", () => {
@@ -265,6 +428,39 @@ describe("documentation", () => {
     const [declaration, example] = document.querySelectorAll("[data-lsp-doc] pre code");
     expect(declaration!.textContent).toBe(`data class DeliveryOptions(\n    ${fields.join(",\n    ")}\n)`);
     expect(example!.textContent).toBe(signature);
+  });
+
+  it("scrolls the focused documentation popup by line and page without claiming modified keys", () => {
+    openPopup({
+      kind: "doc",
+      anchor: { x: 0, y: 0 },
+      entries: [{ markup: { kind: "plaintext", value: "Long documentation" }, language: null }],
+      index: 0,
+      themeClasses: "",
+    });
+    render(<LspPopups />);
+    const frame = document.querySelector<HTMLElement>('[data-lsp-doc="popup"]')!;
+    const body = screen.getByText("Long documentation").closest(".cm-lsp-markdown")!.parentElement!;
+    Object.defineProperty(body, "clientHeight", { value: 300 });
+    expect(frame).not.toHaveFocus();
+    act(() => focusPopup());
+    expect(frame).toHaveFocus();
+    expect(fireEvent.keyDown(frame, { key: "PageDown", shiftKey: true })).toBe(true);
+    expect(body.scrollTop).toBe(0);
+    expect(fireEvent.keyDown(frame, { key: "PageDown" })).toBe(false);
+    expect(body.scrollTop).toBe(300);
+    fireEvent.keyDown(frame, { key: "ArrowDown" });
+    expect(body.scrollTop).toBeGreaterThan(300);
+    fireEvent.keyDown(frame, { key: "ArrowUp" });
+    expect(body.scrollTop).toBe(300);
+    fireEvent.keyDown(frame, { key: "PageUp" });
+    expect(body.scrollTop).toBe(0);
+
+    const more = screen.getByRole("button", { name: "More Actions" });
+    more.focus();
+    expect(more).toHaveFocus();
+    expect(fireEvent.keyDown(more, { key: "PageDown" })).toBe(true);
+    expect(body.scrollTop).toBe(0);
   });
 
   it("walks the popup history with ← / → and opens the source with F4", async () => {
@@ -369,6 +565,24 @@ describe("documentation", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /^Back/ }));
     fireEvent.click(more);
     expect(external()).not.toBeInTheDocument();
+  });
+
+  it("replaces the displayed document when a second popup moves to the same history slot", () => {
+    const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }, language: null });
+    useDocWindow.setState({ entries: [text("First document")], index: 0, themeClasses: "" });
+    openPopup({ kind: "doc", anchor: { x: 0, y: 0 }, entries: [text("Second document")], index: 0, themeClasses: "" });
+    const { container } = render(
+      <>
+        <LspPopups />
+        <DocumentationWindow />
+      </>,
+    );
+    const frame = container.querySelector<HTMLElement>('[data-lsp-doc="window"]')!;
+    expect(frame).toHaveTextContent("First document");
+    fireEvent.click(screen.getByRole("button", { name: "More Actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Show in Documentation Tool Window/ }));
+    expect(frame).toHaveTextContent("Second document");
+    expect(frame).not.toHaveTextContent("First document");
   });
 
   it("navigates the popup history from More Actions and moves it to the Documentation tool window", () => {

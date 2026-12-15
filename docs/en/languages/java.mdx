@@ -16,7 +16,7 @@ OpenIDEA uses `java-analyzer` by default for Java code insight. Kotlin uses JetB
 
 A fallback starts only while the server listed before it is not installed. To pick one explicitly, open **Settings › Languages & Frameworks › Language Servers**, select either server and use **Language server for Java** (or Kotlin): **Automatic** uses the first one available, **None** turns code insight off. The choice can be global or for the current project.
 
-`java-analyzer` is a native Java language server that needs no JVM to run. It imports Maven and Gradle projects itself (or a `java-analyzer.toml`), and also serves Run and Debug: Application configurations take their classpath from it, and debugging uses its own adapter (`java-analyzer dap`). OpenIDEA passes it the project JDK and the Maven local repository when they are set; otherwise it finds them itself.
+`java-analyzer` is a native Java language server that needs no JVM to run. It imports Maven and Gradle projects itself (or a `java-analyzer.toml`), and also serves Run and Debug: Application configurations take their classpath from it, and debugging uses its own adapter (`java-analyzer dap`). OpenIDEA passes it the project JDK and the Maven local repository when they are set; otherwise it finds them itself. It also passes the **Project Encoding** of **Settings › Editor › File Encodings** when that is not UTF-8: java-analyzer reads the closed source files of modules whose build declares no source encoding in it (java-analyzer 0.3.19 or later).
 
 `kmp-lsp` gives syntax-based Java code insight without running a JVM. It has no JDT compiler analysis, no Lombok support and none of the JDT refactorings. For Application run configurations, classpath discovery and debugging, use `java-analyzer` or jdtls.
 
@@ -119,6 +119,10 @@ A JUnit 5 test class or method run from the gutter of a Maven module starts on j
 Test results are read from the JUnit XML reports Maven and Gradle write, so passed tests are listed as well. The test tree supports rerunning failed tests. VM options of a Gradle run configuration are applied to the JVMs Gradle forks (`run`, `bootRun`, `test`). When a classpath is too long for the command line (common on Windows), it is moved into an argument file or a manifest-only jar.
 
 See [Run configurations](/en/guide/run) and [Testing](/en/guide/testing).
+
+### Show Bytecode
+
+**View › Show Bytecode** opens the `javap -c -p -v` output of the class at the caret in a read-only tab. Nested classes show their own class file (`Outer$Inner`); a local or anonymous class shows its enclosing class. The class file comes from the module's build output and `javap` from the module's JDK. When the class is not compiled yet, or its source changed after it was compiled, a notification offers **Build Module** instead of showing outdated bytecode.
 
 ## Debugging
 

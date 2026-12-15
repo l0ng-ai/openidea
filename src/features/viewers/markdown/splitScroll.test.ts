@@ -88,3 +88,87 @@ it("retargets one animation, settles exactly, and yields to manual scrolling", (
     follow.dispose();
   }
 });
+
+function containedPreview() {
+  const root = document.createElement("div");
+  root.innerHTML =
+    '<div data-preview-blocks><div data-preview-contained data-line="50"><h2>Destination</h2></div></div>';
+  Object.defineProperties(root, { scrollHeight: { value: 1000 }, clientHeight: { value: 100 } });
+  let destination = 500;
+  let callback: FrameRequestCallback | undefined;
+  let frame = 0;
+  const schedule = vi.fn((next: FrameRequestCallback) => {
+    callback = next;
+    return ++frame;
+  });
+  vi.stubGlobal("requestAnimationFrame", schedule);
+  vi.stubGlobal("cancelAnimationFrame", () => {
+    callback = undefined;
+  });
+  const tick = () => {
+    const next = callback;
+    callback = undefined;
+    next?.(frame * 16);
+  };
+  return {
+    root,
+    follow: followMarkdownSource("doc", root, () => destination),
+    destination: (next: number) => {
+      destination = next;
+    },
+    hasFrame: () => callback !== undefined,
+    schedule,
+    tick,
+  };
+}
+
+it("realigns a contained preview when estimated heights settle on the third frame", () => {
+  const { root, follow, destination, hasFrame, schedule, tick } = containedPreview();
+  try {
+    follow.align();
+    expect(root.scrollTop).toBe(500);
+    expect(hasFrame()).toBe(true);
+
+    destination(500.1);
+    tick();
+    destination(500.2);
+    tick();
+    expect(root.scrollTop).toBe(500.2);
+    // Two nearly stable frames do not end the large-preview settle window.
+    destination(429.2);
+    tick();
+
+    expect(root.scrollTop).toBe(429.2);
+    expect(schedule).toHaveBeenCalledTimes(3);
+    expect(hasFrame()).toBe(false);
+    destination(429.3);
+    tick();
+    expect(root.scrollTop).toBeCloseTo(429.2);
+  } finally {
+    follow.dispose();
+  }
+});
+
+it("lets wheel input interrupt contained-preview settling before a delayed height correction", () => {
+  const { root, follow, destination, hasFrame, tick } = containedPreview();
+  try {
+    follow.align();
+    tick();
+    expect(hasFrame()).toBe(true);
+
+    const wheel = new Event("wheel", { cancelable: true });
+    root.dispatchEvent(wheel);
+    root.scrollTop = 650;
+    destination(429);
+    tick();
+
+    expect(wheel.defaultPrevented).toBe(false);
+    expect(hasFrame()).toBe(false);
+    expect(root.scrollTop).toBe(650);
+    // A later explicit alignment can resume following the source.
+    follow.align();
+    expect(root.scrollTop).toBe(429);
+  } finally {
+    follow.dispose();
+  }
+});

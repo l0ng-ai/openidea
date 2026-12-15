@@ -108,6 +108,9 @@ struct SbtCache {
     /// The resolved dependencies of the projects; empty in caches from before they were read.
     #[serde(default)]
     deps: Vec<crate::sbt::ReportedSbtDependencies>,
+    /// The projects report their test tasks; older caches are stale.
+    #[serde(default)]
+    test_tasks: bool,
 }
 
 /// Like [`hash_gradle_files`]: a comment or whitespace edit does not make the sync stale.
@@ -119,13 +122,18 @@ fn hash_sbt_files(files: &[PathBuf]) -> String {
     })
 }
 
-/// Marks `build` (in `root`) as evaluated and whether its build files changed since.
+/// Marks `build` (in `root`) as evaluated, records the test tasks its last sync reported, and
+/// whether its build files changed since.
 pub fn apply_sbt_cache(root: &Path, cache_dir: &Path, build: &mut crate::sbt::SbtBuild) {
     let Some(cache) = read_cache::<SbtCache>(&crate::sbt::cache_dir(cache_dir, &build.dir), SBT_CACHE) else {
         return;
     };
     build.synced_at = Some(cache.at_ms);
-    build.stale = cache.hash != hash_sbt_files(&crate::sbt::build_files(&root.join(&build.dir)));
+    crate::sbt::merge_test_tasks(build, &cache.projects, root);
+    // A successful sync from before the projects reported their test tasks has not seen which
+    // task runs a custom configuration's tests, so it offers a reload.
+    build.stale = cache.hash != hash_sbt_files(&crate::sbt::build_files(&root.join(&build.dir)))
+        || (cache.error.is_none() && !cache.test_tasks);
 }
 
 /// The projects of the last sbt sync of `cache_dir`, memoised on the cache file's mtime and
@@ -422,6 +430,7 @@ fn reported_gradle_cache(cache_dir: &Path) -> (Arc<Vec<ReportedProject>>, bool) 
 pub fn apply_gradle_cache(root: &Path, cache_dir: &Path, model: &mut GradleModel) {
     let Some(cache) = read_cache::<GradleCache>(cache_dir, GRADLE_CACHE) else { return };
     gradle::merge_reported_projects(root, model, &cache.projects);
+    gradle::restore_projects(root, model, &cache.last_android);
     if !cache.tasks.is_empty() {
         for p in &mut model.projects {
             let tasks: Vec<GradleTask> =
@@ -435,12 +444,16 @@ pub fn apply_gradle_cache(root: &Path, cache_dir: &Path, model: &mut GradleModel
     // nor, before resources were read, which launches need Gradle to process them, nor, before
     // test tasks were read, which task runs the tests of a test suite, nor, before the Android
     // model was read, the Android modules and their build variants (asked of Android builds only:
-    // every other one would offer a reload it doesn't need).
+    // every other one would offer a reload it doesn't need), nor, before their unit test tasks
+    // were read, which variants have unit tests.
+    let no_unit_test_tasks =
+        |p: &ReportedProject| p.android.as_ref().is_some_and(|android| android.unit_test_tasks.is_none());
     let outdated = cache.error.is_none()
         && (cache.projects.is_empty()
             || !cache.resources
             || !cache.test_tasks
-            || (!cache.android && crate::android::build_names_android_plugin(&root.join(&model.dir))));
+            || (!cache.android && crate::android::build_names_android_plugin(&root.join(&model.dir)))
+            || cache.projects.iter().any(no_unit_test_tasks));
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
     model.stale = outdated || cache.hash != hash_gradle_files(&gradle::build_files(root, model));
@@ -728,6 +741,12 @@ pub fn sync_gradle_model(
         let kept = |p: &&ReportedProject| p.android.is_some() && Path::new(&p.dir).is_dir();
         reported_gradle_projects(&cache_dir).iter().filter(kept).cloned().collect()
     };
+    if !out.success {
+        // Hash what `apply_gradle_cache` will see: the scripts as read, plus the modules kept.
+        let dir = PathBuf::from(&model.dir);
+        model = gradle::load_build(root, &dir).unwrap_or(model);
+        gradle::restore_projects(root, &mut model, &last_android);
+    }
     let cache = GradleCache {
         hash: hash_gradle_files(&gradle::build_files(root, &model)),
         at_ms: now_ms(),
@@ -811,7 +830,7 @@ pub fn sync_sbt(
         Vec::new()
     };
     let error = if !out.success { Some(error_summary(&out)) } else { truncation_note(&out) };
-    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects, hash: input_hash, deps };
+    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects, hash: input_hash, deps, test_tasks: true };
     write_cache(&cache_dir, SBT_CACHE, &cache)?;
     Ok(error)
 }
@@ -878,7 +897,7 @@ mod tests {
         for model in &models {
             run(model).unwrap();
         }
-        let loaded = crate::load_linked(root, &cache, None, &Default::default(), &settings);
+        let loaded = crate::load_linked(root, &cache, None, &Default::default(), &settings, &Default::default());
         assert!(loaded.gradle[0].sync_error.as_deref().unwrap().contains("cannot start"));
         assert!(loaded.gradle[1].sync_error.is_none());
         assert_eq!(loaded.gradle[1].projects[0].tasks[0].name, "healthy");
@@ -889,7 +908,7 @@ mod tests {
         std::fs::set_permissions(&plain_wrapper, std::fs::Permissions::from_mode(0o644)).unwrap();
         models[0].command = plain_wrapper.to_string_lossy().into_owned();
         run(&models[0]).unwrap();
-        let loaded = crate::load_linked(root, &cache, None, &Default::default(), &settings);
+        let loaded = crate::load_linked(root, &cache, None, &Default::default(), &settings, &Default::default());
         assert!(loaded.gradle[0].sync_error.is_none());
         assert_eq!(loaded.gradle[0].projects[0].tasks[0].name, "plain");
         assert!(loaded.gradle[1].sync_error.is_none());
@@ -949,7 +968,7 @@ mod tests {
                 root.join(&model.dir).canonicalize().unwrap().to_string_lossy()
             );
         }
-        let load = || crate::load_linked(root, &cache, None, &Default::default(), &settings);
+        let load = || crate::load_linked(root, &cache, None, &Default::default(), &settings, &Default::default());
         let model = load();
         assert_eq!(model.gradle[0].projects[0].tasks[0].name, "customa");
         assert_eq!(model.gradle[1].projects[0].tasks[0].name, "customb");
@@ -967,7 +986,11 @@ mod tests {
         assert!(sync_gradle_model(root, &cache, &models[0], &SyncOptions::default(), &cancel, &|_| {}).is_err());
         assert_eq!(std::fs::read(gradle::cache_dir(&cache, "a").join(GRADLE_CACHE)).unwrap(), before);
         let unlinked = ide_core::settings::GradleSettings { linked_projects: Some(vec![]), ..Default::default() };
-        assert!(crate::load_linked(root, &cache, None, &Default::default(), &unlinked).gradle.is_empty());
+        assert!(
+            crate::load_linked(root, &cache, None, &Default::default(), &unlinked, &Default::default())
+                .gradle
+                .is_empty()
+        );
         assert!(crate::gradle_source_roots(root, &cache, &unlinked, &Default::default()).is_empty());
     }
 
@@ -1035,6 +1058,10 @@ mod tests {
             "path": ":app", "dir": root.join("app"),
             "android": {"type": "application", "buildTypes": [{"name": "debug"}]},
         }));
+        let app_tasks = report(serde_json::json!({
+            "path": ":app", "dir": root.join("app"),
+            "android": {"type": "application", "buildTypes": [{"name": "debug"}], "unitTestTasks": ["testDebugUnitTest"]},
+        }));
         let fail = "echo FAILURE; exit 1".to_owned();
         assert_eq!(sync(format!("{lib}\n{app}")), [":app"]);
         assert_eq!(sync(fail.clone()), [":app"]);
@@ -1043,6 +1070,41 @@ mod tests {
         apply_gradle_cache(root, &cache, &mut model);
         assert!(model.sync_error.is_some());
         assert!(model.projects.iter().any(|p| p.path == ":lib"), "the scripts still list the other modules");
+        // A module only Gradle saw (a computed include) keeps its unit test tasks too.
+        std::fs::write(root.join("settings.gradle"), "include 'lib'").unwrap();
+        let model =
+            crate::load_linked(root, &cache, None, &Default::default(), &Default::default(), &Default::default());
+        let projects = &model.gradle[0].projects;
+        let kept = projects.iter().find(|p| p.path == ":app").unwrap();
+        assert!(kept.android);
+        assert_eq!(kept.test_tasks.as_ref().unwrap()[0].name, "testDebugUnitTest");
+        assert!(projects.iter().any(|p| p.path == ":lib" && !p.android));
+        // Its build script counts as read: another failure shows the error, not "files changed".
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/build.gradle"), "// android").unwrap();
+        let load = || {
+            crate::load_linked(root, &cache, None, &Default::default(), &Default::default(), &Default::default())
+                .gradle
+                .remove(0)
+        };
+        assert!(load().stale, "the script is new");
+        let resync = |script: &str| {
+            std::fs::write(&launcher, format!("#!/bin/sh\n{script}\n")).unwrap();
+            let options = SyncOptions::default();
+            sync_gradle_model(root, &cache, &load(), &options, &CancellationToken::new(), &|_| {}).unwrap();
+            let model = load();
+            assert!(!model.stale, "stale after: {script}");
+            model.sync_error.is_some()
+        };
+        assert!(resync(&fail));
+        assert!(!resync(&format!("{lib}\n{app_tasks}")));
+        assert!(resync(&fail), "the first failure after a success");
+        assert!(resync(&fail));
+        // Moved by the scripts since: the old report says nothing about the new folder.
+        std::fs::write(root.join("settings.gradle"), "include 'app'\nproject(':app').projectDir = file('moved')")
+            .unwrap();
+        let moved = load().projects.into_iter().find(|p| p.path == ":app").unwrap();
+        assert_eq!((moved.dir.as_str(), moved.android, moved.test_tasks), ("moved", false, None));
         assert!(sync(lib.clone()).is_empty(), "a successful sync confirms the removal");
         assert!(sync(fail.clone()).is_empty());
         assert_eq!(sync(format!("{lib}\n{app}")), [":app"]);
@@ -1071,6 +1133,47 @@ mod tests {
         };
         sync_gradle(root, &root.join("cache"), &options, &CancellationToken::new(), &|_| {}).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("actual-env")).unwrap(), "/jdk21\n/gradle-cache\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gradle_task_listing_keeps_the_configuration_cache_for_isolated_projects() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle"), "include 'app'").unwrap();
+        std::fs::write(
+            root.join("gradle.properties"),
+            "org.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\n",
+        )
+        .unwrap();
+        let launcher = root.join("gradlew");
+        let app = serde_json::json!({"path": ":app", "dir": root.join("app")});
+        std::fs::write(
+            &launcher,
+            format!(
+                r#"#!/bin/sh
+printf '%s\n' "$@" >> actual-args
+printf '%s\n' 'Build tasks' '-----------' 'app:assembleDemo - Assembles the demo.'
+printf '@openidea-model\t%s\n' '{app}'
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = SyncOptions {
+            env: BTreeMap::from([("GRADLE_USER_HOME".into(), root.join("gradle-home").to_string_lossy().into_owned())]),
+            ..Default::default()
+        };
+        let cache = root.join("cache");
+        sync_gradle(root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        let args = std::fs::read_to_string(root.join("actual-args")).unwrap();
+        assert!(!args.contains("configuration-cache=false"), "{args}");
+        assert!(!args.contains("isolated-projects=false"), "{args}");
+        assert!(args.lines().any(|arg| arg == gradle::ISOLATED_PROJECTS_ARG), "{args}");
+        assert!(args.ends_with("tasks\n--all\n"), "{args}");
+        let cached: GradleCache = read_cache(&cache, GRADLE_CACHE).unwrap();
+        assert!(cached.tasks.iter().any(|(project, task)| project == ":app" && task.name == "assembleDemo"));
     }
 
     /// A build without Isolated Projects is synced with the command line and script it had before #8261.
@@ -1442,6 +1545,12 @@ mod tests {
         apply_gradle_cache(&root, &cache_dir, &mut m);
         assert!(m.stale, "an Android build synced before the Android model was read");
         std::fs::write(root.join("app/build.gradle"), "apply plugin: 'java'").unwrap();
+        let mut unread = cache.clone();
+        unread.projects[0].android = Some(Default::default());
+        write_cache(&cache_dir, GRADLE_CACHE, &unread).unwrap();
+        let mut m = gradle::load(&root).unwrap();
+        apply_gradle_cache(&root, &cache_dir, &mut m);
+        assert!(m.stale, "synced before the unit test tasks were read");
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
 
         let stale_after = |script: &str| {
@@ -1680,7 +1789,8 @@ mod tests {
         sync_maven(&root, &cache, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
         let args = std::fs::read_to_string(root.join("mvnw-args")).unwrap();
         assert!(args.contains("maven-help-plugin:"), "args: {args}");
-        let loaded = crate::load_linked(&root, &cache, None, &Default::default(), &Default::default());
+        let loaded =
+            crate::load_linked(&root, &cache, None, &Default::default(), &Default::default(), &Default::default());
         let maven = loaded.maven.unwrap();
         assert!(maven.synced_at.is_some() && maven.sync_error.is_none(), "{:?}", maven.sync_error);
         assert_eq!(std::fs::metadata(&mvnw).unwrap().permissions().mode() & 0o777, 0o644);
@@ -1720,9 +1830,19 @@ mod tests {
 
     #[cfg(unix)]
     fn loaded_with_jdk((root, cache): &(PathBuf, PathBuf), jdk: Option<u32>) -> MavenModel {
-        crate::load_linked_with_jdk(root, cache, None, &Default::default(), &Default::default(), jdk, |_| false)
-            .maven
-            .unwrap()
+        crate::load_linked_with_jdk(
+            root,
+            cache,
+            None,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            jdk,
+            &Default::default(),
+            |_| false,
+        )
+        .maven
+        .unwrap()
     }
 
     #[cfg(unix)]
@@ -1878,6 +1998,122 @@ mod tests {
         );
     }
 
+    /// A custom test configuration is reported with its own folders and test flag instead of
+    /// disappearing (#9887). The name avoids sbt's built-in `it` (IntegrationTest), which
+    /// extends `runtime`, not `test`.
+    /// Needs sbt (`OPENIDEA_TEST_SBT`, else `sbt` on the search path) and a JDK.
+    #[test]
+    fn sbt_sync_reports_custom_test_configurations() {
+        let sbt = std::env::var_os("OPENIDEA_TEST_SBT")
+            .map(PathBuf::from)
+            .or_else(|| ide_core::process::find_executable("sbt", &ide_core::tool_path::search_path()));
+        let Some(sbt) = sbt else {
+            eprintln!("skipped: needs sbt (OPENIDEA_TEST_SBT)");
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let files = [
+            ("project/build.properties", "sbt.version=1.10.7\n"),
+            (
+                "build.sbt",
+                "lazy val MyIT = config(\"myit\").extend(Test)\n\
+                 lazy val core = project.configs(MyIT)\n\
+                 .settings(\n\
+                 MyIT / unmanagedSourceDirectories += baseDirectory.value / \"src\" / \"myit\" / \"scala\",\n\
+                 MyIT / unmanagedResourceDirectories += baseDirectory.value / \"src\" / \"myit\" / \"resources\",\n\
+                 )\n",
+            ),
+        ];
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut build = crate::sbt::load(&root).remove(0);
+        build.command = sbt.to_string_lossy().into_owned();
+        let cache = root.join(".cache");
+        let error =
+            sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        assert_eq!(error, None);
+        let projects = reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""));
+        let core = projects.iter().find(|p| p.id == "core").expect("core reported");
+        let names: Vec<&str> = core.configs.iter().map(|c| c.name.as_str()).collect();
+        let it = core
+            .configs
+            .iter()
+            .find(|c| c.name == "myit")
+            .unwrap_or_else(|| panic!("the custom configuration is reported, got {names:?}"));
+        assert!(it.test, "a configuration extending test is a test configuration");
+        assert!(
+            it.src.iter().any(|dir| dir.ends_with("/src/myit/scala") || dir.contains("src\\myit\\scala")),
+            "its source folders are reported: {:?}",
+            it.src
+        );
+        assert!(
+            it.res.iter().any(|dir| dir.ends_with("/src/myit/resources") || dir.contains("src\\myit\\resources")),
+            "its resource folders are reported: {:?}",
+            it.res
+        );
+        // The standard configurations keep their roles: `test` is a test one, `compile` is not.
+        let test = core.configs.iter().find(|c| c.name == "test").expect("test reported");
+        assert!(test.test);
+        let compile = core.configs.iter().find(|c| c.name == "compile").expect("compile reported");
+        assert!(!compile.test);
+    }
+
+    /// A custom test configuration gets its own test task path next to the standard one, and a
+    /// project without one has only the standard task (#9887). The custom configuration's name
+    /// avoids sbt's built-in `it` (IntegrationTest), which extends `runtime`, not `test`.
+    /// Needs sbt (`OPENIDEA_TEST_SBT`, else `sbt` on the search path) and a JDK.
+    #[test]
+    fn sbt_sync_reports_test_tasks_for_custom_test_configurations() {
+        let sbt = std::env::var_os("OPENIDEA_TEST_SBT")
+            .map(PathBuf::from)
+            .or_else(|| ide_core::process::find_executable("sbt", &ide_core::tool_path::search_path()));
+        let Some(sbt) = sbt else {
+            eprintln!("skipped: needs sbt (OPENIDEA_TEST_SBT)");
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let files = [
+            ("project/build.properties", "sbt.version=1.10.7\n"),
+            (
+                "build.sbt",
+                "lazy val MyIT = config(\"myit\").extend(Test)\n\
+                 lazy val Alias = config(\"alias\").extend(Test)\n\
+                 lazy val Checks = config(\"checks\").extend(Runtime)\n\
+                 lazy val core = project.configs(MyIT, Alias, Checks)\n\
+                 .settings(inConfig(MyIT)(Defaults.testSettings), inConfig(Checks)(Defaults.testSettings))\n",
+            ),
+        ];
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut build = crate::sbt::load(&root).remove(0);
+        build.command = sbt.to_string_lossy().into_owned();
+        let cache = root.join(".cache");
+        let error =
+            sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        assert_eq!(error, None);
+        let projects = reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""));
+        let core = projects.iter().find(|p| p.id == "core").expect("core reported");
+        // The configuration's identifier scopes the task path, as sbt's shell resolves it.
+        // Alias delegates to Test. Checks defines its own task despite extending Runtime.
+        assert_eq!(
+            core.test_tasks,
+            ["Checks/testOnly", "MyIT/testOnly", "Test/testOnly"],
+            "core reported {:?}",
+            core.test_tasks
+        );
+        for p in projects.iter().filter(|p| p.id != "core") {
+            assert_eq!(p.test_tasks, ["Test/testOnly"], "{} reported {:?}", p.id, p.test_tasks);
+        }
+    }
+
     /// The sync leaves Isolated Projects and the configuration cache on (#8261): the second sync
     /// reuses the cache, and both cache what the same build reports without Isolated Projects.
     /// Needs `JAVA_HOME` and Gradle (`OPENIDEA_TEST_GRADLE`, else `gradle` on the search path).
@@ -2024,7 +2260,7 @@ mod tests {
         std::fs::remove_file(root.join("project/Dependencies.scala")).unwrap();
         std::fs::write(root.join("project/metals.sbt"), "addSbtPlugin(x)").unwrap();
         assert_eq!(state(), (true, false), "Metals' own plugin file is not the user's build");
-        let roots = crate::sbt_source_roots(root, &cache);
+        let roots = crate::sbt_source_roots(root, &cache, &Default::default());
         assert_eq!(
             roots
                 .iter()
@@ -2034,6 +2270,85 @@ mod tests {
                 ("core/src/main/scala".to_string(), crate::gradle::ReportedRoot::Source),
                 ("core/target".to_string(), crate::gradle::ReportedRoot::Excluded),
             ]
+        );
+    }
+
+    /// A cache from before the projects reported their test tasks is stale, so the next reload
+    /// reads them again (#9887).
+    #[cfg(unix)]
+    #[test]
+    fn sbt_sync_marks_a_cache_without_test_tasks_stale() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("build.sbt"), "lazy val core = project\n").unwrap();
+        let report = serde_json::json!({"id": "core", "base": root.join("core"), "testTasks": ["Test/testOnly"]});
+        let launcher = root.join("sbt");
+        std::fs::write(&launcher, format!("#!/bin/sh\nprintf '@openidea-model\\t{report}\\n'\n")).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let build = crate::sbt::load(root).remove(0);
+        let cache = root.join("cache");
+        sync_sbt(root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        let state = || {
+            let mut b = crate::sbt::load(root).remove(0);
+            apply_sbt_cache(root, &cache, &mut b);
+            (reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""))[0].test_tasks.clone(), b.stale)
+        };
+        assert_eq!(state(), (vec!["Test/testOnly".to_string()], false), "a fresh sync reads the test tasks");
+        // Rewrite the cache as one from before the test tasks were read: same content, no flag.
+        let dir = crate::sbt::cache_dir(&cache, "");
+        let mut old: SbtCache = read_cache(&dir, SBT_CACHE).unwrap();
+        old.test_tasks = false;
+        write_cache(&dir, SBT_CACHE, &old).unwrap();
+        assert!(state().1, "a cache from before the test tasks were read is stale");
+        old.error = Some("build failed".into());
+        write_cache(&dir, SBT_CACHE, &old).unwrap();
+        assert!(!state().1, "a failed sync waits for a build edit before offering another reload");
+    }
+
+    /// The public model carries the test tasks of the last sync, each with the source folders
+    /// of the configuration it runs; before the first sync the field is null.
+    #[cfg(unix)]
+    #[test]
+    fn sbt_load_exposes_the_reported_test_tasks() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("build.sbt"), "lazy val core = project\n").unwrap();
+        let report = serde_json::json!({
+            "id": "core",
+            "base": root.join("core"),
+            "configs": [
+                {"name": "test", "src": [root.join("core/src/test/scala")], "res": [], "test": true},
+                {"name": "myit", "src": [root.join("core/src/myit/scala")], "res": [], "test": true},
+            ],
+            "testTasks": ["MyIT/testOnly", "Test/testOnly"],
+        });
+        let launcher = root.join("sbt");
+        std::fs::write(&launcher, format!("#!/bin/sh\nprintf '@openidea-model\\t{report}\\n'\n")).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cache = root.join("cache");
+        let model =
+            || crate::load_linked(&root, &cache, None, &Default::default(), &Default::default(), &Default::default());
+        fn core(model: &crate::BuildModel) -> &crate::sbt::SbtProject {
+            model.sbt[0].projects.iter().find(|p| p.id == "core").unwrap()
+        }
+        // Before the first sync, no project knows its test tasks.
+        assert_eq!(core(&model()).test_tasks, None);
+        let build = crate::sbt::load(&root).remove(0);
+        sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        let task = |path: &str, folders: &[&str]| crate::sbt::SbtTestTask {
+            path: path.into(),
+            source_folders: folders.iter().map(|f| (*f).into()).collect(),
+        };
+        // The task path is scoped with the configuration's identifier (`MyIT`), the
+        // configuration is reported by its name (`myit`); the folders follow the former.
+        assert_eq!(
+            core(&model()).test_tasks,
+            Some(vec![
+                task("MyIT/testOnly", &["core/src/myit/scala"]),
+                task("Test/testOnly", &["core/src/test/scala"]),
+            ])
         );
     }
 

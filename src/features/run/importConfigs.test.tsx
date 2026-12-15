@@ -52,6 +52,7 @@ const result = (over: Partial<RunImport> = {}): RunImport => ({
 const ok = <T,>(data: T) => ({ status: "ok", data });
 type Note = Parameters<NotificationService["notify"]>[0];
 let notes: Note[];
+let expired: string[];
 
 describe("import summary", () => {
   afterEach(() => _resetI18nForTests());
@@ -97,11 +98,19 @@ describe("import summary", () => {
     cleanup();
   });
 
-  it("warns when nothing came in, and translates counts and reasons", async () => {
-    const none = importSummary(result({ imported: [], skipped: [{ name: "Django", reason: { kind: "nameTaken" } }] }));
-    expect(none).toMatchObject({ level: "warning", title: "No run configurations imported from .vscode/launch.json" });
+  it("reassures when already imported, and translates counts and reasons", async () => {
+    const already = importSummary(
+      result({ imported: [], skipped: [{ name: "Django", reason: { kind: "nameTaken" } }] }),
+    );
+    expect(already).toMatchObject({
+      level: "info",
+      toastLevel: "success",
+      title: "All configurations from .vscode/launch.json are already imported",
+      sticky: false,
+    });
     expect(importSummary(result({ imported: [{ config: cfg({}), ignored: [] }], skipped: [] }))).toMatchObject({
       sticky: false,
+      toastLevel: "success",
     });
     const two = result({
       imported: [
@@ -127,7 +136,11 @@ describe("Run/Debug Configurations › Import from .vscode/launch.json", () => {
     localStorage.clear();
     dispose = registerBuiltinTypes();
     notes = [];
-    provideNotificationService({ notify: (n) => void notes.push(n) });
+    expired = [];
+    provideNotificationService({
+      notify: (n) => void notes.push(n),
+      expire: (k) => void expired.push(k),
+    });
     useProject.setState({ project: { root: "/test-import" } as never });
     ipc.runImportSources.mockImplementation(async () => ok(["vscode"]));
     ipc.runImportConfigs.mockReset();
@@ -203,12 +216,31 @@ describe("Run/Debug Configurations › Import from .vscode/launch.json", () => {
     render(<EditConfigsOverlay />);
     fireEvent.click(await screen.findByRole("button", { name: "Import from .vscode/launch.json" }));
     await screen.findByRole("treeitem", { name: /^Token/ });
-    render(<>{notes.at(-1)!.body}</>);
     expect(
       screen.getByText("'Token' is saved in run.local.toml because it uses values from this machine"),
     ).toBeInTheDocument();
+    expect(notes.at(-1)?.body).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(ipc.runSaveConfigs).toHaveBeenCalledWith([local], []));
+  });
+
+  it("shows a comforting floating toast inside the dialog when re-importing existing configurations", async () => {
+    ipc.runImportConfigs
+      .mockResolvedValueOnce(ok(result({ imported: [{ config: cfg({}), ignored: [] }], skipped: [] })))
+      .mockResolvedValueOnce(
+        ok(result({ imported: [], skipped: [{ name: "Django", reason: { kind: "nameTaken" } }] })),
+      );
+    render(<EditConfigsOverlay />);
+    const btn = await screen.findByRole("button", { name: "Import from .vscode/launch.json" });
+    fireEvent.click(btn);
+    expect(await screen.findByRole("treeitem", { name: /^Django/ })).toBeInTheDocument();
+
+    fireEvent.click(btn);
+    const toast = await screen.findByRole("status");
+    expect(toast).toHaveAttribute("data-level", "success");
+    expect(toast).toHaveTextContent("All configurations from .vscode/launch.json are already imported");
+    expect(toast).toHaveTextContent("1 configuration is already in this list.");
+    expect(expired).toContain("run-import");
   });
 });
 

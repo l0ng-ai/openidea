@@ -1575,7 +1575,7 @@ const MAX_PROJECTS: usize = 1000;
 /// aggregate POM directly inside `src/` counts too (issue #1001: `src/pom.xml`
 /// with its modules beside it, `src/app/pom.xml` and so on).
 fn top_level_poms(root: &Path, skip_dir: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    ide_core::project_roots::discover_skipping(root, &["pom.xml"], skip_dir)
+    ide_core::project_roots::discover_jvm(root, &["pom.xml"], skip_dir)
         .into_iter()
         .map(|dir| dir.join("pom.xml"))
         .collect()
@@ -1627,8 +1627,17 @@ pub fn load(root: &Path) -> MavenModel {
 
 /// [`load`] with the POMs `settings` link (Add Maven Projects).
 pub fn load_linked(root: &Path, settings: &ide_core::settings::MavenSettings) -> MavenModel {
+    load_linked_skipping(root, settings, |_| false)
+}
+
+/// As in the tool window, exclusions apply only to automatic discovery.
+pub fn load_linked_skipping(
+    root: &Path,
+    settings: &ide_core::settings::MavenSettings,
+    skip_dir: impl Fn(&Path) -> bool,
+) -> MavenModel {
     let activation = ProfileActivation::new(root, settings, &[], None);
-    let poms = project_poms(root, &settings.linked_projects, settings.auto_discover, |_| false);
+    let poms = project_poms(root, &settings.linked_projects, settings.auto_discover, skip_dir);
     load_from_poms(root, default_local_repo(), &activation, &settings.linked_projects, poms)
 }
 

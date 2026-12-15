@@ -7,6 +7,10 @@ mod agent_env_secrets;
 mod agent_mcp;
 #[cfg(unix)]
 mod agent_model_refresh;
+#[cfg(unix)]
+mod android_problems;
+#[cfg(unix)]
+mod android_resources;
 mod attached_excludes;
 mod binary_args;
 #[cfg(unix)]
@@ -27,16 +31,19 @@ mod gradle_linkage;
 mod groovy_excluded_classpath;
 mod ij_svn_roots;
 mod ilspy;
+mod java_analyzer_encoding;
 mod java_build;
 mod jdtls_excluded_checkout;
 mod light_edit;
 mod maven_external;
+mod maven_reload_all;
 mod mcp;
 mod mcp_secrets;
 mod nav_inheritance;
 #[cfg(windows)]
 mod network_images;
 mod open_project;
+mod plugin_agent_limits;
 mod plugin_clipboard;
 mod plugin_code_semantics;
 mod plugin_commit;
@@ -55,6 +62,7 @@ mod plugin_refactoring;
 mod plugin_rename;
 mod plugin_run_anything;
 mod plugin_run_output;
+mod plugin_run_refresh;
 mod plugin_semantic_tokens;
 mod plugin_server_commands;
 mod plugin_symbols;
@@ -84,6 +92,7 @@ mod roslyn_project_references;
 mod roslyn_unity;
 mod rpc;
 mod run_configs;
+mod sbt_linkage;
 mod search_encoding;
 mod settings_sync;
 mod shared_project;
@@ -115,4 +124,5 @@ mod vcs_watcher_moved_repository;
 mod vcs_worktrees;
 mod web_content_refs;
 mod workspace_edits;
+mod workspace_framework_modes;
 mod workspaces;

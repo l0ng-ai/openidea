@@ -7480,7 +7480,9 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
             visible_lines: Some((10, 52)),
         }),
     );
-    f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
+    assert!(f.host.event_wake().wait(Duration::ZERO), "Vim mode wakes the event pump");
+    f.host.flush_events();
+    assert_eq!(f.host.instances(), 1, "mode changes bypass the idle batch");
     assert!(f.host.wait_events(Duration::from_secs(5)));
     let received: serde_json::Value = serde_json::from_str(&f.run("api14", "events", None).unwrap().unwrap()).unwrap();
     let events = received.as_array().unwrap();
@@ -7504,6 +7506,29 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
     assert_eq!(events[2]["editor"][0], path);
     assert_eq!(events[2]["editor"][1][0], serde_json::json!([0, 0, 0, 0]));
     assert_eq!(events[2]["editor"][2], serde_json::json!([10, 52]));
+}
+
+#[test]
+fn input_mode_changed_does_not_wake_or_activate_unsubscribed_plugins() {
+    let f = fixture(Limits::default());
+    f.install(&sample("checkstyle"));
+    use ide_plugin::WorkbenchEvent as E;
+    let path = to_ipc(&f.project.join("src/Main.java"));
+    let mode = || E::InputModeChanged(ide_plugin::InputMode { path: path.clone(), mode: "normal".into(), sub: None });
+    f.host.post_window_events("main", vec![E::FileSaved(path.clone()), mode()], None);
+    assert!(!f.host.event_wake().wait(Duration::ZERO), "no input-mode subscriber, so pump stays asleep");
+    f.host.flush_events();
+    assert_eq!(f.host.instances(), 0, "idle unsubscribed plugin still waits for IDLE_BATCH");
+
+    f.install(&sample("api14"));
+    f.host.post_window_events("main", vec![mode()], None);
+    assert!(f.host.event_wake().wait(Duration::ZERO), "input-mode subscriber wakes the pump");
+    f.host.flush_events();
+    assert_eq!(f.host.instances(), 1, "only the input-mode subscriber activates immediately");
+
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
+    assert_eq!(f.host.instances(), 2, "ordinary idle plugin still activates after IDLE_BATCH");
+    assert!(f.host.wait_events(Duration::from_secs(5)));
 }
 
 #[cfg(unix)]
@@ -9070,4 +9095,186 @@ fn body_secret_stream_checks_grants_and_masks_the_reflected_value() {
     server.join().unwrap();
     let events = serde_json::to_string(&f.take_events()).unwrap();
     assert!(!events.contains("token+/") && !events.contains("token%2B%2F"));
+}
+
+#[test]
+fn per_project_plugin_enablement_scopes_ui_commands_remote_sync_and_persistence() {
+    let f = fixture(Limits::default());
+    let proj_a = f.project.clone();
+    let proj_b = f._tmp.path().join("project-b");
+    std::fs::create_dir_all(&proj_b).unwrap();
+    f.workspace.other_roots.lock().push(proj_b.clone());
+    let key_a = local_project_key(&proj_a);
+    let key_b = local_project_key(&proj_b);
+
+    f.host.install_from_dir(&sample("hello"), &Consent::default()).unwrap();
+    f.host.sync_project(&proj_a);
+    f.host.sync_project(&proj_b);
+
+    let find_hello = |snap: &PluginsSnapshot| snap.plugins.iter().find(|p| p.id == "hello").unwrap().clone();
+    let has_hello_ui = |snap: &PluginsSnapshot| snap.ui.iter().any(|u| u.plugin_id == "hello");
+
+    // Initially globally enabled: both projects see hello live and can invoke its commands.
+    let snap_a = f.host.list(Some(&proj_a));
+    let snap_b = f.host.list(Some(&proj_b));
+    assert!(find_hello(&snap_a).enabled && find_hello(&snap_a).global_enabled);
+    assert_eq!(find_hello(&snap_a).project_override, None);
+    assert!(has_hello_ui(&snap_a) && has_hello_ui(&snap_b));
+
+    std::fs::write(proj_a.join("a.txt"), "hello world").unwrap();
+    std::fs::write(proj_b.join("b.txt"), "other project").unwrap();
+    let editor_a = f.workspace.open("a.txt", &[(0, 0, 0, 0)]);
+    f.workspace.documents.open(&proj_b.join("b.txt")).unwrap();
+    let editor_b = EditorContext {
+        path: proj_b.join("b.txt"),
+        language: "text".into(),
+        selections: vec![ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(0, 0))],
+        visible_lines: None,
+    };
+    let inv_for = |root: &Path, editor: &EditorContext| Invocation {
+        client: Some("main".into()),
+        workspace_root: Some(root.to_path_buf()),
+        editor: Some(editor.clone()),
+        ..Default::default()
+    };
+    assert!(f.host.run_command("hello", "word-count", None, inv_for(&proj_a, &editor_a)).is_ok());
+    assert!(f.host.run_command("hello", "word-count", None, inv_for(&proj_b, &editor_b)).is_ok());
+
+    // 1. "Enable Only for This Project" on proj_a: disables globally and enables only in proj_a.
+    f.host.set_enabled_for_project("hello", &key_a, Some(true), true).unwrap();
+
+    let snap_a = f.host.list(Some(&proj_a));
+    let snap_b = f.host.list(Some(&proj_b));
+    let hello_a = find_hello(&snap_a);
+    let hello_b = find_hello(&snap_b);
+    assert!(hello_a.enabled);
+    assert!(!hello_a.global_enabled);
+    assert_eq!(hello_a.project_override, Some(true));
+    assert!(hello_a.status.is_live());
+    assert!(has_hello_ui(&snap_a));
+
+    assert!(!hello_b.enabled);
+    assert!(!hello_b.global_enabled);
+    assert_eq!(hello_b.project_override, None);
+    assert_eq!(hello_b.status, PluginStatus::Disabled);
+    assert!(!has_hello_ui(&snap_b));
+
+    // Commands succeed in proj_a and are refused in proj_b.
+    assert!(f.host.run_command("hello", "word-count", None, inv_for(&proj_a, &editor_a)).is_ok());
+    let err_b = f.host.run_command("hello", "word-count", None, inv_for(&proj_b, &editor_b)).unwrap_err();
+    assert_eq!(err_b.kind, ErrorKind::Unavailable);
+    assert!(err_b.message.contains("disabled for this project"), "{}", err_b.message);
+
+    // Remote package sync respects the per-project scope as well.
+    let remote_a = f.host.remote_packages_for(Some(&key_a));
+    let remote_b = f.host.remote_packages_for(Some(&key_b));
+    assert_eq!(remote_a.iter().find(|p| p.id == "hello").map(|p| p.enabled), Some(true));
+    assert_eq!(remote_b.iter().find(|p| p.id == "hello").map(|p| p.enabled), Some(false));
+
+    // 2. Restart PluginHost over the same plugins dir: state.json preserves project_overrides,
+    //    and hello stays stopped when only proj_b is open, then starts when proj_a opens!
+    let plugins_dir = f.host.plugins_dir().to_path_buf();
+    let restarted =
+        PluginHost::new(plugins_dir, Arc::new(|_: Option<&str>, _: PluginEvent| {}), Limits::default()).unwrap();
+    restarted.set_project_policy(Arc::new(|_| true));
+    restarted.load_all();
+    restarted.sync_project(&proj_b);
+    let snap_b2 = restarted.list(Some(&proj_b));
+    assert!(!find_hello(&snap_b2).enabled);
+    assert_eq!(find_hello(&snap_b2).status, PluginStatus::Disabled);
+    assert!(!has_hello_ui(&snap_b2));
+    assert_eq!(restarted.instances(), 0);
+
+    restarted.sync_project(&proj_a);
+    let snap_a2 = restarted.list(Some(&proj_a));
+    assert!(find_hello(&snap_a2).enabled);
+    assert_eq!(find_hello(&snap_a2).project_override, Some(true));
+    assert!(has_hello_ui(&snap_a2));
+
+    // Closing proj_a while only proj_b remains open stops hello completely.
+    restarted.project_closed(&proj_a, "win-a");
+    let snap_b3 = restarted.list(Some(&proj_b));
+    assert_eq!(find_hello(&snap_b3).status, PluginStatus::Disabled);
+    assert_eq!(restarted.instances(), 0);
+
+    // 3. Symmetric case: enable globally, then disable only for proj_b.
+    f.host.set_enabled_in_scope("hello", true, Some(&key_a)).unwrap();
+    let hello_a = find_hello(&f.host.list(Some(&proj_a)));
+    assert!(hello_a.enabled && hello_a.global_enabled && hello_a.project_override.is_none());
+
+    f.host.set_enabled_for_project("hello", &key_b, Some(false), false).unwrap();
+    let snap_a = f.host.list(Some(&proj_a));
+    let snap_b = f.host.list(Some(&proj_b));
+    assert!(find_hello(&snap_a).enabled && has_hello_ui(&snap_a));
+    assert!(!find_hello(&snap_b).enabled && !has_hello_ui(&snap_b));
+    assert_eq!(find_hello(&snap_b).project_override, Some(false));
+
+    // Clearing the override (matching global true) restores clean inheritance.
+    f.host.set_enabled_for_project("hello", &key_b, Some(true), false).unwrap();
+    let hello_b = find_hello(&f.host.list(Some(&proj_b)));
+    assert!(hello_b.enabled && hello_b.project_override.is_none());
+}
+
+#[test]
+fn project_overrides_filter_mcp_tools_and_separate_remote_targets() {
+    let f = fixture(Limits::default());
+    let a = &f.project;
+    let b = f._tmp.path().join("second");
+    std::fs::create_dir_all(&b).unwrap();
+    f.workspace.other_roots.lock().push(b.clone());
+    f.host.sync_project(a);
+    f.host.sync_project(&b);
+    let id = "test.data-tools";
+    f.host.install_from_dir(&sample("data-tools"), &Consent::default()).unwrap();
+    let has_echo = |root: &Path| f.host.mcp_tools(root).iter().any(|(p, name, _)| p == id && name == "echo");
+    assert!(has_echo(a) && has_echo(&b));
+    f.host.set_enabled_for_project(id, &local_project_key(a), Some(false), false).unwrap();
+    assert!(!has_echo(a) && has_echo(&b));
+    let first = ide_host::trust::remote_key(r#""first""#, "/app");
+    let second = ide_host::trust::remote_key(r#""second""#, "/app");
+    f.host.set_enabled_for_project(id, &first, Some(false), false).unwrap();
+    let enabled = |key: &str| f.host.remote_packages_for(Some(key)).iter().any(|p| p.id == id && p.enabled);
+    assert!(!enabled(&first) && enabled(&second));
+}
+
+#[cfg(unix)]
+#[test]
+fn disabled_project_loses_plugin_language_and_server_while_other_project_keeps_both() {
+    use ide_core::LanguageId;
+    use ide_language::LanguageRegistry;
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture(Limits::default());
+    let a = &f.project;
+    let b = f._tmp.path().join("second");
+    std::fs::create_dir_all(&b).unwrap();
+    f.workspace.other_roots.lock().push(b.clone());
+    let host = Arc::new(f.host);
+    host.sync_project(a);
+    host.sync_project(&b);
+    let bin = f._tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("toylsp"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(bin.join("toylsp"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    host.set_program_path(Arc::new(move || Some(bin.clone().into_os_string())));
+    let pkg = f._tmp.path().join("pkg");
+    copy_dir(&sample("language-toy"), &pkg);
+    let lang = pkg.join("languages/toy.toml");
+    let text = std::fs::read_to_string(&lang).unwrap();
+    std::fs::write(&lang, format!("{text}\n[[language-servers]]\nname = \"toylsp\"\ncommand = \"toylsp\"\n")).unwrap();
+    host.install_from_dir(&pkg, &Consent::default()).unwrap();
+    host.set_capability("language-toy", "process:toylsp", true).unwrap();
+    let registry = LanguageRegistry::load(None).unwrap();
+    registry.attach_plugins(host.language_store().clone());
+    let first = host.project_languages(&registry, a);
+    let second = host.project_languages(&registry, &b);
+    let toy = LanguageId::new("toy");
+    let has_server = |reg: &LanguageRegistry| reg.get(&toy).is_some_and(|lang| !lang.language_servers.is_empty());
+    assert!(has_server(&first) && has_server(&second));
+    let key = local_project_key(a);
+    host.set_enabled_for_project("language-toy", &key, Some(false), false).unwrap();
+    assert!(!has_server(&first), "disabled project still has toylsp");
+    assert_eq!(first.detect(&a.join("a.toy"), None), LanguageId::plain_text());
+    assert!(has_server(&second));
+    host.set_enabled_for_project("language-toy", &key, None, false).unwrap();
+    assert!(has_server(&first));
 }

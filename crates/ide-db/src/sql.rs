@@ -159,7 +159,7 @@ pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
         DbDriver::Mysql => Some(format!(
             "SELECT table_name, data_length, index_length FROM information_schema.tables \
              WHERE table_schema = {} AND table_type = 'BASE TABLE' \
-             AND data_length IS NOT NULL AND index_length IS NOT NULL ORDER BY table_name",
+             AND data_length IS NOT NULL ORDER BY table_name",
             quote_literal(driver, schema)
         )),
         _ => None,
@@ -339,10 +339,16 @@ pub enum CompletionScope<'a> {
     Only(&'a str),
     /// Every non-system schema but this one, capped at [`COMPLETION_ROW_CAP`] rows.
     Except(&'a str),
+    /// Selected schemas other than the default, sharing the row cap.
+    Selected(&'a [&'a str]),
 }
 
-/// Rows a [`CompletionScope::All`] or [`CompletionScope::Except`] query returns at most.
+/// Maximum rows for completion outside the default schema.
 pub const COMPLETION_ROW_CAP: usize = 50_000;
+
+fn schema_list(driver: DbDriver, names: &[&str]) -> String {
+    names.iter().map(|name| quote_literal(driver, name)).collect::<Vec<_>>().join(", ")
+}
 
 /// Rows: `schema, table, kind (table/view), column, type, nullable (YES/NO), is_pk (0/1), has_default (0/1)`
 /// for SQL completion, grouped by table in column order.
@@ -443,6 +449,8 @@ pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
         CompletionScope::All => String::new(),
         CompletionScope::Only(s) => format!(" AND {schema} = {}", quote_literal(driver, s)),
         CompletionScope::Except(s) => format!(" AND {schema} <> {}", quote_literal(driver, s)),
+        CompletionScope::Selected([]) => " AND 1 = 0".into(),
+        CompletionScope::Selected(names) => format!(" AND {schema} IN ({})", schema_list(driver, names)),
     };
     let cap = match (scope, driver) {
         (CompletionScope::Only(_), _) | (_, DbDriver::Sqlite | DbDriver::SqlServer) => String::new(),
@@ -505,6 +513,18 @@ pub fn foreign_keys(driver: DbDriver) -> &'static str {
              ORDER BY 1, 2, 3, col.position FETCH FIRST 20000 ROWS ONLY"
         }
     }
+}
+
+/// Restrict both ends of JOIN suggestions before the catalog row cap.
+pub(crate) fn mysql_completion_foreign_keys(names: &[&str]) -> String {
+    let list = schema_list(DbDriver::Mysql, names);
+    format!(
+        "SELECT table_schema, table_name, constraint_name, column_name, \
+             referenced_table_schema, referenced_table_name, referenced_column_name \
+             FROM information_schema.key_column_usage WHERE table_schema IN ({list}) \
+             AND referenced_table_schema IN ({list}) AND referenced_table_name IS NOT NULL \
+             ORDER BY table_schema, table_name, constraint_name, ordinal_position LIMIT 20000"
+    )
 }
 
 /// [`foreign_keys`] rows of one table.
@@ -1233,8 +1253,26 @@ pub fn postgres_table_ddl(
 mod tests {
     use super::*;
 
+    #[test]
+    fn mysql_completion_limits_columns_and_both_sides_of_foreign_keys() {
+        let names = ["claim-core", "shop's"];
+        let sql = completion_columns(DbDriver::Mysql, CompletionScope::Selected(&names));
+        assert!(sql.contains("AND c.table_schema IN ('claim-core', 'shop''s') ORDER BY"));
+        assert!(sql.ends_with("LIMIT 50000"));
+        let keys = mysql_completion_foreign_keys(&names);
+        assert!(keys.contains("WHERE table_schema IN ('claim-core', 'shop''s')"));
+        assert!(keys.contains("AND referenced_table_schema IN ('claim-core', 'shop''s')"));
+    }
+
     fn cv(c: &str, v: Option<&str>) -> CellValue {
         CellValue { column: c.into(), value: v.map(Into::into) }
+    }
+
+    #[test]
+    fn mysql_table_sizes_require_only_data_length() {
+        let sql = table_sizes(DbDriver::Mysql, "shop").unwrap();
+        assert!(sql.contains("data_length IS NOT NULL"));
+        assert!(!sql.contains("index_length IS NOT NULL"));
     }
 
     #[test]

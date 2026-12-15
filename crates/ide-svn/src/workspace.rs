@@ -1,7 +1,7 @@
 //! A Subversion working copy on disk and the reads every feature shares:
 //! status entries, repository paths, file content at a revision.
 
-use crate::cli::{LOCAL, REMOTE, Svn, SvnContext, args, is_absent, pegged, target};
+use crate::cli::{LOCAL, REMOTE, Svn, SvnContext, args, is_absent, not_committed, pegged, target};
 use crate::ops::escape_path;
 use crate::xml::{self, StatusEntry};
 use ide_core::error::ErrorKind;
@@ -599,6 +599,8 @@ impl WorkingCopy {
         match result {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if is_absent(&e) => Ok(None),
+            // A folder gone from disk: it has no text either.
+            Err(e) if e.message.contains("W195007") => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -673,7 +675,7 @@ impl WorkingCopy {
                 let argv = [args(["list", "--xml", "-r", "BASE"]), vec![target(path)]].concat();
                 match self.remote(&argv, None) {
                     Ok(out) => Ok(xml::lists(&out)?.into_iter().flat_map(|(_, e)| e).find_map(|e| e.size)),
-                    Err(e) if is_absent(&e) => Ok(None),
+                    Err(e) if is_absent(&e) || not_committed(&e) => Ok(None),
                     Err(e) => Err(e),
                 }
             }
@@ -693,7 +695,13 @@ impl WorkingCopy {
         cancel: Option<&CancellationToken>,
     ) -> IdeResult<Vec<u8>> {
         match self.remote(&[args(head), args(["-r", rev]), vec![target(path)]].concat(), cancel) {
-            Err(e) if is_absent(&e) => self.remote(&[args(head), vec![pegged(path, rev)]].concat(), cancel),
+            Err(e) if is_absent(&e) || not_committed(&e) => {
+                match self.remote(&[args(head), vec![pegged(path, rev)]].concat(), cancel) {
+                    // How `proplist` says the path is not there at `rev`.
+                    Err(e) if e.message.contains("E145000") => Err(IdeError::not_found(e.message)),
+                    result => result,
+                }
+            }
             result => result,
         }
     }

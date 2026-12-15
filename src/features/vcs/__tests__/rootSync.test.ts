@@ -10,7 +10,7 @@ vi.mock("@/platform/ipc", async (original) => {
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { getFileDecoration } from "@/workbench/contributions";
-import { installRootSync, rootBranchSuffix } from "../rootSync";
+import { installRootSync, rootBranchSuffix, rootSyncSuffix } from "../rootSync";
 import { useVcs } from "../store";
 
 const info = (head: string | null, upstream: string | null, ahead = 0, behind = 0): BranchInfo => ({
@@ -34,6 +34,7 @@ const styleOf = (attr: string) => ({
   fontWeight: `var(--git-${attr}-bold, inherit)`,
   fontStyle: `var(--git-${attr}-italic, inherit)`,
   textDecoration: `var(--git-${attr}-effect, none)`,
+  textDecorationThickness: `var(--git-${attr}-effect-thickness, auto)`,
 });
 
 describe("rootBranchSuffix", () => {
@@ -298,5 +299,177 @@ describe("installRootSync", () => {
     await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix).toBeDefined());
     useVcs.setState({ available: false, roots: [] });
     await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix).toBeUndefined());
+  });
+});
+
+describe("rootSyncSuffix", () => {
+  it("labels the separator with the upstream when nothing is ahead, behind or unfetched", () => {
+    const suffix = rootSyncSuffix(info("main", "origin/main"));
+    expect(suffix?.map((s) => s.text)).toEqual(["main", "/", "∅"]);
+    expect(suffix?.[1]?.label).toBe("Up to date with origin/main");
+    expect(suffix?.[2]?.label).toBe("No local changes");
+  });
+
+  it("shows the fetch mark without a count when the upstream has unfetched changes", () => {
+    const suffix = rootSyncSuffix(info("dev", "origin/dev"), 0, true);
+    expect(suffix?.[1]).toMatchObject({
+      text: "",
+      icon: "vcs-incoming",
+      label: "Remote changes available to fetch",
+      color: "var(--git-branch-changed, var(--accent))",
+    });
+    expect(suffix?.[2]?.label).toBeUndefined();
+  });
+
+  it("shows the incoming count before the working-tree marker", () => {
+    const suffix = rootSyncSuffix(info("main", "origin/main", 0, 2), 4);
+    expect(suffix?.map((s) => s.text)).toEqual(["main", "2", "/", "4 Δ"]);
+    expect(suffix?.[1]?.label).toBe("2 incoming commits");
+    expect(suffix?.[3]).toEqual({ text: "4 Δ", label: "4 changed files", color: "var(--vcs-modified)" });
+  });
+
+  it("keeps the branch colours from the scheme for tracking and local branches", () => {
+    expect(rootSyncSuffix(info("dev", "origin/dev"))?.[0]?.color).toBe(COLORS.tracking);
+    expect(rootSyncSuffix(info("master", null))?.[0]?.color).toBe(COLORS.withoutRemote);
+  });
+
+  it("shows nothing for a detached HEAD", () => {
+    expect(rootSyncSuffix(info(null, null))).toBeNull();
+  });
+});
+
+describe("detailed Project view suffix", () => {
+  const both = (on: boolean) =>
+    useProject.setState({
+      settings: { vcs: { git: { showBranchInProjectView: true, showSyncDetailsInProjectView: on } } },
+    } as never);
+  const file = (path: string, unstaged: string) =>
+    ({ path, relPath: path, staged: null, unstaged, renamedFrom: null }) as never;
+  let dispose: () => void;
+
+  beforeEach(() => {
+    ipc.branchInfo.mockReset().mockImplementation(async (root: string) => ({
+      status: "ok",
+      data: root === "/p" ? info("main", "origin/main", 1, 0) : info("dev", null),
+    }));
+    useVcs.setState({ available: true, roots: ["/p", "/p/lib"], kinds: {}, status: [] });
+  });
+
+  afterEach(() => {
+    dispose?.();
+    useProject.setState({ settings: null });
+  });
+
+  it("is off by default and keeps the branch-only suffix", async () => {
+    dispose = installRootSync();
+    await vi.waitFor(() =>
+      expect(getFileDecoration("/p")?.suffix).toEqual([
+        { text: "main", color: COLORS.withRemote, ...styleOf("master-with-remote") },
+      ]),
+    );
+  });
+
+  it("adds outgoing counts, the separator and the working-tree marker when enabled", async () => {
+    both(true);
+    dispose = installRootSync();
+    await vi.waitFor(() =>
+      expect(getFileDecoration("/p")?.suffix).toEqual([
+        { text: "main", color: COLORS.withRemote, ...styleOf("master-with-remote") },
+        {
+          text: "1",
+          icon: "vcs-outgoing",
+          label: "1 outgoing commits",
+          color: "var(--git-branch-changed, var(--accent))",
+          ...styleOf("branch-changed"),
+        },
+        {
+          text: "/",
+          color: "var(--git-head-tags, var(--accent))",
+          ...styleOf("head-tags"),
+        },
+        {
+          text: "∅",
+          label: "No local changes",
+          color: "var(--git-head-tags, var(--accent))",
+          ...styleOf("head-tags"),
+        },
+      ]),
+    );
+    expect(getFileDecoration("/p/lib")?.suffix?.map((s) => s.text)).toEqual(["dev", "/", "∅"]);
+  });
+
+  it("follows the working tree status without querying git again", async () => {
+    both(true);
+    dispose = installRootSync();
+    await vi.waitFor(() => expect(ipc.branchInfo).toHaveBeenCalledTimes(2));
+    useVcs.setState({
+      status: [
+        file("/p/a.ts", "modified"),
+        file("/p/b.ts", "untracked"),
+        file("/p/lib/c.ts", "added"),
+        file("/p/d.log", "ignored"),
+      ],
+    });
+    await vi.waitFor(() =>
+      expect(getFileDecoration("/p")?.suffix?.at(-1)).toEqual({
+        text: "2 Δ",
+        label: "2 changed files",
+        color: "var(--vcs-modified)",
+      }),
+    );
+    expect(getFileDecoration("/p/lib")?.suffix?.at(-1)?.text).toBe("1 Δ");
+    useVcs.setState({ status: [] });
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix?.at(-1)?.text).toBe("∅"));
+    expect(ipc.branchInfo).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not count nested non-Git changes against a parent Git root", async () => {
+    both(true);
+    const nested = [file("/p/svn/a.ts", "modified"), file("/p/lib/p4/b.ts", "added")];
+    useVcs.setState({
+      roots: ["/p", "/p/lib", "/p/svn", "/p/lib/p4"],
+      kinds: { "/p/svn": "subversion", "/p/lib/p4": "perforce" },
+      status: nested,
+    });
+    dispose = installRootSync();
+    const marker = (path: string) => getFileDecoration(path)?.suffix?.at(-1)?.text;
+    await vi.waitFor(() => expect(marker("/p")).toBeDefined());
+    expect([marker("/p"), marker("/p/lib")]).toEqual(["∅", "∅"]);
+    useVcs.setState({ status: [...nested, file("/p/lib/main.ts", "modified")] });
+    expect([marker("/p"), marker("/p/lib")]).toEqual(["∅", "1 Δ"]);
+    expect(ipc.branchInfo.mock.calls).toEqual([["/p"], ["/p/lib"]]);
+  });
+
+  it("shows incoming commits and the fetch mark", async () => {
+    const tip = { tracking: { remote: "origin", branch: "dev" }, commit: "abc" };
+    ipc.branchInfo.mockImplementation(async (root: string) => ({
+      status: "ok",
+      data: root === "/p" ? info("main", "origin/main", 0, 2) : { ...info("dev", "origin/dev"), trackedTip: tip },
+    }));
+    useVcs.setState({
+      unfetched: new Map([["/p/lib", new Map([["dev", { branch: "dev", trackedTip: tip, advertisedCommit: "def" }]])]]),
+    });
+    both(true);
+    dispose = installRootSync();
+    await vi.waitFor(() => {
+      const p = getFileDecoration("/p")?.suffix;
+      expect(p?.[1]).toMatchObject({ text: "2", icon: "vcs-incoming", label: "2 incoming commits" });
+      expect(p?.[2]).toMatchObject({ text: "/" });
+      expect(p?.[2]?.label).toBeUndefined();
+      const lib = getFileDecoration("/p/lib")?.suffix;
+      expect(lib?.[1]).toMatchObject({ text: "", icon: "vcs-incoming", label: "Remote changes available to fetch" });
+    });
+  });
+
+  it("returns to the branch-only suffix when the second setting is turned off", async () => {
+    both(true);
+    dispose = installRootSync();
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix?.length).toBeGreaterThan(1));
+    both(false);
+    await vi.waitFor(() =>
+      expect(getFileDecoration("/p")?.suffix).toEqual([
+        { text: "main", color: COLORS.withRemote, ...styleOf("master-with-remote") },
+      ]),
+    );
   });
 });

@@ -114,7 +114,7 @@ impl PluginHost {
                 meta.status.is_live() && meta.pending.is_empty() && meta.granted.contains(&Capability::ProjectRead)
             };
             allowed
-                && loaded.dev_root.as_deref().is_none_or(|p| p == root)
+                && self.enabled_for_project(&loaded, Some(root))
                 && self.shared.workspace().is_some_and(|w| w.trusted(root))
                 && self.ui.items(PROJECT_VIEW_PANES, Some(plugin)).iter().any(|pane| pane.key == input.view)
                 && self.plugins.read().get(plugin).is_some_and(|p| Arc::ptr_eq(p, &loaded))

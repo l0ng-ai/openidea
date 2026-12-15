@@ -745,6 +745,23 @@ describe("clicking a marker", () => {
     );
     expect(nav.openPopup.mock.calls[0]![0].items).toHaveLength(2);
   });
+
+  it("does nothing once a later gesture outdated the click", async () => {
+    const marker: LineMarker = {
+      kind: "implemented",
+      line: 0,
+      col: 17,
+      method: false,
+      name: "Shape",
+      targets: [loc("/p/Circle.java", 0, 13)],
+      tooltip: "",
+      chooserTitle: "",
+    };
+    await openMarkerTargets([marker], { x: 1, y: 2 }, null, () => false);
+    await openMarkerTargets([marker, { ...marker, name: "Other" }], { x: 1, y: 2 }, null, () => false);
+    expect(nav.navigateTo).not.toHaveBeenCalled();
+    expect(nav.openPopup).not.toHaveBeenCalled();
+  });
 });
 
 describe("inheritance gutter", () => {

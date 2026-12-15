@@ -5,7 +5,7 @@ import { useConsoleFont } from "@/platform/consoleFont";
 import { useTx } from "@/platform/i18n";
 import { Button, EmptyState, IconButton, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
-import { clearOutput, execute, restartConsole, sendInput, startConsole, stopConsole, useConsole } from "./store";
+import { execute, restartConsole, sendInput, startConsole, stopConsole, useConsole } from "./store";
 import styles from "./PythonConsole.module.css";
 
 export function ConsoleView() {
@@ -53,7 +53,7 @@ export function ConsoleView() {
           disabled={status === "stopped"}
           onClick={stopConsole}
         />
-        <IconButton icon="trash" title="Clear" size="small" onClick={clearOutput} />
+        <IconButton icon="trash" title="Clear" action="python.console.clear" size="small" />
         <span className={styles.header}>{header ?? (status === "starting" ? <T>Starting…</T> : null)}</span>
       </div>
       <SplitGroup orientation="horizontal" id="python-console-split" storageKey="openidea.pythonConsole.split">

@@ -503,22 +503,30 @@ const latestGesture = new WeakMap<EditorView, number>();
 const pendingGestureHints = new WeakMap<EditorView, () => void>();
 let gestures = 0;
 
+/**
+ * Starts a go-to gesture on `view`, superseding the one before (its pending hint closes): the
+ * result is true once a later gesture, an edit or a closed editor outdates this one.
+ */
+export function startGesture(view: EditorView): () => boolean {
+  const gesture = ++gestures;
+  latestGesture.set(view, gesture);
+  pendingGestureHints.get(view)?.();
+  const source = view.state.doc;
+  const context = docOf(view);
+  return () =>
+    latestGesture.get(view) !== gesture ||
+    !view.dom.isConnected ||
+    view.state.doc !== source ||
+    docOf(view) !== context;
+}
+
 export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number): Promise<void> {
   if (!docOf(view) && view.state.facet(workingCopyTarget))
     return viaWorkingCopy(view, at ?? view.state.selection.main.head, (v) => gotoTargets(v, kind));
   // Navigating closes the hover popups (quick documentation, problems), as IntelliJ hides its
   // hints: a diff's popups live under `document.body` and would stay over the target's tab.
   if (hasHoverTooltips(view.state)) view.dispatch({ effects: closeHoverTooltips });
-  const gesture = ++gestures;
-  latestGesture.set(view, gesture);
-  pendingGestureHints.get(view)?.();
-  const source = view.state.doc;
-  const context = docOf(view);
-  const superseded = () =>
-    latestGesture.get(view) !== gesture ||
-    !view.dom.isConnected ||
-    view.state.doc !== source ||
-    docOf(view) !== context;
+  const superseded = startGesture(view);
   // Until the target or the chooser shows: preparing the chooser's rows (file lines, symbols)
   // can take as long as the server's answer.
   const done = showPendingHint(view, tx`Finding navigation target…`);

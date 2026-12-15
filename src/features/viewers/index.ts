@@ -6,7 +6,7 @@
  */
 import { registerActions, type Action } from "@/platform/actions";
 import { call, commands, type FileProbe } from "@/platform/ipc";
-import { activeEditor } from "@/editor/api";
+import { activeEditor, useEditorRegistry } from "@/editor/api";
 import { openWithSystemApp } from "@/platform/fileManager";
 import { onFileTypesChange } from "@/platform/fileTypes";
 import { basename, useProject } from "@/platform/project";
@@ -32,6 +32,7 @@ import {
   isImagePath,
   isMarkdownPath,
   isMarkdownRevision,
+  isMdxPath,
   isRstPath,
   isSvgPath,
   wantsHexView,
@@ -127,6 +128,21 @@ function layoutTarget(arg: unknown): { tabId: string; set: (tabId: string, mode:
   return null;
 }
 
+function markdownLiveTarget(arg: unknown): string | null {
+  if (typeof arg === "string") {
+    if (svgModes.useModes.getState().byTab[arg] || rstModes.useModes.getState().byTab[arg]) return null;
+    for (const ed of useEditorRegistry.getState().editors) {
+      if (ed.tabId === arg && isMdxPath(ed.ctx.path)) return null;
+    }
+    return arg;
+  }
+  const editor = activeEditor();
+  const path = editor?.ctx.path ?? "";
+  if (!editor?.tabId || isMdxPath(path)) return null;
+  if (isMarkdownPath(path) || useMarkdownModes.getState().byTab[editor.tabId]) return editor.tabId;
+  return null;
+}
+
 function markdownActions(): Action[] {
   const mode = (id: string, title: string, m: LayoutMode, icon: string): Action => ({
     id,
@@ -144,6 +160,19 @@ function markdownActions(): Action[] {
   return [
     mode("markdown.editorOnly", "Editor Only", "editor", "editor-only"),
     mode("markdown.editorAndPreview", "Editor and Preview", "split", "editor-preview"),
+    {
+      id: "markdown.livePreview",
+      title: "Live Preview",
+      category: "Markdown",
+      icon: "live-preview",
+      keywords: ["markdown", "live", "preview", "wysiwyg", "layout"],
+      when: "textEditorActive",
+      enabled: ({ arg }) => !!markdownLiveTarget(arg),
+      run: ({ arg }) => {
+        const tabId = markdownLiveTarget(arg);
+        if (tabId) setMarkdownMode(tabId, "live");
+      },
+    },
     mode("markdown.previewOnly", "Preview Only", "preview", "preview-only"),
     {
       id: EXTRACT_IMAGES,
