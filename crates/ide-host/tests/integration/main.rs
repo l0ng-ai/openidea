@@ -9,6 +9,8 @@ mod agent_mcp;
 mod agent_model_refresh;
 #[cfg(unix)]
 mod android_problems;
+#[cfg(unix)]
+mod android_resources;
 mod attached_excludes;
 mod binary_args;
 #[cfg(unix)]

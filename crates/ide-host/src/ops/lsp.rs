@@ -126,8 +126,14 @@ async fn completion_answer(
 
     let lsp = project.lsp.clone();
     let (target, cancel) = begin_position_request(host, window, request, doc, pos).await?;
-    let result = lsp.completion(target, pos, trigger.clone(), cancel).await;
+    let resources = super::android_resources::completions(host, window, doc, pos, cancel.clone()).await;
+    let mut result = lsp.completion(target, pos, trigger.clone(), cancel).await;
     host.end_request(request);
+    if !resources.is_empty() {
+        let mut list = result.unwrap_or(CompletionList { is_incomplete: false, items: Vec::new() });
+        list.items.extend(resources);
+        result = Ok(list);
+    }
     // Plugin providers (`[[contributes.providers]]`) add theirs.
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Completion) else { return result };
     let answer = plugin_call(move || plugins.provide_completion_for_editor(&d, pos, trigger.as_deref(), None))
@@ -270,7 +276,7 @@ fn merge_language_highlights(
 
 /// Items from plugins (and the host's own Ruff Optimize Imports) carry no server: commands don't apply, and a code
 /// action is resolved by the plugin named in its `data` ([`PluginActionRef`]).
-const PLUGIN_SERVER: ServerId = ServerId(0);
+pub(crate) const PLUGIN_SERVER: ServerId = ServerId(0);
 
 /// `data` of a plugin's code action whose edits it computes when picked.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -939,6 +945,12 @@ pub async fn lsp_goto(
         && let Some(uri) = is_revision_document(host, window, doc)
     {
         return revision_targets(host, window, &uri, pos, exact).await;
+    }
+    // `R.string.x` and `@string/x` are declared in `res/`, not in a generated class.
+    if kind == GotoKind::Definition
+        && let Some(found) = super::android_resources::definition(host, window, doc, pos).await
+    {
+        return Ok(found);
     }
     let target = position_document(host, window, doc, pos).await?;
     // ⌘B on a declaration shows its usages, also when a plugin's index links the name elsewhere
@@ -1696,6 +1708,12 @@ pub async fn lsp_references(
         .await;
         host.end_request(request);
         return result;
+    }
+    // An Android resource: its uses in code and XML, which no language server sees together.
+    if let Some(locations) =
+        super::android_resources::references(host, window, request, doc, pos, include_declaration).await?
+    {
+        return Ok(References { locations, ..Default::default() });
     }
     // Java: without `libraries`, the dependencies and the JDK are not searched.
     let project = host.project(window)?;
