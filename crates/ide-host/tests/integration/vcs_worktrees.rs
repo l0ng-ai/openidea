@@ -283,6 +283,54 @@ async fn watcher_picks_up_a_worktree_added_below_the_project() {
     assert!(roots.contains(&linked), "watcher did not discover the worktree added below the project: {roots:?}");
 }
 
+async fn wait_for_repo_count(project: &Arc<Project>, count: usize) {
+    for _ in 0..200 {
+        if project.repos().all().len() == count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("expected {} repositories, found {:?}", count, project.repos().roots());
+}
+
+/// `git worktree remove` run outside the IDE: the watcher drops the worktree from the
+/// repository set, so Commit and Git Log don't keep reporting it unavailable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watcher_drops_a_worktree_removed_below_the_project() {
+    for settle in [Duration::ZERO, Duration::from_secs(3)] {
+        let f = Fixture::new().await;
+        let linked = f.root.join("wt").join("feature-x");
+        git(&f.root, &["worktree", "add", "-b", "feature-x", linked.to_str().unwrap()]);
+        wait_for_repos(&f.project, 2).await;
+        tokio::time::sleep(settle).await;
+        git(&f.root, &["worktree", "remove", linked.to_str().unwrap()]);
+        wait_for_repo_count(&f.project, 1).await;
+    }
+}
+
+/// A worktree removed while the watcher missed it (here one mapped from outside the project,
+/// which the watcher doesn't cover) stays in `vcs_roots` as unavailable until Retry looks for
+/// the repositories again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refreshing_roots_drops_a_worktree_removed_unseen() {
+    use ide_workspace::settings::SettingsScope;
+    let f = Fixture::new().await;
+    let linked = f.root.with_file_name("feature-x");
+    git(&f.root, &["worktree", "add", "-b", "feature-x", linked.to_str().unwrap()]);
+    f.project.settings.set(SettingsScope::Project, "vcs.mappings.added", serde_json::json!([linked])).unwrap();
+    f.project.refresh_repositories();
+    assert!(f.project.repos().roots().contains(&linked));
+    // Let the watcher handle the settings write before the worktree goes.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    git(&f.root, &["worktree", "remove", linked.to_str().unwrap()]);
+    let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
+    assert!(roots.iter().any(|r| r.root.0 == linked && r.unavailable));
+
+    vcs::vcs_refresh_roots(&f.host, "main").await.unwrap();
+    let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
+    assert_eq!(roots.iter().map(|r| r.root.0.clone()).collect::<Vec<_>>(), [f.root.clone()]);
+}
+
 /// `git worktree add` writes the worktree's gitfile before its gitdir's `commondir` and `HEAD`; a
 /// slow git lets the watcher rescan in between and find no repository there yet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

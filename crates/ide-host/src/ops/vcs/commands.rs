@@ -667,6 +667,19 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
     }
 }
 
+/// Looks for the project's repositories again (the unavailable-repositories banner's Retry): a
+/// worktree removed while its events were missed leaves the set, one that came back joins it.
+#[command(trust = always)]
+pub async fn vcs_refresh_roots(host: &Host, window: &str) -> IdeResult<()> {
+    let project = host.project(window)?;
+    blocking(move || {
+        project.refresh_repositories();
+        project.refresh_detected_roots();
+        Ok(())
+    })
+    .await
+}
+
 /// The project's repositories, the primary one first.
 #[command(trust = always)]
 pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
@@ -3891,6 +3904,7 @@ ide_command::domain!(
     vcs_reword,
     vcs_extract_commit_changes,
     vcs_roots,
+    vcs_refresh_roots,
     vcs_detected_roots,
     vcs_shelf_delete,
     vcs_shelf_diff,
