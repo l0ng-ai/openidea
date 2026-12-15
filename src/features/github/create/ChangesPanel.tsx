@@ -171,7 +171,7 @@ function chainedDiff(all: readonly CreateChange[], first: CreateChange) {
 }
 
 function showDiff(all: readonly CreateChange[], first: CreateChange) {
-  void openDiff(chainedDiff(all, first));
+  void openDiff(chainedDiff(all, first), { preview: all.length > 1 });
 }
 
 function ChangesTree() {
