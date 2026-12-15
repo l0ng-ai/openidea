@@ -812,6 +812,18 @@ fn shared_line(one: &str, other: &str, line: u32) -> bool {
     strip(a) == strip(b)
 }
 
+/// The working-copy position of a revision position whose line both texts
+/// share: byte-identical lines put the same identifier at the same column, so
+/// the text the servers already hold answers it exactly, with no swap and
+/// nothing to translate back. `None` where the two texts differ — that
+/// difference is what only the revision's own text can answer.
+fn shared_position(revision: &str, working: &str, pos: Pos) -> Option<Pos> {
+    if !shared_line(revision, working, pos.line) {
+        return None;
+    }
+    Some(Pos { line: LineMap::new(revision, working).map(pos.line), col: pos.col })
+}
+
 /// Navigates inside a Git revision's blob. Exact when the servers already hold
 /// the revision's text, or when the gesture is exact (a click, which flips them
 /// to it); a hover never flips — it maps its position into whatever text the
@@ -878,11 +890,8 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
     let Some(working) = working else { return Ok(Vec::new()) };
     if exact {
         // Byte-identical lines: the same column is the same place.
-        let mapped_line = LineMap::new(&head, &working).map(pos.line);
-        let mut targets = project
-            .lsp
-            .goto_with(working_doc, Pos { line: mapped_line, col: pos.col }, GotoKind::Definition, false)
-            .await?;
+        let Some(mapped) = shared_position(&head, &working, pos) else { return Ok(Vec::new()) };
+        let mut targets = project.lsp.goto_with(working_doc, mapped, GotoKind::Definition, false).await?;
         reconcile_targets(&project, &mut targets);
         return Ok(targets);
     }
@@ -950,11 +959,13 @@ fn map_revision_references(refs: &mut References, revision: &str, working: &str,
     }
 }
 
-/// Find Usages inside a Git revision's blob: the blob's text is swapped onto
-/// the working document (see [`revision_targets`]), so the servers answer as if
-/// the file already read that way. The working document not being open leaves
-/// nothing to swap and no results; the ordinary path would only ask the servers
-/// with a URI they reject.
+/// Find Usages inside a Git revision's blob. A line both texts share is asked
+/// in the working copy the servers already hold, exactly as a click on it is
+/// (see [`revision_targets`]) — nothing to swap, nothing to translate. Any
+/// other line needs the blob's text swapped onto the working document, so the
+/// servers answer as if the file already read that way, and every hit mapped
+/// back. The working document not being open leaves nothing to swap and no
+/// results; the ordinary path would only ask the servers with a URI they reject.
 #[allow(clippy::too_many_arguments)]
 async fn revision_references(
     host: &Host,
@@ -979,6 +990,31 @@ async fn revision_references(
         return Ok(References::default());
     };
     let working = working_text(&project, &path);
+
+    // A line both texts share is the working copy's line too, and the working
+    // copy is the text the servers already hold: ask it there, at the position
+    // the diff maps this one to, and the answer is already in working-copy
+    // coordinates. A held revision (another pane's session) leaves the servers
+    // on a text this position does not belong to, so that case still swaps.
+    if !project.lsp.is_swapped(&path)
+        && let Some(shared) = working.as_deref().and_then(|working| shared_position(&revision, working, pos))
+    {
+        return project
+            .lsp
+            .references_streaming(
+                target,
+                shared,
+                include_declaration,
+                project_wide,
+                libraries,
+                cancel,
+                Some(&|refs| {
+                    let _ = on_partial.send(refs);
+                }),
+            )
+            .await;
+    }
+
     let partial = |mut refs: References| {
         if let Some(working) = &working {
             map_revision_references(&mut refs, &revision, working, &path);
@@ -4539,6 +4575,28 @@ mod revision_tests {
         assert!(!super::shared_line(head, "a\nc\n", 1));
         // Beyond either end: not shared — the switch is the safe answer.
         assert!(!super::shared_line(head, "a\nb\n", 9));
+    }
+
+    #[test]
+    fn a_shared_line_is_asked_in_the_working_copy() {
+        let revision = "head\nb.do(work)\ntail\n";
+        let working = "head\nnow := clock()\nb.do(work)\ntail\n";
+        // `b.do(work)` sits on line 1 of the revision and line 2 of the working
+        // copy; the same bytes, so the same column answers for it there.
+        assert_eq!(
+            super::shared_position(revision, working, super::Pos::new(1, 2)),
+            Some(super::Pos::new(2, 2))
+        );
+        assert_eq!(
+            super::shared_position(revision, working, super::Pos::new(2, 0)),
+            Some(super::Pos::new(3, 0))
+        );
+        // Lines only one side has stay on the revision's text: the working copy
+        // has no identifier there to ask about.
+        assert_eq!(
+            super::shared_position("head\nb.do(work)\ntail\n", "head\nb.speak(work)\ntail\n", super::Pos::new(1, 2)),
+            None
+        );
     }
 
     #[test]
