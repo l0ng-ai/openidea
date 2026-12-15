@@ -5,6 +5,7 @@
 //! token outlives domain reloads, but the server and descriptor disappear while the Editor
 //! reloads; clients reconnect by reading the descriptor again.
 
+use super::console::{self, CONSOLE_DIAGNOSTICS_SOURCE, ConsolePoll, ConsoleTracker};
 use ide_core::error::ErrorKind;
 use ide_core::event::{
     UnityPipelineState, UnityPlayMode, UnityRecompileResult, UnityTestCase, UnityTestLocation, UnityTestMode,
@@ -48,6 +49,8 @@ const TEST_POLL: Duration = Duration::from_millis(100);
 /// How long a test run may take, including the grace window for an Editor reload.
 const TEST_RUN_TIMEOUT: Duration = Duration::from_secs(360);
 const TEST_COMMAND_TIMEOUT_SECS: u32 = 300;
+/// How many recent Console entries the initial poll requests.
+const CONSOLE_TAIL: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorStatus {
@@ -124,6 +127,7 @@ pub struct PipelineClient {
     port: u16,
     token: String,
     cancel: CancellationToken,
+    root: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -191,7 +195,7 @@ fn discover(root: &Path) -> Discovery {
     if port == 0 {
         return Discovery::Missing;
     }
-    Discovery::Ready(PipelineClient { port, token, cancel: CancellationToken::new() })
+    Discovery::Ready(PipelineClient { port, token, cancel: CancellationToken::new(), root: root.to_path_buf() })
 }
 
 impl PipelineClient {
@@ -297,6 +301,25 @@ impl PipelineClient {
     pub fn test_status(&self) -> Result<Value, PipelineError> {
         let response = self.exec_first(&["script test_status", "test_status"], json!({}))?;
         checked_result(response)
+    }
+
+    /// Reads captured Console entries newer than `since` in `since_session`.
+    pub fn console_entries(
+        &self,
+        since: Option<u64>,
+        since_session: Option<&str>,
+        tail: usize,
+    ) -> Result<ConsolePoll, PipelineError> {
+        let mut parameters = json!({ "tail": tail.max(1), "level": "log" });
+        if let Some(since) = since {
+            parameters["since"] = json!(since);
+        }
+        if let Some(session) = since_session.filter(|session| !session.is_empty()) {
+            parameters["since-session"] = json!(session);
+        }
+        let response = self.exec("console get", parameters)?;
+        let value = checked_result(response)?;
+        Ok(console::parse_console_poll(&self.root, &value))
     }
 
     fn exec_first(&self, commands: &[&str], parameters: Value) -> Result<ExecResponse, PipelineError> {
@@ -574,6 +597,8 @@ pub struct UnityPipeline {
     recompiling: Mutex<()>,
     reported: Mutex<BTreeMap<PathBuf, Vec<Diagnostic>>>,
     reported_tests: Mutex<BTreeMap<PathBuf, Vec<Diagnostic>>>,
+    console_tracker: Mutex<ConsoleTracker>,
+    reported_console: Mutex<BTreeMap<PathBuf, Vec<Diagnostic>>>,
     test_running: AtomicBool,
     wake: Condvar,
 }
@@ -589,6 +614,8 @@ impl UnityPipeline {
             recompiling: Mutex::default(),
             reported: Mutex::default(),
             reported_tests: Mutex::default(),
+            console_tracker: Mutex::default(),
+            reported_console: Mutex::default(),
             test_running: AtomicBool::new(false),
             wake: Condvar::new(),
         })
@@ -924,6 +951,32 @@ impl UnityPipeline {
         self.publish_diagnostics(&self.reported_tests, TEST_DIAGNOSTICS_SOURCE, wanted);
     }
 
+    fn poll_console(&self) {
+        let Some(client) = PipelineClient::for_project(&self.root) else { return };
+        let (cursor, session) = {
+            let tracker = self.console_tracker.lock();
+            tracker.request()
+        };
+        let poll = match client.console_entries(cursor, session.as_deref(), CONSOLE_TAIL) {
+            Ok(poll) => poll,
+            Err(error) => {
+                tracing::debug!(%error, "Unity Pipeline console unavailable");
+                return;
+            }
+        };
+        if !self.allowed() {
+            return;
+        }
+        let update = {
+            let mut tracker = self.console_tracker.lock();
+            tracker.apply(&self.root, poll)
+        };
+        if !update.entries.is_empty() {
+            self.sink.emit(IdeEvent::UnityConsole { entries: update.entries });
+        }
+        self.publish_diagnostics(&self.reported_console, CONSOLE_DIAGNOSTICS_SOURCE, update.diagnostics);
+    }
+
     fn publish_diagnostics(
         &self,
         reported: &Mutex<BTreeMap<PathBuf, Vec<Diagnostic>>>,
@@ -1022,8 +1075,14 @@ impl UnityPipeline {
             if changed {
                 parking_lot::MutexGuard::unlocked(&mut inner, || self.sink.emit(IdeEvent::UnityPipeline { state }));
             }
-            let hurry = inner.hurry_until.is_some_and(|until| until > now);
-            let wait = if matches!(state, UnityPipelineState::Connected { .. }) {
+            let connected = matches!(state, UnityPipelineState::Connected { .. });
+            drop(inner);
+            if connected && self.allowed() {
+                self.poll_console();
+            }
+            let mut inner = self.inner.lock();
+            let hurry = inner.hurry_until.is_some_and(|until| until > Instant::now());
+            let wait = if connected {
                 retry = POLL_FAST;
                 if hurry { POLL_FAST } else { POLL }
             } else {

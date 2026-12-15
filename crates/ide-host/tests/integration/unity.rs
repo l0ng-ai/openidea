@@ -396,6 +396,7 @@ struct FakePipeline {
     port: u16,
     token: String,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    console: Arc<std::sync::Mutex<serde_json::Value>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -408,7 +409,17 @@ impl FakePipeline {
         let token = "integration-token".to_owned();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let root_text = root.to_string_lossy().into_owned();
-        let (state, auth) = (stop.clone(), token.clone());
+        let console = Arc::new(std::sync::Mutex::new(serde_json::json!({
+            "entries": [],
+            "cursor": 0,
+            "session": "integration-session",
+            "returned": 0,
+            "dropped": false,
+            "reset": false,
+            "counts": {"error": 0, "warn": 0, "log": 0},
+            "groundTruth": null,
+        })));
+        let (state, auth, console_state) = (stop.clone(), token.clone(), console.clone());
         let thread = std::thread::spawn(move || {
             use std::io::{Read, Write};
             while !state.load(std::sync::atomic::Ordering::Acquire) {
@@ -514,6 +525,10 @@ impl FakePipeline {
                                 ],
                             },
                         }),
+                        "console get" => serde_json::json!({
+                            "success": true,
+                            "result": console_state.lock().unwrap().clone(),
+                        }),
                         other => serde_json::json!({"success": false, "error": format!("Command not found: {other}")}),
                     };
                     (200, response.to_string())
@@ -528,7 +543,7 @@ impl FakePipeline {
                 let _ = stream.flush();
             }
         });
-        Self { port, token, stop, thread: Some(thread) }
+        Self { port, token, stop, console, thread: Some(thread) }
     }
 
     fn open(&self, root: &std::path::Path) {
@@ -691,5 +706,108 @@ async fn pipeline_test_run_emits_progress_and_publishes_failures() {
     assert_eq!(run.status, UnityTestRunStatus::Cancelled);
     assert_eq!(run.mode, UnityTestMode::PlayMode);
     assert_eq!(tests.lock().unwrap().last().unwrap().status, UnityTestRunStatus::Cancelled);
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipeline_console_publishes_and_clears_console_diagnostics() {
+    use ide_core::event::UnityConsoleLevel;
+    use ide_core::{IdeEvent, Pos, Range, Severity};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets/Scripts", "Packages/com.game.runtime", "ProjectSettings", "Library"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    std::fs::write(root.join("Assets/Scripts/Player.cs"), "class Player {}\n").unwrap();
+    std::fs::write(root.join("Packages/com.game.runtime/Player.cs"), "class RuntimePlayer {}\n").unwrap();
+    let pipeline = FakePipeline::start(&root);
+    *pipeline.console.lock().unwrap() = serde_json::json!({
+        "entries": [{
+            "seq": 7,
+            "timestampUtc": "2026-01-02T03:04:05Z",
+            "level": "warn",
+            "logType": "Warning",
+            "message": "Player health is low",
+            "stackTrace": "Player.Update () (at Packages/com.game.runtime/Player.cs:9)",
+            "seeded": false,
+        }],
+        "cursor": 7,
+        "session": "session-7",
+        "returned": 1,
+        "dropped": false,
+        "reset": false,
+        "counts": {"error": 0, "warn": 1, "log": 0},
+        "groundTruth": null,
+    });
+    pipeline.open(&root);
+
+    let console_entries = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let diagnostics = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (seen_console, seen_diagnostics) = (console_entries.clone(), diagnostics.clone());
+    let sink: ide_core::SharedSink = Arc::new(move |event| match event {
+        IdeEvent::UnityConsole { entries } => seen_console.lock().unwrap().extend(entries),
+        IdeEvent::Diagnostics { path, source, items } if source == "unity-console" => {
+            seen_diagnostics.lock().unwrap().push((path, items));
+        }
+        _ => {}
+    });
+    let host =
+        Host::new(ide_host::HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) });
+    host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let _ = ops::unity::unity_pipeline_state(&host, "main").await.unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let entries = console_entries.lock().unwrap();
+        if let Some(entry) = entries.iter().find(|entry| entry.message == "Player health is low") {
+            assert_eq!(entry.level, UnityConsoleLevel::Warning);
+            let location = entry.location.as_ref().unwrap();
+            assert_eq!(location.file, root.join("Packages/com.game.runtime/Player.cs").to_string_lossy());
+            assert_eq!((location.line, location.column), (9, 1));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "console entries not published");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let package = root.join("Packages/com.game.runtime/Player.cs");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let found = diagnostics.lock().unwrap().iter().find(|(path, _)| path.0 == package).cloned();
+        if let Some((_, items)) = found {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].severity, Severity::Warning);
+            assert_eq!(items[0].range, Range::new(Pos::new(8, 0), Pos::new(8, 1)));
+            assert_eq!(items[0].message, "Player health is low");
+            assert_eq!(items[0].source.as_deref(), Some("unity-console"));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "console diagnostics not published");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    *pipeline.console.lock().unwrap() = serde_json::json!({
+        "entries": [],
+        "cursor": 7,
+        "session": "session-7",
+        "returned": 0,
+        "dropped": false,
+        "reset": false,
+        "counts": {"error": 0, "warn": 0, "log": 0},
+        "groundTruth": null,
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let cleared = diagnostics.lock().unwrap().iter().any(|(path, items)| path.0 == package && items.is_empty());
+        if cleared {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "stale console diagnostics not cleared");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     host.close_project("main");
 }
