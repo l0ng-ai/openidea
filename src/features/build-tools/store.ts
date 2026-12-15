@@ -34,6 +34,7 @@ import {
   gradleRoots,
   mavenGoalConfig,
   mavenPomAtPath,
+  mavenProjectKey,
   profileKey,
   profilesList,
   type GradleRunOptions,
@@ -817,8 +818,7 @@ export async function unlinkSbtProjects(buildDir: string | null) {
 
 /** Tree keys expanded on first show: the top-level projects. */
 export function initialExpanded(tool: BuildTool, model: BuildModel): Set<string> {
-  if (tool === "maven")
-    return new Set(model.maven?.projects.filter((p) => !p.aggregated).map((p) => `mvn:${p.pom}`) ?? []);
+  if (tool === "maven") return new Set(model.maven?.projects.filter((p) => !p.aggregated).map(mavenProjectKey) ?? []);
   return new Set(gradleRoots(model.gradle ?? []).map((n) => n.key));
 }
 

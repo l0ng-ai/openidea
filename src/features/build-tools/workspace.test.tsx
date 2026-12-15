@@ -6,7 +6,15 @@ import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { MavenView, GradleView } from "./BuildToolView";
 import { activate } from "./index";
-import { expandableKeys, gradleChildren, gradleRoots, mavenChildren, mavenRoots, profileKey } from "./model";
+import {
+  type BuildNode,
+  expandableKeys,
+  gradleChildren,
+  gradleRoots,
+  mavenChildren,
+  mavenRoots,
+  profileKey,
+} from "./model";
 import { executeBuildLine } from "./runAnything";
 import { loadModel, PROFILE_RELOAD_DELAY_MS, resetBuild, setProfile, syncTool, useBuild } from "./store";
 
@@ -108,6 +116,26 @@ afterEach(() => {
   setContext("projectOpen", false);
   setContext("workspaceOpen", false);
   vi.useRealTimers();
+});
+
+it("keeps a module distinct from the same POM linked as its own workspace project", () => {
+  const maven = model.maven!;
+  const [first, second] = maven.projects;
+  const parent = { ...first!, modules: [second!.pom] };
+  const module = { ...second!, projectRoot: parent.projectRoot, aggregated: true };
+  const linked = { ...maven, projects: [parent, second!, module] };
+  const roots = mavenRoots(linked);
+  const children = (node: BuildNode) => mavenChildren(node, linked, []) ?? [];
+  const projects = roots.filter((node) => node.kind === "mavenProject");
+  const nested = children(projects[0]!).find((node) => node.kind === "mavenProject");
+  expect(nested?.project).toBe(module);
+  const keys: string[] = [];
+  const visit = (node: BuildNode) => {
+    keys.push(node.key);
+    children(node).forEach(visit);
+  };
+  roots.forEach(visit);
+  expect(new Set(keys).size).toBe(keys.length);
 });
 
 it("lists linked Maven projects and keeps duplicate profile choices and goal directories independent", async () => {
