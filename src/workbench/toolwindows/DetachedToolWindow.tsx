@@ -101,7 +101,9 @@ export function ToolWindowSurface({
     popup.current = child;
     let dispose: (() => void) | undefined;
     const close = () => {
-      if (live) hideToolWindow(id);
+      if (!live) return;
+      if (dispose) hideToolWindow(id);
+      else failed();
     };
     const focus = () =>
       notifyFocusElement(
@@ -133,11 +135,12 @@ export function ToolWindowSurface({
         return;
       }
       if (dispose) return;
-      let root: HTMLElement | null;
+      // A WebView2 error page has a different origin. Reading its document
+      // throws before the normal timeout can return the panel to the dock.
+      let docRoot: Document;
       try {
-        root = child.document.getElementById("tool-window");
+        docRoot = child.document;
       } catch {
-        // The host showed an error page or another origin in the window: it cannot hold the panel.
         window.clearInterval(timer);
         if (live) {
           live = false;
@@ -145,12 +148,12 @@ export function ToolWindowSurface({
         }
         return;
       }
+      const root = docRoot.getElementById("tool-window");
       if (!root) {
         if (Date.now() - started > 10000) failed();
         return;
       }
       window.clearInterval(timer);
-      const docRoot = child.document;
       if (label) {
         void Webview.getByLabel(label)
           .then((w) => {
@@ -184,9 +187,9 @@ export function ToolWindowSurface({
       const stopKeys = installKeyboardDispatcher(child);
       root.className = styles.detached!;
       root.append(surface);
-      setDoc(child.document);
+      setDoc(docRoot);
       child.addEventListener("focus", focus);
-      child.document.addEventListener("focusin", focus);
+      docRoot.addEventListener("focusin", focus);
       child.addEventListener("pagehide", close);
       surface.querySelector<HTMLElement>("[data-toolwindow]")?.focus();
       focus();
@@ -218,13 +221,9 @@ export function ToolWindowSurface({
     };
   }, [id, mode, scope, surface]);
   useLayoutEffect(() => {
-    const child = popup.current;
-    if (!child || child.closed) return;
-    try {
-      if (child.document === doc) child.document.title = title;
-    } catch {
-      // The window loaded another origin (an error page); the open effect docks it back.
-    }
+    if (doc === document) return;
+    const element = doc.querySelector("title");
+    if (element) element.textContent = title;
   }, [doc, title]);
   useLayoutEffect(() => {
     if (request?.id === id) popup.current?.focus();
