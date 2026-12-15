@@ -22,6 +22,7 @@ import { handleRuntimeEvent, refreshEventKinds, startRuntimeUi } from "./runtime
 import {
   compareVersions,
   grantPlugin,
+  isLive,
   runPluginCommand,
   refreshPlugins,
   setActivePluginTheme,
@@ -97,7 +98,20 @@ export function expireInstalledUpdates(): () => void {
   });
 }
 
+function isPluginDisabledInWindow(pluginId: string): boolean {
+  const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+  return !!plugin && !isLive(plugin.status);
+}
+
 export function handlePluginEvent(e: PluginEvent) {
+  if (
+    "pluginId" in e &&
+    typeof e.pluginId === "string" &&
+    e.type !== "consentRequested" &&
+    isPluginDisabledInWindow(e.pluginId)
+  ) {
+    return;
+  }
   switch (e.type) {
     case "commandsChanged":
       scheduleRefresh();

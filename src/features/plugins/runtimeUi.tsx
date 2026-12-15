@@ -99,7 +99,7 @@ import { revealCustomEditorTab, selectTextBottomTabForPath } from "./views/edito
 import { revealWindowView } from "./views/viewWindows";
 import { openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
-import { runPluginCommand, usePlugins } from "./store";
+import { isLive, runPluginCommand, usePlugins } from "./store";
 
 // --- status bar items ---------------------------------------------------------
 
@@ -256,10 +256,20 @@ function statusItemTitle(key: ItemKey, declared: Declared | undefined): string {
 /** One status bar contribution per plugin item (declared or set by code), registered while it exists. */
 function projectStatusItems(): () => void {
   const registered = new Map<ItemKey, { dispose: () => void; sig: string }>();
+  const isDisabledHere = (pluginId: string) => {
+    const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+    return !!plugin && !isLive(plugin.status);
+  };
   const sync = () => {
     const running = usePluginStatusItems.getState().items;
     const declared = useDeclaredStatusItems.getState().items;
-    const live = new Set<ItemKey>([...running.keys(), ...declared.keys()]);
+    const live = new Set<ItemKey>();
+    for (const [key, entry] of running) {
+      if (!isDisabledHere(entry.pluginId)) live.add(key);
+    }
+    for (const [key, entry] of declared) {
+      if (!isDisabledHere(entry.pluginId)) live.add(key);
+    }
     for (const [key, r] of registered) {
       const d = declared.get(key);
       const sig = d ? `${d.align}/${d.priority}` : "";
@@ -287,6 +297,12 @@ function projectStatusItems(): () => void {
   const unsubscribe = [
     usePluginStatusItems.subscribe((s, prev) => s.items !== prev.items && sync()),
     useDeclaredStatusItems.subscribe((s, prev) => s.items !== prev.items && sync()),
+    usePlugins.subscribe((s, prev) => {
+      if (s.plugins === prev.plugins) return;
+      sync();
+      refreshViewBadges();
+      refreshContextKeys();
+    }),
   ];
   refreshStatusItems();
   refreshViewBadges();

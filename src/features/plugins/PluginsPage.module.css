@@ -231,6 +231,27 @@
   font-size: var(--fs-tiny);
   line-height: 14px;
 }
+.projectTag {
+  padding: 0 4px;
+  border-radius: var(--radius-small);
+  background: var(--bg-control);
+  color: var(--accent);
+  font-size: var(--fs-tiny);
+  line-height: 14px;
+}
+.projectOffTag {
+  padding: 0 4px;
+  border-radius: var(--radius-small);
+  background: var(--bg-control);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  line-height: 14px;
+}
+.toggleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+}
 .listEmpty {
   padding: 8px 12px;
   color: var(--fg-muted);
