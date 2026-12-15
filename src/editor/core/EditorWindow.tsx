@@ -122,9 +122,11 @@ export function activateEditorWindow(parent: string): () => void {
   window.addEventListener("keydown", onCloseShortcut, true);
   void (async () => {
     let path = "";
+    let request: string | undefined;
     try {
       await restoreRemote();
       const launch = (await commands.windowTakeLaunch())?.editor as EditorLaunch | null | undefined;
+      request = launch?.request ?? undefined;
       let input = launch?.input ? (JSON.parse(launch.input) as EditorInput) : null;
       path = launch?.path ?? input?.key ?? "";
       if (!launch || !path) throw new Error(tx("Missing editor request"));
@@ -157,11 +159,11 @@ export function activateEditorWindow(parent: string): () => void {
         if (!disposed) editorService().focus?.();
       });
       const doc = input ? undefined : editorController().manager.get(path)?.doc;
-      await reportReady(parent, { path, ok: true, ...(doc === undefined ? {} : { doc }) });
+      await reportReady(parent, { path, request, ok: true, ...(doc === undefined ? {} : { doc }) });
     } catch (error) {
       const message = String(error);
       useEditorWindow.setState({ error: message });
-      await reportReady(parent, { path, ok: false, error: message });
+      await reportReady(parent, { path, request, ok: false, error: message });
     }
   })();
   return () => {

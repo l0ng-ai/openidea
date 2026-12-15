@@ -2430,9 +2430,7 @@ export class EditorController implements SlotHost {
   /** Shows `input` in a lightweight window of this project; resolves to the window's label once it is shown. */
   openInWindow(input: EditorInput): Promise<string> {
     if (!isTauri() || isRemoteWindow()) return Promise.reject(new Error(t("app.window.desktopOnly")));
-    return openLightweightEditor({ input: JSON.stringify(input) }, windowBackgroundHex(), input.key).then(
-      (shown) => shown.label,
-    );
+    return openLightweightEditor({ input: JSON.stringify(input) }, windowBackgroundHex()).then((shown) => shown.label);
   }
   /** IDEA "Open in Opposite Group": the tab stays and a copy opens next door (or in a new split). */
   openInOpposite(paneId: string, tabId: string) {

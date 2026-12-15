@@ -9,9 +9,8 @@ const READY_MS = 30_000;
 export async function openLightweightEditor(
   launch: EditorLaunch,
   background: string | null,
-  /** What the window reports as shown: the file, or the key of the launch's tab. */
-  target = launch.path,
 ): Promise<EditorReadyResult> {
+  const request = crypto.randomUUID();
   const parent = getCurrentWindow();
   let off: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -20,13 +19,14 @@ export async function openLightweightEditor(
       timer = setTimeout(() => reject(new Error(tx("Timed out opening the editor window"))), READY_MS);
       void parent
         .listen<EditorReadyResult>(EDITOR_READY, ({ payload }) => {
-          if (payload.path && payload.path !== target) return;
+          // A window of an earlier request that timed out can still report.
+          if (payload.request !== request) return;
           if (payload.ok) resolve(payload);
           else reject(new Error(payload.error || tx("Could not open the editor window")));
         })
         .then((unlisten) => {
           off = unlisten;
-          return call(commands.windowOpenEditor(launch, background));
+          return call(commands.windowOpenEditor({ ...launch, request }, background));
         })
         .catch(reject);
     });

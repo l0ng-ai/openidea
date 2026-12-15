@@ -71,7 +71,6 @@ describe("detachTab", () => {
     expect(light.openLightweightEditor).toHaveBeenCalledWith(
       { input: JSON.stringify({ kind: "chat", key: "chat:1", data: { id: 1 } }) },
       null,
-      "chat:1",
     );
   });
 
