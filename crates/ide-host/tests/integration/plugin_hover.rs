@@ -78,3 +78,31 @@ fn deferred_hover_requires_grant_and_preserves_the_existing_provider() {
     host.set_capability("test.hover-append", "code.semantics", false).unwrap();
     assert!(run("java", &cancel).is_empty());
 }
+
+#[test]
+fn deferred_hover_respects_the_documents_project_when_active_elsewhere() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = host(temp.path());
+    host.set_project_policy(Arc::new(|_| true));
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    for root in [&first, &second] {
+        std::fs::create_dir_all(root).unwrap();
+        host.sync_project(root);
+    }
+    let fixture = fixture_dir().with_file_name("hover-append");
+    host.install_from_dir(&fixture, &Consent::all()).unwrap();
+    let key = ide_host::plugins::local_project_key(&second);
+    host.set_enabled_for_project("test.hover-append", &key, Some(false), false).unwrap();
+    let run = |root: &Path| {
+        host.provide_hover_append(
+            &root.join("Widget.java"),
+            "java",
+            ide_lsp::types::Markup { kind: "markdown".into(), value: "Creates a widget.".into() },
+            ide_plugin::Invocation::default(),
+            &ide_core::CancellationToken::new(),
+        )
+    };
+    assert_eq!(run(&first), ["Delayed documentation fixture"]);
+    assert!(run(&second).is_empty());
+}

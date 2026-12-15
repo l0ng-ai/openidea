@@ -440,7 +440,13 @@ export async function hoverSource(view: EditorView, pos: number) {
           };
           const close = appendHoverDocumentation(contextAtHover.doc, native, isCurrent, (items) => {
             for (const markdown of items) {
-              const section = renderMarkup({ kind: "markdown", value: markdown }, entry.language, undefined, undefined, true);
+              const section = renderMarkup(
+                { kind: "markdown", value: markdown },
+                entry.language,
+                undefined,
+                undefined,
+                true,
+              );
               section.classList.add("cm-lsp-hover-append");
               dom.append(section);
             }

@@ -111,6 +111,26 @@ describe("deferred mouse-hover documentation", () => {
     expect(newHover?.querySelector(".cm-lsp-hover-append") ?? null).toBeNull();
   });
 
+  it("keeps native documentation visible and cancels a slow append at the deadline", async () => {
+    const pending = deferred();
+    route(pending.promise);
+    vi.useFakeTimers();
+    try {
+      const dom = await mount();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dom.textContent).toContain("Creates a widget.");
+      expect(invoke.mock.calls.some(([cmd]) => cmd === "lsp_hover_append")).toBe(true);
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(invoke.mock.calls.some(([cmd]) => cmd === "cancel_request")).toBe(true);
+      pending.resolve(["Too late"]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dom.textContent).toContain("Creates a widget.");
+      expect(dom.querySelector(".cm-lsp-hover-append")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("F1 uses the existing command and does not ask for deferred contributions", async () => {
     route(new Promise(() => {}));
     await expect(requestHoverWithCommentDocs(view, 3)).resolves.toEqual(hover);

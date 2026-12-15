@@ -850,7 +850,10 @@ impl PluginHost {
             .collect()
     }
 
-    fn can_append_hover(&self, plugin: &LoadedPlugin) -> bool {
+    fn can_append_hover(&self, plugin: &LoadedPlugin, path: &std::path::Path) -> bool {
+        if !self.enabled_for_path(plugin, path) {
+            return false;
+        }
         self.ledger
             .lock()
             .get(&plugin.subject())
@@ -858,9 +861,7 @@ impl PluginHost {
     }
 
     pub(crate) fn has_hover_append(&self, path: &std::path::Path, language: &str) -> bool {
-        self.provider_plugins(ProviderKind::HoverAppend, language)
-            .into_iter()
-            .any(|p| p.dev_root.as_ref().is_none_or(|root| path.starts_with(root)) && self.can_append_hover(&p))
+        self.provider_plugins(ProviderKind::HoverAppend, language).into_iter().any(|p| self.can_append_hover(&p, path))
     }
 
     /// Mouse hover only, using the language server's unmerged documentation.
@@ -878,14 +879,14 @@ impl PluginHost {
             let calls: Vec<_> = self
                 .provider_plugins(ProviderKind::HoverAppend, language)
                 .into_iter()
-                .filter(|p| p.dev_root.as_ref().is_none_or(|root| path.starts_with(root)) && self.can_append_hover(p))
+                .filter(|p| self.can_append_hover(p, path))
                 .take(4)
                 .map(|plugin| {
                     let markup = Arc::clone(&markup);
                     let invocation = invocation.clone();
                     let language = language.to_owned();
                     scope.spawn(move || {
-                        if cancel.is_cancelled() || !self.can_append_hover(&plugin) {
+                        if cancel.is_cancelled() || !self.can_append_hover(&plugin, path) {
                             return None;
                         }
                         let (actor, activated) = self.ensure_active(&plugin, None).ok()?;
@@ -897,7 +898,7 @@ impl PluginHost {
                             rt.provide_hover_append(&language, &markup.kind, &markup.value, invocation, timeout)
                         });
                         let answer = self.finish_provider_call(&plugin, &actor, started, result)?;
-                        (!cancel.is_cancelled() && self.can_append_hover(&plugin)).then_some(answer).flatten()
+                        (!cancel.is_cancelled() && self.can_append_hover(&plugin, path)).then_some(answer).flatten()
                     })
                 })
                 .collect();
