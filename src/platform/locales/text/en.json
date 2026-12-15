@@ -7759,5 +7759,21 @@
   "Compares the selected duplicate with the first one of its group, or the group's first two": "Compares the selected duplicate with the first one of its group, or the group's first two",
   "Open settings.xml": "Open settings.xml",
   "Opens the Maven user settings file, creating it when it doesn't exist": "Opens the Maven user settings file, creating it when it doesn't exist",
-  "Cannot create settings.xml": "Cannot create settings.xml"
+  "Cannot create settings.xml": "Cannot create settings.xml",
+  "Run Unity EditMode Tests": "Run Unity EditMode Tests",
+  "Runs the Unity EditMode tests in the connected Unity Editor": "Runs the Unity EditMode tests in the connected Unity Editor",
+  "Run Unity PlayMode Tests": "Run Unity PlayMode Tests",
+  "Runs the Unity PlayMode tests in the connected Unity Editor": "Runs the Unity PlayMode tests in the connected Unity Editor",
+  "Filter Unity Tests": "Filter Unity Tests",
+  "Sets the test name filter for Unity test runs": "Sets the test name filter for Unity test runs",
+  "Clear Unity Test Filter": "Clear Unity Test Filter",
+  "Runs all Unity tests regardless of their name": "Runs all Unity tests regardless of their name",
+  "Test name:": "Test name:",
+  "Test name contains…": "Test name contains…",
+  "Running PlayMode tests…": "Running PlayMode tests…",
+  "Running EditMode tests…": "Running EditMode tests…",
+  "Unity tests failed to run": "Unity tests failed to run",
+  "Unity tests were cancelled": "Unity tests were cancelled",
+  "Run EditMode or PlayMode tests from the Unity Editor": "Run EditMode or PlayMode tests from the Unity Editor",
+  "Unity Tests": "Unity Tests"
 }

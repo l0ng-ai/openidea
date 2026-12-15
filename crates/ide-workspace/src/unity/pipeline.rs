@@ -6,7 +6,10 @@
 //! reloads; clients reconnect by reading the descriptor again.
 
 use ide_core::error::ErrorKind;
-use ide_core::event::{UnityPipelineState, UnityPlayMode, UnityRecompileResult};
+use ide_core::event::{
+    UnityPipelineState, UnityPlayMode, UnityRecompileResult, UnityTestCase, UnityTestLocation, UnityTestMode,
+    UnityTestOutcome, UnityTestRun, UnityTestRunStatus, UnityTestSummary,
+};
 use ide_core::{CancellationToken, Diagnostic, IdeError, IdeEvent, IdeResult, Pos, Range, Severity, SharedSink};
 use parking_lot::{Condvar, Mutex};
 use serde::Deserialize;
@@ -23,6 +26,8 @@ use std::time::{Duration, Instant};
 pub const DESCRIPTOR: &str = "Library/Pipeline/.unity-pipeline-port";
 /// The producer name of C# compiler diagnostics in Problems.
 pub const DIAGNOSTICS_SOURCE: &str = "unity";
+/// The producer name of failed Unity test diagnostics in Problems.
+pub const TEST_DIAGNOSTICS_SOURCE: &str = "unity-tests";
 
 const CONNECT: Duration = Duration::from_millis(500);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -39,6 +44,10 @@ const HURRY: Duration = Duration::from_secs(3);
 const RECONNECT: Duration = Duration::from_secs(60);
 const RECOMPILE_POLL: Duration = Duration::from_millis(100);
 const RECOMPILE_TIMEOUT: Duration = Duration::from_secs(120);
+const TEST_POLL: Duration = Duration::from_millis(100);
+/// How long a test run may take, including the grace window for an Editor reload.
+const TEST_RUN_TIMEOUT: Duration = Duration::from_secs(360);
+const TEST_COMMAND_TIMEOUT_SECS: u32 = 300;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorStatus {
@@ -268,6 +277,28 @@ impl PipelineClient {
         })
     }
 
+    /// Starts an asynchronous Unity test run and returns its structured start response.
+    pub fn start_tests(&self, mode: UnityTestMode, filter: Option<&str>) -> Result<Value, PipelineError> {
+        let mut parameters = json!({
+            "mode": test_mode_name(mode),
+            "filter_type": "testName",
+            "include_explicit": false,
+            "async_tests": true,
+            "timeout": TEST_COMMAND_TIMEOUT_SECS,
+        });
+        if let Some(filter) = filter.map(str::trim).filter(|filter| !filter.is_empty()) {
+            parameters["filter"] = json!(filter);
+        }
+        let response = self.exec_first(&["script run_tests", "run_tests"], parameters)?;
+        checked_result(response)
+    }
+
+    /// Reads the current asynchronous test run status.
+    pub fn test_status(&self) -> Result<Value, PipelineError> {
+        let response = self.exec_first(&["script test_status", "test_status"], json!({}))?;
+        checked_result(response)
+    }
+
     fn exec_first(&self, commands: &[&str], parameters: Value) -> Result<ExecResponse, PipelineError> {
         let mut last = None;
         for command in commands {
@@ -358,6 +389,46 @@ struct RecompileStatusResponse {
 struct HttpResponse {
     status: u16,
     body: Vec<u8>,
+}
+
+fn test_mode_name(mode: UnityTestMode) -> &'static str {
+    match mode {
+        UnityTestMode::EditMode => "editor",
+        UnityTestMode::PlayMode => "playmode",
+    }
+}
+
+fn decode_result(result: &Value) -> Value {
+    match result {
+        Value::String(text) => serde_json::from_str::<Value>(text).unwrap_or_else(|_| result.clone()),
+        other => other.clone(),
+    }
+}
+
+fn checked_result(response: ExecResponse) -> Result<Value, PipelineError> {
+    if !response.success {
+        return Err(PipelineError::Command(response.message()));
+    }
+    let value = decode_result(&response.result);
+    if field(&value, &["success"]).and_then(Value::as_bool) == Some(false) {
+        let message = field_error_message(&value).unwrap_or_else(|| response.message());
+        return Err(PipelineError::Command(message));
+    }
+    Ok(value)
+}
+
+fn field_error_message(value: &Value) -> Option<String> {
+    let error = field_str(value, &["error"]).map(str::trim).filter(|error| !error.is_empty());
+    let details =
+        field_str(value, &["errorDetails", "error_details"]).map(str::trim).filter(|details| !details.is_empty());
+    match (error, details) {
+        (Some(error), Some(details)) if details != error => Some(format!("{error}: {details}")),
+        (Some(error), _) => Some(error.to_owned()),
+        (None, Some(details)) => Some(details.to_owned()),
+        (None, None) => {
+            field_str(value, &["message"]).map(str::trim).filter(|message| !message.is_empty()).map(str::to_owned)
+        }
+    }
 }
 
 fn looks_unknown_command(response: &ExecResponse) -> bool {
@@ -502,6 +573,8 @@ pub struct UnityPipeline {
     inner: Mutex<Inner>,
     recompiling: Mutex<()>,
     reported: Mutex<BTreeMap<PathBuf, Vec<Diagnostic>>>,
+    reported_tests: Mutex<BTreeMap<PathBuf, Vec<Diagnostic>>>,
+    test_running: AtomicBool,
     wake: Condvar,
 }
 
@@ -515,6 +588,8 @@ impl UnityPipeline {
             inner: Mutex::default(),
             recompiling: Mutex::default(),
             reported: Mutex::default(),
+            reported_tests: Mutex::default(),
+            test_running: AtomicBool::new(false),
             wake: Condvar::new(),
         })
     }
@@ -641,6 +716,144 @@ impl UnityPipeline {
         }
     }
 
+    /// Runs the requested Unity test suite asynchronously, follows its progress through Editor
+    /// reloads and publishes failed tests to Problems.
+    pub fn run_tests(&self, mode: UnityTestMode, filter: Option<String>) -> IdeResult<UnityTestRun> {
+        self.run_tests_until(mode, filter, TEST_RUN_TIMEOUT, RECONNECT)
+    }
+
+    fn run_tests_until(
+        &self,
+        mode: UnityTestMode,
+        filter: Option<String>,
+        timeout: Duration,
+        reconnect: Duration,
+    ) -> IdeResult<UnityTestRun> {
+        if !self.allowed() || !super::is_project(&self.root) {
+            return Err(IdeError::unavailable("Open this project in the Unity Editor"));
+        }
+        let filter = filter.map(|filter| filter.trim().to_owned()).filter(|filter| !filter.is_empty());
+        if self.test_running.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return Err(IdeError::invalid("Unity tests are already running"));
+        }
+        struct RunningGuard<'a>(&'a AtomicBool);
+        impl Drop for RunningGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = RunningGuard(&self.test_running);
+
+        let client = PipelineClient::for_project(&self.root)
+            .ok_or_else(|| IdeError::unavailable("No Unity Editor Pipeline service has this project open"))?;
+        let run = UnityTestRun {
+            mode,
+            filter: filter.clone(),
+            status: UnityTestRunStatus::Running,
+            summary: UnityTestSummary::default(),
+            results: Vec::new(),
+            duration_ms: 0,
+            message: None,
+        };
+        self.publish_test_errors(&[]);
+        self.emit_tests(&run);
+
+        let started_at = Instant::now();
+        let trigger = match client.start_tests(mode, filter.as_deref()) {
+            Ok(value) => value,
+            Err(error) => {
+                let message = error.to_string();
+                return self.fail_test_run(&run, message.clone(), error.into_ide());
+            }
+        };
+        if let Some(payload) = completed_trigger_payload(&trigger) {
+            return self.finish_test_run(run, parse_test_payload(&self.root, &payload));
+        }
+
+        let mut last_seen = Instant::now();
+        loop {
+            if self.closed.is_cancelled() {
+                return self.fail_test_run(&run, "cancelled".to_owned(), IdeError::cancelled());
+            }
+            if !self.allowed() || !super::is_project(&self.root) {
+                let message = "Unity controls are disabled in Restricted Mode.";
+                return self.fail_test_run(&run, message.to_owned(), IdeError::unavailable(message));
+            }
+            if started_at.elapsed() >= timeout {
+                let message = "Unity did not finish running tests";
+                return self.fail_test_run(&run, message.to_owned(), IdeError::new(ErrorKind::TimedOut, message));
+            }
+
+            let mut status = None;
+            if let Some(client) = PipelineClient::for_project(&self.root) {
+                match client.test_status() {
+                    Ok(value) => {
+                        last_seen = Instant::now();
+                        status = Some(value);
+                    }
+                    Err(error) => tracing::debug!(%error, "Unity Pipeline test status unavailable"),
+                }
+            }
+            if let Some(value) = status {
+                let payload = parse_test_payload(&self.root, &value);
+                match payload.status.to_ascii_lowercase().as_str() {
+                    "running" | "" => {}
+                    "completed" => return self.finish_test_run(run, payload),
+                    "cancelled" | "canceled" => {
+                        let mut run = run;
+                        run.status = UnityTestRunStatus::Cancelled;
+                        run.message = Some(payload.message.unwrap_or_else(|| "Test run cancelled.".to_owned()));
+                        run.summary = payload.summary;
+                        run.results = payload.results;
+                        run.duration_ms = payload.duration_ms;
+                        self.emit_tests(&run);
+                        return Ok(run);
+                    }
+                    "error" | "failed" => {
+                        let message = payload
+                            .message
+                            .or_else(|| field_error_message(&value))
+                            .unwrap_or_else(|| "Unity tests failed".to_owned());
+                        return self.fail_test_run(&run, message.clone(), IdeError::unavailable(message));
+                    }
+                    "no_tests" => {
+                        let message = "Unity did not start the tests".to_owned();
+                        return self.fail_test_run(&run, message.clone(), IdeError::unavailable(message));
+                    }
+                    other => tracing::debug!(status = other, "unknown Unity test status"),
+                }
+            } else if last_seen.elapsed() >= reconnect {
+                let message = "The Unity Editor disconnected before the tests finished".to_owned();
+                return self.fail_test_run(&run, message.clone(), IdeError::unavailable(message));
+            }
+            let _ = self.wait(TEST_POLL, &self.closed);
+        }
+    }
+
+    fn finish_test_run(&self, mut run: UnityTestRun, status: TestStatus) -> IdeResult<UnityTestRun> {
+        run.status = UnityTestRunStatus::Completed;
+        run.summary = status.summary;
+        run.results = status.results;
+        run.duration_ms = status.duration_ms;
+        run.message = status.message;
+        self.publish_test_errors(&run.results);
+        self.hurry();
+        self.emit_tests(&run);
+        Ok(run)
+    }
+
+    fn fail_test_run(&self, run: &UnityTestRun, message: String, error: IdeError) -> IdeResult<UnityTestRun> {
+        let mut failed = run.clone();
+        failed.status = UnityTestRunStatus::Failed;
+        failed.message = Some(message);
+        self.emit_tests(&failed);
+        Err(error)
+    }
+
+    fn emit_tests(&self, run: &UnityTestRun) {
+        self.sink.emit(IdeEvent::UnityTests { run: run.clone() });
+    }
+
     fn hurry(&self) {
         let mut inner = self.inner.lock();
         inner.hurry_until = Some(Instant::now() + HURRY);
@@ -658,8 +871,22 @@ impl UnityPipeline {
 
     fn publish_compiler_errors(&self, messages: &[String]) {
         let wanted = compiler_diagnostics(&self.root, messages);
+        self.publish_diagnostics(&self.reported, DIAGNOSTICS_SOURCE, wanted);
+    }
+
+    fn publish_test_errors(&self, results: &[UnityTestCase]) {
+        let wanted = test_diagnostics(&self.root, results);
+        self.publish_diagnostics(&self.reported_tests, TEST_DIAGNOSTICS_SOURCE, wanted);
+    }
+
+    fn publish_diagnostics(
+        &self,
+        reported: &Mutex<BTreeMap<PathBuf, Vec<Diagnostic>>>,
+        source: &str,
+        wanted: BTreeMap<PathBuf, Vec<Diagnostic>>,
+    ) {
         let changes = {
-            let mut reported = self.reported.lock();
+            let mut reported = reported.lock();
             let mut changes = Vec::new();
             for path in reported.keys() {
                 if !wanted.contains_key(path) {
@@ -675,7 +902,7 @@ impl UnityPipeline {
             changes
         };
         for (path, items) in changes {
-            self.sink.emit(IdeEvent::Diagnostics { path: path.into(), source: DIAGNOSTICS_SOURCE.into(), items });
+            self.sink.emit(IdeEvent::Diagnostics { path: path.into(), source: source.to_owned(), items });
         }
     }
 
@@ -853,6 +1080,222 @@ fn resolve_path(root: &Path, raw: &str) -> PathBuf {
     let absolute = bytes.first() == Some(&b'/')
         || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/'));
     if absolute { PathBuf::from(raw) } else { root.join(raw) }
+}
+
+struct TestStatus {
+    status: String,
+    summary: UnityTestSummary,
+    results: Vec<UnityTestCase>,
+    duration_ms: u64,
+    message: Option<String>,
+}
+
+fn field<'a>(value: &'a Value, names: &[&str]) -> Option<&'a Value> {
+    let object = value.as_object()?;
+    for name in names {
+        if let Some(found) = object.get(*name) {
+            return Some(found);
+        }
+    }
+    object.iter().find(|(key, _)| names.iter().any(|name| key.eq_ignore_ascii_case(name))).map(|(_, value)| value)
+}
+
+fn field_str<'a>(value: &'a Value, names: &[&str]) -> Option<&'a str> {
+    field(value, names).and_then(Value::as_str)
+}
+
+fn field_u32(value: &Value, names: &[&str]) -> Option<u32> {
+    field(value, names).and_then(Value::as_u64).and_then(|number| u32::try_from(number).ok())
+}
+
+fn field_f64(value: &Value, names: &[&str]) -> Option<f64> {
+    field(value, names).and_then(Value::as_f64)
+}
+
+fn seconds_to_ms(seconds: f64) -> u64 {
+    (seconds.max(0.0) * 1000.0).round() as u64
+}
+
+fn completed_trigger_payload(trigger: &Value) -> Option<Value> {
+    let nested = field(trigger, &["result"]).filter(|value| value.is_object());
+    for candidate in std::iter::once(trigger).chain(nested) {
+        let status = field_str(candidate, &["status"])
+            .or_else(|| field_str(candidate, &["result"]).filter(|text| !text.trim_start().starts_with('{')));
+        if status.is_some_and(|status| status.eq_ignore_ascii_case("completed")) {
+            return Some(candidate.clone());
+        }
+        let has_results =
+            field(candidate, &["results"]).and_then(Value::as_array).is_some_and(|items| !items.is_empty());
+        let running = status.is_some_and(|status| status.eq_ignore_ascii_case("running"));
+        if has_results && !running {
+            return Some(candidate.clone());
+        }
+    }
+    None
+}
+
+fn parse_test_payload(root: &Path, value: &Value) -> TestStatus {
+    let status = match value {
+        Value::String(text) => text.clone(),
+        _ => field_str(value, &["status"]).or_else(|| field_str(value, &["result"])).unwrap_or_default().to_owned(),
+    };
+    let results = field(value, &["results"])
+        .and_then(Value::as_array)
+        .map(|items| items.iter().map(|item| parse_test_case(root, item)).collect())
+        .unwrap_or_else(Vec::new);
+    let summary = parse_test_summary(value, &results);
+    TestStatus {
+        status,
+        summary,
+        results,
+        duration_ms: seconds_to_ms(field_f64(value, &["duration"]).unwrap_or(0.0)),
+        message: field_str(value, &["message"]).map(str::trim).filter(|message| !message.is_empty()).map(str::to_owned),
+    }
+}
+
+fn parse_test_summary(value: &Value, results: &[UnityTestCase]) -> UnityTestSummary {
+    let Some(summary) = field(value, &["summary"]) else {
+        return summary_from_results(results);
+    };
+    let parsed = UnityTestSummary {
+        total: field_u32(summary, &["total"]).unwrap_or(0),
+        passed: field_u32(summary, &["passed"]).unwrap_or(0),
+        failed: field_u32(summary, &["failed"]).unwrap_or(0),
+        skipped: field_u32(summary, &["skipped"]).unwrap_or(0),
+        inconclusive: field_u32(summary, &["inconclusive"]).unwrap_or(0),
+    };
+    if parsed.total == 0
+        && parsed.passed == 0
+        && parsed.failed == 0
+        && parsed.skipped == 0
+        && parsed.inconclusive == 0
+        && !results.is_empty()
+    {
+        summary_from_results(results)
+    } else {
+        parsed
+    }
+}
+
+fn summary_from_results(results: &[UnityTestCase]) -> UnityTestSummary {
+    let mut summary = UnityTestSummary { total: results.len() as u32, ..Default::default() };
+    for result in results {
+        match result.status {
+            UnityTestOutcome::Passed => summary.passed += 1,
+            UnityTestOutcome::Failed => summary.failed += 1,
+            UnityTestOutcome::Skipped => summary.skipped += 1,
+            UnityTestOutcome::Inconclusive => summary.inconclusive += 1,
+        }
+    }
+    summary
+}
+
+fn parse_test_case(root: &Path, value: &Value) -> UnityTestCase {
+    let full_name = field_str(value, &["fullName", "full_name", "name"])
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("unnamed test")
+        .to_owned();
+    let status = match field_str(value, &["status"]).unwrap_or_default().to_ascii_lowercase().as_str() {
+        "passed" | "pass" | "success" => UnityTestOutcome::Passed,
+        "failed" | "fail" | "error" => UnityTestOutcome::Failed,
+        "skipped" | "skip" | "ignored" => UnityTestOutcome::Skipped,
+        _ => UnityTestOutcome::Inconclusive,
+    };
+    let message =
+        field_str(value, &["message"]).map(str::trim).filter(|message| !message.is_empty()).map(str::to_owned);
+    let stack_trace = field_str(value, &["stackTrace", "stack_trace"])
+        .map(str::trim)
+        .filter(|trace| !trace.is_empty())
+        .map(str::to_owned);
+    let location = stack_trace.as_deref().and_then(|trace| test_location(root, trace));
+    let location = location.or_else(|| message.as_deref().and_then(|message| test_location(root, message)));
+    UnityTestCase {
+        full_name,
+        status,
+        duration_ms: seconds_to_ms(field_f64(value, &["duration"]).unwrap_or(0.0)),
+        message,
+        stack_trace,
+        location,
+    }
+}
+
+/// Failed tests with a Unity stack frame become per-file Problems diagnostics.
+pub fn test_diagnostics(root: &Path, results: &[UnityTestCase]) -> BTreeMap<PathBuf, Vec<Diagnostic>> {
+    let mut files: BTreeMap<PathBuf, Vec<Diagnostic>> = BTreeMap::new();
+    for result in results {
+        if result.status != UnityTestOutcome::Failed {
+            continue;
+        }
+        let Some(location) = &result.location else { continue };
+        let detail = result.message.as_deref().unwrap_or_default().lines().next().unwrap_or_default().trim();
+        let message =
+            if detail.is_empty() { result.full_name.clone() } else { format!("{}: {}", result.full_name, detail) };
+        let line = location.line.max(1) - 1;
+        let column = location.column.max(1) - 1;
+        let range = Range::new(Pos::new(line, column), Pos::new(line, column.saturating_add(1)));
+        files.entry(resolve_path(root, &location.file)).or_default().push(Diagnostic {
+            range,
+            severity: Severity::Error,
+            message,
+            source: Some(TEST_DIAGNOSTICS_SOURCE.to_owned()),
+            code: None,
+            unnecessary: false,
+            deprecated: false,
+            server: Some(TEST_DIAGNOSTICS_SOURCE.to_owned()),
+        });
+    }
+    files
+}
+
+fn test_location(root: &Path, text: &str) -> Option<UnityTestLocation> {
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some((_, rest)) = line.split_once("(at ")
+            && let Some(location) = parse_location_frame(root, rest.trim_end_matches([')', ' ']))
+        {
+            return Some(location);
+        }
+        if let Some((raw_path, line_no, column, _)) = split_location(line) {
+            let raw_path = raw_path.trim().trim_matches('"');
+            if contains_project_path(raw_path) {
+                return Some(UnityTestLocation {
+                    file: resolve_path(root, raw_path).to_string_lossy().into_owned(),
+                    line: line_no.max(1),
+                    column: column.max(1),
+                });
+            }
+        }
+        if contains_project_path(line)
+            && let Some(location) = parse_location_frame(root, line)
+        {
+            return Some(location);
+        }
+    }
+    None
+}
+
+fn contains_project_path(text: &str) -> bool {
+    let text = text.replace('\\', "/");
+    text.contains("Assets/") || text.contains("Packages/")
+}
+
+fn parse_location_frame(root: &Path, frame: &str) -> Option<UnityTestLocation> {
+    let normalized = frame.replace('\\', "/");
+    let index = ["Assets/", "Packages/"].iter().filter_map(|marker| normalized.find(marker)).min()?;
+    let rest = &normalized[index..];
+    let mut parts = rest.split(':');
+    let path = parts.next()?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let line: u32 = parts.next()?.trim().parse().ok()?;
+    let column = parts.next().and_then(|column| column.trim().parse::<u32>().ok()).unwrap_or(1);
+    Some(UnityTestLocation {
+        file: resolve_path(root, path).to_string_lossy().into_owned(),
+        line: line.max(1),
+        column: column.max(1),
+    })
 }
 
 #[cfg(test)]

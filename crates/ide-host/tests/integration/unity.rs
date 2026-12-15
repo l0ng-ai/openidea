@@ -491,6 +491,29 @@ impl FakePipeline {
                                 "compilationFailed": true,
                             },
                         }),
+                        "script run_tests" | "run_tests" => serde_json::json!({
+                            "success": true,
+                            "result": "running",
+                            "statusPath": "Temp/pipeline_test_status.json",
+                        }),
+                        "script test_status" | "test_status" => serde_json::json!({
+                            "success": true,
+                            "result": {
+                                "status": "completed",
+                                "duration": 0.75,
+                                "summary": {"total": 2, "passed": 1, "failed": 1, "skipped": 0, "inconclusive": 0},
+                                "results": [
+                                    {"fullName": "Game.Tests.PlayerTests.PlayerMoves", "status": "Passed", "duration": 0.25},
+                                    {
+                                        "fullName": "Game.Tests.PlayerTests.PlayerDies",
+                                        "status": "Failed",
+                                        "duration": 0.5,
+                                        "message": "Expected true",
+                                        "stackTrace": "Game.Tests.PlayerTests.PlayerDies () (at Assets/Tests/PlayerTests.cs:42)",
+                                    },
+                                ],
+                            },
+                        }),
                         other => serde_json::json!({"success": false, "error": format!("Command not found: {other}")}),
                     };
                     (200, response.to_string())
@@ -585,6 +608,70 @@ async fn pipeline_status_and_recompile_publish_problems() {
             break;
         }
         assert!(std::time::Instant::now() < deadline, "compiler diagnostics not published");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipeline_test_run_emits_progress_and_publishes_failures() {
+    use ide_core::event::{UnityTestMode, UnityTestOutcome, UnityTestRunStatus};
+    use ide_core::{IdeEvent, Severity};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets/Tests", "ProjectSettings", "Library"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    std::fs::write(root.join("Assets/Tests/PlayerTests.cs"), "class PlayerTests {}\n").unwrap();
+    let pipeline = FakePipeline::start(&root);
+    pipeline.open(&root);
+
+    let tests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let diagnostics = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (seen_tests, seen_diagnostics) = (tests.clone(), diagnostics.clone());
+    let sink: ide_core::SharedSink = Arc::new(move |event| match event {
+        IdeEvent::UnityTests { run } => seen_tests.lock().unwrap().push(run),
+        IdeEvent::Diagnostics { path, source, items } if source == "unity-tests" => {
+            seen_diagnostics.lock().unwrap().push((path, items));
+        }
+        _ => {}
+    });
+    let host =
+        Host::new(ide_host::HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) });
+    host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+
+    let run = ops::unity::unity_run_tests(&host, "main", UnityTestMode::EditMode, Some("Player".into())).await.unwrap();
+    assert_eq!(run.mode, UnityTestMode::EditMode);
+    assert_eq!(run.filter.as_deref(), Some("Player"));
+    assert_eq!(run.status, UnityTestRunStatus::Completed);
+    assert_eq!(run.summary.total, 2);
+    assert_eq!(run.summary.failed, 1);
+    assert_eq!(run.results[1].status, UnityTestOutcome::Failed);
+    assert_eq!(run.results[1].location.as_ref().unwrap().line, 42);
+    let emitted = tests.lock().unwrap();
+    assert_eq!(emitted.first().unwrap().status, UnityTestRunStatus::Running);
+    assert_eq!(emitted.iter().filter(|run| run.status == UnityTestRunStatus::Completed).count(), 1);
+    drop(emitted);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let found = diagnostics
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(path, _)| path.0 == root.join("Assets/Tests/PlayerTests.cs"))
+            .cloned();
+        if let Some((_, items)) = found {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].severity, Severity::Error);
+            assert!(items[0].message.contains("Game.Tests.PlayerTests.PlayerDies"));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "failed test diagnostics not published");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     host.close_project("main");
