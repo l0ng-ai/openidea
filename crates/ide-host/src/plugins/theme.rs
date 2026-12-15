@@ -27,7 +27,7 @@ pub enum ThemeKind {
     Light,
 }
 
-/// `{"id", "name", "kind", "tokens": {"--bg-app": "#002b36", ...}, "glass"?: {...}}`.
+/// `{"id", "name", "kind", "tokens": {"--bg-app": "#002b36", ...}, "glass"?: {...}, "backgroundImage"?: {...}}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeDef {
@@ -38,6 +38,66 @@ pub struct ThemeDef {
     /// Appearance › Glass while the theme is selected and the user keeps the theme's glass.
     #[serde(default)]
     pub glass: Option<ThemeGlass>,
+    /// An image of the package shown while the theme is selected and the user has none of their own.
+    #[serde(default)]
+    pub background_image: Option<ThemeBackgroundImage>,
+}
+
+/// A theme's background image; a value left out keeps the IDE's default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThemeBackgroundImage {
+    /// Relative to the package in the theme file; the resolved absolute path once loaded.
+    pub path: String,
+    /// Percent, 0–100.
+    #[serde(default)]
+    pub opacity: Option<u8>,
+    /// `scale` | `plain` | `tile`.
+    #[serde(default)]
+    pub fill: Option<String>,
+    /// `center`, `top-left`, `top`, `top-right`, `left`, `right`, `bottom-left`, `bottom`, `bottom-right`.
+    #[serde(default)]
+    pub anchor: Option<String>,
+}
+
+const FILLS: &[&str] = &["scale", "plain", "tile"];
+const ANCHORS: &[&str] =
+    &["center", "top-left", "top", "top-right", "left", "right", "bottom-left", "bottom", "bottom-right"];
+
+impl ThemeBackgroundImage {
+    fn validate(&self) -> Result<(), String> {
+        if self.path.trim().is_empty() {
+            return Err("backgroundImage.path must not be empty".into());
+        }
+        if ide_vfs::image_mime(std::path::Path::new(&self.path)).is_none() {
+            return Err(format!("backgroundImage.path: {} is not a supported image", self.path));
+        }
+        if let Some(v) = self.opacity.filter(|v| *v > 100) {
+            return Err(format!("backgroundImage.opacity: {v} is outside 0–100"));
+        }
+        if let Some(fill) = self.fill.as_deref().filter(|f| !FILLS.contains(f)) {
+            return Err(format!("backgroundImage.fill: expected one of {}, got {fill:?}", FILLS.join(", ")));
+        }
+        if let Some(anchor) = self.anchor.as_deref().filter(|a| !ANCHORS.contains(a)) {
+            return Err(format!("backgroundImage.anchor: expected one of {}, got {anchor:?}", ANCHORS.join(", ")));
+        }
+        Ok(())
+    }
+
+    /// Points `path` at the package's file, refusing one outside it or too large to load.
+    fn resolve(&mut self, pkg: &Package) -> Result<PathBuf, String> {
+        let rel = PathBuf::from(&self.path);
+        let real = pkg.resolve(&rel)?;
+        let meta = std::fs::metadata(&real).map_err(|e| format!("{}: {e}", rel.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{}: not a file", rel.display()));
+        }
+        if meta.len() > ide_extension::MAX_PACKAGE_FILE {
+            return Err(format!("{}: larger than {} MiB", rel.display(), ide_extension::MAX_PACKAGE_FILE >> 20));
+        }
+        self.path = real.to_string_lossy().into_owned();
+        Ok(rel)
+    }
 }
 
 /// A theme's glass defaults; a value left out keeps the IDE's default.
@@ -110,6 +170,9 @@ impl ThemeDef {
         if let Some(glass) = &self.glass {
             glass.validate()?;
         }
+        if let Some(image) = &self.background_image {
+            image.validate()?;
+        }
         for (name, value) in &self.tokens {
             let valid_name = name.len() > 2
                 && name.len() <= 64
@@ -161,6 +224,9 @@ impl ExtensionPoint for ThemesPoint {
         if let Some(scheme) = &decl.editor_scheme {
             files.push(scheme.clone());
             theme.merge_editor_scheme(&pkg.read_text(scheme)?).map_err(|e| format!("{}: {e}", scheme.display()))?;
+        }
+        if let Some(image) = &mut theme.background_image {
+            files.push(image.resolve(pkg).map_err(|e| format!("{}: backgroundImage: {e}", path.display()))?);
         }
         let item = UiContribution {
             plugin_id: pkg.id().to_owned(),
@@ -256,6 +322,7 @@ mod tests {
                 kind: ThemeKind::Light,
                 tokens: [(k.into(), v.into())].into(),
                 glass: None,
+                background_image: None,
             }
             .validate()
         };
@@ -285,6 +352,28 @@ mod tests {
         for bad in [r#"{"uiSolidity":101}"#, r#"{"blur":41}"#, r#"{"saturation":99}"#, r#"{"tint":"red"}"#] {
             let src = format!(r#"{{"id":"g","name":"G","kind":"dark","tokens":{{}},"glass":{bad}}}"#);
             assert!(ThemeDef::parse(&src).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn validates_background_image() {
+        let parse = |image: &str| {
+            ThemeDef::parse(&format!(
+                r#"{{"id":"b","name":"B","kind":"dark","tokens":{{}},"backgroundImage":{image}}}"#
+            ))
+        };
+        let ok = parse(r#"{"path":"img/bg.jpg","opacity":40,"fill":"tile","anchor":"top-left"}"#).unwrap();
+        assert_eq!(ok.background_image.unwrap().opacity, Some(40));
+        assert!(parse(r#"{"path":"img/bg.jpg"}"#).is_ok());
+        for bad in [
+            r#"{"path":""}"#,
+            r#"{"path":"img/bg.txt"}"#,
+            r#"{"path":"img/bg.jpg","opacity":101}"#,
+            r#"{"path":"img/bg.jpg","fill":"stretch"}"#,
+            r#"{"path":"img/bg.jpg","anchor":"middle"}"#,
+            r#"{"path":"img/bg.jpg","url":"x"}"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
         }
     }
 

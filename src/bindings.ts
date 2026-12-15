@@ -21336,7 +21336,19 @@ export type TextEdit = {
 	new_text: string,
 };
 
-/**  `{"id", "name", "kind", "tokens": {"--bg-app": "#002b36", ...}, "glass"?: {...}}`. */
+/**  A theme's background image; a value left out keeps the IDE's default. */
+export type ThemeBackgroundImage = {
+	/**  Relative to the package in the theme file; the resolved absolute path once loaded. */
+	path: string,
+	/**  Percent, 0–100. */
+	opacity?: number | null,
+	/**  `scale` | `plain` | `tile`. */
+	fill?: string | null,
+	/**  `center`, `top-left`, `top`, `top-right`, `left`, `right`, `bottom-left`, `bottom`, `bottom-right`. */
+	anchor?: string | null,
+};
+
+/**  `{"id", "name", "kind", "tokens": {"--bg-app": "#002b36", ...}, "glass"?: {...}, "backgroundImage"?: {...}}`. */
 export type ThemeDef = {
 	id: string,
 	name: string,
@@ -21344,6 +21356,8 @@ export type ThemeDef = {
 	tokens: { [key in string]: string },
 	/**  Appearance › Glass while the theme is selected and the user keeps the theme's glass. */
 	glass?: ThemeGlass | null,
+	/**  An image of the package shown while the theme is selected and the user has none of their own. */
+	backgroundImage?: ThemeBackgroundImage | null,
 };
 
 /**  A theme's glass defaults; a value left out keeps the IDE's default. */

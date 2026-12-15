@@ -14274,6 +14274,8 @@
   "Only for an expression at the start of a statement": "仅用于位于语句开头的表达式",
   "Change the project's source, test and excluded folders, libraries and module JDKs, in trusted projects": "在受信任的项目中修改项目的源代码、测试和排除文件夹、库以及模块 JDK",
   "Glass surfaces": "毛玻璃表面",
+  "Choose an image to use your own instead": "选择一张图片即可改用自己的",
+  "From the theme {name}": "来自主题 {name}",
   "Use theme defaults": "使用主题默认值",
   "The theme uses glass surfaces: choose an image to show them": "当前主题使用毛玻璃表面：选择一张图片即可显示",
   "Tool windows, the editor, menus and dialogs let the image show through, blurred": "工具窗口、编辑器、菜单和对话框会透出模糊的背景图片",
