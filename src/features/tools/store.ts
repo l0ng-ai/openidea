@@ -67,7 +67,7 @@ export function refreshTools(): Promise<void> {
   return refreshing;
 }
 
-let checkingUpdates: Promise<void> | null = null;
+let checkingUpdates: Promise<boolean> | null = null;
 
 /** The last lookup's result, shared by the windows: `{ at, updates }`. */
 const UPDATES_KEY = "openidea.tools.updates.v1";
@@ -85,6 +85,14 @@ function cachedUpdates(): CachedUpdates | null {
     return cached && typeof cached.at === "number" && Array.isArray(cached.updates) ? cached : null;
   } catch {
     return null;
+  }
+}
+
+function forgetCachedUpdates() {
+  try {
+    localStorage.removeItem(UPDATES_KEY);
+  } catch {
+    // Storage unavailable: nothing was stored either.
   }
 }
 
@@ -107,8 +115,11 @@ export async function loadToolUpdates(now = Date.now()): Promise<ToolUpdate[] | 
   if (cached && now - cached.at < UPDATES_EVERY_MS) return null;
   // Claimed at once, so the other windows looking at the same moment leave this lookup to this one.
   saveUpdates({ at: now, updates: cached?.updates ?? [] });
-  await checkToolUpdates();
-  return Object.values(useTools.getState().updates);
+  if (await checkToolUpdates()) return Object.values(useTools.getState().updates);
+  // Failed (offline): the claim is given back, so the next hourly look tries again.
+  if (cached) saveUpdates(cached);
+  else forgetCachedUpdates();
+  return null;
 }
 
 /** Drops `names` from the updates shown here and in the cache the other windows read: they are installed. */
@@ -155,8 +166,11 @@ export function syncToolsAcrossWindows(): () => void {
   return () => window.removeEventListener("storage", onStorage);
 }
 
-/** Looks for newer versions of the tools the IDE installed; offline, none are shown. */
-export function checkToolUpdates(): Promise<void> {
+/**
+ * Looks for newer versions of the tools the IDE installed. Resolves with whether the lookup
+ * succeeded; a failed one (offline) leaves the last result.
+ */
+export function checkToolUpdates(): Promise<boolean> {
   checkingUpdates ??= (async () => {
     useTools.setState({ checkingUpdates: true });
     try {
@@ -164,8 +178,9 @@ export function checkToolUpdates(): Promise<void> {
       const updates = Object.fromEntries(found.map((u) => [u.name, u]));
       saveUpdates({ at: Date.now(), updates: found });
       useTools.setState({ updates });
+      return true;
     } catch {
-      // A failed lookup leaves the last result.
+      return false;
     } finally {
       useTools.setState({ checkingUpdates: false, updatesChecked: true });
       checkingUpdates = null;

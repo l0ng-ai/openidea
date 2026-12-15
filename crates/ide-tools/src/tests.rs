@@ -1475,6 +1475,11 @@ fn npm_tools_report_a_newer_registry_version() {
         vec![ToolUpdate { name: "bash-language-server".into(), current: "5.4.0".into(), latest: "5.6.1".into() }]
     );
     assert_eq!(tools("5.4.0").updates(&cancel).unwrap(), vec![]);
+
+    // No registry answering (offline) is a failed lookup, not "no updates".
+    env.script(&sdk, "npm", "exit 1");
+    let offline = env.tools().with_runtime(BTreeMap::from([("node".into(), sdk.join("node"))]), BTreeMap::new());
+    assert!(offline.updates(&cancel).is_err());
 }
 
 /// Tools › Download sources: a configured mirror serves a GitHub release the official host

@@ -1880,27 +1880,34 @@ impl Tools {
                 Some((spec, method, self.installed_version(spec, method)?))
             })
             .collect();
-        let updates = std::thread::scope(|scope| {
+        let lookups: Vec<IdeResult<Option<ToolUpdate>>> = std::thread::scope(|scope| {
             let lookups: Vec<_> = installed
                 .iter()
                 .map(|(spec, method, current)| {
                     scope.spawn(move || match self.for_method(*method).latest_version(*method, cancel) {
                         Ok(Some(latest)) if ide_core::updates::is_newer(&latest, current) => {
-                            Some(ToolUpdate { name: spec.name.into(), current: current.clone(), latest })
+                            Ok(Some(ToolUpdate { name: spec.name.into(), current: current.clone(), latest }))
                         }
-                        Ok(_) => None,
+                        Ok(_) => Ok(None),
                         Err(e) => {
                             tracing::info!("update check for {}: {}", spec.name, e.message);
-                            None
+                            Err(e)
                         }
                     })
                 })
                 .collect();
-            lookups.into_iter().filter_map(|lookup| lookup.join().ok().flatten()).collect()
+            lookups.into_iter().filter_map(|lookup| lookup.join().ok()).collect()
         });
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        // Not one lookup answered (offline): a failure, so the caller looks again later instead
+        // of taking "no updates" for the day.
+        if !lookups.is_empty() && lookups.iter().all(Result::is_err) {
+            let reason = lookups.into_iter().find_map(Result::err).map(|e| e.message).unwrap_or_default();
+            return Err(IdeError::unavailable(format!("no update source could be reached ({reason})")));
+        }
+        let updates = lookups.into_iter().filter_map(|lookup| lookup.ok().flatten()).collect();
         Ok(updates)
     }
 

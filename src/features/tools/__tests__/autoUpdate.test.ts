@@ -70,6 +70,17 @@ describe("language server updates (System Settings › Updates)", () => {
     expect(lookups).toHaveBeenCalledTimes(2);
   });
 
+  it("looks again at the next hourly look after a failed lookup (offline)", async () => {
+    const lookups = vi.spyOn(backend, "updates").mockRejectedValueOnce(new Error("offline"));
+    const now = Date.now();
+    await lookForToolUpdates(now);
+    expect(notes).toEqual([]);
+    expect(localStorage.getItem("openidea.tools.updates.v1")).toBeNull();
+    await lookForToolUpdates(now + LOOK_EVERY_MS);
+    expect(lookups).toHaveBeenCalledTimes(2);
+    expect(notes.map((n) => n.title)).toEqual(["Language server updates are available"]);
+  });
+
   it("does not look when checking is switched off", async () => {
     settings({ autoCheckUpdates: false });
     const lookups = vi.spyOn(backend, "updates");
