@@ -1464,7 +1464,7 @@ function JumpToLatest({ onJump }: { onJump: () => void }) {
     <IconButton
       className={styles.jumpToLatest}
       title="Jump to Latest"
-      icon="arrow-down"
+      icon="scroll-to-end"
       action="agents.jumpToLatest"
       actionArg={{ onJump }}
     />

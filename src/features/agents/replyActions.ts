@@ -81,7 +81,7 @@ export const replyActions: Action[] = [
     id: "agents.jumpToLatest",
     title: "Jump to Latest",
     category: "Agents",
-    icon: "arrow-down",
+    icon: "scroll-to-end",
     hidden: true,
     run: ({ arg }) => {
       const target = arg as { onJump?: () => void } | undefined;

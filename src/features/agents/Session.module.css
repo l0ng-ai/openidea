@@ -28,8 +28,8 @@
 .docked {
   overflow: hidden;
 }
-.fitWidth .stream > * {
-  width: 100%;
+.fitWidth .stream {
+  --session-content-width: 100%;
 }
 .fitWidth .userMessage > .user,
 .fitWidth .userMessage > .editCard,
@@ -183,6 +183,7 @@
 
 /* The conversation with its find bar. */
 .streamArea {
+  --nav-size: var(--toolbar-icon-button-size, var(--h-control));
   min-width: 0;
   position: relative;
   flex: 1;
@@ -216,9 +217,10 @@
 .stream > * {
   flex: none;
   min-width: 0;
-  width: min(100%, var(--session-content-width));
-  max-width: 100%;
-  margin-inline: auto;
+  /* Keep the navigation gutter stable when Jump to Latest appears, and wide chats centred. */
+  width: min(100% - var(--nav-size), var(--session-content-width));
+  margin-left: auto;
+  margin-right: max(var(--nav-size), (100% - var(--session-content-width)) / 2);
   box-sizing: border-box;
   /* Each row paints into its own layer, leaving the stream's scrolled contents empty. WebKit
      never frees that layer's surfaces when its height keeps crossing 2048px (turns fold and
@@ -250,36 +252,19 @@
 .stream:focus {
   outline: none;
 }
-/* Scrolled up: one click back to the latest message, centred over the stream's end like the conversation. */
 .jumpToLatest {
   position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
+  right: var(--space-3);
   bottom: var(--space-2);
   z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--h-control-small);
-  height: var(--h-control-small);
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-toolbar-button);
-  background: var(--bg-app);
-  color: var(--fg-muted);
-}
-/* Over the stream's text: keep it opaque against the icon button's translucent hover fill. */
-.streamArea .jumpToLatest:not(:disabled):hover {
-  background: var(--bg-hover);
-  color: var(--fg-strong);
 }
 
 /* Quiet right-edge position rail that expands into a scrollable outline popover on hover. */
 .turnNav {
   position: absolute;
   top: var(--space-3);
-  bottom: var(--space-3);
-  right: var(--space-1-5);
+  bottom: calc(var(--space-3) + var(--nav-size));
+  right: var(--space-3);
   z-index: 4;
   display: flex;
   align-items: center;
