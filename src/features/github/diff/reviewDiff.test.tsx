@@ -351,8 +351,10 @@ describe("new comments", () => {
     view();
     act(() => void requestNewComment(N, PATH, null, newCommentLocation("right", 1, 1)));
     const box = await newCommentBox();
+    const pane = box.closest(".cm-editor")!.querySelector(".cm-content");
     fireEvent.keyDown(within(box).getByRole("textbox"), { key: "Escape" });
     await waitFor(() => expect(document.querySelector("[data-new-comment]")).toBeNull());
+    expect(pane).toHaveFocus();
   });
 });
 

@@ -27,7 +27,7 @@ export function ThreadInlay({ number, threadId }: { number: number; threadId: st
 }
 
 /** Closes a new comment; with text, after "Are you sure you want to discard the unsaved comment?". */
-export async function discardNewComment(c: NewComment): Promise<void> {
+export async function discardNewComment(c: NewComment, onDiscard?: () => void): Promise<void> {
   const current = useNewComments.getState().comments.find((x) => x.id === c.id) ?? c;
   if (current.text.trim()) {
     // `MessageDialogBuilder.yesNo`.
@@ -43,9 +43,10 @@ export async function discardNewComment(c: NewComment): Promise<void> {
     if (r.button !== "yes") return;
   }
   removeNewComment(c.id);
+  onDiscard?.();
 }
 
-export function NewCommentInlay({ id }: { id: string }) {
+export function NewCommentInlay({ id, onDiscard }: { id: string; onDiscard?: () => void }) {
   const comment = useNewComments((s) => s.comments.find((c) => c.id === id));
   const pending = usePullRequestData(comment?.number ?? 0, "pendingReview");
   const preferred = useReviewDiffSettings((s) => s.reviewCommentsPreferred);
@@ -63,7 +64,7 @@ export function NewCommentInlay({ id }: { id: string }) {
           submitHint={primary ? tx`${submitShortcut()} to comment` : ""}
           onSubmit={(text) => (primary ? submitNewComment(comment, primary, text) : Promise.resolve())}
           onTextChange={(text) => updateNewComment(id, { text })}
-          onCancel={() => void discardNewComment(comment)}
+          onCancel={() => void discardNewComment(comment, onDiscard)}
           noCancelButton
           extraActions={secondary.map((a) => ({
             label: SUBMIT_ACTION_TEXT[a],
