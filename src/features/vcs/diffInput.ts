@@ -224,6 +224,8 @@ export function diffTitle(data: DiffData): string {
   if (data.middle)
     return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.middle)} ↔ ${sideLabel(data.right)})`;
   if (data.left.type === "file") return `${baseName(data.left.path)} ↔ ${baseName(data.path)}`;
+  if (data.left.type === "worktree" && data.right.type === "file")
+    return `${baseName(data.path)} ↔ ${baseName(data.right.path)}`;
   return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.right)})`;
 }
 
