@@ -326,6 +326,8 @@ async fn retry_drops_a_worktree_removed_unseen() {
 
 /// A mapped worktree on a drive that went away is unreachable, not removed: Retry keeps it, and
 /// it is available again once the drive is back.
+// Windows can't rename a folder whose repository the Git metadata watch holds open.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_keeps_a_worktree_whose_drive_went_away() {
     let f = Fixture::new().await;
