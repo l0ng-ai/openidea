@@ -765,6 +765,7 @@ mod tests {
         "Razor",
         "FreeMarker",
         "Astro",
+        "Svelte",
         "GoMod",
     ];
 
