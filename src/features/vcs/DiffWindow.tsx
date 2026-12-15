@@ -35,7 +35,7 @@ import { OverlayHost } from "@/workbench/OverlayHost";
 import { TitleBar } from "@/workbench/TitleBar";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
 import { useApplyTheme, windowBackgroundHex } from "@/workbench/theme";
-import { DIFF_KIND, diffInput, diffTitle, openDiff, type DiffData, type DiffSide } from "./diffInput";
+import { DIFF_KIND, diffInput, diffTitle, loadSide, openDiff, type DiffData, type DiffSide } from "./diffInput";
 import { DiffFontZoomProvider } from "./diffFontZoom";
 import { saveStagedDocuments } from "./stagedDocument";
 import { refreshNow, useVcs } from "./store";
@@ -361,7 +361,7 @@ export async function showDiffWindow(data: DiffData, fallback: () => void): Prom
     fallback();
     return true;
   }
-  const launch = toDiffLaunch(data);
+  const launch = await toDiffLaunch(data);
   return call(commands.windowOpenDiff(launch, windowBackgroundHex()))
     .then(() => true)
     .catch((error) => {
@@ -370,16 +370,25 @@ export async function showDiffWindow(data: DiffData, fallback: () => void): Prom
     });
 }
 
-function toDiffLaunch(data: DiffData): DiffLaunch {
+async function toDiffLaunch(data: DiffData): Promise<DiffLaunch> {
+  // Standalone windows receive self-contained text for agent snapshots.
+  const snapshot = async (side: DiffSide): Promise<DiffLaunch["left"]> =>
+    side.type === "agentBase" ? { type: "text", label: side.label, text: await loadSide(data.path, side) } : side;
+  const [left, middle, right, chain] = await Promise.all([
+    snapshot(data.left),
+    data.middle && snapshot(data.middle),
+    snapshot(data.right),
+    data.chain && Promise.all(data.chain.map(toDiffLaunch)),
+  ]);
   return {
     path: data.path,
-    left: data.left,
-    middle: data.middle,
-    right: data.right,
+    left,
+    middle,
+    right,
     line: data.line,
     lineSide: data.lineSide,
     col: data.col,
-    chain: data.chain?.map(toDiffLaunch),
+    chain,
   };
 }
 

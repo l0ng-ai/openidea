@@ -37,7 +37,21 @@ it("keeps the diff in the phone workbench", async () => {
   }
 });
 
-it("passes the ordered working-tree diff chain to the separate window", () => {
+it("sends agent bases as text to the separate window", async () => {
+  const launch = vi.fn();
+  mockIPC((command, args) => {
+    if (command === "agent_base_text") return "before";
+    if (command === "window_open_diff") launch(args);
+    return null;
+  });
+  await showDiffWindow(
+    { ...workingDiffData("/repo/a.ts"), left: { type: "agentBase", task: "one", label: "Base" } },
+    vi.fn(),
+  );
+  expect(launch.mock.calls[0]?.[0].diff.left).toEqual({ type: "text", label: "Base", text: "before" });
+});
+
+it("passes the ordered working-tree diff chain to the separate window", async () => {
   const launch = vi.fn();
   mockIPC((command, args) => {
     if (command === "window_open_diff") launch(args);
@@ -45,7 +59,7 @@ it("passes the ordered working-tree diff chain to the separate window", () => {
   });
   const diffs = ["/repo/a.ts", "/repo/b.ts", "/repo/c.ts"].map((path) => workingDiffData(path));
 
-  showDiffWindow(withChain(diffs, 1), vi.fn());
+  await showDiffWindow(withChain(diffs, 1), vi.fn());
 
   expect(launch).toHaveBeenCalledWith(
     expect.objectContaining({ diff: expect.objectContaining({ path: "/repo/b.ts", chain: diffs }) }),
