@@ -194,6 +194,18 @@ pub fn open_app(root: &Path) -> IdeResult<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn finds_simulator_or_device_hub_in_an_xcode() {
+        let xcode = tempfile::tempdir().unwrap();
+        let developer = xcode.path().join("Contents/Developer");
+        std::fs::create_dir_all(&developer).unwrap();
+        assert_eq!(simulator_app(&developer), None);
+        std::fs::create_dir_all(xcode.path().join("Contents/Applications/DeviceHub.app")).unwrap();
+        assert_eq!(simulator_app(&developer), Some(developer.join("../Applications/DeviceHub.app")));
+        std::fs::create_dir_all(developer.join("Applications/Simulator.app")).unwrap();
+        assert_eq!(simulator_app(&developer), Some(developer.join("Applications/Simulator.app")));
+    }
+
     const LIST: &str = r#"{"devices": {
         "com.apple.CoreSimulator.SimRuntime.iOS-26-4": [
             {"udid": "A1", "name": "iPhone 17", "state": "Shutdown", "isAvailable": true}
@@ -222,19 +234,6 @@ mod tests {
         );
         assert_eq!(devices[0].name, "iPhone 18");
         assert_eq!(devices[0].state, "Booted");
-    }
-
-    #[test]
-    fn finds_simulator_or_device_hub_in_an_xcode() {
-        let xcode = std::env::temp_dir().join(format!("oi-xcode-{}", std::process::id()));
-        let developer = xcode.join("Contents/Developer");
-        std::fs::create_dir_all(&developer).unwrap();
-        assert_eq!(simulator_app(&developer), None);
-        std::fs::create_dir_all(xcode.join("Contents/Applications/DeviceHub.app")).unwrap();
-        assert_eq!(simulator_app(&developer), Some(developer.join("../Applications/DeviceHub.app")));
-        std::fs::create_dir_all(developer.join("Applications/Simulator.app")).unwrap();
-        assert_eq!(simulator_app(&developer), Some(developer.join("Applications/Simulator.app")));
-        std::fs::remove_dir_all(&xcode).unwrap();
     }
 
     #[test]
